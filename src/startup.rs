@@ -1,26 +1,6 @@
 use crate::Args;
 use protocol::{AgentMode, ReasoningEffort};
 
-/// Read an API key from `key_env`. An empty `key_env` returns an empty key.
-pub fn resolve_api_key(key_env: &str) -> Result<String, String> {
-    if key_env.is_empty() {
-        return Ok(String::new());
-    }
-    match std::env::var(key_env) {
-        Ok(key) => Ok(key),
-        Err(std::env::VarError::NotPresent) => Err(format!(
-            "environment variable '{key_env}' is not set but is required for API authentication"
-        )),
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
-            "environment variable '{key_env}' contains non-Unicode data and cannot be used as an API key"
-        )),
-    }
-}
-
-fn validate_api_key(key_env: &str) -> Result<(), String> {
-    resolve_api_key(key_env).map(drop)
-}
-
 pub fn prepare_launch<I, S>(
     args: I,
     mut cwd: std::path::PathBuf,
@@ -399,25 +379,8 @@ fn resolve_inputs(
     });
 
     let startup_auth_error = validate_auth
-        .then(|| {
-            runtime.active_model().and_then(|model| {
-                let managed_provider =
-                    engine::auth::AuthProvider::from_provider_type(&model.provider_type);
-                if let Some(provider) = managed_provider {
-                    return (!managed_models.provider(provider).authenticated)
-                        .then(|| format!("not logged in to managed provider {provider:?}"));
-                }
-                validate_api_key(&model.api_key_env).err()
-            })
-        })
+        .then(|| smelt_core::credentials::mark_missing_credentials(&mut runtime, &managed_models))
         .flatten();
-    if startup_auth_error.is_some() {
-        if let Some(active) = runtime.active_model_mut() {
-            active.availability = smelt_core::ModelAvailability::Unavailable {
-                reason: smelt_core::ModelUnavailableReason::MissingCredentials,
-            };
-        }
-    }
 
     ResolvedStartup {
         runtime,

@@ -2247,3 +2247,35 @@ fn ctrl_w_pane_chord_expires_after_tick_past_window() {
         "expired pane chord should be cleared on the next key"
     );
 }
+
+#[test]
+fn missing_credentials_error_follows_the_selected_model() {
+    const KEY_ENV: &str = "SMELT_TEST_FOLLOW_MODEL_KEY_3B90C7";
+    let environment_guard = test_environment_guard();
+    environment_guard.remove_var(KEY_ENV);
+    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
+    let mut models = app.core_probe().config.available_models.clone();
+    let plain_key = models[0].key.clone();
+    models.push(smelt_core::config::ResolvedModel {
+        key: "keyed/model".into(),
+        provider_name: "keyed".into(),
+        model_name: "model".into(),
+        display_name: None,
+        api_base: "https://example.invalid/v1".into(),
+        api_key_env: KEY_ENV.into(),
+        provider_type: "openai-compatible".into(),
+        config: protocol::ModelConfig::default(),
+        catalog: protocol::ModelCatalogMetadata::default(),
+    });
+    app.set_available_models(models);
+
+    app.apply_model(&plain_key, true);
+    assert!(!app.lua_messages_contain("required for API authentication"));
+
+    app.apply_model("keyed/model", true);
+    assert!(app.lua_messages_contain("required for API authentication"));
+    assert!(app.notification_win().is_some());
+
+    app.apply_model(&plain_key, true);
+    assert!(app.notification_win().is_none());
+}

@@ -843,7 +843,8 @@ impl AgentLuaHost<'_> {
         let api_key = if model_reference.is_none() {
             self.app.resolve_model_target()?.api_key
         } else {
-            self.app.resolve_api_key_for_env(&resolved.api_key_env)?
+            self.app
+                .resolve_api_key_for_env(&resolved.api_key_env, NotificationOperation::TurnStart)?
         };
         let catalog = resolved.reasoning_catalog();
         Some((resolved.target(api_key), catalog))

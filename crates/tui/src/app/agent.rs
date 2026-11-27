@@ -1286,7 +1286,8 @@ impl TuiApp {
                 return None;
             }
         };
-        let api_key = self.resolve_api_key_for_env(&resolved.api_key_env)?;
+        let api_key =
+            self.resolve_api_key_for_env(&resolved.api_key_env, NotificationOperation::TurnStart)?;
         Some((resolved.target(api_key), resolved.reasoning_catalog()))
     }
 
@@ -1839,7 +1840,9 @@ impl TuiApp {
             );
             return None;
         }
-        let Some(api_key) = self.resolve_api_key_for_env(&active.api_key_env) else {
+        let Some(api_key) =
+            self.resolve_api_key_for_env(&active.api_key_env, NotificationOperation::TurnStart)
+        else {
             if let Some(current) = self.core.config.active_model_mut() {
                 current.availability = smelt_core::ModelAvailability::Unavailable {
                     reason: smelt_core::ModelUnavailableReason::MissingCredentials,
@@ -1857,11 +1860,17 @@ impl TuiApp {
         Some(active.target(api_key))
     }
 
-    pub(crate) fn resolve_api_key_for_env(&mut self, key_env: &str) -> Option<String> {
-        match lookup_api_key(key_env, |v| std::env::var(v)) {
+    /// Read the API key from `key_env`. A failure is reported as a sticky
+    /// error under `operation`.
+    pub(crate) fn resolve_api_key_for_env(
+        &mut self,
+        key_env: &str,
+        operation: NotificationOperation,
+    ) -> Option<String> {
+        match smelt_core::credentials::lookup_api_key(key_env, |v| std::env::var(v)) {
             Ok(key) => Some(key),
             Err(err) => {
-                self.notify_operation_error_sticky(NotificationOperation::TurnStart, err.message());
+                self.notify_operation_error_sticky(operation, err.message());
                 None
             }
         }
@@ -2185,55 +2194,6 @@ fn display_safe_process_id(id: &str) -> String {
     id.chars()
         .map(|ch| if ch.is_control() { '\u{FFFD}' } else { ch })
         .collect()
-}
-
-/// Reason an API-key env lookup failed; carries enough context for the
-/// caller to surface a user-facing error.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ApiKeyError {
-    /// The env var is not set in the process environment.
-    NotSet { var: String },
-    /// The env var exists but its bytes are not valid Unicode.
-    NotUnicode { var: String },
-}
-
-impl ApiKeyError {
-    pub(crate) fn message(&self) -> String {
-        match self {
-            ApiKeyError::NotSet { var } => format!(
-                "environment variable '{var}' is not set but is required for API authentication"
-            ),
-            ApiKeyError::NotUnicode { var } => format!(
-                "environment variable '{var}' contains non-Unicode data and cannot be used as an API key"
-            ),
-        }
-    }
-}
-
-/// Look up an API key value via the injected `get_env` resolver.
-///
-/// An empty `key_env` is treated as "no auth required" and returns an empty
-/// key. Otherwise the resolver is queried; `VarError::NotPresent` and
-/// `NotUnicode` map to typed errors so the dispatcher can format a stable
-/// user-facing message.
-///
-/// The resolver indirection keeps tests off the process-global env.
-pub(crate) fn lookup_api_key(
-    key_env: &str,
-    get_env: impl FnOnce(&str) -> Result<String, std::env::VarError>,
-) -> Result<String, ApiKeyError> {
-    if key_env.is_empty() {
-        return Ok(String::new());
-    }
-    match get_env(key_env) {
-        Ok(key) => Ok(key),
-        Err(std::env::VarError::NotPresent) => Err(ApiKeyError::NotSet {
-            var: key_env.to_string(),
-        }),
-        Err(std::env::VarError::NotUnicode(_)) => Err(ApiKeyError::NotUnicode {
-            var: key_env.to_string(),
-        }),
-    }
 }
 
 #[cfg(test)]
@@ -3933,67 +3893,5 @@ mod tests {
         assert!(supervisor.snapshot_output(&id).unwrap().running);
         assert_eq!(supervisor.running_count(), 1);
         let _ = supervisor.stop(&id).await;
-    }
-
-    #[test]
-    fn empty_key_env_returns_empty_string_without_consulting_environment() {
-        // Callers configured with no API key (e.g. local-only models) hit
-        // this path; the resolver must never be invoked.
-        let mut called = false;
-        let out = lookup_api_key("", |_| {
-            called = true;
-            Ok("nope".into())
-        });
-        assert_eq!(out, Ok(String::new()));
-        assert!(!called, "resolver should be skipped for empty key_env");
-    }
-
-    #[test]
-    fn nonempty_key_env_returns_resolved_value() {
-        let out = lookup_api_key("MY_KEY", |var| {
-            assert_eq!(var, "MY_KEY");
-            Ok("secret".into())
-        });
-        assert_eq!(out, Ok("secret".into()));
-    }
-
-    #[test]
-    fn env_lookup_failures_map_to_errors_naming_the_var() {
-        let not_set = lookup_api_key("MY_KEY", |_| Err(std::env::VarError::NotPresent));
-        assert_eq!(
-            not_set,
-            Err(ApiKeyError::NotSet {
-                var: "MY_KEY".into()
-            })
-        );
-        let not_unicode = lookup_api_key("MY_KEY", |_| {
-            Err(std::env::VarError::NotUnicode(std::ffi::OsString::new()))
-        });
-        assert_eq!(
-            not_unicode,
-            Err(ApiKeyError::NotUnicode {
-                var: "MY_KEY".into()
-            })
-        );
-    }
-
-    #[test]
-    fn not_set_error_message_names_the_missing_var() {
-        let msg = ApiKeyError::NotSet {
-            var: "OPENAI_API_KEY".into(),
-        }
-        .message();
-        assert!(msg.contains("OPENAI_API_KEY"));
-        assert!(msg.contains("not set"));
-    }
-
-    #[test]
-    fn not_unicode_error_message_names_the_var() {
-        let msg = ApiKeyError::NotUnicode {
-            var: "WEIRD_KEY".into(),
-        }
-        .message();
-        assert!(msg.contains("WEIRD_KEY"));
-        assert!(msg.contains("non-Unicode"));
     }
 }

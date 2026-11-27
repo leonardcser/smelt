@@ -16,6 +16,7 @@ pub mod config;
 pub mod confirms;
 pub mod context_estimate;
 pub mod context_notes;
+pub mod credentials;
 pub mod custom_commands;
 pub mod engine_client;
 pub mod file_ref;

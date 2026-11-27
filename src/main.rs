@@ -873,7 +873,7 @@ async fn async_main() {
         startup_overrides,
         startup_selections,
         managed_models,
-        mut startup_auth_error,
+        startup_auth_error,
     } = resolved_startup;
     // Language servers serve the agent's tools; a Lua subcommand has none.
     if agent_session {
@@ -1178,7 +1178,6 @@ async fn async_main() {
             Arc::clone(&clock),
             Arc::clone(&env),
             tui::app::TuiAppOptions {
-                startup_auth_error: startup_auth_error.take(),
                 app_events: Some((app_event_tx, app_event_rx)),
                 managed_models: Some(managed_models),
                 skills: Some(Arc::clone(&skill_loader)),

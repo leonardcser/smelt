@@ -1,6 +1,6 @@
 use crate::app::{
     CommandAction, ContextWindowRequest, ContextWindowUpdate, EventOutcome, InputOutcome,
-    QueueStage, QueuedInput, TuiApp,
+    NotificationOperation, QueueStage, QueuedInput, TuiApp,
 };
 use protocol::{AgentMode, Content, ReasoningEffort, UiCommand};
 
@@ -506,7 +506,9 @@ impl TuiApp {
         self.core
             .startup_overrides
             .apply_to_active_model(&mut active);
-        let api_key = self.resolve_api_key_for_env(&active.api_key_env);
+        self.dismiss_operation_notification(&NotificationOperation::ModelCredentials);
+        let api_key = self
+            .resolve_api_key_for_env(&active.api_key_env, NotificationOperation::ModelCredentials);
         if api_key.is_none() {
             active.availability = smelt_core::ModelAvailability::Unavailable {
                 reason: smelt_core::ModelUnavailableReason::MissingCredentials,
@@ -604,7 +606,7 @@ impl TuiApp {
             return;
         };
         let Ok(api_key) =
-            crate::app::agent::lookup_api_key(&active.api_key_env, |key| std::env::var(key))
+            smelt_core::credentials::lookup_api_key(&active.api_key_env, |key| std::env::var(key))
         else {
             return;
         };

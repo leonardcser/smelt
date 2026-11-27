@@ -138,31 +138,6 @@ fn bring_up_error(
     }
 }
 
-fn startup_auth_error(
-    runtime: &mut smelt_core::RuntimeState,
-    managed_models: &smelt_core::ManagedModels,
-) -> Option<String> {
-    let active = runtime.active_model()?;
-    let error = if let Some(provider) =
-        engine::auth::AuthProvider::from_provider_type(&active.provider_type)
-    {
-        (!managed_models.provider(provider).authenticated)
-            .then(|| format!("not logged in to managed provider {provider:?}"))
-    } else {
-        crate::app::agent::lookup_api_key(&active.api_key_env, |name| std::env::var(name))
-            .err()
-            .map(|error| error.message())
-    };
-    if error.is_some() {
-        if let Some(active) = runtime.active_model_mut() {
-            active.availability = smelt_core::ModelAvailability::Unavailable {
-                reason: smelt_core::ModelUnavailableReason::MissingCredentials,
-            };
-        }
-    }
-    error
-}
-
 struct LuaTuiGeneration {
     ui: crate::smelt_edit::Ui,
     paint_registry: crate::lua::paint::PaintRegistry,
@@ -452,7 +427,10 @@ impl TuiApp {
         let runtime_failure =
             match self.resolve_lua_runtime_config_with(self.lua.desired(), &selections, None) {
                 Ok((mut next_runtime, next_managed_models)) => {
-                    let auth_error = startup_auth_error(&mut next_runtime, &next_managed_models);
+                    smelt_core::credentials::mark_missing_credentials(
+                        &mut next_runtime,
+                        &next_managed_models,
+                    );
 
                     if let Err(error) = self.lua.activate_launch() {
                         return Some(bring_up_error(
@@ -467,7 +445,6 @@ impl TuiApp {
 
                     self.managed_models.replace_catalog(next_managed_models);
                     self.commit_lua_runtime_config(next_runtime);
-                    self.startup_auth_error = auth_error;
                     self.conversation.install_startup_runtime(&self.core.config);
                     self.workspace.refresh(std::path::Path::new(
                         &self.core.config.settings.worktree_root,

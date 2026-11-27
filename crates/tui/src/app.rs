@@ -230,7 +230,6 @@ pub struct QuitExit {
 }
 
 pub struct TuiAppOptions {
-    pub startup_auth_error: Option<String>,
     pub app_events: Option<(
         tokio::sync::mpsc::UnboundedSender<AppEvent>,
         tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
@@ -248,7 +247,6 @@ pub struct TuiAppOptions {
 impl Default for TuiAppOptions {
     fn default() -> Self {
         Self {
-            startup_auth_error: None,
             app_events: None,
             managed_models: None,
             skills: None,
@@ -371,7 +369,6 @@ pub struct TuiApp {
     pub(crate) busy_stack: BusyStack,
     /// API base endpoint-shape warnings already surfaced this session.
     pub(crate) api_base_normalization_warnings: HashSet<String>,
-    startup_auth_error: Option<String>,
     startup_selections: smelt_core::RuntimeSelections,
     /// Trust state for `<cwd>/.smelt/`; surfaced as a startup toast then dropped.
     pub(crate) project_trust: Option<smelt_core::trust::TrustState>,
@@ -557,6 +554,7 @@ pub(crate) enum NotificationOperation {
     SessionLoad,
     SessionPersistence(String),
     TurnStart,
+    ModelCredentials,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1963,7 +1961,6 @@ impl TuiApp {
     ) -> Self {
         lua.core_shared().set_clock(Arc::clone(&clock));
         let TuiAppOptions {
-            startup_auth_error,
             startup_selections,
             app_events,
             managed_models,
@@ -2230,7 +2227,6 @@ impl TuiApp {
             managed_models,
             busy_stack: BusyStack::default(),
             api_base_normalization_warnings: HashSet::new(),
-            startup_auth_error,
             startup_selections,
             project_trust: Some(project_trust),
             app_focus: AppFocus::Prompt,
@@ -3787,8 +3783,14 @@ impl TuiApp {
             self.transcript_win_mut().follow_tail();
         }
         if agent_session {
-            if let Some(message) = self.startup_auth_error.take() {
-                self.notify_workspace_error_sticky(message);
+            let startup_auth_error = self.core.config.active_model().and_then(|model| {
+                smelt_core::credentials::auth_error(model, self.managed_models.catalog())
+            });
+            if let Some(message) = startup_auth_error {
+                self.notify_operation_error_sticky(
+                    NotificationOperation::ModelCredentials,
+                    message,
+                );
             }
             self.warn_if_api_base_normalized();
 
