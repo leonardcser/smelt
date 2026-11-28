@@ -115,26 +115,30 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
+    host.fn_(
         "supports_input",
         "Return whether the active model supports the named input modality, for example `image` or `pdf`.",
         &["modality"],
         |_, modality: String| -> LuaResult<Option<bool>> {
             let want = modality.to_ascii_lowercase();
-            Ok(crate::lua::try_with_runtime_host(|host| host.active_model())
-                .flatten()
-                .map(|active| has_modality(&resolved_input_modalities(&active), &want)))
+            Ok(
+                smelt_core::host::try_with_core(|core| core.config.active_model().cloned())
+                    .flatten()
+                    .map(|active| has_modality(&resolved_input_modalities(&active), &want)),
+            )
         },
     )?;
 
-    m.fn_(
+    host.fn_(
         "capabilities",
         "Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {
-            let Some((active, runtime_context_window)) = crate::lua::try_with_runtime_host(|host| {
-                host.active_model()
-                    .map(|active| (active, host.context_window()))
+            let Some((active, runtime_context_window)) = smelt_core::host::try_with_core(|core| {
+                core.config
+                    .active_model()
+                    .cloned()
+                    .map(|active| (active, core.config.context_window))
             })
             .flatten()
             else {

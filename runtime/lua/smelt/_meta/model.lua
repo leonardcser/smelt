@@ -8,6 +8,7 @@
 ---@class smelt.model
 local model = {}
 
+--- Tier: Host - Available in every runtime, including headless mode.
 --- Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.
 ---@type fun(): table?
 model.capabilities = nil
@@ -41,6 +42,7 @@ model.set = nil
 ---@type fun(): table
 model.status = nil
 
+--- Tier: Host - Available in every runtime, including headless mode.
 --- Return whether the active model supports the named input modality, for example `image` or `pdf`.
 ---@type fun(modality: string): boolean?
 model.supports_input = nil
