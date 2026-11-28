@@ -9463,8 +9463,11 @@ fn read_sandbox_bash_writes_temp_files_and_explains_blocked_writes() {
     assert_eq!(content.trim(), "ok");
 
     // Outside the temp directories, so the read sandbox blocks the write.
-    let outside = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
-        .expect("create directory outside temp");
+    let Some(outside) = smelt_test_support::tempdir_outside(&smelt_core::permissions::temp_dirs())
+    else {
+        eprintln!("skipped: no directory outside the temp directories");
+        return;
+    };
     let target = outside.path().join("blocked.txt");
     let command = format!("printf x > '{}'", target.display());
     let (content, is_error) = run(&mut app, "blocked", &command);
@@ -9496,8 +9499,11 @@ fn sandboxed_bash_cannot_see_protected_paths_or_credentials_until_full_access() 
         return;
     }
     // Outside the temp directories, which are always "allow".
-    let home = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
-        .expect("create directory outside temp");
+    let Some(home) = smelt_test_support::tempdir_outside(&smelt_core::permissions::temp_dirs())
+    else {
+        eprintln!("skipped: no directory outside the temp directories");
+        return;
+    };
     let secrets = home.path().join("secrets");
     std::fs::create_dir(&secrets).unwrap();
     std::fs::write(secrets.join("token"), "hunter2").unwrap();
@@ -9573,8 +9579,11 @@ fn plugin_tool_commands_run_in_the_sandbox_of_their_call() {
         return;
     }
     // Outside the temp directories, which are always "allow".
-    let home = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
-        .expect("create directory outside temp");
+    let Some(home) = smelt_test_support::tempdir_outside(&smelt_core::permissions::temp_dirs())
+    else {
+        eprintln!("skipped: no directory outside the temp directories");
+        return;
+    };
     let secret = home.path().join("token");
     std::fs::write(&secret, "hunter2").unwrap();
     let written = home.path().join("written");

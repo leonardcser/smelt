@@ -72,9 +72,28 @@ impl Drop for ProcessEnvironmentGuard {
     }
 }
 
+/// A fresh directory outside every path in `temp_dirs`, for tests whose
+/// permission or sandbox rules treat temp directories differently. It is in
+/// the workspace `target` directory, or in `$HOME` when the checkout itself is
+/// in a temp directory. `None` when neither is outside them.
+pub fn tempdir_outside(temp_dirs: &[PathBuf]) -> Option<tempfile::TempDir> {
+    let temp_dirs: Vec<PathBuf> = temp_dirs
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    let target = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    [Some(target), home]
+        .into_iter()
+        .flatten()
+        .filter_map(|candidate| candidate.canonicalize().ok())
+        .find(|candidate| !temp_dirs.iter().any(|temp| candidate.starts_with(temp)))
+        .and_then(|parent| tempfile::tempdir_in(parent).ok())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ProcessEnvironmentGuard;
+    use super::{tempdir_outside, ProcessEnvironmentGuard};
 
     #[test]
     fn restores_variables_and_current_directory() {
@@ -94,5 +113,20 @@ mod tests {
         assert_eq!(std::env::var_os(NAME), original_value);
         assert_eq!(std::env::current_dir().unwrap(), original_cwd);
         assert_eq!(std::env::var_os("PWD"), original_pwd);
+    }
+
+    #[test]
+    fn tempdir_outside_avoids_the_given_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = tempdir_outside(&[temp.path().to_path_buf()]).unwrap();
+        assert!(!dir.path().starts_with(temp.path()));
+
+        let target = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let everywhere: Vec<_> = [Some(target.to_path_buf()), home]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(tempdir_outside(&everywhere).is_none());
     }
 }

@@ -536,7 +536,7 @@ const GLOB_OPTIONS: glob::MatchOptions = glob::MatchOptions {
 /// `read` access: heredocs, `mktemp`, `sort` and compilers need them. On
 /// macOS this adds the per-user temp and cache directories, which clang and
 /// `xcrun` write.
-fn temp_dirs() -> Vec<PathBuf> {
+pub fn temp_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![std::env::temp_dir(), PathBuf::from("/tmp")];
     dirs.extend(platform_temp_dirs());
     dirs
@@ -786,8 +786,10 @@ mod tests {
     #[test]
     fn glob_rules_hide_their_matches_in_the_project() {
         // Outside the temp directories, which are always "allow".
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        let workspace = tempfile::tempdir_in(target).unwrap();
+        let Some(workspace) = smelt_test_support::tempdir_outside(&temp_dirs()) else {
+            eprintln!("skipped: no directory outside the temp directories");
+            return;
+        };
         let ws = workspace.path().canonicalize().unwrap();
         std::fs::create_dir_all(ws.join("app")).unwrap();
         std::fs::create_dir_all(ws.join("node_modules/pkg")).unwrap();

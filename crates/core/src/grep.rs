@@ -263,8 +263,11 @@ mod tests {
             return;
         }
         // Outside the temp directories, which are always "allow".
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        let workspace = tempfile::tempdir_in(target).unwrap();
+        let Some(workspace) = smelt_test_support::tempdir_outside(&crate::permissions::temp_dirs())
+        else {
+            eprintln!("skipped: no directory outside the temp directories");
+            return;
+        };
         let ws = workspace.path().canonicalize().unwrap();
         std::fs::create_dir_all(ws.join("secrets")).unwrap();
         std::fs::create_dir_all(ws.join("app")).unwrap();

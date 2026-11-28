@@ -326,8 +326,11 @@ fn permission_policy_resolves_tool_access_per_mode() {
 fn path_rules_apply_in_every_mode_and_per_mode_layers_override_them() {
     let rt = fresh();
     // Outside the temp directories, which are always "allow".
-    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let home = tempfile::tempdir_in(target).unwrap();
+    let Some(home) = smelt_test_support::tempdir_outside(&smelt_core::permissions::temp_dirs())
+    else {
+        eprintln!("skipped: no directory outside the temp directories");
+        return;
+    };
     let home_path = home.path().to_str().unwrap().replace('\\', "/");
     rt.lua
         .load(format!(

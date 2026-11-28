@@ -1978,8 +1978,11 @@ fn approving_a_path_for_the_session_covers_later_calls_beneath_it() {
     .expect("register path tool");
     let _ = app.drain_engine_sends();
     // Outside the temp directories, which are always "allow".
-    let outside = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
-        .expect("create directory outside temp");
+    let Some(outside) = smelt_test_support::tempdir_outside(&smelt_core::permissions::temp_dirs())
+    else {
+        eprintln!("skipped: no directory outside the temp directories");
+        return;
+    };
     let args = |name: &str| {
         std::collections::HashMap::from([(
             "path".to_string(),

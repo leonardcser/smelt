@@ -3059,6 +3059,9 @@ dependencies = [
 [[package]]
 name = "smelt-test-support"
 version = "0.0.0-dev"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "smelt-text"
