@@ -1869,7 +1869,8 @@ struct TreeEvents {
     watch: TreeWatch,
     /// Whether each directory is one Git ignores, by path. Set when the watch
     /// covers the whole tree, so the events of ignored directories arrive and
-    /// are dropped here; a watch per directory never covers them.
+    /// are dropped here; a watch per directory never covers them. Removed
+    /// directories are forgotten.
     ignored_dirs: Option<HashMap<PathBuf, bool>>,
 }
 
@@ -1887,14 +1888,23 @@ impl TreeEvents {
             EventKind::Access(_) | EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {
                 return false;
             }
+            EventKind::Remove(_) => {
+                if let Some(ignored_dirs) = &mut self.ignored_dirs {
+                    for path in &event.paths {
+                        ignored_dirs.remove(path);
+                    }
+                }
+            }
             _ => {}
         }
         // A changed ignore file changes which files the index holds, and
-        // which directories are ignored.
+        // which directories are ignored. Git reads no ignore files in noisy
+        // or ignored directories.
         let ignore_changed = self.watch.git_ignore
             && event.paths.iter().any(|path| {
-                path.file_name().is_some_and(|name| name == ".gitignore")
-                    || path.ends_with(".git/info/exclude")
+                path.ends_with(".git/info/exclude")
+                    || (path.file_name().is_some_and(|name| name == ".gitignore")
+                        && self.relevant_path(path))
             });
         if ignore_changed {
             if let Some(ignored_dirs) = &mut self.ignored_dirs {
@@ -1914,11 +1924,21 @@ impl TreeEvents {
         let Some(ignored_dirs) = &mut self.ignored_dirs else {
             return true;
         };
-        !path
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| *dir != self.root && dir.starts_with(&self.root))
-            .any(|dir| is_ignored_dir(self.watch, ignored_dirs, dir))
+        let Ok(relative) = path.strip_prefix(&self.root) else {
+            return true;
+        };
+        // Check from the root down, so the first ignored directory ends the
+        // check before anything below it is looked up.
+        let mut dirs = relative.components();
+        dirs.next_back();
+        let mut dir = self.root.clone();
+        for component in dirs {
+            dir.push(component);
+            if is_ignored_dir(self.watch, ignored_dirs, &dir) {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -2286,7 +2306,13 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         let mut events = TreeEvents::new(root.clone(), TreeWatch { git_ignore: true }, true);
         assert!(!events.relevant(&created(root.join("results/run/log.txt"))));
+        // The ignored directory ends the lookup before its subdirectories.
+        let known = events.ignored_dirs.as_ref().unwrap();
+        assert!(!known.contains_key(&root.join("results/run")));
         assert!(events.relevant(&created(root.join("src/main.rs"))));
+        // Git reads no ignore files in ignored or noisy directories.
+        assert!(!events.relevant(&created(root.join("results/.gitignore"))));
+        assert!(!events.relevant(&created(root.join("target/.gitignore"))));
         // The files of a removed directory still change the index.
         assert!(events.relevant(&created(root.join("gone/main.rs"))));
 
@@ -2299,6 +2325,15 @@ mod tests {
         std::fs::write(&exclude, "results/\n").unwrap();
         assert!(events.relevant(&created(exclude)));
         assert!(!events.relevant(&created(root.join("results/run/log.txt"))));
+
+        // Removed directories are forgotten.
+        std::fs::remove_dir_all(root.join("results")).unwrap();
+        events.relevant(&notify::Event {
+            kind: EventKind::Remove(notify::event::RemoveKind::Folder),
+            paths: vec![root.join("results")],
+            attrs: Default::default(),
+        });
+        assert!(events.ignored_dirs.unwrap().is_empty());
     }
 
     #[test]
