@@ -146,26 +146,25 @@ fn anthropic_image_source(url: &str) -> serde_json::Value {
     serde_json::json!({"type": "url", "url": url})
 }
 
+/// The API rejects text blocks that hold only whitespace, so they are left out.
+fn anthropic_text_block(text: &str) -> Option<serde_json::Value> {
+    (!text.trim().is_empty()).then(|| serde_json::json!({"type": "text", "text": text}))
+}
+
 fn anthropic_content_blocks(content: Option<&protocol::Content>) -> Vec<serde_json::Value> {
     match content {
-        Some(protocol::Content::Text(text)) => vec![serde_json::json!({
-            "type": "text",
-            "text": text,
-        })],
+        Some(protocol::Content::Text(text)) => anthropic_text_block(text).into_iter().collect(),
         Some(protocol::Content::Parts(parts)) => parts
             .iter()
-            .map(|part| match part {
-                protocol::ContentPart::Text { text } => serde_json::json!({
-                    "type": "text",
-                    "text": text,
-                }),
-                protocol::ContentPart::ImageUrl { url, .. } => serde_json::json!({
+            .filter_map(|part| match part {
+                protocol::ContentPart::Text { text } => anthropic_text_block(text),
+                protocol::ContentPart::ImageUrl { url, .. } => Some(serde_json::json!({
                     "type": "image",
                     "source": anthropic_image_source(url),
-                }),
+                })),
             })
             .collect(),
-        None => vec![serde_json::json!({"type": "text", "text": ""})],
+        None => Vec::new(),
     }
 }
 
@@ -192,10 +191,11 @@ fn anthropic_tool_result_content(m: &Message) -> serde_json::Value {
             ));
         }
     };
-    serde_json::json!([
-        {"type": "text", "text": output},
-        anthropic_file_attachment_block(attachment),
-    ])
+    let blocks: Vec<serde_json::Value> = anthropic_text_block(output)
+        .into_iter()
+        .chain([anthropic_file_attachment_block(attachment)])
+        .collect();
+    serde_json::Value::Array(blocks)
 }
 
 pub fn build_body(
@@ -223,10 +223,11 @@ pub fn build_body(
                 }
             }
             Role::User => {
-                content.push(serde_json::json!({
-                    "role": "user",
-                    "content": anthropic_content_blocks(m.content.as_ref()),
-                }));
+                let blocks = anthropic_content_blocks(m.content.as_ref());
+                if blocks.is_empty() {
+                    continue;
+                }
+                content.push(serde_json::json!({"role": "user", "content": blocks}));
                 last_user_idx = Some(content.len() - 1);
             }
             Role::Assistant => {
@@ -242,11 +243,12 @@ pub fn build_body(
                         }
                     }
                 }
-                if let Some(c) = &m.content {
-                    message_content.push(serde_json::json!({
-                        "type": "text",
-                        "text": c.as_text(),
-                    }));
+                if let Some(block) = m
+                    .content
+                    .as_ref()
+                    .and_then(|c| anthropic_text_block(c.as_text()))
+                {
+                    message_content.push(block);
                 }
                 if let Some(tcs) = &m.tool_calls {
                     for tc in tcs {
@@ -259,11 +261,13 @@ pub fn build_body(
                         }));
                     }
                 }
-                let message = serde_json::json!({
+                if message_content.is_empty() {
+                    continue;
+                }
+                content.push(serde_json::json!({
                     "role": "assistant",
                     "content": message_content,
-                });
-                content.push(message);
+                }));
             }
             Role::Tool => {
                 content.push(serde_json::json!({
@@ -1433,6 +1437,42 @@ mod tests {
         assert_eq!(messages[1]["content"][0]["type"], "thinking");
         assert_eq!(messages[1]["content"][1]["type"], "tool_use");
         assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+    }
+
+    #[test]
+    fn build_body_leaves_out_whitespace_only_text_blocks() {
+        let call = ToolCall::new(
+            "call_1".into(),
+            FunctionCall {
+                name: "bash".into(),
+                arguments: "{}".into(),
+            },
+        );
+        let assistant = Message::assistant_with_reasoning(
+            Some(protocol::Content::text("\n\n")),
+            None,
+            None,
+            Some(vec![call]),
+        );
+        let body = build_body(
+            &[
+                user("run it"),
+                assistant,
+                tool_msg(Some("call_1"), "done"),
+                user("  "),
+            ],
+            &[],
+            "claude-sonnet-4-5",
+            ReasoningEffort::Off,
+            &cfg(),
+            &CacheConfig::default(),
+        );
+
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        let blocks = messages[1]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "tool_use");
     }
 
     #[test]
