@@ -47,13 +47,6 @@ impl BackendKind {
             .is_some_and(ProviderKind::supports_mid_turn_reasoning_changes)
     }
 
-    pub fn supports_image_tool_results(self) -> bool {
-        match self {
-            Self::Http(kind) => kind.descriptor().supports_image_tool_results(),
-            Self::ClaudeCode => true,
-        }
-    }
-
     pub fn supports_pdf_tool_results(self) -> bool {
         self.http()
             .is_some_and(|kind| kind.descriptor().supports_pdf_tool_results())
@@ -246,13 +239,6 @@ pub struct ProviderDescriptor {
 }
 
 impl ProviderDescriptor {
-    pub fn supports_image_tool_results(self) -> bool {
-        matches!(
-            self.wire_api,
-            WireApi::OpenAiResponses | WireApi::AnthropicMessages
-        )
-    }
-
     pub fn supports_pdf_tool_results(self) -> bool {
         self.wire_api == WireApi::AnthropicMessages
     }
@@ -339,7 +325,6 @@ mod tests {
             BackendKind::ClaudeCode
         );
         assert!(BackendKind::ClaudeCode.http().is_none());
-        assert!(BackendKind::ClaudeCode.supports_image_tool_results());
         assert!(!BackendKind::ClaudeCode.supports_pdf_tool_results());
         assert!(!BackendKind::ClaudeCode.supports_mid_turn_reasoning_changes());
     }
@@ -406,15 +391,12 @@ mod tests {
     #[test]
     fn descriptor_reports_wire_tool_result_capabilities() {
         let codex = ProviderKind::Codex.descriptor();
-        assert!(codex.supports_image_tool_results());
         assert!(!codex.supports_pdf_tool_results());
 
         let anthropic = ProviderKind::Anthropic.descriptor();
-        assert!(anthropic.supports_image_tool_results());
         assert!(anthropic.supports_pdf_tool_results());
 
         let compatible = ProviderKind::OpenAiCompatible.descriptor();
-        assert!(!compatible.supports_image_tool_results());
         assert!(!compatible.supports_pdf_tool_results());
     }
 }

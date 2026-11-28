@@ -793,7 +793,7 @@ impl Sim {
                     is_error: outcome % 2 == 1,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 });
             }
         }

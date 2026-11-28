@@ -3375,13 +3375,13 @@ mod tests {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
             } => {
                 assert_eq!(content, "hi world");
                 assert!(!is_error);
                 assert!(metadata.is_none());
                 assert!(display_content.is_empty());
-                assert!(attachment.is_none());
+                assert!(attachments.is_empty());
             }
             ToolExecResult::Pending => panic!("expected immediate"),
         }
@@ -3435,7 +3435,7 @@ mod tests {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
             } => {
                 assert_eq!(invocation.request_id, 7);
                 assert_eq!(call_id, "c9");
@@ -3443,7 +3443,7 @@ mod tests {
                 assert!(!*is_error);
                 assert!(metadata.is_none());
                 assert!(display_content.is_empty());
-                assert!(attachment.is_none());
+                assert!(attachments.is_empty());
             }
             _ => unreachable!(),
         }

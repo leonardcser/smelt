@@ -1,5 +1,26 @@
 use protocol::{ModelCatalogMetadata, ModelConfig, ReasoningEffort};
 
+/// The input modalities a model takes: the configured ones plus the model
+/// catalog's, `text` when neither knows. `catalog_name` is the name the
+/// catalog knows the model by.
+pub fn resolved_input_modalities(
+    config: &ModelConfig,
+    provider_type: &str,
+    api_base: &str,
+    catalog_name: &str,
+) -> Vec<String> {
+    let mut values = config.input_modalities.clone().unwrap_or_default();
+    values.extend(
+        crate::catalog::input_modalities(provider_type, api_base, catalog_name).unwrap_or_default(),
+    );
+    if values.is_empty() {
+        values.push("text".to_string());
+    }
+    values.sort();
+    values.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    values
+}
+
 /// Explicit configuration takes precedence over provider metadata and built-ins.
 /// An empty list means unknown, not that every known effort is available.
 pub fn reasoning_catalog(

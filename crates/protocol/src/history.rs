@@ -1313,22 +1313,20 @@ pub fn history_from_messages(messages: Vec<Message>) -> Vec<HistoryItem> {
                 let calls: Vec<ToolCall> = m.tool_calls.clone().unwrap_or_default();
                 // Collect Role::Tool messages directly following this
                 // assistant. Pair by call_id.
-                let mut results_by_id: std::collections::HashMap<
-                    String,
-                    (String, bool, Option<serde_json::Value>),
-                > = std::collections::HashMap::new();
+                let mut results_by_id: std::collections::HashMap<String, ToolOutcome> =
+                    std::collections::HashMap::new();
                 let mut j = i + 1;
                 while j < messages.len() && matches!(messages[j].role, Role::Tool) {
-                    if let (Some(id), Some(content)) = (
-                        messages[j].tool_call_id.clone(),
-                        messages[j].content.clone(),
-                    ) {
+                    let message = &messages[j];
+                    if let (Some(id), Some(content)) = (&message.tool_call_id, &message.content) {
                         results_by_id.insert(
-                            id,
-                            (
+                            id.clone(),
+                            ToolOutcome::from_parts(
                                 content.as_text().to_string(),
-                                messages[j].is_error,
-                                messages[j].tool_metadata.clone(),
+                                message.is_error,
+                                message.tool_metadata.clone(),
+                                Vec::new(),
+                                message.attachments.clone(),
                             ),
                         );
                     }
@@ -1337,19 +1335,18 @@ pub fn history_from_messages(messages: Vec<Message>) -> Vec<HistoryItem> {
                 let invocations = calls
                     .into_iter()
                     .map(|tc| {
-                        let (content, is_error, metadata) =
-                            results_by_id.remove(&tc.id).unwrap_or_else(|| {
-                                (
-                                    "interrupted (resumed): no recorded tool result".into(),
-                                    true,
-                                    None,
-                                )
-                            });
+                        let result = results_by_id.remove(&tc.id).unwrap_or_else(|| {
+                            ToolOutcome::new(
+                                "interrupted (resumed): no recorded tool result".into(),
+                                true,
+                                None,
+                            )
+                        });
                         ToolInvocation {
                             call_id: tc.id,
                             name: tc.function.name,
                             arguments: tc.function.arguments,
-                            result: ToolOutcome::new(content, is_error, metadata),
+                            result,
                             elapsed_ms: None,
                             called_at_ms: None,
                             provider: None,
@@ -1414,12 +1411,15 @@ pub fn history_to_messages(items: &[HistoryItem]) -> Vec<Message> {
                     tool_calls,
                 ));
                 for inv in &turn.invocations {
-                    out.push(Message::tool_with_metadata(
-                        inv.call_id.clone(),
-                        inv.result.content.clone(),
-                        inv.result.is_error,
-                        inv.result.provider_metadata(),
-                    ));
+                    out.push(
+                        Message::tool_with_metadata(
+                            inv.call_id.clone(),
+                            inv.result.content.clone(),
+                            inv.result.is_error,
+                            inv.result.metadata.clone(),
+                        )
+                        .with_attachments(inv.result.attachments.clone()),
+                    );
                 }
             }
         }
@@ -1663,15 +1663,17 @@ mod tests {
             call_id: "call-1".into(),
             name: "f".into(),
             arguments: "{\"x\":1}".into(),
-            result: ToolOutcome::new(
+            result: ToolOutcome::from_parts(
                 "ok".into(),
                 false,
-                Some(serde_json::json!({
-                    "kind": "file_attachment",
-                    "modality": "image",
-                    "mime": "image/png",
-                    "data_url": "data:image/png;base64,aW1hZ2U=",
-                })),
+                Some(serde_json::json!({ "path": "image.png" })),
+                Vec::new(),
+                vec![crate::ToolAttachment::from_base64(
+                    crate::ToolAttachmentModality::Image,
+                    "image/png",
+                    "aW1hZ2U=",
+                    None,
+                )],
             ),
             elapsed_ms: None,
             called_at_ms: None,

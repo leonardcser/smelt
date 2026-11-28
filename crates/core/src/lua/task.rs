@@ -136,7 +136,7 @@ pub enum TaskDriveOutput {
         is_error: bool,
         metadata: Option<serde_json::Value>,
         display_content: Vec<protocol::ToolDisplayContent>,
-        attachment: Option<Box<protocol::ToolAttachment>>,
+        attachments: Vec<protocol::ToolAttachment>,
     },
     NotifyError(String),
 }
@@ -519,7 +519,7 @@ pub(crate) fn step_task_owned(
                             is_error: result.is_error,
                             metadata: result.metadata,
                             display_content: result.display_content,
-                            attachment: result.attachment.map(Box::new),
+                            attachments: result.attachments,
                         }),
                         Err(error) => emit_task_failure(
                             &task,
@@ -715,7 +715,7 @@ fn fail_completion(completion: &TaskCompletion, msg: &str, outputs: &mut Vec<Tas
             is_error: true,
             metadata: None,
             display_content: Vec::new(),
-            attachment: None,
+            attachments: Vec::new(),
         });
     }
 }
@@ -772,7 +772,7 @@ fn coerce_tool_result(lua: &Lua, value: &LuaValue) -> LuaResult<crate::lua::LuaT
             is_error: false,
             metadata: None,
             display_content: Vec::new(),
-            attachment: None,
+            attachments: Vec::new(),
         }),
         LuaValue::Table(result) => crate::lua::tool_result_from_lua_table(lua, result),
         LuaValue::Nil => Ok(crate::lua::LuaToolResultParts {
@@ -780,14 +780,14 @@ fn coerce_tool_result(lua: &Lua, value: &LuaValue) -> LuaResult<crate::lua::LuaT
             is_error: false,
             metadata: None,
             display_content: Vec::new(),
-            attachment: None,
+            attachments: Vec::new(),
         }),
         other => Ok(crate::lua::LuaToolResultParts {
             content: format!("tool returned non-string value: {}", other.type_name()),
             is_error: true,
             metadata: None,
             display_content: Vec::new(),
-            attachment: None,
+            attachments: Vec::new(),
         }),
     }
 }
@@ -1112,7 +1112,7 @@ mod tests {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
             } => {
                 assert_eq!(invocation.request_id, 7);
                 assert_eq!(call_id, "c1");
@@ -1120,7 +1120,7 @@ mod tests {
                 assert!(!*is_error);
                 assert!(metadata.is_none());
                 assert!(display_content.is_empty());
-                assert!(attachment.is_none());
+                assert!(attachments.is_empty());
             }
             _ => panic!("expected ToolComplete"),
         }
@@ -1305,12 +1305,12 @@ mod tests {
     }
 
     #[test]
-    fn attachment_payload_bypasses_generic_metadata_budget() {
+    fn tool_result_attachments_bypass_the_metadata_budget() {
         let lua = lua_with_sleep();
         let mut runtime = LuaTaskRuntime::new();
         let function: mlua::Function = lua
             .load(format!(
-                "function() return {{ content = 'attached', metadata = {{ kind = 'file_attachment', modality = 'image', mime = 'image/png', data_url = 'data:image/png;base64,' .. string.rep('a', {}) }} }} end",
+                "function() return {{ content = 'attached', metadata = {{ path = 'image.png' }}, attachments = {{ {{ modality = 'image', mime = 'image/png', data_url = 'data:image/png;base64,' .. string.rep('a', {}) }} }} }} end",
                 protocol::TOOL_METADATA_MAX_BYTES * 2
             ))
             .eval()
@@ -1330,7 +1330,7 @@ mod tests {
         let output = runtime.drive(&lua, Instant::now());
         let TaskDriveOutput::ToolComplete {
             metadata,
-            attachment,
+            attachments,
             is_error,
             ..
         } = &output[0]
@@ -1338,9 +1338,9 @@ mod tests {
             panic!("expected tool completion");
         };
         assert!(!is_error);
-        assert!(metadata.as_ref().unwrap().get("data_url").is_none());
+        assert_eq!(metadata, &Some(serde_json::json!({ "path": "image.png" })));
         assert_eq!(
-            attachment.as_ref().unwrap().data_url.len(),
+            attachments[0].data_url().len(),
             "data:image/png;base64,".len() + protocol::TOOL_METADATA_MAX_BYTES * 2
         );
     }

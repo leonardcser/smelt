@@ -67,7 +67,8 @@ pub struct ModelConfig {
     pub default_reasoning_effort: Option<ReasoningEffort>,
     /// Whether metadata says this model supports accelerated inference.
     pub supports_fast_mode: Option<bool>,
-    /// Input modalities supported by this model, such as `text`, `image`, and `pdf`.
+    /// Input modalities the model takes, such as `text`, `image`, and `pdf`.
+    /// In a [`ModelTarget`], the configured ones plus the model catalog's.
     pub input_modalities: Option<Vec<String>>,
 }
 

@@ -2907,7 +2907,7 @@ impl LuaRuntime {
                     is_error: true,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 };
             };
             match self
@@ -2921,7 +2921,7 @@ impl LuaRuntime {
                         is_error: true,
                         metadata: None,
                         display_content: Vec::new(),
-                        attachment: None,
+                        attachments: Vec::new(),
                     };
                 }
             }
@@ -2935,7 +2935,7 @@ impl LuaRuntime {
                     is_error: true,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 };
             }
         };
@@ -2954,7 +2954,7 @@ impl LuaRuntime {
                     is_error: true,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 };
             }
         }
@@ -2974,7 +2974,7 @@ impl LuaRuntime {
                     is_error: true,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 };
             }
         };
@@ -2988,7 +2988,7 @@ impl LuaRuntime {
                 is_error: true,
                 metadata: None,
                 display_content: Vec::new(),
-                attachment: None,
+                attachments: Vec::new(),
             };
         }
         let mut initial = mlua::MultiValue::new();
@@ -3010,7 +3010,7 @@ impl LuaRuntime {
                         is_error: true,
                         metadata: None,
                         display_content: Vec::new(),
-                        attachment: None,
+                        attachments: Vec::new(),
                     };
                 }
             };
@@ -3032,7 +3032,7 @@ impl LuaRuntime {
                         is_error: true,
                         metadata: None,
                         display_content: Vec::new(),
-                        attachment: None,
+                        attachments: Vec::new(),
                     };
                 }
             };
@@ -3051,7 +3051,7 @@ impl LuaRuntime {
                     is_error: true,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 };
             }
         }
@@ -3066,14 +3066,14 @@ impl LuaRuntime {
                     is_error,
                     metadata,
                     display_content,
-                    attachment,
+                    attachments,
                 } if completed_invocation == invocation && cid == call_id => {
                     immediate = Some(LuaToolResultParts {
                         content,
                         is_error,
                         metadata,
                         display_content,
-                        attachment: attachment.map(|attachment| *attachment),
+                        attachments,
                     });
                 }
                 TaskDriveOutput::ToolComplete { .. } | TaskDriveOutput::ToolEvaluated { .. } => {}
@@ -3089,13 +3089,13 @@ impl LuaRuntime {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
             }) => ToolExecResult::Immediate {
                 content,
                 is_error,
                 metadata,
                 display_content,
-                attachment: attachment.map(Box::new),
+                attachments,
             },
             None => ToolExecResult::Pending,
         }

@@ -383,14 +383,7 @@ impl ResolvedModel {
 
     /// Construct a dispatch-ready target after the caller resolves its key env.
     pub fn target(&self, api_key: String) -> protocol::ModelTarget {
-        protocol::ModelTarget {
-            model: self.model_name.clone(),
-            api_base: self.api_base.clone(),
-            api_key,
-            provider_type: self.provider_type.clone(),
-            provider: self.provider_name.clone(),
-            config: self.config.clone(),
-        }
+        crate::runtime_state::ActiveModel::from_resolved(self).target(api_key)
     }
 }
 

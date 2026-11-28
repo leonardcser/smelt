@@ -51,3 +51,13 @@ finished process from it, and drops it for other blocks.
 
 Remove the aliases and mappings once sessions written before deliveries no
 longer need to load.
+
+## `tool-outcome-single-attachment`
+
+A tool result once held at most one model-facing attachment in `attachment`.
+It now holds a list in `attachments`. Sessions saved before keep the
+`attachment` field in stored tool outcomes. `RawToolOutcome` in
+`crates/protocol/src/message.rs` reads it as a one-item list.
+
+Remove the field once sessions written before attachment lists no longer need
+to load.

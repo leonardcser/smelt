@@ -1,7 +1,7 @@
 use crate::sse;
 use crate::{
     collect_indexed_tool_calls, non_empty, non_empty_blocks, parse_claude_model_version,
-    tool::{tool_result_attachment, unsupported_attachment_note},
+    tool::{tool_result_media, ToolResultMedia},
     CacheConfig, CancellationToken, ClaudeModelFamily, CompletedReasoningPart, ModelConfig,
     ParsedResponse, ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent,
     ToolDefinition,
@@ -169,31 +169,33 @@ fn anthropic_content_blocks(content: Option<&protocol::Content>) -> Vec<serde_js
 }
 
 fn anthropic_file_attachment_block(attachment: ToolAttachment) -> serde_json::Value {
-    let block_type = match attachment.modality {
+    let block_type = match attachment.modality() {
         ToolAttachmentModality::Image => "image",
         ToolAttachmentModality::Pdf => "document",
     };
     serde_json::json!({
         "type": block_type,
-        "source": anthropic_image_source(&attachment.data_url),
+        "source": {
+            "type": "base64",
+            "media_type": attachment.mime(),
+            "data": attachment.base64_data(),
+        },
     })
 }
 
-fn anthropic_tool_result_content(m: &Message) -> serde_json::Value {
-    let output = m.content.as_ref().map(|c| c.as_text()).unwrap_or_default();
-    let attachment = match tool_result_attachment(m) {
-        Ok(Some(attachment)) => attachment,
-        Ok(None) => return serde_json::Value::String(output.to_string()),
-        Err(err) => {
-            return serde_json::Value::String(format!(
-                "{output}\n\n[{}]",
-                unsupported_attachment_note(&err)
-            ));
-        }
-    };
-    let blocks: Vec<serde_json::Value> = anthropic_text_block(output)
+/// Tool results take images and PDF documents.
+const TOOL_RESULT_MODALITIES: &[ToolAttachmentModality] =
+    &[ToolAttachmentModality::Image, ToolAttachmentModality::Pdf];
+
+fn anthropic_tool_result_content(m: &Message, config: &ModelConfig) -> serde_json::Value {
+    let ToolResultMedia { text, attachments } =
+        tool_result_media(m, config, TOOL_RESULT_MODALITIES);
+    if attachments.is_empty() {
+        return serde_json::Value::String(text);
+    }
+    let blocks: Vec<serde_json::Value> = anthropic_text_block(&text)
         .into_iter()
-        .chain([anthropic_file_attachment_block(attachment)])
+        .chain(attachments.into_iter().map(anthropic_file_attachment_block))
         .collect();
     serde_json::Value::Array(blocks)
 }
@@ -275,7 +277,7 @@ pub fn build_body(
                     "content": [{
                         "type": "tool_result",
                         "tool_use_id": m.tool_call_id.as_deref().unwrap_or(""),
-                        "content": anthropic_tool_result_content(m),
+                        "content": anthropic_tool_result_content(m, config),
                     }],
                 }));
             }
@@ -925,6 +927,13 @@ mod tests {
         ModelConfig::default()
     }
 
+    fn media_cfg() -> ModelConfig {
+        ModelConfig {
+            input_modalities: Some(vec!["text".into(), "image".into(), "pdf".into()]),
+            ..ModelConfig::default()
+        }
+    }
+
     fn message(role: Role, content: Option<Content>) -> Message {
         Message {
             role,
@@ -935,6 +944,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -960,6 +970,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -973,6 +984,7 @@ mod tests {
             tool_call_id: call_id.map(String::from),
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -1073,19 +1085,15 @@ mod tests {
 
     #[test]
     fn build_body_serializes_captured_tool_result_image() {
-        let tool = Message::tool_with_metadata(
-            "toolu_1".into(),
-            "image file attached",
-            false,
-            Some(json!({
-                "kind": "file_attachment",
-                "modality": "image",
-                "path": "/path/that/no/longer/exists.png",
-                "mime": "image/png",
-                "data_url": "data:image/png;base64,iVBORw0KGgppbWFnZS1ieXRlcw==",
-                "label": "tiny.png"
-            })),
-        );
+        let tool =
+            Message::tool("toolu_1".into(), "image file attached", false).with_attachments(vec![
+                ToolAttachment::from_base64(
+                    ToolAttachmentModality::Image,
+                    "image/png",
+                    "iVBORw0KGgppbWFnZS1ieXRlcw==",
+                    Some("tiny.png".into()),
+                ),
+            ]);
         let body = build_body(
             &[
                 assistant_calls(
@@ -1103,7 +1111,7 @@ mod tests {
             &[],
             "m",
             ReasoningEffort::Off,
-            &cfg(),
+            &media_cfg(),
             &CacheConfig::default(),
         );
         let result_content = &body["messages"][1]["content"][0]["content"];
@@ -1115,23 +1123,21 @@ mod tests {
 
     #[test]
     fn build_body_serializes_captured_tool_result_pdf() {
-        let tool = Message::tool_with_metadata(
-            "toolu_1".into(),
-            "pdf file attached",
-            false,
-            Some(json!({
-                "kind": "file_attachment",
-                "modality": "pdf",
-                "mime": "application/pdf",
-                "data_url": "data:application/pdf;base64,JVBERi0xLjQ=",
-            })),
-        );
+        let tool =
+            Message::tool("toolu_1".into(), "pdf file attached", false).with_attachments(vec![
+                ToolAttachment::from_base64(
+                    ToolAttachmentModality::Pdf,
+                    "application/pdf",
+                    "JVBERi0xLjQ=",
+                    None,
+                ),
+            ]);
         let body = build_body(
             &[tool],
             &[],
             "m",
             ReasoningEffort::Off,
-            &cfg(),
+            &media_cfg(),
             &CacheConfig::default(),
         );
 
@@ -1361,6 +1367,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(
             &[msg],
@@ -2132,6 +2139,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(
             &[m],
@@ -2163,6 +2171,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(
             &[m],

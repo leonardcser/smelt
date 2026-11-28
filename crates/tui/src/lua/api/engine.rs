@@ -214,7 +214,7 @@ pub struct LuaAskSpec {
     /// Prior turns. When present, this must be a sequence of full
     /// `protocol::Message`-shaped rows such as `{ role, content?,
     /// reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?,
-    /// is_error?, tool_metadata? }`. Content may be text or multipart content.
+    /// is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content.
     #[lua(default)]
     pub messages: Option<mlua::Table>,
     /// Single-shot question appended as a final user message after `messages`.
@@ -252,7 +252,7 @@ pub struct LuaInheritedAskSpec {
     /// Prior turns. When present, this must be a sequence of full
     /// `protocol::Message`-shaped rows such as `{ role, content?,
     /// reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?,
-    /// is_error?, tool_metadata? }`. Content may be text or multipart content.
+    /// is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content.
     /// When omitted or empty, the live model-visible history is inherited.
     #[lua(default)]
     pub messages: Option<mlua::Table>,

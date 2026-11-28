@@ -27,6 +27,9 @@ pub struct Message {
     /// Structured metadata for tool results. Only meaningful for `Role::Tool`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tool_metadata: Option<serde_json::Value>,
+    /// Files a tool result shows the model. Only meaningful for `Role::Tool`.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub attachments: Vec<ToolAttachment>,
 }
 
 /// Provider-native reasoning block or internal Chat Completions replay metadata.
@@ -60,6 +63,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -73,6 +77,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -99,6 +104,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -121,7 +127,14 @@ impl Message {
             tool_call_id: Some(call_id),
             is_error,
             tool_metadata: metadata,
+            attachments: Vec::new(),
         }
+    }
+
+    /// This tool result with the files it shows the model.
+    pub fn with_attachments(mut self, attachments: Vec<ToolAttachment>) -> Self {
+        self.attachments = attachments;
+        self
     }
 }
 
@@ -148,73 +161,84 @@ pub fn supports_tool_attachment_mime(modality: ToolAttachmentModality, mime: &st
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolAttachment {
-    pub modality: ToolAttachmentModality,
-    pub mime: String,
-    pub data_url: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub label: Option<String>,
-}
-
-impl ToolAttachment {
-    pub fn from_metadata(metadata: &serde_json::Value) -> Option<Self> {
-        let object = metadata.as_object()?;
-        if object.get("kind").and_then(serde_json::Value::as_str) != Some("file_attachment") {
-            return None;
+impl ToolAttachmentModality {
+    /// The input modality name models declare, such as `image`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Pdf => "pdf",
         }
-        let modality = match object.get("modality").and_then(serde_json::Value::as_str)? {
-            "image" => ToolAttachmentModality::Image,
-            "pdf" => ToolAttachmentModality::Pdf,
-            _ => return None,
-        };
-        let mime = object.get("mime")?.as_str()?.to_owned();
-        let data_url = object.get("data_url")?.as_str()?.to_owned();
-        let expected_prefix = format!("data:{mime};base64,");
-        if !data_url.starts_with(&expected_prefix) {
-            return None;
-        }
-        Some(Self {
-            modality,
-            mime,
-            data_url,
-            label: object
-                .get("label")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-        })
     }
 
-    /// Move a valid attachment payload out of generic metadata. The base64 body can be large, so
-    /// this deliberately avoids cloning the metadata value or its `data_url` string.
-    fn take_from_metadata(metadata: &mut Option<serde_json::Value>) -> Option<Self> {
-        let object = metadata.as_mut()?.as_object_mut()?;
-        if object.get("kind").and_then(serde_json::Value::as_str) != Some("file_attachment") {
-            return None;
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "image" => Some(Self::Image),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
         }
-        let modality = match object.get("modality").and_then(serde_json::Value::as_str)? {
-            "image" => ToolAttachmentModality::Image,
-            "pdf" => ToolAttachmentModality::Pdf,
-            _ => return None,
-        };
-        let mime = object.get("mime")?.as_str()?.to_owned();
+    }
+}
+
+/// A file a tool result shows the model, as a base64 data URL. Its data URL
+/// always starts with `data:{mime};base64,`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawToolAttachment")]
+pub struct ToolAttachment {
+    modality: ToolAttachmentModality,
+    mime: String,
+    data_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawToolAttachment {
+    modality: ToolAttachmentModality,
+    mime: String,
+    data_url: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+impl TryFrom<RawToolAttachment> for ToolAttachment {
+    type Error = InvalidToolAttachment;
+
+    fn try_from(raw: RawToolAttachment) -> Result<Self, Self::Error> {
+        Self::new(raw.modality, raw.mime, raw.data_url, raw.label)
+    }
+}
+
+/// A data URL that does not hold base64 data of the attachment's MIME type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidToolAttachment {
+    expected_prefix: String,
+}
+
+impl std::fmt::Display for InvalidToolAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "tool attachment data URL must start with `{}`",
+            self.expected_prefix
+        )
+    }
+}
+
+impl std::error::Error for InvalidToolAttachment {}
+
+impl ToolAttachment {
+    pub fn new(
+        modality: ToolAttachmentModality,
+        mime: impl Into<String>,
+        data_url: String,
+        label: Option<String>,
+    ) -> Result<Self, InvalidToolAttachment> {
+        let mime = mime.into();
         let expected_prefix = format!("data:{mime};base64,");
-        if !object
-            .get("data_url")
-            .and_then(serde_json::Value::as_str)?
-            .starts_with(&expected_prefix)
-        {
-            return None;
+        if !data_url.starts_with(&expected_prefix) {
+            return Err(InvalidToolAttachment { expected_prefix });
         }
-        let label = object
-            .get("label")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let data_url = match object.remove("data_url")? {
-            serde_json::Value::String(data_url) => data_url,
-            _ => return None,
-        };
-        Some(Self {
+        Ok(Self {
             modality,
             mime,
             data_url,
@@ -222,23 +246,51 @@ impl ToolAttachment {
         })
     }
 
-    pub fn is_supported_tool_result(&self) -> bool {
-        supports_tool_attachment_mime(self.modality, &self.mime)
+    /// An attachment of base64 `data` with the given MIME type.
+    pub fn from_base64(
+        modality: ToolAttachmentModality,
+        mime: impl Into<String>,
+        data: &str,
+        label: Option<String>,
+    ) -> Self {
+        let mime = mime.into();
+        let data_url = format!("data:{mime};base64,{data}");
+        Self {
+            modality,
+            mime,
+            data_url,
+            label,
+        }
     }
 
-    fn write_to_metadata(&self, metadata: &mut Option<serde_json::Value>) {
-        let value = metadata.get_or_insert_with(|| serde_json::json!({}));
-        if !value.is_object() {
-            *value = serde_json::json!({});
-        }
-        let object = value.as_object_mut().expect("metadata object");
-        object.insert("kind".into(), serde_json::json!("file_attachment"));
-        object.insert("modality".into(), serde_json::json!(self.modality));
-        object.insert("mime".into(), serde_json::json!(self.mime));
-        object.insert("data_url".into(), serde_json::json!(self.data_url));
-        if let Some(label) = &self.label {
-            object.insert("label".into(), serde_json::json!(label));
-        }
+    pub fn modality(&self) -> ToolAttachmentModality {
+        self.modality
+    }
+
+    pub fn mime(&self) -> &str {
+        &self.mime
+    }
+
+    pub fn data_url(&self) -> &str {
+        &self.data_url
+    }
+
+    pub fn into_data_url(self) -> String {
+        self.data_url
+    }
+
+    /// The base64 data after the data URL's prefix.
+    pub fn base64_data(&self) -> &str {
+        let prefix = "data:;base64,".len() + self.mime.len();
+        &self.data_url[prefix..]
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn is_supported_tool_result(&self) -> bool {
+        supports_tool_attachment_mime(self.modality, &self.mime)
     }
 }
 
@@ -450,36 +502,36 @@ mod tests {
             is_error: false,
             metadata: None,
             display_content: Vec::new(),
-            attachment: None,
+            attachments: Vec::new(),
         };
         let v = serde_json::to_value(&o).unwrap();
         assert!(v.get("metadata").is_none());
     }
 
     #[test]
-    fn tool_outcome_extracts_attachment_from_display_metadata() {
-        let outcome = ToolOutcome::new(
-            "image file attached".into(),
-            false,
-            Some(json!({
-                "kind": "file_attachment",
-                "modality": "image",
-                "mime": "image/png",
-                "data_url": "data:image/png;base64,aW1hZ2U=",
-                "label": "image.png",
-                "path": "/tmp/image.png",
-            })),
-        );
+    fn tool_attachment_requires_a_data_url_of_its_mime_type() {
+        let attachment = ToolAttachment::new(
+            ToolAttachmentModality::Image,
+            "image/png",
+            "data:image/png;base64,aW1hZ2U=".into(),
+            Some("image.png".into()),
+        )
+        .unwrap();
+        assert_eq!(attachment.base64_data(), "aW1hZ2U=");
+        assert_eq!(attachment.label(), Some("image.png"));
 
-        let attachment = outcome.attachment.as_ref().unwrap();
-        assert_eq!(attachment.modality, ToolAttachmentModality::Image);
-        assert_eq!(attachment.mime, "image/png");
-        assert_eq!(attachment.label.as_deref(), Some("image.png"));
-        assert!(outcome.metadata.as_ref().unwrap().get("data_url").is_none());
-        assert_eq!(
-            outcome.provider_metadata().unwrap()["data_url"],
-            "data:image/png;base64,aW1hZ2U="
+        let wrong_type = ToolAttachment::new(
+            ToolAttachmentModality::Image,
+            "image/png",
+            "data:image/jpeg;base64,aW1hZ2U=".into(),
+            None,
         );
+        assert_eq!(
+            wrong_type.unwrap_err().to_string(),
+            "tool attachment data URL must start with `data:image/png;base64,`"
+        );
+        let saved = json!({"modality": "image", "mime": "image/png", "data_url": "not-a-data-url"});
+        assert!(serde_json::from_value::<ToolAttachment>(saved).is_err());
     }
 
     #[test]
@@ -564,25 +616,38 @@ mod tests {
     }
 
     #[test]
-    fn attachment_payload_is_moved_out_of_metadata() {
-        let data_url = format!("data:image/png;base64,{}", "a".repeat(128 * 1024));
-        let data_ptr = data_url.as_ptr();
-        let mut metadata = serde_json::Map::new();
-        metadata.insert("kind".into(), json!("file_attachment"));
-        metadata.insert("modality".into(), json!("image"));
-        metadata.insert("mime".into(), json!("image/png"));
-        metadata.insert("data_url".into(), serde_json::Value::String(data_url));
-        let outcome = ToolOutcome::new(
-            "attached".into(),
+    fn tool_outcome_attachments_round_trip_through_serde() {
+        let attachment = |mime: &str| {
+            ToolAttachment::from_base64(ToolAttachmentModality::Image, mime, "AAAA", None)
+        };
+        let outcome = ToolOutcome::from_parts(
+            "two".into(),
             false,
-            Some(serde_json::Value::Object(metadata)),
+            None,
+            Vec::new(),
+            vec![attachment("image/png"), attachment("image/jpeg")],
         );
 
-        assert_eq!(
-            outcome.attachment.as_ref().unwrap().data_url.as_ptr(),
-            data_ptr
-        );
-        assert!(outcome.metadata.as_ref().unwrap().get("data_url").is_none());
+        let encoded = serde_json::to_value(&outcome).unwrap();
+        let decoded: ToolOutcome = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, outcome);
+    }
+
+    #[test]
+    fn tool_outcome_reads_the_single_attachment_of_saved_sessions() {
+        let saved = json!({
+            "content": "attached",
+            "is_error": false,
+            "attachment": {
+                "modality": "image",
+                "mime": "image/png",
+                "data_url": "data:image/png;base64,AAAA",
+            },
+        });
+
+        let outcome: ToolOutcome = serde_json::from_value(saved).unwrap();
+        assert_eq!(outcome.attachments.len(), 1);
+        assert_eq!(outcome.attachments[0].mime(), "image/png");
     }
 
     #[test]
@@ -824,9 +889,9 @@ pub struct ToolOutcome {
     /// generic JSON metadata. Clones share payload allocations across history and UI events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub display_content: Vec<ToolDisplayContent>,
-    /// Model-facing attachment captured while the tool result is produced.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub attachment: Option<ToolAttachment>,
+    /// Model-facing attachments captured while the tool result is produced.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub attachments: Vec<ToolAttachment>,
 }
 
 #[derive(Deserialize)]
@@ -837,6 +902,9 @@ struct RawToolOutcome {
     metadata: Option<serde_json::Value>,
     #[serde(default)]
     display_content: Vec<ToolDisplayContent>,
+    #[serde(default)]
+    attachments: Vec<ToolAttachment>,
+    // COMPAT(tool-outcome-single-attachment): sessions saved before results held a list.
     #[serde(default)]
     attachment: Option<ToolAttachment>,
 }
@@ -849,7 +917,7 @@ impl<'de> Deserialize<'de> for ToolOutcome {
             raw.is_error,
             raw.metadata,
             raw.display_content,
-            raw.attachment,
+            raw.attachments.into_iter().chain(raw.attachment).collect(),
         )
         .map_err(serde::de::Error::custom)
     }
@@ -857,7 +925,7 @@ impl<'de> Deserialize<'de> for ToolOutcome {
 
 impl ToolOutcome {
     pub fn new(content: String, is_error: bool, metadata: Option<serde_json::Value>) -> Self {
-        Self::from_parts(content, is_error, metadata, Vec::new(), None)
+        Self::from_parts(content, is_error, metadata, Vec::new(), Vec::new())
     }
 
     pub fn from_parts(
@@ -865,9 +933,9 @@ impl ToolOutcome {
         is_error: bool,
         metadata: Option<serde_json::Value>,
         display_content: Vec<ToolDisplayContent>,
-        attachment: Option<ToolAttachment>,
+        attachments: Vec<ToolAttachment>,
     ) -> Self {
-        Self::try_from_parts(content, is_error, metadata, display_content, attachment)
+        Self::try_from_parts(content, is_error, metadata, display_content, attachments)
             .unwrap_or_else(Self::rejected)
     }
 
@@ -876,9 +944,8 @@ impl ToolOutcome {
         is_error: bool,
         mut metadata: Option<serde_json::Value>,
         mut display_content: Vec<ToolDisplayContent>,
-        attachment: Option<ToolAttachment>,
+        attachments: Vec<ToolAttachment>,
     ) -> Result<Self, ToolResultValidationError> {
-        let attachment = attachment.or_else(|| ToolAttachment::take_from_metadata(&mut metadata));
         promote_retained_metadata(&mut metadata, &mut display_content);
         if let Some(metadata) = metadata.as_ref() {
             validate_tool_metadata(metadata)?;
@@ -889,7 +956,7 @@ impl ToolOutcome {
             is_error,
             metadata,
             display_content,
-            attachment,
+            attachments,
         })
     }
 
@@ -900,21 +967,13 @@ impl ToolOutcome {
             .unwrap_or_else(Self::rejected)
     }
 
-    pub fn provider_metadata(&self) -> Option<serde_json::Value> {
-        let mut metadata = self.metadata.clone();
-        if let Some(attachment) = &self.attachment {
-            attachment.write_to_metadata(&mut metadata);
-        }
-        metadata
-    }
-
     fn rejected(error: ToolResultValidationError) -> Self {
         Self {
             content: format!("tool result rejected: {error}"),
             is_error: true,
             metadata: None,
             display_content: Vec::new(),
-            attachment: None,
+            attachments: Vec::new(),
         }
     }
 }

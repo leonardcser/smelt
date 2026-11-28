@@ -620,7 +620,14 @@ impl Transcript {
 /// for tool metadata keeps only its text.
 fn structured_result(content: &str, result: &Value) -> Option<ToolOutcome> {
     let metadata = json!({ "native": result });
-    ToolOutcome::try_from_parts(content.into(), false, Some(metadata), Vec::new(), None).ok()
+    ToolOutcome::try_from_parts(
+        content.into(),
+        false,
+        Some(metadata),
+        Vec::new(),
+        Vec::new(),
+    )
+    .ok()
 }
 
 /// Claude Code's structured Edit result in the shape of smelt's `edit_file`:
@@ -646,7 +653,7 @@ fn edit_result(content: &str, result: &Value) -> Option<ToolOutcome> {
             protocol::ToolDisplayContent::new("old_content", original),
             protocol::ToolDisplayContent::new("new_content", edited),
         ],
-        None,
+        Vec::new(),
     )
     .ok()
 }

@@ -30,7 +30,12 @@ pub struct LuaClaudeCodePolicy {
 pub struct LuaToolDef {
     /// Tool name; used as the engine-facing identifier.
     pub name: String,
-    /// Required handler: `execute(args, ctx)` - returns the tool result.
+    /// Required handler: `execute(args, ctx)` - returns the tool result, a
+    /// string or `{ content, is_error?, metadata?, display_content?, attachments? }`.
+    /// Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or
+    /// `"pdf"` file the model sees with the result, as a base64 data URL of its
+    /// MIME type. Requests leave out, with a note, an attachment the model or
+    /// provider cannot take.
     /// `ctx.prepared` contains this invocation's preparation snapshot, when provided.
     pub execute: mlua::Function,
     /// Human-readable description shown to the model.

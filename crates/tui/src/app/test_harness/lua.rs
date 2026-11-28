@@ -252,7 +252,7 @@ impl TestApp {
                 is_error,
                 metadata,
                 display_content: Vec::new(),
-                attachment: None,
+                attachments: Vec::new(),
             },
         );
     }

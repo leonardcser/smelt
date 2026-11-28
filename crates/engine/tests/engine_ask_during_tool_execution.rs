@@ -588,7 +588,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                             is_error: false,
                             metadata: None,
                             display_content: Vec::new(),
-                            attachment: None,
+                            attachments: Vec::new(),
                         });
                     }
                 }
@@ -1081,7 +1081,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
                             is_error: false,
                             metadata: None,
                             display_content: Vec::new(),
-                            attachment: None,
+                            attachments: Vec::new(),
                         });
                     }
                     Some(EngineEvent::HistoryAppended { delta, .. }) => {
@@ -1343,7 +1343,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
                     is_error: false,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 });
             }
             Some(EngineEvent::ToolFinished { call_id, .. }) if call_id == TOOL_CALL_ID => {

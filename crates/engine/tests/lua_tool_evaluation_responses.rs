@@ -378,7 +378,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
                             is_error: false,
                             metadata: None,
                             display_content: Vec::new(),
-                            attachment: None,
+                            attachments: Vec::new(),
                         });
                     }
                     Ok(Some(EngineEvent::TurnError { message, .. })) => {

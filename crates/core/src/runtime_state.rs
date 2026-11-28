@@ -163,14 +163,35 @@ impl ActiveModel {
         }
     }
 
+    /// The name the model catalog knows the model by: the provider's own
+    /// model ID when discovery resolved one, which can differ from the
+    /// selected name.
+    pub fn catalog_name(&self) -> &str {
+        self.catalog.resolved.as_deref().unwrap_or(&self.model_name)
+    }
+
+    /// The input modalities the model takes, by configuration and catalog.
+    pub fn input_modalities(&self) -> Vec<String> {
+        smelt_provider::resolved_input_modalities(
+            &self.config,
+            &self.provider_type,
+            &self.api_base,
+            self.catalog_name(),
+        )
+    }
+
+    /// A dispatch-ready target. Its config holds the resolved input
+    /// modalities, which request building reads.
     pub fn target(&self, api_key: String) -> ModelTarget {
+        let mut config = self.config.clone();
+        config.input_modalities = Some(self.input_modalities());
         ModelTarget {
             model: self.model_name.clone(),
             api_base: self.api_base.clone(),
             api_key,
             provider_type: self.provider_type.clone(),
             provider: self.provider_name.clone(),
-            config: self.config.clone(),
+            config,
         }
     }
 }
@@ -810,6 +831,45 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sonnet() -> ActiveModel {
+        ActiveModel {
+            key: "claude/sonnet".into(),
+            provider_name: "claude".into(),
+            model_name: "sonnet".into(),
+            display_name: None,
+            api_base: String::new(),
+            api_key_env: String::new(),
+            provider_type: "claude-code".into(),
+            config: Default::default(),
+            catalog: Default::default(),
+            availability: ModelAvailability::Available,
+        }
+    }
+
+    #[test]
+    fn catalog_uses_discovered_model_id_without_changing_selection() {
+        let mut active = sonnet();
+        assert_eq!(active.catalog_name(), "sonnet");
+        active.catalog.resolved = Some("claude-sonnet-4-6".into());
+        assert_eq!(active.catalog_name(), "claude-sonnet-4-6");
+        assert_eq!(active.model_name, "sonnet");
+    }
+
+    #[test]
+    fn target_carries_the_resolved_input_modalities() {
+        let mut active = sonnet();
+        assert_eq!(
+            active.target(String::new()).config.input_modalities,
+            Some(vec!["text".to_string()])
+        );
+
+        active.config.input_modalities = Some(vec!["image".into(), "text".into()]);
+        assert_eq!(
+            active.target(String::new()).config.input_modalities,
+            Some(vec!["image".to_string(), "text".to_string()])
+        );
+    }
 
     #[test]
     fn auxiliary_requests_preserve_the_selected_http_model() {

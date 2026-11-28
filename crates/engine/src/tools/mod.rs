@@ -8,6 +8,8 @@ pub struct ToolResult {
     pub content: String,
     pub is_error: bool,
     pub metadata: Option<serde_json::Value>,
+    /// Images and files for the model to see with the result.
+    pub attachments: Vec<protocol::ToolAttachment>,
 }
 
 impl ToolResult {
@@ -16,6 +18,7 @@ impl ToolResult {
             content: content.into(),
             is_error: false,
             metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -24,6 +27,7 @@ impl ToolResult {
             content: content.into(),
             is_error: true,
             metadata: None,
+            attachments: Vec::new(),
         }
     }
 }

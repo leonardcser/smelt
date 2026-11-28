@@ -56,7 +56,7 @@ pub enum ToolExecResult {
         is_error: bool,
         metadata: Option<serde_json::Value>,
         display_content: Vec<protocol::ToolDisplayContent>,
-        attachment: Option<Box<protocol::ToolAttachment>>,
+        attachments: Vec<protocol::ToolAttachment>,
     },
     /// Handler yielded; result arrives later via `drive_tasks() -> TaskDriveOutput::ToolComplete`.
     Pending,
@@ -67,7 +67,7 @@ pub(crate) struct LuaToolResultParts {
     pub(crate) is_error: bool,
     pub(crate) metadata: Option<serde_json::Value>,
     pub(crate) display_content: Vec<protocol::ToolDisplayContent>,
-    pub(crate) attachment: Option<protocol::ToolAttachment>,
+    pub(crate) attachments: Vec<protocol::ToolAttachment>,
 }
 
 pub(crate) fn tool_result_from_lua_table(
@@ -80,15 +80,15 @@ pub(crate) fn tool_result_from_lua_table(
     let metadata_value = result
         .get::<mlua::Value>("metadata")
         .unwrap_or(mlua::Value::Nil);
-    let (metadata, attachment) =
-        tool_metadata_from_lua(lua, &metadata_value, &mut display_content)?;
+    let metadata = tool_metadata_from_lua(lua, &metadata_value, &mut display_content)?;
     protocol::validate_tool_display_content(&display_content).map_err(mlua::Error::external)?;
+    let attachments = tool_attachments_from_lua(result)?;
     Ok(LuaToolResultParts {
         content,
         is_error,
         metadata,
         display_content,
-        attachment,
+        attachments,
     })
 }
 
@@ -130,16 +130,16 @@ fn tool_metadata_from_lua(
     lua: &mlua::Lua,
     value: &mlua::Value,
     display_content: &mut Vec<protocol::ToolDisplayContent>,
-) -> mlua::Result<(Option<serde_json::Value>, Option<protocol::ToolAttachment>)> {
+) -> mlua::Result<Option<serde_json::Value>> {
     if matches!(value, mlua::Value::Nil) {
-        return Ok((None, None));
+        return Ok(None);
     }
     let mlua::Value::Table(table) = value else {
         let metadata = value::tool_metadata(lua, value, &[]).map_err(mlua::Error::external)?;
-        return Ok((Some(metadata), None));
+        return Ok(Some(metadata));
     };
 
-    let mut ignored_keys = Vec::with_capacity(protocol::TOOL_DISPLAY_METADATA_FIELDS.len() + 1);
+    let mut ignored_keys = Vec::with_capacity(protocol::TOOL_DISPLAY_METADATA_FIELDS.len());
     for name in protocol::TOOL_DISPLAY_METADATA_FIELDS {
         let value = table
             .raw_get::<mlua::Value>(name)
@@ -157,44 +157,35 @@ fn tool_metadata_from_lua(
         ));
     }
 
-    let attachment = attachment_from_lua_metadata(table)?;
-    if attachment.is_some() {
-        ignored_keys.push("data_url");
-    }
     let metadata =
         value::tool_metadata(lua, value, &ignored_keys).map_err(mlua::Error::external)?;
-    Ok((Some(metadata), attachment))
+    Ok(Some(metadata))
 }
 
-fn attachment_from_lua_metadata(
-    metadata: &mlua::Table,
-) -> mlua::Result<Option<protocol::ToolAttachment>> {
-    if metadata.get::<Option<String>>("kind")?.as_deref() != Some("file_attachment") {
-        return Ok(None);
-    }
-    let modality = match metadata.get::<String>("modality")?.as_str() {
-        "image" => protocol::ToolAttachmentModality::Image,
-        "pdf" => protocol::ToolAttachmentModality::Pdf,
-        modality => {
-            return Err(mlua::Error::external(format!(
-                "tool attachment has unsupported modality `{modality}`"
-            )));
-        }
+/// The `attachments` of a tool result: a list of
+/// `{ modality, mime, data_url, label? }` tables.
+fn tool_attachments_from_lua(result: &mlua::Table) -> mlua::Result<Vec<protocol::ToolAttachment>> {
+    let Some(list) = result.get::<Option<mlua::Table>>("attachments")? else {
+        return Ok(Vec::new());
     };
-    let mime = metadata.get::<String>("mime")?;
-    let data_url = metadata.get::<String>("data_url")?;
-    let expected_prefix = format!("data:{mime};base64,");
-    if !data_url.starts_with(&expected_prefix) {
-        return Err(mlua::Error::external(format!(
-            "tool attachment data URL must start with `{expected_prefix}`"
-        )));
-    }
-    Ok(Some(protocol::ToolAttachment {
-        modality,
-        mime,
-        data_url,
-        label: metadata.get::<Option<String>>("label")?,
-    }))
+    list.sequence_values::<mlua::Table>()
+        .map(|attachment| {
+            let attachment = attachment?;
+            let modality = attachment.get::<String>("modality")?;
+            let modality = protocol::ToolAttachmentModality::parse(&modality).ok_or_else(|| {
+                mlua::Error::external(format!(
+                    "tool attachment has unsupported modality `{modality}`"
+                ))
+            })?;
+            protocol::ToolAttachment::new(
+                modality,
+                attachment.get::<String>("mime")?,
+                attachment.get::<String>("data_url")?,
+                attachment.get::<Option<String>>("label")?,
+            )
+            .map_err(mlua::Error::external)
+        })
+        .collect()
 }
 
 use mlua::prelude::*;

@@ -107,6 +107,25 @@ pub fn read_file_as_data_url(path: &str, mime: &str) -> Result<String, String> {
     Ok(data_url_from_bytes(&bytes, mime))
 }
 
+/// An image attachment of base64 `data`, typed by its bytes: a source can
+/// declare the wrong MIME type, and APIs reject an image whose declared type
+/// does not match its bytes. `None` when `data` is not valid base64.
+pub fn image_attachment_from_base64(
+    data: &str,
+    declared_mime: &str,
+) -> Option<protocol::ToolAttachment> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    let mime = sniff_image_mime(&bytes).unwrap_or(declared_mime);
+    Some(protocol::ToolAttachment::from_base64(
+        protocol::ToolAttachmentModality::Image,
+        mime,
+        data,
+        None,
+    ))
+}
+
 /// Encode bytes as a `data:mime;base64,...` URL.
 pub fn data_url_from_bytes(bytes: &[u8], mime: &str) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -203,6 +222,20 @@ pub fn image_label_from_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn image_attachment_takes_its_type_from_the_bytes() {
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
+        let attachment = image_attachment_from_base64(&png, "image/jpeg").unwrap();
+        assert_eq!(attachment.mime(), "image/png");
+        assert_eq!(attachment.base64_data(), png);
+
+        let unknown = base64::engine::general_purpose::STANDARD.encode(b"bytes");
+        let attachment = image_attachment_from_base64(&unknown, "image/webp").unwrap();
+        assert_eq!(attachment.mime(), "image/webp");
+
+        assert!(image_attachment_from_base64("not base64!", "image/png").is_none());
+    }
+
     use super::*;
     use tempfile::tempdir;
 

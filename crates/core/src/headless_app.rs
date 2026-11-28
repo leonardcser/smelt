@@ -187,7 +187,7 @@ impl HeadlessApp {
                 is_error: true,
                 metadata: None,
                 display_content: Vec::new(),
-                attachment: None,
+                attachments: Vec::new(),
             });
             return;
         };
@@ -200,7 +200,7 @@ impl HeadlessApp {
                 is_error: true,
                 metadata: None,
                 display_content: Vec::new(),
-                attachment: None,
+                attachments: Vec::new(),
             });
             return;
         }
@@ -231,7 +231,7 @@ impl HeadlessApp {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
             } => {
                 self.core.engine.send(UiCommand::ToolResult {
                     request_id,
@@ -241,7 +241,7 @@ impl HeadlessApp {
                     is_error,
                     metadata,
                     display_content,
-                    attachment: attachment.map(|attachment| *attachment),
+                    attachments,
                 });
             }
             crate::lua::ToolExecResult::Pending => {}
@@ -266,7 +266,7 @@ impl HeadlessApp {
                     is_error,
                     metadata,
                     display_content,
-                    attachment,
+                    attachments,
                 } => {
                     self.core.engine.send(UiCommand::ToolResult {
                         request_id: invocation.request_id,
@@ -276,7 +276,7 @@ impl HeadlessApp {
                         is_error,
                         metadata,
                         display_content,
-                        attachment: attachment.map(|attachment| *attachment),
+                        attachments,
                     });
                 }
                 crate::lua::TaskDriveOutput::ToolEvaluated { request, result } => {

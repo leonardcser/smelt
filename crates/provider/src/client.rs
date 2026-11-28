@@ -930,6 +930,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 

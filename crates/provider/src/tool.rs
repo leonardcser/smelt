@@ -1,56 +1,56 @@
-use protocol::{Message, ToolAttachment, ToolAttachmentModality};
+use protocol::{Message, ModelConfig, ToolAttachment, ToolAttachmentModality};
 use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UnsupportedToolAttachment {
-    modality: ToolAttachmentModality,
-    mime: String,
+/// A tool result as one wire API takes it: its text, with a note for each
+/// attachment left out, and the attachments that go out.
+pub(crate) struct ToolResultMedia {
+    pub text: String,
+    pub attachments: Vec<ToolAttachment>,
 }
 
-impl UnsupportedToolAttachment {
-    fn new(attachment: &ToolAttachment) -> Self {
-        Self {
-            modality: attachment.modality,
-            mime: attachment.mime.clone(),
-        }
-    }
-
-    fn modality_label(&self) -> &'static str {
-        match self.modality {
-            ToolAttachmentModality::Image => "image",
-            ToolAttachmentModality::Pdf => "pdf",
-        }
-    }
-}
-
-pub(crate) fn unsupported_attachment_note(err: &UnsupportedToolAttachment) -> String {
-    format!(
-        "unsupported {} attachment omitted: {}",
-        err.modality_label(),
-        err.mime
-    )
-}
-
-fn supported_tool_attachment(
-    attachment: ToolAttachment,
-) -> Result<ToolAttachment, UnsupportedToolAttachment> {
-    if attachment.is_supported_tool_result() {
-        Ok(attachment)
-    } else {
-        Err(UnsupportedToolAttachment::new(&attachment))
-    }
-}
-
-pub(crate) fn tool_result_attachment(
+/// The attachments of a tool result that go to the model. An attachment goes
+/// out when the API takes its MIME type and modality in tool results (`takes`)
+/// and the model takes its modality as input. The history keeps every
+/// attachment, so a later model that takes them sees them again.
+pub(crate) fn tool_result_media(
     message: &Message,
-) -> Result<Option<ToolAttachment>, UnsupportedToolAttachment> {
-    let Some(metadata) = message.tool_metadata.as_ref() else {
-        return Ok(None);
-    };
-    let Some(attachment) = ToolAttachment::from_metadata(metadata) else {
-        return Ok(None);
-    };
-    supported_tool_attachment(attachment).map(Some)
+    config: &ModelConfig,
+    takes: &[ToolAttachmentModality],
+) -> ToolResultMedia {
+    let mut text = message
+        .content
+        .as_ref()
+        .map(|content| content.as_text())
+        .unwrap_or_default()
+        .to_string();
+    let mut attachments = Vec::new();
+    for attachment in &message.attachments {
+        let modality = attachment.modality().as_str();
+        let omitted = if !attachment.is_supported_tool_result() {
+            Some(format!("unsupported type {}", attachment.mime()))
+        } else if !takes.contains(&attachment.modality()) {
+            Some(format!("this API does not take {modality} tool results"))
+        } else if !model_takes(config, modality) {
+            Some(format!("the model does not take {modality} input"))
+        } else {
+            None
+        };
+        match omitted {
+            Some(reason) => {
+                text.push_str(&format!("\n\n[{modality} attachment omitted: {reason}]"))
+            }
+            None => attachments.push(attachment.clone()),
+        }
+    }
+    ToolResultMedia { text, attachments }
+}
+
+fn model_takes(config: &ModelConfig, modality: &str) -> bool {
+    config
+        .input_modalities
+        .iter()
+        .flatten()
+        .any(|input| input.eq_ignore_ascii_case(modality))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,45 +89,74 @@ impl ToolDefinition {
 mod tests {
     use super::*;
 
-    #[test]
-    fn malformed_captured_attachment_does_not_reread_its_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("image.png");
-        std::fs::write(&path, b"image").unwrap();
-        let message = Message::tool_with_metadata(
-            "call-1".into(),
-            "attached",
-            false,
-            Some(serde_json::json!({
-                "kind": "file_attachment",
-                "modality": "image",
-                "mime": "image/png",
-                "data_url": "not-a-data-url",
-                "path": path,
-            })),
-        );
+    const IMAGES: &[ToolAttachmentModality] = &[ToolAttachmentModality::Image];
 
-        assert_eq!(tool_result_attachment(&message).unwrap(), None);
+    fn image(mime: &str) -> ToolAttachment {
+        ToolAttachment::from_base64(ToolAttachmentModality::Image, mime, "AAAA", None)
+    }
+
+    fn attached(attachments: Vec<ToolAttachment>) -> Message {
+        Message::tool("call-1".into(), "attached", false).with_attachments(attachments)
+    }
+
+    fn taking(modalities: &[&str]) -> ModelConfig {
+        ModelConfig {
+            input_modalities: Some(modalities.iter().map(|m| m.to_string()).collect()),
+            ..ModelConfig::default()
+        }
     }
 
     #[test]
-    fn unsupported_image_attachment_reports_omission() {
-        let message = Message::tool_with_metadata(
-            "call-1".into(),
-            "attached",
-            false,
-            Some(serde_json::json!({
-                "kind": "file_attachment",
-                "modality": "image",
-                "mime": "image/svg+xml",
-                "data_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
-            })),
-        );
+    fn supported_attachments_go_out_in_order() {
+        let message = attached(vec![image("image/png"), image("image/jpeg")]);
 
-        let err = tool_result_attachment(&message).expect_err("unsupported attachment");
+        let media = tool_result_media(&message, &taking(&["text", "image"]), IMAGES);
+        let mimes: Vec<_> = media.attachments.iter().map(|a| a.mime()).collect();
+        assert_eq!(mimes, ["image/png", "image/jpeg"]);
+        assert_eq!(media.text, "attached");
+    }
+
+    #[test]
+    fn unsupported_image_type_is_left_out_with_a_note() {
+        let message = attached(vec![image("image/svg+xml")]);
+
+        let media = tool_result_media(&message, &taking(&["image"]), IMAGES);
+        assert!(media.attachments.is_empty());
         assert_eq!(
-            unsupported_attachment_note(&err),
-            "unsupported image attachment omitted: image/svg+xml"
+            media.text,
+            "attached\n\n[image attachment omitted: unsupported type image/svg+xml]"
+        );
+    }
+
+    #[test]
+    fn a_model_without_image_input_gets_a_note_instead() {
+        let message = attached(vec![image("image/png")]);
+
+        for config in [taking(&["text"]), ModelConfig::default()] {
+            let media = tool_result_media(&message, &config, IMAGES);
+            assert!(media.attachments.is_empty());
+            assert_eq!(
+                media.text,
+                "attached\n\n[image attachment omitted: the model does not take image input]"
+            );
+        }
+    }
+
+    #[test]
+    fn an_api_without_pdf_tool_results_gets_a_note_instead() {
+        let pdf = ToolAttachment::from_base64(
+            ToolAttachmentModality::Pdf,
+            "application/pdf",
+            "JVBERi0=",
+            None,
+        );
+        let message = attached(vec![pdf]);
+
+        let media = tool_result_media(&message, &taking(&["pdf"]), IMAGES);
+        assert!(media.attachments.is_empty());
+        assert_eq!(
+            media.text,
+            "attached\n\n[pdf attachment omitted: this API does not take pdf tool results]"
         );
     }
 }

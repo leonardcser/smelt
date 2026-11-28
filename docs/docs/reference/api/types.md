@@ -552,7 +552,7 @@ Spec for `smelt.engine.ask`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `system` | `string` | yes | System prompt sent before the conversation. |
-| `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata? }`. Content may be text or multipart content. |
+| `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content. |
 | `question` | `string` |  | Single-shot question appended as a final user message after `messages`. |
 | `model` | `string` |  | Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model. |
 | `response_format` | [smelt.engine.AskResponseFormat](types.md#smeltengineaskresponseformat) |  | JSON-schema response constraint. |
@@ -603,7 +603,7 @@ Spec for `smelt.engine.ask_inherited`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata? }`. Content may be text or multipart content. When omitted or empty, the live model-visible history is inherited. |
+| `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content. When omitted or empty, the live model-visible history is inherited. |
 | `question` | `string` |  | Single-shot question appended as a final user message after `messages`. |
 | `model` | `string` |  | Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model. |
 | `response_format` | [smelt.engine.AskResponseFormat](types.md#smeltengineaskresponseformat) |  | JSON-schema response constraint. |
@@ -1435,7 +1435,7 @@ Plugin tool definition passed to `smelt.tools.register`. `execute` is required; 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | `string` | yes | Tool name; used as the engine-facing identifier. |
-| `execute` | `function` | yes | Required handler: `execute(args, ctx)` - returns the tool result. `ctx.prepared` contains this invocation's preparation snapshot, when provided. |
+| `execute` | `function` | yes | Required handler: `execute(args, ctx)` - returns the tool result, a string or `{ content, is_error?, metadata?, display_content?, attachments? }`. Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or `"pdf"` file the model sees with the result, as a base64 data URL of its MIME type. Requests leave out, with a note, an attachment the model or provider cannot take. `ctx.prepared` contains this invocation's preparation snapshot, when provided. |
 | `description` | `string` |  | Human-readable description shown to the model. |
 | `parameters` | `table` |  | JSON-schema parameters table passed through to the model. |
 | `access` | `any` |  | What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest `smelt.permissions.path_access` of its `paths`; a `"write"` call with no `paths` needs `"full"`. |

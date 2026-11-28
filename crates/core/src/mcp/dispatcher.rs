@@ -65,7 +65,11 @@ impl ToolDispatcher for McpDispatcher {
                 .call_tool(&server_name, &tool_name, args_value, timeout)
                 .await
             {
-                Ok(output) => ToolResult::ok(output),
+                Ok(output) => {
+                    let mut result = ToolResult::ok(output.text);
+                    result.attachments = output.attachments;
+                    result
+                }
                 Err(e) => ToolResult::err(e),
             }
         }))

@@ -149,8 +149,7 @@ local function compose_lines(win)
 	add_kv(lines, spans, "capabilities", table.concat(cap_parts, " "), width)
 	local transport = caps.transport or {}
 	add_kv(lines, spans, "transport", string.format(
-		"image_tools=%s pdf_tools=%s",
-		fmt_bool(transport.image_tool_results),
+		"pdf_tools=%s",
 		fmt_bool(transport.pdf_tool_results)
 	), width)
 	local sources = caps.sources or {}

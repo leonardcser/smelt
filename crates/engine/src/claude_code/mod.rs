@@ -1482,7 +1482,7 @@ impl Runtime<'_> {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
                 ..
             } => {
                 if let Some(call) = self.native.executions.remove(&request_id) {
@@ -1493,7 +1493,7 @@ impl Runtime<'_> {
                             is_error,
                             metadata,
                             display_content,
-                            attachment,
+                            attachments,
                         ),
                     )
                     .await?;

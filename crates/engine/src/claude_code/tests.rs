@@ -702,7 +702,7 @@ async fn resumed_native_plan_uses_the_saved_acknowledged_write() {
                     is_error: false,
                     metadata: Some(json!({"action":"draft"})),
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 });
             }
             EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
@@ -1936,7 +1936,7 @@ async fn workspace_change_moves_claude_code_and_continues_the_turn() {
                     is_error: false,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 });
                 break;
             }
@@ -2038,7 +2038,7 @@ async fn smelt_tool_approval_keeps_its_smelt_identity() {
                     is_error: false,
                     metadata: None,
                     display_content: Vec::new(),
-                    attachment: None,
+                    attachments: Vec::new(),
                 });
                 break;
             }
@@ -2106,7 +2106,7 @@ async fn native_plan_approval_survives_mode_echo_and_keeps_native_identity() {
                         "plan",
                         "# Fixture plan".into(),
                     )],
-                    attachment: None,
+                    attachments: Vec::new(),
                 });
                 break;
             }

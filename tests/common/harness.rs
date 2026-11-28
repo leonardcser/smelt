@@ -55,19 +55,29 @@ impl Harness {
     /// after `data: `). The stub is registered for the lifetime of the
     /// `Harness`.
     pub async fn mount_anthropic_sse(&self, events: &[Value]) {
-        let mut body = String::new();
-        for ev in events {
-            body.push_str("data: ");
-            body.push_str(&serde_json::to_string(ev).expect("serialize sse event"));
-            body.push_str("\n\n");
-        }
         Mock::given(method("POST"))
             .and(path("/messages"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("content-type", "text/event-stream")
-                    .set_body_string(body),
+                    .set_body_string(sse_body(events)),
             )
+            .mount(&self.mock)
+            .await;
+    }
+
+    /// Mount a `POST /messages` stub that answers one request with a canned
+    /// Anthropic SSE stream. Stubs mounted this way answer requests in the
+    /// order they were mounted, which scripts a multi-step turn.
+    pub async fn mount_anthropic_sse_once(&self, events: &[Value]) {
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body(events)),
+            )
+            .up_to_n_times(1)
             .mount(&self.mock)
             .await;
     }
@@ -92,16 +102,21 @@ impl Harness {
     /// returned as `serde_json::Value` so snapshots own the structural
     /// shape.
     pub fn run(&self, message: &str, model_ref: &str) -> RunOutput {
+        self.run_with_args(&["--no-tool-calling"], message, model_ref)
+    }
+
+    /// Like [`Harness::run`], with tools on and in yolo mode, so the model's
+    /// tool calls run without approval.
+    pub fn run_with_tools(&self, message: &str, model_ref: &str) -> RunOutput {
+        self.run_with_args(&["--mode", "yolo"], message, model_ref)
+    }
+
+    fn run_with_args(&self, args: &[&str], message: &str, model_ref: &str) -> RunOutput {
         let bin = env!("CARGO_BIN_EXE_smelt");
         let out = Command::new(bin)
-            .args([
-                "--headless",
-                "--format",
-                "json",
-                "--no-tool-calling",
-                "-m",
-                model_ref,
-            ])
+            .args(["--headless", "--format", "json"])
+            .args(args)
+            .args(["-m", model_ref])
             .arg(message)
             .env("XDG_CONFIG_HOME", self.config_dir.path())
             .env("SMELT_TEST_API_KEY", "stub-key")
@@ -141,6 +156,16 @@ pub struct RunOutput {
     pub events: Vec<Value>,
     pub stderr: String,
     pub status: i32,
+}
+
+fn sse_body(events: &[Value]) -> String {
+    let mut body = String::new();
+    for event in events {
+        body.push_str("data: ");
+        body.push_str(&serde_json::to_string(event).expect("serialize sse event"));
+        body.push_str("\n\n");
+    }
+    body
 }
 
 fn parse_jsonl(bytes: &[u8]) -> Vec<Value> {

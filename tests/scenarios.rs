@@ -290,3 +290,88 @@ async fn openai_compatible_omits_prompt_cache_key() {
         "smelt must not send prompt_cache_key to the provider"
     );
 }
+
+fn anthropic_reply(
+    index: u32,
+    block: serde_json::Value,
+    delta: serde_json::Value,
+    stop: &str,
+) -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "type": "message_start",
+            "message": {
+                "id": format!("msg_{index}"),
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": { "input_tokens": 5, "output_tokens": 0 }
+            }
+        }),
+        serde_json::json!({ "type": "content_block_start", "index": 0, "content_block": block }),
+        serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": delta }),
+        serde_json::json!({ "type": "content_block_stop", "index": 0 }),
+        serde_json::json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": stop, "stop_sequence": null },
+            "usage": { "output_tokens": 3 }
+        }),
+        serde_json::json!({ "type": "message_stop" }),
+    ]
+}
+
+/// The tool result content of the request after the model asked headless
+/// smelt to read a PNG file, for a model that takes `modalities`.
+async fn read_image_result(modalities: &str) -> serde_json::Value {
+    let h = Harness::new().await;
+    h.write_init_lua(&format!(
+        "smelt.provider.register(\"test\", {{ type = \"anthropic\", api_base = \"{}\", api_key_env = \"SMELT_TEST_API_KEY\", models = {{ {{ name = \"claude-test\", input_modalities = {{ {modalities} }} }} }} }})\n",
+        h.mock.uri()
+    ));
+    let image = h.config_dir.path().join("picture.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\npicture").unwrap();
+    let arguments = serde_json::json!({ "file_path": image }).to_string();
+    h.mount_anthropic_sse_once(&anthropic_reply(
+        1,
+        serde_json::json!({ "type": "tool_use", "id": "toolu_read", "name": "read_file", "input": {} }),
+        serde_json::json!({ "type": "input_json_delta", "partial_json": arguments }),
+        "tool_use",
+    ))
+    .await;
+    h.mount_anthropic_sse_once(&anthropic_reply(
+        2,
+        serde_json::json!({ "type": "text", "text": "" }),
+        serde_json::json!({ "type": "text_delta", "text": "seen" }),
+        "end_turn",
+    ))
+    .await;
+
+    let out = h.run_with_tools("look at the picture", "test/claude-test");
+    assert_eq!(out.status, 0, "stderr: {}", out.stderr);
+    let requests = h.captured_request_bodies().await;
+    assert_eq!(requests.len(), 2, "{requests:#?}");
+    let messages = requests[1]["messages"].as_array().unwrap();
+    messages.last().unwrap()["content"][0]["content"].clone()
+}
+
+/// Headless `read_file` sends an image to a model that takes images, and a
+/// note in its place to one that does not.
+#[tokio::test]
+async fn headless_read_file_sends_images_the_model_takes() {
+    let content = read_image_result("\"text\", \"image\"").await;
+    let blocks = content.as_array().expect("text and image blocks");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+    // The base64 of the file's bytes.
+    assert_eq!(blocks[1]["source"]["data"], "iVBORw0KGgpwaWN0dXJl");
+
+    let content = read_image_result("\"text\"").await;
+    let text = content.as_str().expect("text only");
+    assert!(
+        text.ends_with("[image attachment omitted: the model does not take image input]"),
+        "{text}"
+    );
+}

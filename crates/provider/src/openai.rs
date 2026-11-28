@@ -2,7 +2,7 @@ use crate::error::classify_openai_stream_error;
 use crate::sse;
 use crate::{
     non_empty, non_empty_blocks,
-    tool::{tool_result_attachment, unsupported_attachment_note},
+    tool::{tool_result_media, ToolResultMedia},
     unix_now, CancellationToken, CompletedReasoningPart, ModelConfig, ParsedResponse,
     ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
 };
@@ -88,34 +88,24 @@ fn shorthand_user_content(content: Option<&protocol::Content>) -> serde_json::Va
     }
 }
 
-fn tool_result_output(message: &Message) -> serde_json::Value {
-    let text = message
-        .content
-        .as_ref()
-        .map(|content| content.as_text())
-        .unwrap_or_default();
-    let attachment = match tool_result_attachment(message) {
-        Ok(Some(attachment)) => attachment,
-        Ok(None) => return serde_json::Value::String(text.to_string()),
-        Err(err) => {
-            return serde_json::Value::String(format!(
-                "{text}\n\n[{}]",
-                unsupported_attachment_note(&err)
-            ));
-        }
-    };
-    if attachment.modality != ToolAttachmentModality::Image {
-        return serde_json::Value::String(text.to_string());
-    }
+/// Function call outputs take images.
+const TOOL_RESULT_MODALITIES: &[ToolAttachmentModality] = &[ToolAttachmentModality::Image];
 
-    serde_json::json!([
-        {"type": "input_text", "text": text},
-        {
+fn tool_result_output(message: &Message, config: &ModelConfig) -> serde_json::Value {
+    let ToolResultMedia { text, attachments } =
+        tool_result_media(message, config, TOOL_RESULT_MODALITIES);
+    if attachments.is_empty() {
+        return serde_json::Value::String(text);
+    }
+    let mut items = vec![serde_json::json!({"type": "input_text", "text": text})];
+    items.extend(attachments.into_iter().map(|image| {
+        serde_json::json!({
             "type": "input_image",
-            "image_url": attachment.data_url,
+            "image_url": image.into_data_url(),
             "detail": "high",
-        }
-    ])
+        })
+    }));
+    serde_json::Value::Array(items)
 }
 
 pub fn build_body(
@@ -231,7 +221,7 @@ fn build_body_with_user_shape(
                 }
             }
             Role::Tool => {
-                let output = tool_result_output(m);
+                let output = tool_result_output(m, config);
                 let call_id = match &m.tool_call_id {
                     Some(id) if !id.is_empty() => id.as_str(),
                     _ => "missing_call_id",
@@ -753,6 +743,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -778,6 +769,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -791,6 +783,7 @@ mod tests {
             tool_call_id: call_id.map(String::from),
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -887,6 +880,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(&[m], &[], "m", ReasoningEffort::Off, &cfg());
         let parts = &body["input"][0]["content"];
@@ -908,6 +902,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(&[m], &[], "m", ReasoningEffort::Off, &cfg());
         assert_eq!(body["input"][0]["content"], "");
@@ -943,6 +938,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_codex_body(&[m], &[], "m", ReasoningEffort::Off, &cfg());
         let msg = &body["input"][0];
@@ -965,6 +961,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_codex_body(&[m], &[], "m", ReasoningEffort::Off, &cfg());
         let msg = &body["input"][0];
@@ -1014,6 +1011,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(&[m], &[], "m", ReasoningEffort::Off, &cfg());
         assert!(body["input"].as_array().unwrap().is_empty());
@@ -1037,6 +1035,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
 
         let body = build_body(&[m], &[], "m", ReasoningEffort::Off, &cfg());
@@ -1106,20 +1105,19 @@ mod tests {
     #[test]
     fn build_codex_body_serializes_captured_tool_result_image() {
         let data_url = "data:image/png;base64,iVBORw0KGgppbWFnZS1ieXRlcw==";
-        let tool = Message::tool_with_metadata(
-            "call-image".into(),
-            "image file attached",
-            false,
-            Some(json!({
-                "kind": "file_attachment",
-                "modality": "image",
-                "path": "/path/that/no/longer/exists.png",
-                "mime": "image/png",
-                "data_url": data_url,
-            })),
-        );
+        let tool = Message::tool("call-image".into(), "image file attached", false)
+            .with_attachments(vec![protocol::ToolAttachment::from_base64(
+                ToolAttachmentModality::Image,
+                "image/png",
+                "iVBORw0KGgppbWFnZS1ieXRlcw==",
+                None,
+            )]);
+        let config = ModelConfig {
+            input_modalities: Some(vec!["text".into(), "image".into()]),
+            ..cfg()
+        };
 
-        let body = build_codex_body(&[tool], &[], "m", ReasoningEffort::Off, &cfg());
+        let body = build_codex_body(&[tool], &[], "m", ReasoningEffort::Off, &config);
         let output = body["input"][0]["output"].as_array().unwrap();
         assert_eq!(
             output[0],

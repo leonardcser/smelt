@@ -58,7 +58,7 @@ pub(super) struct LuaToolCompletion {
     pub(super) is_error: bool,
     pub(super) metadata: Option<serde_json::Value>,
     pub(super) display_content: Vec<protocol::ToolDisplayContent>,
-    pub(super) attachment: Option<Box<protocol::ToolAttachment>>,
+    pub(super) attachments: Vec<protocol::ToolAttachment>,
 }
 
 impl TurnLifecycle {
@@ -1739,7 +1739,7 @@ impl TuiApp {
                 is_error,
                 metadata,
                 display_content,
-                attachment,
+                attachments,
             } => {
                 self.complete_lua_tool(
                     invocation,
@@ -1749,7 +1749,7 @@ impl TuiApp {
                         is_error,
                         metadata,
                         display_content,
-                        attachment,
+                        attachments,
                     },
                 );
             }
@@ -1786,7 +1786,7 @@ impl TuiApp {
             mut is_error,
             mut metadata,
             display_content,
-            attachment,
+            attachments,
         } = completion;
         match cwd_change {
             Ok(true) => {
@@ -1811,7 +1811,7 @@ impl TuiApp {
             is_error,
             metadata,
             display_content,
-            attachment: attachment.map(|attachment| *attachment),
+            attachments,
         });
     }
 

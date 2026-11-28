@@ -696,6 +696,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -1181,6 +1182,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         assert!(messages_have_images(&[m]));
     }
@@ -1200,6 +1202,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         assert!(!messages_have_images(&[m]));
     }

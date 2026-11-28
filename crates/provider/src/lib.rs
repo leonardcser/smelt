@@ -37,7 +37,7 @@ pub use client::{
     ChatOptions, ChatProvider, ChatRequest, ChatRequestOptions, ChatTransport, CopilotInitiator,
     ProviderClient, RequestAttemptInfo,
 };
-pub use config::{effective_reasoning_effort, reasoning_catalog};
+pub use config::{effective_reasoning_effort, reasoning_catalog, resolved_input_modalities};
 #[cfg(not(feature = "test-support"))]
 pub(crate) use endpoint::endpoint_url;
 #[cfg(feature = "test-support")]

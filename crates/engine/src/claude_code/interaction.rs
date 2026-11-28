@@ -63,13 +63,13 @@ impl ReplyTarget {
         match self {
             Self::Mcp(id) => {
                 let mut blocks = vec![json!({"type":"text", "text":result.content})];
-                if let Some(attachment) = &result.attachment {
-                    if let Some((_, data)) = attachment.data_url.split_once(',') {
-                        if attachment.modality == protocol::ToolAttachmentModality::Image {
-                            blocks.push(
-                                json!({"type":"image", "mimeType":attachment.mime, "data":data}),
-                            );
-                        }
+                for attachment in &result.attachments {
+                    if attachment.modality() == protocol::ToolAttachmentModality::Image {
+                        blocks.push(json!({
+                            "type": "image",
+                            "mimeType": attachment.mime(),
+                            "data": attachment.base64_data(),
+                        }));
                     }
                 }
                 json!({"mcp_response":{"jsonrpc":"2.0", "id":id, "result":{"content":blocks,"isError":result.is_error}}})

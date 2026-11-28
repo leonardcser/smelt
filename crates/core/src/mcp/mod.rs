@@ -553,7 +553,7 @@ impl McpServer {
         tool_name: &str,
         args: serde_json::Value,
         timeout: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<McpToolOutput, String> {
         let peer = {
             let guard = self.client.read().await;
             guard
@@ -572,12 +572,13 @@ impl McpServer {
             .map_err(|_| "MCP tool call timed out".to_string())?
             .map_err(|e| format!("MCP tool call failed: {e}"))?;
 
-        let output = format_call_tool_output(result.content, result.structured_content);
+        let attachments = image_attachments(&result.content);
+        let text = format_call_tool_output(result.content, result.structured_content);
 
         if result.is_error.unwrap_or(false) {
-            Err(output)
+            Err(text)
         } else {
-            Ok(output)
+            Ok(McpToolOutput { text, attachments })
         }
     }
 }
@@ -859,7 +860,7 @@ impl McpManager {
         tool_name: &str,
         args: serde_json::Value,
         timeout: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<McpToolOutput, String> {
         let server = self
             .server(server_name)
             .ok_or_else(|| format!("MCP server '{}' not connected", server_name))?;
@@ -956,6 +957,26 @@ impl McpConnections {
         }
         self.manager.observe_revision(self.revision, error);
     }
+}
+
+/// What a successful MCP tool call returned: its content flattened to text,
+/// and its images as attachments for the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolOutput {
+    pub text: String,
+    pub attachments: Vec<protocol::ToolAttachment>,
+}
+
+fn image_attachments(content: &[rmcp::model::ContentBlock]) -> Vec<protocol::ToolAttachment> {
+    content
+        .iter()
+        .filter_map(|item| match item {
+            rmcp::model::ContentBlock::Image(image) => {
+                engine::image::image_attachment_from_base64(&image.data, &image.mime_type)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Flatten MCP tool content into a single text payload. Text and embedded
@@ -1174,6 +1195,18 @@ mod tests {
     fn format_image_content_emits_mime_placeholder() {
         let items = vec![ContentBlock::image("base64data", "image/png")];
         assert_eq!(format_call_tool_content(items), "[image: image/png]");
+    }
+
+    #[test]
+    fn image_content_becomes_attachments() {
+        let items = vec![
+            ContentBlock::text("caption"),
+            ContentBlock::image("AAAA", "image/png"),
+        ];
+        let images = image_attachments(&items);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime(), "image/png");
+        assert_eq!(images[0].data_url(), "data:image/png;base64,AAAA");
     }
 
     #[test]

@@ -379,7 +379,7 @@
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.AskSpec
 ---@field system string System prompt sent before the conversation.
----@field messages? table Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata? }`. Content may be text or multipart content.
+---@field messages? table Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content.
 ---@field question? string Single-shot question appended as a final user message after `messages`.
 ---@field model? string Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model.
 ---@field response_format? smelt.engine.AskResponseFormat JSON-schema response constraint.
@@ -415,7 +415,7 @@
 --- Spec for `smelt.engine.ask_inherited`.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.InheritedAskSpec
----@field messages? table Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata? }`. Content may be text or multipart content. When omitted or empty, the live model-visible history is inherited.
+---@field messages? table Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content. When omitted or empty, the live model-visible history is inherited.
 ---@field question? string Single-shot question appended as a final user message after `messages`.
 ---@field model? string Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model.
 ---@field response_format? smelt.engine.AskResponseFormat JSON-schema response constraint.
@@ -970,7 +970,7 @@
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.tools.ToolDef
 ---@field name string Tool name; used as the engine-facing identifier.
----@field execute function Required handler: `execute(args, ctx)` - returns the tool result. `ctx.prepared` contains this invocation's preparation snapshot, when provided.
+---@field execute function Required handler: `execute(args, ctx)` - returns the tool result, a string or `{ content, is_error?, metadata?, display_content?, attachments? }`. Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or `"pdf"` file the model sees with the result, as a base64 data URL of its MIME type. Requests leave out, with a note, an attachment the model or provider cannot take. `ctx.prepared` contains this invocation's preparation snapshot, when provided.
 ---@field description? string Human-readable description shown to the model.
 ---@field parameters? table JSON-schema parameters table passed through to the model.
 ---@field access? any What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest `smelt.permissions.path_access` of its `paths`; a `"write"` call with no `paths` needs `"full"`.

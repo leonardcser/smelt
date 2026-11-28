@@ -1233,7 +1233,7 @@ async fn read_file_result(
     String,
     bool,
     Option<serde_json::Value>,
-    Option<protocol::ToolAttachment>,
+    Vec<protocol::ToolAttachment>,
 ) {
     let mut app = TestApp::builder().with_vim(false).build();
     app.use_model(smelt_core::config::ResolvedModel {
@@ -1273,13 +1273,13 @@ async fn read_file_result(
                         content,
                         is_error,
                         metadata,
-                        attachment,
+                        attachments,
                         ..
                     } if completed == call_id => Some((
                         content.clone(),
                         *is_error,
                         metadata.clone(),
-                        attachment.clone(),
+                        attachments.clone(),
                     )),
                     _ => None,
                 },
@@ -1300,13 +1300,13 @@ async fn read_file_attachment_result(
     modalities: &[&str],
     call_id: &str,
 ) -> (String, bool, serde_json::Value, protocol::ToolAttachment) {
-    let (content, is_error, metadata, attachment) =
+    let (content, is_error, metadata, attachments) =
         read_file_result(path, provider_type, modalities, call_id).await;
     (
         content,
         is_error,
         metadata.expect("attachment metadata"),
-        attachment.expect("typed attachment"),
+        attachments.into_iter().next().expect("typed attachment"),
     )
 }
 
@@ -1321,14 +1321,17 @@ async fn codex_read_file_returns_image_attachment() {
 
     assert!(!is_error, "{content}");
     assert_eq!(content, format!("image file attached: {}", path.display()));
-    assert_eq!(metadata["kind"], "file_attachment");
-    assert_eq!(metadata["modality"], "image");
-    assert_eq!(metadata["path"], path.to_string_lossy().as_ref());
-    assert_eq!(metadata["mime"], "image/png");
-    assert!(metadata.get("data_url").is_none());
-    assert_eq!(attachment.modality, protocol::ToolAttachmentModality::Image);
-    assert_eq!(attachment.mime, "image/png");
-    assert!(attachment.data_url.starts_with("data:image/png;base64,"));
+    assert_eq!(
+        metadata,
+        serde_json::json!({"path": path.to_string_lossy(), "mime": "image/png"})
+    );
+    assert_eq!(
+        attachment.modality(),
+        protocol::ToolAttachmentModality::Image
+    );
+    assert_eq!(attachment.mime(), "image/png");
+    assert_eq!(attachment.label(), Some("console.png"));
+    assert!(attachment.data_url().starts_with("data:image/png;base64,"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1341,14 +1344,14 @@ async fn codex_read_file_reads_svg_as_text() {
     )
     .unwrap();
 
-    let (content, is_error, metadata, attachment) =
+    let (content, is_error, metadata, attachments) =
         read_file_result(&path, "codex", &["text", "image"], "read-svg").await;
 
     assert!(!is_error, "{content}");
     assert!(metadata.is_none(), "unexpected metadata: {metadata:?}");
     assert!(
-        attachment.is_none(),
-        "unexpected attachment: {attachment:?}"
+        attachments.is_empty(),
+        "unexpected attachments: {attachments:?}"
     );
     assert!(
         content
@@ -1367,13 +1370,11 @@ async fn anthropic_read_file_captures_pdf_attachment() {
         read_file_attachment_result(&path, "anthropic", &["text", "pdf"], "read-pdf").await;
 
     assert!(!is_error, "{content}");
-    assert_eq!(metadata["modality"], "pdf");
     assert_eq!(metadata["mime"], "application/pdf");
-    assert!(metadata.get("data_url").is_none());
-    assert_eq!(attachment.modality, protocol::ToolAttachmentModality::Pdf);
-    assert_eq!(attachment.mime, "application/pdf");
+    assert_eq!(attachment.modality(), protocol::ToolAttachmentModality::Pdf);
+    assert_eq!(attachment.mime(), "application/pdf");
     assert!(attachment
-        .data_url
+        .data_url()
         .starts_with("data:application/pdf;base64,"));
 }
 

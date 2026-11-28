@@ -113,34 +113,8 @@ local function unsupported_image_format_result(path, mime)
   }
 end
 
-local function active_transport_supports_tool_results(modality)
-  if not smelt.model or not smelt.model.capabilities then return false end
-  local capabilities = smelt.model.capabilities()
-  local transport = capabilities and capabilities.transport
-  return transport and transport[modality .. "_tool_results"] == true or false
-end
-
-local function active_model_supports(modality)
-  if not smelt.model or not smelt.model.supports_input then return modality == "text" end
-  return smelt.model.supports_input(modality)
-end
-
-local function multimodal_error(kind, path)
-  if not active_model_supports(kind) then
-    return {
-      content = string.format("cannot read %s file %s: active model does not support %s input", kind, path, kind),
-      is_error = true,
-    }
-  end
-  if not active_transport_supports_tool_results(kind) then
-    return {
-      content = string.format("cannot read %s file %s: active provider transport cannot send %s tool results", kind, path, kind),
-      is_error = true,
-    }
-  end
-  return nil
-end
-
+-- The image or PDF goes to the model as an attachment. Request building
+-- leaves it out, with a note, for a model or API that cannot take it.
 local function multimodal_result(kind, path, mime, info)
   if not info then
     local info_err
@@ -149,8 +123,6 @@ local function multimodal_result(kind, path, mime, info)
       return { content = info_err or ("could not read file: " .. path), is_error = true }
     end
   end
-  local err = multimodal_error(kind, path)
-  if err then return err end
   local data_url, read_err = smelt.image.read_as_data_url_async(path, mime)
   if not data_url then
     return { content = read_err or ("could not read file: " .. path), is_error = true }
@@ -162,13 +134,14 @@ local function multimodal_result(kind, path, mime, info)
   return {
     content = string.format("%s file attached: %s", kind, path),
     is_error = false,
-    metadata = {
-      kind = "file_attachment",
-      modality = kind,
-      path = path,
-      mime = mime,
-      data_url = data_url,
-      label = smelt.image.label_from_path and smelt.image.label_from_path(path) or path,
+    metadata = { path = path, mime = mime },
+    attachments = {
+      {
+        modality = kind,
+        mime = mime,
+        data_url = data_url,
+        label = smelt.image.label_from_path and smelt.image.label_from_path(path) or path,
+      },
     },
   }
 end

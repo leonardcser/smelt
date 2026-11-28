@@ -2360,7 +2360,7 @@ impl<'a> Turn<'a> {
                         is_error,
                         metadata,
                         display_content,
-                        attachment,
+                        attachments,
                     } => {
                         if let Some(pos) = plan
                             .pending_tools
@@ -2375,7 +2375,7 @@ impl<'a> Turn<'a> {
                                 is_error,
                                 metadata,
                                 display_content,
-                                attachment,
+                                attachments,
                             );
                             let _ = self.event_tx.send(EngineEvent::ToolFinished {
                                 invocation_id: call.invocation_id,
@@ -2435,7 +2435,13 @@ impl<'a> Turn<'a> {
                     running.calls.retain(|&index| index != call_index);
                     let call = &plan.calls[call_index];
                     let elapsed_ms = Some(elapsed_ms_since(call.start));
-                    let outcome = ToolOutcome::new(result.content, result.is_error, result.metadata);
+                    let outcome = ToolOutcome::from_parts(
+                        result.content,
+                        result.is_error,
+                        result.metadata,
+                        Vec::new(),
+                        result.attachments,
+                    );
                     let _ = self.event_tx.send(EngineEvent::ToolFinished {
                         invocation_id: call.invocation_id,
                         call_id: call.tc.id.clone(),
@@ -2498,8 +2504,8 @@ impl<'a> Turn<'a> {
         let mut cancelled = self.cancel.is_cancelled();
         for &call_index in &plan.sequential_tools {
             let call = &plan.calls[call_index];
-            let (content, is_error, metadata, display_content, attachment) = if cancelled {
-                ("cancelled".to_string(), true, None, Vec::new(), None)
+            let (content, is_error, metadata, display_content, attachments) = if cancelled {
+                ("cancelled".to_string(), true, None, Vec::new(), Vec::new())
             } else {
                 let request_id = next_request_id();
                 Self::send_tool_dispatch_for_call(self.event_tx, request_id, call);
@@ -2507,18 +2513,18 @@ impl<'a> Turn<'a> {
                     .wait_for_tool_result(request_id, deferred_turn_cmds)
                     .await
                 {
-                    Some((content, is_error, metadata, display_content, attachment)) => {
-                        (content, is_error, metadata, display_content, attachment)
+                    Some((content, is_error, metadata, display_content, attachments)) => {
+                        (content, is_error, metadata, display_content, attachments)
                     }
                     None => {
                         cancelled = true;
-                        ("cancelled".to_string(), true, None, Vec::new(), None)
+                        ("cancelled".to_string(), true, None, Vec::new(), Vec::new())
                     }
                 }
             };
             let elapsed_ms = Some(self.elapsed_ms_since(call.start));
             let outcome =
-                ToolOutcome::from_parts(content, is_error, metadata, display_content, attachment);
+                ToolOutcome::from_parts(content, is_error, metadata, display_content, attachments);
             let _ = self.event_tx.send(EngineEvent::ToolFinished {
                 invocation_id: call.invocation_id,
                 call_id: call.tc.id.clone(),
@@ -2699,7 +2705,7 @@ impl<'a> Turn<'a> {
         bool,
         Option<serde_json::Value>,
         Vec<protocol::ToolDisplayContent>,
-        Option<protocol::ToolAttachment>,
+        Vec<protocol::ToolAttachment>,
     )> {
         loop {
             match self.cmd_rx.recv().await {
@@ -2711,9 +2717,9 @@ impl<'a> Turn<'a> {
                     is_error,
                     metadata,
                     display_content,
-                    attachment,
+                    attachments,
                 }) if id == request_id => {
-                    return Some((content, is_error, metadata, display_content, attachment));
+                    return Some((content, is_error, metadata, display_content, attachments));
                 }
                 Some(cmd) => match ActiveTurnCommand::classify(cmd) {
                     ActiveTurnCommand::Cancel => {
@@ -3888,7 +3894,7 @@ mod tests {
                 is_error: false,
                 metadata: None,
                 display_content: Vec::new(),
-                attachment: None,
+                attachments: Vec::new(),
             })
             .unwrap();
 
@@ -3897,7 +3903,7 @@ mod tests {
 
         assert_eq!(
             result,
-            Some(("cwd: /target".into(), false, None, Vec::new(), None))
+            Some(("cwd: /target".into(), false, None, Vec::new(), Vec::new()))
         );
         assert!(deferred_turn_cmds.is_empty());
         assert_eq!(turn.config.cwd, std::path::PathBuf::from("/target"));

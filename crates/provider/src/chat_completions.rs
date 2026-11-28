@@ -1,5 +1,6 @@
 use crate::extract::extract_tool_calls_from_text;
 use crate::sse;
+use crate::tool::{tool_result_media, ToolResultMedia};
 use crate::{
     collect_indexed_tool_calls, non_empty, sanitize_tool_call_arguments, CancellationToken,
     CompletedReasoningPart, ModelConfig, ParsedResponse, ProviderError, ProviderStreamEvent,
@@ -7,7 +8,8 @@ use crate::{
 };
 use base64::Engine as _;
 use protocol::{
-    Message, ReasoningBlock, ReasoningEffort, ReasoningKind, Role, TokenUsage, ToolCall,
+    Message, ReasoningBlock, ReasoningEffort, ReasoningKind, Role, TokenUsage, ToolAttachment,
+    ToolAttachmentModality, ToolCall,
 };
 use sha2::{Digest, Sha256};
 
@@ -147,6 +149,71 @@ fn chat_completions_message(message: &Message, origin: &serde_json::Value) -> se
     serde_json::Value::Object(obj)
 }
 
+/// Tool messages hold text only, but user messages take images.
+const TOOL_RESULT_MODALITIES: &[ToolAttachmentModality] = &[ToolAttachmentModality::Image];
+
+/// The content parts that show the images of tool results to the model.
+fn attached_image_parts(images: Vec<ToolAttachment>) -> Vec<serde_json::Value> {
+    let mut parts = vec![serde_json::json!({
+        "type": "text",
+        "text": "Attached image(s) from tool result:",
+    })];
+    parts.extend(images.into_iter().map(|image| {
+        serde_json::json!({"type": "image_url", "image_url": {"url": image.into_data_url()}})
+    }));
+    parts
+}
+
+/// Put `parts` before the content of a user message.
+fn prepend_content_parts(user: &mut serde_json::Value, mut parts: Vec<serde_json::Value>) {
+    match user["content"].take() {
+        serde_json::Value::String(text) if !text.is_empty() => {
+            parts.push(serde_json::json!({"type": "text", "text": text}));
+        }
+        serde_json::Value::Array(existing) => parts.extend(existing),
+        _ => {}
+    }
+    user["content"] = serde_json::Value::Array(parts);
+}
+
+/// Tool messages hold text only, so the images of a run of tool results go in
+/// the user message that follows the run. When the run is not followed by a
+/// user message, one user message after the run holds them. This keeps user
+/// and assistant turns alternating, which some chat templates require.
+fn chat_completions_messages(
+    messages: &[Message],
+    origin: &serde_json::Value,
+    config: &ModelConfig,
+) -> Vec<serde_json::Value> {
+    let mut api_messages = Vec::with_capacity(messages.len());
+    let mut images = Vec::new();
+    for message in messages {
+        let mut wire = chat_completions_message(message, origin);
+        match message.role {
+            Role::Tool => {
+                let ToolResultMedia { text, attachments } =
+                    tool_result_media(message, config, TOOL_RESULT_MODALITIES);
+                wire["content"] = text.into();
+                images.extend(attachments);
+            }
+            Role::User if !images.is_empty() => {
+                prepend_content_parts(&mut wire, attached_image_parts(std::mem::take(&mut images)));
+            }
+            _ if !images.is_empty() => {
+                let parts = attached_image_parts(std::mem::take(&mut images));
+                api_messages.push(serde_json::json!({"role": "user", "content": parts}));
+            }
+            _ => {}
+        }
+        api_messages.push(wire);
+    }
+    if !images.is_empty() {
+        let parts = attached_image_parts(images);
+        api_messages.push(serde_json::json!({"role": "user", "content": parts}));
+    }
+    api_messages
+}
+
 pub fn build_body(
     messages: &[Message],
     tools: &[ToolDefinition],
@@ -154,10 +221,7 @@ pub fn build_body(
     effort: ReasoningEffort,
     config: &ModelConfig,
 ) -> serde_json::Value {
-    let api_messages: Vec<serde_json::Value> = messages
-        .iter()
-        .map(|message| chat_completions_message(message, &target.origin))
-        .collect();
+    let api_messages = chat_completions_messages(messages, &target.origin, config);
 
     let mut body = serde_json::json!({ "model": target.model, "messages": api_messages });
 
@@ -584,6 +648,7 @@ mod tests {
             tool_call_id: Some(call_id.to_string()),
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -957,6 +1022,7 @@ mod tests {
             tool_call_id: None,
             is_error: true,
             tool_metadata: Some(json!({"summary": "internal assistant metadata"})),
+            attachments: Vec::new(),
         };
 
         let mut tool = tool_msg("id", "ok");
@@ -983,6 +1049,48 @@ mod tests {
     }
 
     #[test]
+    fn tool_result_images_go_in_the_next_user_turn() {
+        let data_url = "data:image/png;base64,iVBORw0KGgppbWFnZS1ieXRlcw==";
+        let image = Message::tool("call-1".into(), "image attached", false).with_attachments(vec![
+            ToolAttachment::from_base64(
+                ToolAttachmentModality::Image,
+                "image/png",
+                "iVBORw0KGgppbWFnZS1ieXRlcw==",
+                None,
+            ),
+        ]);
+        let config = ModelConfig {
+            input_modalities: Some(vec!["text".into(), "image".into()]),
+            ..cfg()
+        };
+        let roles_and_images = |messages: &[Message]| {
+            let body = build_body(messages, &[], &target("m"), ReasoningEffort::Off, &config);
+            let messages = body["messages"].as_array().unwrap().clone();
+            let roles: Vec<String> = messages
+                .iter()
+                .map(|m| m["role"].as_str().unwrap().to_owned())
+                .collect();
+            (roles, messages)
+        };
+
+        let (roles, messages) =
+            roles_and_images(&[image.clone(), tool_msg("call-2", "plain"), user("next")]);
+        assert_eq!(roles, ["tool", "tool", "user"]);
+        assert_eq!(messages[0]["content"], "image attached");
+        let parts = messages[2]["content"].as_array().unwrap();
+        assert_eq!(parts[1]["image_url"]["url"], data_url);
+        assert_eq!(parts[2], json!({"type": "text", "text": "next"}));
+
+        let reply = Message::assistant(Some(Content::text("seen")), None, None);
+        let (roles, _) = roles_and_images(&[image.clone(), reply]);
+        assert_eq!(roles, ["tool", "user", "assistant"]);
+
+        let (roles, messages) = roles_and_images(&[image]);
+        assert_eq!(roles, ["tool", "user"]);
+        assert_eq!(messages[1]["content"][1]["image_url"]["url"], data_url);
+    }
+
+    #[test]
     fn build_body_sanitizes_invalid_tool_call_arguments_to_empty_object_string() {
         let m = Message {
             role: Role::Assistant,
@@ -1000,6 +1108,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(&[m], &[], &target("m"), ReasoningEffort::Off, &cfg());
         let args = &body["messages"][0]["tool_calls"][0]["function"]["arguments"];
@@ -1024,6 +1133,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(
             &[
@@ -1060,6 +1170,7 @@ mod tests {
             tool_call_id: None,
             is_error: false,
             tool_metadata: None,
+            attachments: Vec::new(),
         };
         let body = build_body(&[m], &[], &target("m"), ReasoningEffort::Off, &cfg());
         let args = &body["messages"][0]["tool_calls"][0]["function"]["arguments"];

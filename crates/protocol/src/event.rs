@@ -1091,8 +1091,8 @@ pub enum UiCommand {
         metadata: Option<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         display_content: Vec<crate::message::ToolDisplayContent>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        attachment: Option<crate::message::ToolAttachment>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::message::ToolAttachment>,
     },
 
     /// Result of evaluating tool metadata and central permission policy

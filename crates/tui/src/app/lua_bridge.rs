@@ -434,7 +434,7 @@ impl TuiApp {
                     is_error,
                     metadata,
                     display_content,
-                    attachment,
+                    attachments,
                 } => {
                     self.complete_lua_tool(
                         invocation,
@@ -444,7 +444,7 @@ impl TuiApp {
                             is_error,
                             metadata,
                             display_content,
-                            attachment,
+                            attachments,
                         },
                     );
                 }

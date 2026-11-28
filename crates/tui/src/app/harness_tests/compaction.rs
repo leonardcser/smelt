@@ -150,17 +150,13 @@ fn cache_sensitive_history() -> Vec<protocol::HistoryItem> {
                 },
             )]),
         ),
-        protocol::Message::tool_with_metadata(
-            "call_read".into(),
-            "image attachment",
-            false,
-            Some(serde_json::json!({
-                "kind": "file_attachment",
-                "modality": "image",
-                "mime": "image/png",
-                "data_url": "data:image/png;base64,dGVzdA==",
-                "label": "diagram.png",
-            })),
+        protocol::Message::tool("call_read".into(), "image attachment", false).with_attachments(
+            vec![protocol::ToolAttachment::from_base64(
+                protocol::ToolAttachmentModality::Image,
+                "image/png",
+                "dGVzdA==",
+                Some("diagram.png".into()),
+            )],
         ),
         assistant_message("a1"),
         user_message("u2"),
@@ -543,14 +539,18 @@ fn compact_command_preserves_kept_tool_presentations() {
             name: "new_source".into(),
             content: "first\nsecond\n".to_owned().into(),
         });
-    let attached_image = ToolOutcome::new(
+    let attached_image = ToolOutcome::from_parts(
         "image attached".into(),
         false,
-        Some(
-            json!({"kind":"file_attachment", "modality":"image", "mime":"image/png", "data_url":format!("data:image/png;base64,{}", "a".repeat(2_000_000))}),
-        ),
+        None,
+        Vec::new(),
+        vec![protocol::ToolAttachment::from_base64(
+            protocol::ToolAttachmentModality::Image,
+            "image/png",
+            &"a".repeat(2_000_000),
+            None,
+        )],
     );
-    assert!(attached_image.attachment.is_some());
     let cases = [
         (
             "read_file",

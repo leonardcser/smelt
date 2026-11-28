@@ -607,7 +607,7 @@ pub(super) fn launch_result(content: &str, result: &Value) -> Option<ToolOutcome
             "report",
             report.trim().to_owned(),
         )],
-        None,
+        Vec::new(),
     )
     .ok()
 }
