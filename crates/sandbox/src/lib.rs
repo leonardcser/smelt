@@ -52,6 +52,9 @@ pub struct Policy {
     /// Directories (or files) the command may create, change and delete
     /// entries beneath. `None` leaves writes unrestricted.
     pub writable: Option<Vec<PathBuf>>,
+    /// Paths beneath `writable` ones that stay read-only, such as a project
+    /// inside a temp directory.
+    pub readonly: Vec<PathBuf>,
     /// Paths the command can neither read nor write.
     pub hidden: Vec<PathBuf>,
     /// Paths beneath `hidden` ones that stay readable, and writable when
@@ -101,6 +104,7 @@ pub fn command(program: impl AsRef<OsStr>, policy: &Policy) -> io::Result<Comman
     };
     let canonical_policy = Policy {
         writable: policy.writable.as_deref().map(canonical),
+        readonly: canonical(&policy.readonly),
         hidden: canonical(&policy.hidden),
         visible: canonical(&policy.visible),
         hidden_env: Vec::new(),

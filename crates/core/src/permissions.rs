@@ -83,6 +83,7 @@ impl Permissions {
             rules: implicit.chain(explicit).collect(),
             artifacts: self.artifacts.clone(),
             approved: self.path_approvals.clone(),
+            roots: self.roots.clone(),
             scan_root: self.project.clone(),
         }
     }
@@ -291,6 +292,8 @@ pub struct PathRules {
     rules: Vec<PathRule>,
     artifacts: Option<PathBuf>,
     approved: Vec<(PathBuf, Access)>,
+    /// The workspace roots, canonical.
+    roots: Vec<PathBuf>,
     /// Where the sandbox looks for files that glob rules hide: the
     /// project unless set with [`PathRules::scanning`].
     scan_root: Option<PathBuf>,
@@ -360,7 +363,7 @@ impl PathRules {
     /// The sandbox for a command at `access`. `None` runs it unconfined:
     /// `full` with nothing to hide.
     ///
-    /// - `read` may write the temp directories.
+    /// - `read` may write the temp directories, except a workspace inside one.
     /// - `write` may also write the workspace, `allow` paths and directories
     ///   approved at `write` or more.
     /// - `full` may write anywhere.
@@ -374,6 +377,11 @@ impl PathRules {
                 Access::Read => Some(temp_dirs()),
                 Access::Write => Some(self.writable()),
                 Access::Full => None,
+            },
+            // A workspace inside a temp directory stays read-only at `read`.
+            readonly: match access {
+                Access::Read => self.roots.clone(),
+                Access::Write | Access::Full => Vec::new(),
             },
             ..Default::default()
         };
@@ -730,6 +738,7 @@ mod tests {
 
         let read = rules.sandbox(Access::Read).unwrap();
         assert_eq!(read.writable, Some(temp_dirs()));
+        assert_eq!(read.readonly, vec![ws.clone()]);
         assert_eq!(read.hidden, vec![aws.clone(), ssh.clone()]);
 
         let write = rules.sandbox(Access::Write).unwrap();

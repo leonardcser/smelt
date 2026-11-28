@@ -240,3 +240,31 @@ fn hidden_environment_variables_are_removed() {
         .unwrap();
     assert_eq!(output.stdout, b"[][kept]\n");
 }
+
+#[test]
+fn readonly_paths_inside_writable_ones_cannot_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("file"), "kept").unwrap();
+    let policy = Policy {
+        writable: Some(vec![temp.path().to_path_buf()]),
+        readonly: vec![project.clone()],
+        ..Policy::default()
+    };
+    let script = format!(
+        "echo x > {0}/other && ! echo x > {1}/file && ! echo x > {1}/new && ! rm {1}/file && cat {1}/file",
+        temp.path().display(),
+        project.display()
+    );
+    let Some(output) = run_with(&policy, &script) else {
+        return;
+    };
+    assert!(succeeded(&output), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(project.join("file")).unwrap(),
+        "kept"
+    );
+    assert!(temp.path().join("other").exists());
+    assert!(!project.join("new").exists());
+}

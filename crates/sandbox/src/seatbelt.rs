@@ -55,6 +55,9 @@ impl Seatbelt {
             for path in writable {
                 profile.rule("allow file-write*", path);
             }
+            for path in &policy.readonly {
+                profile.rule("deny file-write*", path);
+            }
         }
         // Deeper paths come later, so they win over the paths they are inside.
         let mut paths: Vec<(&PathBuf, bool)> = policy

@@ -106,8 +106,10 @@ fn mounts(policy: &Policy) -> Vec<(&Path, Mount)> {
         };
         (path, mount)
     });
+    let readonly = policy.readonly.iter().map(|path| (path, Mount::Read));
     let hidden = policy.hidden.iter().map(|path| (path, Mount::Hide));
     let mut wanted: Vec<(&Path, Mount)> = writable
+        .chain(readonly)
         .chain(visible)
         .chain(hidden)
         .map(|(path, mount)| (path.as_path(), mount))
@@ -147,7 +149,7 @@ mod tests {
                 path("/home/u/ws/.env"),
             ],
             visible: vec![path("/home/u/.ssh/known_hosts")],
-            hidden_env: Vec::new(),
+            ..Policy::default()
         };
         let mounts: Vec<(&Path, Mount)> = mounts(&policy);
         let expected: Vec<(&Path, Mount)> = vec![
