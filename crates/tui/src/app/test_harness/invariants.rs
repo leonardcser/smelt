@@ -360,6 +360,14 @@ impl TestApp {
 
     /// Agent / working / streaming coherence plus pending-tool bookkeeping.
     pub fn assert_session_invariants(&self) {
+        assert!(
+            self.tui
+                .conversation
+                .transcript()
+                .history()
+                .residence_is_consistent(),
+            "transcript residence counts or indexes drifted from their blocks"
+        );
         // Every pending invocation has one distinct nonterminal transcript block.
         if let Some(turn) = self.tui.conversation.active() {
             let mut seen = std::collections::HashSet::with_capacity(turn.pending.len());

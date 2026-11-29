@@ -229,11 +229,18 @@ impl TuiApp {
         Some(rows)
     }
 
+    /// The text of `range` in `win`. Warns when the document cannot copy it
+    /// now, rather than copying part of it.
     pub(crate) fn copy_document_rows(&mut self, win: WinId, range: DocRange) -> Option<CopyOutput> {
-        self.with_display_document_for_win(win, |document| {
-            document.copy_range(TextRange::Rows(range))
-        })
-        .flatten()
+        let copy = self
+            .with_display_document_for_win(win, |document| {
+                document.copy_range(TextRange::Rows(range))
+            })
+            .flatten();
+        if copy.is_none() {
+            self.notify_error("Could not copy the selection: its text cannot be read now".into());
+        }
+        copy
     }
 
     pub(crate) fn document_action_at(
@@ -364,42 +371,30 @@ impl TuiApp {
         // materialized buffer slice. Sparse documents may refine their estimated
         // total during `snapshot`; using that estimate for hit testing can make a
         // click land on a different row than the one currently on screen.
-        let (status, copy, mut state_after, vim_mode_after) = if registered_document
+        let (status, copied, mut state_after, vim_mode_after) = if registered_document
             == Some(RegisteredDocument::Transcript)
         {
             self.sync_transcript_renderer_generation();
             let width = self.transcript_width() as u16;
             let theme = self.ui.theme().clone();
-            let (status, copy, state_after, vim_mode_after) = {
-                let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
-                let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
-                    return (Status::Ignored, None);
-                };
-                let (status, copy) = self.conversation.with_transcript_display_document(
-                    &self.lua,
-                    width,
-                    &theme,
-                    |document| {
-                        let (status, range) = win_ref.handle_document_view_mouse(
-                            buf_ref,
-                            document,
-                            event,
-                            click_count,
-                            now,
-                        );
-                        let copy =
-                            range.and_then(|range| document.copy_range(TextRange::Rows(range)));
-                        (status, copy)
-                    },
-                );
-                (
-                    status,
-                    copy,
-                    win_ref.document_view_state(),
-                    win_ref.vim_mode(),
-                )
+            let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
+            let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
+                return (Status::Ignored, None);
             };
-            (status, copy, state_after, vim_mode_after)
+            let (status, range) = self.conversation.with_transcript_display_document(
+                &self.lua,
+                width,
+                &theme,
+                |document| {
+                    win_ref.handle_document_view_mouse(buf_ref, document, event, click_count, now)
+                },
+            );
+            (
+                status,
+                range,
+                win_ref.document_view_state(),
+                win_ref.vim_mode(),
+            )
         } else if state.active {
             let (status, range, state_after, vim_mode_after) = {
                 let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
@@ -422,10 +417,9 @@ impl TuiApp {
                     win_ref.vim_mode(),
                 )
             };
-            let copy = range.and_then(|range| self.copy_document_rows(win, range));
-            (status, copy, state_after, vim_mode_after)
+            (status, range, state_after, vim_mode_after)
         } else {
-            let Some((status, copy, state_after, vim_mode_after)) = self
+            let Some((status, range, state_after, vim_mode_after)) = self
                 .with_display_document_for_win(win, |document| {
                     let mut state = state;
                     let mut vim_mode = vim_mode;
@@ -454,14 +448,14 @@ impl TuiApp {
                         &mut vim_mode,
                         now,
                     );
-                    let copy = range.and_then(|range| document.copy_range(TextRange::Rows(range)));
-                    (status, copy, state, vim_mode)
+                    (status, range, state, vim_mode)
                 })
             else {
                 return (Status::Ignored, None);
             };
-            (status, copy, state_after, vim_mode_after)
+            (status, range, state_after, vim_mode_after)
         };
+        let copy = copied.and_then(|range| self.copy_document_rows(win, range));
 
         let viewport_rows = viewport.rect.height;
         if let (Some(win_ref), Some(buf_ref)) = self.ui.win_and_buf_mut(win, buf) {

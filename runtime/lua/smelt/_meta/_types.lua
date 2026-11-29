@@ -1204,7 +1204,7 @@
 ---@field bold? boolean Whether to render bold text.
 ---@field italic? boolean Whether to render italic text.
 
---- Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal sparse record coordinates are intentionally hidden.
+--- Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal record coordinates are intentionally hidden.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Target
 ---@field block_id integer Stable transcript block identity.

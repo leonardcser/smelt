@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use protocol::{AssistantStep, Content, HistoryItem};
 use smelt_store::{
     HistorySuffix, SessionCommit, SessionIdentity, SessionMetadata, SessionWriter, SideRows, Store,
-    StoreError, StoredTranscriptBlock, TranscriptRecordSuffix,
+    StoreError, StoredTranscriptBlock, TranscriptRecordChanges, TranscriptRecordOp,
 };
 use std::path::Path;
 
@@ -39,11 +39,19 @@ enum Op {
 #[derive(Arbitrary, Debug)]
 struct CommitInput {
     history: Option<(u8, Vec<Entry>)>,
-    transcript: Option<(u8, Vec<Entry>)>,
+    transcript: Option<Vec<RecordInput>>,
     side: Option<(u8, u8, u8)>,
     title: Option<String>,
     first_user_message: Option<Option<String>>,
     checkpoint: Option<Option<u8>>,
+}
+
+#[derive(Arbitrary, Debug)]
+enum RecordInput {
+    Truncate(u8),
+    Put(u8, Entry),
+    Insert(u8, Entry),
+    Remove(u8),
 }
 
 #[derive(Arbitrary, Debug)]
@@ -129,20 +137,48 @@ fn commit(writer: &mut SessionWriter, model: &mut Model, input: CommitInput) {
             items,
         });
     }
-    if let Some((keep, entries)) = input.transcript {
-        let start = usize::from(keep) % (model.transcript.len() + 1);
-        let records: Vec<StoredTranscriptBlock> = entries
-            .into_iter()
-            .take(MAX_ITEMS)
-            .enumerate()
-            .map(|(offset, entry)| transcript_record(start + offset, entry))
-            .collect();
-        model.transcript.truncate(start);
-        model.transcript.extend(records.iter().cloned());
-        commit.transcript = Some(TranscriptRecordSuffix {
-            start: start as u64,
-            records,
-        });
+    if let Some(inputs) = input.transcript {
+        let mut ops = Vec::new();
+        for (block_idx, input) in inputs.into_iter().take(MAX_ITEMS).enumerate() {
+            let len = model.transcript.len();
+            let op = match input {
+                RecordInput::Truncate(at) => {
+                    let len = usize::from(at) % (len + 1);
+                    model.transcript.truncate(len);
+                    TranscriptRecordOp::Truncate { len: len as u64 }
+                }
+                RecordInput::Put(at, entry) => {
+                    let idx = usize::from(at) % (len + 1);
+                    let record = transcript_record(block_idx, entry);
+                    if idx == len {
+                        model.transcript.push(record.clone());
+                    } else {
+                        model.transcript[idx] = record.clone();
+                    }
+                    TranscriptRecordOp::Put {
+                        idx: idx as u64,
+                        record,
+                    }
+                }
+                RecordInput::Insert(at, entry) => {
+                    let idx = usize::from(at) % (len + 1);
+                    let record = transcript_record(block_idx, entry);
+                    model.transcript.insert(idx, record.clone());
+                    TranscriptRecordOp::Insert {
+                        idx: idx as u64,
+                        record,
+                    }
+                }
+                RecordInput::Remove(_) if len == 0 => continue,
+                RecordInput::Remove(at) => {
+                    let idx = usize::from(at) % len;
+                    model.transcript.remove(idx);
+                    TranscriptRecordOp::Remove { idx: idx as u64 }
+                }
+            };
+            ops.push(op);
+        }
+        commit.transcript = Some(TranscriptRecordChanges { ops });
     }
     if let Some((table, start, count)) = input.side {
         let table = usize::from(table) % SIDE_TABLES;
@@ -199,9 +235,11 @@ fn invalid_suffix(writer: &mut SessionWriter, model: &Model, transcript: bool) {
     };
     if transcript {
         let start = model.transcript.len() + 1;
-        commit.transcript = Some(TranscriptRecordSuffix {
-            start: start as u64,
-            records: vec![transcript_record(start, Entry::User("gap".into()))],
+        commit.transcript = Some(TranscriptRecordChanges {
+            ops: vec![TranscriptRecordOp::Put {
+                idx: start as u64,
+                record: transcript_record(start, Entry::User("gap".into())),
+            }],
         });
     } else {
         commit.history = Some(HistorySuffix {
@@ -291,6 +329,15 @@ fn assert_session(store: &Store, id: &str, model: &Model, parent: Option<&str>) 
     assert_eq!(stats.history_rows, history_len);
     assert_eq!(stats.transcript_rows, record_count);
     assert_eq!(state.history_text_bytes, stats.history_text_bytes);
+    for (idx, record) in model.transcript.iter().enumerate() {
+        assert_eq!(
+            reader
+                .transcript_extent_profile((idx..idx + 1).into())
+                .expect("record extent"),
+            record.extent_profile(),
+            "the cumulative rows of record {idx}"
+        );
+    }
     for width in WIDTHS {
         let expected: u64 = model
             .transcript
@@ -338,7 +385,6 @@ fn transcript_record(block_idx: usize, entry: Entry) -> StoredTranscriptBlock {
         tool_name: None,
         content_hash: format!("{block_idx:016x}"),
         estimated_text_bytes: text.len() as u64,
-        summary: Vec::new(),
         indexed_text: text.clone(),
         block_json: serde_json::json!({ "text": text }).to_string(),
         origin_json: None,

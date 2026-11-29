@@ -18,7 +18,12 @@ fn response_draft_rejection_removes_only_attempt_output() {
         args: Default::default(),
         called_at_ms: 0,
     }));
-    let before = app.conversation_probe().transcript().history().len();
+    let before = app
+        .conversation_probe()
+        .transcript()
+        .history()
+        .window()
+        .len();
     app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartDelta {
         id: "raw:0".into(),
         kind: protocol::ReasoningKind::Raw,
@@ -42,7 +47,11 @@ fn response_draft_rejection_removes_only_attempt_output() {
     }));
     app.feed_one(SourceEvent::engine(EngineEvent::ResponseDraftRejected));
     assert_eq!(
-        app.conversation_probe().transcript().history().len(),
+        app.conversation_probe()
+            .transcript()
+            .history()
+            .window()
+            .len(),
         before
     );
     let frame = app.render_to_frame().text();
@@ -1005,7 +1014,7 @@ fn provider_tool_completion_reuses_streamed_content_identity() {
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("tool block");
     let streamed_id = app
         .conversation_probe()
@@ -1227,7 +1236,7 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("tool block");
 
     app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
@@ -1273,7 +1282,7 @@ fn oversized_provider_output_is_sliced_before_completion_and_turn_finalization()
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("tool block");
     let streamed_id = app
         .conversation_probe()
@@ -1396,7 +1405,7 @@ fn oversized_output_does_not_block_an_independent_tool() {
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("large tool block");
     assert!(app.dispatch_engine_event(EngineEvent::ToolStarted {
         invocation_id: second_invocation,
@@ -1409,7 +1418,7 @@ fn oversized_output_does_not_block_an_independent_tool() {
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("small tool block");
 
     assert!(app.dispatch_engine_event(EngineEvent::ToolOutput {
@@ -1497,7 +1506,7 @@ fn cancellation_discards_queued_provider_output_and_lifecycle_events() {
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("tool block");
     assert!(app.dispatch_engine_event(EngineEvent::ToolOutput {
         invocation_id,
@@ -1621,7 +1630,7 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
             app.conversation_probe()
                 .transcript()
                 .history()
-                .last_block_id()
+                .last_transcript_block_id()
                 .expect("tool block"),
         );
     }
@@ -1654,17 +1663,8 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
         .transcript()
         .history()
         .block_records_with_ids();
-    let mut restored =
-        smelt_transcript::transcript_model::BlockHistory::from_block_records_with_ids(
-            records.clone(),
-        );
-    for record in records {
-        let stored = restored
-            .stored_ref(record.block_id)
-            .cloned()
-            .expect("stored tool block");
-        assert!(restored.install_hydrated_record(record.block_id, stored, record.record));
-    }
+    let restored =
+        smelt_transcript::transcript_model::BlockHistory::from_block_records_with_ids(records);
     let restored_records = restored.block_records_with_ids();
 
     for ((_, _, called_at_ms, output), block_id) in invocations.into_iter().zip(block_ids) {
@@ -1952,7 +1952,7 @@ fn resume_overlay_scrolls_virtualized_preview_across_sparse_session() {
             .lines
             .iter()
             .all(|line| !line.contains("session preview unavailable")),
-        "resume preview rendered the hydration failure placeholder"
+        "resume preview rendered the read failure placeholder"
     );
     assert_resume_preview_is_visible(&preview, "initial tail");
 
@@ -2076,9 +2076,9 @@ fn resume_preview_scrollbar_drag_moves_thumb_with_pointer() {
 }
 
 #[test]
-fn resume_overlay_reports_unhydratable_preview_without_panicking() {
+fn resume_overlay_reports_unreadable_preview_without_panicking() {
     let guard = test_home_guard();
-    let session_id = {
+    {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
         for index in 0..80 {
             app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
@@ -2086,16 +2086,9 @@ fn resume_overlay_reports_unhydratable_preview_without_panicking() {
             });
         }
         app.save_session_and_flush();
-        app.session_snapshot().id.clone()
-    };
+    }
 
     let sessions = smelt_core::session::storage();
-    let preview = crate::app::transcript::LoadedTranscript::tail_from_sqlite(
-        sessions.address(session_id.clone()),
-        59,
-        22,
-    )
-    .expect("load compact preview before corruption");
     let db = rusqlite::Connection::open(sessions.store().database_path())
         .expect("open preview fixture database");
     db.execute(
@@ -2108,14 +2101,6 @@ fn resume_overlay_reports_unhydratable_preview_without_panicking() {
 
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
-    let updated_at_ms = sessions
-        .load_meta(&session_id)
-        .expect("corrupt preview fixture metadata")
-        .updated_at_ms;
-    app.tui.conversation.store_resume_preview(
-        format!("{session_id}:{updated_at_ms}"),
-        crate::app::transcript::TranscriptDocument::from_loaded_transcript(preview),
-    );
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
     app.settle_lua();
     app.render_silent();
@@ -2130,12 +2115,12 @@ fn resume_overlay_reports_unhydratable_preview_without_panicking() {
     assert!(
         preview
             .iter()
-            .any(|line| line.contains("persisted content could not be hydrated")),
-        "unavailable preview should explain the hydration failure: {preview:?}"
+            .any(|line| line.contains("persisted content could not be loaded")),
+        "unavailable preview should explain the read failure: {preview:?}"
     );
     assert!(
         preview.iter().all(|line| !line.contains("session missing")),
-        "hydration failure was misreported as a missing session: {preview:?}"
+        "read failure was misreported as a missing session: {preview:?}"
     );
     assert!(
         app.materialized_window_containing("session preview unavailable")
@@ -2147,7 +2132,7 @@ fn resume_overlay_reports_unhydratable_preview_without_panicking() {
     app.settle_lua();
     assert!(
         app.state().active_modal.is_none(),
-        "resume modal should remain closable after preview hydration fails"
+        "resume modal should remain closable after the preview read fails"
     );
 }
 
@@ -2450,7 +2435,7 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("tool block");
     let preview_output = app
         .conversation_probe()
@@ -2690,7 +2675,7 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
         .conversation_probe()
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .expect("rejected edit block");
     assert_eq!(
         app.conversation_probe()
@@ -3488,7 +3473,6 @@ const ZOOM_STEPS: [(u16, u16); 5] = [(110, 37), (100, 34), (90, 30), (80, 27), (
 fn transcript_zoom_round_trip_restores_the_viewport() {
     let mut app = wrapped_prose_transcript_scrolled_into_the_middle();
     let before = transcript_viewport_lines(&app);
-    let scroll_before = app.transcript_window().scroll_top;
     assert!(
         !app.transcript_window().is_following_tail(),
         "test needs an unpinned viewport"
@@ -3514,7 +3498,6 @@ fn transcript_zoom_round_trip_restores_the_viewport() {
     }
     resize_and_render(&mut app, 120, 40);
 
-    assert_eq!(app.transcript_window().scroll_top, scroll_before);
     assert_eq!(transcript_viewport_lines(&app), before);
 }
 
@@ -3526,17 +3509,15 @@ fn transcript_resize_after_scrolling_anchors_the_new_position() {
         wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
     }
     let before = transcript_viewport_lines(&app);
-    let scroll_before = app.transcript_window().scroll_top;
 
     resize_and_render(&mut app, 70, 24);
     resize_and_render(&mut app, 90, 30);
 
-    assert_eq!(app.transcript_window().scroll_top, scroll_before);
     assert_eq!(transcript_viewport_lines(&app), before);
 }
 
 #[test]
-fn transcript_height_growth_while_blocks_hydrate_keeps_the_visible_rows() {
+fn transcript_height_growth_while_blocks_load_keeps_the_visible_rows() {
     let mut app = TestApp::builder().build();
     app.install_sparse_transcript_scroll_fixture(150, 120, 40);
     for _ in 0..40 {
@@ -4016,8 +3997,118 @@ fn resumed_sparse_transcript_vim_iw_copies_visible_word_after_scroll() {
 }
 
 #[test]
+fn yanking_past_the_record_window_copies_every_record() {
+    let records = heterogeneous_resume_records(SPARSE_SELECTION_RECORD_COUNT);
+    let (mut app, _dir) = resumed_transcript_app_from_records(
+        records.clone(),
+        SPARSE_SELECTION_WIDTH,
+        SPARSE_SELECTION_HEIGHT,
+    );
+    assert!(
+        app.conversation_probe()
+            .transcript()
+            .history()
+            .window_start()
+            > 0,
+        "the resumed window must not hold every record"
+    );
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    for key in ['G', '$', 'v', 'g', 'g', 'y'] {
+        app.type_char(key);
+    }
+    let copied = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .to_string();
+
+    let mut full = crate::app::transcript::TranscriptDocument::from_transcript(
+        smelt_transcript::content::transcript::Transcript::from_block_records(records),
+    );
+    let theme = app.tui.ui.theme().clone();
+    let expected =
+        full.copy_everything_for_test(&app.tui.lua, app.tui.transcript_width() as u16, &theme);
+    assert_eq!(copied, expected);
+}
+
+#[test]
+fn visual_selection_keeps_its_start_while_rows_above_get_measured() {
+    let records = heterogeneous_resume_records(SPARSE_SELECTION_RECORD_COUNT);
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(SPARSE_SELECTION_WIDTH, SPARSE_SELECTION_HEIGHT);
+    app.replace_transcript_document_for_harness(
+        crate::app::transcript::TranscriptDocument::from_transcript(
+            smelt_transcript::content::transcript::Transcript::from_block_records(records.clone()),
+        ),
+    );
+    app.focus_transcript();
+    app.follow_transcript_tail();
+    app.render_silent();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    for key in ['G', '$', 'v', 'g', 'g', 'y'] {
+        app.type_char(key);
+        app.render_silent();
+    }
+    let copied = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .to_string();
+
+    let mut full = crate::app::transcript::TranscriptDocument::from_transcript(
+        smelt_transcript::content::transcript::Transcript::from_block_records(records),
+    );
+    let theme = app.tui.ui.theme().clone();
+    let expected =
+        full.copy_everything_for_test(&app.tui.lua, app.tui.transcript_width() as u16, &theme);
+    assert_eq!(copied, expected);
+}
+
+#[test]
+fn folds_survive_the_window_moving_away_and_back() {
+    use smelt_view::transcript_buf::FoldAction;
+
+    let (mut app, _dir) = resumed_sparse_selection_app();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    let row = transcript_row_cursor_row(&app);
+    let before = app.tui.transcript_node_at_row(row).expect("node at cursor");
+    assert!(app.tui.fold_transcript_node(before.id, FoldAction::Toggle));
+    app.render_silent();
+    let folded = app.tui.transcript_node_at_row(row).expect("folded node");
+    assert_eq!(folded.id, before.id);
+    assert_ne!(folded.view_state, before.view_state);
+    let block = before.id.as_block_id().expect("record block node");
+
+    for key in ['g', 'g'] {
+        app.type_char(key);
+    }
+    app.render_silent();
+    assert!(
+        !app.conversation_probe()
+            .transcript()
+            .history()
+            .contains(block),
+        "the window must leave the folded block"
+    );
+
+    app.type_char('G');
+    app.render_silent();
+    let last = transcript_row_cursor_row(&app);
+    let back = (0..=last)
+        .rev()
+        .filter_map(|row| app.tui.transcript_node_at_row(row))
+        .find(|node| node.id == before.id)
+        .expect("folded node back near the tail");
+    assert_eq!(back.view_state, folded.view_state);
+}
+
+#[test]
 fn resumed_heterogeneous_sparse_wheel_scroll_up_keeps_visible_records_monotonic() {
-    let count = 260;
+    let count = 600;
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(count, 78, 18);
     let loaded = app
         .conversation_probe()
@@ -4340,8 +4431,8 @@ fn resumed_sparse_wheel_moves_exact_visible_rows_across_pages() {
         app.tui
             .conversation
             .transcript_extent_store_read_count_for_harness()
-            <= extent_reads + 2 * window_switches,
-        "local wheel movement read the extent index beyond one prefix pair per window"
+            <= extent_reads + 3 * window_switches,
+        "local wheel movement read the extent index beyond one prefix pair and one record batch per window"
     );
 }
 
@@ -4850,7 +4941,7 @@ fn tail_clamped_user_reveal_keeps_top_pill_on_the_viewport_top_message() {
     app.render_silent();
 
     let record_index = 22;
-    let block_id = app.conversation_probe().transcript().history().order[record_index];
+    let block_id = app.conversation_probe().transcript().history().window()[record_index];
     assert!(app
         .tui
         .reveal_transcript_target_at_top(record_index, block_id, 1, false));
@@ -5359,7 +5450,7 @@ fn resumed_sparse_wheel_bursts_preserve_visible_movement_before_and_after_top() 
 
 #[test]
 fn resumed_sparse_scroll_down_after_scroll_up_does_not_snap_to_tail() {
-    let count = 260;
+    let count = 600;
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(count, 78, 18);
     let loaded = app
         .conversation_probe()
@@ -6649,8 +6740,8 @@ fn transcript_gg_then_key_repeat_burst_without_intermediate_render_uses_top_base
         app.tui
             .conversation
             .transcript_extent_store_read_count_for_harness()
-            <= extent_reads + 2 * window_switches,
-        "queued local motion after gg read the extent index beyond one prefix pair per window"
+            <= extent_reads + 3 * window_switches,
+        "queued local motion after gg read the extent index beyond one prefix pair and one record batch per window"
     );
     assert_local_scroll_frames_are_exact_and_timed(&frames);
     assert_user_delta_targets_exact_rows(&frames);
@@ -7105,7 +7196,7 @@ fn resumed_transcript_scrollbar_drag_moves_thumb_with_pointer() {
 
 /// Drag a tail-pinned scrollbar thumb to the top one row at a time and assert
 /// the painted thumb stays under the pointer on every frame, including frames
-/// where background hydration refines the row estimates.
+/// where background window loads refine the row estimates.
 fn assert_painted_scrollbar_drag_follows_pointer(
     app: &mut TestApp,
     rect: crate::smelt_edit::Rect,
@@ -7271,8 +7362,14 @@ fn resumed_transcript_scrollbar_drag_is_continuous_through_exact_boundaries() {
         let active = frame
             .active_record_range_after
             .expect("semantic seek active record range");
+        // Every record takes at least a row, and a window about a fresh
+        // window's rows.
+        let max_records =
+            crate::app::transcript::TranscriptDocument::record_window_rows(viewport.rect.height)
+                * 5
+                / 4;
         assert!(
-            active.end.saturating_sub(active.start) <= 512,
+            (active.end.saturating_sub(active.start) as u64) <= max_records,
             "scrollbar seek activated an unbounded source window: {frame:?}"
         );
 
@@ -7304,9 +7401,9 @@ fn resumed_transcript_scrollbar_drag_is_continuous_through_exact_boundaries() {
 }
 
 #[test]
-fn scrollbar_drag_retains_exact_viewport_while_far_seek_hydrates() {
+fn scrollbar_drag_retains_exact_viewport_while_far_seek_loads() {
     let mut app = TestApp::builder().build();
-    app.install_sparse_transcript_scroll_fixture(900, 100, 40);
+    app.install_sparse_transcript_scroll_fixture(5000, 100, 40);
     app.set_terminal_size(100, 100);
     app.render_silent();
     app.take_transcript_scroll_trace_frames_for_harness();
@@ -7360,7 +7457,8 @@ fn scrollbar_drag_retains_exact_viewport_while_far_seek_hydrates() {
     );
     assert_exact_coverage(&app);
 
-    for pointer_row in [73, 72, 71] {
+    // The first records lie outside the window the seek above loaded.
+    for pointer_row in [8, 7, 6] {
         app.feed_one(mouse(
             crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
             pointer_row,
@@ -7374,7 +7472,7 @@ fn scrollbar_drag_retains_exact_viewport_while_far_seek_hydrates() {
         );
 
         assert!(
-            app.tui.conversation.transcript_hydration_is_pending(),
+            app.tui.conversation.transcript_window_load_is_pending(),
             "regression fixture must keep the far seek asynchronous"
         );
         let pending_window = app.transcript_window();
@@ -7404,7 +7502,7 @@ fn scrollbar_drag_retains_exact_viewport_while_far_seek_hydrates() {
 
     app.feed_one(mouse(
         crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
-        71,
+        6,
     ));
     let released_frame = app.render_unsettled_silent();
     let released_rows =
@@ -7436,8 +7534,8 @@ fn scrollbar_drag_retains_exact_viewport_while_far_seek_hydrates() {
         .display_metrics(settled_window.scroll_top)
         .thumb_top;
     assert!(
-        settled_thumb.abs_diff(71) <= 1,
-        "stale hydration replaced the latest drag target: thumb={settled_thumb}"
+        settled_thumb.abs_diff(6) <= 1,
+        "a stale window load replaced the latest drag target: thumb={settled_thumb}"
     );
     assert_exact_coverage(&app);
 }
@@ -8637,6 +8735,22 @@ fn resumed_varied_chat_app(turns: usize) -> (TestApp, tempfile::TempDir) {
     (app, dir)
 }
 
+/// The block laid out at transcript row `row`.
+fn transcript_block_at_row(
+    app: &mut TestApp,
+    row: RowIndex,
+) -> Option<smelt_transcript::transcript_model::BlockId> {
+    let width = app.tui.transcript_width() as u16;
+    match app
+        .tui
+        .conversation
+        .transcript_trace_anchor_at_row(&app.tui.lua, width, row)
+    {
+        TranscriptTraceAnchor::Content { block_id, .. } => Some(block_id),
+        _ => None,
+    }
+}
+
 /// The cursor, its viewport row, and the viewport line it sits on.
 fn transcript_cursor_at(app: &TestApp) -> (crate::smelt_edit::DocPosition, Option<u16>, String) {
     let rows = app.transcript_window().viewport.unwrap().rect.height;
@@ -8783,26 +8897,26 @@ fn store_backed_tall_chat_app(turns: usize) -> TestApp {
 }
 
 #[test]
-fn user_message_jumps_pressed_during_hydration_each_move_one_message_back() {
+fn user_message_jumps_pressed_during_window_loads_each_move_one_message_back() {
     const TURNS: usize = 300;
     let mut app = store_backed_tall_chat_app(TURNS);
     block_nav(&mut app, "G");
     let mut expected = TURNS;
-    let mut waited_on_hydration = false;
+    let mut waited_on_load = false;
     while expected > 3 {
         for _ in 0..3 {
             app.type_unsettled("[u");
-            waited_on_hydration |= app.tui.conversation.transcript_hydration_is_pending();
+            waited_on_load |= app.tui.conversation.transcript_window_load_is_pending();
         }
         expected -= 3;
-        app.settle_hydration();
+        app.settle_window_loads();
         let line = transcript_cursor_line(&app);
         assert!(
             line.starts_with(&format!("u{expected:03} ")),
             "three presses should land on u{expected:03}, cursor line {line:?}"
         );
     }
-    assert!(waited_on_hydration, "the walk never waited on hydration");
+    assert!(waited_on_load, "the walk never waited on a window load");
 }
 
 /// The turn the transcript cursor is on, from the marker its row shows. A
@@ -8851,31 +8965,31 @@ fn user_message_jumps_after_layout_invalidation_move_one_message_back() {
 }
 
 #[test]
-fn user_message_jumps_forward_during_hydration_each_move_one_message_on() {
+fn user_message_jumps_forward_during_window_loads_each_move_one_message_on() {
     const TURNS: usize = 300;
     let mut app = store_backed_tall_chat_app(TURNS);
     block_nav(&mut app, "gg");
     assert_eq!(cursor_turn(&app), 0);
     let mut expected = 0;
-    let mut waited_on_hydration = false;
+    let mut waited_on_load = false;
     while expected + 3 < TURNS {
         for _ in 0..3 {
             app.type_unsettled("]u");
-            waited_on_hydration |= app.tui.conversation.transcript_hydration_is_pending();
+            waited_on_load |= app.tui.conversation.transcript_window_load_is_pending();
         }
         expected += 3;
-        app.settle_hydration();
+        app.settle_window_loads();
         let line = transcript_cursor_line(&app);
         assert!(
             line.starts_with(&format!("u{expected:03} ")),
             "three presses should land on u{expected:03}, cursor line {line:?}"
         );
     }
-    assert!(waited_on_hydration, "the walk never waited on hydration");
+    assert!(waited_on_load, "the walk never waited on a window load");
 }
 
 #[test]
-fn user_message_jumps_stay_exact_when_hydration_lands_between_presses() {
+fn user_message_jumps_stay_exact_when_window_loads_land_between_presses() {
     const TURNS: usize = 300;
     let mut app = store_backed_tall_chat_app(TURNS);
     block_nav(&mut app, "G");
@@ -8884,9 +8998,9 @@ fn user_message_jumps_stay_exact_when_hydration_lands_between_presses() {
         app.type_unsettled("[u");
         expected -= 1;
         if step % 3 != 0 {
-            app.deliver_hydration_step();
+            app.deliver_load_step();
         }
-        if !app.tui.conversation.transcript_hydration_is_pending() {
+        if !app.tui.conversation.transcript_window_load_is_pending() {
             assert_eq!(
                 cursor_turn(&app),
                 expected,
@@ -8894,7 +9008,7 @@ fn user_message_jumps_stay_exact_when_hydration_lands_between_presses() {
             );
         }
     }
-    app.settle_hydration();
+    app.settle_window_loads();
     assert_eq!(cursor_turn(&app), expected);
 }
 
@@ -8905,7 +9019,7 @@ fn counted_user_message_jumps_cross_unloaded_turns() {
     block_nav(&mut app, "G");
     for (keys, expected) in [("50[u", 250), ("100[u", 150), ("120]u", 270), ("3[u", 267)] {
         app.type_unsettled(keys);
-        app.settle_hydration();
+        app.settle_window_loads();
         let line = transcript_cursor_line(&app);
         assert!(
             line.starts_with(&format!("u{expected:03} ")),
@@ -8915,7 +9029,7 @@ fn counted_user_message_jumps_cross_unloaded_turns() {
 }
 
 #[test]
-fn edge_motions_pressed_during_hydration_land_on_the_last_one() {
+fn edge_motions_pressed_during_window_loads_land_on_the_last_one() {
     const TURNS: usize = 300;
     let mut app = store_backed_tall_chat_app(TURNS);
     for (keys, expected) in [
@@ -8929,7 +9043,7 @@ fn edge_motions_pressed_during_hydration_land_on_the_last_one() {
     ] {
         block_nav(&mut app, "G");
         app.type_unsettled(keys);
-        app.settle_hydration();
+        app.settle_window_loads();
         assert_eq!(cursor_turn(&app), expected, "{keys}");
         let screen = app.presented_frame().rows;
         let near_head = expected < 3;
@@ -8941,7 +9055,7 @@ fn edge_motions_pressed_during_hydration_land_on_the_last_one() {
 }
 
 #[test]
-fn long_upward_motions_during_hydration_never_move_the_cursor_back_down() {
+fn long_upward_motions_during_window_loads_never_move_the_cursor_back_down() {
     const TURNS: usize = 300;
     fn press_unsettled(app: &mut TestApp, key: char, times: usize) {
         for _ in 0..times {
@@ -8962,9 +9076,9 @@ fn long_upward_motions_during_hydration_never_move_the_cursor_back_down() {
         let mut turn = cursor_turn(&app);
         while turn > 0 {
             motion(&mut app);
-            app.deliver_hydration_step();
+            app.deliver_load_step();
             motion(&mut app);
-            app.settle_hydration();
+            app.settle_window_loads();
             let next = cursor_turn(&app);
             assert!(next < turn, "{name} moved from turn {turn} to {next}");
             app.render_silent();
@@ -9017,8 +9131,12 @@ fn assert_block_jumps_from_rows(
             let forward = keys.starts_with(']');
             let context = format!("{context}: {keys} from {from:?} {from_line:?}");
             if to == from {
+                // A block's chrome rows above its text belong to it, so a
+                // forward motion from the last one's chrome has nowhere to go.
                 let at_edge = if forward {
                     from >= *bound
+                        || transcript_block_at_row(app, from.row)
+                            == transcript_block_at_row(app, bound.row)
                 } else {
                     from <= *bound
                 };
@@ -9682,4 +9800,63 @@ fn streamed_summary_parts_keep_earlier_parts_shown_once() {
     for (_, _, body) in parts {
         assert_eq!(frame.matches(body).count(), 1, "{body:?} in\n{frame}");
     }
+}
+
+#[test]
+fn record_window_keeps_large_blocks_within_its_byte_budget() {
+    const BUDGET: usize = 2 << 20;
+    const BLOCKS: usize = 200;
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(100, 32);
+    app.tui
+        .conversation
+        .set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
+            record_window: BUDGET,
+            rendered_rows: 4 << 20,
+        });
+    let body = "large block payload ".repeat(64 * 1024 / 20);
+    for index in 0..BLOCKS {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("large block {index}\n\n{body}").into(),
+        });
+        if index % 50 == 49 {
+            app.save_session_and_flush();
+        }
+    }
+    app.save_session_and_flush();
+    app.render_silent();
+
+    // The window may pass its budget by the tail's slack and keeps the record
+    // above it.
+    let bound = BUDGET + BUDGET / 8 + 2 * (body.len() + 1024);
+    let assert_within_budget = |app: &TestApp, context: &str| {
+        let memory = app.conversation_probe().transcript().memory_snapshot();
+        assert!(
+            memory.resident_bytes <= bound && memory.window_records < BLOCKS,
+            "{context}: {memory:?}"
+        );
+    };
+    assert_within_budget(&app, "tail");
+
+    app.focus_transcript();
+    app.type_char('g');
+    app.type_char('g');
+    app.render_silent();
+    assert!(
+        transcript_viewport_lines(&app)
+            .iter()
+            .any(|line| line.contains("large block 0")),
+        "gg did not show the first block"
+    );
+    assert_within_budget(&app, "top");
+
+    app.type_char('G');
+    app.render_silent();
+    assert!(
+        transcript_viewport_lines(&app)
+            .iter()
+            .any(|line| line.contains("large block payload")),
+        "G did not show the last block"
+    );
+    assert_within_budget(&app, "bottom");
 }

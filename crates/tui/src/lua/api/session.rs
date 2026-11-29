@@ -1070,7 +1070,7 @@ pub(super) fn register(
     )?;
     m.advanced_fn(
         "render_preview_into",
-        "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads or hydrates persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be hydrated.",
+        "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",
         &["id", "opts"],
         |lua, (id, opts): (String, mlua::Table)| -> LuaResult<Option<mlua::Table>> {
             let _perf = smelt_perf::perf::begin("session:render_preview_into");
@@ -1117,30 +1117,13 @@ pub(super) fn register(
                 crate::app::session_preview::SessionPreviewRenderOutcome::Pending => {
                     out.set("status", "pending")?;
                 }
-                crate::app::session_preview::SessionPreviewRenderOutcome::Unavailable(error) => {
-                    match error {
-                        crate::app::transcript::TranscriptProjectionHydrationError::MissingBlocks {
-                            required_blocks,
-                            missing_blocks,
-                        } => {
-                            smelt_perf::perf::record_value(
-                                "session:render_preview_into:hydration_failure_required_blocks",
-                                required_blocks as u64,
-                            );
-                            smelt_perf::perf::record_value(
-                                "session:render_preview_into:hydration_failure_missing_blocks",
-                                missing_blocks as u64,
-                            );
-                        }
-                        crate::app::transcript::TranscriptProjectionHydrationError::Pending(_) => {
-                            smelt_perf::perf::record_value(
-                                "session:render_preview_into:hydration_pending_without_request",
-                                1,
-                            );
-                        }
-                    }
+                crate::app::session_preview::SessionPreviewRenderOutcome::Unavailable => {
+                    smelt_perf::perf::record_value(
+                        "session:render_preview_into:pending_without_request",
+                        1,
+                    );
                     out.set("status", "unavailable")?;
-                    out.set("reason", "persisted content could not be hydrated")?;
+                    out.set("reason", "persisted content could not be loaded")?;
                 }
             }
             Ok(Some(out))

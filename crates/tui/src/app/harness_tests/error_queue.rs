@@ -1676,7 +1676,7 @@ fn compaction_blocks(app: &TestApp) -> (Vec<String>, bool) {
     let transcript = app.tui.conversation.transcript();
     let history = transcript.history();
     let markers = history
-        .order
+        .window()
         .iter()
         .filter_map(|id| match history.block(*id) {
             Some(smelt_transcript::transcript_model::Block::Compacted { summary, .. }) => {

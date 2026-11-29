@@ -6,7 +6,6 @@ use crate::content::tool_draft::{ToolArguments, ToolDraft, ToolDraftAppend};
 use crate::paused_timer::PausedTimer;
 use crate::transcript_content::{ContentId, ContentStore, SharedContentSlice, TranscriptContent};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Handle to an in-flight tool call; full mutable state lives on its transcript block.
@@ -800,6 +799,20 @@ pub enum TranscriptPatchOperation {
 }
 
 impl TranscriptPatchOperation {
+    fn block_id(&self) -> Option<BlockId> {
+        match self {
+            Self::Insert { id, .. }
+            | Self::Append { id, .. }
+            | Self::Replace { id }
+            | Self::SetStatus { id }
+            | Self::SetSideState { id }
+            | Self::SetAnimationState { id }
+            | Self::Remove { id, .. }
+            | Self::Commit { id } => Some(*id),
+            Self::Reset => None,
+        }
+    }
+
     fn is_structural(&self) -> bool {
         matches!(
             self,
@@ -1088,6 +1101,10 @@ impl CapturedTranscriptBlockRecord {
         }
     }
 
+    pub fn block_id(&self) -> BlockId {
+        self.record.block_id
+    }
+
     pub fn prepare(mut self) -> TranscriptBlockRecordWithId {
         let mut contents = self.contents.into_iter();
         visit_record_contents_mut(&mut self.record.record, |content| {
@@ -1147,12 +1164,6 @@ fn visit_record_contents_mut(
     }
 }
 
-#[derive(Clone)]
-pub struct StoredBlockWithId {
-    pub block_id: BlockId,
-    pub stored: Arc<StoredBlockRef>,
-}
-
 impl TryFrom<smelt_store::StoredTranscriptBlock> for TranscriptBlockRecord {
     type Error = serde_json::Error;
 
@@ -1191,45 +1202,6 @@ impl TryFrom<smelt_store::StoredTranscriptBlock> for TranscriptBlockRecordWithId
         let record = TranscriptBlockRecord::try_from(row)?;
         Ok(Self { block_id, record })
     }
-}
-
-/// The summary a save stores beside `record`, decoded by
-/// [`StoredBlockRef::from_summary`]. It is the serde form of [`StoredBlockRef`],
-/// so changing that shape needs a store schema version bump: saved summaries
-/// would stop decoding.
-pub fn encode_record_summary(
-    record: &TranscriptBlockRecord,
-    indexed_text: &str,
-    estimated_text_bytes: u64,
-) -> serde_json::Result<Vec<u8>> {
-    let (_, stored) = StoredBlockRef::from_record(
-        0,
-        BlockId::new(0),
-        record,
-        indexed_text,
-        estimated_text_bytes,
-    );
-    serde_json::to_vec(&*stored)
-}
-
-/// Compact records of a record window, decoded from their stored summaries.
-pub fn compact_record_summaries(
-    start_record_index: usize,
-    records: Vec<smelt_store::TranscriptRecordSummary>,
-) -> Result<Vec<StoredBlockWithId>, serde_json::Error> {
-    records
-        .into_iter()
-        .enumerate()
-        .map(|(offset, record)| {
-            Ok(StoredBlockWithId {
-                block_id: BlockId::new(record.block_idx),
-                stored: StoredBlockRef::from_summary(
-                    start_record_index.saturating_add(offset),
-                    &record.summary,
-                )?,
-            })
-        })
-        .collect()
 }
 
 const TRANSCRIPT_INDEXED_TEXT_MAX_BYTES: usize = 128 * 1024;
@@ -1783,11 +1755,6 @@ pub fn transcript_block_row_with_block_idx(
         Some(BlockOrigin::History(idx)) => Some(idx as u64),
         _ => None,
     };
-    let summary = encode_record_summary(
-        record,
-        &indexed_text.indexed_text,
-        indexed_text.estimated_text_bytes,
-    )?;
     Ok(smelt_store::StoredTranscriptBlock {
         block_idx,
         history_idx,
@@ -1796,7 +1763,6 @@ pub fn transcript_block_row_with_block_idx(
         tool_name: record.block.tool_name().map(str::to_string),
         content_hash: record.content_hash.to_string(),
         estimated_text_bytes: indexed_text.estimated_text_bytes,
-        summary,
         indexed_text: indexed_text.indexed_text,
         block_json,
         origin_json,
@@ -1805,12 +1771,8 @@ pub fn transcript_block_row_with_block_idx(
     })
 }
 
-fn preview(text: &str, max_bytes: usize) -> String {
-    smelt_buffer::text::grapheme_prefix(text, max_bytes).to_string()
-}
-
-const STORED_SELECTOR_VALUE_MAX_BYTES: usize = 512;
-const STORED_SELECTOR_FIELDS_MAX_BYTES: usize = 4 * 1024;
+const SELECTOR_VALUE_MAX_BYTES: usize = 512;
+const SELECTOR_FIELDS_MAX_BYTES: usize = 4 * 1024;
 const GROUP_CHILD_SUMMARY_MAX_BYTES: usize = 4 * 1024;
 
 fn bounded_selector_fields(
@@ -1818,13 +1780,13 @@ fn bounded_selector_fields(
 ) -> HashMap<String, serde_json::Value> {
     let mut fields = args.iter().collect::<Vec<_>>();
     fields.sort_unstable_by_key(|(key, _)| *key);
-    let mut remaining = STORED_SELECTOR_FIELDS_MAX_BYTES;
+    let mut remaining = SELECTOR_FIELDS_MAX_BYTES;
     fields
         .into_iter()
         .filter_map(|(key, value)| {
             let encoded_len = serde_json::to_vec(value).ok()?.len();
             let retained_len = key.len().saturating_add(encoded_len);
-            if encoded_len > STORED_SELECTOR_VALUE_MAX_BYTES || retained_len > remaining {
+            if encoded_len > SELECTOR_VALUE_MAX_BYTES || retained_len > remaining {
                 return None;
             }
             remaining = remaining.saturating_sub(retained_len);
@@ -1910,16 +1872,6 @@ fn serialize_delivery_fields<S: serde::Serializer>(
     )
 }
 
-/// COMPAT(delivery-notes): summaries written before deliveries keep a
-/// `group_process` object in place of the event. A finished process reads
-/// back as its event; other blocks read back without one.
-fn lenient_group_delivery<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<protocol::DeliveryEvent>, D::Error> {
-    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
-}
-
 fn delivery_event_retained_bytes(event: &protocol::DeliveryEvent) -> usize {
     use protocol::DeliveryEvent as E;
     match event {
@@ -1930,247 +1882,6 @@ fn delivery_event_retained_bytes(event: &protocol::DeliveryEvent) -> usize {
         E::AgentEnded {
             agent_id, title, ..
         } => agent_id.capacity() + title.capacity(),
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum StoredBlockKind {
-    User,
-    Mode,
-    /// COMPAT(delivery-notes): the aliases read records written before
-    /// deliveries.
-    #[serde(alias = "ProcessStatus", alias = "AgentMessage")]
-    Delivery,
-    Thinking,
-    Assistant,
-    Code,
-    Tool,
-    Exec,
-    Compacted,
-    CompactionPreview,
-}
-
-impl StoredBlockKind {
-    fn from_kind(kind: &str) -> Option<Self> {
-        Some(match kind {
-            "user" => Self::User,
-            "mode" => Self::Mode,
-            "delivery" => Self::Delivery,
-            "thinking" => Self::Thinking,
-            "assistant" => Self::Assistant,
-            "code" => Self::Code,
-            "tool" => Self::Tool,
-            "exec" => Self::Exec,
-            "compacted" => Self::Compacted,
-            "compaction_preview" => Self::CompactionPreview,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Mode => "mode",
-            Self::Delivery => "delivery",
-            Self::Thinking => "thinking",
-            Self::Assistant => "assistant",
-            Self::Code => "code",
-            Self::Tool => "tool",
-            Self::Exec => "exec",
-            Self::Compacted => "compacted",
-            Self::CompactionPreview => "compaction_preview",
-        }
-    }
-}
-
-/// Compact canonical locator and render-plan metadata for a durable block.
-/// Full block JSON, tool output, and block text remain in SQLite. Saves store
-/// it encoded beside each record, so record windows load without the payload.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct StoredBlockRef {
-    #[serde(skip)]
-    pub record_index: usize,
-    pub kind: StoredBlockKind,
-    pub estimated_text_bytes: u64,
-    /// First non-empty line of the block's indexed text, shown by turn navigation.
-    first_line: Box<str>,
-    /// Row estimate profile, identical to what the store aggregates.
-    pub extent: smelt_store::TranscriptExtentProfile,
-    pub content_hash: u64,
-    pub tool_call_id: Option<String>,
-    pub tool_name: Option<String>,
-    pub tool_status: Option<ToolStatus>,
-    pub tool_render_revision: u64,
-    pub origin: Option<BlockOrigin>,
-    pub stable_scroll_anchor: bool,
-    tool_draft: bool,
-    group_summary_text: Option<String>,
-    group_called_at_ms: Option<u64>,
-    group_output: TranscriptGroupChildOutputMetadata,
-    #[serde(
-        default,
-        alias = "group_process",
-        deserialize_with = "lenient_group_delivery"
-    )]
-    group_delivery: Option<protocol::DeliveryEvent>,
-    starts_with_thinking_title: bool,
-    ends_with_heading: bool,
-    selector_fields: HashMap<String, serde_json::Value>,
-    #[serde(skip)]
-    retained_bytes: usize,
-}
-
-impl StoredBlockRef {
-    pub fn from_record(
-        record_index: usize,
-        block_id: BlockId,
-        record: &TranscriptBlockRecord,
-        indexed_text: &str,
-        estimated_text_bytes: u64,
-    ) -> (BlockId, Arc<Self>) {
-        let block = &record.block;
-        let preview = preview(indexed_text, 512);
-        let extent = smelt_store::transcript_text_extent_profile(
-            block.kind(),
-            &preview,
-            indexed_text,
-            estimated_text_bytes,
-        );
-        let first_line: Box<str> = preview
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default()
-            .into();
-        let tool_state = record.tool_state.as_ref();
-        let kind = StoredBlockKind::from_kind(block.kind())
-            .expect("transcript blocks use a known block kind");
-        let tool_call_id = block.tool_call_id().map(str::to_string);
-        let tool_name = block.tool_name().map(str::to_string);
-        let selector_fields = group_child_args(block).unwrap_or_default();
-        let tool_draft = matches!(block, Block::ToolDraft(_));
-        let group_summary_text = group_child_summary(block);
-        let group_called_at_ms = tool_state.and_then(|state| state.called_at_ms);
-        let group_output = tool_state
-            .and_then(|state| state.output.as_deref())
-            .map(|output| TranscriptGroupChildOutputMetadata {
-                content_lines: Some(output.content.read().logical_line_count()),
-                is_error: Some(output.is_error),
-            })
-            .unwrap_or_default();
-        let group_delivery = block.delivery_event().cloned();
-        let starts_with_thinking_title = match block {
-            Block::Thinking { title, content, .. } => has_thinking_title(title.as_deref(), content),
-            _ => false,
-        };
-        let ends_with_heading = match block {
-            Block::Text { content } => content.ends_with_markdown_heading(),
-            _ => false,
-        };
-        let stored = Self {
-            record_index,
-            kind,
-            estimated_text_bytes,
-            first_line,
-            extent,
-            content_hash: if record.content_hash == 0 {
-                block.content_hash()
-            } else {
-                record.content_hash
-            },
-            tool_call_id,
-            tool_name,
-            tool_status: match block {
-                Block::ToolCall { .. } => {
-                    Some(tool_state.map_or(ToolStatus::Pending, |state| state.status))
-                }
-                _ => tool_state.map(|state| state.status),
-            },
-            tool_render_revision: record.tool_render_revision,
-            origin: record.origin,
-            stable_scroll_anchor: !matches!(
-                block,
-                Block::ToolDraft(ToolDraft {
-                    finished: false,
-                    ..
-                })
-            ),
-            tool_draft,
-            group_summary_text,
-            group_called_at_ms,
-            group_output,
-            group_delivery,
-            starts_with_thinking_title,
-            ends_with_heading,
-            selector_fields,
-            retained_bytes: 0,
-        };
-        (block_id, Arc::new(stored.with_retained_bytes()))
-    }
-
-    /// Decodes the summary a save stored beside record `record_index`.
-    pub fn from_summary(record_index: usize, summary: &[u8]) -> serde_json::Result<Arc<Self>> {
-        let mut stored: Self = serde_json::from_slice(summary)?;
-        stored.record_index = record_index;
-        Ok(Arc::new(stored.with_retained_bytes()))
-    }
-
-    fn with_retained_bytes(mut self) -> Self {
-        self.retained_bytes = std::mem::size_of::<Self>()
-            .saturating_add(self.first_line.len())
-            .saturating_add(self.tool_call_id.as_ref().map_or(0, String::capacity))
-            .saturating_add(self.tool_name.as_ref().map_or(0, String::capacity))
-            .saturating_add(self.group_summary_text.as_ref().map_or(0, String::capacity))
-            .saturating_add(
-                self.group_delivery
-                    .as_ref()
-                    .map_or(0, delivery_event_retained_bytes),
-            )
-            .saturating_add(
-                self.selector_fields.capacity().saturating_mul(
-                    std::mem::size_of::<(String, serde_json::Value)>()
-                        .saturating_add(std::mem::size_of::<usize>()),
-                ),
-            )
-            .saturating_add(
-                self.selector_fields
-                    .iter()
-                    .map(|(key, value)| {
-                        key.capacity()
-                            .saturating_add(protocol::json_value_dynamic_retained_bytes(value))
-                    })
-                    .sum::<usize>(),
-            );
-        self
-    }
-
-    pub fn retained_bytes(&self) -> usize {
-        self.retained_bytes
-    }
-
-    pub fn first_line(&self) -> &str {
-        &self.first_line
-    }
-
-    fn arg_field(&self, arg: &str) -> Option<&serde_json::Value> {
-        self.selector_fields.get(arg)
-    }
-
-    fn group_child_metadata(&self, id: BlockId) -> TranscriptGroupChildMetadata {
-        TranscriptGroupChildMetadata {
-            id,
-            kind: self.kind.as_str(),
-            name: self.tool_name.clone(),
-            status: if self.tool_draft {
-                Some("drafting")
-            } else {
-                self.tool_status.map(ToolStatus::label)
-            },
-            summary_text: self.group_summary_text.clone(),
-            called_at_ms: self.group_called_at_ms,
-            args: (self.kind == StoredBlockKind::Tool).then(|| self.selector_fields.clone()),
-            output: self.group_output.clone(),
-            delivery: self.group_delivery.clone(),
-        }
     }
 }
 
@@ -2332,6 +2043,18 @@ impl Block {
     }
 }
 
+/// The first nonblank line of `block`, as navigation lists show it.
+pub fn block_first_line(block: &Block, tool_state: Option<&ToolState>) -> String {
+    // Tool calls have no raw text; their indexed text leads with the call.
+    let text = block
+        .raw_text()
+        .unwrap_or_else(|| transcript_indexed_text(block, tool_state).indexed_text);
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
 pub fn block_retained_bytes(block: &Block) -> usize {
     block.retained_bytes()
 }
@@ -2341,49 +2064,9 @@ pub fn tool_state_retained_bytes(state: &ToolState) -> usize {
 }
 
 #[derive(Clone)]
-enum ToolStateEntry {
-    Live {
-        state: ToolState,
-        render_revision: u64,
-    },
-    Hydrated {
-        state: ToolState,
-        render_revision: u64,
-    },
-    Stored {
-        status: ToolStatus,
-        render_revision: u64,
-    },
-}
-
-impl ToolStateEntry {
-    fn state(&self) -> Option<&ToolState> {
-        match self {
-            Self::Live { state, .. } | Self::Hydrated { state, .. } => Some(state),
-            Self::Stored { .. } => None,
-        }
-    }
-
-    fn render_revision(&self) -> u64 {
-        match self {
-            Self::Live {
-                render_revision, ..
-            }
-            | Self::Hydrated {
-                render_revision, ..
-            }
-            | Self::Stored {
-                render_revision, ..
-            } => *render_revision,
-        }
-    }
-
-    fn status(&self) -> ToolStatus {
-        match self {
-            Self::Live { state, .. } | Self::Hydrated { state, .. } => state.status,
-            Self::Stored { status, .. } => *status,
-        }
-    }
+struct ToolStateEntry {
+    state: ToolState,
+    render_revision: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2395,7 +2078,8 @@ struct BlockMetadata {
     origin: Option<BlockOrigin>,
 }
 
-struct LiveBlock {
+/// A complete transcript block held in memory.
+struct BlockEntry {
     block: Block,
     metadata: BlockMetadata,
 }
@@ -2407,173 +2091,107 @@ fn append_navigation_open(block: &Block) -> bool {
     }
 }
 
-enum BlockEntry {
-    Live(Box<LiveBlock>),
-    Stored(Arc<StoredBlockRef>),
-    Hydrated {
-        stored: Arc<StoredBlockRef>,
-        block: Box<Block>,
-        block_weight: usize,
-        tool_state_weight: usize,
-    },
-}
-
 impl BlockEntry {
-    fn block(&self) -> Option<&Block> {
-        match self {
-            Self::Live(live) => Some(&live.block),
-            Self::Hydrated { block, .. } => Some(block),
-            Self::Stored(_) => None,
-        }
-    }
-
-    fn into_materialized(self) -> Option<Block> {
-        match self {
-            Self::Live(live) => Some(live.block),
-            Self::Hydrated { block, .. } => Some(*block),
-            Self::Stored(_) => None,
-        }
-    }
-
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Live(live) => live.block.kind(),
-            Self::Hydrated { block, .. } => block.kind(),
-            Self::Stored(stored) => stored.kind.as_str(),
-        }
-    }
-
-    fn tool_name(&self) -> Option<&str> {
-        match self {
-            Self::Stored(stored) => stored.tool_name.as_deref(),
-            _ => self.block()?.tool_name(),
-        }
-    }
-
-    fn tool_call_id(&self) -> Option<&str> {
-        match self {
-            Self::Stored(stored) => stored.tool_call_id.as_deref(),
-            _ => self.block()?.tool_call_id(),
-        }
-    }
-
-    fn delivery_event(&self) -> Option<&protocol::DeliveryEvent> {
-        match self {
-            Self::Stored(stored) => stored.group_delivery.as_ref(),
-            _ => self.block()?.delivery_event(),
-        }
-    }
-
-    fn arg_field(&self, arg: &str) -> Option<&serde_json::Value> {
-        match self {
-            Self::Stored(stored) => stored.arg_field(arg),
-            _ => self.block()?.arg_field(arg),
-        }
-    }
-
-    fn is_tool_draft(&self) -> bool {
-        match self {
-            Self::Stored(stored) => stored.tool_draft,
-            _ => self
-                .block()
-                .is_some_and(|block| matches!(block, Block::ToolDraft(_))),
+    fn new(block: Block, origin: Option<BlockOrigin>, status: Status) -> Self {
+        let block = block.normalize_content();
+        Self {
+            metadata: BlockMetadata {
+                content_hash: block.content_hash(),
+                live_revision: 0,
+                navigation_open: append_navigation_open(&block),
+                status,
+                origin,
+            },
+            block,
         }
     }
 
     fn is_persisted_block(&self) -> bool {
-        match self {
-            Self::Stored(stored) => {
-                stored.kind != StoredBlockKind::CompactionPreview && !stored.tool_draft
-            }
-            Self::Live(live) => {
-                live.metadata.origin != Some(BlockOrigin::Accepted)
-                    && !matches!(
-                        live.block,
-                        Block::ToolDraft(_) | Block::CompactionPreview { .. }
-                    )
-            }
-            Self::Hydrated { block, .. } => !matches!(
-                block.as_ref(),
+        self.metadata.origin != Some(BlockOrigin::Accepted)
+            && !matches!(
+                self.block,
                 Block::ToolDraft(_) | Block::CompactionPreview { .. }
-            ),
-        }
-    }
-
-    fn row_estimate_text(&self) -> Option<BlockText<'_>> {
-        self.block().and_then(Block::row_estimate_text).or_else(|| {
-            let Self::Stored(stored) = self else {
-                return None;
-            };
-            (!stored.first_line.is_empty()).then_some(BlockText::Plain(&stored.first_line))
-        })
-    }
-
-    fn estimated_text_bytes(&self) -> u64 {
-        match self {
-            Self::Stored(stored) | Self::Hydrated { stored, .. } => stored.estimated_text_bytes,
-            Self::Live(live) => live.block.raw_text_len().unwrap_or_default() as u64,
-        }
+            )
     }
 
     fn navigation_signature(&self) -> (&'static str, String) {
         (
-            self.kind(),
-            self.row_estimate_text()
+            self.block.kind(),
+            self.block
+                .row_estimate_text()
                 .map(BlockText::first_source_line)
                 .unwrap_or_default(),
         )
     }
 
-    fn raw_text(&self) -> Option<String> {
-        self.block().and_then(Block::raw_text)
-    }
-
-    fn cloned_block(&self) -> Option<Block> {
-        self.block().cloned()
-    }
-
-    fn stored(&self) -> Option<&Arc<StoredBlockRef>> {
-        match self {
-            Self::Stored(stored) | Self::Hydrated { stored, .. } => Some(stored),
-            Self::Live(_) => None,
-        }
-    }
-
-    fn hydrated_weight(&self) -> usize {
-        match self {
-            Self::Hydrated {
-                block_weight,
-                tool_state_weight,
-                ..
-            } => (*block_weight).saturating_add(*tool_state_weight),
-            _ => 0,
-        }
-    }
-
-    fn hydrated_block_weight(&self) -> usize {
-        match self {
-            Self::Hydrated { block_weight, .. } => *block_weight,
-            _ => 0,
-        }
-    }
-
-    fn hydrated_tool_state_weight(&self) -> usize {
-        match self {
-            Self::Hydrated {
-                tool_state_weight, ..
-            } => *tool_state_weight,
-            _ => 0,
-        }
+    fn bump_live_revision(&mut self) {
+        self.metadata.live_revision = self
+            .metadata
+            .live_revision
+            .checked_add(1)
+            .expect("live transcript revision overflow");
     }
 }
 
-const RECORD_CHANGE_LOG_CAPACITY: usize = 64;
+mod record_journal;
+mod residence;
+
+use record_journal::RecordJournal;
+pub use record_journal::{CapturedRecordChanges, RecordShift};
+use residence::{BlockRun, PinnedBlocks};
+
+/// Where a resident block sits among the transcript records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Residence {
+    /// In the window at this order index.
+    Window(usize),
+    /// In the tail at this index.
+    Tail(usize),
+    /// Pinned at this record index.
+    Pinned(usize),
+}
+
 const TRANSCRIPT_PATCH_LOG_BUDGET_BYTES: usize = 64 * 1024;
 
+/// `a` and `b`, each sorted by `key` ascending, or descending when not
+/// `ascending`, as one run sorted the same way. On equal keys `a` goes first.
+fn merge_by<T, K: Ord>(
+    a: impl Iterator<Item = T>,
+    b: impl Iterator<Item = T>,
+    key: impl Fn(&T) -> K,
+    ascending: bool,
+) -> impl Iterator<Item = T> {
+    let (mut a, mut b) = (a.peekable(), b.peekable());
+    std::iter::from_fn(move || match (a.peek(), b.peek()) {
+        (Some(x), Some(y)) => {
+            let (x, y) = (key(x), key(y));
+            let a_first = if ascending { x <= y } else { x >= y };
+            if a_first {
+                a.next()
+            } else {
+                b.next()
+            }
+        }
+        (Some(_), None) => a.next(),
+        (None, _) => b.next(),
+    })
+}
+
+/// Whether the block of `id` in `entries` is a record.
+fn persisted_in(entries: &HashMap<BlockId, BlockEntry>) -> impl Fn(BlockId) -> bool + Copy + '_ {
+    move |id| entries.get(&id).is_some_and(BlockEntry::is_persisted_block)
+}
+
+/// The resident blocks of a transcript.
+///
+/// A record is a persisted block, stored or not saved yet. The window
+/// (`window`) is one contiguous run of records, plus the blocks that are never
+/// saved (drafts, previews, accepted input) where they sit; only it displays.
+/// The tail holds resident blocks after the window up to the end, and pinned
+/// blocks are other resident ones outside it that may still change. Every
+/// resident block is complete. Records outside are read from the store.
 pub struct BlockHistory {
-    pub order: Vec<BlockId>,
-    order_indices: HashMap<BlockId, usize>,
-    order_indices_valid: bool,
+    window: BlockRun,
     entries: HashMap<BlockId, BlockEntry>,
     content_store: ContentStore,
     pub(crate) next_id: u64,
@@ -2590,38 +2208,28 @@ pub struct BlockHistory {
     order_generation: u64,
     /// Bumped when semantic navigation coordinates, roles, or labels may change.
     navigation_generation: u64,
-    /// Number of ordered entries represented by canonical transcript blocks.
-    persisted_block_count: usize,
-    /// Hydrated entries and their retained memory, maintained across entry transitions.
-    hydrated_ids: HashSet<BlockId>,
-    /// Bumped whenever `hydrated_ids` gains or loses a block.
-    hydrated_revision: u64,
-    hydrated_block_bytes: usize,
-    hydrated_tool_state_bytes: usize,
-    /// Earliest transcript order index whose persisted block may be stale.
-    record_dirty_from: Option<usize>,
-    /// Bumped when a persisted block may have changed. Unlike `generation`,
-    /// this ignores display-only status changes.
-    record_dirty_generation: u64,
-    /// Recent block mutation boundaries remain available after persistence
-    /// clears `block_dirty_from`, allowing projections that have not rendered
-    /// yet to update an appended suffix without scanning the unchanged prefix.
-    record_changes: VecDeque<(u64, usize)>,
+    /// Record index of the first persisted block in `window`.
+    window_start: usize,
+    /// Resident blocks after the window. They run to the end of the transcript.
+    tail: BlockRun,
+    /// Other resident blocks outside the window, by record index.
+    pinned: PinnedBlocks,
+    /// Records of the transcript, stored or not.
+    record_count: usize,
+    journal: RecordJournal,
     patch_floor_revision: u64,
     patch_revision: u64,
     patch_retained_bytes: usize,
     patches: VecDeque<TranscriptPatch>,
-    /// Calls whose background work still runs. They stay materialized, so
-    /// their state can change when the work ends.
+    /// Calls whose background work still runs. They stay resident, so their
+    /// state can change when the work ends.
     running_background: HashSet<BlockId>,
 }
 
 impl BlockHistory {
     pub(crate) fn new() -> Self {
         Self {
-            order: Vec::new(),
-            order_indices: HashMap::new(),
-            order_indices_valid: true,
+            window: BlockRun::default(),
             entries: HashMap::new(),
             content_store: ContentStore::default(),
             next_id: 0,
@@ -2631,14 +2239,11 @@ impl BlockHistory {
             tool_render_revision_clock: 0,
             order_generation: 0,
             navigation_generation: 0,
-            persisted_block_count: 0,
-            hydrated_ids: HashSet::new(),
-            hydrated_revision: 0,
-            hydrated_block_bytes: 0,
-            hydrated_tool_state_bytes: 0,
-            record_dirty_from: None,
-            record_dirty_generation: 0,
-            record_changes: VecDeque::new(),
+            window_start: 0,
+            tail: BlockRun::default(),
+            pinned: PinnedBlocks::default(),
+            record_count: 0,
+            journal: RecordJournal::default(),
             patch_floor_revision: 0,
             patch_revision: 0,
             patch_retained_bytes: 0,
@@ -2674,6 +2279,8 @@ impl BlockHistory {
         )
     }
 
+    /// Records a patch of the window. Changes to blocks outside it are not
+    /// displayed, so they record nothing.
     fn record_patch(
         &mut self,
         operations: Vec<TranscriptPatchOperation>,
@@ -2681,6 +2288,18 @@ impl BlockHistory {
         search_changed: bool,
         persistable_changed: bool,
     ) {
+        let operations = operations
+            .into_iter()
+            .filter(|operation| {
+                operation.is_structural()
+                    || operation
+                        .block_id()
+                        .is_none_or(|id| self.window_position(id).is_some())
+            })
+            .collect::<Vec<_>>();
+        if operations.is_empty() {
+            return;
+        }
         self.patch_revision = self
             .patch_revision
             .checked_add(1)
@@ -2734,50 +2353,19 @@ impl BlockHistory {
         self.install_patches(compacted);
     }
 
-    fn rebuild_order_indices(&mut self) {
-        self.order_indices.clear();
-        self.order_indices.extend(
-            self.order
-                .iter()
-                .enumerate()
-                .map(|(index, id)| (*id, index)),
-        );
-        self.order_indices_valid = true;
-        debug_assert_eq!(self.order.len(), self.order_indices.len());
-    }
-
-    fn ensure_order_indices(&mut self) {
-        if !self.order_indices_valid {
-            self.rebuild_order_indices();
-        }
-    }
-
-    fn order_index(&mut self, id: BlockId) -> Option<usize> {
-        self.ensure_order_indices();
-        self.order_indices.get(&id).copied()
+    /// Resident block `id` started or stopped being a record where it sits.
+    fn persistence_flipped(&mut self, id: BlockId) {
+        let persisted = self.is_persisted(id);
+        self.window.set_persisted(id, persisted);
+        self.tail.set_persisted(id, persisted);
     }
 
     fn insert_order_id(&mut self, index: usize, id: BlockId) {
-        let was_append = index == self.order.len();
-        self.order.insert(index, id);
-        if self.order_indices_valid && was_append {
-            self.order_indices.insert(id, index);
-            debug_assert_eq!(self.order.len(), self.order_indices.len());
-        } else {
-            self.order_indices_valid = false;
-        }
+        self.window.insert(index, id, self.is_persisted(id));
     }
 
     fn remove_order_index(&mut self, index: usize) -> BlockId {
-        let was_tail = index + 1 == self.order.len();
-        let id = self.order.remove(index);
-        if self.order_indices_valid && was_tail {
-            self.order_indices.remove(&id);
-            debug_assert_eq!(self.order.len(), self.order_indices.len());
-        } else {
-            self.order_indices_valid = false;
-        }
-        id
+        self.window.remove(index)
     }
 
     pub(crate) fn bump_generation(&mut self) {
@@ -2802,206 +2390,658 @@ impl BlockHistory {
         self.navigation_generation = self.navigation_generation.wrapping_add(1);
     }
 
-    fn recount_persisted_blocks(&mut self) {
-        self.persisted_block_count = self
-            .order
-            .iter()
-            .filter(|id| {
-                self.entries
-                    .get(id)
-                    .is_some_and(BlockEntry::is_persisted_block)
-            })
-            .count();
+    fn is_persisted(&self, id: BlockId) -> bool {
+        self.entries
+            .get(&id)
+            .is_some_and(BlockEntry::is_persisted_block)
     }
 
-    fn recount_hydrated_entries(&mut self) {
-        self.clear_hydrated_ids();
-        self.hydrated_block_bytes = 0;
-        self.hydrated_tool_state_bytes = 0;
-        for id in &self.order {
-            let Some(entry @ BlockEntry::Hydrated { .. }) = self.entries.get(id) else {
-                continue;
-            };
-            self.hydrated_ids.insert(*id);
-            self.hydrated_block_bytes = self
-                .hydrated_block_bytes
-                .saturating_add(entry.hydrated_block_weight());
-            self.hydrated_tool_state_bytes = self
-                .hydrated_tool_state_bytes
-                .saturating_add(entry.hydrated_tool_state_weight());
-        }
-    }
-
+    /// Stores `entry` under `id`, keeping the content store in step. The caller
+    /// keeps the record bookkeeping.
     fn insert_entry(&mut self, id: BlockId, entry: BlockEntry) -> Option<BlockEntry> {
-        let block_bytes = entry.hydrated_block_weight();
-        let tool_state_bytes = entry.hydrated_tool_state_weight();
-        let hydrated = matches!(&entry, BlockEntry::Hydrated { .. });
-        let persisted = entry.is_persisted_block();
-        let new_contents = entry
-            .block()
-            .map(Block::registered_contents)
-            .unwrap_or_default()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        let previous = self.entries.insert(id, entry);
-        let previous_content_ids = previous
-            .as_ref()
-            .and_then(BlockEntry::block)
-            .map(Block::registered_contents)
-            .unwrap_or_default()
-            .into_iter()
-            .map(TranscriptContent::id)
-            .collect::<Vec<_>>();
-        for content in &new_contents {
+        for content in entry.block.registered_contents() {
             self.content_store.register(content);
         }
-        for content_id in previous_content_ids {
-            self.content_store.remove(content_id);
-        }
-        let was_persisted = previous
-            .as_ref()
-            .is_some_and(BlockEntry::is_persisted_block);
-        match (was_persisted, persisted) {
-            (false, true) => {
-                self.persisted_block_count = self.persisted_block_count.saturating_add(1);
-            }
-            (true, false) => {
-                self.persisted_block_count = self.persisted_block_count.saturating_sub(1);
-            }
-            _ => {}
-        }
+        let previous = self.entries.insert(id, entry);
         if let Some(previous) = previous.as_ref() {
-            self.hydrated_block_bytes = self
-                .hydrated_block_bytes
-                .saturating_sub(previous.hydrated_block_weight());
-            self.hydrated_tool_state_bytes = self
-                .hydrated_tool_state_bytes
-                .saturating_sub(previous.hydrated_tool_state_weight());
-        }
-        if hydrated {
-            self.mark_hydrated(id, true);
-            self.hydrated_block_bytes = self.hydrated_block_bytes.saturating_add(block_bytes);
-            self.hydrated_tool_state_bytes = self
-                .hydrated_tool_state_bytes
-                .saturating_add(tool_state_bytes);
-        } else {
-            self.mark_hydrated(id, false);
+            for content in previous.block.registered_contents() {
+                self.content_store.remove(content.id());
+            }
         }
         previous
     }
 
-    fn mark_hydrated(&mut self, id: BlockId, hydrated: bool) {
-        let changed = if hydrated {
-            self.hydrated_ids.insert(id)
-        } else {
-            self.hydrated_ids.remove(&id)
-        };
-        if changed {
-            self.hydrated_revision = self.hydrated_revision.wrapping_add(1);
-        }
-    }
-
-    fn clear_hydrated_ids(&mut self) {
-        self.hydrated_ids.clear();
-        self.hydrated_revision = self.hydrated_revision.wrapping_add(1);
-    }
-
     fn remove_entry(&mut self, id: BlockId) -> Option<BlockEntry> {
         let entry = self.entries.remove(&id)?;
-        if let Some(block) = entry.block() {
-            for content in block.registered_contents() {
-                self.content_store.remove(content.id());
-            }
+        for content in entry.block.registered_contents() {
+            self.content_store.remove(content.id());
         }
-        if entry.is_persisted_block() {
-            self.persisted_block_count = self.persisted_block_count.saturating_sub(1);
-        }
-        self.mark_hydrated(id, false);
-        self.hydrated_block_bytes = self
-            .hydrated_block_bytes
-            .saturating_sub(entry.hydrated_block_weight());
-        self.hydrated_tool_state_bytes = self
-            .hydrated_tool_state_bytes
-            .saturating_sub(entry.hydrated_tool_state_weight());
         Some(entry)
     }
 
     /// Marks externally-mutated history as changed so snapshots and projections rebuild.
     pub fn mark_changed(&mut self) {
-        self.rebuild_order_indices();
-        self.recount_persisted_blocks();
-        self.recount_hydrated_entries();
+        self.window.recount(persisted_in(&self.entries));
+        self.tail.recount(persisted_in(&self.entries));
         self.rebuild_content_store();
         self.bump_order_generation();
-        self.mark_record_dirty_from(0);
+        self.require_full_record_rewrite();
         self.record_patch(vec![TranscriptPatchOperation::Reset], true, true, true);
     }
 
+    /// Records in the window.
     pub fn persisted_block_count(&self) -> usize {
-        self.persisted_block_count
+        self.window.records()
     }
 
-    pub fn record_dirty_from(&self) -> Option<usize> {
-        self.record_dirty_from
+    pub fn record_count(&self) -> usize {
+        self.record_count
     }
 
-    pub fn record_dirty_generation(&self) -> u64 {
-        self.record_dirty_generation
+    /// Record index of the first persisted block in the window.
+    pub fn window_start(&self) -> usize {
+        self.window_start
     }
 
-    pub fn record_changed_from_since(&self, generation: u64) -> Option<usize> {
-        if generation == self.record_dirty_generation {
-            return Some(self.order.len());
+    /// Record index after the last persisted block in the window.
+    pub fn window_end(&self) -> usize {
+        self.window_start + self.persisted_block_count()
+    }
+
+    /// Whether the window reaches the end of the transcript.
+    pub fn window_at_end(&self) -> bool {
+        self.tail.is_empty() && self.window_end() == self.record_count
+    }
+
+    fn tail_start(&self) -> usize {
+        self.record_count - self.tail.records()
+    }
+
+    /// Whether the record counts and lookup indexes of the window, the tail
+    /// and the pins match the blocks they hold. A check for tests: it
+    /// recounts every resident block.
+    pub fn residence_is_consistent(&self) -> bool {
+        let persisted = persisted_in(&self.entries);
+        self.window.is_consistent(persisted)
+            && self.tail.is_consistent(persisted)
+            && self.pinned.is_consistent()
+    }
+
+    /// Order index of block `id` in the window.
+    pub fn window_position(&self, id: BlockId) -> Option<usize> {
+        self.window.position(id)
+    }
+
+    fn residence(&self, id: BlockId) -> Option<Residence> {
+        if !self.entries.contains_key(&id) {
+            return None;
         }
-        let first_generation = generation.checked_add(1)?;
-        let first = self
-            .record_changes
-            .iter()
-            .position(|(change_generation, _)| *change_generation == first_generation)?;
-        let mut expected_generation = first_generation;
-        let mut changed_from = self.order.len();
-        for (change_generation, index) in self.record_changes.iter().skip(first) {
-            if *change_generation != expected_generation {
-                return None;
-            }
-            changed_from = changed_from.min(*index);
-            if *change_generation == self.record_dirty_generation {
-                return Some(changed_from);
-            }
-            expected_generation = expected_generation.checked_add(1)?;
+        if let Some(index) = self.window_position(id) {
+            return Some(Residence::Window(index));
+        }
+        if let Some(index) = self.tail.position(id) {
+            return Some(Residence::Tail(index));
+        }
+        self.pinned.record_of(id).map(Residence::Pinned)
+    }
+
+    /// Persisted records before resident block `id`. For a persisted block,
+    /// its record index.
+    fn records_before(&self, id: BlockId) -> Option<usize> {
+        Some(match self.residence(id)? {
+            Residence::Window(index) => self.record_index_for_order_index(index),
+            Residence::Tail(index) => self.tail_start() + self.tail.records_before(index),
+            Residence::Pinned(record) => record,
+        })
+    }
+
+    /// Record index and block of every persisted resident block, in record
+    /// order.
+    pub fn resident_records(&self) -> impl Iterator<Item = (usize, BlockId)> + '_ {
+        self.resident_blocks()
+            .filter(|(_, _, persisted)| *persisted)
+            .map(|(record, id, _)| (record, id))
+    }
+
+    /// Every resident block in transcript order, with the records before it
+    /// and whether it is a record. The window, the tail and the pins each
+    /// run in that order already, so merging them is linear.
+    fn resident_blocks(&self) -> impl Iterator<Item = (usize, BlockId, bool)> + '_ {
+        // A block that is never saved sits before the record it precedes.
+        let order = |(record, _, persisted): &(usize, BlockId, bool)| (*record, *persisted);
+        merge_by(
+            merge_by(
+                self.window.sequence(self.window_start),
+                self.tail.sequence(self.tail_start()),
+                order,
+                true,
+            ),
+            self.pinned.iter().map(|(record, id)| (record, id, true)),
+            order,
+            true,
+        )
+    }
+
+    /// Persisted resident blocks after record `record` when `forward`, else
+    /// before it, nearest first. Lazy: a search that stops early reads only
+    /// the blocks up to its match.
+    pub fn resident_records_from(
+        &self,
+        record: usize,
+        forward: bool,
+    ) -> impl Iterator<Item = (usize, BlockId)> + '_ {
+        let window = self
+            .window
+            .records_toward(self.window_start, record, forward);
+        let tail = self.tail.records_toward(self.tail_start(), record, forward);
+        let by_record = |(record, _): &(usize, BlockId)| *record;
+        merge_by(
+            merge_by(window, tail, by_record, forward),
+            self.pinned.toward(record, forward),
+            by_record,
+            forward,
+        )
+    }
+
+    /// Record index of resident block `id`, when it is persisted.
+    pub fn record_index(&self, id: BlockId) -> Option<usize> {
+        self.is_persisted(id)
+            .then(|| self.records_before(id))
+            .flatten()
+    }
+
+    /// Record index of the block at window order index `index`, or of the
+    /// record after the window when `index` is the window length.
+    pub fn record_index_for_order_index(&self, index: usize) -> usize {
+        if index >= self.window.len() {
+            return self.window_end();
+        }
+        self.window_start + self.window.records_before(index)
+    }
+
+    /// Whether every record of `range` has its block in memory.
+    pub fn records_resident(&self, range: std::ops::Range<usize>) -> bool {
+        let tail_start = self.tail_start();
+        range.clone().all(|record| {
+            (self.window_start..self.window_end()).contains(&record)
+                || (tail_start..self.record_count).contains(&record)
+                || self.pinned.contains_record(record)
+        })
+    }
+
+    /// The resident block of record `idx`.
+    pub fn block_at_record(&self, idx: usize) -> Option<BlockId> {
+        if let Some(id) = self.pinned.get(idx) {
+            return Some(id);
+        }
+        if (self.window_start..self.window_end()).contains(&idx) {
+            return Some(self.window[self.window_index_of_record(idx)]);
+        }
+        if !self.tail.is_empty() && idx >= self.tail_start() {
+            return self.tail_index_of_record(idx).map(|index| self.tail[index]);
         }
         None
     }
 
-    pub fn clear_record_dirty(&mut self) {
-        self.record_dirty_from = None;
+    /// Every resident block in transcript order, with the records before it.
+    fn resident_sequence(&self) -> Vec<(usize, BlockId)> {
+        self.resident_blocks()
+            .map(|(record, id, _)| (record, id))
+            .collect()
     }
 
-    pub fn require_record_resave_from(&mut self, idx: usize) {
-        self.record_dirty_generation = self
-            .record_dirty_generation
-            .checked_add(1)
-            .expect("transcript block generation overflow");
-        self.record_changes
-            .push_back((self.record_dirty_generation, idx));
-        if self.record_changes.len() > RECORD_CHANGE_LOG_CAPACITY {
-            self.record_changes.pop_front();
+    fn mark_record_dirty(&mut self, id: BlockId) {
+        if self.is_persisted(id) {
+            self.journal.record_changed(id);
         }
-        self.record_dirty_from = Some(
-            self.record_dirty_from
-                .map_or(idx, |current| current.min(idx)),
+    }
+
+    /// Stamp of the store's record layout while its record indices match the
+    /// ones in memory, or `None` while a record shift is not durable. A store
+    /// read taken under a stamp lines up with memory for as long as the stamp
+    /// stays current.
+    pub fn stored_layout(&self) -> Option<u64> {
+        self.journal.stored_layout()
+    }
+
+    /// The first record whose index moved since the last call: records were
+    /// inserted, removed or truncated there. What was learned about the
+    /// records from there on by index no longer applies.
+    pub fn take_records_moved_from(&mut self) -> Option<usize> {
+        self.journal.take_records_moved_from()
+    }
+
+    /// Whether records moved since the last [`Self::take_records_moved_from`].
+    pub fn records_moved_pending(&self) -> bool {
+        self.journal.records_moved_pending()
+    }
+
+    /// A record now sits at `idx`; the records from `idx` on moved one later.
+    /// `id` is its resident block, already placed, or the block whose capture
+    /// the save writes when it is not resident.
+    fn note_record_insert(&mut self, idx: usize, id: BlockId) {
+        self.record_count += 1;
+        let in_window = self.window_position(id).is_some();
+        if idx < self.window_start || (idx == self.window_start && !in_window) {
+            self.window_start += 1;
+        }
+        self.pinned.record_inserted(idx, id);
+        let record = self.journal.insert_shifts_records(idx).then(|| {
+            self.capture_block_record_with_id(id)
+                .expect("an inserted record is captured from its block")
+        });
+        self.journal.record_inserted(idx, id, record);
+    }
+
+    /// The record at `idx` is gone; the later ones moved one earlier. Its
+    /// block, if resident, already left.
+    fn note_record_remove(&mut self, idx: usize, id: Option<BlockId>) {
+        self.record_count -= 1;
+        if idx < self.window_start {
+            self.window_start -= 1;
+        }
+        self.pinned.record_removed(idx);
+        self.journal.record_removed(idx, id);
+    }
+
+    /// Makes the records of `range` the window, from the resident blocks and
+    /// from `records`, read for the records from `range.start` on. Resident
+    /// blocks win over the records read for them. Blocks that are never saved
+    /// stay in the window or the tail, which keeps them, so the window grows
+    /// back over the resident records before one of them. `above` is the
+    /// record before `range.start`; it stays resident outside the window, for
+    /// the gap above the window's first block.
+    pub fn install_window(
+        &mut self,
+        range: std::ops::Range<usize>,
+        records: Vec<TranscriptBlockRecordWithId>,
+        above: Option<TranscriptBlockRecordWithId>,
+    ) {
+        let above_record = range.start.checked_sub(1);
+        let start = range.start;
+        let end = range.end.min(self.record_count);
+        let mut loaded = records
+            .into_iter()
+            .enumerate()
+            .map(|(offset, record)| (start + offset, record))
+            .collect::<HashMap<_, _>>();
+        let sequence = self.resident_sequence();
+        let start = sequence
+            .iter()
+            .filter(|(_, id)| !self.is_persisted(*id))
+            .map(|(record, _)| *record)
+            .fold(start.min(end), usize::min);
+        let unsaved = sequence
+            .iter()
+            .filter(|(_, id)| !self.is_persisted(*id))
+            .copied()
+            .collect::<Vec<_>>();
+        let mut unsaved = unsaved.into_iter().peekable();
+        let mut order = Vec::with_capacity(end - start);
+        for record in start..end {
+            while let Some((_, id)) = unsaved.next_if(|(before, _)| *before <= record) {
+                order.push(id);
+            }
+            if let Some(id) = self.block_at_record(record) {
+                order.push(id);
+            } else if let Some(loaded) = loaded.remove(&record) {
+                order.push(self.install_record(loaded));
+            } else {
+                break;
+            }
+        }
+        let end = start + order.iter().filter(|id| self.is_persisted(**id)).count();
+        if end == self.record_count {
+            order.extend(unsaved.map(|(_, id)| id));
+        }
+        self.replace_window(start, order, sequence);
+        if let Some((record, above)) = above_record
+            .filter(|record| Some(*record) == self.window_above_record())
+            .zip(above)
+            .filter(|(record, _)| self.block_at_record(*record).is_none())
+        {
+            let id = self.install_record(above);
+            self.pinned.insert(record, id);
+        }
+    }
+
+    /// The record before the window. Its block stays resident while it is
+    /// there: it decides the gap above the window's first block.
+    fn window_above_record(&self) -> Option<usize> {
+        self.window_start.checked_sub(1)
+    }
+
+    /// Makes `order`, a run of resident blocks from record `start`, the window,
+    /// and files the other resident blocks of `sequence`, every resident block
+    /// in transcript order, into the tail or the pinned set.
+    fn replace_window(
+        &mut self,
+        start: usize,
+        order: Vec<BlockId>,
+        sequence: Vec<(usize, BlockId)>,
+    ) {
+        let in_window = order.iter().copied().collect::<HashSet<_>>();
+        let outside = sequence
+            .into_iter()
+            .filter(|(_, id)| !in_window.contains(id))
+            .collect::<Vec<_>>();
+        let end = start + order.iter().filter(|id| self.is_persisted(**id)).count();
+        // The tail is the run of resident records that reaches the end.
+        let mut tail_start = self.record_count;
+        for (record, id) in outside.iter().rev() {
+            if *record < end || (*record + usize::from(self.is_persisted(*id)) < tail_start) {
+                break;
+            }
+            tail_start = *record;
+        }
+        let mut tail = Vec::new();
+        let mut pinned = PinnedBlocks::default();
+        for (record, id) in outside {
+            if record >= tail_start && record >= end {
+                tail.push(id);
+            } else {
+                debug_assert!(
+                    self.is_persisted(id),
+                    "a block that is never saved stays in the window or the tail"
+                );
+                pinned.insert(record, id);
+            }
+        }
+        let patches = window_patches(&self.window, &order);
+        self.window_start = start;
+        self.window = BlockRun::new(order, persisted_in(&self.entries));
+        self.tail = BlockRun::new(tail, persisted_in(&self.entries));
+        self.pinned = pinned;
+        if !patches.is_empty() {
+            self.bump_order_generation();
+            self.record_patch(patches, true, true, false);
+        }
+    }
+
+    /// Adds a stored record as a resident block and returns its id.
+    fn install_record(&mut self, record: TranscriptBlockRecordWithId) -> BlockId {
+        let TranscriptBlockRecordWithId {
+            block_id: id,
+            record,
+        } = record;
+        self.next_id = self.next_id.max(id.0.saturating_add(1));
+        let mut entry = BlockEntry::new(record.block, record.origin, Status::Done);
+        if record.content_hash != 0 {
+            entry.metadata.content_hash = record.content_hash;
+        }
+        self.insert_entry(id, entry);
+        if let Some(state) = record.tool_state {
+            self.set_tool_state_entry(
+                id,
+                ToolStateEntry {
+                    state,
+                    render_revision: record.tool_render_revision,
+                },
+            );
+        }
+        id
+    }
+
+    /// Ids above every block of the transcript, stored or resident, start
+    /// after `max_id`.
+    pub fn reserve_ids_through(&mut self, max_id: Option<BlockId>) {
+        if let Some(max_id) = max_id {
+            self.next_id = self.next_id.max(max_id.0.saturating_add(1));
+        }
+    }
+
+    /// Whether resident block `id` may leave memory: it is finished, durable,
+    /// not the last block, and its record is outside `keep`.
+    /// Whether block `id` may leave memory: the store holds it whole,
+    /// nothing will change it, and no window needs it.
+    fn is_evictable(&self, id: BlockId, keep: &std::ops::Range<usize>) -> bool {
+        let Some(entry) = self.entries.get(&id) else {
+            return false;
+        };
+        entry.is_persisted_block()
+            && entry.metadata.status == Status::Done
+            && !self.is_unsaved(id)
+            && !self.running_background.contains(&id)
+            && self.tool_state(id).is_none_or(|state| {
+                !matches!(state.status, ToolStatus::Pending | ToolStatus::Confirm)
+            })
+            && self.last_transcript_block_id() != Some(id)
+            && self.record_index(id).is_none_or(|record| {
+                !keep.contains(&record) && Some(record) != self.window_above_record()
+            })
+    }
+
+    /// Whether the store may lack the record of `id` or hold an older one.
+    pub fn is_unsaved(&self, id: BlockId) -> bool {
+        self.journal.is_unsaved(id)
+    }
+
+    /// Whether every record is resident and unsaved, so memory holds the
+    /// only copy of each.
+    pub fn every_record_unsaved(&self) -> bool {
+        self.entries
+            .keys()
+            .filter(|id| self.is_persisted(**id) && self.is_unsaved(**id))
+            .count()
+            == self.record_count
+    }
+
+    /// Resident persisted blocks whose record the store may lack or hold an
+    /// older version of, in record order.
+    pub fn unsaved_block_ids(&self) -> Vec<BlockId> {
+        self.resident_records()
+            .map(|(_, id)| id)
+            .filter(|id| self.is_unsaved(*id))
+            .collect()
+    }
+
+    /// Drops the resident blocks outside the window that may leave memory.
+    /// Records in `keep` stay: a store read of them may be in flight.
+    pub fn evict_outside_window(&mut self, keep: std::ops::Range<usize>) {
+        let evicted = self
+            .pinned
+            .iter()
+            .filter(|(_, id)| self.is_evictable(*id, &keep))
+            .map(|(record, _)| record)
+            .collect::<Vec<_>>();
+        for record in evicted {
+            let id = self.pinned.remove(record).expect("an evicted pinned block");
+            self.drop_resident(id);
+        }
+        // The tail must stay a run to the end, so it loses blocks from its
+        // front. A front block that must stay is pinned instead.
+        let mut cut = 0;
+        let mut dropped = Vec::new();
+        let mut pins = Vec::new();
+        for (index, (record, id, persisted)) in self.tail.sequence(self.tail_start()).enumerate() {
+            if self.is_evictable(id, &keep) {
+                dropped.push(id);
+            } else if persisted && index + 1 < self.tail.len() {
+                pins.push((record, id));
+            } else {
+                break;
+            }
+            cut = index + 1;
+        }
+        self.tail.drain_front(cut);
+        self.pinned.extend(pins);
+        for id in dropped {
+            self.drop_resident(id);
+        }
+    }
+
+    fn drop_resident(&mut self, id: BlockId) {
+        self.remove_entry(id);
+        self.remove_tool_state_entry(id);
+    }
+
+    /// Bytes the resident blocks and their tool states hold.
+    pub fn resident_retained_bytes(&self) -> usize {
+        let blocks: usize = self
+            .entries
+            .values()
+            .map(|entry| block_retained_bytes(&entry.block))
+            .sum();
+        let tool_states: usize = self
+            .tool_states
+            .values()
+            .map(|entry| tool_state_retained_bytes(&entry.state))
+            .sum();
+        blocks + tool_states
+    }
+
+    /// Text bytes of resident block `id` as its saved record counts them,
+    /// tool output included.
+    pub fn record_text_bytes(&self, id: BlockId) -> usize {
+        self.block(id).map_or(0, |block| {
+            transcript_indexed_text(block, self.tool_state(id)).estimated_text_bytes as usize
+        })
+    }
+
+    /// Resident blocks outside the window.
+    pub fn offstage_block_count(&self) -> usize {
+        self.tail.len() + self.pinned.len()
+    }
+
+    /// Whether some change is not captured into a save yet.
+    pub fn has_record_changes(&self) -> bool {
+        self.journal.has_changes()
+    }
+
+    /// Whether every record change is durable.
+    pub fn records_durable(&self) -> bool {
+        self.journal.durable()
+    }
+
+    /// Whether a structural change is not durable yet. Until it is, record
+    /// indices in the store differ from the ones in memory.
+    pub fn record_shifts_pending(&self) -> bool {
+        self.journal.shifts_pending()
+    }
+
+    pub fn record_change_generation(&self) -> u64 {
+        self.journal.change_generation()
+    }
+
+    /// Takes every record change since the previous capture. Records whose
+    /// origin is history item `origins_rewritten_from` or later are written
+    /// again: their stored origin depends on history the save rewrites.
+    pub fn capture_records(
+        &mut self,
+        origins_rewritten_from: Option<usize>,
+    ) -> CapturedRecordChanges {
+        let ids = self.changed_record_ids(origins_rewritten_from);
+        let (generation, shifts) = self.journal.capture(self.record_count, &ids);
+        CapturedRecordChanges {
+            generation,
+            shifts,
+            puts: self.record_puts(ids),
+        }
+    }
+
+    /// The record changes the next capture would take, leaving them in place.
+    pub fn pending_record_changes(
+        &self,
+        origins_rewritten_from: Option<usize>,
+    ) -> CapturedRecordChanges {
+        CapturedRecordChanges {
+            generation: self.journal.capture_generation(),
+            shifts: self.journal.shifts().to_vec(),
+            puts: self.record_puts(self.changed_record_ids(origins_rewritten_from)),
+        }
+    }
+
+    fn changed_record_ids(&self, origins_rewritten_from: Option<usize>) -> HashSet<BlockId> {
+        let mut ids = self.journal.dirty().clone();
+        if let Some(history_index) = origins_rewritten_from {
+            ids.extend(
+                self.entries
+                    .iter()
+                    .filter(|(_, entry)| {
+                        entry.is_persisted_block()
+                            && matches!(
+                                entry.metadata.origin,
+                                Some(BlockOrigin::History(index)) if index >= history_index
+                            )
+                    })
+                    .map(|(id, _)| *id),
+            );
+        }
+        ids
+    }
+
+    fn record_puts(&self, ids: HashSet<BlockId>) -> Vec<(usize, CapturedTranscriptBlockRecord)> {
+        let mut puts = ids
+            .into_iter()
+            .filter_map(|id| {
+                Some((
+                    self.record_index(id)?,
+                    self.capture_block_record_with_id(id)?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        puts.sort_unstable_by_key(|(idx, _)| *idx);
+        puts
+    }
+
+    /// Every capture through `generation` is durable. Returns the first
+    /// record those captures wrote, whose stored profile may have changed.
+    pub fn acknowledge_records(&mut self, generation: u64) -> Option<usize> {
+        self.journal
+            .acknowledge(generation)
+            .into_iter()
+            .filter_map(|id| self.record_index(id))
+            .min()
+    }
+
+    /// The latest capture, `generation`, was never sent. Its changes go back
+    /// to the next capture; the captures before it stay in flight.
+    pub fn abandon_capture(&mut self, generation: u64) {
+        let entries = &self.entries;
+        self.journal.abandon(generation, |id| {
+            entries.get(&id).is_some_and(BlockEntry::is_persisted_block)
+        });
+    }
+
+    /// The captures that are not durable yet were dropped. The next capture
+    /// sends their shifts again, before the ones taken since, and writes
+    /// their records again.
+    pub fn fail_records(&mut self) {
+        let entries = &self.entries;
+        self.journal
+            .fail(|id| entries.get(&id).is_some_and(BlockEntry::is_persisted_block));
+    }
+
+    /// The next capture writes every record from the first: the store holds
+    /// none of them. Every record must be resident.
+    pub fn require_full_record_rewrite(&mut self) {
+        debug_assert!(
+            self.window_start == 0 && self.offstage_block_count() == 0,
+            "a full rewrite needs every record in memory"
         );
+        let records = self
+            .window
+            .iter()
+            .copied()
+            .filter(|id| self.is_persisted(*id))
+            .collect();
+        self.journal.require_full_rewrite(records);
     }
 
-    fn mark_record_dirty_from(&mut self, idx: usize) {
-        self.require_record_resave_from(idx);
+    /// Records the store holds once every captured save applies.
+    pub fn captured_record_count(&self) -> usize {
+        self.journal.captured_count()
     }
 
-    fn mark_record_dirty_for_id(&mut self, id: BlockId) {
-        if let Some(idx) = self.order_index(id) {
-            self.mark_record_dirty_from(idx);
-        }
+    /// The store holds `stored` records, more than this history has: the
+    /// next capture truncates it to this history's records.
+    pub fn truncate_stored_records(&mut self, stored: usize) {
+        self.journal.truncate_stored(stored, self.record_count);
+    }
+
+    /// Treats every record as durable: nothing is ever saved.
+    pub fn clear_record_changes(&mut self) {
+        self.journal.clear_changes(self.record_count);
     }
 
     pub fn drain_finished_blocks(&mut self) -> Vec<BlockId> {
@@ -3009,21 +3049,17 @@ impl BlockHistory {
     }
 
     pub fn content_hash(&self, id: BlockId) -> u64 {
-        match self.entries.get(&id) {
-            Some(BlockEntry::Live(live)) => live.metadata.content_hash,
-            Some(BlockEntry::Stored(stored) | BlockEntry::Hydrated { stored, .. }) => {
-                stored.content_hash
-            }
-            None => 0,
-        }
+        self.entries
+            .get(&id)
+            .map_or(0, |entry| entry.metadata.content_hash)
     }
 
     fn layout_content_hash(&self, id: BlockId) -> u64 {
         match self.entries.get(&id) {
-            Some(BlockEntry::Live(live)) if live.metadata.status == Status::Streaming => {
-                live.metadata.content_hash
+            Some(entry) if entry.metadata.status == Status::Streaming => {
+                entry.metadata.content_hash
                     ^ id.0.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    ^ live.metadata.live_revision.wrapping_add(1).rotate_left(17)
+                    ^ entry.metadata.live_revision.wrapping_add(1).rotate_left(17)
             }
             _ => self.content_hash(id),
         }
@@ -3049,12 +3085,11 @@ impl BlockHistory {
         let mut contents = self
             .entries
             .values()
-            .filter_map(BlockEntry::block)
-            .flat_map(Block::registered_contents)
+            .flat_map(|entry| entry.block.registered_contents())
             .cloned()
             .collect::<Vec<_>>();
-        for state in self.tool_states.values().filter_map(ToolStateEntry::state) {
-            contents.extend(state.registered_contents().cloned());
+        for entry in self.tool_states.values() {
+            contents.extend(entry.state.registered_contents().cloned());
         }
         self.content_store.clear();
         for content in contents {
@@ -3062,8 +3097,8 @@ impl BlockHistory {
         }
     }
 
-    fn index_background(&mut self, id: BlockId, state: Option<&ToolState>) {
-        if state.and_then(ToolState::background_state) == Some(BackgroundState::Running) {
+    fn index_background(&mut self, id: BlockId, state: &ToolState) {
+        if state.background_state() == Some(BackgroundState::Running) {
             self.running_background.insert(id);
         } else {
             self.running_background.remove(&id);
@@ -3130,184 +3165,121 @@ impl BlockHistory {
 
     fn set_tool_state_entry(&mut self, id: BlockId, entry: ToolStateEntry) {
         self.tool_render_revision_clock =
-            self.tool_render_revision_clock.max(entry.render_revision());
-        self.index_background(id, entry.state());
+            self.tool_render_revision_clock.max(entry.render_revision);
+        self.index_background(id, &entry.state);
         let new_contents = entry
-            .state()
-            .map(|state| state.registered_contents().cloned().collect::<Vec<_>>());
+            .state
+            .registered_contents()
+            .cloned()
+            .collect::<Vec<_>>();
         if let Some(previous) = self.tool_states.insert(id, entry) {
-            if let Some(state) = previous.state() {
-                self.unregister_tool_state_content(state);
-            }
+            self.unregister_tool_state_content(&previous.state);
         }
-        if let Some(contents) = new_contents {
-            for content in contents {
-                self.content_store.register(&content);
-            }
+        for content in new_contents {
+            self.content_store.register(&content);
         }
     }
 
     fn remove_tool_state_entry(&mut self, id: BlockId) -> Option<ToolStateEntry> {
         let entry = self.tool_states.remove(&id)?;
         self.running_background.remove(&id);
-        if let Some(state) = entry.state() {
-            self.unregister_tool_state_content(state);
-        }
+        self.unregister_tool_state_content(&entry.state);
         Some(entry)
     }
 
     pub fn tool_state(&self, id: BlockId) -> Option<&ToolState> {
-        self.tool_states.get(&id).and_then(ToolStateEntry::state)
+        self.tool_states.get(&id).map(|entry| &entry.state)
     }
 
     pub fn tool_status(&self, id: BlockId) -> Option<ToolStatus> {
-        self.tool_states.get(&id).map(ToolStateEntry::status)
+        self.tool_state(id).map(|state| state.status)
     }
 
     pub fn tool_states(&self) -> impl Iterator<Item = (BlockId, &ToolState)> {
         self.tool_states
             .iter()
-            .filter_map(|(id, state)| state.state().map(|state| (*id, state)))
+            .map(|(id, entry)| (*id, &entry.state))
     }
 
-    pub fn len(&self) -> usize {
-        self.order.len()
+    /// The blocks the window displays, in transcript order. Blocks after the
+    /// window and pinned blocks are resident but not here, so the window's
+    /// end is not the transcript's end.
+    pub fn window(&self) -> &[BlockId] {
+        &self.window
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
-    }
-
-    /// Returns a full block only when it is live or explicitly hydrated.
-    /// Stored entries never perform I/O or hydrate through this accessor.
+    /// The resident block `id`, in the window or outside it.
     pub fn block(&self, id: BlockId) -> Option<&Block> {
-        self.entries.get(&id).and_then(BlockEntry::block)
+        self.entries.get(&id).map(|entry| &entry.block)
     }
 
-    /// Whether `id` is in this history's block order.
+    /// Whether block `id` is resident.
     pub fn contains(&self, id: BlockId) -> bool {
         self.entries.contains_key(&id)
     }
 
-    pub fn is_materialized(&self, id: BlockId) -> bool {
-        self.block(id).is_some()
-    }
-
-    pub fn is_live(&self, id: BlockId) -> bool {
-        matches!(self.entries.get(&id), Some(BlockEntry::Live(_)))
-    }
-
-    pub fn is_hydrated(&self, id: BlockId) -> bool {
-        matches!(self.entries.get(&id), Some(BlockEntry::Hydrated { .. }))
-    }
-
-    pub fn stored_ref(&self, id: BlockId) -> Option<&Arc<StoredBlockRef>> {
-        self.entries.get(&id).and_then(BlockEntry::stored)
+    /// Whether block `id` is in the window.
+    pub fn in_window(&self, id: BlockId) -> bool {
+        self.window_position(id).is_some()
     }
 
     pub fn group_child_metadata(&self, id: BlockId) -> Option<TranscriptGroupChildMetadata> {
-        match self.entries.get(&id)? {
-            BlockEntry::Stored(stored) => Some(stored.group_child_metadata(id)),
-            entry => Some(materialized_group_child_metadata(
-                id,
-                entry.block()?,
-                self.tool_state(id),
-            )),
-        }
-    }
-
-    pub fn reindex_stored_records_from(&mut self, order_start: usize, record_start: usize) {
-        let mut record_index = record_start;
-        for id in self.order.iter().skip(order_start.min(self.order.len())) {
-            let Some(entry) = self.entries.get_mut(id) else {
-                continue;
-            };
-            if !entry.is_persisted_block() {
-                continue;
-            }
-            match entry {
-                BlockEntry::Stored(stored) | BlockEntry::Hydrated { stored, .. } => {
-                    Arc::make_mut(stored).record_index = record_index;
-                }
-                BlockEntry::Live(_) => {}
-            }
-            record_index = record_index.saturating_add(1);
-        }
+        Some(materialized_group_child_metadata(
+            id,
+            self.block(id)?,
+            self.tool_state(id),
+        ))
     }
 
     pub fn row_estimate_text(&self, id: BlockId) -> Option<BlockText<'_>> {
-        self.entries
-            .get(&id)
-            .and_then(BlockEntry::row_estimate_text)
+        self.block(id).and_then(Block::row_estimate_text)
     }
 
     pub fn estimated_text_bytes(&self, id: BlockId) -> u64 {
-        self.entries
-            .get(&id)
-            .map_or(0, BlockEntry::estimated_text_bytes)
+        self.block(id)
+            .and_then(Block::raw_text_len)
+            .unwrap_or_default() as u64
     }
 
     pub fn raw_text(&self, id: BlockId) -> Option<String> {
-        self.entries.get(&id).and_then(BlockEntry::raw_text)
-    }
-
-    pub fn cloned_block(&self, id: BlockId) -> Option<Block> {
-        self.entries.get(&id).and_then(BlockEntry::cloned_block)
+        self.block(id).and_then(Block::raw_text)
     }
 
     pub fn first_line(&self, id: BlockId) -> Option<String> {
-        if let Some(stored) = self.stored_ref(id) {
-            return Some(stored.first_line().to_string());
-        }
-        // Tool calls have no raw text; their indexed text leads with the call.
-        let text = self.raw_text(id).or_else(|| {
-            let block = self.block(id)?;
-            Some(transcript_indexed_text(block, self.tool_state(id)).indexed_text)
-        });
-        text.map(|text| {
-            text.lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("")
-                .to_string()
-        })
+        Some(block_first_line(self.block(id)?, self.tool_state(id)))
     }
 
     pub fn is_stable_scroll_anchor(&self, id: BlockId) -> bool {
-        self.stored_ref(id).map_or_else(
-            || self.block(id).is_some_and(Block::is_stable_scroll_anchor),
-            |stored| stored.stable_scroll_anchor,
-        )
+        self.block(id).is_some_and(Block::is_stable_scroll_anchor)
     }
 
     pub fn block_kind(&self, id: BlockId) -> Option<&'static str> {
-        self.entries.get(&id).map(BlockEntry::kind)
+        self.block(id).map(Block::kind)
     }
 
     pub fn tool_name(&self, id: BlockId) -> Option<&str> {
-        self.entries.get(&id).and_then(BlockEntry::tool_name)
+        self.block(id)?.tool_name()
     }
 
     pub fn tool_call_id(&self, id: BlockId) -> Option<&str> {
-        self.entries.get(&id).and_then(BlockEntry::tool_call_id)
+        self.block(id)?.tool_call_id()
     }
 
     pub fn is_tool_draft(&self, id: BlockId) -> bool {
-        self.entries.get(&id).is_some_and(BlockEntry::is_tool_draft)
+        matches!(self.block(id), Some(Block::ToolDraft(_)))
     }
 
     pub fn is_persisted_block(&self, id: BlockId) -> bool {
-        self.entries
-            .get(&id)
-            .is_some_and(BlockEntry::is_persisted_block)
+        self.is_persisted(id)
     }
 
-    /// What delivery block `id` delivers, without materializing it.
+    /// What delivery block `id` delivers.
     pub fn delivery_event(&self, id: BlockId) -> Option<&protocol::DeliveryEvent> {
-        self.entries.get(&id)?.delivery_event()
+        self.block(id)?.delivery_event()
     }
 
     pub fn arg_field(&self, id: BlockId, arg: &str) -> Option<&serde_json::Value> {
-        self.entries.get(&id).and_then(|entry| entry.arg_field(arg))
+        self.block(id)?.arg_field(arg)
     }
 
     pub fn block_records(&self) -> Vec<TranscriptBlockRecord> {
@@ -3318,39 +3290,6 @@ impl BlockHistory {
         self.block_records_with_ids_from(0)
     }
 
-    pub fn record_index_for_order_index(&self, start: usize) -> usize {
-        let start = start.min(self.order.len());
-        let suffix_len = self.order.len().saturating_sub(start);
-        let record_index = if start <= suffix_len {
-            self.order
-                .iter()
-                .take(start)
-                .filter(|id| {
-                    self.entries
-                        .get(id)
-                        .is_some_and(BlockEntry::is_persisted_block)
-                })
-                .count()
-        } else {
-            let suffix_blocks = self
-                .order
-                .iter()
-                .skip(start)
-                .filter(|id| {
-                    self.entries
-                        .get(id)
-                        .is_some_and(BlockEntry::is_persisted_block)
-                })
-                .count();
-            self.persisted_block_count.saturating_sub(suffix_blocks)
-        };
-        smelt_perf::perf::record_value(
-            "transcript:block_record_index:entries_scanned",
-            start.min(suffix_len) as u64,
-        );
-        record_index
-    }
-
     pub fn block_records_from(&self, start: usize) -> Vec<TranscriptBlockRecord> {
         self.block_records_with_ids_from(start)
             .into_iter()
@@ -3358,22 +3297,12 @@ impl BlockHistory {
             .collect()
     }
 
+    /// The records of the window from order index `start` on.
     pub fn block_records_with_ids_from(&self, start: usize) -> Vec<TranscriptBlockRecordWithId> {
-        self.order
+        self.window
             .iter()
-            .skip(start.min(self.order.len()))
+            .skip(start.min(self.window.len()))
             .filter_map(|id| self.block_record_with_id(*id))
-            .collect()
-    }
-
-    pub fn capture_block_records_with_ids_from(
-        &self,
-        start: usize,
-    ) -> Vec<CapturedTranscriptBlockRecord> {
-        self.order
-            .iter()
-            .skip(start.min(self.order.len()))
-            .filter_map(|id| self.capture_block_record_with_id(*id))
             .collect()
     }
 
@@ -3395,52 +3324,19 @@ impl BlockHistory {
         if !entry.is_persisted_block() {
             return None;
         }
-        let block = entry.cloned_block()?;
-        let (content_hash, hash_pending) = match entry {
-            BlockEntry::Live(live) => {
-                (live.metadata.content_hash, live.metadata.live_revision != 0)
-            }
-            BlockEntry::Stored(stored) | BlockEntry::Hydrated { stored, .. } => {
-                (stored.content_hash, false)
-            }
-        };
-        let tool_state = self.tool_state(id).cloned();
         Some((
             TranscriptBlockRecordWithId {
                 block_id: id,
                 record: TranscriptBlockRecord {
-                    block,
-                    content_hash,
-                    origin: self.block_origin(id),
-                    tool_state,
+                    block: entry.block.clone(),
+                    content_hash: entry.metadata.content_hash,
+                    origin: entry.metadata.origin,
+                    tool_state: self.tool_state(id).cloned(),
                     tool_render_revision: self.sidecar_hash(id),
                 },
             },
-            hash_pending,
+            entry.metadata.live_revision != 0,
         ))
-    }
-
-    pub fn stored_ref_for_materialized(
-        &self,
-        id: BlockId,
-        record_index: usize,
-    ) -> Option<Arc<StoredBlockRef>> {
-        if let Some(stored) = self.stored_ref(id) {
-            if stored.record_index == record_index {
-                return Some(Arc::clone(stored));
-            }
-        }
-        let record = self.block_record_with_id(id)?;
-        let indexed =
-            transcript_indexed_text(&record.record.block, record.record.tool_state.as_ref());
-        let (_, stored) = StoredBlockRef::from_record(
-            record_index,
-            id,
-            &record.record,
-            &indexed.indexed_text,
-            indexed.estimated_text_bytes,
-        );
-        Some(stored)
     }
 
     pub fn from_block_records(records: Vec<TranscriptBlockRecord>) -> Self {
@@ -3455,426 +3351,112 @@ impl BlockHistory {
         Self::from_block_records_with_ids(records)
     }
 
+    /// A transcript of `records`, all resident and durable.
     pub fn from_block_records_with_ids(records: Vec<TranscriptBlockRecordWithId>) -> Self {
         let mut history = Self::new();
-        let stored = records
-            .into_iter()
-            .enumerate()
-            .map(|(record_index, record)| {
-                let indexed = transcript_indexed_text(
-                    &record.record.block,
-                    record.record.tool_state.as_ref(),
-                );
-                StoredBlockRef::from_record(
-                    record_index,
-                    record.block_id,
-                    &record.record,
-                    &indexed.indexed_text,
-                    indexed.estimated_text_bytes,
-                )
-            })
-            .collect::<Vec<_>>();
-        history.install_stored_projection(stored);
-        history.clear_record_dirty();
+        history.record_count = records.len();
+        history.install_window(0..records.len(), records, None);
+        history.clear_record_changes();
         history
     }
 
-    pub fn install_stored_projection(
-        &mut self,
-        records: impl IntoIterator<Item = (BlockId, Arc<StoredBlockRef>)>,
-    ) {
-        let records = records.into_iter().collect::<Vec<_>>();
-        let projected_ids = records
-            .iter()
-            .map(|(id, _)| *id)
-            .collect::<HashSet<BlockId>>();
-        let dirty_block = self
-            .record_dirty_from
-            .map(|index| self.order.get(index).copied());
-        let preserved_live = self
-            .order
-            .iter()
-            .copied()
-            .filter(|id| {
-                !projected_ids.contains(id)
-                    && matches!(self.entries.get(id), Some(BlockEntry::Live(_)))
-            })
-            .collect::<Vec<_>>();
-        let mut next_order = Vec::with_capacity(records.len().saturating_add(preserved_live.len()));
-        for (id, stored) in records {
-            self.next_id = self.next_id.max(id.0.saturating_add(1));
-            self.tool_render_revision_clock = self
-                .tool_render_revision_clock
-                .max(stored.tool_render_revision);
-            next_order.push(id);
-            let state_entry = self.tool_states.entry(id);
-            if let std::collections::hash_map::Entry::Vacant(state_entry) = state_entry {
-                if let Some(status) = stored.tool_status {
-                    state_entry.insert(ToolStateEntry::Stored {
-                        status,
-                        render_revision: stored.tool_render_revision,
-                    });
-                }
-            }
-            match self.entries.remove(&id) {
-                Some(entry @ BlockEntry::Live(_)) => {
-                    self.entries.insert(id, entry);
-                }
-                Some(BlockEntry::Hydrated {
-                    stored: previous,
-                    block,
-                    block_weight,
-                    tool_state_weight,
-                }) if previous.record_index == stored.record_index => {
-                    self.entries.insert(
-                        id,
-                        BlockEntry::Hydrated {
-                            stored,
-                            block,
-                            block_weight,
-                            tool_state_weight,
-                        },
-                    );
-                }
-                _ => {
-                    self.entries.insert(id, BlockEntry::Stored(stored));
-                }
-            }
-        }
-        next_order.extend(preserved_live);
-        let retained_ids = next_order.iter().copied().collect::<HashSet<_>>();
-        self.entries.retain(|id, _| retained_ids.contains(id));
-        if self.order != next_order {
-            self.order = next_order;
-            self.rebuild_order_indices();
-            self.bump_order_generation();
-            self.bump_navigation_generation();
-            self.record_patch(vec![TranscriptPatchOperation::Reset], true, true, false);
-        }
-        // The dirty position follows its block. A pending tail truncation stays at
-        // the end, and a dirty block that left the projection dirties everything.
-        self.record_dirty_from = dirty_block.map(|block| match block {
-            Some(id) => self.order_index(id).unwrap_or(0),
-            None => self.order.len(),
-        });
-        self.recount_persisted_blocks();
-        self.recount_hydrated_entries();
-        self.gc_tool_states();
-    }
-
-    pub fn install_hydrated_record(
-        &mut self,
-        id: BlockId,
-        stored: Arc<StoredBlockRef>,
-        record: TranscriptBlockRecord,
-    ) -> bool {
-        // A save may reindex the entry while the read is in flight, so its current reference
-        // wins over the one the read was requested with.
-        let stored = self.stored_ref(id).cloned().unwrap_or(stored);
-        if stored.content_hash != 0
-            && record.content_hash != 0
-            && stored.content_hash != record.content_hash
-        {
-            return false;
-        }
-        let TranscriptBlockRecord {
-            block, tool_state, ..
-        } = record;
-        let block = block.normalize_content();
-        if block.kind() != stored.kind.as_str() {
-            return false;
-        }
-        let block_hash = block.content_hash();
-        if stored.content_hash != 0 && stored.content_hash != block_hash {
-            return false;
-        }
-        let tool_state_weight = tool_state.as_ref().map_or(0, tool_state_retained_bytes);
-        let block_weight = block_retained_bytes(&block);
-        let weight = block_weight.saturating_add(tool_state_weight);
-        let had_entry = self.entries.contains_key(&id);
-        debug_assert_eq!(had_entry, self.order_index(id).is_some());
-        if let Some(state) = tool_state {
-            if !matches!(self.tool_states.get(&id), Some(ToolStateEntry::Live { .. })) {
-                self.set_tool_state_entry(
-                    id,
-                    ToolStateEntry::Hydrated {
-                        state,
-                        render_revision: stored.tool_render_revision,
-                    },
-                );
-            }
-        }
-        if !had_entry {
-            let index = self.order.len();
-            self.insert_order_id(index, id);
-            self.bump_order_generation();
-            if stored.kind == StoredBlockKind::User {
-                self.bump_navigation_generation();
-            }
-            self.record_patch(
-                vec![TranscriptPatchOperation::Insert { id, index }],
-                true,
-                true,
-                false,
-            );
-        }
-        self.next_id = self.next_id.max(id.0.saturating_add(1));
-        self.insert_entry(
-            id,
-            BlockEntry::Hydrated {
-                stored,
-                block: Box::new(block),
-                block_weight,
-                tool_state_weight,
-            },
-        );
-        smelt_perf::perf::record_value("transcript:block_cache:hydrated_bytes", weight as u64);
-        true
-    }
-
-    pub fn promote_hydrated(&mut self, id: BlockId) -> bool {
-        if !matches!(self.entries.get(&id), Some(BlockEntry::Hydrated { .. })) {
-            return self.is_live(id);
-        }
-        let Some(BlockEntry::Hydrated { block, stored, .. }) = self.remove_entry(id) else {
-            unreachable!("entry was checked as hydrated");
-        };
-        let metadata = BlockMetadata {
-            content_hash: stored.content_hash,
-            navigation_open: append_navigation_open(&block),
-            origin: stored.origin,
-            ..BlockMetadata::default()
-        };
-        if let Some(ToolStateEntry::Hydrated {
-            state,
-            render_revision,
-        }) = self.remove_tool_state_entry(id)
-        {
-            self.set_tool_state_entry(
-                id,
-                ToolStateEntry::Live {
-                    state,
-                    render_revision,
-                },
-            );
-        }
-        self.insert_entry(
-            id,
-            BlockEntry::Live(Box::new(LiveBlock {
-                block: *block,
-                metadata,
-            })),
-        );
-        true
-    }
-
-    pub fn evict_hydrated(&mut self, id: BlockId) -> usize {
-        if !matches!(self.entries.get(&id), Some(BlockEntry::Hydrated { .. })) {
-            return 0;
-        }
-        let Some(BlockEntry::Hydrated {
-            stored,
-            block_weight,
-            tool_state_weight,
-            ..
-        }) = self.remove_entry(id)
-        else {
-            unreachable!("entry was checked as hydrated");
-        };
-        let weight = block_weight.saturating_add(tool_state_weight);
-        if matches!(
-            self.tool_states.get(&id),
-            Some(ToolStateEntry::Hydrated { .. })
-        ) {
-            if let Some(status) = stored.tool_status {
-                self.set_tool_state_entry(
-                    id,
-                    ToolStateEntry::Stored {
-                        status,
-                        render_revision: stored.tool_render_revision,
-                    },
-                );
-            } else {
-                self.remove_tool_state_entry(id);
-            }
-        }
-        self.insert_entry(id, BlockEntry::Stored(stored));
-        smelt_perf::perf::record_value("transcript:block_cache:evicted_bytes", weight as u64);
-        weight
-    }
-
-    /// Whether block `id` must stay materialized: its call's background work
-    /// still runs and can end.
-    pub fn is_pinned(&self, id: BlockId) -> bool {
-        self.running_background.contains(&id)
-    }
-
-    pub fn dematerialize_live(&mut self, id: BlockId, stored: Arc<StoredBlockRef>) -> usize {
-        if !matches!(self.entries.get(&id), Some(BlockEntry::Live(_))) || self.is_pinned(id) {
-            return 0;
-        }
-        let Some(BlockEntry::Live(live)) = self.remove_entry(id) else {
-            unreachable!("entry was checked as live");
-        };
-        let mut weight = block_retained_bytes(&live.block);
-        if let Some(ToolStateEntry::Live { state, .. }) = self.remove_tool_state_entry(id) {
-            weight = weight.saturating_add(tool_state_retained_bytes(&state));
-        }
-        if let Some(status) = stored.tool_status {
-            self.set_tool_state_entry(
-                id,
-                ToolStateEntry::Stored {
-                    status,
-                    render_revision: stored.tool_render_revision,
-                },
-            );
-        }
-        self.insert_entry(id, BlockEntry::Stored(stored));
-        weight
-    }
-
-    pub fn hydrated_blocks(&self) -> impl Iterator<Item = (BlockId, usize)> + '_ {
-        self.hydrated_ids.iter().filter_map(|id| {
-            self.entries
-                .get(id)
-                .map(|entry| (*id, entry.hydrated_weight()))
-        })
-    }
-
-    pub fn materialized_retained_bytes(&self, id: BlockId) -> usize {
-        match self.entries.get(&id) {
-            Some(BlockEntry::Live(live)) => block_retained_bytes(&live.block).saturating_add(
-                self.tool_states
-                    .get(&id)
-                    .and_then(|entry| match entry {
-                        ToolStateEntry::Live { state, .. } => {
-                            Some(tool_state_retained_bytes(state))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_default(),
-            ),
-            Some(entry @ BlockEntry::Hydrated { .. }) => entry.hydrated_weight(),
-            _ => 0,
-        }
-    }
-
-    pub fn live_block_retained_bytes(&self) -> usize {
-        self.entries
-            .values()
-            .filter_map(|entry| match entry {
-                BlockEntry::Live(live) => Some(block_retained_bytes(&live.block)),
-                _ => None,
-            })
-            .sum()
-    }
-
-    pub fn live_tool_state_retained_bytes(&self) -> usize {
-        self.tool_states
-            .values()
-            .filter_map(|entry| match entry {
-                ToolStateEntry::Live { state, .. } => Some(tool_state_retained_bytes(state)),
-                _ => None,
-            })
-            .sum()
-    }
-
-    pub fn hydrated_block_retained_bytes(&self) -> usize {
-        self.hydrated_block_bytes
-    }
-
-    pub fn hydrated_tool_state_retained_bytes(&self) -> usize {
-        self.hydrated_tool_state_bytes
-    }
-
-    pub fn tool_state_index_retained_bytes(&self) -> usize {
-        self.tool_states
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(BlockId, ToolStateEntry)>())
-    }
-
-    pub fn block_metadata_retained_bytes(&self) -> usize {
-        self.live_block_count()
-            .saturating_mul(std::mem::size_of::<BlockMetadata>())
-    }
-
-    pub fn live_retained_bytes(&self) -> usize {
-        self.live_block_retained_bytes()
-            .saturating_add(self.live_tool_state_retained_bytes())
-    }
-
-    pub fn hydrated_retained_bytes(&self) -> usize {
-        self.hydrated_block_bytes
-            .saturating_add(self.hydrated_tool_state_bytes)
-    }
-
-    pub fn live_block_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|entry| matches!(entry, BlockEntry::Live(_)))
-            .count()
-    }
-
-    pub fn stored_block_count(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|entry| matches!(entry, BlockEntry::Stored(_)))
-            .count()
-    }
-
-    pub fn hydrated_block_count(&self) -> usize {
-        self.hydrated_ids.len()
-    }
-
-    /// Changes whenever a block becomes hydrated or stops being hydrated.
-    pub fn hydrated_revision(&self) -> u64 {
-        self.hydrated_revision
+    /// A transcript of `record_count` stored records with `records` resident
+    /// as its window from `start`, and `above` as the record before it.
+    pub fn from_record_window(
+        record_count: usize,
+        start: usize,
+        records: Vec<TranscriptBlockRecordWithId>,
+        above: Option<TranscriptBlockRecordWithId>,
+    ) -> Self {
+        let mut history = Self::new();
+        history.record_count = record_count;
+        history.window_start = start;
+        history.install_window(start..start + records.len(), records, above);
+        history.clear_record_changes();
+        history
     }
 
     pub fn block_id_at(&self, i: usize) -> Option<BlockId> {
-        let id = self.order.get(i).copied()?;
-        assert!(
-            self.entries.contains_key(&id),
-            "block id in transcript order"
-        );
-        Some(id)
+        self.window.get(i).copied()
     }
 
-    pub fn materialized_block_at(&self, i: usize) -> Option<&Block> {
+    pub fn block_at(&self, i: usize) -> Option<&Block> {
         self.block(self.block_id_at(i)?)
     }
 
-    pub fn last_block_id(&self) -> Option<BlockId> {
-        let id = self.order.last().copied()?;
-        assert!(
-            self.entries.contains_key(&id),
-            "block id in transcript order"
-        );
-        Some(id)
+    /// The id the next new block gets. Blocks created later get larger ids,
+    /// and blocks read from the store keep the smaller ids they had.
+    pub fn next_block_id(&self) -> BlockId {
+        BlockId(self.next_id)
     }
 
-    pub fn has_history_origin_at_or_after(&self, before_history_index: usize) -> bool {
-        self.first_block_index_for_history_origin_at_or_after(before_history_index)
-            .is_some()
+    /// The resident blocks created since `first`, a `next_block_id`, oldest
+    /// first. Where the window is does not matter.
+    pub fn blocks_created_since(&self, first: BlockId) -> impl Iterator<Item = BlockId> + '_ {
+        (first.0..self.next_id)
+            .map(BlockId)
+            .filter(|id| self.contains(*id))
     }
 
-    pub fn block_origin(&self, id: BlockId) -> Option<BlockOrigin> {
-        match self.entries.get(&id) {
-            Some(BlockEntry::Live(live)) => live.metadata.origin,
-            Some(BlockEntry::Stored(stored) | BlockEntry::Hydrated { stored, .. }) => stored.origin,
+    /// Whether resident block `a` comes before resident block `b` in the
+    /// transcript.
+    pub fn is_before(&self, a: BlockId, b: BlockId) -> bool {
+        match (self.position_key(a), self.position_key(b)) {
+            (Some(a), Some(b)) => a < b,
+            _ => false,
+        }
+    }
+
+    /// Orders resident blocks as the transcript does: by the records before
+    /// them, then the window before the tail, then their index.
+    fn position_key(&self, id: BlockId) -> Option<(usize, u8, usize)> {
+        let records = self.records_before(id)?;
+        Some(match self.residence(id)? {
+            Residence::Pinned(_) => (records, 0, 0),
+            Residence::Window(index) => (records, 1, index),
+            Residence::Tail(index) => (records, 2, index),
+        })
+    }
+
+    /// The block right after resident block `id` in the transcript, when it
+    /// is resident too.
+    pub fn block_after(&self, id: BlockId) -> Option<BlockId> {
+        match self.residence(id)? {
+            Residence::Window(index) => self.window.get(index + 1).copied().or_else(|| {
+                (index + 1 == self.window.len() && self.window_end() == self.tail_start())
+                    .then(|| self.tail.first().copied())
+                    .flatten()
+            }),
+            Residence::Tail(index) => self.tail.get(index + 1).copied(),
+            Residence::Pinned(_) => None,
+        }
+    }
+
+    /// The last block of the transcript, when it is resident. It stays
+    /// resident until a removal or truncation drops the blocks after it.
+    pub fn last_transcript_block_id(&self) -> Option<BlockId> {
+        match self.tail.last() {
+            Some(id) => Some(*id),
+            None if self.window_end() == self.record_count => self.window.last().copied(),
             None => None,
         }
     }
 
+    pub fn block_origin(&self, id: BlockId) -> Option<BlockOrigin> {
+        self.entries
+            .get(&id)
+            .and_then(|entry| entry.metadata.origin)
+    }
+
     pub fn block_origin_at(&self, i: usize) -> Option<BlockOrigin> {
-        self.order.get(i).and_then(|id| self.block_origin(*id))
+        self.window.get(i).and_then(|id| self.block_origin(*id))
     }
 
     pub fn first_block_index_for_history_origin_at_or_after(
         &self,
         before_history_index: usize,
     ) -> Option<usize> {
-        self.order.iter().position(|id| {
+        self.window.iter().position(|id| {
             matches!(
                 self.block_origin(*id),
                 Some(BlockOrigin::History(history_index)) if history_index >= before_history_index
@@ -3883,23 +3465,20 @@ impl BlockHistory {
     }
 
     pub fn status(&self, id: BlockId) -> Option<Status> {
-        self.entries.get(&id).map(|entry| match entry {
-            BlockEntry::Live(live) => live.metadata.status,
-            BlockEntry::Stored(_) | BlockEntry::Hydrated { .. } => Status::Done,
-        })
+        self.entries.get(&id).map(|entry| entry.metadata.status)
     }
 
     /// Status changes do not invalidate the layout cache (style concern only).
     pub(crate) fn set_status(&mut self, id: BlockId, status: Status) {
-        let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-            panic!("status can only change on a live transcript block: {id:?}");
+        let Some(entry) = self.entries.get_mut(&id) else {
+            panic!("status can only change on a resident transcript block: {id:?}");
         };
-        let was_streaming = matches!(live.metadata.status, Status::Streaming);
+        let was_streaming = matches!(entry.metadata.status, Status::Streaming);
         let committed = matches!(status, Status::Done) && was_streaming;
-        live.metadata.status = status;
-        if committed && live.metadata.live_revision != 0 {
-            live.metadata.content_hash = live.block.content_hash();
-            live.metadata.live_revision = 0;
+        entry.metadata.status = status;
+        if committed && entry.metadata.live_revision != 0 {
+            entry.metadata.content_hash = entry.block.content_hash();
+            entry.metadata.live_revision = 0;
         }
         if committed {
             self.finished_blocks.push(id);
@@ -3912,58 +3491,130 @@ impl BlockHistory {
         self.record_patch(operations, false, false, committed);
     }
 
-    fn add_block(
-        &mut self,
-        idx: Option<usize>,
-        block: Block,
-        origin: Option<BlockOrigin>,
-    ) -> BlockId {
-        let block = block.normalize_content();
-        let ended_job = block.ended_background_job();
-        let hash = block.content_hash();
-        let navigation_open = append_navigation_open(&block);
+    fn add_block(&mut self, at: Insertion, block: Block, origin: Option<BlockOrigin>) -> BlockId {
+        let entry = BlockEntry::new(block, origin, Status::default());
+        let ended_job = entry.block.ended_background_job();
+        let persisted = entry.is_persisted_block();
         let id = BlockId(self.next_id);
         self.next_id += 1;
-        let order_index = idx.map_or(self.order.len(), |idx| idx.min(self.order.len()));
-        let entry = BlockEntry::Live(Box::new(LiveBlock {
-            block,
-            metadata: BlockMetadata {
-                content_hash: hash,
-                navigation_open,
-                origin,
-                ..BlockMetadata::default()
-            },
-        }));
-        self.insert_order_id(order_index, id);
         self.insert_entry(id, entry);
-        self.bump_order_generation();
-        self.mark_record_dirty_from(order_index);
-        self.record_patch(
-            vec![TranscriptPatchOperation::Insert {
-                id,
-                index: order_index,
-            }],
-            true,
-            true,
-            true,
-        );
+        let placed = self.place_block(id, at, persisted);
+        if persisted {
+            self.note_record_insert(placed.record, id);
+        }
+        match placed.residence {
+            Residence::Window(index) => {
+                self.bump_order_generation();
+                self.record_patch(
+                    vec![TranscriptPatchOperation::Insert { id, index }],
+                    true,
+                    true,
+                    true,
+                );
+            }
+            Residence::Pinned(record) => {
+                self.pinned.insert(record, id);
+                self.bump_generation();
+            }
+            Residence::Tail(_) => self.bump_generation(),
+        }
         if let Some((job, outcome, ended_at_ms)) = ended_job {
             self.end_background_job_named(&job, outcome, ended_at_ms);
         }
         id
     }
 
+    /// Puts new block `id` where `at` says, in the window or the tail. A
+    /// block for a record outside both is pinned once its record is counted,
+    /// so its placement only names the record.
+    fn place_block(&mut self, id: BlockId, at: Insertion, persisted: bool) -> Placement {
+        let at = match at {
+            Insertion::Before(before) => match self.residence(before) {
+                Some(Residence::Window(index)) => Insertion::WindowIndex(index),
+                Some(Residence::Tail(index)) => Insertion::TailIndex(index),
+                Some(Residence::Pinned(record)) if persisted => Insertion::Record(record),
+                _ => Insertion::End,
+            },
+            Insertion::Record(record) if record >= self.record_count => Insertion::End,
+            Insertion::Record(record)
+                if (self.window_start..self.window_end()).contains(&record) =>
+            {
+                Insertion::WindowIndex(self.window_index_of_record(record))
+            }
+            Insertion::Record(record) if !self.tail.is_empty() && record >= self.tail_start() => {
+                Insertion::TailIndex(
+                    self.tail_index_of_record(record)
+                        .expect("a tail record has a block"),
+                )
+            }
+            at => at,
+        };
+        match at {
+            Insertion::End if self.window_at_end() => {
+                let index = self.window.len();
+                self.place_in_window(id, index)
+            }
+            Insertion::End => {
+                let record = self.record_count;
+                self.tail.push(id, persisted);
+                Placement {
+                    residence: Residence::Tail(self.tail.len() - 1),
+                    record,
+                }
+            }
+            Insertion::WindowIndex(index) => self.place_in_window(id, index),
+            Insertion::TailIndex(index) => {
+                let record = self.tail_start() + self.tail.records_before(index);
+                self.tail.insert(index, id, persisted);
+                Placement {
+                    residence: Residence::Tail(index),
+                    record,
+                }
+            }
+            Insertion::Record(record) => {
+                debug_assert!(persisted, "only a record is placed by its index");
+                Placement {
+                    residence: Residence::Pinned(record),
+                    record,
+                }
+            }
+            Insertion::Before(_) => unreachable!("resolved above"),
+        }
+    }
+
+    fn place_in_window(&mut self, id: BlockId, index: usize) -> Placement {
+        let record = self.record_index_for_order_index(index);
+        self.insert_order_id(index, id);
+        Placement {
+            residence: Residence::Window(index),
+            record,
+        }
+    }
+
+    /// Window order index of the block of `record`, a window record.
+    fn window_index_of_record(&self, record: usize) -> usize {
+        self.window
+            .position_of_record(record - self.window_start)
+            .expect("a window record has a block")
+    }
+
+    /// Tail index of the block of `record`, when it is a tail record.
+    fn tail_index_of_record(&self, record: usize) -> Option<usize> {
+        let nth = record.checked_sub(self.tail_start())?;
+        self.tail.position_of_record(nth)
+    }
+
     pub(crate) fn push(&mut self, block: Block) -> BlockId {
-        self.add_block(None, block, None)
+        self.add_block(Insertion::End, block, None)
     }
 
     pub(crate) fn insert_before(&mut self, before: BlockId, block: Block) -> Option<BlockId> {
-        let index = self.order_index(before)?;
-        Some(self.add_block(Some(index), block, None))
+        self.contains(before)
+            .then(|| self.add_block(Insertion::Before(before), block, None))
     }
 
     pub(crate) fn push_with_origin(&mut self, block: Block, origin: BlockOrigin) -> BlockId {
-        self.add_block(None, block, Some(origin))
+        self.add_block(Insertion::End, block, Some(origin))
     }
 
     /// Promote the accepted display in place, preserving its block identity.
@@ -3971,17 +3622,19 @@ impl BlockHistory {
         if self.block_origin(id) != Some(BlockOrigin::Accepted) {
             return false;
         }
-        let Some(mut entry) = self.remove_entry(id) else {
-            return false;
-        };
-        let BlockEntry::Live(live) = &mut entry else {
-            unreachable!("accepted block must be live");
-        };
-        live.metadata.origin = Some(BlockOrigin::History(history_index));
-        self.insert_entry(id, entry);
+        let entry = self
+            .entries
+            .get_mut(&id)
+            .expect("an accepted block is resident");
+        entry.metadata.origin = Some(BlockOrigin::History(history_index));
+        // The block becomes a record where it sits.
+        let record = self
+            .records_before(id)
+            .expect("an accepted block is resident");
+        self.persistence_flipped(id);
+        self.note_record_insert(record, id);
         self.bump_generation();
         self.bump_navigation_generation();
-        self.mark_record_dirty_for_id(id);
         self.record_patch(
             vec![TranscriptPatchOperation::Replace { id }],
             true,
@@ -4010,23 +3663,18 @@ impl BlockHistory {
         true
     }
 
+    /// Inserts a checkpoint marker before the first window block from
+    /// history item `before_history_index` on, or at the end.
     pub(crate) fn insert_checkpoint_marker(
         &mut self,
         before_history_index: usize,
         block: Block,
     ) -> BlockId {
-        let idx = self
-            .order
-            .iter()
-            .position(|id| {
-                matches!(
-                    self.block_origin(*id),
-                    Some(BlockOrigin::History(history_index)) if history_index >= before_history_index
-                )
-            })
-            .unwrap_or(self.order.len());
+        let at = self
+            .first_block_index_for_history_origin_at_or_after(before_history_index)
+            .map_or(Insertion::End, Insertion::WindowIndex);
         self.add_block(
-            Some(idx),
+            at,
             block,
             Some(BlockOrigin::Checkpoint {
                 history_index: before_history_index,
@@ -4034,38 +3682,18 @@ impl BlockHistory {
         )
     }
 
-    pub(crate) fn insert_checkpoint_marker_at(
+    /// Inserts a checkpoint marker as record `record`, resident or not.
+    pub(crate) fn insert_checkpoint_marker_at_record(
         &mut self,
-        block_index: usize,
+        record: usize,
         history_index: usize,
         block: Block,
     ) -> BlockId {
         self.add_block(
-            Some(block_index),
+            Insertion::Record(record),
             block,
             Some(BlockOrigin::Checkpoint { history_index }),
         )
-    }
-
-    pub(crate) fn remove_unoriginated_at(&mut self, idx: usize) -> Option<Block> {
-        let id = *self.order.get(idx)?;
-        if self.block_origin(id).is_some() || !self.is_materialized(id) {
-            return None;
-        }
-        self.remove_order_index(idx);
-        self.remove_tool_state_entry(id);
-        let block = self
-            .remove_entry(id)
-            .and_then(BlockEntry::into_materialized);
-        self.bump_order_generation();
-        self.mark_record_dirty_from(idx);
-        self.record_patch(
-            vec![TranscriptPatchOperation::Remove { id, index: idx }],
-            true,
-            true,
-            true,
-        );
-        block
     }
 
     pub(crate) fn push_with_state(&mut self, block: Block, state: ToolState) -> BlockId {
@@ -4073,7 +3701,7 @@ impl BlockHistory {
         let render_revision = self.next_tool_render_revision();
         self.set_tool_state_entry(
             id,
-            ToolStateEntry::Live {
+            ToolStateEntry {
                 state,
                 render_revision,
             },
@@ -4091,7 +3719,7 @@ impl BlockHistory {
         let render_revision = self.next_tool_render_revision();
         self.set_tool_state_entry(
             id,
-            ToolStateEntry::Live {
+            ToolStateEntry {
                 state,
                 render_revision,
             },
@@ -4100,19 +3728,16 @@ impl BlockHistory {
     }
 
     pub fn apply_tool_state_mutation(&mut self, id: BlockId, mutation: ToolStateMutation) -> bool {
-        let dirty_idx = self.order_index(id);
-        if dirty_idx.is_some() {
-            self.promote_hydrated(id);
-        }
-        if !matches!(self.tool_states.get(&id), Some(ToolStateEntry::Live { .. })) {
+        if !self.tool_states.contains_key(&id) {
             return false;
         }
 
         if mutation.is_animation_only() {
-            let Some(ToolStateEntry::Live { state, .. }) = self.tool_states.get_mut(&id) else {
-                unreachable!("tool state was checked as live");
-            };
-            mutation.apply(state);
+            let entry = self
+                .tool_states
+                .get_mut(&id)
+                .expect("tool state was checked");
+            mutation.apply(&mut entry.state);
             self.bump_generation();
             self.record_patch(
                 vec![TranscriptPatchOperation::SetAnimationState { id }],
@@ -4126,28 +3751,28 @@ impl BlockHistory {
         let search_changed = mutation.search_changed();
         let next_render_revision = self.next_tool_render_revision();
         let (old_content_ids, new_contents) = {
-            let Some(ToolStateEntry::Live {
-                state,
-                render_revision,
-            }) = self.tool_states.get_mut(&id)
-            else {
-                unreachable!("tool state was checked as live");
-            };
-            let old_content_ids = state
+            let entry = self
+                .tool_states
+                .get_mut(&id)
+                .expect("tool state was checked");
+            let old_content_ids = entry
+                .state
                 .registered_contents()
                 .map(TranscriptContent::id)
                 .collect::<Vec<_>>();
-            mutation.apply(state);
-            *render_revision = next_render_revision;
-            let new_contents = state.registered_contents().cloned().collect::<Vec<_>>();
+            mutation.apply(&mut entry.state);
+            entry.render_revision = next_render_revision;
+            let new_contents = entry
+                .state
+                .registered_contents()
+                .cloned()
+                .collect::<Vec<_>>();
             (old_content_ids, new_contents)
         };
-        if let Some(ToolStateEntry::Live { state, .. }) = self.tool_states.get(&id) {
-            if state.background_state() == Some(BackgroundState::Running) {
-                self.running_background.insert(id);
-            } else {
-                self.running_background.remove(&id);
-            }
+        if self.tool_states[&id].state.background_state() == Some(BackgroundState::Running) {
+            self.running_background.insert(id);
+        } else {
+            self.running_background.remove(&id);
         }
         for content_id in old_content_ids {
             self.content_store.remove(content_id);
@@ -4156,9 +3781,7 @@ impl BlockHistory {
             self.content_store.register(&content);
         }
         self.bump_generation();
-        if let Some(idx) = dirty_idx {
-            self.mark_record_dirty_from(idx);
-        }
+        self.mark_record_dirty(id);
         self.record_patch(
             vec![TranscriptPatchOperation::SetSideState { id }],
             false,
@@ -4176,45 +3799,17 @@ impl BlockHistory {
         delta: String,
     ) -> Option<ToolDraftAppend> {
         let (mut append, identity_changed) = {
-            let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                return None;
-            };
-            let Block::ToolDraft(draft) = &mut live.block else {
+            let entry = self.entries.get_mut(&id)?;
+            let Block::ToolDraft(draft) = &mut entry.block else {
                 return None;
             };
             let identity_changed = draft.update_identity(call_id, name);
             let append = draft.append(delta);
-            live.metadata.live_revision = live
-                .metadata
-                .live_revision
-                .checked_add(1)
-                .expect("live transcript revision overflow");
+            entry.bump_live_revision();
             (append, identity_changed)
         };
         append.presentation_changed |= identity_changed;
-        for content in &append.new_fields {
-            self.content_store.register(content);
-        }
-        for content_id in &append.removed_field_ids {
-            self.content_store.remove(*content_id);
-        }
-        let mut operations = Vec::with_capacity(append.field_appends.len().saturating_add(2));
-        if !append.raw_range.is_empty() {
-            operations.push(TranscriptPatchOperation::Append {
-                id,
-                content_id: append.raw_content_id,
-                channel: ContentChannel::DraftArguments,
-                byte_range: append.raw_range.clone(),
-            });
-        }
-        operations.extend(append.field_appends.iter().map(|field| {
-            TranscriptPatchOperation::Append {
-                id,
-                content_id: field.content.id(),
-                channel: ContentChannel::DraftField,
-                byte_range: field.byte_range.clone(),
-            }
-        }));
+        let mut operations = self.register_draft_append(id, &append);
         if append.presentation_changed {
             operations.push(TranscriptPatchOperation::Replace { id });
         }
@@ -4234,22 +3829,29 @@ impl BlockHistory {
         arguments: String,
     ) -> Option<ToolDraftAppend> {
         let (mut append, identity_changed) = {
-            let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                return None;
-            };
-            let Block::ToolDraft(draft) = &mut live.block else {
+            let entry = self.entries.get_mut(&id)?;
+            let Block::ToolDraft(draft) = &mut entry.block else {
                 return None;
             };
             let identity_changed = draft.update_identity(Some(call_id), Some(name));
             let append = draft.finish(arguments);
-            live.metadata.live_revision = live
-                .metadata
-                .live_revision
-                .checked_add(1)
-                .expect("live transcript revision overflow");
+            entry.bump_live_revision();
             (append, identity_changed)
         };
         append.presentation_changed |= identity_changed;
+        let mut operations = self.register_draft_append(id, &append);
+        operations.push(TranscriptPatchOperation::Replace { id });
+        self.bump_generation();
+        self.record_patch(operations, false, true, false);
+        Some(append)
+    }
+
+    /// Registers the contents a draft append added and returns its patch.
+    fn register_draft_append(
+        &mut self,
+        id: BlockId,
+        append: &ToolDraftAppend,
+    ) -> Vec<TranscriptPatchOperation> {
         for content in &append.new_fields {
             self.content_store.register(content);
         }
@@ -4273,10 +3875,7 @@ impl BlockHistory {
                 byte_range: field.byte_range.clone(),
             }
         }));
-        operations.push(TranscriptPatchOperation::Replace { id });
-        self.bump_generation();
-        self.record_patch(operations, false, true, false);
-        Some(append)
+        operations
     }
 
     pub(crate) fn set_tool_draft_summary(
@@ -4284,29 +3883,22 @@ impl BlockHistory {
         id: BlockId,
         summary: protocol::StyledLines,
     ) -> bool {
-        let changed = {
-            let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                return false;
-            };
-            let Block::ToolDraft(draft) = &mut live.block else {
-                return false;
-            };
-            if draft.summary == summary {
-                return false;
-            }
-            draft.summary = summary;
-            true
+        let Some(Block::ToolDraft(draft)) = self.entries.get_mut(&id).map(|entry| &mut entry.block)
+        else {
+            return false;
         };
-        if changed {
-            self.bump_generation();
-            self.record_patch(
-                vec![TranscriptPatchOperation::Replace { id }],
-                false,
-                true,
-                false,
-            );
+        if draft.summary == summary {
+            return false;
         }
-        changed
+        draft.summary = summary;
+        self.bump_generation();
+        self.record_patch(
+            vec![TranscriptPatchOperation::Replace { id }],
+            false,
+            true,
+            false,
+        );
+        true
     }
 
     pub(crate) fn append_live_output_line(
@@ -4334,24 +3926,13 @@ impl BlockHistory {
             return None;
         }
 
-        let dirty_idx = self.order_index(id);
-        if channel == ContentChannel::ToolOutput && dirty_idx.is_some() {
-            self.promote_hydrated(id);
-        }
-
         let mut attached = false;
         let content = match channel {
             ContentChannel::ToolOutput => {
                 let next_render_revision = self.next_tool_render_revision();
-                let Some(ToolStateEntry::Live {
-                    state,
-                    render_revision,
-                }) = self.tool_states.get_mut(&id)
-                else {
-                    return None;
-                };
-                attached = state.output.is_none();
-                let output = state.output.get_or_insert_with(|| {
+                let entry = self.tool_states.get_mut(&id)?;
+                attached = entry.state.output.is_none();
+                let output = entry.state.output.get_or_insert_with(|| {
                     Box::new(ToolOutput {
                         content: TranscriptContent::new(),
                         is_error: false,
@@ -4360,15 +3941,12 @@ impl BlockHistory {
                     })
                 });
                 if attached {
-                    *render_revision = next_render_revision;
+                    entry.render_revision = next_render_revision;
                 }
                 output.content.clone()
             }
             ContentChannel::ExecOutput => {
-                let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                    return None;
-                };
-                let Block::Exec { output, .. } = &live.block else {
+                let Some(Block::Exec { output, .. }) = self.block(id) else {
                     return None;
                 };
                 output.clone()
@@ -4391,22 +3969,16 @@ impl BlockHistory {
         let byte_range = start..content.len();
 
         if channel == ContentChannel::ExecOutput {
-            let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                unreachable!("exec output target disappeared during append");
-            };
-            live.metadata.live_revision = live
-                .metadata
-                .live_revision
-                .checked_add(1)
-                .expect("live transcript revision overflow");
+            self.entries
+                .get_mut(&id)
+                .expect("exec output target disappeared during append")
+                .bump_live_revision();
         }
         if attached {
             self.content_store.register(&content);
         }
         self.bump_generation();
-        if let Some(idx) = dirty_idx {
-            self.mark_record_dirty_from(idx);
-        }
+        self.mark_record_dirty(id);
         self.record_patch(
             vec![TranscriptPatchOperation::Append {
                 id,
@@ -4427,18 +3999,16 @@ impl BlockHistory {
         segments: impl IntoIterator<Item = &'a str>,
     ) -> Option<std::ops::Range<usize>> {
         let (content_id, start, end, navigation_changed) = {
-            let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                return None;
-            };
-            let content = match &mut live.block {
+            let entry = self.entries.get_mut(&id)?;
+            let content = match &mut entry.block {
                 Block::Text { content } | Block::Thinking { content, .. } => content,
                 _ => return None,
             };
             let start = content.len();
-            let navigation_changed = live.metadata.navigation_open;
+            let navigation_changed = entry.metadata.navigation_open;
             for segment in segments {
-                if live.metadata.navigation_open && segment.contains('\n') {
-                    live.metadata.navigation_open = false;
+                if entry.metadata.navigation_open && segment.contains('\n') {
+                    entry.metadata.navigation_open = false;
                 }
                 content.push_str(segment);
             }
@@ -4446,19 +4016,16 @@ impl BlockHistory {
             if start == end {
                 return None;
             }
-            live.metadata.live_revision = live
-                .metadata
-                .live_revision
-                .checked_add(1)
-                .expect("live transcript revision overflow");
-            (content.id(), start, end, navigation_changed)
+            let content_id = content.id();
+            entry.bump_live_revision();
+            (content_id, start, end, navigation_changed)
         };
 
         self.bump_generation();
         if navigation_changed {
             self.bump_navigation_generation();
         }
-        self.mark_record_dirty_for_id(id);
+        self.mark_record_dirty(id);
         let byte_range = start..end;
         self.record_patch(
             vec![TranscriptPatchOperation::Append {
@@ -4475,89 +4042,76 @@ impl BlockHistory {
     }
 
     pub(crate) fn trim_live_exec_output(&mut self, id: BlockId) -> bool {
-        let changed = {
-            let Some(BlockEntry::Live(live)) = self.entries.get_mut(&id) else {
-                return false;
-            };
-            let Block::Exec { output, .. } = &mut live.block else {
-                return false;
-            };
-            let trimmed_len = output.trimmed_end_len();
-            if trimmed_len == output.len() {
-                return false;
-            }
-            output.truncate(trimmed_len);
-            live.metadata.live_revision = live
-                .metadata
-                .live_revision
-                .checked_add(1)
-                .expect("live transcript revision overflow");
-            true
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
         };
-
-        if changed {
-            self.bump_generation();
-            self.mark_record_dirty_for_id(id);
-            self.record_patch(
-                vec![TranscriptPatchOperation::Replace { id }],
-                false,
-                true,
-                true,
-            );
+        let Block::Exec { output, .. } = &mut entry.block else {
+            return false;
+        };
+        let trimmed_len = output.trimmed_end_len();
+        if trimmed_len == output.len() {
+            return false;
         }
-        changed
+        output.truncate(trimmed_len);
+        entry.bump_live_revision();
+        self.bump_generation();
+        self.mark_record_dirty(id);
+        self.record_patch(
+            vec![TranscriptPatchOperation::Replace { id }],
+            false,
+            true,
+            true,
+        );
+        true
     }
 
     /// Replace block content in place. Preserves `BlockId`, `Status`, and
     /// `ViewState`. No-ops when the block doesn't exist (e.g. truncated during
     /// a stream). Same content hash skips the generation bump.
     pub fn rewrite(&mut self, id: BlockId, block: Block) {
-        let Some(previous_navigation) = self.entries.get(&id).map(BlockEntry::navigation_signature)
-        else {
+        let Some(previous) = self.entries.get(&id) else {
             return;
         };
-        let origin = self.block_origin(id);
-        let status = self
-            .status(id)
-            .expect("rewrite target disappeared after existence check");
-        let previous_hash = self.content_hash(id);
-        self.promote_hydrated(id);
-        let block = block.normalize_content();
-        let navigation = (
-            block.kind(),
-            block
-                .row_estimate_text()
-                .map(BlockText::first_source_line)
-                .unwrap_or_default(),
-        );
-        let hash = block.content_hash();
-        let navigation_open = append_navigation_open(&block);
-        let entry = BlockEntry::Live(Box::new(LiveBlock {
-            block,
-            metadata: BlockMetadata {
-                content_hash: hash,
-                live_revision: 0,
-                navigation_open,
-                status,
-                origin,
-            },
-        }));
+        let previous_navigation = previous.navigation_signature();
+        let was_persisted = previous.is_persisted_block();
+        let entry = BlockEntry::new(block, previous.metadata.origin, previous.metadata.status);
+        let previous_hash = previous.metadata.content_hash;
+        let hash = entry.metadata.content_hash;
+        let navigation_changed = entry.navigation_signature() != previous_navigation;
         self.insert_entry(id, entry);
+        self.persistence_changed(id, was_persisted);
         if previous_hash == hash {
             return;
         }
         self.bump_generation();
-        let navigation_changed = navigation != previous_navigation;
         if navigation_changed {
             self.bump_navigation_generation();
         }
-        self.mark_record_dirty_for_id(id);
+        self.mark_record_dirty(id);
         self.record_patch(
             vec![TranscriptPatchOperation::Replace { id }],
             navigation_changed,
             true,
             true,
         );
+    }
+
+    /// Counts resident block `id` as a record, or stops counting it, when a
+    /// change made it start or stop being saved.
+    fn persistence_changed(&mut self, id: BlockId, was_persisted: bool) {
+        let persisted = self.is_persisted(id);
+        if persisted == was_persisted {
+            return;
+        }
+        let record = self
+            .records_before(id)
+            .expect("a changed block is resident");
+        self.persistence_flipped(id);
+        if persisted {
+            self.note_record_insert(record, id);
+        } else {
+            self.note_record_remove(record, Some(id));
+        }
     }
 
     pub(crate) fn rewrite_with_tool_state(&mut self, id: BlockId, block: Block, state: ToolState) {
@@ -4568,13 +4122,13 @@ impl BlockHistory {
             .expect("tool render revision overflow");
         self.set_tool_state_entry(
             id,
-            ToolStateEntry::Live {
+            ToolStateEntry {
                 state,
                 render_revision,
             },
         );
         self.bump_generation();
-        self.mark_record_dirty_for_id(id);
+        self.mark_record_dirty(id);
         self.record_patch(
             vec![TranscriptPatchOperation::SetSideState { id }],
             false,
@@ -4584,68 +4138,77 @@ impl BlockHistory {
     }
 
     pub(crate) fn remove_block(&mut self, id: BlockId) {
-        let Some(index) = self.order_index(id) else {
+        let Some(residence) = self.residence(id) else {
             return;
         };
-        self.remove_order_index(index);
+        let record = self.record_index(id);
+        match residence {
+            Residence::Window(index) => {
+                self.remove_order_index(index);
+            }
+            Residence::Tail(index) => {
+                self.tail.remove(index);
+            }
+            Residence::Pinned(record) => {
+                self.pinned.remove(record);
+            }
+        }
         self.remove_entry(id);
         self.remove_tool_state_entry(id);
-        self.bump_order_generation();
-        self.mark_record_dirty_from(index);
-        self.record_patch(
-            vec![TranscriptPatchOperation::Remove { id, index }],
-            true,
-            true,
-            true,
-        );
+        if let Some(record) = record {
+            self.note_record_remove(record, Some(id));
+        }
+        if let Residence::Window(index) = residence {
+            self.bump_order_generation();
+            self.record_patch(
+                vec![TranscriptPatchOperation::Remove { id, index }],
+                true,
+                true,
+                true,
+            );
+        } else {
+            self.bump_generation();
+        }
         self.gc_tool_states();
     }
 
     pub fn clear(&mut self) {
-        if self.order.is_empty() {
-            self.order_indices.clear();
-            self.order_indices_valid = true;
-            self.entries.clear();
-            self.content_store.clear();
-            self.persisted_block_count = 0;
-            self.clear_hydrated_ids();
-            self.hydrated_block_bytes = 0;
-            self.hydrated_tool_state_bytes = 0;
-            self.next_id = 0;
-            self.tool_states.clear();
-            self.running_background.clear();
-            self.tool_render_revision_clock = 0;
-            return;
-        }
-        self.order.clear();
-        self.order_indices.clear();
-        self.order_indices_valid = true;
+        let had_blocks = !self.window.is_empty();
+        self.window.clear();
         self.entries.clear();
         self.content_store.clear();
-        self.persisted_block_count = 0;
-        self.clear_hydrated_ids();
-        self.hydrated_block_bytes = 0;
-        self.hydrated_tool_state_bytes = 0;
+        self.window_start = 0;
+        self.tail.clear();
+        self.pinned.clear();
         self.next_id = 0;
         self.tool_states.clear();
         self.running_background.clear();
         self.tool_render_revision_clock = 0;
-        self.bump_order_generation();
-        self.mark_record_dirty_from(0);
-        self.record_patch(vec![TranscriptPatchOperation::Reset], true, true, true);
+        self.journal.forget_all();
+        self.journal.records_truncated(0, self.record_count);
+        self.record_count = 0;
+        if had_blocks {
+            self.bump_order_generation();
+            self.record_patch(vec![TranscriptPatchOperation::Reset], true, true, true);
+        }
     }
 
+    /// Blank rows above the block at order index `i`. Above the window's
+    /// first block sits the record before the window.
     pub fn block_gap(&self, i: usize) -> u16 {
-        if i == 0 {
-            return 0;
-        }
-        let Some(above) = self.order.get(i - 1).and_then(|id| self.entries.get(id)) else {
+        let above = match i.checked_sub(1) {
+            Some(above) => self.window.get(above).copied(),
+            None => self
+                .window_above_record()
+                .and_then(|record| self.block_at_record(record)),
+        };
+        let Some(above) = above.and_then(|id| self.block(id)) else {
             return 0;
         };
-        let Some(below) = self.order.get(i).and_then(|id| self.entries.get(id)) else {
+        let Some(below) = self.window.get(i).and_then(|id| self.block(*id)) else {
             return 0;
         };
-        gap_between_entries(above, below)
+        gap_between(above, below)
     }
 
     pub fn rendered_block_gap(&self, i: usize, rendered_rows: usize) -> u16 {
@@ -4659,7 +4222,7 @@ impl BlockHistory {
     pub fn sidecar_hash(&self, id: BlockId) -> u64 {
         self.tool_states
             .get(&id)
-            .map_or(0, ToolStateEntry::render_revision)
+            .map_or(0, |entry| entry.render_revision)
     }
 
     /// Substitute the actual per-block content and sidecar hash into a base
@@ -4685,37 +4248,143 @@ impl BlockHistory {
         }
     }
 
-    pub(crate) fn truncate(&mut self, idx: usize) {
-        if idx >= self.order.len() {
+    /// Removes the records from `len` on, and the blocks never saved after
+    /// the last one kept. Keeping every record changes nothing.
+    pub(crate) fn truncate_records(&mut self, len: usize) {
+        if len >= self.record_count {
             return;
         }
-        let removed: Vec<BlockId> = self.order.drain(idx..).collect();
+        let tail_start = self.tail_start();
+        let (idx, tail_keep) = if !self.tail.is_empty() && len > tail_start {
+            (
+                self.window.len(),
+                self.tail_index_of_record(len - 1)
+                    .expect("a tail record has a block")
+                    + 1,
+            )
+        } else if len < self.window_start {
+            (0, 0)
+        } else if len >= self.window_end() {
+            let kept = self
+                .window
+                .iter()
+                .rposition(|id| self.is_persisted(*id))
+                .map_or(0, |last| last + 1);
+            (kept, 0)
+        } else {
+            (self.window_index_of_record(len), 0)
+        };
+        let removed = self.window.truncate(idx);
         let operations = removed
             .iter()
             .copied()
             .map(|id| TranscriptPatchOperation::Remove { id, index: idx })
-            .collect();
-        for id in removed {
-            self.order_indices.remove(&id);
+            .collect::<Vec<_>>();
+        let mut dropped = removed;
+        dropped.extend(self.tail.truncate(tail_keep));
+        dropped.extend(self.pinned.split_off(len));
+        for id in dropped {
+            self.journal.forget(id);
             self.remove_entry(id);
         }
+        if len < self.window_start {
+            self.window_start = len;
+        }
+        self.journal.records_truncated(len, self.record_count);
+        self.record_count = len;
         self.bump_order_generation();
-        self.mark_record_dirty_from(idx);
-        self.record_patch(operations, true, true, true);
+        if !operations.is_empty() {
+            self.record_patch(operations, true, true, true);
+        }
         self.gc_tool_states();
     }
 
     pub(crate) fn gc_tool_states(&mut self) {
-        let live: HashSet<BlockId> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|id| self.tool_call_id(*id).is_some())
-            .collect();
-        self.tool_states.retain(|id, _| live.contains(id));
-        self.running_background.retain(|id| live.contains(id));
+        let entries = &self.entries;
+        self.tool_states.retain(|id, _| {
+            entries
+                .get(id)
+                .is_some_and(|entry| entry.block.tool_call_id().is_some())
+        });
+        self.running_background
+            .retain(|id| self.tool_states.contains_key(id));
         self.rebuild_content_store();
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Insertion {
+    /// After every block of the transcript.
+    End,
+    /// Before a resident block.
+    Before(BlockId),
+    /// As record `idx`, before the record there now.
+    Record(usize),
+    WindowIndex(usize),
+    TailIndex(usize),
+}
+
+struct Placement {
+    residence: Residence,
+    /// Records before the new block.
+    record: usize,
+}
+
+/// The patch that turns window `old` into `new`: removals and insertions at
+/// its edges when the two share one run of blocks, else a reset.
+fn window_patches(old: &[BlockId], new: &[BlockId]) -> Vec<TranscriptPatchOperation> {
+    if old == new {
+        return Vec::new();
+    }
+    // The shared run starts the new window (blocks left before it) or the old
+    // one (blocks came before it).
+    let first_of = |ids: &[BlockId], id: Option<&BlockId>| {
+        id.and_then(|id| ids.iter().position(|candidate| candidate == id))
+    };
+    let (old_start, new_start) = match (first_of(old, new.first()), first_of(new, old.first())) {
+        (Some(old_start), _) => (old_start, 0),
+        (None, Some(new_start)) => (0, new_start),
+        (None, None) => return vec![TranscriptPatchOperation::Reset],
+    };
+    let len = old[old_start..]
+        .iter()
+        .zip(&new[new_start..])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let run = old[old_start..old_start + len]
+        .iter()
+        .collect::<HashSet<_>>();
+    let old_ids = old.iter().collect::<HashSet<_>>();
+    let new_ids = new.iter().collect::<HashSet<_>>();
+    let moved = old
+        .iter()
+        .any(|id| !run.contains(id) && new_ids.contains(id))
+        || new
+            .iter()
+            .any(|id| !run.contains(id) && old_ids.contains(id));
+    if moved {
+        return vec![TranscriptPatchOperation::Reset];
+    }
+    let mut operations = Vec::new();
+    // Removing from the back first keeps every lower index current.
+    for index in (old_start + len..old.len()).rev() {
+        operations.push(TranscriptPatchOperation::Remove {
+            id: old[index],
+            index,
+        });
+    }
+    for index in (0..old_start).rev() {
+        operations.push(TranscriptPatchOperation::Remove {
+            id: old[index],
+            index,
+        });
+    }
+    for (index, id) in new.iter().enumerate() {
+        if index < new_start || index >= new_start + len {
+            operations.push(TranscriptPatchOperation::Insert { id: *id, index });
+        }
+    }
+    operations
 }
 
 /// Blank row gap before `below` given the preceding block. Most block
@@ -4727,15 +4396,6 @@ pub fn gap_between(above: &Block, below: &Block) -> u16 {
         below.kind(),
         starts_with_thinking_title(below),
         ends_with_heading(above),
-    )
-}
-
-fn gap_between_entries(above: &BlockEntry, below: &BlockEntry) -> u16 {
-    gap_between_parts(
-        above.kind(),
-        below.kind(),
-        entry_starts_with_thinking_title(below),
-        entry_ends_with_heading(above),
     )
 }
 
@@ -4755,28 +4415,6 @@ fn gap_between_parts(
         return 0;
     }
     1
-}
-
-fn entry_starts_with_thinking_title(entry: &BlockEntry) -> bool {
-    if let Some(stored) = entry.stored() {
-        return stored.starts_with_thinking_title;
-    }
-    match entry.block() {
-        Some(Block::Thinking { title, content, .. }) => {
-            has_thinking_title(title.as_deref(), content)
-        }
-        _ => false,
-    }
-}
-
-fn entry_ends_with_heading(entry: &BlockEntry) -> bool {
-    if let Some(stored) = entry.stored() {
-        return stored.ends_with_heading;
-    }
-    match entry.block() {
-        Some(Block::Text { content }) => content.ends_with_markdown_heading(),
-        _ => false,
-    }
 }
 
 fn starts_with_thinking_title(block: &Block) -> bool {
@@ -4802,6 +4440,7 @@ fn ends_with_heading(block: &Block) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn accepted_origin_cannot_enter_serialized_transcript_records() {
@@ -5103,10 +4742,7 @@ mod tests {
         let id = history.push(Block::Text { content: original });
         let replacement: TranscriptContent = "replacement".into();
         let replacement_id = replacement.id();
-        let Some(BlockEntry::Live(live)) = history.entries.get_mut(&id) else {
-            panic!("live block");
-        };
-        live.block = Block::Text {
+        history.entries.get_mut(&id).expect("resident block").block = Block::Text {
             content: replacement,
         };
 
@@ -5135,25 +4771,6 @@ mod tests {
             name: "edit_file".to_string(),
             summary: protocol::StyledLines::from_plain("example.rs"),
             args: args.into(),
-        }
-    }
-
-    fn multi_arg_tool_block() -> Block {
-        Block::ToolCall {
-            call_id: "call-1".into(),
-            name: "bash".into(),
-            summary: protocol::StyledLines::from_plain("run command"),
-            args: HashMap::from([
-                ("command".into(), serde_json::json!("echo hi")),
-                ("description".into(), serde_json::json!("regression")),
-                ("timeout_ms".into(), serde_json::json!(30_000)),
-                ("background".into(), serde_json::json!(false)),
-                ("alpha".into(), serde_json::json!({"nested": true})),
-                ("bravo".into(), serde_json::json!([1, 2, 3])),
-                ("charlie".into(), serde_json::json!(null)),
-                ("delta".into(), serde_json::json!(4)),
-            ])
-            .into(),
         }
     }
 
@@ -5321,108 +4938,6 @@ mod tests {
 
     /// Saved sessions keep these bytes. A change here needs a store schema
     /// version bump, or existing summaries stop decoding.
-    #[test]
-    fn record_summary_encoding_is_stable_and_round_trips() {
-        let mut args = std::collections::HashMap::new();
-        args.insert(
-            "command".to_string(),
-            serde_json::Value::String("cargo test".to_string()),
-        );
-        let block = Block::ToolCall {
-            call_id: "call-1".to_string(),
-            name: "bash".to_string(),
-            summary: protocol::StyledLines::from_plain("cargo test"),
-            args: args.into(),
-        };
-        let record = TranscriptBlockRecord {
-            content_hash: block.content_hash(),
-            block,
-            origin: Some(BlockOrigin::History(3)),
-            tool_state: Some(indexed_tool_state_with_content(
-                "ok\npassed\n",
-                serde_json::json!({}),
-            )),
-            tool_render_revision: 2,
-        };
-        let row = transcript_block_row_with_block_idx(7, 7, &record).unwrap();
-
-        assert_eq!(
-            String::from_utf8(row.summary.clone()).unwrap(),
-            concat!(
-                r#"{"kind":"Tool","estimated_text_bytes":49,"first_line":"bash","#,
-                r#""extent":{"rows":[2,2,2,2,2,2]},"content_hash":8918680911592222329,"#,
-                r#""tool_call_id":"call-1","tool_name":"bash","tool_status":"Ok","#,
-                r#""tool_render_revision":2,"origin":{"History":3},"#,
-                r#""stable_scroll_anchor":true,"tool_draft":false,"#,
-                r#""group_summary_text":"cargo test","group_called_at_ms":null,"#,
-                r#""group_output":{"content_lines":2,"is_error":false},"#,
-                r#""group_delivery":null,"starts_with_thinking_title":false,"#,
-                r#""ends_with_heading":false,"selector_fields":{"command":"cargo test"}}"#,
-            )
-        );
-        let decoded = StoredBlockRef::from_summary(7, &row.summary).unwrap();
-        assert_eq!(decoded.record_index, 7);
-        assert_eq!(serde_json::to_vec(&*decoded).unwrap(), row.summary);
-
-        let summary = String::from_utf8(row.summary).unwrap();
-        let legacy = |group_process: &str| {
-            let summary = summary.replace(
-                r#""group_delivery":null"#,
-                &format!(r#""group_process":{group_process}"#),
-            );
-            StoredBlockRef::from_summary(7, summary.as_bytes())
-                .unwrap()
-                .group_delivery
-                .clone()
-        };
-        assert_eq!(
-            legacy(
-                r#"{"event":"background_process_completed","process_id":"42","exit_code":0,"termination":"exited"}"#
-            ),
-            Some(protocol::DeliveryEvent::process_ended(
-                "42",
-                Some(0),
-                protocol::JobTermination::Exited
-            ))
-        );
-        assert_eq!(
-            legacy(r#"{"event":null,"process_id":null,"exit_code":null,"termination":null}"#),
-            None
-        );
-    }
-
-    #[test]
-    fn hydration_rejects_block_json_that_does_not_match_content_hash() {
-        let block = multi_arg_tool_block();
-        let record = TranscriptBlockRecord {
-            content_hash: block.content_hash(),
-            block,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let row = transcript_block_row(0, &record).unwrap();
-        let stored = compact_record_summaries(
-            0,
-            vec![smelt_store::TranscriptRecordSummary {
-                block_idx: row.block_idx,
-                summary: row.summary.clone(),
-            }],
-        )
-        .unwrap()
-        .pop()
-        .unwrap();
-        let mut tampered_row = row;
-        tampered_row.block_json = tampered_row
-            .block_json
-            .replacen("echo hi", "echo tampered", 1);
-        let tampered = TranscriptBlockRecordWithId::try_from(tampered_row).unwrap();
-        let mut history = BlockHistory::new();
-        history.install_stored_projection([(stored.block_id, stored.stored)]);
-        let stored = history.stored_ref(tampered.block_id).unwrap().clone();
-
-        assert!(!history.install_hydrated_record(tampered.block_id, stored, tampered.record));
-    }
 
     #[test]
     fn indexed_text_includes_tool_identity_args_and_bounded_output() {
@@ -5572,7 +5087,7 @@ mod tests {
         let h1 = history.content_hash(id);
         assert_ne!(h0, h1, "content hash must update on rewrite");
         assert_eq!(
-            history.order.to_vec(),
+            history.window().to_vec(),
             vec![id],
             "rewrite must not change order"
         );
@@ -5952,36 +5467,81 @@ mod tests {
     }
 
     #[test]
-    fn order_index_map_tracks_insert_remove_and_truncate() {
+    fn window_lookups_follow_inserts_promotions_removes_and_truncates() {
+        let text = |content: &str| Block::Text {
+            content: content.into(),
+        };
         let mut history = BlockHistory::new();
-        let a = history.push(Block::Text {
-            content: "a".into(),
-        });
-        let c = history.push(Block::Text {
-            content: "c".into(),
-        });
-        let b = history.add_block(
-            Some(1),
-            Block::Text {
-                content: "b".into(),
-            },
-            None,
-        );
+        let a = history.push(text("a"));
+        let accepted = history.push_with_origin(text("accepted"), BlockOrigin::Accepted);
+        let c = history.push(text("c"));
+        let b = history.add_block(Insertion::WindowIndex(1), text("b"), None);
+        let records = |history: &BlockHistory| {
+            (0..history.record_count())
+                .map(|record| history.block_at_record(record))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(history.window(), vec![a, b, accepted, c]);
+        assert_eq!(records(&history), vec![Some(a), Some(b), Some(c)]);
+        assert_eq!(history.record_index(c), Some(2));
+        assert_eq!(history.record_index(accepted), None);
 
-        history.ensure_order_indices();
-        assert_eq!(history.order, vec![a, b, c]);
-        assert_eq!(history.order_indices.get(&a), Some(&0));
-        assert_eq!(history.order_indices.get(&b), Some(&1));
-        assert_eq!(history.order_indices.get(&c), Some(&2));
+        assert!(history.promote_accepted(accepted, 0));
+        assert_eq!(
+            records(&history),
+            vec![Some(a), Some(b), Some(accepted), Some(c)]
+        );
+        assert_eq!(history.record_index(c), Some(3));
 
         history.remove_block(b);
-        history.ensure_order_indices();
-        assert_eq!(history.order, vec![a, c]);
-        assert_eq!(history.order_indices.get(&c), Some(&1));
-        history.truncate(1);
-        history.ensure_order_indices();
-        assert_eq!(history.order, vec![a]);
-        assert_eq!(history.order_indices, HashMap::from([(a, 0)]));
+        assert_eq!(records(&history), vec![Some(a), Some(accepted), Some(c)]);
+        assert_eq!(history.record_index_for_order_index(2), 2);
+
+        history.truncate_records(1);
+        assert_eq!(history.window(), vec![a]);
+        assert_eq!(records(&history), vec![Some(a)]);
+        assert_eq!(history.record_index(a), Some(0));
+    }
+
+    #[test]
+    fn a_full_rewrite_moves_the_stored_layout() {
+        let mut history = BlockHistory::new();
+        history.push(Block::Text {
+            content: "a".into(),
+        });
+        let changes = history.capture_records(None);
+        history.acknowledge_records(changes.generation);
+        let before = history.stored_layout().expect("every save is durable");
+
+        history.mark_changed();
+        assert_eq!(history.stored_layout(), None);
+        let changes = history.capture_records(None);
+        history.acknowledge_records(changes.generation);
+
+        let after = history.stored_layout().expect("every save is durable");
+        assert_ne!(after, before);
+    }
+
+    #[test]
+    fn records_moved_from_reports_the_first_record_that_moved() {
+        let text = |content: &str| Block::Text {
+            content: content.into(),
+        };
+        let mut history = BlockHistory::new();
+        let a = history.push(text("a"));
+        let accepted = history.push_with_origin(text("accepted"), BlockOrigin::Accepted);
+        history.push(text("c"));
+        history.push(text("d"));
+        history.take_records_moved_from();
+        assert!(!history.records_moved_pending());
+
+        assert!(history.promote_accepted(accepted, 0));
+        assert_eq!(history.take_records_moved_from(), Some(1));
+
+        history.truncate_records(3);
+        history.remove_block(a);
+        assert_eq!(history.take_records_moved_from(), Some(0));
+        assert_eq!(history.take_records_moved_from(), None);
     }
 
     #[test]
@@ -6053,9 +5613,9 @@ mod tests {
                         | TranscriptPatchOperation::SetAnimationState { .. }
                         | TranscriptPatchOperation::Commit { .. } => {}
                         TranscriptPatchOperation::Reset => {
-                            replica.order.clone_from(&source.order);
+                            replica.order.clone_from(&source.window().to_vec());
                             replica.blocks = source
-                                .order
+                                .window
                                 .iter()
                                 .filter_map(|id| {
                                     source.block(*id).map(|block| (*id, detached_block(block)))
@@ -6093,7 +5653,7 @@ mod tests {
         source.remove_block(first);
         apply_since(&source, &mut revision, &mut replica);
 
-        assert_eq!(replica.order, source.order);
+        assert_eq!(replica.order, source.window());
         assert_eq!(replica.order, vec![second]);
         assert_eq!(replica.blocks.get(&second), source.block(second));
         assert_eq!(revision, source.patch_revision());
@@ -6221,49 +5781,20 @@ mod tests {
     }
 
     #[test]
-    fn status_changes_do_not_bump_block_dirty_generation() {
+    fn status_changes_do_not_change_records() {
         let mut history = BlockHistory::new();
         let id = history.push(Block::Text {
             content: "hello".into(),
         });
-        history.clear_record_dirty();
+        history.clear_record_changes();
         let generation = history.generation();
-        let block_generation = history.record_dirty_generation();
+        let record_generation = history.record_change_generation();
 
         history.set_status(id, Status::Streaming);
 
         assert_ne!(history.generation(), generation);
-        assert_eq!(history.record_dirty_generation(), block_generation);
-        assert_eq!(history.record_dirty_from(), None);
-    }
-
-    #[test]
-    fn block_change_log_tracks_unrendered_mutations_after_persistence() {
-        let mut history = BlockHistory::new();
-        history.push(Block::Text {
-            content: "first".into(),
-        });
-        history.clear_record_dirty();
-        let generation = history.record_dirty_generation();
-
-        assert_eq!(
-            history.record_changed_from_since(generation),
-            Some(history.order.len())
-        );
-
-        history.push(Block::Text {
-            content: "second".into(),
-        });
-        history.clear_record_dirty();
-        assert_eq!(history.record_changed_from_since(generation), Some(1));
-
-        history.require_record_resave_from(0);
-        assert_eq!(history.record_changed_from_since(generation), Some(0));
-
-        for _ in 0..RECORD_CHANGE_LOG_CAPACITY {
-            history.require_record_resave_from(0);
-        }
-        assert_eq!(history.record_changed_from_since(generation), None);
+        assert_eq!(history.record_change_generation(), record_generation);
+        assert!(!history.has_record_changes());
     }
 
     #[test]
@@ -6278,300 +5809,9 @@ mod tests {
             content: "same".into(),
         });
         assert_ne!(a, b);
-        assert_eq!(history.order.len(), 2);
+        assert_eq!(history.window().len(), 2);
         assert_eq!(history.entries.len(), 2);
         assert_eq!(history.content_hash(a), history.content_hash(b));
-    }
-
-    #[test]
-    fn stored_block_metadata_does_not_hydrate_block() {
-        let record = TranscriptBlockRecord {
-            block: Block::ToolCall {
-                call_id: "call-1".into(),
-                name: "read_file".into(),
-                summary: "read".into(),
-                args: HashMap::from([("path".into(), serde_json::json!("/tmp/a"))]).into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let history = BlockHistory::from_block_records(vec![record]);
-        let id = history.order[0];
-
-        assert!(!history.is_materialized(id));
-        assert_eq!(history.block_kind(id), Some("tool"));
-        assert_eq!(history.tool_name(id), Some("read_file"));
-        assert_eq!(history.tool_call_id(id), Some("call-1"));
-        assert_eq!(
-            history.arg_field(id, "path"),
-            Some(&serde_json::json!("/tmp/a"))
-        );
-        assert_eq!(history.block_origin(id), Some(BlockOrigin::History(0)));
-        assert_ne!(history.content_hash(id), 0);
-        assert!(history.block(id).is_none());
-        assert_eq!(history.last_block_id(), Some(id));
-        assert!(history.materialized_block_at(0).is_none());
-    }
-
-    #[test]
-    #[should_panic(expected = "block id in transcript order")]
-    fn materialized_block_at_rejects_dangling_order_id() {
-        let mut history = BlockHistory::new();
-        history.order.push(BlockId::new(42));
-
-        let _ = history.materialized_block_at(0);
-    }
-
-    #[test]
-    fn hydration_moves_large_block_payload_without_cloning() {
-        let mut content = String::with_capacity(2 * 1024 * 1024);
-        content.push_str("retained code");
-        let source_ptr = content.as_ptr();
-        let id = BlockId::new(17);
-        let record = TranscriptBlockRecord {
-            block: Block::CodeLine {
-                content,
-                lang: "text".into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let (_, stored) = StoredBlockRef::from_record(
-            0,
-            id,
-            &record,
-            "retained code",
-            "retained code".len() as u64,
-        );
-        let mut history = BlockHistory::new();
-
-        assert!(history.install_hydrated_record(id, stored, record));
-        let Some(Block::CodeLine { content, .. }) = history.block(id) else {
-            panic!("hydrated code block");
-        };
-        assert_eq!(content.as_ptr(), source_ptr);
-    }
-
-    #[test]
-    fn explicit_hydration_and_eviction_preserve_exact_record() {
-        let state = ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: Some(1_742_573_823_000),
-            elapsed_active: false,
-            output: Some(Box::new(ToolOutput {
-                content: "hi".into(),
-                is_error: false,
-                metadata: Some(serde_json::json!({"small": true})),
-                content_fields: Vec::new(),
-            })),
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        };
-        let record = TranscriptBlockRecord {
-            block: Block::ToolCall {
-                call_id: "call-1".into(),
-                name: "bash".into(),
-                summary: "run".into(),
-                args: HashMap::from([("command".into(), serde_json::json!("echo hi"))]).into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(1)),
-            tool_state: Some(state.clone()),
-            tool_render_revision: 23,
-        };
-        let mut history = BlockHistory::from_block_records(vec![record.clone()]);
-        assert_eq!(history.block_metadata_retained_bytes(), 0);
-        let id = history.order[0];
-        let stored = history.stored_ref(id).cloned().expect("stored ref");
-        let expected_weight =
-            block_retained_bytes(&record.block) + tool_state_retained_bytes(&state);
-
-        assert!(history.install_hydrated_record(id, stored, record));
-        assert!(history.is_hydrated(id));
-        assert_eq!(history.block_metadata_retained_bytes(), 0);
-        assert_eq!(history.hydrated_block_count(), 1);
-        assert_eq!(history.hydrated_blocks().count(), 1);
-        assert_eq!(history.hydrated_retained_bytes(), expected_weight);
-        assert_eq!(
-            history.hydrated_retained_bytes(),
-            history
-                .hydrated_block_retained_bytes()
-                .saturating_add(history.hydrated_tool_state_retained_bytes())
-        );
-        assert!(matches!(history.block(id), Some(Block::ToolCall { name, .. }) if name == "bash"));
-        let output = history
-            .tool_state(id)
-            .and_then(|tool_state| tool_state.output.as_ref())
-            .expect("hydrated tool output");
-        assert_eq!(output.content.snapshot(), "hi");
-        let output_id = output.content.id();
-        assert_eq!(
-            history
-                .content_by_id(output_id)
-                .map(TranscriptContent::snapshot),
-            Some("hi".into())
-        );
-        assert_eq!(
-            history.tool_state(id).and_then(|state| state.called_at_ms),
-            Some(1_742_573_823_000)
-        );
-        assert_eq!(history.block_origin(id), Some(BlockOrigin::History(1)));
-
-        assert_eq!(history.evict_hydrated(id), expected_weight);
-        assert!(!history.is_materialized(id));
-        assert_eq!(history.block_metadata_retained_bytes(), 0);
-        assert_eq!(history.hydrated_block_count(), 0);
-        assert_eq!(history.hydrated_blocks().count(), 0);
-        assert_eq!(history.hydrated_retained_bytes(), 0);
-        assert_eq!(history.tool_status(id), Some(ToolStatus::Ok));
-        assert!(history.tool_state(id).is_none());
-        assert!(history.content_by_id(output_id).is_none());
-        assert_eq!(history.block_origin(id), Some(BlockOrigin::History(1)));
-    }
-
-    #[test]
-    fn state_specific_eviction_never_removes_other_entry_states() {
-        let record = TranscriptBlockRecord {
-            block: Block::Text {
-                content: "stored".into(),
-            },
-            content_hash: 0,
-            origin: None,
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let mut stored_history = BlockHistory::from_block_records(vec![record.clone()]);
-        let stored_id = stored_history.order[0];
-        let stored = stored_history
-            .stored_ref(stored_id)
-            .cloned()
-            .expect("stored ref");
-
-        assert_eq!(stored_history.evict_hydrated(stored_id), 0);
-        assert!(stored_history.stored_ref(stored_id).is_some());
-        assert!(!stored_history.promote_hydrated(stored_id));
-        assert!(stored_history.stored_ref(stored_id).is_some());
-        assert_eq!(
-            stored_history.dematerialize_live(stored_id, Arc::clone(&stored)),
-            0
-        );
-        assert!(stored_history.stored_ref(stored_id).is_some());
-
-        assert!(stored_history.install_hydrated_record(stored_id, Arc::clone(&stored), record));
-        assert_eq!(stored_history.dematerialize_live(stored_id, stored), 0);
-        assert!(stored_history.is_hydrated(stored_id));
-
-        let mut live_history = BlockHistory::new();
-        let live_id = live_history.push(Block::Text {
-            content: "live".into(),
-        });
-        assert_eq!(live_history.evict_hydrated(live_id), 0);
-        assert!(live_history.is_live(live_id));
-        assert!(live_history.promote_hydrated(live_id));
-        assert!(live_history.is_live(live_id));
-    }
-
-    #[test]
-    fn hydrated_mutation_promotes_to_live_and_marks_block_dirty() {
-        let record = TranscriptBlockRecord {
-            block: Block::Text {
-                content: "before".into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let mut history = BlockHistory::from_block_records(vec![record.clone()]);
-        let id = history.order[0];
-        let stored = history.stored_ref(id).cloned().expect("stored ref");
-        assert!(history.install_hydrated_record(id, stored, record));
-
-        history.rewrite(
-            id,
-            Block::Text {
-                content: "after".into(),
-            },
-        );
-
-        assert!(history.is_live(id));
-        assert_eq!(history.hydrated_block_count(), 0);
-        assert_eq!(history.hydrated_retained_bytes(), 0);
-        assert_eq!(history.record_dirty_from(), Some(0));
-        assert!(matches!(history.block(id), Some(Block::Text { content }) if content == "after"));
-        assert_eq!(history.block_origin(id), Some(BlockOrigin::History(0)));
-    }
-
-    #[test]
-    fn hydrated_tool_mutation_promotes_block_and_tool_state_to_live() {
-        let state = ToolState {
-            status: ToolStatus::Ok,
-            elapsed: None,
-            called_at_ms: None,
-            elapsed_active: false,
-            output: Some(Box::new(ToolOutput {
-                content: "before".into(),
-                is_error: false,
-                metadata: None,
-                content_fields: Vec::new(),
-            })),
-            user_message: None,
-            preview_output: None,
-            in_background: false,
-            background_outcome: None,
-        };
-        let record = TranscriptBlockRecord {
-            block: Block::ToolCall {
-                call_id: "call-1".into(),
-                name: "bash".into(),
-                summary: "run".into(),
-                args: HashMap::new().into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: Some(state),
-            tool_render_revision: 29,
-        };
-        let mut history = BlockHistory::from_block_records(vec![record.clone()]);
-        let id = history.order[0];
-        let stored = history.stored_ref(id).cloned().expect("stored ref");
-        assert!(history.install_hydrated_record(id, stored, record));
-
-        assert!(history.apply_tool_state_mutation(
-            id,
-            ToolStateMutation::Finish {
-                status: ToolStatus::Ok,
-                output: Some(Box::new(ToolOutput {
-                    content: "after".into(),
-                    is_error: false,
-                    metadata: None,
-                    content_fields: Vec::new(),
-                })),
-                elapsed: None,
-            },
-        ));
-
-        assert!(history.is_live(id));
-        assert_eq!(history.hydrated_block_count(), 0);
-        assert_eq!(history.hydrated_retained_bytes(), 0);
-        assert_eq!(history.record_dirty_from(), Some(0));
-        assert_eq!(history.block_origin(id), Some(BlockOrigin::History(0)));
-        assert_eq!(
-            history
-                .tool_state(id)
-                .and_then(|tool_state| tool_state.output.as_ref())
-                .map(|output| output.content.snapshot()),
-            Some("after".to_string())
-        );
-        assert!(history.live_tool_state_retained_bytes() > 0);
-        assert_eq!(history.hydrated_tool_state_retained_bytes(), 0);
     }
 
     #[test]
@@ -6663,23 +5903,28 @@ mod tests {
         assert_eq!(history.record_index_for_order_index(5), 4);
         history.remove_block(draft);
         assert_eq!(history.record_index_for_order_index(4), 3);
-        history.truncate(3);
+        history.truncate_records(3);
         assert_eq!(history.record_index_for_order_index(3), 2);
     }
 
     #[test]
-    fn block_dirty_range_is_owned_by_block_history_mutations() {
+    fn record_changes_follow_block_history_mutations() {
         let mut history = BlockHistory::new();
-        assert_eq!(history.record_dirty_from(), None);
+        assert!(!history.has_record_changes());
 
         let first = history.push(Block::Text {
             content: "first".into(),
         });
-        history.push(Block::Text {
+        let second = history.push(Block::Text {
             content: "second".into(),
         });
-        assert_eq!(history.record_dirty_from(), Some(0));
-        history.clear_record_dirty();
+        let changes = history.capture_records(None);
+        assert!(changes.shifts.is_empty());
+        assert_eq!(written(&changes), [(0, first), (1, second)]);
+        assert!(!history.has_record_changes());
+        assert!(!history.records_durable());
+        history.acknowledge_records(changes.generation);
+        assert!(history.records_durable());
 
         history.rewrite(
             first,
@@ -6687,14 +5932,290 @@ mod tests {
                 content: "changed".into(),
             },
         );
-        assert_eq!(history.record_dirty_from(), Some(0));
-        history.clear_record_dirty();
+        assert_eq!(written(&history.capture_records(None)), [(0, first)]);
 
-        history.truncate(1);
-        assert_eq!(history.record_dirty_from(), Some(1));
+        history.truncate_records(1);
+        let changes = history.capture_records(None);
+        assert_eq!(changes.shifts, [RecordShift::Truncate { len: 1 }]);
+        assert!(changes.puts.is_empty());
 
         let restored = BlockHistory::from_block_records(history.block_records());
-        assert_eq!(restored.record_dirty_from(), None);
+        assert!(restored.records_durable());
+    }
+
+    #[test]
+    fn structural_changes_shift_saved_records_and_append_unsaved_ones() {
+        let mut history = BlockHistory::new();
+        let text = |text: &str| Block::Text {
+            content: text.into(),
+        };
+        let a = history.push(text("a"));
+        let b = history.push(text("b"));
+        history.capture_records(None);
+        let c = history.push(text("c"));
+        // Before a saved record: the save moves the records after it.
+        let marker = history.insert_checkpoint_marker_at_record(1, 0, text("marker"));
+        // After the saved records: written with the unsaved ones.
+        let late = history.insert_checkpoint_marker_at_record(3, 0, text("late"));
+        assert_eq!(history.window(), [a, marker, b, late, c]);
+        let changes = history.capture_records(None);
+        assert!(matches!(
+            changes.shifts.as_slice(),
+            [RecordShift::Insert { idx: 1, record }] if record.block_id() == marker
+        ));
+        assert_eq!(written(&changes), [(3, late), (4, c)]);
+
+        history.remove_block(a);
+        history.remove_block(late);
+        let changes = history.capture_records(None);
+        assert_eq!(
+            changes.shifts,
+            [
+                RecordShift::Remove { idx: 0 },
+                RecordShift::Remove { idx: 2 }
+            ]
+        );
+        assert!(changes.puts.is_empty());
+        assert_eq!(history.window(), [marker, b, c]);
+        assert_eq!(history.record_count(), 3);
+    }
+
+    fn text_records(range: std::ops::Range<usize>) -> Vec<TranscriptBlockRecordWithId> {
+        range
+            .map(|index| TranscriptBlockRecordWithId {
+                block_id: BlockId::new(index as u64),
+                record: TranscriptBlockRecord {
+                    block: Block::Text {
+                        content: format!("record {index}").into(),
+                    },
+                    content_hash: 0,
+                    origin: None,
+                    tool_state: None,
+                    tool_render_revision: 0,
+                },
+            })
+            .collect()
+    }
+
+    fn ids(range: std::ops::Range<u64>) -> Vec<BlockId> {
+        range.map(BlockId::new).collect()
+    }
+
+    #[test]
+    fn resident_records_from_walks_window_tail_and_pins_nearest_first() {
+        let mut records = text_records(0..20);
+        let window = records.split_off(10);
+        let mut history = BlockHistory::from_record_window(20, 10, window, None);
+        let above = records.remove(3);
+        history.install_window(4..8, records.split_off(3), Some(above));
+        assert_eq!(history.window(), ids(4..8));
+        assert!(history.offstage_block_count() > 1);
+        assert!(history.residence_is_consistent());
+
+        let mut resident = history.resident_records().collect::<Vec<_>>();
+        resident.sort_unstable();
+        for record in 0..=20 {
+            let after = resident
+                .iter()
+                .copied()
+                .filter(|(at, _)| *at > record)
+                .collect::<Vec<_>>();
+            let before = resident
+                .iter()
+                .rev()
+                .copied()
+                .filter(|(at, _)| *at < record)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                history
+                    .resident_records_from(record, true)
+                    .collect::<Vec<_>>(),
+                after
+            );
+            assert_eq!(
+                history
+                    .resident_records_from(record, false)
+                    .collect::<Vec<_>>(),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn installing_a_resident_range_without_records_narrows_the_window() {
+        let mut history = BlockHistory::from_record_window(10, 2, text_records(2..10), None);
+
+        history.install_window(6..10, Vec::new(), None);
+
+        assert_eq!(history.window_start(), 6);
+        assert_eq!(history.window(), ids(6..10));
+        history.evict_outside_window(0..0);
+        // The record above the window stays for the window's first gap.
+        assert_eq!(history.offstage_block_count(), 1);
+        assert!(history.contains(BlockId::new(5)));
+        assert!(!history.contains(BlockId::new(4)));
+    }
+
+    #[test]
+    fn the_first_window_block_gets_its_gap_from_the_record_above() {
+        let mut records = text_records(0..4);
+        let above = records.remove(1);
+        let window = records.split_off(1);
+        let history = BlockHistory::from_record_window(4, 2, window, Some(above));
+
+        assert_eq!(history.window(), ids(2..4));
+        assert_eq!(history.block_gap(0), 1);
+        assert_eq!(history.offstage_block_count(), 1);
+
+        let at_start = BlockHistory::from_record_window(4, 0, text_records(0..2), None);
+        assert_eq!(at_start.block_gap(0), 0);
+    }
+
+    #[test]
+    fn blocks_outside_the_window_stay_only_while_they_may_change() {
+        let mut history = BlockHistory::from_record_window(10, 5, text_records(5..10), None);
+        assert!(history.window_at_end());
+        history.reserve_ids_through(Some(BlockId::new(9)));
+        let streaming = history.push(Block::Text {
+            content: "streaming".into(),
+        });
+        history.set_status(streaming, Status::Streaming);
+        assert_eq!(history.record_index(streaming), Some(10));
+
+        history.install_window(0..3, text_records(0..3), None);
+        assert_eq!(history.window(), ids(0..3));
+        assert!(!history.window_at_end());
+        history.evict_outside_window(0..0);
+        // The durable records left; the streaming block is not saved yet.
+        assert_eq!(*history.tail, [streaming]);
+        assert_eq!(history.record_index(streaming), Some(10));
+        let late = history.push(Block::Text {
+            content: "late".into(),
+        });
+        assert_eq!(*history.tail, [streaming, late]);
+        assert!(history.window().iter().all(|id| *id != late));
+
+        history.set_status(streaming, Status::Done);
+        let changes = history.capture_records(None);
+        assert_eq!(written(&changes), [(10, streaming), (11, late)]);
+        history.acknowledge_records(changes.generation);
+        history.evict_outside_window(0..0);
+        // The last block of the transcript always stays.
+        assert_eq!(*history.tail, [late]);
+
+        history.install_window(9..12, text_records(9..12), None);
+        assert_eq!(history.window(), [BlockId::new(9), streaming, late]);
+        assert!(history.window_at_end());
+        assert!(history.tail.is_empty());
+    }
+
+    #[test]
+    fn window_moves_patch_its_edges() {
+        let mut history = BlockHistory::from_record_window(10, 2, text_records(2..5), None);
+        let revision = history.patch_revision();
+        history.install_window(0..4, text_records(0..4), None);
+        let operations = history
+            .patches_since(revision)
+            .unwrap()
+            .flat_map(|patch| patch.operations.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            operations,
+            [
+                TranscriptPatchOperation::Remove {
+                    id: BlockId::new(4),
+                    index: 2,
+                },
+                TranscriptPatchOperation::Insert {
+                    id: BlockId::new(0),
+                    index: 0,
+                },
+                TranscriptPatchOperation::Insert {
+                    id: BlockId::new(1),
+                    index: 1,
+                },
+            ]
+        );
+        assert_eq!(history.window(), ids(0..4));
+        // A running background call far back stays pinned at its record.
+        history.install_window(6..8, text_records(6..8), None);
+        history.evict_outside_window(0..0);
+        assert_eq!(history.offstage_block_count(), 0);
+        assert_eq!(history.block_at_record(6), Some(BlockId::new(6)));
+        assert_eq!(history.block_at_record(1), None);
+    }
+
+    #[test]
+    fn failed_captures_write_their_records_again() {
+        let mut history = BlockHistory::new();
+        let a = history.push(Block::Text {
+            content: "a".into(),
+        });
+        history.capture_records(None);
+        history.fail_records();
+        assert!(history.has_record_changes());
+        assert_eq!(written(&history.capture_records(None)), [(0, a)]);
+    }
+
+    #[test]
+    fn an_abandoned_capture_returns_its_changes_and_keeps_earlier_ones_in_flight() {
+        let mut history = BlockHistory::new();
+        let a = history.push(Block::Text {
+            content: "a".into(),
+        });
+        let first = history.capture_records(None);
+        let b = history.push(Block::Text {
+            content: "b".into(),
+        });
+        let second = history.capture_records(None);
+        assert_eq!(written(&second), [(1, b)]);
+
+        history.abandon_capture(second.generation);
+
+        assert!(history.is_unsaved(a));
+        assert_eq!(written(&history.capture_records(None)), [(1, b)]);
+        history.acknowledge_records(first.generation);
+        assert!(!history.is_unsaved(a));
+    }
+
+    #[test]
+    fn failed_captures_send_their_shifts_again() {
+        let text = |text: &str| Block::Text {
+            content: text.into(),
+        };
+        let mut history = BlockHistory::from_block_records(
+            ["a", "b", "c"]
+                .into_iter()
+                .map(|content| TranscriptBlockRecord {
+                    block: text(content),
+                    content_hash: 0,
+                    origin: None,
+                    tool_state: None,
+                    tool_render_revision: 0,
+                })
+                .collect(),
+        );
+        let b = history.window()[1];
+        let x = history.insert_before(b, text("x")).unwrap();
+        let first = history.capture_records(None);
+        assert!(matches!(
+            first.shifts.as_slice(),
+            [RecordShift::Insert { idx: 1, .. }]
+        ));
+        let d = history.push(text("d"));
+        let e = history.push(text("e"));
+        history.capture_records(None);
+        // Inserted between the two unsaved appends: past the durable records.
+        let y = history.insert_before(e, text("y")).unwrap();
+        history.fail_records();
+
+        let resent = history.capture_records(None);
+        assert!(matches!(
+            resent.shifts.as_slice(),
+            [RecordShift::Insert { idx: 1, record }] if record.block_id() == x
+        ));
+        // Every record of the failed captures is written again from its block.
+        assert_eq!(written(&resent), [(1, x), (4, d), (5, y), (6, e)]);
     }
 
     #[test]
@@ -6750,6 +6271,14 @@ mod tests {
         .is_none());
     }
 
+    fn written(changes: &CapturedRecordChanges) -> Vec<(usize, BlockId)> {
+        changes
+            .puts
+            .iter()
+            .map(|(idx, record)| (*idx, record.block_id()))
+            .collect()
+    }
+
     fn pending_state() -> ToolState {
         ToolState {
             status: ToolStatus::Pending,
@@ -6796,13 +6325,13 @@ mod tests {
             state,
         );
         let initial_revision = history.sidecar_hash(id);
-        history.clear_record_dirty();
+        history.clear_record_changes();
         assert!(history.apply_tool_state_mutation(
             id,
             ToolStateMutation::SyncElapsed(std::time::Duration::from_millis(1_100)),
         ));
         assert_eq!(history.sidecar_hash(id), initial_revision);
-        assert_eq!(history.record_dirty_from(), None);
+        assert!(!history.has_record_changes());
         assert!(history.apply_tool_state_mutation(
             id,
             ToolStateMutation::SetElapsedActive {
@@ -6823,20 +6352,8 @@ mod tests {
         assert_eq!(loaded.record.tool_render_revision, updated_revision);
         assert_eq!(loaded.record.tool_state, record.tool_state);
 
-        let loaded_record = loaded.record.clone();
         let mut restored = BlockHistory::from_block_records_with_ids(vec![loaded]);
         assert_eq!(restored.sidecar_hash(id), updated_revision);
-        let stored = Arc::clone(restored.stored_ref(id).expect("stored tool projection"));
-        assert!(restored.install_hydrated_record(id, Arc::clone(&stored), loaded_record.clone(),));
-        assert_eq!(restored.sidecar_hash(id), updated_revision);
-        assert!(restored.promote_hydrated(id));
-        assert_eq!(restored.sidecar_hash(id), updated_revision);
-        assert!(restored.dematerialize_live(id, Arc::clone(&stored)) > 0);
-        assert_eq!(restored.sidecar_hash(id), updated_revision);
-        assert!(restored.install_hydrated_record(id, Arc::clone(&stored), loaded_record.clone(),));
-        assert!(restored.evict_hydrated(id) > 0);
-        assert_eq!(restored.sidecar_hash(id), updated_revision);
-        assert!(restored.install_hydrated_record(id, stored, loaded_record));
         assert!(restored.apply_tool_state_mutation(
             id,
             ToolStateMutation::SetUserMessage("still running".into()),
@@ -6873,7 +6390,7 @@ mod tests {
         ));
         let state = |history: &BlockHistory| history.tool_state(id).unwrap().background_state();
         assert_eq!(state(&history), Some(BackgroundState::Running));
-        assert!(history.is_pinned(id));
+        assert!(history.running_background.contains(&id));
         assert_eq!(
             history.running_background_jobs(),
             [RunningBackgroundJob {
@@ -6905,7 +6422,7 @@ mod tests {
             history.tool_state(id).unwrap().elapsed,
             Some(Duration::from_secs(3))
         );
-        assert!(!history.is_pinned(id));
+        assert!(!history.running_background.contains(&id));
         assert!(history.running_background_jobs().is_empty());
     }
 
@@ -7043,45 +6560,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "status can only change on a live transcript block")]
-    fn set_status_rejects_stored_blocks() {
-        let record = TranscriptBlockRecord {
-            block: Block::Text {
-                content: "persisted".into(),
-            },
-            content_hash: 0,
-            origin: None,
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let mut history = BlockHistory::from_block_records(vec![record]);
-        let id = history.order[0];
-        assert_eq!(history.status(id), Some(Status::Done));
-        history.set_status(id, Status::Streaming);
-    }
-
-    #[test]
-    #[should_panic(expected = "status can only change on a live transcript block")]
-    fn set_status_rejects_hydrated_blocks() {
-        let id = BlockId(0);
-        let record = TranscriptBlockRecord {
-            block: Block::Text {
-                content: "hydrated".into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: None,
-            tool_render_revision: 0,
-        };
-        let (_, stored) = StoredBlockRef::from_record(0, id, &record, "hydrated", 8);
-        let mut history = BlockHistory::new();
-        assert!(history.install_hydrated_record(id, stored, record));
-        assert_eq!(history.status(id), Some(Status::Done));
-        history.set_status(id, Status::Streaming);
-    }
-
-    #[test]
-    #[should_panic(expected = "status can only change on a live transcript block")]
+    #[should_panic(expected = "status can only change on a resident transcript block")]
     fn set_status_rejects_missing_blocks() {
         let mut history = BlockHistory::new();
         history.set_status(BlockId(9999), Status::Streaming);
@@ -7179,9 +6658,9 @@ mod tests {
         history.set_status(id, Status::Streaming);
         let g = history.generation();
         history.clear();
-        assert!(history.is_empty());
+        assert!(history.window().is_empty());
         assert_eq!(history.next_id, 0);
-        assert_eq!(history.block_metadata_retained_bytes(), 0);
+        assert!(history.entries.is_empty());
         assert!(history.tool_states.is_empty());
         assert_ne!(history.generation(), g);
     }
@@ -7204,11 +6683,11 @@ mod tests {
         history.push(Block::Text {
             content: "c".into(),
         });
-        assert_eq!(history.len(), 3);
+        assert_eq!(history.window().len(), 3);
         assert!(history.tool_states.contains_key(&tool_id));
         // Truncate to before the ToolCall - the tool_state entry should be GC'd.
-        history.truncate(1);
-        assert_eq!(history.len(), 1);
+        history.truncate_records(1);
+        assert_eq!(history.window().len(), 1);
         assert!(!history.tool_states.contains_key(&tool_id));
     }
 
@@ -7226,7 +6705,7 @@ mod tests {
         });
         let navigation_generation = history.navigation_generation();
 
-        history.truncate(1);
+        history.truncate_records(1);
 
         assert_ne!(history.navigation_generation(), navigation_generation);
     }
@@ -7263,7 +6742,7 @@ mod tests {
         assert_eq!(history.navigation_generation(), navigation_generation);
 
         let navigation_generation = history.navigation_generation();
-        history.truncate(1);
+        history.truncate_records(1);
         assert_ne!(history.navigation_generation(), navigation_generation);
     }
 
@@ -7290,7 +6769,7 @@ mod tests {
         assert!(history.promote_accepted(accepted, 3));
         assert_ne!(history.generation(), generation);
         assert_ne!(history.navigation_generation(), navigation);
-        assert_eq!(history.order, vec![accepted, callback]);
+        assert_eq!(history.window(), vec![accepted, callback]);
         assert_eq!(history.persisted_block_count(), 2);
         assert!(history.is_persisted_block(accepted));
         assert_eq!(history.block_records().len(), 2);
@@ -7299,32 +6778,13 @@ mod tests {
         assert!(!history.remove_submitted_user(accepted, 4));
         assert!(!history.remove_submitted_user(callback, 3));
         assert!(history.remove_submitted_user(accepted, 3));
-        assert_eq!(history.order, vec![callback]);
+        assert_eq!(history.window(), vec![callback]);
         assert_eq!(history.persisted_block_count(), 1);
         assert_eq!(history.block_records().len(), 1);
     }
 
     #[test]
-    fn remove_unoriginated_at_refuses_originated_blocks() {
-        let mut history = BlockHistory::new();
-        let a = history.push(Block::Text {
-            content: "a".into(),
-        });
-        let b = history.push_with_origin(
-            Block::Text {
-                content: "b".into(),
-            },
-            BlockOrigin::History(1),
-        );
-        let g = history.generation();
-
-        assert!(history.remove_unoriginated_at(1).is_none());
-        assert_eq!(history.order, vec![a, b]);
-        assert_eq!(history.generation(), g);
-    }
-
-    #[test]
-    fn remove_unoriginated_at_gcs_tool_state() {
+    fn remove_block_gcs_tool_state() {
         let mut history = BlockHistory::new();
         let tool_id = history.push_with_state(
             Block::ToolCall {
@@ -7337,11 +6797,8 @@ mod tests {
         );
         assert!(history.tool_states.contains_key(&tool_id));
 
-        assert!(matches!(
-            history.remove_unoriginated_at(0),
-            Some(Block::ToolCall { call_id, .. }) if call_id == "tc1"
-        ));
-        assert!(history.is_empty());
+        history.remove_block(tool_id);
+        assert!(history.window().is_empty());
         assert!(!history.tool_states.contains_key(&tool_id));
     }
 
@@ -7352,8 +6809,8 @@ mod tests {
             content: "a".into(),
         });
         let g = history.generation();
-        history.truncate(99);
-        assert_eq!(history.len(), 1);
+        history.truncate_records(99);
+        assert_eq!(history.window().len(), 1);
         assert_eq!(history.generation(), g);
     }
 
@@ -7380,48 +6837,6 @@ mod tests {
         });
         // Text -> User: 1
         assert_eq!(history.block_gap(1), 1);
-    }
-
-    #[test]
-    fn block_gap_uses_blocks_without_materializing_blocks() {
-        let blocks = vec![
-            Block::Text {
-                content: "# heading".into(),
-            },
-            Block::CodeLine {
-                content: "let x = 1;".into(),
-                lang: "rust".into(),
-            },
-            Block::Thinking {
-                title: None,
-                summary_titles: Vec::new(),
-                kind: protocol::ReasoningKind::Raw,
-                content: "plain thought".into(),
-            },
-            Block::Thinking {
-                title: Some("New section".into()),
-                summary_titles: vec!["New section".into()],
-                kind: protocol::ReasoningKind::Summary,
-                content: "body".into(),
-            },
-        ];
-        let history = BlockHistory::from_block_records(
-            blocks
-                .into_iter()
-                .enumerate()
-                .map(|(index, block)| TranscriptBlockRecord {
-                    block,
-                    content_hash: 0,
-                    origin: Some(BlockOrigin::History(index)),
-                    tool_state: None,
-                    tool_render_revision: 0,
-                })
-                .collect(),
-        );
-
-        assert_eq!(history.block_gap(1), 0);
-        assert_eq!(history.block_gap(3), 1);
-        assert_eq!(history.hydrated_block_count(), 0);
     }
 
     #[test]

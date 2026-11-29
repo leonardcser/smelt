@@ -322,7 +322,7 @@ pub(super) fn over_rows<D: DisplayDocument + ?Sized, T>(
         let end = around.end.saturating_add(after).min(total_rows);
         let Some((window, ends)) = RowWindow::load(doc, first..end, block.clone()) else {
             // Rows the document cannot load around the start, such as records
-            // that fail to hydrate, leave the scan to the starting rows.
+            // that fail to load, leave the scan to the starting rows.
             let (window, _) = RowWindow::load(doc, around.clone(), block)?;
             return attempt(&window).0;
         };

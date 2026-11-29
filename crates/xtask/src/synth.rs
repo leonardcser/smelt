@@ -105,7 +105,9 @@ fn save_session_with_transcript_records(session: &Session) -> Result<usize, Box<
     let records = tui::project_session_transcript_records(session)?;
     let record_count = records.len();
     let mut commit = session::full_commit(session)?;
-    commit.transcript = Some(smelt_store::TranscriptRecordSuffix { start: 0, records });
+    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+        0, records,
+    ));
     session::storage()
         .store()
         .writer(&session.id)?

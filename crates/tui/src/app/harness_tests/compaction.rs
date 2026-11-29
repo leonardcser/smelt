@@ -446,7 +446,7 @@ fn compact_command_retries_an_empty_answer() {
     app.drive_lua_tasks();
 
     let history = app.conversation_probe().transcript().history();
-    let marker = *history.order.last().expect("compacted marker");
+    let marker = *history.window().last().expect("compacted marker");
     assert!(matches!(
         history.block(marker),
         Some(smelt_transcript::transcript_model::Block::Compacted { summary, .. })
@@ -507,7 +507,7 @@ fn compact_command_keeps_completed_block_at_compaction_position() {
 
     let history = app.conversation_probe().transcript().history();
     let marker_id = *history
-        .order
+        .window()
         .last()
         .expect("completed marker at transcript tail");
     assert!(matches!(
@@ -697,7 +697,7 @@ fn compact_command_preserves_kept_tool_presentations() {
         assert!(frame.contains(expected), "{name}: {frame}");
         let history = app.conversation_probe().transcript().history();
         let marker = history
-            .block(*history.order.last().expect("compaction marker"))
+            .block(*history.window().last().expect("compaction marker"))
             .unwrap();
         let serialized = serde_json::to_string(marker).unwrap();
         assert!(
@@ -1562,7 +1562,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
 
     fn compacted_block_count(app: &TestApp) -> usize {
         let history = app.conversation_probe().transcript().history();
-        (0..history.len())
+        (0..history.window().len())
             .filter(|index| {
                 history
                     .block_id_at(*index)

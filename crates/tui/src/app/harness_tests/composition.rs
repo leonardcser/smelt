@@ -541,33 +541,27 @@ fn tool_turns_extend_the_row_index_without_rebuilding_it() {
 }
 
 #[test]
-fn transcript_cache_budgets_follow_the_viewport_until_pinned() {
-    let budgets = |app: &TestApp| {
-        let memory = app
-            .tui
+fn transcript_cache_budget_follows_the_viewport_until_pinned() {
+    let budget = |app: &TestApp| {
+        app.tui
             .conversation
-            .transcript_memory_snapshot_for_harness();
-        (
-            memory.hydrated_budget_bytes,
-            memory.record_budget_bytes,
-            memory.rendered_budget_bytes,
-        )
+            .transcript_memory_snapshot_for_harness()
+            .rendered_budget_bytes
     };
     let mut app = TestApp::builder().build();
     app.push_user_block("prompt");
     app.set_terminal_size(80, 24);
     app.render_silent();
-    let small = budgets(&app);
-    app.set_terminal_size(240, 80);
+    let small = budget(&app);
+    app.set_terminal_size(160, 40);
     app.render_silent();
-    let large = budgets(&app);
-    assert!(large.0 > small.0 && large.1 > small.1 && large.2 > small.2);
+    let large = budget(&app);
+    assert!(large > small);
     let default = crate::app::transcript::TranscriptMemoryBudget::default();
-    assert!(large.0 < default.hydrated_blocks, "{large:?}");
+    assert!(large < default.rendered_rows, "{large:?}");
 
     let pinned = crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 3 << 20,
-        record_windows: 2 << 20,
+        record_window: 2 << 20,
         rendered_rows: 5 << 20,
     };
     app.tui
@@ -575,5 +569,5 @@ fn transcript_cache_budgets_follow_the_viewport_until_pinned() {
         .set_transcript_memory_budget_for_harness(pinned);
     app.set_terminal_size(100, 30);
     app.render_silent();
-    assert_eq!(budgets(&app), (3 << 20, 2 << 20, 5 << 20));
+    assert_eq!(budget(&app), 5 << 20);
 }

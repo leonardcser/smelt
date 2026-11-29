@@ -499,7 +499,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     record_class(LuaClassDecl {
         name: "smelt.transcript.Target",
         classification: smelt_core::lua::doc::classification_for_type("smelt.transcript.Target"),
-        doc: "Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal sparse record coordinates are intentionally hidden.",
+        doc: "Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal record coordinates are intentionally hidden.",
         fields: vec![
             LuaClassField { name: "block_id", ty: "integer".into(), optional: false, doc: "Stable transcript block identity." },
             LuaClassField { name: "role", ty: role_type, optional: false, doc: "Semantic block role." },
@@ -598,7 +598,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "loaded_text_expensive",
-        "Return the currently materialized transcript display text as a single newline-joined string. In sparse sessions, the no-callback form can return an empty string while background hydration is pending. Pass `callback` to receive the active loaded-window text once hydration completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.",
+        "Return the currently materialized transcript display text as a single newline-joined string. While a background window load is pending, the no-callback form can return an empty string. Pass `callback` to receive the loaded window's text once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.",
         &["callback"],
         |_, callback: Option<LuaCallback<(String,), ()>>| -> LuaResult<String> {
             if let Some(callback) = callback {
@@ -635,7 +635,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "loaded_blocks_expensive",
-        "Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. In sparse sessions, the no-callback form can return an empty table while background hydration is pending. Pass `callback` to receive the active loaded-window blocks once hydration completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` describes sparse transcript ordering but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.",
+        "Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. While a background window load is pending, the no-callback form can return an empty table. Pass `callback` to receive the loaded window's blocks once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` is the block's position in the whole transcript but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.",
         &["callback"],
         |lua, callback: Option<LuaCallback<(mlua::Table,), ()>>| -> LuaResult<mlua::Table> {
             if let Some(callback) = callback {
@@ -674,7 +674,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "rows",
-        "Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows inside an unloaded sparse gap are returned as empty strings until that region becomes the active hydrated window.",
+        "Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.",
         &["start", "count"],
         |lua, (start, count): (crate::smelt_edit::RowIndex, crate::smelt_edit::RowIndex)| -> LuaResult<mlua::Table> {
             let rows = crate::lua::try_with_conversation_host(|host| host.transcript_rows(start, count))
@@ -724,7 +724,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.live_only_fn(
         "reveal",
-        "Reveal a semantic transcript `target` returned by a committed view. Targets are validated against their originating session and block identity before sparse projection is changed. `opts.align` currently accepts `top`; `opts.top_padding` reserves rows above the target and defaults to the `top_inset`; `opts.move_cursor` defaults to true and puts the cursor at the start of the target's text.",
+        "Reveal a semantic transcript `target` returned by a committed view. Targets are validated against their originating session and block identity before the projection changes. `opts.align` currently accepts `top`; `opts.top_padding` reserves rows above the target and defaults to the `top_inset`; `opts.move_cursor` defaults to true and puts the cursor at the start of the target's text.",
         &["target", "opts"],
         |_, (target, opts): (LuaTranscriptTarget, Option<LuaTranscriptRevealOpts>)| -> LuaResult<bool> {
             let opts = opts.unwrap_or_default();

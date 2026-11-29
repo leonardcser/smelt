@@ -5,11 +5,11 @@ fn user_blocks(app: &mut TestApp) -> Vec<(String, Vec<String>)> {
         .conversation_probe()
         .transcript()
         .history()
-        .order
-        .clone();
+        .window()
+        .to_vec();
     let inspect = |history: &smelt_transcript::transcript_model::BlockHistory| {
         history
-            .order
+            .window()
             .iter()
             .filter_map(|id| history.block(*id))
             .filter_map(|block| match block {
@@ -20,12 +20,12 @@ fn user_blocks(app: &mut TestApp) -> Vec<(String, Vec<String>)> {
             })
             .collect()
     };
-    if let Some(blocks) = app.with_pinned_transcript_blocks(&ids, inspect) {
+    if let Some(blocks) = app.with_resident_transcript_blocks(&ids, inspect) {
         return blocks;
     }
     app.render_silent();
-    app.with_pinned_transcript_blocks(&ids, inspect)
-        .expect("test inspection should hydrate canonical transcript blocks")
+    app.with_resident_transcript_blocks(&ids, inspect)
+        .expect("test inspection should load canonical transcript blocks")
 }
 
 fn insert_image(app: &mut TestApp, label: &str, data_url: &str) {

@@ -93,7 +93,7 @@ impl TestApp {
     /// responsible for terminal setup (raw mode, alternate screen).
     pub fn render(&mut self) {
         self.tui.render_normal();
-        self.settle_transcript_hydration(&mut std::io::stdout());
+        self.settle_transcript_loads(&mut std::io::stdout());
     }
 
     /// Render variant that exercises the full projection pipeline (layout,
@@ -107,13 +107,13 @@ impl TestApp {
     pub fn render_silent(&mut self) {
         let mut sink = std::io::sink();
         self.tui.render_normal_to(&mut sink);
-        self.settle_transcript_hydration(&mut sink);
+        self.settle_transcript_loads(&mut sink);
         self.assert_render_layout_invariants();
         self.assert_prompt_cursor_projection();
     }
 
     /// Render exactly one production frame without waiting for asynchronous
-    /// transcript hydration. Tests use this to inspect the viewport users see
+    /// transcript window loads. Tests use this to inspect the viewport users see
     /// while a sparse seek is still pending.
     pub fn render_unsettled_silent(&mut self) -> crate::smelt_edit::SnapshotFrame {
         self.tui.render_normal_to(&mut std::io::sink());
@@ -123,7 +123,7 @@ impl TestApp {
     }
 
     /// Type each char of `keys` with one production frame after it, without
-    /// waiting for asynchronous transcript hydration, as keys reach the app
+    /// waiting for asynchronous transcript window loads, as keys reach the app
     /// while background loads are still in flight.
     pub fn type_unsettled(&mut self, keys: &str) {
         for key in keys.chars() {
@@ -132,9 +132,9 @@ impl TestApp {
         }
     }
 
-    /// Deliver background transcript hydration until none is in flight, then
+    /// Deliver background transcript window loads until none is in flight, then
     /// render the settled frame.
-    pub fn settle_hydration(&mut self) {
+    pub fn settle_window_loads(&mut self) {
         self.render_silent();
     }
 
@@ -146,7 +146,7 @@ impl TestApp {
     pub fn render_to_frame(&mut self) -> crate::smelt_edit::SnapshotFrame {
         let mut sink = std::io::sink();
         self.tui.render_normal_to(&mut sink);
-        self.settle_transcript_hydration(&mut sink);
+        self.settle_transcript_loads(&mut sink);
         self.tui.ui.flushed_snapshot()
     }
 
@@ -159,7 +159,7 @@ impl TestApp {
 
     /// Advance the virtual clock by `ms`, publish it to Lua animations, fire the
     /// timers that came due and render one frame without waiting for transcript
-    /// hydration.
+    /// window loads.
     pub fn advance_animation(&mut self, ms: u64) -> crate::smelt_edit::SnapshotFrame {
         self.feed_one(SourceEvent::Tick(ms));
         self.tui
@@ -227,14 +227,20 @@ impl TestApp {
         })
     }
 
-    /// Style of the cell at `col` on the first rule row of `frame`.
+    /// Style of the cell at `col` on the status bar of `frame`, which draws in
+    /// the layout's gap row above the prompt.
     pub fn bar_cell_style(
         &self,
         frame: &crate::smelt_edit::SnapshotFrame,
         col: usize,
     ) -> Option<String> {
-        let text = frame.text();
-        let row = text.lines().position(|line| line.starts_with('─'))?;
+        let row = usize::from(
+            self.tui
+                .ui
+                .split_rect(crate::app::PROMPT_WIN)?
+                .y
+                .checked_sub(1)?,
+        );
         frame.styles_text().lines().skip(1).find_map(|line| {
             let mut parts = line.split_whitespace();
             let y: usize = parts.next()?.parse().ok()?;
@@ -263,14 +269,14 @@ impl TestApp {
         })
     }
 
-    fn settle_transcript_hydration(&mut self, out: &mut impl std::io::Write) {
-        const HYDRATION_SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
+    fn settle_transcript_loads(&mut self, out: &mut impl std::io::Write) {
+        const LOAD_SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-        let settle_deadline = std::time::Instant::now() + HYDRATION_SETTLE_TIMEOUT;
+        let settle_deadline = std::time::Instant::now() + LOAD_SETTLE_TIMEOUT;
         while self.background_load_is_pending() {
             assert!(
                 std::time::Instant::now() < settle_deadline,
-                "background transcript hydration did not settle within {HYDRATION_SETTLE_TIMEOUT:?}"
+                "background transcript loads did not settle within {LOAD_SETTLE_TIMEOUT:?}"
             );
             self.deliver_app_event(out);
         }
@@ -279,28 +285,28 @@ impl TestApp {
     /// Deliver one background result, if a load is in flight, and render the
     /// frame it schedules, as the event loop does when a load lands between
     /// keys.
-    pub fn deliver_hydration_step(&mut self) {
+    pub fn deliver_load_step(&mut self) {
         if self.background_load_is_pending() {
             self.deliver_app_event(&mut std::io::sink());
         }
     }
 
     fn background_load_is_pending(&self) -> bool {
-        self.tui.conversation.transcript_hydration_is_pending()
+        self.tui.conversation.transcript_window_load_is_pending()
             || self.tui.session_preview_is_pending()
     }
 
     fn deliver_app_event(&mut self, out: &mut impl std::io::Write) {
-        const HYDRATION_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+        const LOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
-        let idle_deadline = std::time::Instant::now() + HYDRATION_IDLE_TIMEOUT;
+        let idle_deadline = std::time::Instant::now() + LOAD_IDLE_TIMEOUT;
         let event = loop {
             if let Some(event) = self.tui.platform.try_recv_app_event() {
                 break event;
             }
             assert!(
                 std::time::Instant::now() < idle_deadline,
-                "background transcript hydration did not make progress within {HYDRATION_IDLE_TIMEOUT:?}"
+                "background transcript loads did not make progress within {LOAD_IDLE_TIMEOUT:?}"
             );
             std::thread::sleep(super::POLL_INTERVAL);
         };

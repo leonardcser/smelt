@@ -1,5 +1,3 @@
-use smelt_transcript::transcript_model::BlockId;
-
 use super::TuiApp;
 
 #[derive(Clone, Copy)]
@@ -8,10 +6,10 @@ pub(crate) enum TranscriptDetailKind {
     LoadedBlocks,
 }
 
+/// A detail request answered on the next frame, outside the Lua call that made it.
 struct PendingTranscriptDetail {
-    hydration_context_id: u64,
+    load_context_id: u64,
     lua_generation: u64,
-    ids: Vec<BlockId>,
     kind: TranscriptDetailKind,
     callback: mlua::Function,
 }
@@ -27,51 +25,24 @@ impl TuiApp {
         kind: TranscriptDetailKind,
         callback: mlua::Function,
     ) {
-        let ids = self.conversation.loaded_transcript_block_ids();
-        let hydration_context_id = self.conversation.transcript_hydration_context_id();
-        self.conversation.pin_deferred_transcript_operation(&ids);
+        let load_context_id = self.conversation.transcript_load_context_id();
         self.transcript_detail
             .pending
             .push(PendingTranscriptDetail {
-                hydration_context_id,
+                load_context_id,
                 lua_generation: self.lua.id,
-                ids,
                 kind,
                 callback,
             });
         self.request_urgent_render();
     }
 
-    pub(super) fn complete_pending_transcript_details(&mut self) -> bool {
+    pub(super) fn complete_pending_transcript_details(&mut self) {
         let pending = std::mem::take(&mut self.transcript_detail.pending);
-        let mut waiting_for_hydration = false;
         for detail in pending {
-            let current_context = self.conversation.transcript_hydration_context_id();
-            if detail.hydration_context_id != current_context {
-                continue;
-            }
-            if detail.lua_generation != self.lua.id {
-                self.conversation.unpin_transcript_operation(&detail.ids);
-                continue;
-            }
-            if self
-                .conversation
-                .deferred_transcript_operation_failed(&detail.ids)
+            if detail.load_context_id != self.conversation.transcript_load_context_id()
+                || detail.lua_generation != self.lua.id
             {
-                self.conversation.unpin_transcript_operation(&detail.ids);
-                self.lua
-                    .execution()
-                    .record_error("failed to hydrate stored transcript detail".to_owned());
-                continue;
-            }
-            if !self
-                .conversation
-                .deferred_transcript_operation_is_ready(&detail.ids)
-            {
-                self.conversation
-                    .request_deferred_transcript_operation(&detail.ids);
-                self.transcript_detail.pending.push(detail);
-                waiting_for_hydration = true;
                 continue;
             }
 
@@ -109,13 +80,9 @@ impl TuiApp {
                 }
             };
 
-            if detail.hydration_context_id == self.conversation.transcript_hydration_context_id() {
-                self.conversation.unpin_transcript_operation(&detail.ids);
-            }
             if let Err(error) = callback_result {
                 self.lua.execution().record_error(error);
             }
         }
-        waiting_for_hydration
     }
 }

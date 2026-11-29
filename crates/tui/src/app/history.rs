@@ -97,11 +97,9 @@ pub(crate) struct RewindInput {
 }
 
 enum TranscriptRewindTarget {
-    LoadedBlock(usize),
-    StoredPrefix {
-        transcript: Box<crate::app::transcript::LoadedTranscript>,
-        record_count: usize,
-    },
+    /// The record of a resident block: the records from it on go.
+    LoadedRecord(usize),
+    StoredPrefix(Box<crate::app::transcript::LoadedTranscript>),
 }
 
 struct PreparedRewind {
@@ -208,7 +206,8 @@ pub(super) struct HistoryStamp {
 }
 
 pub(super) struct PendingRewind {
-    request_id: u64,
+    stage: RewindStage,
+    history_idx: usize,
     busy: super::BusyToken,
     session_id: String,
     history: HistoryStamp,
@@ -216,6 +215,15 @@ pub(super) struct PendingRewind {
     prompt_id: smelt_buffer::buffer::BufId,
     prompt_tick: u64,
     restore_vim_insert: bool,
+}
+
+/// A stored rewind reads the store's records by index, so it reads only while
+/// they line up with memory.
+enum RewindStage {
+    /// Waits for record shifts in flight to become durable.
+    Settling(Box<StoredRewindRequest>),
+    /// Reads under the stored record layout `layout`.
+    Reading { request_id: u64, layout: u64 },
 }
 
 pub struct RewindWorkerResult {
@@ -255,10 +263,7 @@ fn stored_transcript_rewind_target(
         crate::app::transcript::LoadedTranscript::from_record_slice(slice, address)
             .ok_or_else(|| "transcript rewind prefix is empty".to_string())?
     };
-    Ok(TranscriptRewindTarget::StoredPrefix {
-        transcript: Box::new(transcript),
-        record_count,
-    })
+    Ok(TranscriptRewindTarget::StoredPrefix(Box::new(transcript)))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -507,7 +512,7 @@ pub(crate) fn build_transcript_from_session(
 
     smelt_perf::perf::record_value(
         "transcript:build_from_session:blocks",
-        transcript.history.order.len() as u64,
+        transcript.history.window().len() as u64,
     );
     transcript
 }
@@ -619,20 +624,23 @@ fn record_links_match_history_suffix(
         })
 }
 
-fn transcript_index_for_checkpoint(
+/// The record index where the checkpoint marker for history item
+/// `first_live_index` goes.
+fn transcript_record_for_checkpoint(
     transcript: &BlockHistory,
     materialized_history: &[HistoryItem],
     history_len: usize,
     first_live_index: usize,
     mut history_range: impl FnMut(std::ops::Range<usize>) -> Result<Vec<HistoryItem>, String>,
 ) -> Result<usize, String> {
+    let records = transcript.record_count();
     if let Some(index) =
         transcript.first_block_index_for_history_origin_at_or_after(first_live_index)
     {
-        return Ok(index);
+        return Ok(transcript.record_index_for_order_index(index));
     }
     if first_live_index >= history_len {
-        return Ok(transcript.len());
+        return Ok(records);
     }
     if materialized_history.len() == history_len {
         return Ok(fallback_transcript_index_for_history_index(
@@ -640,19 +648,18 @@ fn transcript_index_for_checkpoint(
             first_live_index,
         ));
     }
-    // Sparse sessions retain transcript records but read canonical history on demand.
-    // Advance from the nearest loaded origin across any unoriginated history blocks.
-    if let Some((block_index, history_index)) =
+    // Advance from the nearest loaded origin across any unoriginated history
+    // blocks, reading canonical history on demand.
+    if let Some((record, history_index)) =
         transcript
-            .order
+            .window()
             .iter()
-            .enumerate()
             .rev()
-            .find_map(|(block_index, id)| match transcript.block_origin(*id) {
+            .find_map(|id| match transcript.block_origin(*id) {
                 Some(smelt_core::BlockOrigin::History(history_index))
                     if history_index < first_live_index =>
                 {
-                    Some((block_index, history_index))
+                    Some((transcript.record_index(*id)?, history_index))
                 }
                 _ => None,
             })
@@ -661,21 +668,21 @@ fn transcript_index_for_checkpoint(
         let history = history_range(history_start..first_live_index)?;
         if history.len() == first_live_index.saturating_sub(history_start) {
             let intervening_blocks = history.iter().map(fallback_history_item_block_count).sum();
-            return Ok(block_index
+            return Ok(record
                 .saturating_add(1)
                 .saturating_add(intervening_blocks)
-                .min(transcript.len()));
+                .min(records));
         }
     }
-    // A fully unoriginated sparse tail has no forward or backward anchor. Its
-    // canonical retained suffix still gives an exact offset from transcript end.
+    // A fully unoriginated tail has no forward or backward anchor. Its
+    // canonical retained suffix still gives an exact offset from the end.
     let retained_history = history_range(first_live_index..history_len)?;
     if retained_history.len() == history_len.saturating_sub(first_live_index) {
         let retained_blocks = retained_history
             .iter()
             .map(fallback_history_item_block_count)
             .sum::<usize>();
-        return Ok(transcript.len().saturating_sub(retained_blocks));
+        return Ok(records.saturating_sub(retained_blocks));
     }
     Ok(fallback_transcript_index_for_history_index(
         materialized_history,
@@ -1000,7 +1007,7 @@ mod tests {
         ));
 
         let transcript = build_transcript_from_session(&lua, &session);
-        let id = transcript.history.order[0];
+        let id = transcript.history.window()[0];
         match transcript.history.block(id) {
             Some(Block::ToolCall { summary, args, .. }) => {
                 assert_eq!(args.get("label"), Some(&serde_json::json!("ok")));
@@ -1024,7 +1031,7 @@ mod tests {
 
         let kinds: Vec<_> = transcript
             .history
-            .order
+            .window()
             .iter()
             .filter_map(|id| transcript.history.block_kind(*id))
             .collect();
@@ -1073,7 +1080,7 @@ mod tests {
         ));
 
         let transcript = build_transcript_from_session(&lua, &session);
-        let marker = transcript.history.order.last().expect("marker at tail");
+        let marker = transcript.history.window().last().expect("marker at tail");
         assert_eq!(
             transcript.history.block(*marker),
             Some(&Block::Compacted {
@@ -1128,11 +1135,10 @@ mod tests {
 
         let transcript = build_transcript_from_session(&lua, &session);
 
-        // A hydrated block can be evicted and reloaded from disk, but these
-        // records only reach disk with the next save.
+        // These records reach disk only with the next save.
         let history = &transcript.history;
-        assert_eq!(history.len(), 4);
-        assert!(history.order.iter().all(|id| history.is_live(*id)));
+        assert_eq!(history.window().len(), 4);
+        assert!(history.window().iter().all(|id| history.is_unsaved(*id)));
     }
 
     #[test]
@@ -1146,7 +1152,7 @@ mod tests {
             )));
 
         let transcript = build_transcript_from_session(&lua, &session);
-        assert!(transcript.history.order.is_empty());
+        assert!(transcript.history.window().is_empty());
     }
 
     #[cfg(feature = "transcript-fixture")]
@@ -1294,7 +1300,7 @@ mod tests {
         ];
 
         let index =
-            transcript_index_for_checkpoint(&transcript.history, &[], history.len(), 1, |range| {
+            transcript_record_for_checkpoint(&transcript.history, &[], history.len(), 1, |range| {
                 Ok(history[range].to_vec())
             })
             .unwrap();
@@ -1327,16 +1333,16 @@ mod tests {
         assert_eq!(record_window.start.get(), 160);
         assert_eq!(record_window.end().get(), 200);
         assert_eq!(record_window.total_count, 200);
-        assert!(loaded.transcript.history.order.is_empty());
+        assert!(loaded.transcript.history.window().is_empty());
         assert_eq!(record_window.records.len(), 40);
         assert_eq!(record_window.records[0].block_id.get(), 160);
         assert_eq!(
-            record_window.records[0].stored.origin,
+            record_window.records[0].record.origin,
             Some(smelt_core::BlockOrigin::History(160))
         );
         assert_eq!(record_window.records[39].block_id.get(), 199);
         assert_eq!(
-            record_window.records[39].stored.origin,
+            record_window.records[39].record.origin,
             Some(smelt_core::BlockOrigin::History(199))
         );
     }
@@ -2284,7 +2290,6 @@ impl TuiApp {
         Ok(turns)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn session_history_tail(
         &self,
         max_items: usize,
@@ -2307,17 +2312,11 @@ impl TuiApp {
             .commit_request_history_item(item, block, first_user_message)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn session_truncate_from(&mut self, index: usize) -> Result<(), String> {
         self.conversation
             .truncate_history(index, self.active_context_token_identity())?;
         self.sync_task_label_from_session();
         Ok(())
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn session_checkpoint(&self) -> Option<&smelt_core::ContextCheckpoint> {
-        self.conversation.session().checkpoint.as_ref()
     }
 
     pub(crate) fn session_set_checkpoint(
@@ -2386,8 +2385,7 @@ impl TuiApp {
         let metadata = self.runtime_session_metadata();
         match self.conversation.retry_blocked_persistence(metadata) {
             Ok(crate::app::conversation::SaveStatus::Unchanged) => false,
-            Ok(crate::app::conversation::SaveStatus::DeferredHydration)
-            | Ok(crate::app::conversation::SaveStatus::DeferredStartup) => {
+            Ok(crate::app::conversation::SaveStatus::DeferredStartup) => {
                 self.pending_session_save = true;
                 self.request_urgent_render();
                 true
@@ -2408,8 +2406,7 @@ impl TuiApp {
             Ok(crate::app::conversation::SaveStatus::Unchanged) => {
                 smelt_perf::perf::record_value("session:save:skipped_unchanged", 1);
             }
-            Ok(crate::app::conversation::SaveStatus::DeferredHydration)
-            | Ok(crate::app::conversation::SaveStatus::DeferredStartup) => {
+            Ok(crate::app::conversation::SaveStatus::DeferredStartup) => {
                 self.pending_session_save = true;
                 self.request_urgent_render();
             }
@@ -2520,30 +2517,30 @@ impl TuiApp {
         }
     }
 
-    fn suppress_duplicate_carried_tail_before(&mut self, index: usize) -> usize {
-        let (prev_id, next_id) = {
-            let history = self.conversation.transcript().history();
-            if index == 0 || index >= history.order.len() {
-                return index;
-            }
-            (history.order[index - 1], history.order[index])
+    /// Removes the unoriginated block of the record before `record` when it
+    /// repeats the block of `record`, and returns the record index where a
+    /// checkpoint marker for `record` goes.
+    fn suppress_duplicate_carried_tail_before(&mut self, record: usize) -> usize {
+        let history = self.conversation.transcript().history();
+        let Some(prev_record) = record.checked_sub(1) else {
+            return record;
         };
-        let ids = [prev_id, next_id];
-        let Some(duplicate) =
-            self.conversation
-                .with_pinned_transcript_blocks(&ids, |history| {
-                    match (history.block(prev_id), history.block(next_id)) {
-                        (Some(prev), Some(next)) => checkpoint_suffix_blocks_match(prev, next),
-                        _ => false,
-                    }
-                })
-        else {
-            return index;
+        let (Some(prev_id), Some(next_id)) = (
+            history.block_at_record(prev_record),
+            history.block_at_record(record),
+        ) else {
+            return record;
         };
-        if duplicate && self.conversation.remove_unoriginated_block(index - 1) {
-            return index - 1;
+        let duplicate = history.block_origin(prev_id).is_none()
+            && match (history.block(prev_id), history.block(next_id)) {
+                (Some(prev), Some(next)) => checkpoint_suffix_blocks_match(prev, next),
+                _ => false,
+            };
+        if !duplicate {
+            return record;
         }
-        index
+        self.conversation.remove_transcript_block(prev_id);
+        prev_record
     }
 
     fn refresh_compaction_marker(&mut self) {
@@ -2566,14 +2563,14 @@ impl TuiApp {
         };
         let lua = self.lua.execution();
         let kept = crate::lua::scope_app(self, || kept_history_items(&kept_items, &lua));
-        let index = match transcript_index_for_checkpoint(
+        let record = match transcript_record_for_checkpoint(
             self.conversation.transcript().history(),
             &self.conversation.session().history,
             self.conversation.history_len(),
             history_index,
             |range| self.conversation.history_range(range),
         ) {
-            Ok(index) => index,
+            Ok(record) => record,
             Err(err) => {
                 self.notify_session_error_sticky(format!(
                     "failed to read canonical session history: {err}"
@@ -2581,9 +2578,9 @@ impl TuiApp {
                 return;
             }
         };
-        let index = self.suppress_duplicate_carried_tail_before(index);
+        let record = self.suppress_duplicate_carried_tail_before(record);
         self.conversation.insert_checkpoint_marker(
-            index,
+            record,
             history_index,
             Block::Compacted { summary, kept },
         );
@@ -2688,7 +2685,9 @@ impl TuiApp {
             .items
     }
 
-    fn loaded_transcript_rewind_block(&self, history_idx: usize) -> Option<usize> {
+    /// The record of the resident block that starts history item
+    /// `history_idx`, when the records before it are resident too.
+    fn loaded_transcript_rewind_record(&self, history_idx: usize) -> Option<usize> {
         let transcript = self.conversation.transcript().history();
         transcript
             .first_block_index_for_history_origin_at_or_after(history_idx)
@@ -2700,6 +2699,7 @@ impl TuiApp {
                         .transcript()
                         .has_unloaded_records_before_block(*block_idx)
             })
+            .map(|block_idx| transcript.record_index_for_order_index(block_idx))
     }
 
     fn prepare_rewind(&self, history_idx: usize) -> Result<RewindPreparation, String> {
@@ -2756,8 +2756,8 @@ impl TuiApp {
         // Stored targets rebuild the prefix, independent of the current loaded window.
         let transcript = input
             .as_ref()
-            .and_then(|_| self.loaded_transcript_rewind_block(history_idx))
-            .map(TranscriptRewindTarget::LoadedBlock);
+            .and_then(|_| self.loaded_transcript_rewind_record(history_idx))
+            .map(TranscriptRewindTarget::LoadedRecord);
         match (input, transcript, mode, user_turn_count) {
             (
                 Some(input),
@@ -2810,8 +2810,51 @@ impl TuiApp {
         };
         self.cancel_pending_rewind();
         let busy = self.busy_stack.push_token("preparing rewind".into());
+        self.pending_rewind = Some(PendingRewind {
+            stage: RewindStage::Settling(Box::new(request)),
+            history_idx,
+            busy,
+            session_id: self.conversation.session().id.clone(),
+            history: self.history_stamp(),
+            cancel_generation: self.conversation.cancel_generation(),
+            prompt_id: self.prompt_buf().id(),
+            prompt_tick: self.prompt_buf().source_tick(),
+            restore_vim_insert,
+        });
+        self.poll_pending_rewind();
+        self.request_urgent_render();
+    }
+
+    /// Starts the read of a settling rewind once the store's records line up
+    /// with memory.
+    pub(super) fn poll_pending_rewind(&mut self) {
+        let Some(pending) = self
+            .pending_rewind
+            .as_ref()
+            .filter(|pending| matches!(pending.stage, RewindStage::Settling(_)))
+        else {
+            return;
+        };
+        if !self.pending_rewind_is_current(pending) {
+            self.cancel_pending_rewind();
+            return;
+        }
+        if self.conversation.automatic_save_blocked() {
+            self.cancel_pending_rewind();
+            self.notify_session_error_sticky(
+                "cannot rewind session: transcript changes failed to save".into(),
+            );
+            return;
+        }
+        let Some(layout) = self.conversation.transcript().history().stored_layout() else {
+            return;
+        };
+        let mut pending = self.pending_rewind.take().expect("settling rewind");
+        let RewindStage::Settling(request) = pending.stage else {
+            unreachable!("only a settling rewind starts its read");
+        };
         let events = self.platform.app_event_sender();
-        let request_id = match self.rewind_operations.request(move |token| {
+        let started = self.rewind_operations.request(move |token| {
             let outcome = request.prepare(&|| token.cancelled());
             if token.cancelled() {
                 return;
@@ -2822,25 +2865,27 @@ impl TuiApp {
                     outcome,
                 },
             )));
-        }) {
-            Ok(request_id) => request_id,
-            Err(error) => {
-                busy.release();
-                self.notify_session_error_sticky(error);
-                return;
-            }
-        };
-        self.pending_rewind = Some(PendingRewind {
-            request_id,
-            busy,
-            session_id: self.conversation.session().id.clone(),
-            history: self.history_stamp(),
-            cancel_generation: self.conversation.cancel_generation(),
-            prompt_id: self.prompt_buf().id(),
-            prompt_tick: self.prompt_buf().source_tick(),
-            restore_vim_insert,
         });
-        self.request_urgent_render();
+        match started {
+            Ok(request_id) => {
+                pending.stage = RewindStage::Reading { request_id, layout };
+                self.pending_rewind = Some(pending);
+            }
+            Err(error) => {
+                pending.busy.release();
+                self.notify_session_error_sticky(error);
+            }
+        }
+    }
+
+    fn pending_rewind_is_current(&self, pending: &PendingRewind) -> bool {
+        pending.busy.is_active()
+            && pending.session_id == self.conversation.session().id
+            && pending.history == self.history_stamp()
+            && pending.cancel_generation == self.conversation.cancel_generation()
+            && pending.prompt_id == self.prompt_buf().id()
+            && pending.prompt_tick == self.prompt_buf().source_tick()
+            && !self.turn_lifecycle_is_active()
     }
 
     pub(super) fn history_stamp(&self) -> HistoryStamp {
@@ -2861,24 +2906,24 @@ impl TuiApp {
     }
 
     pub(super) fn handle_rewind_worker_result(&mut self, result: RewindWorkerResult) {
-        if self
-            .pending_rewind
-            .as_ref()
-            .is_none_or(|pending| pending.request_id != result.request_id)
-        {
-            return;
-        }
+        let layout = match self.pending_rewind.as_ref().map(|pending| &pending.stage) {
+            Some(RewindStage::Reading { request_id, layout })
+                if *request_id == result.request_id =>
+            {
+                *layout
+            }
+            _ => return,
+        };
         let pending = self.pending_rewind.take().expect("matching rewind request");
-        let current = pending.busy.is_active()
-            && pending.session_id == self.conversation.session().id
-            && pending.history == self.history_stamp()
-            && pending.cancel_generation == self.conversation.cancel_generation()
-            && pending.prompt_id == self.prompt_buf().id()
-            && pending.prompt_tick == self.prompt_buf().source_tick()
-            && !self.turn_lifecycle_is_active();
+        let current = self.pending_rewind_is_current(&pending);
         pending.busy.release();
         self.request_urgent_render();
         if !current {
+            return;
+        }
+        // Records moved while the store was read: read again.
+        if self.conversation.transcript().history().stored_layout() != Some(layout) {
+            self.request_rewind(pending.history_idx, pending.restore_vim_insert);
             return;
         }
         match result.outcome {
@@ -2937,13 +2982,12 @@ impl TuiApp {
             .is_some_and(|checkpoint| checkpoint.first_live_index == history_idx);
         self.rewind_session_history_to(history_idx, user_turn_count, keep_checkpoint_at_boundary);
         match transcript {
-            TranscriptRewindTarget::LoadedBlock(block_idx) => self.truncate_to(block_idx),
-            TranscriptRewindTarget::StoredPrefix {
-                transcript,
-                record_count,
-            } => self
-                .conversation
-                .install_rewind_prefix(*transcript, record_count),
+            TranscriptRewindTarget::LoadedRecord(record) => {
+                self.truncate_transcript_records(record)
+            }
+            TranscriptRewindTarget::StoredPrefix(transcript) => {
+                self.conversation.install_rewind_prefix(*transcript)
+            }
         }
         // Output still streaming, such as a reply Claude Code started on its
         // own, belongs to the discarded tail.
@@ -3243,7 +3287,7 @@ mod checkpoint_tests {
 
         let history = app.tui.conversation.transcript().history();
         let visible_text = history
-            .order
+            .window()
             .iter()
             .filter_map(|id| match history.block(*id) {
                 Some(Block::User { text, .. }) => Some(text.clone()),
@@ -3958,6 +4002,45 @@ mod checkpoint_tests {
         assert!(!app.tui.busy_stack.is_busy());
     }
 
+    #[test]
+    fn stored_rewind_reads_once_record_shifts_are_durable() {
+        let mut app = compacted_saved_session_app(128);
+        let id = app.session_id();
+        assert!(app.load_session_by_id(&id));
+        app.ensure_writer_ready();
+        let release = app.pause_persistence();
+        let records = app.tui.conversation.transcript().history().record_count();
+        app.tui.truncate_transcript_records(records - 1);
+        app.save_session();
+        assert_eq!(
+            app.tui.conversation.transcript().history().stored_layout(),
+            None
+        );
+
+        app.rewind_to_history_index(Some(50), false);
+        assert!(matches!(
+            app.tui
+                .pending_rewind
+                .as_ref()
+                .map(|pending| &pending.stage),
+            Some(RewindStage::Settling(_))
+        ));
+        app.tui.drain_persist_reports();
+        assert!(matches!(
+            app.tui
+                .pending_rewind
+                .as_ref()
+                .map(|pending| &pending.stage),
+            Some(RewindStage::Settling(_))
+        ));
+
+        release.send(()).unwrap();
+        app.wait_for_rewind();
+        assert_eq!(app.session_message_count(), 50);
+        assert_eq!(app.prompt_source(), "old user 50");
+        assert!(!app.tui.busy_stack.is_busy());
+    }
+
     fn take_rewind_result(app: &mut crate::app::test_harness::TestApp) -> RewindWorkerResult {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -4080,7 +4163,7 @@ mod checkpoint_tests {
         let retained_origins = {
             let transcript = app.tui.conversation.transcript().history();
             transcript
-                .order
+                .window()
                 .iter()
                 .filter_map(|id| transcript.block_origin(*id))
                 .collect::<Vec<_>>()
@@ -4170,7 +4253,7 @@ mod checkpoint_tests {
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .any(|id| {
                 app.tui
@@ -4625,7 +4708,7 @@ mod checkpoint_tests {
         app.restore_screen();
 
         let history = app.tui.conversation.transcript().history();
-        let id = history.order[0];
+        let id = history.window()[0];
         assert!(matches!(
             history.block(id),
             Some(Block::User {
@@ -4651,7 +4734,7 @@ mod checkpoint_tests {
         app.restore_screen();
 
         let history = app.tui.conversation.transcript().history();
-        let id = history.order[0];
+        let id = history.window()[0];
         assert!(matches!(
             history.block(id),
             Some(Block::Delivery { text, .. }) if text == note
@@ -4669,7 +4752,7 @@ mod checkpoint_tests {
         app.restore_screen();
 
         let history = app.tui.conversation.transcript().history();
-        let id = history.order[0];
+        let id = history.window()[0];
         assert!(matches!(history.block(id), Some(Block::Mode { .. })));
     }
 
@@ -4694,7 +4777,7 @@ mod checkpoint_tests {
 
         let history = app.tui.conversation.transcript().history();
         assert!(history
-            .order
+            .window()
             .iter()
             .any(|id| matches!(history.block(*id), Some(Block::Mode { text, .. }) if text == "now in write mode")));
     }
@@ -4750,7 +4833,13 @@ mod checkpoint_tests {
             assistant("recent reply"),
         ]);
         app.restore_screen();
-        let before = app.tui.conversation.transcript().history().order.clone();
+        let before = app
+            .tui
+            .conversation
+            .transcript()
+            .history()
+            .window()
+            .to_vec();
 
         let installed =
             app.tui
@@ -4770,13 +4859,13 @@ mod checkpoint_tests {
         assert_eq!(usage.context_tokens, Some(0));
         assert_eq!(usage.prompt_tokens, Some(0));
         let history = app.tui.conversation.transcript().history();
-        assert_eq!(history.order.len(), before.len() + 1);
-        assert_eq!(history.order[0], before[0]);
-        assert_eq!(history.order[1], before[1]);
-        assert_eq!(history.order[2], before[2]);
-        assert_eq!(history.order[3], before[3]);
+        assert_eq!(history.window().len(), before.len() + 1);
+        assert_eq!(history.window()[0], before[0]);
+        assert_eq!(history.window()[1], before[1]);
+        assert_eq!(history.window()[2], before[2]);
+        assert_eq!(history.window()[3], before[3]);
         assert!(matches!(
-            history.block(history.order[4]),
+            history.block(history.window()[4]),
             Some(Block::Compacted { summary, .. }) if summary == "summary"
         ));
     }
@@ -4812,7 +4901,7 @@ mod checkpoint_tests {
         assert!(installed);
         let history = app.tui.conversation.transcript().history();
         let markers: Vec<_> = history
-            .order
+            .window()
             .iter()
             .enumerate()
             .filter_map(|(idx, id)| match history.block(*id) {
@@ -4863,7 +4952,7 @@ mod checkpoint_tests {
         assert!(installed);
         let history = app.tui.conversation.transcript().history();
         assert!(matches!(
-            history.block(history.order[4]),
+            history.block(history.window()[4]),
             Some(Block::Compacted { summary, .. }) if summary == "summary"
         ));
     }
@@ -4894,12 +4983,12 @@ mod checkpoint_tests {
 
         let history = app.tui.conversation.transcript().history();
         assert_eq!(index, 1);
-        assert_eq!(history.order.len(), 2);
+        assert_eq!(history.window().len(), 2);
         assert!(
-            matches!(history.block(history.order[0]), Some(Block::Text { content }) if content == "old")
+            matches!(history.block(history.window()[0]), Some(Block::Text { content }) if content == "old")
         );
         assert!(
-            matches!(history.block(history.order[1]), Some(Block::Text { content }) if content == "recent")
+            matches!(history.block(history.window()[1]), Some(Block::Text { content }) if content == "recent")
         );
     }
 
@@ -4948,11 +5037,11 @@ mod checkpoint_tests {
         assert!(installed);
         let history = app.tui.conversation.transcript().history();
         assert!(matches!(
-            history.block(history.order[5]),
+            history.block(history.window()[5]),
             Some(Block::Text { content }) if content == "live recent reply"
         ));
         assert!(matches!(
-            history.block(history.order[6]),
+            history.block(history.window()[6]),
             Some(Block::Compacted { summary, .. }) if summary == "summary"
         ));
     }
@@ -4988,7 +5077,7 @@ mod checkpoint_tests {
         assert!(installed);
         let history = app.tui.conversation.transcript().history();
         let summaries: Vec<_> = history
-            .order
+            .window()
             .iter()
             .filter_map(|id| match history.block(*id) {
                 Some(Block::Compacted { summary, .. }) => Some(summary.as_str()),
@@ -5215,7 +5304,7 @@ mod checkpoint_tests {
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .copied()
             .find(|id| {
@@ -5233,7 +5322,7 @@ mod checkpoint_tests {
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .copied()
             .find(|id| {
@@ -5264,30 +5353,16 @@ mod checkpoint_tests {
             .tui
             .conversation
             .activate_transcript_search_record_window(100, target_id.get(), 32));
-        let request = app
+        assert!(app
             .tui
             .conversation
-            .take_pending_transcript_hydration_request()
-            .expect("target record hydration request");
-        let result = crate::app::transcript_hydration::execute_hydration_request_for_test(request)
-            .expect("target record hydration result");
-        app.tui
-            .conversation
-            .install_transcript_hydration_result(result);
-        app.tui
-            .conversation
-            .set_transcript_memory_budget_for_harness(
-                crate::app::transcript::TranscriptMemoryBudget {
-                    hydrated_blocks: 1,
-                    ..Default::default()
-                },
-            );
-        assert!(!app
+            .service_pending_transcript_window_load_for_test());
+        assert!(app
             .tui
             .conversation
             .transcript()
             .history()
-            .is_materialized(target_id));
+            .contains(target_id));
         let release_commit = app.pause_persistence();
         app.rewind_to_history_index(Some(TARGET_HISTORY_INDEX), false);
         app.render_silent();
@@ -5297,7 +5372,7 @@ mod checkpoint_tests {
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .filter_map(|id| {
                 app.tui

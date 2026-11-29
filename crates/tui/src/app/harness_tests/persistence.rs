@@ -13,7 +13,9 @@ fn commit_session_fixture(
     records: Vec<smelt_store::StoredTranscriptBlock>,
 ) -> smelt_store::StoreHead {
     let mut commit = smelt_core::session::full_commit(session).unwrap();
-    commit.transcript = Some(smelt_store::TranscriptRecordSuffix { start: 0, records });
+    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+        0, records,
+    ));
     app.tui
         .core
         .sessions
@@ -425,7 +427,7 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
         .conversation
         .transcript()
         .history()
-        .last_block_id()
+        .last_transcript_block_id()
         .unwrap();
     assert!(!app
         .tui
@@ -448,7 +450,11 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
     release.send(()).unwrap();
     app.wait_for_turn_dispatch();
     assert_eq!(
-        app.tui.conversation.transcript().history().last_block_id(),
+        app.tui
+            .conversation
+            .transcript()
+            .history()
+            .last_transcript_block_id(),
         Some(block_id)
     );
     assert!(app
@@ -590,7 +596,7 @@ fn forced_queued_submission_starts_while_the_writer_is_paused() {
     app.press(KeyCode::Enter);
     let frame = app.render_to_frame().text();
     let history = app.tui.conversation.transcript().history();
-    let visible = history.order.iter().filter_map(|id| history.block(*id)).any(|block| {
+    let visible = history.window().iter().filter_map(|id| history.block(*id)).any(|block| {
         matches!(block, smelt_core::Block::User { text, .. } if text == "forced replacement")
     });
     let queued = app.state().queued_inputs.len();
@@ -922,7 +928,7 @@ fn user_timestamp_survives_submission_save_resume_and_history_rebuild() {
             }
         )));
         let rebuilt = crate::app::history::build_transcript_from_session(&app.tui.lua, &saved);
-        assert!(rebuilt.history.order.iter().any(|id| matches!(
+        assert!(rebuilt.history.window().iter().any(|id| matches!(
             rebuilt.history.block(*id),
             Some(Block::User {
                 sent_at_ms: Some(SENT_AT_MS),
@@ -941,7 +947,7 @@ fn user_timestamp_survives_submission_save_resume_and_history_rebuild() {
     resumed.load_session_by_id(&session_id);
     resumed.render_silent();
     let history = resumed.tui.conversation.transcript().history();
-    assert!(history.order.iter().any(|id| matches!(
+    assert!(history.window().iter().any(|id| matches!(
         history.block(*id),
         Some(Block::User {
             sent_at_ms: Some(SENT_AT_MS),
@@ -1016,7 +1022,7 @@ fn record_only_change_is_saved_once() {
 }
 
 #[test]
-fn reasoning_summary_event_merges_durably_compacted_tail() {
+fn reasoning_summary_event_merges_into_the_saved_tail() {
     let guard = test_home_guard();
     let mut app = TestApp::builder().build_with_test_home_guard(&guard);
     app.start_turn(42);
@@ -1028,16 +1034,10 @@ fn reasoning_summary_event_merges_durably_compacted_tail() {
     }));
     app.save_session_and_flush();
 
-    app.drain_transcript_compaction_for_harness();
-    let (len, original_id, materialized) = app
+    let (len, original_id) = app
         .transcript_tail_state_for_harness()
-        .expect("compacted reasoning summary");
+        .expect("saved reasoning summary");
     assert_eq!(len, 1);
-    assert!(!materialized);
-    app.set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 1,
-        ..Default::default()
-    });
 
     app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartFinished {
         id: "summary-2".into(),
@@ -1048,14 +1048,14 @@ fn reasoning_summary_event_merges_durably_compacted_tail() {
     app.render_silent();
 
     let (len, id, block) = app
-        .with_pinned_transcript_blocks(&[original_id], |history| {
+        .with_resident_transcript_blocks(&[original_id], |history| {
             (
-                history.len(),
-                history.last_block_id(),
+                history.window().len(),
+                history.last_transcript_block_id(),
                 history.block(original_id).cloned(),
             )
         })
-        .expect("hydrate merged summary");
+        .expect("merged summary stays resident");
     assert_eq!(len, 1);
     assert_eq!(id, Some(original_id));
     assert!(matches!(
@@ -1072,7 +1072,7 @@ fn reasoning_summary_event_merges_durably_compacted_tail() {
 }
 
 #[test]
-fn compacted_record_suffix_stays_saveable_after_inserting_a_prefix() {
+fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
     const RECORD_COUNT: usize = 600;
 
     let guard = test_home_guard();
@@ -1088,50 +1088,24 @@ fn compacted_record_suffix_stays_saveable_after_inserting_a_prefix() {
     };
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.load_session_by_id(&session_id);
-    let initial_record_start = {
-        let history = app.conversation_probe().transcript().history();
-        let first = history.order.first().copied().expect("loaded tail");
-        history.stored_ref(first).unwrap().record_index
-    };
-    assert!(
-        initial_record_start > 0,
-        "test requires a sparse tail with a non-zero record base"
-    );
-    assert!(app
+    let window_start = app
         .conversation_probe()
         .transcript()
         .history()
-        .order
-        .iter()
-        .all(|id| !app
-            .conversation_probe()
-            .transcript()
-            .history()
-            .is_materialized(*id)));
-    app.set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 1,
-        ..Default::default()
-    });
+        .window_start();
+    assert!(
+        window_start > 0,
+        "test requires a resumed window that starts after record 0"
+    );
 
     app.insert_transcript_checkpoint_for_harness(
-        0,
+        window_start,
         0,
         Block::Text {
             content: "inserted prefix".into(),
         },
     );
     app.save_session();
-    assert!(app
-        .conversation_probe()
-        .transcript()
-        .history()
-        .order
-        .iter()
-        .any(|id| !app
-            .conversation_probe()
-            .transcript()
-            .history()
-            .is_materialized(*id)));
     app.render_silent();
     app.flush_persist();
     assert!(
@@ -1139,53 +1113,14 @@ fn compacted_record_suffix_stays_saveable_after_inserting_a_prefix() {
         "shifted record save was not acknowledged: {:?}",
         app.overlays_probe().notification()
     );
+    assert!(
+        !has_sticky_session_save_failure(&app, &session_id),
+        "shifted record save failed: {:?}",
+        app.overlays_probe().notification()
+    );
     assert_eq!(
         app.conversation_probe().transcript().record_total_count(),
         Some(RECORD_COUNT + 1)
-    );
-    app.drain_transcript_compaction_for_harness();
-    let inserted_id = app.conversation_probe().transcript().history().order[0];
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .stored_ref(inserted_id)
-            .expect("inserted record compacted")
-            .record_index,
-        initial_record_start,
-        "compaction lost the sparse tail's global record base"
-    );
-    app.require_transcript_record_resave_from_for_harness(0);
-    app.set_fast_mode(true);
-    app.save_session();
-    app.render_silent();
-    app.flush_persist();
-
-    assert_eq!(
-        app.conversation_probe()
-            .transcript()
-            .history()
-            .record_dirty_from(),
-        None
-    );
-    assert!(
-        !app.session_document_has_unflushed_work(),
-        "rewritten compacted record suffix remained dirty: {:?}",
-        app.overlays_probe().notification()
-    );
-    assert!(
-        !has_sticky_session_save_failure(&app, &session_id),
-        "rewritten compacted record suffix failed to save: {:?}",
-        app.overlays_probe().notification()
-    );
-    assert!(
-        app.overlays_probe()
-            .notification()
-            .is_none_or(|notification| !notification
-                .summary
-                .contains("hydrate canonical transcript record suffix")),
-        "record retry used stale persisted indices: {:?}",
-        app.overlays_probe().notification()
     );
 
     let reader = session_reader(&session_id);
@@ -1199,51 +1134,30 @@ fn compacted_record_suffix_stays_saveable_after_inserting_a_prefix() {
     let mut expected_previews = (0..RECORD_COUNT)
         .map(|index| format!("record {index}"))
         .collect::<Vec<_>>();
-    expected_previews.insert(initial_record_start, "inserted prefix".into());
+    expected_previews.insert(window_start, "inserted prefix".into());
     assert_eq!(durable_previews, expected_previews);
     drop(app);
 
     let mut reloaded = TestApp::builder().build_without_test_home_reset(&guard);
     reloaded.load_session_by_id(&session_id);
-    let ids = reloaded
-        .conversation_probe()
-        .transcript()
-        .history()
-        .order
-        .clone();
-    for id in ids.iter().copied() {
-        let record_index = reloaded
-            .conversation_probe()
-            .transcript()
-            .history()
-            .stored_ref(id)
-            .unwrap()
-            .record_index;
-        assert!(record_index < durable_previews.len());
-    }
-    assert!(reloaded
-        .with_pinned_transcript_blocks(&ids, |_| ())
-        .is_none());
     reloaded.render_silent();
-    let reloaded_rows = reloaded
-        .with_pinned_transcript_blocks(&ids, |history| {
-            ids.iter()
-                .map(|id| {
-                    let stored = history.stored_ref(*id).unwrap();
-                    (history.raw_text(*id).unwrap(), stored.record_index)
-                })
-                .collect::<Vec<_>>()
+    let history = reloaded.conversation_probe().transcript().history();
+    let reloaded_rows = history
+        .window()
+        .iter()
+        .map(|id| {
+            (
+                history.raw_text(*id).unwrap(),
+                history
+                    .record_index(*id)
+                    .expect("resumed block has a record"),
+            )
         })
-        .expect("hydrate reloaded record tail");
-    let reloaded_text = reloaded_rows
-        .iter()
-        .map(|(text, _)| text.clone())
         .collect::<Vec<_>>();
-    let reloaded_expected = reloaded_rows
-        .iter()
-        .map(|(_, record_index)| durable_previews[*record_index].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(reloaded_text, reloaded_expected);
+    assert!(!reloaded_rows.is_empty());
+    for (text, record_index) in reloaded_rows {
+        assert_eq!(text, durable_previews[record_index]);
+    }
 }
 
 #[test]
@@ -1268,7 +1182,7 @@ fn record_resave_preserves_semantic_history_links() {
     );
     assert!(!has_sticky_session_save_failure(&app, &session_id));
 
-    app.require_transcript_record_resave_from_for_harness(0);
+    app.require_full_transcript_record_rewrite_for_harness();
     app.save_session_and_flush();
 
     assert!(
@@ -1879,86 +1793,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
 }
 
 #[test]
-fn transcript_save_preparation_failure_blocks_retry_loop_and_session_replacement() {
-    const RECORD_COUNT: usize = 600;
-
-    let guard = test_home_guard();
-    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
-    for index in 0..RECORD_COUNT {
-        app.push_transcript_block(Block::Text {
-            content: format!("persisted record {index}").into(),
-        });
-    }
-    app.save_session_and_flush();
-    app.drain_transcript_compaction_for_harness();
-    app.set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 1,
-        ..Default::default()
-    });
-    app.render_silent();
-
-    let session_id = app.session_snapshot().id.clone();
-    let sessions = smelt_core::session::storage();
-    app.require_transcript_record_resave_from_for_harness(0);
-    app.set_fast_mode(true);
-    app.set_transcript_store_for_harness(Some(sessions.address("0".repeat(32))));
-
-    app.save_session();
-    app.render_silent();
-
-    assert!(app.session_document_has_unflushed_work());
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification
-                .summary
-                .contains("hydrate canonical transcript record suffix")
-        }));
-    assert!(matches!(
-        app.flush_persist(),
-        crate::persist::PersistenceFlushOutcome::Failed(cause)
-            if cause.message.contains("hydrate canonical transcript record suffix")
-    ));
-
-    app.set_transcript_store_for_harness(Some(sessions.address(session_id.clone())));
-    assert!(
-        !app.load_session_by_id(&session_id),
-        "loading must report that destination activation was refused"
-    );
-    assert_eq!(app.session_snapshot().id, session_id);
-    app.reset_session();
-    assert_eq!(
-        app.session_snapshot().id,
-        session_id,
-        "a blocked save must prevent session replacement"
-    );
-    for _ in 0..3 {
-        app.render_normal_to(&mut std::io::sink());
-    }
-    assert!(
-        app.session_document_has_unflushed_work(),
-        "automatic frames retried a blocked save"
-    );
-
-    assert!(retry_persistence_via_lua(&mut app));
-    app.render_silent();
-    app.flush_persist();
-    assert!(!app.session_document_has_unflushed_work());
-    assert!(!has_sticky_session_save_failure(&app, &session_id));
-    assert_eq!(
-        session_reader(&session_id)
-            .state()
-            .unwrap()
-            .head
-            .transcript_record_count
-            .get(),
-        RECORD_COUNT as u64
-    );
-}
-
-#[test]
-fn current_compacted_read_only_session_forks_without_hydrating_or_cloning_history() {
+fn current_compacted_read_only_session_forks_without_loading_or_cloning_history() {
     const ROW_COUNT: usize = 700;
 
     let guard = test_home_guard();
@@ -1980,11 +1815,6 @@ fn current_compacted_read_only_session_forks_without_hydrating_or_cloning_histor
             outcome => panic!("large fork fixture persistence failed: {outcome:?}"),
         }
     }
-    app.drain_transcript_compaction_for_harness();
-    app.set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 1,
-        ..Default::default()
-    });
     app.render_silent();
 
     let source_id = app.session_snapshot().id.clone();
@@ -1999,7 +1829,7 @@ fn current_compacted_read_only_session_forks_without_hydrating_or_cloning_histor
         app.conversation_probe()
             .transcript()
             .memory_snapshot()
-            .hydrated_blocks
+            .resident_blocks
             < source_records.len()
     );
 
@@ -2090,19 +1920,13 @@ fn large_sparse_fork_preserves_every_canonical_history_and_record_row() {
 
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     assert!(resumed.load_session_by_id(&session_id));
-    resumed.set_transcript_memory_budget_for_harness(
-        crate::app::transcript::TranscriptMemoryBudget {
-            hydrated_blocks: 1,
-            ..Default::default()
-        },
-    );
     resumed.render_silent();
     assert!(
         resumed
             .conversation_probe()
             .transcript()
             .memory_snapshot()
-            .hydrated_blocks
+            .resident_blocks
             < source_records.len()
     );
 
@@ -2403,24 +2227,23 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
     fn compaction_positions(app: &mut TestApp) -> Vec<(String, Option<usize>)> {
         let ids = {
             let history = app.conversation_probe().transcript().history();
-            (0..history.len())
+            (0..history.window().len())
                 .filter_map(|block_index| {
                     let id = history.block_id_at(block_index)?;
                     (history.block_kind(id) == Some("compacted")).then_some(id)
                 })
                 .collect::<Vec<_>>()
         };
-        if app.with_pinned_transcript_blocks(&ids, |_| ()).is_none() {
+        if app.with_resident_transcript_blocks(&ids, |_| ()).is_none() {
             app.render_silent();
         }
-        app.with_pinned_transcript_blocks(&ids, |history| {
+        app.with_resident_transcript_blocks(&ids, |history| {
             ids.iter()
                 .map(|id| {
-                    let Block::Compacted { summary, .. } = history
-                        .block(*id)
-                        .expect("pinned compaction block is hydrated")
+                    let Block::Compacted { summary, .. } =
+                        history.block(*id).expect("compaction block is resident")
                     else {
-                        panic!("compaction id changed kind after hydration");
+                        panic!("compaction id changed kind after loading");
                     };
                     let history_index = match history.block_origin(*id) {
                         Some(smelt_core::BlockOrigin::Checkpoint { history_index }) => {
@@ -2432,7 +2255,7 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
                 })
                 .collect()
         })
-        .expect("compaction blocks hydrate from the session store")
+        .expect("compaction blocks load from the session store")
     }
 
     let guard = test_home_guard();
@@ -2485,7 +2308,7 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
         let rebuilt = crate::app::history::build_transcript_from_session(&lua, &loaded);
         let rebuilt_positions = rebuilt
             .history
-            .order
+            .window()
             .iter()
             .filter_map(|id| {
                 let Block::Compacted { summary, .. } = rebuilt.history.block(*id)? else {
@@ -3675,7 +3498,7 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
 async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     fn compacted_marker_count(app: &TestApp) -> usize {
         let history = app.conversation_probe().transcript().history();
-        (0..history.len())
+        (0..history.window().len())
             .filter(|index| {
                 history
                     .block_id_at(*index)
@@ -3847,7 +3670,7 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
 
     fn compacted_marker_index(app: &TestApp) -> Option<usize> {
         let history = app.conversation_probe().transcript().history();
-        (0..history.len()).find(|index| {
+        (0..history.window().len()).find(|index| {
             history
                 .block_id_at(*index)
                 .and_then(|id| history.block_kind(id))
@@ -3897,7 +3720,12 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
     let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
     resumed.load_session_by_id(&session_id);
     assert!(resumed.tui.conversation.session().history.is_empty());
-    let initial_loaded_len = resumed.conversation_probe().transcript().history().len();
+    let initial_loaded_len = resumed
+        .conversation_probe()
+        .transcript()
+        .history()
+        .window()
+        .len();
     assert!(
         initial_loaded_len < HISTORY_LEN,
         "test requires a bounded sparse transcript tail"
@@ -3913,7 +3741,12 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
     let marker_index = compacted_marker_index(&resumed).expect("live compacted marker");
     assert_eq!(
         marker_index + 1,
-        resumed.conversation_probe().transcript().history().len(),
+        resumed
+            .conversation_probe()
+            .transcript()
+            .history()
+            .window()
+            .len(),
         "completed marker should remain at the transcript tail"
     );
     resumed.save_session_and_flush();
@@ -3941,7 +3774,12 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
     let marker_index = compacted_marker_index(&reloaded).expect("resumed compacted marker");
     assert_eq!(
         marker_index + 1,
-        reloaded.conversation_probe().transcript().history().len(),
+        reloaded
+            .conversation_probe()
+            .transcript()
+            .history()
+            .window()
+            .len(),
         "resumed marker should remain at its completion position"
     );
     assert!(reloaded.run_lua("smelt.transcript.fold_kind('compacted', 'open')"));
@@ -3999,20 +3837,8 @@ fn live_rewind_below_checkpoint_then_next_append_saves_without_bad_checkpoint() 
     assert!(resumed.session_snapshot().checkpoint.is_none());
 
     resumed.session_append_history(HistoryItem::user(Content::text("new after rewind")));
-    resumed.save_session();
-    let hydration_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while resumed.tui.pending_session_save {
-        assert!(
-            std::time::Instant::now() < hydration_deadline,
-            "transcript record hydration did not complete"
-        );
-        resumed.render_silent();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(matches!(
-        resumed.flush_persist(),
-        crate::persist::PersistenceFlushOutcome::Durable
-    ));
+    resumed.save_session_and_flush();
+    assert!(!resumed.tui.pending_session_save);
 
     assert!(
         resumed.overlays_probe().notification().is_none(),
@@ -4080,7 +3906,7 @@ fn repeated_read_only_resumes_do_not_modify_writer_session() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn canonical_history_rebuild_under_memory_budget_saves_and_rehydrates() {
+async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
     const ROWS: usize = 24;
     let guard = test_home_guard();
     let mut app = TestApp::builder().build_with_test_home_guard(&guard);
@@ -4098,10 +3924,6 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_rehydrates() {
     }
     app.save_session_and_flush();
     let session_id = app.session_snapshot().id.clone();
-    app.set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 1,
-        ..Default::default()
-    });
 
     // The engine rewrites the first item with a different kind, so the
     // transcript no longer links to history and rebuilds from scratch.
@@ -4135,13 +3957,13 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_rehydrates() {
         .conversation_probe()
         .transcript()
         .history()
-        .order
-        .clone();
+        .window()
+        .to_vec();
     assert_eq!(order.len(), ROWS);
     for id in &order {
         assert!(
-            app.hydrate_transcript_blocks(&[*id]),
-            "rebuilt block {id:?} cannot be hydrated"
+            app.transcript_blocks_resident(&[*id]),
+            "rebuilt block {id:?} cannot be loaded"
         );
     }
     let loaded = loaded_session(&app, &session_id);

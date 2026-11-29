@@ -33,7 +33,7 @@ impl SearchDirection {
 }
 
 pub(super) enum PendingTranscriptSearch {
-    /// A live search result that waits for hydration. Retrying re-applies it
+    /// A live search result that waits for a window load. Retrying re-applies it
     /// while its generation is still current, so a miss restores the preview.
     Live {
         generation: u64,
@@ -224,7 +224,6 @@ impl TuiApp {
 
     pub(crate) fn clear_search(&mut self) {
         self.pending_transcript_search = None;
-        self.conversation.set_transcript_search_hydration_pin(None);
         let Some(session) = self.overlays.take_search_session() else {
             return;
         };
@@ -294,8 +293,8 @@ impl TuiApp {
                 transcript.anchor,
             )
             .map_or(original.scroll_top, |row| {
-                // Hydration since the search began shifts rows by as much as
-                // it shifted the origin's.
+                // Window loads since the search began shift rows by as much
+                // as they shifted the origin's.
                 (original.scroll_top.saturating_add(row)).saturating_sub(original.origin.row)
             })
     }
@@ -404,8 +403,12 @@ impl TuiApp {
         }
 
         if !self.conversation.transcript_records_persisted() {
-            // Every record is dirty, so the dirty scan is a complete candidate set.
-            let complete = self.conversation.transcript().history().record_dirty_from() == Some(0);
+            // When no record is saved, the dirty scan is a complete candidate set.
+            let complete = self
+                .conversation
+                .transcript()
+                .history()
+                .every_record_unsaved();
             self.apply_live_transcript_candidates(
                 generation,
                 current_context,
@@ -494,7 +497,7 @@ impl TuiApp {
                 direction,
                 None,
             );
-            deferred = current.is_none() && self.conversation.transcript_hydration_is_pending();
+            deferred = current.is_none() && self.conversation.transcript_window_load_is_pending();
             self.overlays.install_search_session(SearchSession {
                 target: live.target,
                 target_buf: live.target_buf,
@@ -508,14 +511,14 @@ impl TuiApp {
             } else if !deferred {
                 self.restore_search_preview_anchor(live.original);
             }
-        } else if self.conversation.transcript_hydration_is_pending() {
+        } else if self.conversation.transcript_window_load_is_pending() {
             deferred = true;
         } else {
             self.clear_search();
             self.restore_search_preview_anchor(live.original);
         }
         if deferred {
-            // Stay live, so a confirm during hydration waits for this result.
+            // Stay live, so a confirm during a window load waits for this result.
             self.defer_live_transcript_search(generation, retry);
             return;
         }
@@ -628,8 +631,7 @@ impl TuiApp {
         direction: SearchDirection,
         query: String,
     ) {
-        self.conversation
-            .defer_transcript_projection_until_hydrated();
+        self.conversation.drop_pending_transcript_projection();
         self.pending_transcript_search = Some(PendingTranscriptSearch::Submit {
             target,
             direction,
@@ -643,8 +645,7 @@ impl TuiApp {
         generation: u64,
         candidates: SqliteTranscriptCandidateBlocks,
     ) {
-        self.conversation
-            .defer_transcript_projection_until_hydrated();
+        self.conversation.drop_pending_transcript_projection();
         self.pending_transcript_search = Some(PendingTranscriptSearch::Live {
             generation,
             candidates,
@@ -653,8 +654,7 @@ impl TuiApp {
     }
 
     fn defer_transcript_search_repeat(&mut self, target: WinId, reverse: bool) {
-        self.conversation
-            .defer_transcript_projection_until_hydrated();
+        self.conversation.drop_pending_transcript_projection();
         self.pending_transcript_search = Some(PendingTranscriptSearch::Repeat {
             target,
             reverse,
@@ -783,7 +783,7 @@ impl TuiApp {
             return;
         };
         let transcript_target = self.transcript_document_is_attached_to(target);
-        if transcript_target && self.conversation.transcript_hydration_is_pending() {
+        if transcript_target && self.conversation.transcript_window_load_is_pending() {
             self.defer_transcript_search(target, direction, query);
             return;
         }
@@ -794,7 +794,7 @@ impl TuiApp {
             let Some(mut transcript_session) =
                 self.new_transcript_search_session(&query, origin, direction)
             else {
-                if self.conversation.transcript_hydration_is_pending() {
+                if self.conversation.transcript_window_load_is_pending() {
                     self.defer_transcript_search(target, direction, query);
                 } else {
                     self.clear_search();
@@ -809,7 +809,7 @@ impl TuiApp {
                 None,
             );
             let deferred_query = (current.is_none()
-                && self.conversation.transcript_hydration_is_pending())
+                && self.conversation.transcript_window_load_is_pending())
             .then(|| query.clone());
             self.overlays.install_search_session(SearchSession {
                 target,
@@ -925,7 +925,7 @@ impl TuiApp {
                             self.new_transcript_search_session(&query, origin, direction)
                         else {
                             self.overlays.install_search_session(session);
-                            if self.conversation.transcript_hydration_is_pending() {
+                            if self.conversation.transcript_window_load_is_pending() {
                                 self.defer_transcript_search_repeat(target, reverse);
                                 return true;
                             }
@@ -946,14 +946,14 @@ impl TuiApp {
             };
             let Some(matched) = matched else {
                 self.overlays.install_search_session(session);
-                if self.conversation.transcript_hydration_is_pending() {
+                if self.conversation.transcript_window_load_is_pending() {
                     self.defer_transcript_search_repeat(target, reverse);
                     return true;
                 }
                 return false;
             };
             if previous_match == Some(matched)
-                && self.conversation.transcript_hydration_is_pending()
+                && self.conversation.transcript_window_load_is_pending()
             {
                 self.overlays.install_search_session(session);
                 self.defer_transcript_search_repeat(target, reverse);
@@ -1199,7 +1199,6 @@ impl TuiApp {
             Some(projected_match_row.saturating_sub(target_screen_row)),
             Some(hint),
         );
-        self.conversation.set_transcript_search_hydration_pin(None);
     }
 
     fn jump_to_search_range(&mut self, range: DocRange) {

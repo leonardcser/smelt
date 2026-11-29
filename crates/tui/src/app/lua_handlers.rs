@@ -328,7 +328,6 @@ impl TuiApp {
         did_work |= self.try_perform_scheduled_cwd_change();
         did_work |= self.try_perform_scheduled_lua_reload();
         did_work |= self.drain_deferred_layout();
-        did_work |= self.conversation.drain_transcript_compaction_slice();
         did_work
     }
 

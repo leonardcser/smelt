@@ -154,7 +154,7 @@ fun(callback: fun(value: table)?): table
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. In sparse sessions, the no-callback form can return an empty table while background hydration is pending. Pass `callback` to receive the active loaded-window blocks once hydration completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` describes sparse transcript ordering but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.
+Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. While a background window load is pending, the no-callback form can return an empty table. Pass `callback` to receive the loaded window's blocks once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` is the block's position in the whole transcript but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.
 
 ## `smelt.transcript.loaded_text_expensive`
 
@@ -164,7 +164,7 @@ fun(callback: fun(value: string)?): string
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return the currently materialized transcript display text as a single newline-joined string. In sparse sessions, the no-callback form can return an empty string while background hydration is pending. Pass `callback` to receive the active loaded-window text once hydration completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.
+Return the currently materialized transcript display text as a single newline-joined string. While a background window load is pending, the no-callback form can return an empty string. Pass `callback` to receive the loaded window's text once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.
 
 ## `smelt.transcript.move_block`
 
@@ -265,7 +265,7 @@ Types: [`smelt.transcript.Target`](types.md#smelttranscripttarget), [`smelt.tran
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Reveal a semantic transcript `target` returned by a committed view. Targets are validated against their originating session and block identity before sparse projection is changed. `opts.align` currently accepts `top`; `opts.top_padding` reserves rows above the target and defaults to the `top_inset`; `opts.move_cursor` defaults to true and puts the cursor at the start of the target's text.
+Reveal a semantic transcript `target` returned by a committed view. Targets are validated against their originating session and block identity before the projection changes. `opts.align` currently accepts `top`; `opts.top_padding` reserves rows above the target and defaults to the `top_inset`; `opts.move_cursor` defaults to true and puts the cursor at the start of the target's text.
 
 ## `smelt.transcript.rows`
 
@@ -275,7 +275,7 @@ fun(start: integer, count: integer): table
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows inside an unloaded sparse gap are returned as empty strings until that region becomes the active hydrated window.
+Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.
 
 ## `smelt.transcript.set_renderer`
 

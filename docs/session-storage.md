@@ -2,8 +2,9 @@
 
 Every saved session lives in one SQLite database, `<state>/smelt.db`, defined by
 `crates/store/src/schema.sql`. Sessions are flat rows keyed by session
-and position. A save replaces only the changed suffix of each sequence, so its cost
-follows the new content, not the session size.
+and position. A save writes only what changed: the changed suffix of history and
+side rows, and the changed transcript records. Its cost follows the new content,
+not the session size.
 
 ## Layout
 
@@ -13,7 +14,7 @@ follows the new content, not the session size.
 | `session_values` | Small named values such as the first user message and the active checkpoint |
 | `history` | One row per model history item, with the cumulative user ordinal, mode and note columns that indexed queries need |
 | `side_rows` | Turn metadata, metadata snapshots, context snapshots and checkpoint events, keyed by history position |
-| `transcript` | One row per transcript block, with cumulative row estimates at six widths, the compact summary a sparse transcript keeps in memory, its search text and one payload of block, origin and tool state |
+| `transcript` | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state. An unused `summary` column stays until the next schema migration of the table |
 | `blobs` | Large JSON string contents, once each across the whole database, keyed by SHA-256 |
 | `blob_refs` | Which history, transcript and request rows hold which blobs |
 | `search_text` | Conversation text of each history item that has any: user input, assistant replies and compaction summaries |
@@ -51,14 +52,18 @@ rewrites, such as a rewind, are reused by later saves.
 ## Saves
 
 `crates/tui/src/app/session_document.rs` tracks what changed since the last durable
-save and captures a `SessionCommit`: new metadata, an optional suffix for history,
-each side table and the transcript, and optional named values. The capture copies
-only the changed rows.
+save and captures a `SessionCommit`: new metadata, an optional suffix for history
+and each side table, the transcript record changes, and optional named values.
+Transcript changes are ordered operations: record inserts, removals and
+truncations in the order they happened, then puts of changed records. The
+capture copies only the changed rows.
 
 `crates/tui/src/persist.rs` owns the writer thread. It commits saves in capture
 order, one SQLite transaction each. If a commit fails, the saves captured after it
-no longer apply; the writer skips them until the document sends a resync save that
-rewrites everything after the last durable head. A failed save blocks automatic
+no longer apply; the writer skips them until the document sends a resync save. It
+rewrites history and side rows after the last durable head, replays the
+transcript operations that never became durable, and writes the changed records
+again. A failed save blocks automatic
 saves until the user retries (`smelt.session.retry_persistence()`).
 
 Live model history stays in memory, so turns dispatch at once and never wait for
@@ -77,7 +82,8 @@ writes a session of any size in bounded chunks.
 
 Resume reads the session header, side rows, the model context from the active
 checkpoint on, and the transcript tail that fills the viewport. Older transcript
-blocks load on demand as the user scrolls, and evicted blocks leave memory again.
+blocks load one record window at a time as the user scrolls. Once a save is
+durable, finished blocks outside the window leave memory, in live sessions too.
 Transcript search reads the session's search text in block order and stops at its
 page limit. A record whose stored JSON lacks the JSON form of the query is skipped
 without decoding it. Finding sessions by their conversation text
@@ -88,7 +94,7 @@ reading sessions; queries need at least three characters.
 
 Rewind browsing reads pages of at most 128 user profiles, using incrementally
 maintained live navigation and the stored transcript index. It does not scan
-assistant history or hydrate transcript bodies. Each page captures its request
+assistant history or load transcript bodies. Each page captures its request
 once; pages covered by live navigation do not open storage. Stored pages use at
 most two physical readers. Lua task cancellation stops waiting requests and is
 checked between indexed profile reads in one snapshot. Running readers keep their

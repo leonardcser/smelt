@@ -79,8 +79,7 @@ CREATE TABLE side_rows (
 
 -- Transcript records. `rows_*` hold the cumulative estimated row count through
 -- this record at each profile width, so any range's extent is one subtraction.
--- `summary` is the compact record a sparse transcript keeps in memory. It comes
--- before the large columns, so record windows read it without their overflow pages.
+-- COMPAT(transcript-summary-column): `summary` is unused and written empty.
 -- `indexed_text` is the record's search text as a document holding one JSON string.
 -- `payload` is a document of the block, origin and tool state, one JSON line each.
 CREATE TABLE transcript (

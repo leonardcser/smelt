@@ -44,10 +44,8 @@ as two note kinds: `process_status` and `agent_message`, with events
 `background_process_completed`, `message_received` and `background_agent_ended`.
 One `delivery` note now carries all of them. Sessions saved before keep the old
 names in their history rows and transcript records. Serde aliases on
-`HistoryNote`, `DeliveryEvent`, `Block` and `StoredBlockKind`, and kind
-mappings in the store, read them as deliveries. Stored block summaries kept a
-`group_process` object instead of the event: `lenient_group_delivery` reads a
-finished process from it, and drops it for other blocks.
+`HistoryNote`, `DeliveryEvent` and `Block`, and kind mappings in the store,
+read them as deliveries.
 
 Remove the aliases and mappings once sessions written before deliveries no
 longer need to load.
@@ -61,3 +59,16 @@ It now holds a list in `attachments`. Sessions saved before keep the
 
 Remove the field once sessions written before attachment lists no longer need
 to load.
+
+## `transcript-summary-column`
+
+The `transcript.summary` column held the compact record a sparse transcript
+kept in memory. The transcript now loads whole records for one window, so
+nothing reads the column and new rows store an empty document. Dropping it
+rewrites the whole transcript table on the first start after an upgrade: 17
+seconds on a real 2.3 GB database, while other smelt processes time out on
+the write lock and processes still running the earlier release fail to save.
+The column stays until a schema change rewrites the table anyway.
+
+Remove the column, its empty write in `insert_record` and the copy in `fork`
+with the next schema version that migrates the transcript table.

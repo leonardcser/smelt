@@ -1758,7 +1758,7 @@ Style attributes accepted on one styled title span.
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
 
-Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal sparse record coordinates are intentionally hidden.
+Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal record coordinates are intentionally hidden.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

@@ -26,14 +26,7 @@ fn project_with_lua(
     scroll_target: ScrollTarget,
     viewport_rows: u16,
 ) -> MaterializedRows {
-    let plan = projection.plan_projection_measured(
-        lua,
-        history,
-        width,
-        theme,
-        scroll_target,
-        viewport_rows,
-    );
+    let plan = projection.plan_projection(lua, history, width, scroll_target, viewport_rows);
     projection.project_planned(lua, buf, history, theme, plan)
 }
 
@@ -151,7 +144,7 @@ fn large_mixed_markdown_payload(i: usize) -> String {
 
 fn approx_history_bytes(history: &BlockHistory) -> usize {
     let mut bytes = 0usize;
-    for id in &history.order {
+    for id in history.window() {
         if let Some(block) = history.block(*id) {
             bytes += block.raw_text().map_or(0, |text| text.len());
             if let Block::ToolCall { .. } = block {
@@ -251,7 +244,7 @@ fn push_many_tiny_blocks_transcript_fixture(
     while approx_bytes < target_bytes {
         let text = format!("tiny block {i} alpha beta gamma");
         approx_bytes += text.len();
-        match i % 6 {
+        let _ = match i % 6 {
             0 => transcript.push(Block::User {
                 text,
                 image_labels: vec![],
@@ -280,7 +273,7 @@ fn push_many_tiny_blocks_transcript_fixture(
                 event: protocol::DeliveryEvent::default(),
                 body: None,
             }),
-        }
+        };
         i += 1;
     }
     approx_bytes
@@ -596,7 +589,7 @@ const RESUME_RECORD_WRITE_CHUNK: usize = 2048;
 
 fn resume_record_content(block_idx: usize) -> String {
     let mut content = format!("# Resume benchmark response {block_idx}\n\n");
-    let paragraph = "This record-backed resume fixture stores full transcript text in session storage without building a full in-memory transcript first. It keeps enough markdown and wrapping pressure to exercise tail hydration and rendering.\n";
+    let paragraph = "This record-backed resume fixture stores full transcript text in session storage without building a full in-memory transcript first. It keeps enough markdown and wrapping pressure to exercise the tail window load and rendering.\n";
     while content.len() < RESUME_RECORD_BLOCK_TEXT_BYTES {
         content.push_str(paragraph);
     }
@@ -609,7 +602,7 @@ fn resume_block_record(block_idx: usize, content: String) -> smelt_store::Stored
     };
     let content_hash = record.content_hash();
     let indexed_text = format!("resume benchmark block {block_idx}");
-    let mut row = smelt_store::StoredTranscriptBlock {
+    smelt_store::StoredTranscriptBlock {
         block_idx: block_idx as u64,
         history_idx: None,
         kind: record.kind().to_string(),
@@ -617,22 +610,12 @@ fn resume_block_record(block_idx: usize, content: String) -> smelt_store::Stored
         tool_name: None,
         content_hash: content_hash.to_string(),
         estimated_text_bytes: content.len() as u64,
-        summary: Vec::new(),
         indexed_text,
         block_json: serde_json::to_string(&record).expect("serialize resume record"),
         origin_json: None,
         tool_state_json: None,
         tool_render_revision: 0,
-    };
-    let parsed = smelt_core::TranscriptBlockRecordWithId::try_from(row.clone())
-        .expect("parse resume record");
-    row.summary = smelt_transcript::transcript_model::encode_record_summary(
-        &parsed.record,
-        &row.indexed_text,
-        row.estimated_text_bytes,
-    )
-    .expect("encode resume summary");
-    row
+    }
 }
 
 fn write_record_backed_resume_fixture(
@@ -664,10 +647,10 @@ fn write_record_backed_resume_fixture(
         }
         let chunk = smelt_store::SessionCommit {
             metadata: commit.metadata.clone(),
-            transcript: Some(smelt_store::TranscriptRecordSuffix {
-                start: head.transcript_record_count.get(),
+            transcript: Some(smelt_store::TranscriptRecordChanges::replace_from(
+                head.transcript_record_count.get(),
                 records,
-            }),
+            )),
             ..Default::default()
         };
         head = writer
@@ -705,13 +688,12 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
     let tail_load_ms = elapsed_ms(tail_load_start.elapsed());
     let mut tail_buf = Buffer::new(smelt_edit::BufId(94), Default::default());
     let tail_render_start = std::time::Instant::now();
-    // The tail slice carries record profiles; the first frame hydrates the
-    // blocks it shows, as the app's hydration worker does.
+    // The first frame may wait on a window load, which the app's load worker
+    // would deliver.
     let tail_plan = loop {
         match tail_document.plan_viewport_projection_measured(
             &lua,
             100,
-            &theme,
             crate::app::transcript::TranscriptViewportProjectionInput {
                 fallback_scroll_top: 0,
                 follow_tail: true,
@@ -722,8 +704,8 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
         ) {
             Ok(plan) => break plan,
             Err(error) => assert!(
-                tail_document.service_pending_hydration_for_test(),
-                "resume benchmark projection hydration: {error:?}"
+                tail_document.service_pending_window_load_for_test(),
+                "resume benchmark projection window load: {error:?}"
             ),
         }
     };
@@ -804,7 +786,7 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
     let mut transcript = Transcript::new();
     let generated_bytes = (workload.build)(&mut transcript, workload.target_bytes);
     let input_bytes = approx_history_bytes(&transcript.history);
-    let blocks = transcript.history.order.len();
+    let blocks = transcript.history.window().len();
     let theme = Theme::default();
 
     let mut cold = TranscriptProjection::new();

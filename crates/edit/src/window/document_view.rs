@@ -4,7 +4,7 @@ use super::document_motion::{
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
-use crate::row::{DisplayDocument, DisplayRow, DisplayRows, RowBreak, TextRange};
+use crate::row::{DisplayDocument, DisplayRow, DisplayRows, DocMarks, RowBreak, TextRange};
 use crate::text_objects::{select_object, TextObjectKind, TextObjectSpec, VisualArea};
 use smelt_buffer::kill_ring::YANK_FLASH_DURATION;
 use std::ops::Range;
@@ -235,6 +235,20 @@ pub struct DocumentViewState {
     pub selection_includes_cursor_cell: bool,
     /// Last Visual selection, restored by `gv`.
     pub(crate) last_visual: Option<RowVisual>,
+}
+
+impl DocumentViewState {
+    pub fn marks(&self) -> DocMarks {
+        DocMarks {
+            selection_anchor: self.selection_anchor,
+            drag_endpoint: self.drag_endpoint,
+        }
+    }
+
+    pub fn set_marks(&mut self, marks: DocMarks) {
+        self.selection_anchor = marks.selection_anchor;
+        self.drag_endpoint = marks.drag_endpoint;
+    }
 }
 
 /// A row-document Visual selection as `gv` restores it.
@@ -1219,8 +1233,40 @@ impl Window {
 pub struct DocumentViewExecutor;
 
 impl DocumentViewExecutor {
+    /// Runs `command`. The marks follow their content while the command
+    /// measures rows.
     #[allow(clippy::too_many_arguments)]
     pub fn execute<D: DisplayDocument + ?Sized>(
+        state: &mut DocumentViewState,
+        document: &mut D,
+        command: DocumentCommand,
+        vim_mode: &mut VimMode,
+        scroll_top: &mut RowIndex,
+        scroll_left: &mut u16,
+        viewport_rows: u16,
+        viewport_cols: u16,
+        following_tail: bool,
+        now: Instant,
+    ) -> Option<DocRange> {
+        state.set_marks(document.keep_marks(state.marks()));
+        let copy = Self::execute_command(
+            state,
+            document,
+            command,
+            vim_mode,
+            scroll_top,
+            scroll_left,
+            viewport_rows,
+            viewport_cols,
+            following_tail,
+            now,
+        );
+        state.set_marks(document.keep_marks(state.marks()));
+        copy
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_command<D: DisplayDocument + ?Sized>(
         state: &mut DocumentViewState,
         document: &mut D,
         command: DocumentCommand,
@@ -1545,7 +1591,41 @@ impl DocumentViewExecutor {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Handles `event`. The selection start follows its content while the
+    /// event measures rows.
     pub fn handle_mouse<D: DisplayDocument + ?Sized>(
+        state: &mut DocumentViewState,
+        document: &mut D,
+        event: MouseEvent,
+        viewport: WindowViewport,
+        gutter_pad_left: u16,
+        scroll_top: RowIndex,
+        scroll_left: u16,
+        click_count: u8,
+        vim_enabled: bool,
+        vim_mode: &mut VimMode,
+        now: Instant,
+    ) -> (Status, Option<DocRange>) {
+        state.set_marks(document.keep_marks(state.marks()));
+        let handled = Self::handle_mouse_event(
+            state,
+            document,
+            event,
+            viewport,
+            gutter_pad_left,
+            scroll_top,
+            scroll_left,
+            click_count,
+            vim_enabled,
+            vim_mode,
+            now,
+        );
+        state.set_marks(document.keep_marks(state.marks()));
+        handled
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_mouse_event<D: DisplayDocument + ?Sized>(
         state: &mut DocumentViewState,
         document: &mut D,
         event: MouseEvent,

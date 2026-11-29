@@ -1513,7 +1513,12 @@ fn custom_command_rejects_unsupported_reasoning_before_staging_turn() {
     let mut app = TestApp::builder().with_vim(false).build();
     add_restricted_reasoning_model(&mut app);
     let history_len = app.model_history().len();
-    let transcript_len = app.conversation_probe().transcript().history().order.len();
+    let transcript_len = app
+        .conversation_probe()
+        .transcript()
+        .history()
+        .window()
+        .len();
     let _ = app.drain_engine_sends();
 
     assert!(!app.start_command_request_turn(
@@ -1529,7 +1534,11 @@ fn custom_command_rejects_unsupported_reasoning_before_staging_turn() {
 
     assert_eq!(app.model_history().len(), history_len);
     assert_eq!(
-        app.conversation_probe().transcript().history().order.len(),
+        app.conversation_probe()
+            .transcript()
+            .history()
+            .window()
+            .len(),
         transcript_len
     );
     assert!(!app.state().agent_running);

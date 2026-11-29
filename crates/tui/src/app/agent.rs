@@ -393,7 +393,8 @@ impl TurnLifecycle {
 struct StagedTurnRollback {
     history_len: Option<usize>,
     user_turn_count: usize,
-    transcript_len: Option<usize>,
+    /// Transcript records before the turn staged its blocks.
+    transcript_records: Option<usize>,
     submitted_block: Option<(smelt_transcript::transcript_model::BlockId, usize)>,
 }
 
@@ -827,7 +828,7 @@ impl TuiApp {
         dispatch.turn.rollback = Some(StagedTurnRollback {
             history_len: Some(history_index),
             user_turn_count: self.conversation.history_navigation().user_turn_count(),
-            transcript_len: None,
+            transcript_records: None,
             submitted_block: Some((block_id, history_index)),
         });
         self.stage_request_history_item_with_first_user(item, None, first_user_message);
@@ -900,8 +901,8 @@ impl TuiApp {
         if let Some(history_len) = rollback.history_len {
             self.rewind_session_history_to(history_len, rollback.user_turn_count, false);
         }
-        if let Some(transcript_len) = rollback.transcript_len {
-            self.truncate_to(transcript_len);
+        if let Some(records) = rollback.transcript_records {
+            self.truncate_transcript_records(records);
         }
         self.sync_session_snapshot();
         self.publish_history_delta(HistoryDeltaKind::SubmitFailed);
@@ -1180,8 +1181,8 @@ impl TuiApp {
         let rollback = StagedTurnRollback {
             history_len: adds_history.then(|| self.session_history_len()),
             user_turn_count: self.conversation.history_navigation().user_turn_count(),
-            transcript_len: adds_block
-                .then(|| self.conversation.transcript().history().order.len()),
+            transcript_records: adds_block
+                .then(|| self.conversation.transcript().history().record_count()),
             submitted_block: None,
         };
         let history = if adds_history {
@@ -1341,7 +1342,7 @@ impl TuiApp {
         let rollback = StagedTurnRollback {
             history_len: (!evaluated.is_empty()).then(|| self.session_history_len()),
             user_turn_count: self.conversation.history_navigation().user_turn_count(),
-            transcript_len: Some(self.conversation.transcript().history().order.len()),
+            transcript_records: Some(self.conversation.transcript().history().record_count()),
             submitted_block: None,
         };
 
@@ -2411,7 +2412,7 @@ mod tests {
     fn delivery_blocks(app: &crate::app::test_harness::TestApp) -> Vec<String> {
         let history = app.tui.conversation.transcript().history();
         history
-            .order
+            .window()
             .iter()
             .filter_map(|id| history.block(*id))
             .filter_map(|block| match block {
@@ -2424,7 +2425,7 @@ mod tests {
     fn user_blocks(app: &crate::app::test_harness::TestApp) -> Vec<String> {
         let history = app.tui.conversation.transcript().history();
         history
-            .order
+            .window()
             .iter()
             .filter_map(|id| history.block(*id))
             .filter_map(|block| match block {
@@ -3514,7 +3515,7 @@ mod tests {
         ));
         let transcript = app.tui.conversation.transcript().history();
         assert!(transcript
-            .order
+            .window()
             .last()
             .and_then(|id| transcript.block(*id))
             .is_some_and(|block| matches!(

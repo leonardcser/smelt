@@ -580,10 +580,10 @@ pub(crate) fn write_transcript_record_suffix_with_ids(
             &state.identity,
             &smelt_store::SessionCommit {
                 metadata: state.metadata,
-                transcript: Some(smelt_store::TranscriptRecordSuffix {
-                    start: start_record_idx as u64,
-                    records: rows,
-                }),
+                transcript: Some(smelt_store::TranscriptRecordChanges::replace_from(
+                    start_record_idx as u64,
+                    rows,
+                )),
                 ..Default::default()
             },
         )

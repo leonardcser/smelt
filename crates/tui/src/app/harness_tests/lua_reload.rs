@@ -1518,14 +1518,29 @@ fn lua_config_session_and_transcript_contracts_are_available() {
     ));
 }
 
+/// The blocks resident for a `LUA_SPARSE_RECORDS`-record transcript stay within one record
+/// window and the record above it.
+fn assert_lua_detail_stays_in_one_window(
+    snapshot: &crate::app::transcript::TranscriptMemorySnapshot,
+    context: &str,
+) {
+    assert!(
+        snapshot.window_records < LUA_SPARSE_RECORDS && snapshot.offstage_blocks <= 1,
+        "{context}: {snapshot:?}"
+    );
+}
+
+/// Records of the sparse Lua detail transcript: several record windows.
+const LUA_SPARSE_RECORDS: usize = 3000;
+
 #[test]
-fn lua_transcript_detail_apis_rehydrate_sparse_windows_and_release_pins() {
+fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(100, 32);
-    for index in 0..700 {
+    for index in 0..LUA_SPARSE_RECORDS {
         let marker = match index {
             10 => "lua sparse early exact marker",
-            699 => "lua sparse tail exact marker",
+            index if index == LUA_SPARSE_RECORDS - 1 => "lua sparse tail exact marker",
             _ => "ordinary lua sparse content",
         };
         let content = format!("block {index}: {marker}");
@@ -1552,10 +1567,6 @@ fn lua_transcript_detail_apis_rehydrate_sparse_windows_and_release_pins() {
     .expect("load sparse transcript");
     app.clear_transcript();
     app.replace_loaded_transcript_for_harness(loaded);
-    app.set_transcript_memory_budget_for_harness(crate::app::transcript::TranscriptMemoryBudget {
-        hydrated_blocks: 1,
-        ..Default::default()
-    });
     app.render_silent();
 
     app.run_lua_result(
@@ -1588,14 +1599,13 @@ fn lua_transcript_detail_apis_rehydrate_sparse_windows_and_release_pins() {
     )
     .expect("materialize sparse tail transcript details");
     let tail_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert!(tail_snapshot.hydration_reads > 0);
     assert!(
-        tail_snapshot.hydration_reads < 100,
-        "simultaneous Lua detail requests duplicated hydration reads: {tail_snapshot:?}"
+        tail_snapshot.window_loads < 100,
+        "simultaneous Lua detail requests duplicated window loads: {tail_snapshot:?}"
     );
-    assert!(
-        tail_snapshot.hydrated_blocks < 100,
-        "Lua detail operation retained its full loaded window: {tail_snapshot:?}"
+    assert_lua_detail_stays_in_one_window(
+        &tail_snapshot,
+        "Lua detail operation retained more than its window",
     );
 
     assert!(app.run_lua(
@@ -1624,10 +1634,10 @@ fn lua_transcript_detail_apis_rehydrate_sparse_windows_and_release_pins() {
     )
     .expect("materialize sparse early transcript text");
     let early_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert!(early_snapshot.hydration_reads > tail_snapshot.hydration_reads);
-    assert!(
-        early_snapshot.hydrated_blocks < 100,
-        "Lua reveal/detail pins did not converge: {early_snapshot:?}"
+    assert!(early_snapshot.window_loads > tail_snapshot.window_loads);
+    assert_lua_detail_stays_in_one_window(
+        &early_snapshot,
+        "Lua reveal/detail retained more than its window",
     );
 
     app.run_lua_result(
@@ -1641,9 +1651,9 @@ fn lua_transcript_detail_apis_rehydrate_sparse_windows_and_release_pins() {
     app.reload_lua();
     app.render_silent();
     let stale_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert!(
-        stale_snapshot.hydrated_blocks < 100,
-        "stale Lua detail request retained operation pins: {stale_snapshot:?}"
+    assert_lua_detail_stays_in_one_window(
+        &stale_snapshot,
+        "stale Lua detail request retained more than its window",
     );
 
     app.run_lua_result(
@@ -1656,9 +1666,9 @@ fn lua_transcript_detail_apis_rehydrate_sparse_windows_and_release_pins() {
     .expect("request failing transcript detail callback");
     app.render_silent();
     let error_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert!(
-        error_snapshot.hydrated_blocks < 100,
-        "failed Lua detail callback retained operation pins: {error_snapshot:?}"
+    assert_lua_detail_stays_in_one_window(
+        &error_snapshot,
+        "failed Lua detail callback retained more than its window",
     );
 }
 

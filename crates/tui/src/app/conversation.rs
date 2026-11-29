@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex};
 
+use smelt_transcript::transcript_model::BlockId;
+
 use super::stream_reveal::{Baseline, StreamReveal};
 
 use super::{
@@ -30,7 +32,6 @@ impl PersistenceReport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SaveStatus {
     SkippedReadOnly,
-    DeferredHydration,
     DeferredStartup,
     Unchanged,
     DurableEphemeral,
@@ -213,45 +214,14 @@ impl ConversationRuntime {
             .map(|output| output.content.clone())
     }
 
-    pub(crate) fn defer_last_reasoning_summary_hydration(
-        &mut self,
-    ) -> Option<smelt_transcript::transcript_model::BlockId> {
-        self.document
-            .transcript
-            .defer_last_reasoning_summary_hydration()
-    }
-
-    pub(crate) fn deferred_engine_block_is_ready(
-        &self,
-        id: smelt_transcript::transcript_model::BlockId,
-    ) -> bool {
-        self.document.transcript.deferred_engine_block_is_ready(id)
-    }
-
-    pub(crate) fn deferred_engine_block_failed(
-        &self,
-        id: smelt_transcript::transcript_model::BlockId,
-    ) -> bool {
-        self.document.transcript.deferred_engine_block_failed(id)
-    }
-
-    pub(crate) fn release_deferred_engine_block(
-        &mut self,
-        id: smelt_transcript::transcript_model::BlockId,
-    ) {
-        self.document.transcript.release_deferred_engine_block(id);
-    }
-
-    pub(crate) fn release_all_deferred_engine_blocks(&mut self) {
-        self.document
-            .transcript
-            .release_all_deferred_engine_blocks();
-    }
-
     pub(crate) fn promote_last_reasoning_summary(
         &mut self,
     ) -> Option<super::transcript::ReasoningSummarySnapshot> {
-        let id = self.document.transcript.history().last_block_id()?;
+        let id = self
+            .document
+            .transcript
+            .history()
+            .last_transcript_block_id()?;
         if !self.response_draft_blocks.contains(&id) {
             return None;
         }
@@ -262,13 +232,6 @@ impl ConversationRuntime {
         &self,
     ) -> Option<smelt_transcript::transcript_model::BlockId> {
         self.document.transcript.compaction_preview_id()
-    }
-
-    pub(super) fn set_transcript_search_hydration_pin(
-        &mut self,
-        block_id: Option<smelt_transcript::transcript_model::BlockId>,
-    ) {
-        self.document.transcript.set_search_hydration_pin(block_id);
     }
 
     pub(crate) fn transcript_row_for_search_position(
@@ -366,26 +329,22 @@ impl ConversationRuntime {
         self.document.transcript.build_rows(lua, width, theme)
     }
 
-    pub(super) fn transcript_position_anchor(
+    pub(super) fn mark_transcript_position(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
         width: u16,
         position: crate::smelt_edit::DocPosition,
-    ) -> super::transcript::TranscriptPositionAnchor {
-        self.document
-            .transcript
-            .position_anchor(lua, width, position)
+    ) -> super::transcript::PositionMark {
+        self.document.transcript.mark_position(lua, width, position)
     }
 
-    pub(super) fn resolve_transcript_position_anchor(
+    pub(super) fn transcript_position_of_mark(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
         width: u16,
-        anchor: super::transcript::TranscriptPositionAnchor,
+        mark: super::transcript::PositionMark,
     ) -> crate::smelt_edit::DocPosition {
-        self.document
-            .transcript
-            .resolve_position_anchor(lua, width, anchor)
+        self.document.transcript.position_of_mark(lua, width, mark)
     }
 
     pub(super) fn projected_transcript_search_match_row(
@@ -579,8 +538,8 @@ impl ConversationRuntime {
         );
     }
 
-    pub(super) fn transcript_hydration_context_id(&self) -> u64 {
-        self.document.transcript.hydration_context_id()
+    pub(super) fn transcript_load_context_id(&self) -> u64 {
+        self.document.transcript.load_context_id()
     }
 
     #[cfg(test)]
@@ -588,68 +547,21 @@ impl ConversationRuntime {
         self.document.transcript.invalidate_layout_for_test();
     }
 
-    pub(super) fn transcript_hydration_is_pending(&self) -> bool {
-        self.document.transcript.hydration_is_pending()
+    pub(super) fn transcript_window_load_is_pending(&self) -> bool {
+        self.document.transcript.window_load_is_pending()
     }
 
-    pub(super) fn take_pending_transcript_hydration_request(
+    pub(super) fn take_pending_transcript_window_request(
         &mut self,
-    ) -> Option<super::transcript_hydration::TranscriptHydrationRequest> {
-        self.document.transcript.take_pending_hydration_request()
+    ) -> Option<super::transcript_record_loader::TranscriptWindowRequest> {
+        self.document.transcript.take_pending_window_request()
     }
 
-    pub(super) fn install_transcript_hydration_result(
+    pub(super) fn install_transcript_window_load(
         &mut self,
-        result: super::transcript_hydration::TranscriptHydrationWorkerResult,
+        result: super::transcript_record_loader::TranscriptWindowLoadResult,
     ) -> bool {
-        self.document.transcript.install_hydration_result(result)
-    }
-
-    pub(super) fn loaded_transcript_block_ids(
-        &self,
-    ) -> Vec<smelt_transcript::transcript_model::BlockId> {
-        self.document.transcript.history().order.clone()
-    }
-
-    pub(super) fn pin_deferred_transcript_operation(
-        &mut self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-    ) {
-        self.document.transcript.pin_deferred_operation_blocks(ids);
-    }
-
-    pub(super) fn deferred_transcript_operation_is_ready(
-        &self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-    ) -> bool {
-        self.document
-            .transcript
-            .deferred_operation_blocks_are_ready(ids)
-    }
-
-    pub(super) fn deferred_transcript_operation_failed(
-        &self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-    ) -> bool {
-        self.document
-            .transcript
-            .deferred_operation_blocks_failed(ids)
-    }
-
-    pub(super) fn request_deferred_transcript_operation(
-        &mut self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-    ) {
-        self.document
-            .transcript
-            .request_deferred_operation_blocks(ids);
-    }
-
-    pub(super) fn unpin_transcript_operation(
-        &mut self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-    ) {
-        self.document.transcript.unpin_operation_blocks(ids);
+        self.document.transcript.install_window_load(result)
     }
 
     pub(crate) fn transcript_trace_anchor_at_row(
@@ -721,8 +633,8 @@ impl ConversationRuntime {
         )
     }
 
-    pub(crate) fn defer_transcript_projection_until_hydrated(&mut self) {
-        self.document.transcript.defer_projection_until_hydrated();
+    pub(crate) fn drop_pending_transcript_projection(&mut self) {
+        self.document.transcript.drop_pending_projection();
     }
 
     pub(crate) fn set_next_transcript_scroll_trace_input(
@@ -734,10 +646,6 @@ impl ConversationRuntime {
 
     pub(crate) fn clear_pending_transcript_local_scroll(&mut self) {
         self.document.transcript.clear_pending_local_scroll_top();
-    }
-
-    pub(crate) fn drain_transcript_compaction_slice(&mut self) -> bool {
-        self.document.transcript.drain_compaction_slice()
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -758,20 +666,20 @@ impl ConversationRuntime {
             .replace_loaded_transcript(transcript);
     }
 
-    #[cfg(any(test, feature = "transcript-bench"))]
-    pub(crate) fn ensure_transcript_blocks_hydrated_for_harness(
-        &mut self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-    ) -> bool {
-        self.document.transcript.ensure_hydrated_ids(ids)
+    /// Serves the pending transcript window load on the calling thread.
+    #[cfg(test)]
+    pub(crate) fn service_pending_transcript_window_load_for_test(&mut self) -> bool {
+        self.document
+            .transcript
+            .service_pending_window_load_for_test()
     }
 
     #[cfg(test)]
-    pub(crate) fn require_transcript_record_resave_from_for_harness(&mut self, index: usize) {
+    pub(crate) fn require_full_transcript_record_rewrite_for_harness(&mut self) {
         self.document
             .transcript
             .history_mut()
-            .require_record_resave_from(index);
+            .require_full_record_rewrite();
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -779,7 +687,7 @@ impl ConversationRuntime {
         &mut self,
         store: Option<smelt_core::session::SessionStoreAddress>,
     ) {
-        self.document.transcript.set_store_address(store);
+        self.document.set_store(store);
     }
 
     #[cfg(test)]
@@ -791,17 +699,11 @@ impl ConversationRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn drain_transcript_compaction_for_harness(&mut self) {
-        while self.document.transcript.drain_compaction_slice() {}
-    }
-
-    #[cfg(test)]
     pub(crate) fn transcript_tail_state_for_harness(
         &self,
-    ) -> Option<(usize, smelt_transcript::transcript_model::BlockId, bool)> {
+    ) -> Option<(usize, smelt_transcript::transcript_model::BlockId)> {
         let history = self.document.transcript.history();
-        let id = history.last_block_id()?;
-        Some((history.len(), id, history.is_materialized(id)))
+        Some((history.window().len(), history.last_transcript_block_id()?))
     }
 
     #[cfg(test)]
@@ -837,19 +739,6 @@ impl ConversationRuntime {
         self.document
             .transcript
             .take_scroll_trace_interaction_events()
-    }
-
-    pub(crate) fn with_pinned_transcript_blocks<R>(
-        &mut self,
-        ids: &[smelt_transcript::transcript_model::BlockId],
-        f: impl FnOnce(&smelt_transcript::transcript_model::BlockHistory) -> R,
-    ) -> Option<R> {
-        if !self.document.transcript.pin_operation_blocks(ids) {
-            return None;
-        }
-        let result = f(self.document.transcript.history());
-        self.document.transcript.unpin_operation_blocks(ids);
-        Some(result)
     }
 
     pub(crate) fn live_session(&self) -> Option<&smelt_core::session_runtime::LiveSession> {
@@ -916,6 +805,7 @@ impl ConversationRuntime {
     ) {
         self.document
             .install_loaded_full_session(transcript, store_head);
+        self.bind_transcript_store();
     }
 
     pub(crate) fn install_loaded_store_session(
@@ -926,6 +816,7 @@ impl ConversationRuntime {
     ) {
         self.document
             .install_loaded_store_session(transcript, live_session, store_head);
+        self.bind_transcript_store();
     }
 
     pub(crate) fn install_materialized_transcript(
@@ -938,16 +829,26 @@ impl ConversationRuntime {
             .replace_loaded_transcript(transcript);
         self.document
             .install_materialized_session(records_persisted);
+        self.bind_transcript_store();
     }
 
     pub(crate) fn install_rewind_prefix(
         &mut self,
         transcript: super::transcript::LoadedTranscript,
-        record_count: usize,
     ) {
-        self.document
-            .install_rewind_prefix(transcript, record_count);
+        self.document.install_rewind_prefix(transcript);
+        self.bind_transcript_store();
         self.clear_stream_tools();
+    }
+
+    /// Points the transcript at the current session's store, wherever its
+    /// blocks came from, so durable records outside the window can leave
+    /// memory. Where the history lives does not change.
+    fn bind_transcript_store(&mut self) {
+        self.document.transcript.set_store_address(
+            self.storage
+                .transcript_store_address(&self.sessions, &self.session),
+        );
     }
 
     fn apply_history_mutation(
@@ -1307,25 +1208,29 @@ impl ConversationRuntime {
         .applied
     }
 
+    /// Inserts a checkpoint marker as transcript record `record`.
     pub(crate) fn insert_checkpoint_marker(
         &mut self,
-        block_index: usize,
+        record: usize,
         history_index: usize,
         block: smelt_transcript::transcript_model::Block,
     ) {
         self.apply_transcript_mutation(
             super::session_document::TranscriptMutation::InsertCheckpointMarker {
-                block_index,
+                record,
                 history_index,
                 block,
             },
         );
     }
 
-    pub(crate) fn remove_unoriginated_block(&mut self, block_index: usize) -> bool {
-        self.apply_transcript_mutation(
-            super::session_document::TranscriptMutation::RemoveUnoriginatedBlockAt { block_index },
-        )
+    pub(crate) fn remove_transcript_block(
+        &mut self,
+        id: smelt_transcript::transcript_model::BlockId,
+    ) -> bool {
+        self.apply_transcript_mutation(super::session_document::TranscriptMutation::RemoveBlock {
+            id,
+        })
         .applied
     }
 
@@ -1360,10 +1265,10 @@ impl ConversationRuntime {
         self.clear_pending_transcript_history_rebuild();
     }
 
-    pub(crate) fn truncate_transcript(&mut self, block_index: usize) {
-        self.apply_transcript_mutation(super::session_document::TranscriptMutation::TruncateTo {
-            block_index,
-        });
+    pub(crate) fn truncate_transcript_records(&mut self, len: usize) {
+        self.apply_transcript_mutation(
+            super::session_document::TranscriptMutation::TruncateRecords { len },
+        );
     }
 
     pub(crate) fn clear_transcript(&mut self) {
@@ -1446,7 +1351,11 @@ impl ConversationRuntime {
         self.summary_parts.push(SummaryPart {
             id,
             block_id: previous.as_ref().map(|previous| previous.id),
-            after: self.document.transcript.history().last_block_id(),
+            after: self
+                .document
+                .transcript
+                .history()
+                .last_transcript_block_id(),
             draft: Some(SummaryDraft {
                 previous,
                 ..Default::default()
@@ -1517,16 +1426,18 @@ impl ConversationRuntime {
         } else {
             let predecessor = parts[..index].iter().rev().find_map(|part| part.block_id);
             let history = self.document.transcript.history();
-            let position = [predecessor, part.after]
-                .into_iter()
-                .flatten()
-                .filter_map(|id| history.order.iter().position(|candidate| *candidate == id))
-                .max()
-                .map_or(0, |index| index + 1);
-            let mutation = if let Some(before) = history.order.get(position).copied() {
-                super::session_document::TranscriptMutation::InsertBlockBefore { before, block }
-            } else {
-                super::session_document::TranscriptMutation::AppendBlock { block }
+            let anchor = match (predecessor, part.after) {
+                (Some(predecessor), Some(after)) if history.is_before(predecessor, after) => {
+                    Some(after)
+                }
+                (Some(predecessor), _) => Some(predecessor),
+                (None, after) => after,
+            };
+            let mutation = match anchor.and_then(|anchor| history.block_after(anchor)) {
+                Some(before) => {
+                    super::session_document::TranscriptMutation::InsertBlockBefore { before, block }
+                }
+                None => super::session_document::TranscriptMutation::AppendBlock { block },
             };
             if let Some(id) = self.apply_transcript_mutation(mutation).block_id {
                 parts[index].block_id = Some(id);
@@ -1607,7 +1518,12 @@ impl ConversationRuntime {
             StreamKind::Text => StreamMutation::AppendText { delta },
             StreamKind::Thinking => StreamMutation::AppendThinking { delta },
         });
-        for &id in self.document.transcript.history().order.iter().skip(first) {
+        for id in self
+            .document
+            .transcript
+            .history()
+            .blocks_created_since(first)
+        {
             self.reveal
                 .track(RevealKey::Response, id.get(), Baseline::Empty);
         }
@@ -1820,20 +1736,16 @@ impl ConversationRuntime {
         .applied
     }
 
-    pub(crate) fn response_draft_boundary(&self) -> usize {
-        self.document.transcript.history().order.len()
+    /// Marks where the blocks of the next response change begin: every
+    /// block created after it belongs to the response draft.
+    pub(crate) fn response_draft_boundary(&self) -> BlockId {
+        self.document.transcript.history().next_block_id()
     }
 
-    pub(crate) fn track_response_draft_from(&mut self, first: usize) {
-        self.response_draft_blocks.extend(
-            self.document
-                .transcript
-                .history()
-                .order
-                .iter()
-                .skip(first)
-                .copied(),
-        );
+    pub(crate) fn track_response_draft_from(&mut self, first: BlockId) {
+        let history = self.document.transcript.history();
+        self.response_draft_blocks
+            .extend(history.blocks_created_since(first));
     }
 
     pub(crate) fn accept_response_draft(&mut self) {
@@ -1851,16 +1763,7 @@ impl ConversationRuntime {
             .into_iter()
             .rev()
         {
-            let index = self
-                .document
-                .transcript
-                .history()
-                .order
-                .iter()
-                .position(|block| *block == id);
-            if let Some(index) = index {
-                self.remove_unoriginated_block(index);
-            }
+            self.remove_transcript_block(id);
         }
     }
 
@@ -1923,9 +1826,9 @@ impl ConversationRuntime {
         Some((block_id, change.presentation_changed))
     }
 
-    /// A draft created past response block `first` shows its header at once
-    /// and types in its arguments below it.
-    fn tool_draft_baseline(&self, first: usize) -> Baseline {
+    /// A draft created since boundary `first` shows its header at once and
+    /// types in its arguments below it.
+    fn tool_draft_baseline(&self, first: BlockId) -> Baseline {
         if first < self.response_draft_boundary() {
             Baseline::Header
         } else {
@@ -2688,7 +2591,7 @@ impl ConversationRuntime {
         let old_id = self.session.id.clone();
         self.session = smelt_core::session::Session::new(pid, cwd);
         self.clear_live_session();
-        self.document.transcript.set_store_address(
+        self.document.set_store(
             self.storage
                 .transcript_store_address(&self.sessions, &self.session),
         );
@@ -2856,9 +2759,6 @@ impl ConversationRuntime {
         let save = match self.document.capture_save(&mut self.session, metadata) {
             Ok(Some(save)) => save,
             Ok(None) => return Ok(SaveStatus::Unchanged),
-            Err(super::session_document::SaveCaptureError::HydrationPending) => {
-                return Ok(SaveStatus::DeferredHydration);
-            }
             Err(super::session_document::SaveCaptureError::Invalid(message)) => {
                 self.save_failure =
                     Some(crate::persist::PersistenceCause::invariant(message.clone()));
@@ -2888,7 +2788,7 @@ impl ConversationRuntime {
         if self.save_failure.take().is_none() {
             return Ok(SaveStatus::Unchanged);
         }
-        self.document.transcript.retry_failed_hydrations();
+        self.document.transcript.retry_failed_window_loads();
         self.save(metadata)
     }
 

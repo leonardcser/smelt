@@ -62,18 +62,22 @@ fn diff_records(count: usize) -> Vec<smelt_core::TranscriptBlockRecord> {
     for idx in 0..count {
         let marker = format!("record-{idx:04}");
         match idx % 4 {
-            0 => source.push(Block::User {
-                text: format!(
-                    "{marker} please edit {}",
-                    "soft wrapped request ".repeat(10)
-                ),
-                image_labels: vec![],
-                command: false,
-                sent_at_ms: None,
-            }),
-            1 => source.push(Block::Text {
-                content: format!("{marker} answer {}", "wrapping prose ".repeat(30)).into(),
-            }),
+            0 => {
+                source.push(Block::User {
+                    text: format!(
+                        "{marker} please edit {}",
+                        "soft wrapped request ".repeat(10)
+                    ),
+                    image_labels: vec![],
+                    command: false,
+                    sent_at_ms: None,
+                });
+            }
+            1 => {
+                source.push(Block::Text {
+                    content: format!("{marker} answer {}", "wrapping prose ".repeat(30)).into(),
+                });
+            }
             _ => {
                 let lines = 10 + (idx * 7) % 40;
                 let body = |name: &str, fill: char, step: usize| -> String {
@@ -153,22 +157,28 @@ fn exec_records(count: usize) -> Vec<smelt_core::TranscriptBlockRecord> {
     for idx in 0..count {
         let marker = format!("record-{idx:04}");
         match idx % 3 {
-            0 => source.push(Block::User {
-                text: format!("{marker} run it"),
-                image_labels: vec![],
-                command: false,
-                sent_at_ms: None,
-            }),
-            1 => source.push(Block::Exec {
-                command: format!("echo {marker}"),
-                output: (0..120)
-                    .map(|l| format!("{marker} out {l}\n"))
-                    .collect::<String>()
-                    .into(),
-            }),
-            _ => source.push(Block::Text {
-                content: format!("{marker} done").into(),
-            }),
+            0 => {
+                source.push(Block::User {
+                    text: format!("{marker} run it"),
+                    image_labels: vec![],
+                    command: false,
+                    sent_at_ms: None,
+                });
+            }
+            1 => {
+                source.push(Block::Exec {
+                    command: format!("echo {marker}"),
+                    output: (0..120)
+                        .map(|l| format!("{marker} out {l}\n"))
+                        .collect::<String>()
+                        .into(),
+                });
+            }
+            _ => {
+                source.push(Block::Text {
+                    content: format!("{marker} done").into(),
+                });
+            }
         }
     }
     source.history.block_records()

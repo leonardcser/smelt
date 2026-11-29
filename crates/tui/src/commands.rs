@@ -888,7 +888,7 @@ mod tests {
     fn mode_blocks(app: &crate::app::TuiApp) -> Vec<&str> {
         let history = app.conversation.transcript().history();
         history
-            .order
+            .window()
             .iter()
             .filter_map(|id| match history.block(*id) {
                 Some(Block::Mode { text, .. }) => Some(text.as_str()),

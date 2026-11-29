@@ -42,7 +42,7 @@ pub(crate) mod stream_reveal;
 pub mod test_harness;
 pub(crate) mod transcript;
 pub(crate) mod transcript_detail;
-pub(crate) mod transcript_hydration;
+pub(crate) mod transcript_record_loader;
 pub(crate) mod transcript_scroll;
 pub(crate) mod transcript_scroll_trace;
 pub(crate) mod transcript_search;
@@ -309,10 +309,10 @@ pub(crate) struct MainLayoutInputs {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct TranscriptReaderMetrics {
     pub(crate) metadata_readers: usize,
-    pub(crate) hydration_readers: usize,
+    pub(crate) window_readers: usize,
     pub(crate) total_readers: usize,
     pub(crate) metadata_open_attempts: usize,
-    pub(crate) hydration_open_attempts: usize,
+    pub(crate) window_open_attempts: usize,
     pub(crate) total_open_attempts: usize,
 }
 
@@ -345,8 +345,7 @@ pub struct TuiApp {
     /// Inputs that produced the retained root layout tree.
     pub(crate) main_layout_inputs: Option<MainLayoutInputs>,
     platform: crate::app::platform_runtime::PlatformRuntime,
-    transcript_hydration_worker:
-        Option<crate::app::transcript_hydration::TranscriptHydrationWorker>,
+    transcript_window_loader: Option<crate::app::transcript_record_loader::TranscriptWindowLoader>,
     transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime,
     session_load: crate::app::session_load::SessionLoadRuntime,
     pending_rewind: Option<crate::app::history::PendingRewind>,
@@ -537,9 +536,7 @@ pub enum AppEvent {
         readiness: smelt_core::mcp::McpReadiness,
     },
     TranscriptSearchCompleted(crate::app::transcript_search::TranscriptSearchWorkerResult),
-    TranscriptHydrationCompleted(
-        Box<crate::app::transcript_hydration::TranscriptHydrationWorkerResult>,
-    ),
+    TranscriptWindowLoaded(Box<crate::app::transcript_record_loader::TranscriptWindowLoadResult>),
     TurnInputPrepared(Box<crate::app::agent::TurnInputPrepared>),
     SessionLoadCompleted(Box<crate::app::session_load::SessionLoadWorkerResult>),
     OwnershipRecoveryReady,
@@ -1307,21 +1304,21 @@ impl TuiApp {
         let transcript = self.conversation.transcript();
         let metadata_readers = transcript.retained_store_reader_count_for_harness();
         let metadata_open_attempts = transcript.store_open_attempt_count_for_harness();
-        let hydration_readers = self
-            .transcript_hydration_worker
+        let window_readers = self
+            .transcript_window_loader
             .as_ref()
-            .map_or(0, |worker| worker.retained_reader_count());
-        let hydration_open_attempts = self
-            .transcript_hydration_worker
+            .map_or(0, |loader| loader.retained_reader_count());
+        let window_open_attempts = self
+            .transcript_window_loader
             .as_ref()
-            .map_or(0, |worker| worker.open_attempt_count());
+            .map_or(0, |loader| loader.open_attempt_count());
         TranscriptReaderMetrics {
             metadata_readers,
-            hydration_readers,
-            total_readers: metadata_readers.saturating_add(hydration_readers),
+            window_readers,
+            total_readers: metadata_readers.saturating_add(window_readers),
             metadata_open_attempts,
-            hydration_open_attempts,
-            total_open_attempts: metadata_open_attempts.saturating_add(hydration_open_attempts),
+            window_open_attempts,
+            total_open_attempts: metadata_open_attempts.saturating_add(window_open_attempts),
         }
     }
 
@@ -2209,7 +2206,7 @@ impl TuiApp {
             layout: crate::content::layout::LayoutState::default(),
             main_layout_inputs: None,
             platform,
-            transcript_hydration_worker: None,
+            transcript_window_loader: None,
             transcript_detail: crate::app::transcript_detail::TranscriptDetailRuntime::default(),
             session_load: crate::app::session_load::SessionLoadRuntime::default(),
             pending_rewind: None,
@@ -2986,6 +2983,7 @@ impl TuiApp {
         }
         self.poll_session_adoption();
         self.poll_ownership_recovery();
+        self.poll_pending_rewind();
     }
 
     pub(crate) fn handle_app_event(&mut self, event: AppEvent) {
@@ -3038,23 +3036,14 @@ impl TuiApp {
             AppEvent::TranscriptSearchCompleted(result) => {
                 self.handle_transcript_search_worker_result(result)
             }
-            AppEvent::TranscriptHydrationCompleted(result) => {
+            AppEvent::TranscriptWindowLoaded(result) => {
                 let current = self
-                    .transcript_hydration_worker
+                    .transcript_window_loader
                     .as_ref()
-                    .is_some_and(|worker| worker.is_current(&result));
+                    .is_some_and(|loader| loader.is_current(&result));
                 if current {
-                    let redraw = self
-                        .conversation
-                        .install_transcript_hydration_result(*result);
-                    if self.transcript_work.front_waits_for_hydration() {
-                        self.request_continuation_render();
-                    }
-                    if self.complete_pending_transcript_details() {
-                        self.request_urgent_render();
-                    }
-                    self.save_deferred_session_batch_if_ready();
-                    if !self.conversation.transcript_hydration_is_pending() {
+                    let redraw = self.conversation.install_transcript_window_load(*result);
+                    if !self.conversation.transcript_window_load_is_pending() {
                         self.retry_pending_transcript_search();
                     }
                     if redraw {
@@ -3649,10 +3638,9 @@ impl TuiApp {
     fn handle_platform_event(&mut self, event: crate::app::platform_runtime::PlatformEvent) {
         match event {
             crate::app::platform_runtime::PlatformEvent::App(event) => {
-                let hydration_completed =
-                    matches!(&event, AppEvent::TranscriptHydrationCompleted(_));
+                let window_loaded = matches!(&event, AppEvent::TranscriptWindowLoaded(_));
                 self.handle_app_event(event);
-                if !hydration_completed {
+                if !window_loaded {
                     self.request_continuation_render();
                 }
             }

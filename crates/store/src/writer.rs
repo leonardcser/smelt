@@ -6,7 +6,7 @@ use crate::document::{self, Owner, RowKey};
 use crate::error::{Result, StoreError};
 use crate::history::HistoryRow;
 use crate::lock::SessionLock;
-use crate::transcript::{self, transcript_role, TranscriptExtentProfile};
+use crate::transcript::{self, transcript_role, StoredTranscriptBlock, TranscriptExtentProfile};
 use crate::types::*;
 use crate::Store;
 
@@ -177,10 +177,7 @@ fn apply(
         }
     }
     if let Some(transcript) = &commit.transcript {
-        smelt_perf::perf::record_value(
-            "store:commit:transcript_rows",
-            transcript.records.len() as u64,
-        );
+        smelt_perf::perf::record_value("store:commit:transcript_ops", transcript.ops.len() as u64);
         let count = write_transcript(
             tx,
             sid,
@@ -433,75 +430,207 @@ pub(crate) fn profile_from_row(
     }
 }
 
-/// Replaces the transcript suffix. Returns the new record count.
+/// Applies transcript record changes. Returns the new record count.
 fn write_transcript(
     tx: &Transaction,
     sid: i64,
-    len: u64,
-    suffix: &TranscriptRecordSuffix,
+    mut len: u64,
+    changes: &TranscriptRecordChanges,
     released: &mut Vec<i64>,
 ) -> Result<u64> {
-    if suffix.start > len {
-        return Err(StoreError::InvalidSuffix {
-            sequence: "transcript",
-            start: suffix.start,
-            len,
-        });
+    for op in &changes.ops {
+        let (idx, valid) = match op {
+            TranscriptRecordOp::Truncate { len: to } => (*to, *to <= len),
+            TranscriptRecordOp::Put { idx, .. } | TranscriptRecordOp::Insert { idx, .. } => {
+                (*idx, *idx <= len)
+            }
+            TranscriptRecordOp::Remove { idx } => (*idx, *idx < len),
+        };
+        if !valid {
+            return Err(StoreError::InvalidSuffix {
+                sequence: "transcript",
+                start: idx,
+                len,
+            });
+        }
+        len = match op {
+            TranscriptRecordOp::Truncate { len: to } => {
+                let start = signed(*to);
+                document::release_from(tx, sid, Owner::Transcript, start, released)?;
+                let deleted = tx
+                    .prepare_cached("DELETE FROM transcript WHERE sid = ?1 AND idx >= ?2")?
+                    .execute(params![sid, start])?;
+                smelt_perf::perf::record_value(
+                    "store:commit:transcript_rows_deleted",
+                    deleted as u64,
+                );
+                *to
+            }
+            TranscriptRecordOp::Put { idx, record } => {
+                let profile = record.extent_profile();
+                if *idx < len {
+                    let old = remove_record(tx, sid, *idx, released)?;
+                    add_cumulative_rows(tx, sid, idx + 1, old, profile)?;
+                }
+                insert_record(tx, sid, *idx, profile, record)?;
+                len.max(idx + 1)
+            }
+            TranscriptRecordOp::Insert { idx, record } => {
+                let profile = record.extent_profile();
+                shift_records(tx, sid, *idx, 1)?;
+                add_cumulative_rows(
+                    tx,
+                    sid,
+                    idx + 1,
+                    TranscriptExtentProfile::default(),
+                    profile,
+                )?;
+                insert_record(tx, sid, *idx, profile, record)?;
+                len + 1
+            }
+            TranscriptRecordOp::Remove { idx } => {
+                let old = remove_record(tx, sid, *idx, released)?;
+                add_cumulative_rows(tx, sid, idx + 1, old, TranscriptExtentProfile::default())?;
+                shift_records(tx, sid, idx + 1, -1)?;
+                len - 1
+            }
+        };
     }
-    let start = signed(suffix.start);
-    document::release_from(tx, sid, Owner::Transcript, start, released)?;
-    let deleted = tx
-        .prepare_cached("DELETE FROM transcript WHERE sid = ?1 AND idx >= ?2")?
-        .execute(params![sid, start])?;
-    smelt_perf::perf::record_value("store:commit:transcript_rows_deleted", deleted as u64);
-    let mut cumulative = cumulative_profile(tx, sid, suffix.start)?;
-    let mut insert = tx.prepare_cached(
+    Ok(len)
+}
+
+/// Deletes the record at `idx` and returns its own estimated rows.
+fn remove_record(
+    tx: &Transaction,
+    sid: i64,
+    idx: u64,
+    released: &mut Vec<i64>,
+) -> Result<TranscriptExtentProfile> {
+    let through = cumulative_profile(tx, sid, idx + 1)?;
+    let before = cumulative_profile(tx, sid, idx)?;
+    let key = signed(idx);
+    let mut stmt = tx.prepare_cached(
+        "DELETE FROM blob_refs WHERE sid = ?1 AND tbl = ?2 AND key = ?3 RETURNING blob",
+    )?;
+    let rows = stmt.query_map(params![sid, Owner::Transcript as i64, key], |row| {
+        row.get(0)
+    })?;
+    for blob in rows {
+        released.push(blob?);
+    }
+    tx.prepare_cached("DELETE FROM transcript WHERE sid = ?1 AND idx = ?2")?
+        .execute(params![sid, key])?;
+    Ok(through.sub(before))
+}
+
+/// Replaces `old` with `new` in the cumulative rows of the records from `from` on.
+fn add_cumulative_rows(
+    tx: &Transaction,
+    sid: i64,
+    from: u64,
+    old: TranscriptExtentProfile,
+    new: TranscriptExtentProfile,
+) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    let (old, new) = (old.rows(), new.rows());
+    let delta: [i64; 6] = std::array::from_fn(|i| signed(new[i]) - signed(old[i]));
+    tx.prepare_cached(
+        "UPDATE transcript SET rows_20 = rows_20 + ?3, rows_40 = rows_40 + ?4,
+             rows_80 = rows_80 + ?5, rows_120 = rows_120 + ?6, rows_160 = rows_160 + ?7,
+             rows_240 = rows_240 + ?8
+         WHERE sid = ?1 AND idx >= ?2",
+    )?
+    .execute(params![
+        sid,
+        signed(from),
+        delta[0],
+        delta[1],
+        delta[2],
+        delta[3],
+        delta[4],
+        delta[5]
+    ])?;
+    Ok(())
+}
+
+/// Moves the records from `from` on, and the blobs they hold, by `by` places.
+/// Keys pass through negative values so no two rows ever share one.
+fn shift_records(tx: &Transaction, sid: i64, from: u64, by: i64) -> Result<()> {
+    let from = signed(from);
+    let tbl = Owner::Transcript as i64;
+    tx.prepare_cached("UPDATE transcript SET idx = -1 - (idx + ?3) WHERE sid = ?1 AND idx >= ?2")?
+        .execute(params![sid, from, by])?;
+    tx.prepare_cached("UPDATE transcript SET idx = -1 - idx WHERE sid = ?1 AND idx < 0")?
+        .execute(params![sid])?;
+    tx.prepare_cached(
+        "UPDATE blob_refs SET key = -1 - (key + ?4) WHERE sid = ?1 AND tbl = ?2 AND key >= ?3",
+    )?
+    .execute(params![sid, tbl, from, by])?;
+    tx.prepare_cached(
+        "UPDATE blob_refs SET key = -1 - key WHERE sid = ?1 AND tbl = ?2 AND key < 0",
+    )?
+    .execute(params![sid, tbl])?;
+    Ok(())
+}
+
+/// Writes `record` at the free key `idx`; later records already count its rows.
+fn insert_record(
+    tx: &Transaction,
+    sid: i64,
+    idx: u64,
+    profile: TranscriptExtentProfile,
+    record: &StoredTranscriptBlock,
+) -> Result<()> {
+    let rows = cumulative_profile(tx, sid, idx)?
+        .add(profile)
+        .rows()
+        .map(signed);
+    let idx = signed(idx);
+    let row = RowKey {
+        sid,
+        owner: Owner::Transcript,
+        key: idx,
+    };
+    tx.prepare_cached(
         "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, role, rows_20, rows_40,
              rows_80, rows_120, rows_160, rows_240, text_bytes, tool_render_revision,
              tool_call_id, tool_name, content_hash, first_line, summary, indexed_text, payload)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
              ?18, ?19, ?20, ?21)",
-    )?;
-    for (offset, record) in suffix.records.iter().enumerate() {
-        let idx = start + offset as i64;
-        let row = RowKey {
-            sid,
-            owner: Owner::Transcript,
-            key: idx,
-        };
-        cumulative = cumulative.add(record.extent_profile());
-        let rows = cumulative.rows().map(signed);
-        insert.execute(params![
-            sid,
-            idx,
-            signed(record.block_idx),
-            record.history_idx.map(signed),
-            record.kind,
-            transcript_role(&record.kind),
-            rows[0],
-            rows[1],
-            rows[2],
-            rows[3],
-            rows[4],
-            rows[5],
-            signed(record.estimated_text_bytes),
-            signed(record.tool_render_revision),
-            record.tool_call_id,
-            record.tool_name,
-            record.content_hash,
-            record.first_line(),
-            document::compress(&record.summary),
-            document::store_text(tx, row, &record.indexed_text)?,
-            transcript::encode_payload(
-                tx,
-                row,
-                &record.block_json,
-                record.origin_json.as_deref(),
-                record.tool_state_json.as_deref(),
-            )?,
-        ])?;
-    }
-    Ok(suffix.start + suffix.records.len() as u64)
+    )?
+    .execute(params![
+        sid,
+        idx,
+        signed(record.block_idx),
+        record.history_idx.map(signed),
+        record.kind,
+        transcript_role(&record.kind),
+        rows[0],
+        rows[1],
+        rows[2],
+        rows[3],
+        rows[4],
+        rows[5],
+        signed(record.estimated_text_bytes),
+        signed(record.tool_render_revision),
+        record.tool_call_id,
+        record.tool_name,
+        record.content_hash,
+        record.first_line(),
+        // COMPAT(transcript-summary-column)
+        document::compress(&[]),
+        document::store_text(tx, row, &record.indexed_text)?,
+        transcript::encode_payload(
+            tx,
+            row,
+            &record.block_json,
+            record.origin_json.as_deref(),
+            record.tool_state_json.as_deref(),
+        )?,
+    ])?;
+    Ok(())
 }
 
 pub(crate) fn fork(
@@ -543,12 +672,13 @@ pub(crate) fn fork(
          SELECT ?2, idx, text FROM search_text WHERE sid = ?1",
         "INSERT INTO blob_refs (sid, tbl, key, blob)
          SELECT ?2, tbl, key, blob FROM blob_refs WHERE sid = ?1 AND tbl IN (0, 1)",
+        // COMPAT(transcript-summary-column): copies write the unused column empty.
         "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, role, rows_20, rows_40,
              rows_80, rows_120, rows_160, rows_240, text_bytes, tool_render_revision,
              tool_call_id, tool_name, content_hash, first_line, summary, indexed_text, payload)
          SELECT ?2, idx, block_idx, history_idx, kind, role, rows_20, rows_40, rows_80,
              rows_120, rows_160, rows_240, text_bytes, tool_render_revision, tool_call_id,
-             tool_name, content_hash, first_line, summary, indexed_text, payload
+             tool_name, content_hash, first_line, X'', indexed_text, payload
          FROM transcript WHERE sid = ?1",
     ] {
         tx.execute(sql, params![source, target])?;
@@ -579,7 +709,6 @@ mod tests {
 
     use super::*;
     use crate::document::SPLIT_MIN_BYTES;
-    use crate::StoredTranscriptBlock;
 
     fn identity(id: &str) -> SessionIdentity {
         SessionIdentity {
@@ -606,7 +735,6 @@ mod tests {
             tool_name: None,
             content_hash: String::new(),
             estimated_text_bytes: indexed_text.len() as u64,
-            summary: b"summary".to_vec(),
             indexed_text: indexed_text.to_owned(),
             block_json: serde_json::json!({ "output": indexed_text }).to_string(),
             origin_json: None,
@@ -832,15 +960,15 @@ mod tests {
         let store = Store::new(dir.path());
         let long = format!("{}needle in \"quotes\"\n", "hay\t".repeat(SPLIT_MIN_BYTES));
         let commit = SessionCommit {
-            transcript: Some(TranscriptRecordSuffix {
-                start: 0,
-                records: vec![
+            transcript: Some(TranscriptRecordChanges::replace_from(
+                0,
+                vec![
                     record(0, "short needle"),
                     record(1, &long),
                     record(2, "\n"),
                     record(3, "a\\b"),
                 ],
-            }),
+            )),
             ..SessionCommit::default()
         };
         store
@@ -869,6 +997,76 @@ mod tests {
         assert_eq!(hits("\n"), [1, 2]);
         assert_eq!(hits("\\"), [3]);
         assert_eq!(reader.transcript_range(1, 2).unwrap()[0], record(1, &long));
+    }
+
+    #[test]
+    fn transcript_changes_keep_records_rows_and_blobs_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let mut writer = store.writer("a").unwrap();
+        let long = |tag: &str| format!("{tag}{}", "x\n".repeat(SPLIT_MIN_BYTES));
+        let save = |writer: &mut SessionWriter, ops: Vec<TranscriptRecordOp>| {
+            let commit = SessionCommit {
+                transcript: Some(TranscriptRecordChanges { ops }),
+                ..SessionCommit::default()
+            };
+            writer.commit(&identity("a"), &commit).unwrap()
+        };
+        save(
+            &mut writer,
+            TranscriptRecordChanges::replace_from(
+                0,
+                vec![record(0, "zero"), record(1, &long("one")), record(2, "two")],
+            )
+            .ops,
+        );
+        let head = save(
+            &mut writer,
+            vec![
+                TranscriptRecordOp::Insert {
+                    idx: 1,
+                    record: record(9, "marker"),
+                },
+                TranscriptRecordOp::Put {
+                    idx: 3,
+                    record: record(2, &long("two")),
+                },
+                TranscriptRecordOp::Remove { idx: 0 },
+                TranscriptRecordOp::Put {
+                    idx: 3,
+                    record: record(3, "three"),
+                },
+            ],
+        );
+        assert_eq!(head.transcript_record_count.get(), 4);
+        let expected = [
+            record(9, "marker"),
+            record(1, &long("one")),
+            record(2, &long("two")),
+            record(3, "three"),
+        ];
+        let reader = store.reader("a").unwrap();
+        assert_eq!(reader.transcript_range(0, 4).unwrap(), expected);
+        for (idx, record) in expected.iter().enumerate() {
+            let range = crate::TranscriptRecordRange::from(idx..idx + 1);
+            assert_eq!(
+                reader.transcript_extent_profile(range).unwrap(),
+                record.extent_profile(),
+                "record {idx}"
+            );
+        }
+
+        save(&mut writer, vec![TranscriptRecordOp::Truncate { len: 1 }]);
+        assert_eq!(
+            reader.transcript_range(0, 4).unwrap(),
+            [record(9, "marker")]
+        );
+        let blobs: i64 = store
+            .connect()
+            .unwrap()
+            .query_row("SELECT count(*) FROM blobs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(blobs, 0, "removed records release their blobs");
     }
 
     #[test]

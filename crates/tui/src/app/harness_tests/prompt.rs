@@ -907,7 +907,7 @@ fn queued_request_stays_out_of_transcript_until_all_tools_finish() {
     );
     assert!(app.render_to_frame().text().contains("queued follow-up"));
     let history = app.conversation_probe().transcript().history();
-    assert!(history.order.iter().any(|id| matches!(
+    assert!(history.window().iter().any(|id| matches!(
         history.block(*id),
         Some(smelt_core::Block::User { text, sent_at_ms: Some(1_742_567_823_000), .. })
             if text == "queued follow-up"
@@ -1143,7 +1143,7 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
         assert_eq!(app.transcript_block_count(), block_count);
         let history = app.conversation_probe().transcript().history();
         assert_eq!(
-            history.block_origin_at(history.len() - 1),
+            history.block_origin_at(history.window().len() - 1),
             Some(smelt_core::BlockOrigin::History(history_idx))
         );
         if rewind_state != "live" {
@@ -1180,7 +1180,7 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
     let mut items = app.session_history().to_vec();
     let initial_history_len = items.len();
     let initial_block_count = app.transcript_block_count();
-    let initial_block_id = app.conversation_probe().transcript().history().order[0];
+    let initial_block_id = app.conversation_probe().transcript().history().window()[0];
     let command = protocol::HistoryItem::User {
         content: protocol::Content::text("expanded command prompt"),
         display: Some("/review".into()),
@@ -1199,8 +1199,8 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
 
     assert_eq!(app.session_message_count(), initial_history_len + 2);
     let history = app.conversation_probe().transcript().history();
-    assert_eq!(history.len(), initial_block_count + 2);
-    assert_eq!(history.order[0], initial_block_id);
+    assert_eq!(history.window().len(), initial_block_count + 2);
+    assert_eq!(history.window()[0], initial_block_id);
     for offset in 0..2 {
         assert_eq!(
             history.block_origin_at(initial_block_count + offset),
@@ -1210,7 +1210,7 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
         );
     }
     assert!(matches!(
-        history.block(history.order[initial_block_count]),
+        history.block(history.window()[initial_block_count]),
         Some(smelt_core::Block::User { text, command: true, sent_at_ms: Some(1_742_567_823_000), .. })
             if text == "/review"
     ));

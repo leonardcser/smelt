@@ -28,7 +28,6 @@ impl SqliteTranscriptStore {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn read_record_slice(
         &self,
         range: smelt_store::TranscriptRecordRange,
@@ -43,6 +42,10 @@ impl SqliteTranscriptStore {
         block_idx: u64,
     ) -> smelt_store::Result<Option<usize>> {
         self.reader.transcript_record_index_for_block_idx(block_idx)
+    }
+
+    pub(super) fn block_idx_at_record(&self, record: usize) -> smelt_store::Result<Option<u64>> {
+        self.reader.transcript_block_idx_at_record(record)
     }
 
     pub(super) fn estimated_record_rows(
@@ -62,7 +65,32 @@ impl SqliteTranscriptStore {
             .transcript_estimated_rows(range.into(), width.max(1))
     }
 
-    fn hydrate_navigation_record(
+    /// Estimated rows of each record of `range`, in one read. `None` for a
+    /// record the store does not hold.
+    pub(super) fn estimated_rows_of_records(
+        &self,
+        width: u16,
+        range: Range<usize>,
+    ) -> smelt_store::Result<Vec<Option<u64>>> {
+        let _perf = smelt_perf::perf::begin("transcript:extent:sqlite_estimated_rows_of_records");
+        #[cfg(test)]
+        self.extent_read_count
+            .set(self.extent_read_count.get().saturating_add(1));
+        self.reader
+            .transcript_record_estimated_rows(range.into(), width.max(1))
+    }
+
+    /// Text bytes of each record of `range`, in one read. `None` for a record
+    /// the store does not hold.
+    pub(super) fn text_bytes_of_records(
+        &self,
+        range: Range<usize>,
+    ) -> smelt_store::Result<Vec<Option<u64>>> {
+        let _perf = smelt_perf::perf::begin("transcript:record_window:text_bytes");
+        self.reader.transcript_record_text_bytes(range.into())
+    }
+
+    fn read_navigation_record(
         &self,
         navigation: smelt_store::TranscriptNavigationRecord,
     ) -> smelt_store::Result<Option<(usize, smelt_store::StoredTranscriptBlock)>> {
@@ -96,7 +124,7 @@ impl SqliteTranscriptStore {
         else {
             return Ok(None);
         };
-        self.hydrate_navigation_record(navigation)
+        self.read_navigation_record(navigation)
     }
 
     pub(super) fn record_after_kind(
@@ -110,7 +138,7 @@ impl SqliteTranscriptStore {
         else {
             return Ok(None);
         };
-        self.hydrate_navigation_record(navigation)
+        self.read_navigation_record(navigation)
     }
 
     #[cfg(test)]
@@ -159,14 +187,16 @@ impl TranscriptStoreCache {
         self.store.as_ref().map(|(_, store)| store)
     }
 
-    #[cfg(test)]
     pub(super) fn read_record_slice(
         &mut self,
         store_address: Option<&TranscriptStoreAddress>,
         range: smelt_store::TranscriptRecordRange,
         total_count: usize,
     ) -> Option<smelt_store::TranscriptRecordSlice> {
-        self.payload_read_count = self.payload_read_count.saturating_add(1);
+        #[cfg(test)]
+        {
+            self.payload_read_count = self.payload_read_count.saturating_add(1);
+        }
         self.store_for_session(store_address)?
             .read_record_slice(range, total_count)
             .ok()

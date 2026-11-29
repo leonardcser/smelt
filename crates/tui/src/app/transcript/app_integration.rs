@@ -199,7 +199,7 @@ impl TuiApp {
             following_tail,
             pinned_to_tail,
             scroll_top: (!following_tail && !pinned_to_tail).then(|| {
-                self.conversation.transcript_position_anchor(
+                self.conversation.mark_transcript_position(
                     &self.lua,
                     width,
                     crate::smelt_edit::DocPosition {
@@ -211,15 +211,15 @@ impl TuiApp {
             cursor_screen_row: cursor.row.checked_sub(scroll_top),
             cursor: Some(
                 self.conversation
-                    .transcript_position_anchor(&self.lua, width, cursor),
+                    .mark_transcript_position(&self.lua, width, cursor),
             ),
             selection_anchor: selection_anchor.map(|position| {
                 self.conversation
-                    .transcript_position_anchor(&self.lua, width, position)
+                    .mark_transcript_position(&self.lua, width, position)
             }),
             drag_endpoint: drag_endpoint.map(|position| {
                 self.conversation
-                    .transcript_position_anchor(&self.lua, width, position)
+                    .mark_transcript_position(&self.lua, width, position)
             }),
             search_current,
         }
@@ -233,7 +233,7 @@ impl TuiApp {
         let theme = self.ui.theme().clone();
         let cursor = anchors.cursor.map(|anchor| {
             self.conversation
-                .resolve_transcript_position_anchor(&self.lua, width, anchor)
+                .transcript_position_of_mark(&self.lua, width, anchor)
         });
         let scroll_top = cursor
             .as_ref()
@@ -245,17 +245,17 @@ impl TuiApp {
             .or_else(|| {
                 anchors.scroll_top.map(|anchor| {
                     self.conversation
-                        .resolve_transcript_position_anchor(&self.lua, width, anchor)
+                        .transcript_position_of_mark(&self.lua, width, anchor)
                         .row
                 })
             });
         let selection_anchor = anchors.selection_anchor.map(|anchor| {
             self.conversation
-                .resolve_transcript_position_anchor(&self.lua, width, anchor)
+                .transcript_position_of_mark(&self.lua, width, anchor)
         });
         let drag_endpoint = anchors.drag_endpoint.map(|anchor| {
             self.conversation
-                .resolve_transcript_position_anchor(&self.lua, width, anchor)
+                .transcript_position_of_mark(&self.lua, width, anchor)
         });
         let search_current = anchors.search_current.map(|anchor| {
             self.conversation

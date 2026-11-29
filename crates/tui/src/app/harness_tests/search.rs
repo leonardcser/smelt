@@ -9,9 +9,10 @@ fn searchable_transcript_app() -> TestApp {
 }
 
 fn sparse_display_only_search_app() -> TestApp {
-    sparse_search_app(200, |idx| match idx {
+    const COUNT: u64 = 1000;
+    sparse_search_app(COUNT, |idx| match idx {
         20 => "early needle".to_string(),
-        199 => "tail needle".to_string(),
+        idx if idx == COUNT - 1 => "tail needle".to_string(),
         _ => format!("block {idx}"),
     })
 }
@@ -32,7 +33,9 @@ fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
         .map(|idx| test_block_record(idx, &content(idx)))
         .collect::<Vec<_>>();
     let mut commit = smelt_core::session::full_commit(&session).unwrap();
-    commit.transcript = Some(smelt_store::TranscriptRecordSuffix { start: 0, records });
+    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+        0, records,
+    ));
     let sessions = app.core_probe().sessions.clone();
     let head = sessions
         .store()
@@ -110,13 +113,13 @@ fn wait_for_search_query(app: &mut TestApp, query: &str) {
     }
 }
 
-/// Deliver events until no transcript search waits for hydration.
+/// Deliver events until no transcript search waits for a window load.
 fn settle_search(app: &mut TestApp) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         app.render_silent();
         if app.tui.pending_transcript_search.is_none()
-            && !app.tui.conversation.transcript_hydration_is_pending()
+            && !app.tui.conversation.transcript_window_load_is_pending()
         {
             return;
         }
@@ -169,7 +172,7 @@ fn pending_search_result(app: &mut TestApp) -> crate::app::AppEvent {
 }
 
 #[test]
-fn interrupted_tool_turn_in_a_sparse_transcript_saves_after_hydration() {
+fn interrupted_tool_turn_in_a_sparse_transcript_saves() {
     let mut app = sparse_display_only_search_app();
     app.focus_prompt();
     app.type_text("first turn");
@@ -187,9 +190,6 @@ fn interrupted_tool_turn_in_a_sparse_transcript_saves_after_hydration() {
         },
     ));
 
-    app.tui
-        .conversation
-        .require_transcript_record_resave_from_for_harness(0);
     app.type_text("next turn");
     app.press(KeyCode::Enter);
     app.press(KeyCode::Enter);
@@ -206,7 +206,6 @@ fn interrupted_tool_turn_in_a_sparse_transcript_saves_after_hydration() {
         "writable-sparse-interrupt".into(),
         None,
     );
-    // The save waits for the sparse records it rewrites to hydrate.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while app.session_document_has_unflushed_work() {
         assert!(
@@ -419,7 +418,7 @@ fn transcript_search_no_match_clears_preview_and_restores_original_anchor() {
 }
 
 #[test]
-fn transcript_search_no_match_during_hydration_restores_original_anchor() {
+fn transcript_search_no_match_during_window_loads_restores_original_anchor() {
     let mut app = sparse_display_only_search_app();
     app.type_char('g');
     app.type_char('g');
@@ -433,11 +432,11 @@ fn transcript_search_no_match_during_hydration_restores_original_anchor() {
     for _ in 0.."tail needle".len() {
         app.press(KeyCode::Backspace);
     }
-    // The emptied query restores the original rows, which start hydrating.
+    // The emptied query restores the original rows, which start loading.
     app.render_unsettled_silent();
     app.type_text("absent query");
 
-    // Hold hydration back so the miss lands while the original rows load.
+    // Hold the window load back so the miss lands while the original rows load.
     let mut held = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while app
@@ -446,7 +445,7 @@ fn transcript_search_no_match_during_hydration_restores_original_anchor() {
         .is_none_or(|session| session.query != "absent query")
     {
         match app.try_recv_app_event() {
-            Some(event @ crate::app::AppEvent::TranscriptHydrationCompleted(_)) => held.push(event),
+            Some(event @ crate::app::AppEvent::TranscriptWindowLoaded(_)) => held.push(event),
             Some(event) => app.handle_app_event(event),
             None => {
                 assert!(
@@ -457,7 +456,7 @@ fn transcript_search_no_match_during_hydration_restores_original_anchor() {
             }
         }
     }
-    assert!(app.tui.conversation.transcript_hydration_is_pending());
+    assert!(app.tui.conversation.transcript_window_load_is_pending());
 
     for event in held {
         app.handle_app_event(event);
@@ -1424,19 +1423,19 @@ fn transcript_search_repeats_visit_every_sparse_match_in_order_and_wrap() {
 }
 
 #[test]
-fn transcript_search_repeats_pressed_during_hydration_each_move_one_match() {
-    const COUNT: u64 = 200;
+fn transcript_search_repeats_pressed_during_window_loads_each_move_one_match() {
+    const COUNT: u64 = 1000;
     let mut app = every_block_matches_app(COUNT);
     let mut expected = COUNT - 1;
-    let mut waited_on_hydration = false;
+    let mut waited_on_load = false;
     while expected >= 5 {
         for _ in 0..5 {
             app.type_unsettled("n");
-            waited_on_hydration |= app.tui.conversation.transcript_hydration_is_pending();
+            waited_on_load |= app.tui.conversation.transcript_window_load_is_pending();
         }
         expected -= 5;
         settle_search(&mut app);
         assert_eq!(current_needle(&mut app), expected);
     }
-    assert!(waited_on_hydration, "the walk never waited on hydration");
+    assert!(waited_on_load, "the walk never waited on a window load");
 }

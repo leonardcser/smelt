@@ -193,25 +193,12 @@ impl TestApp {
     }
 
     #[cfg(any(test, feature = "transcript-bench"))]
-    pub(crate) fn hydrate_transcript_blocks(
-        &mut self,
+    pub(crate) fn transcript_blocks_resident(
+        &self,
         ids: &[smelt_transcript::transcript_model::BlockId],
     ) -> bool {
-        if ids.is_empty() {
-            return true;
-        }
-        if !self
-            .tui
-            .conversation
-            .ensure_transcript_blocks_hydrated_for_harness(ids)
-        {
-            self.render_silent();
-        }
-        !self
-            .tui
-            .conversation
-            .transcript()
-            .deferred_operation_blocks_failed(ids)
+        let history = self.tui.conversation.transcript().history();
+        ids.iter().all(|id| history.block(*id).is_some())
     }
 
     pub(crate) fn reveal_transcript_record_block(
@@ -227,7 +214,7 @@ impl TestApp {
             {
                 return true;
             }
-            if !self.tui.conversation.transcript_hydration_is_pending() {
+            if !self.tui.conversation.transcript_window_load_is_pending() {
                 return false;
             }
             self.render_silent();
@@ -339,36 +326,30 @@ impl TestApp {
     }
 
     #[cfg(test)]
-    pub(crate) fn drain_transcript_compaction_for_harness(&mut self) {
-        self.tui
-            .conversation
-            .drain_transcript_compaction_for_harness();
-    }
-
-    #[cfg(test)]
     pub(crate) fn transcript_tail_state_for_harness(
         &self,
-    ) -> Option<(usize, smelt_transcript::transcript_model::BlockId, bool)> {
+    ) -> Option<(usize, smelt_transcript::transcript_model::BlockId)> {
         self.tui.conversation.transcript_tail_state_for_harness()
     }
 
     #[cfg(test)]
-    pub(crate) fn require_transcript_record_resave_from_for_harness(&mut self, index: usize) {
+    pub(crate) fn require_full_transcript_record_rewrite_for_harness(&mut self) {
         self.tui
             .conversation
-            .require_transcript_record_resave_from_for_harness(index);
+            .require_full_transcript_record_rewrite_for_harness();
     }
 
     #[cfg(test)]
+    /// Inserts a checkpoint marker as transcript record `record`.
     pub(crate) fn insert_transcript_checkpoint_for_harness(
         &mut self,
-        block_index: usize,
+        record: usize,
         history_index: usize,
         block: smelt_transcript::transcript_model::Block,
     ) {
         self.tui
             .conversation
-            .insert_checkpoint_marker(block_index, history_index, block);
+            .insert_checkpoint_marker(record, history_index, block);
     }
 
     #[cfg(test)]
@@ -390,12 +371,16 @@ impl TestApp {
             .replace_transcript_document_for_harness(transcript);
     }
 
-    pub(crate) fn with_pinned_transcript_blocks<R>(
-        &mut self,
+    /// Runs `f` on the transcript history when every block of `ids` is resident.
+    pub(crate) fn with_resident_transcript_blocks<R>(
+        &self,
         ids: &[smelt_transcript::transcript_model::BlockId],
         f: impl FnOnce(&smelt_transcript::transcript_model::BlockHistory) -> R,
     ) -> Option<R> {
-        self.tui.conversation.with_pinned_transcript_blocks(ids, f)
+        let history = self.tui.conversation.transcript().history();
+        ids.iter()
+            .all(|id| history.block(*id).is_some())
+            .then(|| f(history))
     }
 
     #[cfg(test)]
@@ -449,7 +434,7 @@ impl TestApp {
         width: u16,
         height: u16,
     ) {
-        let record_count = record_count.clamp(96, 900);
+        let record_count = record_count.clamp(96, 5000);
         let width = width.clamp(32, 140);
         let height = height.clamp(8, 40);
         let records = heterogeneous_resume_records(record_count);
@@ -947,7 +932,7 @@ fn assert_wheel_movement_visible(
             viewport_after[..overlap] == pending.viewport_before[rows..]
         }
     });
-    // Sparse hydration can replace preview rows with exact rows, so textual
+    // A window load can replace estimated rows with exact rows, so textual
     // overlap is not always stable across a valid local movement.
     if movement.is_none()
         && viewport_after.iter().any(|line| !line.is_empty())
@@ -1585,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_search_candidate_resize_keeps_viewport_on_exact_rows_during_hydration() {
+    fn sparse_search_candidate_resize_keeps_viewport_on_exact_rows_during_window_loads() {
         let mut app = TestApp::builder().with_vim(true).build();
         app.install_sparse_transcript_scroll_fixture(150, 40, 10);
         for _ in 0..8 {
@@ -2100,7 +2085,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_bottom_drag_autoscroll_allows_preserved_anchor_rehydration() {
+    fn sparse_bottom_drag_autoscroll_allows_preserved_anchor_reload() {
         let mut app = TestApp::builder().with_vim(true).build();
         app.install_sparse_transcript_scroll_fixture(141, 85, 23);
         for _ in 0..3 {
@@ -2116,7 +2101,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_resize_wheel_reverse_search_hydration_settles() {
+    fn sparse_resize_wheel_reverse_search_window_loads_settle() {
         let mut app = TestApp::builder().with_vim(true).build();
         app.install_sparse_transcript_scroll_fixture(256, 51, 21);
         for _ in 0..8 {
@@ -2154,7 +2139,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_search_reveal_common_hydration_settles() {
+    fn sparse_search_reveal_common_window_loads_settle() {
         let mut app = TestApp::builder().with_vim(true).build();
         app.install_sparse_transcript_scroll_fixture(150, 40, 10);
         for _ in 0..8 {
@@ -2343,7 +2328,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_reveal_search_tail_wheel_hydration_settles() {
+    fn sparse_reveal_search_tail_wheel_window_loads_settle() {
         let mut app = TestApp::builder().with_vim(true).build();
         app.install_sparse_transcript_scroll_fixture(502, 40, 10);
         app.transcript_scroll_probe_repeat_search(true);
@@ -2409,7 +2394,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_zero_net_wheel_preserves_search_cursor_after_edge_hydration() {
+    fn sparse_zero_net_wheel_preserves_search_cursor_after_edge_window_load() {
         let mut app = TestApp::builder().with_vim(true).build();
         app.install_sparse_transcript_scroll_fixture(502, 40, 10);
         for _ in 0..8 {

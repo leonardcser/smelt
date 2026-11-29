@@ -35,19 +35,6 @@ fn waits_for_pending_transcript_work(event: &EngineEvent) -> bool {
     )
 }
 
-fn is_reasoning_summary(event: &EngineEvent) -> bool {
-    matches!(
-        event,
-        EngineEvent::ReasoningPartFinished {
-            kind: protocol::ReasoningKind::Summary,
-            ..
-        } | EngineEvent::Reasoning {
-            kind: protocol::ReasoningKind::Summary,
-            ..
-        }
-    )
-}
-
 /// Whether a live preview ends at the job's truncation notice, so the final
 /// bounded output must replace it.
 fn live_output_truncated(live: &smelt_transcript::transcript_content::TranscriptContent) -> bool {
@@ -311,7 +298,6 @@ impl TuiApp {
 
     pub(crate) fn discard_pending_transcript_work(&mut self) {
         self.transcript_work.discard_main_turn_work();
-        self.conversation.release_all_deferred_engine_blocks();
     }
 
     pub(crate) fn apply_pending_transcript_work(&mut self) {
@@ -338,19 +324,6 @@ impl TuiApp {
                         self.conversation.advance_tool_output_append(pending)
                     {
                         self.transcript_work.push_front_tool_output(pending);
-                    }
-                    true
-                }
-                TranscriptWork::DeferredReasoningSummary { event, block_id } => {
-                    if self.conversation.deferred_engine_block_is_ready(block_id) {
-                        self.dispatch_engine_event_now(event);
-                        self.conversation.release_deferred_engine_block(block_id);
-                    } else if self.conversation.deferred_engine_block_failed(block_id) {
-                        self.conversation.release_deferred_engine_block(block_id);
-                        self.dispatch_engine_event_now(event);
-                    } else {
-                        self.transcript_work
-                            .push_front_deferred_reasoning_summary(event, block_id);
                     }
                     true
                 }
@@ -390,14 +363,6 @@ impl TuiApp {
             if self.transcript_work.has_auxiliary_work(*id) {
                 self.transcript_work
                     .push_auxiliary_continuation(ev, arrived_at);
-                self.request_continuation_render();
-                return true;
-            }
-        }
-        if is_reasoning_summary(&ev) {
-            if let Some(block_id) = self.conversation.defer_last_reasoning_summary_hydration() {
-                self.transcript_work
-                    .push_deferred_reasoning_summary(ev, block_id);
                 self.request_continuation_render();
                 return true;
             }

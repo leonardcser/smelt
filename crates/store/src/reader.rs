@@ -30,11 +30,12 @@ pub struct StorageStats {
 }
 
 pub(crate) const TRANSCRIPT_COLUMNS: &str = "block_idx, history_idx, kind, tool_call_id, tool_name,
-    content_hash, text_bytes, indexed_text, payload, tool_render_revision, summary";
+    content_hash, text_bytes, indexed_text, payload, tool_render_revision";
 
 // Per-id lookups run once per block a frame needs, so each must seek
 // `transcript_blocks` or `transcript_history` rather than scan the session.
 const RECORD_FOR_BLOCK: &str = "SELECT min(idx) FROM transcript WHERE sid = ?1 AND block_idx = ?2";
+const BLOCK_AT_RECORD: &str = "SELECT block_idx FROM transcript WHERE sid = ?1 AND idx = ?2";
 const RECORD_FOR_HISTORY: &str =
     "SELECT min(idx) FROM transcript WHERE sid = ?1 AND history_idx = ?2";
 
@@ -70,15 +71,7 @@ pub(crate) fn transcript_from_row_at(
         origin_json,
         tool_state_json,
         tool_render_revision: unsigned(row.get(column(9))?),
-        summary: decode_summary(row, column(10))?,
     })
-}
-
-fn decode_summary(row: &Row<'_>, column: usize) -> rusqlite::Result<Vec<u8>> {
-    let summary: Vec<u8> = row.get(column)?;
-    Ok(document::decompress(&summary)
-        .map_err(crate::error::to_sql_error)?
-        .into_owned())
 }
 
 const PROFILE_COLUMNS: &str = "idx, block_idx, history_idx, kind, role, first_line, text_bytes,
@@ -381,26 +374,12 @@ impl SessionReader {
         let _perf = smelt_perf::perf::begin("store:transcript:read_record_slice");
         let start = range.start().get().min(total_count);
         let end = range.end().get().min(total_count).max(start);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT block_idx, summary FROM transcript
-             WHERE sid = ?1 AND idx >= ?2 AND idx < ?3 ORDER BY idx",
-        )?;
-        let records = stmt
-            .query_map(
-                params![self.sid, signed(start as u64), signed(end as u64)],
-                |row| {
-                    Ok(TranscriptRecordSummary {
-                        block_idx: unsigned(row.get(0)?),
-                        summary: decode_summary(row, 1)?,
-                    })
-                },
-            )?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(TranscriptRecordSlice::new(
-            TranscriptRecordOffset::new(start),
-            total_count,
-            records,
-        ))
+        let mut records = self.transcript_range(start.saturating_sub(1) as u64, end as u64)?;
+        let above = (start > 0 && !records.is_empty()).then(|| records.remove(0));
+        Ok(TranscriptRecordSlice {
+            above,
+            ..TranscriptRecordSlice::new(TranscriptRecordOffset::new(start), total_count, records)
+        })
     }
 
     pub fn transcript_extent_profile(
@@ -419,6 +398,70 @@ impl SessionReader {
         width: u16,
     ) -> Result<u64> {
         Ok(self.transcript_extent_profile(range)?.estimated_rows(width))
+    }
+
+    /// Estimated rows of each record of `range`, in order. `None` for a
+    /// record the store does not hold.
+    pub fn transcript_record_estimated_rows(
+        &self,
+        range: TranscriptRecordRange,
+        width: u16,
+    ) -> Result<Vec<Option<u64>>> {
+        let (start, end) = (
+            range.start().get(),
+            range.end().get().max(range.start().get()),
+        );
+        let first = start.saturating_sub(1);
+        let mut cumulative = vec![None; end - first];
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT idx, rows_20, rows_40, rows_80, rows_120, rows_160, rows_240
+             FROM transcript WHERE sid = ?1 AND idx >= ?2 AND idx < ?3 ORDER BY idx",
+        )?;
+        let profile = profile_from_row(1);
+        let rows = stmt.query_map(
+            params![self.sid, signed(first as u64), signed(end as u64)],
+            |row| Ok((unsigned(row.get(0)?) as usize, profile(row)?)),
+        )?;
+        for row in rows {
+            let (idx, profile) = row?;
+            cumulative[idx - first] = Some(profile);
+        }
+        Ok((start..end)
+            .map(|record| {
+                let through = cumulative[record - first]?;
+                let before = match record.checked_sub(1) {
+                    Some(before) => cumulative[before - first]?,
+                    None => TranscriptExtentProfile::default(),
+                };
+                Some(through.sub(before).estimated_rows(width))
+            })
+            .collect())
+    }
+
+    /// Text bytes of each record of `range`, in one read. `None` for a record
+    /// the store does not hold.
+    pub fn transcript_record_text_bytes(
+        &self,
+        range: TranscriptRecordRange,
+    ) -> Result<Vec<Option<u64>>> {
+        let (start, end) = (
+            range.start().get(),
+            range.end().get().max(range.start().get()),
+        );
+        let mut bytes = vec![None; end - start];
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT idx, text_bytes FROM transcript
+             WHERE sid = ?1 AND idx >= ?2 AND idx < ?3 ORDER BY idx",
+        )?;
+        let rows = stmt.query_map(
+            params![self.sid, signed(start as u64), signed(end as u64)],
+            |row| Ok((unsigned(row.get(0)?) as usize, unsigned(row.get(1)?))),
+        )?;
+        for row in rows {
+            let (idx, text_bytes) = row?;
+            bytes[idx - start] = Some(text_bytes);
+        }
+        Ok(bytes)
     }
 
     pub fn transcript_total_estimated_rows(&self, width: u16) -> Result<u64> {
@@ -576,6 +619,18 @@ impl SessionReader {
                 row.get::<_, Option<i64>>(0)
             })?
             .map(|idx| unsigned(idx) as usize))
+    }
+
+    /// The block id of the record at `idx`.
+    pub fn transcript_block_idx_at_record(&self, idx: usize) -> Result<Option<u64>> {
+        Ok(self
+            .conn
+            .prepare_cached(BLOCK_AT_RECORD)?
+            .query_row(params![self.sid, signed(idx as u64)], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .map(unsigned))
     }
 
     /// The first record of a history item.

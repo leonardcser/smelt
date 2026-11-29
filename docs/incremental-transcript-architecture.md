@@ -33,7 +33,7 @@ tool snapshots.
 
 ### One mutation vocabulary
 
-Provider events, local exec output, draft deltas, persistence hydration, rewind,
+Provider events, local exec output, draft deltas, record window loads, rewind,
 and lifecycle changes all become explicit `TranscriptMutation` values. A
 mutation is applied once and returns a compact `TranscriptChangeSet` describing
 which stable nodes and semantic properties changed.
@@ -53,7 +53,7 @@ A frame looks up retained results; it does not rediscover unchanged facts.
 ### Bounded synchronous work
 
 The UI thread may apply small mutations, select a viewport, and paint a row diff.
-Payload hydration, large-chunk parsing, and persistence happen through bounded
+Record window loads, large-chunk parsing, and persistence happen through bounded
 work queues. No Lua callback or frame phase can synchronously request an
 unbounded payload range.
 
@@ -108,7 +108,7 @@ layer to materialize a second transcript representation.
 
 Each transcript entry has a stable `BlockId` and a typed node payload. The node
 contains compact semantic metadata and references content by `ContentId`.
-Ordering is maintained separately so inserting, grouping, hydrating, or rewinding
+Ordering is maintained separately so inserting, grouping, loading, or rewinding
 does not change unrelated identities.
 
 The core node kinds should describe domain meaning, not renderer implementation:
@@ -153,7 +153,7 @@ The mutation vocabulary should stay small and concrete. Expected operations are:
 - update draft parser input;
 - attach or detach group children;
 - install a persisted node reference;
-- hydrate or evict bounded content;
+- install a loaded record window or evict blocks outside it;
 - apply rewind or compaction boundaries.
 
 Mutation application returns revisions and invalidation flags. Callers do not
@@ -311,21 +311,33 @@ A committed transcript view includes bounded previous and next navigation target
 for built-in observers. Lua view watchers cannot initiate synchronous history
 scans.
 
-### Hydration service
+### Record windows
 
-Each open sparse session owns two purpose-specific persistent store readers. The transcript document's metadata
-reader answers payload-free index and extent queries. The hydration worker's
-reader serves bounded payload reads off the UI thread, merging nearby requests and
-prioritizing the viewport.
+Memory holds one contiguous window of whole records, plus the blocks outside it
+that may still change: streaming, running, or not yet durable. A window grows
+from the record it is built for, one record at a time, until it holds 64
+viewports of rows or its records reach a 16 MiB budget of text bytes. Each
+builder chooses how its rows split around that record: centered for a jump,
+below it for a far seek, three quarters ahead of a scroll. The budget never
+cuts a window below three viewports of rows, so the screen fills however large
+its blocks are. Rows come from the extent and bytes from the store's
+`text_bytes` column, or from the block itself before it is saved.
 
-Frame preparation and committed-view callbacks may request hydration but cannot
-open stores or wait on unbounded reads. Explicit ID sets are submitted as one
-worker request, coalesced into bounded canonical ranges, and installed under the
-same hydrated-content budget as viewport work. A request larger than cache
-capacity succeeds when worker processing completes; LRU eviction may prevent all
-requested blocks from remaining materialized simultaneously. Changing the store
-address replaces both retained readers and invalidates the indexes tied to the
-old session.
+A target keeps the active window while the window holds an eighth of its rows
+on each side of the target, so nearby jumps and scrollbar drags do not load a
+window a few records off. A window at the tail follows appends and is replaced
+by a fresh one once it grows an eighth past its rows or its byte budget.
+
+Each open session with a store owns two purpose-specific persistent readers. The
+transcript document's metadata reader answers payload-free index and extent
+queries. The record loader's reader loads windows off the UI thread; the latest
+request wins, and a landed window is complete, so it never needs a second read.
+
+Frame preparation and committed-view callbacks may request a window but cannot
+open stores or wait on unbounded reads. Once a save is durable, finished blocks
+outside the window leave memory, in live and resumed sessions alike. Changing
+the store address replaces both retained readers and invalidates the indexes
+tied to the old session.
 
 ## Ownership
 
@@ -354,13 +366,13 @@ The consolidated production path has one owner for each kind of state:
 - Transcript search scans the stored search text in pages with `instr` and
   verifies candidates against live blocks; unsaved records are scanned in memory.
 - Each active sparse document owns one persistent metadata reader, while its
-  background hydration service owns one persistent payload reader and one bounded
-  request queue. Both share one store address and one width/head extent
+  background record loader owns one persistent window reader and a latest-wins
+  request slot. Both share one store address and one width/head extent
   view. Prefix
   and row-location caches are independently capped at 256 entries, and retained
   text tails are capped at 64 visual rows per width and ANSI mode.
-- Transcript ownership is split into focused internal modules for hydration memory,
-  store and reader caching, sparse records, sparse extents, display adaptation,
+- Transcript ownership is split into focused internal modules for memory budgets,
+  store and reader caching, record window loading, extents, display adaptation,
   resume-preview caching, and application integration. Retained layout separately
   owns horizontal composition, cap-row selection, and style/panel chrome. The root
   modules coordinate those owners while each extracted subsystem retains its own
@@ -410,14 +422,14 @@ outside the measured interval.
 ### Sparse gates
 
 - After warmup, sparse autonomous frames are within 25 percent of the equivalent
-  hydrated frame CPU and allocation totals.
+  live frame CPU and allocation totals.
 - Sparse prefix and scrollbar-total consumers share one retained extent result.
 - Extent planning performs zero transcript payload deserializations.
 - Previous/next role or kind navigation completes below 2 ms p99 and loads zero
   intervening payload records for 10,000, 100,000, and 1,000,000-record fixtures.
 - Committed-view watcher dispatch completes below 2 ms p99 and performs no store
   open.
-- A resumed autonomous provider turn keeps one metadata reader and one hydration
+- A resumed autonomous provider turn keeps one metadata reader and one window
   reader per immutable session store address. Neither reader's open-attempt count
   changes with provider event count or frame count.
 
@@ -448,8 +460,8 @@ The measured implementation must demonstrate these bounds:
 - ANSI styles, hyperlinks, source ranges, Markdown boundaries, collapsed views,
   and copy semantics remain correct across chunk boundaries.
 - Scrolling does not jump when exact sparse extents replace estimates.
-- Rewind, compaction, hydration, and eviction cannot leave stale render nodes or
+- Rewind, compaction, window loads, and eviction cannot leave stale render nodes or
   content references.
 - Lua callbacks cannot retain invalid content handles or trigger unbounded reads.
-- Memory budgets account for chunks, checkpoints, retained rows, sparse profiles,
-  and hydrated payloads, and all caches have explicit eviction ownership.
+- Memory bounds account for chunks, checkpoints, retained rows, sparse profiles,
+  and the record window, and all caches have explicit eviction ownership.

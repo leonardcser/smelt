@@ -43,10 +43,6 @@ pub(super) enum TranscriptWork {
         arrived_at: std::time::Instant,
     },
     ToolOutputAppend(PendingToolOutputAppend),
-    DeferredReasoningSummary {
-        event: EngineEvent,
-        block_id: smelt_transcript::transcript_model::BlockId,
-    },
     OrderedEngineEvent(EngineEvent),
     AppendExecOutput(String),
     FinishExec(Option<String>),
@@ -69,7 +65,6 @@ impl TranscriptWork {
             self,
             Self::ProviderContinuation { .. }
                 | Self::ToolOutputAppend(_)
-                | Self::DeferredReasoningSummary { .. }
                 | Self::OrderedEngineEvent(_)
         )
     }
@@ -98,24 +93,6 @@ impl TranscriptWorkQueue {
         arrived_at: std::time::Instant,
     ) {
         self.push_back(TranscriptWork::AuxiliaryContinuation { event, arrived_at });
-    }
-
-    pub(super) fn push_deferred_reasoning_summary(
-        &mut self,
-        event: EngineEvent,
-        block_id: smelt_transcript::transcript_model::BlockId,
-    ) {
-        self.push_back(TranscriptWork::DeferredReasoningSummary { event, block_id });
-    }
-
-    pub(super) fn push_front_deferred_reasoning_summary(
-        &mut self,
-        event: EngineEvent,
-        block_id: smelt_transcript::transcript_model::BlockId,
-    ) {
-        let work = TranscriptWork::DeferredReasoningSummary { event, block_id };
-        self.increment_work_counts(&work);
-        self.items.push_front(work);
     }
 
     pub(super) fn push_ordered_engine_event(&mut self, event: EngineEvent) {
@@ -196,13 +173,6 @@ impl TranscriptWorkQueue {
         matches!(
             self.items.front(),
             Some(TranscriptWork::ToolOutputAppend(_))
-        )
-    }
-
-    pub(super) fn front_waits_for_hydration(&self) -> bool {
-        matches!(
-            self.items.front(),
-            Some(TranscriptWork::DeferredReasoningSummary { .. })
         )
     }
 

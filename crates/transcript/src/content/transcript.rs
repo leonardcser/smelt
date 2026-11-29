@@ -106,11 +106,10 @@ impl Transcript {
         })
     }
 
-    pub fn push(&mut self, block: Block) {
-        let Some(block) = Self::normalize_block(block) else {
-            return;
-        };
-        self.history.push(block);
+    /// Appends `block` at the end of the transcript. Returns its id, or
+    /// `None` when the block normalizes to nothing.
+    pub fn push(&mut self, block: Block) -> Option<BlockId> {
+        Some(self.history.push(Self::normalize_block(block)?))
     }
 
     pub fn insert_before(&mut self, before: BlockId, block: Block) -> Option<BlockId> {
@@ -135,11 +134,11 @@ impl Transcript {
         self.history.remove_block(id);
     }
 
-    pub fn push_with_origin(&mut self, block: Block, origin: BlockOrigin) {
-        let Some(block) = Self::normalize_block(block) else {
-            return;
-        };
-        self.history.push_with_origin(block, origin);
+    pub fn push_with_origin(&mut self, block: Block, origin: BlockOrigin) -> Option<BlockId> {
+        Some(
+            self.history
+                .push_with_origin(Self::normalize_block(block)?, origin),
+        )
     }
 
     pub fn insert_checkpoint_marker(&mut self, history_index: usize, block: Block) {
@@ -149,9 +148,10 @@ impl Transcript {
         self.history.insert_checkpoint_marker(history_index, block);
     }
 
-    pub fn insert_checkpoint_marker_at(
+    /// Inserts a checkpoint marker as record `record`, resident or not.
+    pub fn insert_checkpoint_marker_at_record(
         &mut self,
-        block_index: usize,
+        record: usize,
         history_index: usize,
         block: Block,
     ) {
@@ -159,11 +159,16 @@ impl Transcript {
             return;
         };
         self.history
-            .insert_checkpoint_marker_at(block_index, history_index, block);
+            .insert_checkpoint_marker_at_record(record, history_index, block);
     }
 
-    pub fn remove_unoriginated_at(&mut self, block_idx: usize) -> Option<Block> {
-        self.history.remove_unoriginated_at(block_idx)
+    /// Removes the resident block `id` and its record. Returns whether it was resident.
+    pub fn remove_block(&mut self, id: BlockId) -> bool {
+        if self.history.block(id).is_none() {
+            return false;
+        }
+        self.history.remove_block(id);
+        true
     }
 
     pub fn push_tool_call(&mut self, block: Block, state: ToolState) {
@@ -182,64 +187,17 @@ impl Transcript {
             .push_with_state_and_origin(block, state, origin);
     }
 
-    pub fn truncate_to(&mut self, block_idx: usize) {
-        self.history.truncate(block_idx);
-    }
-
-    pub fn last_user_block_index(&self) -> Option<usize> {
-        let _perf = smelt_perf::perf::begin("transcript:last_user_block_index");
-        let mut blocks_scanned = 0u64;
-        let index = self
-            .history
-            .order
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, id)| {
-                blocks_scanned = blocks_scanned.saturating_add(1);
-                (self.history.block_kind(*id) == Some("user")).then_some(index)
-            });
-        smelt_perf::perf::record_value(
-            "transcript:last_user_block_index:blocks_scanned",
-            blocks_scanned,
-        );
-        index
-    }
-
-    pub fn user_turns(&self) -> Vec<(usize, String)> {
-        let _perf = smelt_perf::perf::begin("transcript:user_turns");
-        smelt_perf::perf::record_value(
-            "transcript:user_turns:blocks_scanned",
-            self.history.order.len() as u64,
-        );
-        let mut text_bytes = 0u64;
-        let turns = self
-            .history
-            .order
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                if self.history.block_kind(*id) != Some("user") {
-                    return None;
-                }
-                let text = match self.history.block(*id) {
-                    Some(Block::User { text, .. }) => text.clone(),
-                    _ => self.history.first_line(*id).unwrap_or_default(),
-                };
-                text_bytes = text_bytes.saturating_add(text.len() as u64);
-                Some((i, text))
-            })
-            .collect::<Vec<_>>();
-        smelt_perf::perf::record_value("transcript:user_turns:users_cloned", turns.len() as u64);
-        smelt_perf::perf::record_value("transcript:user_turns:text_bytes_cloned", text_bytes);
-        turns
+    /// Removes the records from `len` on, and the blocks never saved after
+    /// the last one kept.
+    pub fn truncate_records(&mut self, len: usize) {
+        self.history.truncate_records(len);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript_model::{ToolStatus, TranscriptBlockRecord};
+    use crate::transcript_model::ToolStatus;
 
     fn tool_state() -> ToolState {
         ToolState {
@@ -256,9 +214,7 @@ mod tests {
     }
 
     fn block_at(history: &BlockHistory, index: usize) -> &Block {
-        history
-            .materialized_block_at(index)
-            .expect("materialized test block")
+        history.block_at(index).expect("materialized test block")
     }
 
     #[test]
@@ -267,8 +223,8 @@ mod tests {
         t.push(Block::Text {
             content: "later".into(),
         });
-        let later = t.history.last_block_id().unwrap();
-        t.history.clear_record_dirty();
+        let later = t.history.window().last().copied().unwrap();
+        t.history.clear_record_changes();
         let earlier = t
             .insert_before(
                 later,
@@ -277,10 +233,14 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(t.history.order, [earlier, later]);
-        assert_eq!(t.history.record_dirty_from(), Some(0));
+        assert_eq!(t.history.window(), [earlier, later]);
+        let changes = t.history.capture_records(None);
+        assert!(matches!(
+            changes.shifts.as_slice(),
+            [crate::transcript_model::RecordShift::Insert { idx: 0, .. }]
+        ));
         assert!(matches!(t.block(earlier), Some(Block::Text { content }) if content == "earlier"));
-        let generation = t.history.record_dirty_generation();
+        let generation = t.history.record_change_generation();
         for (anchor, text) in [(later, "   "), (BlockId::new(u64::MAX), "missing")] {
             assert!(t
                 .insert_before(
@@ -291,8 +251,8 @@ mod tests {
                 )
                 .is_none());
         }
-        assert_eq!(t.history.record_dirty_generation(), generation);
-        assert_eq!(t.history.order, [earlier, later]);
+        assert_eq!(t.history.record_change_generation(), generation);
+        assert_eq!(t.history.window(), [earlier, later]);
     }
 
     #[test]
@@ -335,7 +295,7 @@ mod tests {
             summary: "".into(),
             kept: Vec::new(),
         });
-        assert!(t.history.is_empty());
+        assert!(t.history.window().is_empty());
     }
 
     #[test]
@@ -396,8 +356,8 @@ mod tests {
             },
             tool_state(),
         );
-        assert_eq!(t.history.len(), 1);
-        assert!(t.history.tool_state(t.history.order[0]).is_some());
+        assert_eq!(t.history.window().len(), 1);
+        assert!(t.history.tool_state(t.history.window()[0]).is_some());
     }
 
     #[test]
@@ -406,7 +366,7 @@ mod tests {
         t.push(Block::Text {
             content: "x".into(),
         });
-        let id = t.history.order[0];
+        let id = t.history.window()[0];
         assert!(t.block(id).is_some());
         let missing = crate::transcript_model::BlockId::new(9999);
         assert!(t.block(missing).is_none());
@@ -424,96 +384,8 @@ mod tests {
         t.push(Block::Text {
             content: "c".into(),
         });
-        t.truncate_to(1);
-        assert_eq!(t.history.len(), 1);
-    }
-
-    #[test]
-    fn user_turns_returns_only_user_blocks_with_index() {
-        let mut t = Transcript::new();
-        t.push(Block::Text {
-            content: "ignored".into(),
-        });
-        t.push(Block::User {
-            text: "first".into(),
-            image_labels: vec![],
-            command: false,
-            sent_at_ms: None,
-        });
-        t.push(Block::Text {
-            content: "between".into(),
-        });
-        t.push(Block::User {
-            text: "second".into(),
-            image_labels: vec![],
-            command: false,
-            sent_at_ms: None,
-        });
-        let turns = t.user_turns();
-        assert_eq!(
-            turns,
-            vec![(1usize, "first".into()), (3usize, "second".into())]
-        );
-    }
-
-    #[test]
-    fn user_turn_navigation_uses_compact_stored_metadata() {
-        let mut t = Transcript::new();
-        t.history = BlockHistory::from_block_records(vec![
-            TranscriptBlockRecord {
-                block: Block::User {
-                    text: "first line\nfull stored prompt".into(),
-                    image_labels: vec![],
-                    command: false,
-                    sent_at_ms: None,
-                },
-                content_hash: 0,
-                origin: Some(BlockOrigin::History(0)),
-                tool_state: None,
-                tool_render_revision: 0,
-            },
-            TranscriptBlockRecord {
-                block: Block::Text {
-                    content: "assistant".into(),
-                },
-                content_hash: 0,
-                origin: Some(BlockOrigin::History(1)),
-                tool_state: None,
-                tool_render_revision: 0,
-            },
-        ]);
-
-        assert_eq!(t.last_user_block_index(), Some(0));
-        assert_eq!(t.user_turns(), vec![(0, "first line".to_string())]);
-        assert!(t.history.block(t.history.order[0]).is_none());
-    }
-
-    #[test]
-    fn last_user_block_index_searches_from_the_tail_without_cloning_text() {
-        let mut t = Transcript::new();
-        t.push(Block::User {
-            text: "first".into(),
-            image_labels: vec![],
-            command: false,
-            sent_at_ms: None,
-        });
-        t.push(Block::Text {
-            content: "assistant".into(),
-        });
-        t.push(Block::User {
-            text: "second".into(),
-            image_labels: vec![],
-            command: false,
-            sent_at_ms: None,
-        });
-        t.push(Block::Text {
-            content: "tail".into(),
-        });
-
-        assert_eq!(t.last_user_block_index(), Some(2));
-
-        t.truncate_to(2);
-        assert_eq!(t.last_user_block_index(), Some(0));
+        t.truncate_records(1);
+        assert_eq!(t.history.window().len(), 1);
     }
 
     #[test]

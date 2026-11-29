@@ -14,21 +14,19 @@ use super::latest_worker::{LatestWorker, Mailbox};
 const SEARCH_TRANSCRIPT_PREFETCH_ENTRIES: usize = 64;
 const SEARCH_TRANSCRIPT_PREFETCH_MATCHES: usize = 128;
 
-/// Indexed text of the unsaved transcript suffix, reused across keystrokes
-/// while the history is unchanged.
+/// Search text of the blocks the store may not hold yet, reused across
+/// keystrokes while the history is unchanged.
 #[derive(Debug)]
 pub(crate) struct DirtyTranscriptText {
     generation: u64,
-    start: usize,
     blocks: Vec<(smelt_transcript::transcript_model::BlockId, Box<str>)>,
 }
 
 impl DirtyTranscriptText {
-    fn build(history: &smelt_transcript::transcript_model::BlockHistory, start: usize) -> Self {
+    fn build(history: &smelt_transcript::transcript_model::BlockHistory) -> Self {
         let blocks = history
-            .order
+            .unsaved_block_ids()
             .iter()
-            .skip(start.min(history.order.len()))
             .filter_map(|id| {
                 let record = history.block(*id)?;
                 let indexed = smelt_transcript::transcript_model::transcript_indexed_text(
@@ -41,7 +39,6 @@ impl DirtyTranscriptText {
             .collect();
         Self {
             generation: history.generation(),
-            start,
             blocks,
         }
     }
@@ -530,9 +527,6 @@ impl TuiApp {
         else {
             return;
         };
-        self.conversation.set_transcript_search_hydration_pin(Some(
-            smelt_transcript::transcript_model::BlockId::new(block_idx),
-        ));
         let width = self.transcript_width() as u16;
         let viewport_rows = self.transcript_search_viewport_rows();
         let _ = self.conversation.activate_transcript_search_record_window(
@@ -544,14 +538,14 @@ impl TuiApp {
 
     pub(super) fn dirty_transcript_candidate_blocks(&mut self, query: &str) -> Vec<u64> {
         let history = self.conversation.transcript().history();
-        let Some(start) = history.record_dirty_from() else {
+        if history.records_durable() {
             return Vec::new();
-        };
+        }
         let _perf = smelt_perf::perf::begin("search:transcript:dirty_candidate_scan");
         let search = self.overlays.search_state_mut();
         let text = match search.dirty_text.take() {
-            Some(text) if text.generation == history.generation() && text.start == start => text,
-            _ => DirtyTranscriptText::build(history, start),
+            Some(text) if text.generation == history.generation() => text,
+            _ => DirtyTranscriptText::build(history),
         };
         let needle = SearchPattern::parse(query).needle;
         let out: Vec<u64> = text
@@ -942,7 +936,7 @@ impl TuiApp {
     }
 
     /// The bound of matches at or past display position `origin`. Positions
-    /// shift as hydration replaces estimated rows, so a search computes this
+    /// shift as window loads replace estimated rows, so a search computes this
     /// once, before it loads anything.
     pub(super) fn transcript_search_bound_for_origin(
         &mut self,
@@ -1147,9 +1141,9 @@ impl TuiApp {
         direction: SearchDirection,
     ) {
         if session.candidate_backed {
-            // Persisted candidate scans hydrate sparse transcript windows. Keep the
-            // active window on the match the user is jumping to; the next repeat
-            // can hydrate the next candidate on demand.
+            // Persisted candidate scans load record windows. Keep the window on
+            // the match the user is jumping to; the next repeat loads the next
+            // candidate on demand.
             return;
         }
         let target_matches =
@@ -1230,9 +1224,6 @@ impl TuiApp {
     ) -> CandidateScan {
         let _perf = smelt_perf::perf::begin("search:transcript:scan_candidate_block");
         self.sync_transcript_renderer_generation();
-        self.conversation.set_transcript_search_hydration_pin(Some(
-            smelt_transcript::transcript_model::BlockId::new(block_idx),
-        ));
         let width = self.transcript_width() as u16;
         let viewport_rows = self.transcript_search_viewport_rows();
         let _ = self.conversation.activate_transcript_search_record_window(
@@ -1249,7 +1240,7 @@ impl TuiApp {
             .entries
             .iter()
             .any(|entry| entry.block_ids.iter().any(|id| id.get() == block_idx));
-        if !laid_out && self.conversation.transcript_hydration_is_pending() {
+        if !laid_out && self.conversation.transcript_window_load_is_pending() {
             return CandidateScan::Pending;
         }
         let theme = self.ui.theme().clone();
@@ -1567,18 +1558,19 @@ mod tests {
     }
 
     #[test]
-    fn sparse_search_hydrates_only_the_match_and_rereads_after_eviction() {
+    fn sparse_search_loads_only_the_match_and_rereads_after_eviction() {
         use crate::app::test_harness::TestApp;
-        use crate::app::transcript::TranscriptMemoryBudget;
         use crate::app::{AppFocus, TRANSCRIPT_WIN};
         use crate::smelt_edit::VimMode;
 
         const MATCH_INDEX: usize = 42;
+        const RECORDS: usize = 3000;
+        const LAST: usize = RECORDS - 1;
         const QUERY: &str = "phase-five-unique-search-target";
 
         let mut app = TestApp::builder().with_vim(true).build();
         app.tui.handle_resize(100, 32);
-        for index in 0..700 {
+        for index in 0..RECORDS {
             let marker = if index == MATCH_INDEX {
                 QUERY
             } else {
@@ -1594,7 +1586,7 @@ mod tests {
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .copied()
             .find(|id| {
@@ -1621,12 +1613,6 @@ mod tests {
             .replace_transcript_document_for_harness(
                 crate::app::transcript::TranscriptDocument::from_loaded_transcript(loaded),
             );
-        app.tui
-            .conversation
-            .set_transcript_memory_budget_for_harness(TranscriptMemoryBudget {
-                hydrated_blocks: 1,
-                ..Default::default()
-            });
         app.tui.app_focus = AppFocus::Content;
         app.tui.ui.set_focus(TRANSCRIPT_WIN);
         app.tui.transcript_win_mut().set_vim_enabled(true);
@@ -1639,17 +1625,17 @@ mod tests {
             .tui
             .conversation
             .transcript_memory_snapshot_for_harness();
-        assert!(first.hydration_reads > 0);
+        assert!(first.window_loads > 0);
         assert!(
-            first.hydration_reads <= 64,
-            "candidate verification exceeded one viewport-sized neighborhood: {first:?}"
+            first.window_loads <= 2,
+            "a search reads more than the window of its match and the window it shows: {first:?}"
         );
         assert!(app
             .tui
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .filter_map(|id| app.tui.conversation.transcript().history().block(*id))
             .filter_map(smelt_transcript::transcript_model::Block::raw_text)
@@ -1660,17 +1646,18 @@ mod tests {
             app.tui
                 .conversation
                 .transcript_memory_snapshot_for_harness()
-                .hydration_reads,
-            first.hydration_reads,
+                .window_loads,
+            first.window_loads,
             "render reread a block that remained in the viewport working set"
         );
 
         app.tui.clear_search();
-        assert!(!app.tui.reveal_transcript_record_block(699, 0, true));
+        // The record left memory; its block id comes from the store.
+        assert!(app.tui.reveal_transcript_record_block(LAST, 0, true));
         app.render_silent();
         assert!(app.tui.reveal_transcript_target_at_top(
-            699,
-            smelt_transcript::transcript_model::BlockId::new(699),
+            LAST,
+            smelt_transcript::transcript_model::BlockId::new(LAST as u64),
             0,
             true,
         ));
@@ -1680,7 +1667,7 @@ mod tests {
             .conversation
             .transcript()
             .history()
-            .is_materialized(match_id));
+            .contains(match_id));
         let before_reveal = app
             .tui
             .conversation
@@ -1692,17 +1679,17 @@ mod tests {
             .tui
             .conversation
             .transcript_memory_snapshot_for_harness();
-        assert!(revealed.hydration_reads > before_reveal.hydration_reads);
+        assert!(revealed.window_loads > before_reveal.window_loads);
         assert!(
-            revealed.hydration_reads - before_reveal.hydration_reads <= 64,
-            "search reveal exceeded one viewport-sized neighborhood: before={before_reveal:?}, after={revealed:?}"
+            revealed.window_loads - before_reveal.window_loads <= 1,
+            "revealing an evicted match reads more than its window: before={before_reveal:?}, after={revealed:?}"
         );
         assert!(app
             .tui
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .filter_map(|id| app.tui.conversation.transcript().history().block(*id))
             .filter_map(smelt_transcript::transcript_model::Block::raw_text)

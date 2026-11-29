@@ -495,8 +495,22 @@ fn measure_scroll_pills(app: &mut TestApp) -> (f64, f64) {
     let bottom_pill_ms = elapsed_ms(bottom_start.elapsed());
     let bottom_snapshot = smelt_perf::perf::snapshot();
     assert_scroll_pill_operation_gates(&bottom_snapshot, "bottom_pill");
+    // Total rows are estimates that measurement may lower, so the bottom is
+    // where the rows end now, not the row the tail started on.
+    let window = app.transcript_window();
+    let viewport_rows = window.viewport.expect("transcript viewport").rect.height;
     assert!(app.tui.transcript_win().is_following_tail());
-    assert!(app.tui.transcript_win().scroll_top() >= tail_scroll);
+    assert_eq!(
+        window.scroll_top,
+        transcript_total_rows(app).saturating_sub(crate::smelt_edit::RowIndex::from(viewport_rows)),
+        "bottom pill did not scroll to the last row"
+    );
+    assert!(
+        app.transcript_viewport_lines()
+            .iter()
+            .any(|line| line.contains("navigation bench final response 59")),
+        "bottom pill did not show the transcript's last line"
+    );
 
     (previous_user_pill_ms, bottom_pill_ms)
 }
@@ -659,16 +673,29 @@ fn assert_view_operation_gates(snapshot: &smelt_perf::perf::Snapshot, label: &st
         materialized_rows <= 1024,
         "{label} materialized {materialized_rows} rows, expected bounded viewport work"
     );
-    let prepared = perf_value_max(snapshot, "transcript:prepare_row_index:reused_index");
-    assert_eq!(
-        prepared, 1,
-        "{label} rebuilt the row index instead of reusing it"
-    );
-    let rebuild_us = perf_duration_max(snapshot, "transcript:prepare_row_index:rebuild_index");
-    assert_eq!(
-        rebuild_us, 0,
-        "{label} rebuilt the full row index in {rebuild_us}us"
-    );
+    // An operation that keeps the record window reuses its row index. One
+    // that moves the window builds the index of the new window only, so the
+    // cost follows the window, never the session.
+    if perf_duration_count(snapshot, "transcript:record_window:install") == 0 {
+        let prepared = perf_value_max(snapshot, "transcript:prepare_row_index:reused_index");
+        assert_eq!(
+            prepared, 1,
+            "{label} rebuilt the row index instead of reusing it"
+        );
+        let rebuild_us = perf_duration_max(snapshot, "transcript:prepare_row_index:rebuild_index");
+        assert_eq!(
+            rebuild_us, 0,
+            "{label} rebuilt the full row index in {rebuild_us}us"
+        );
+    } else {
+        let blocks = perf_value_max(snapshot, "transcript:prepare_row_index:blocks");
+        let window_bound =
+            crate::app::transcript::TranscriptDocument::record_window_rows(32) * 5 / 4;
+        assert!(
+            blocks <= window_bound,
+            "{label} indexed {blocks} blocks, more than one record window ({window_bound})"
+        );
+    }
     if matches!(label, "nav_ctrl_d20" | "nav_ctrl_u20") {
         assert_no_full_block_renders_for_scroll(snapshot, label);
     }
@@ -768,13 +795,17 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
         let outcome = app.flush_persist();
         match outcome {
             crate::persist::PersistenceFlushOutcome::Durable => {
+                // The app takes the durable save in as the event loop would,
+                // so measurements start from a settled fixture.
+                app.tui.drain_persist_reports();
+                app.render_silent();
                 break app
                     .tui
                     .conversation
                     .persistence_status()
                     .and_then(|status| status.durable)
                     .expect("durable save")
-                    .head
+                    .head;
             }
             crate::persist::PersistenceFlushOutcome::Deadline
                 if std::time::Instant::now() < deadline => {}
@@ -791,7 +822,7 @@ fn wait_for_sparse_reader_metrics(
     loop {
         app.render_silent();
         let metrics = app.tui.transcript_reader_metrics_for_harness();
-        if metrics.metadata_readers == 1 && metrics.hydration_readers == 1 {
+        if metrics.metadata_readers == 1 && metrics.window_readers == 1 {
             assert_eq!(metrics.total_readers, 2);
             return metrics;
         }
@@ -1387,7 +1418,11 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
     app.tui.handle_resize(100, 32);
     app.render_silent();
 
-    let copy_start_row = rows.saturating_mul(2) / 3;
+    // Copy reads what is loaded, as a selection keeps its rows loaded, so
+    // the rows are brought on screen first.
+    app.type_text(&format!("{}G", rows.saturating_mul(2) / 3 + 1));
+    app.render_silent();
+    let copy_start_row = transcript_row_cursor_row(&app);
     let copy_mid_ms = measure_transcript_copy_operation(
         &mut app,
         "copy_mid_rows",
@@ -2273,7 +2308,7 @@ struct TallDiffSample {
     process_alloc_bytes: u64,
     process_dealloc_bytes: u64,
     process_retained_bytes: i64,
-    live_tool_state_bytes: usize,
+    resident_bytes: usize,
     layout_bytes: usize,
     height_index_bytes: usize,
     visible_rows_bytes: usize,
@@ -2413,7 +2448,7 @@ fn run_tall_diff_sample(line_count: usize) -> TallDiffSample {
         process_dealloc_bytes: process_delta.bytes_deallocated,
         process_retained_bytes: process_after.current_bytes as i64
             - process_before.current_bytes as i64,
-        live_tool_state_bytes: memory.live_tool_state_bytes,
+        resident_bytes: memory.resident_bytes,
         layout_bytes: memory.layout_bytes,
         height_index_bytes: memory.height_index_bytes,
         visible_rows_bytes: memory.visible_rows_bytes,
@@ -2436,7 +2471,7 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
     for run in 0..runs {
         let sample = run_tall_diff_sample(lines);
         eprintln!(
-            "TRANSCRIPT_TALL_DIFF_BENCH_SAMPLE run={} source_bytes={} lines={} first_render_ms={:.3} warm_render_ms={:.3} first_render_allocs={} first_render_bytes={} warm_render_allocs={} warm_render_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} live_tool_state_bytes={} layout_bytes={} height_index_bytes={} visible_rows_bytes={} full_rows_bytes={} total_rows={} metadata_compiles={} warm_metadata_compiles={}",
+            "TRANSCRIPT_TALL_DIFF_BENCH_SAMPLE run={} source_bytes={} lines={} first_render_ms={:.3} warm_render_ms={:.3} first_render_allocs={} first_render_bytes={} warm_render_allocs={} warm_render_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} resident_bytes={} layout_bytes={} height_index_bytes={} visible_rows_bytes={} full_rows_bytes={} total_rows={} metadata_compiles={} warm_metadata_compiles={}",
             run + 1,
             sample.source_bytes,
             sample.lines,
@@ -2449,7 +2484,7 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
             sample.process_alloc_bytes,
             sample.process_dealloc_bytes,
             sample.process_retained_bytes,
-            sample.live_tool_state_bytes,
+            sample.resident_bytes,
             sample.layout_bytes,
             sample.height_index_bytes,
             sample.visible_rows_bytes,
@@ -2474,7 +2509,7 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
             .collect::<Vec<_>>(),
     );
     eprintln!(
-        "TRANSCRIPT_TALL_DIFF_BENCH_JSON {{\"type\":\"tall_retained_diff_summary\",\"runs\":{},\"source_bytes\":{},\"lines\":{},\"first_mean_ms\":{:.3},\"first_p95_ms\":{:.3},\"warm_mean_ms\":{:.3},\"warm_p95_ms\":{:.3},\"first_render_bytes\":{},\"warm_render_bytes\":{},\"process_retained_bytes\":{},\"live_tool_state_bytes\":{},\"layout_bytes\":{},\"height_index_bytes\":{},\"visible_rows_bytes\":{},\"full_rows_bytes\":{},\"total_rows\":{},\"metadata_compiles\":{},\"warm_metadata_compiles\":{}}}",
+        "TRANSCRIPT_TALL_DIFF_BENCH_JSON {{\"type\":\"tall_retained_diff_summary\",\"runs\":{},\"source_bytes\":{},\"lines\":{},\"first_mean_ms\":{:.3},\"first_p95_ms\":{:.3},\"warm_mean_ms\":{:.3},\"warm_p95_ms\":{:.3},\"first_render_bytes\":{},\"warm_render_bytes\":{},\"process_retained_bytes\":{},\"resident_bytes\":{},\"layout_bytes\":{},\"height_index_bytes\":{},\"visible_rows_bytes\":{},\"full_rows_bytes\":{},\"total_rows\":{},\"metadata_compiles\":{},\"warm_metadata_compiles\":{}}}",
         samples.len(),
         samples[0].source_bytes,
         samples[0].lines,
@@ -2485,7 +2520,7 @@ fn transcript_layout_tall_retained_diff_benchmark_suite() {
         samples[0].first_render_bytes,
         samples[0].warm_render_bytes,
         samples[0].process_retained_bytes,
-        samples[0].live_tool_state_bytes,
+        samples[0].resident_bytes,
         samples[0].layout_bytes,
         samples[0].height_index_bytes,
         samples[0].visible_rows_bytes,
@@ -2712,10 +2747,10 @@ fn transcript_sparse_watcher_benchmark_suite() {
             "dispatch_p99_us": dispatch.p99_us,
             "dispatch_max_us": dispatch.max_us,
             "metadata_readers": readers_before.metadata_readers,
-            "hydration_readers": readers_before.hydration_readers,
+            "window_readers": readers_before.window_readers,
             "total_readers": readers_before.total_readers,
             "metadata_open_attempts": readers_before.metadata_open_attempts,
-            "hydration_open_attempts": readers_before.hydration_open_attempts,
+            "window_open_attempts": readers_before.window_open_attempts,
             "total_open_attempts": readers_before.total_open_attempts,
         })
     );
@@ -2800,10 +2835,10 @@ fn measure_autonomous_frames(app: &mut TestApp, frames: usize) -> AutonomousFram
     }
 }
 
-fn assert_within_twenty_five_percent(label: &str, sparse: u64, hydrated: u64) {
+fn assert_within_twenty_five_percent(label: &str, sparse: u64, live: u64) {
     assert!(
-        u128::from(sparse).saturating_mul(4) <= u128::from(hydrated).saturating_mul(5),
-        "sparse {label} {sparse} exceeded hydrated {label} {hydrated} by more than 25 percent"
+        u128::from(sparse).saturating_mul(4) <= u128::from(live).saturating_mul(5),
+        "sparse {label} {sparse} exceeded live {label} {live} by more than 25 percent"
     );
 }
 
@@ -2821,7 +2856,7 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
     save_bench_fixture(&mut app, "sparse autonomous frames");
 
     begin_autonomous_text_turn(&mut app, 42, warmup_frames);
-    let hydrated = measure_autonomous_frames(&mut app, frames);
+    let live = measure_autonomous_frames(&mut app, frames);
     app.tui.dispatch_engine_event_in_render_loop_to(
         protocol::EngineEvent::TurnComplete {
             turn_id: 42,
@@ -2849,22 +2884,22 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
     assert_within_twenty_five_percent(
         "compositor CPU total",
         sparse.frame_total_us,
-        hydrated.frame_total_us,
+        live.frame_total_us,
     );
     assert_within_twenty_five_percent(
         "thread allocation count",
         sparse.thread_allocs,
-        hydrated.thread_allocs,
+        live.thread_allocs,
     );
     assert_within_twenty_five_percent(
         "thread allocation bytes",
         sparse.thread_bytes,
-        hydrated.thread_bytes,
+        live.thread_bytes,
     );
     assert_within_twenty_five_percent(
         "process allocation bytes",
         sparse.process_alloc_bytes,
-        hydrated.process_alloc_bytes,
+        live.process_alloc_bytes,
     );
 
     eprintln!(
@@ -2874,23 +2909,23 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
             "frames": frames,
             "warmup_frames": warmup_frames,
             "metadata_readers": readers_before.metadata_readers,
-            "hydration_readers": readers_before.hydration_readers,
+            "window_readers": readers_before.window_readers,
             "total_readers": readers_before.total_readers,
             "metadata_open_attempts": readers_before.metadata_open_attempts,
-            "hydration_open_attempts": readers_before.hydration_open_attempts,
+            "window_open_attempts": readers_before.window_open_attempts,
             "total_open_attempts": readers_before.total_open_attempts,
-            "hydrated": {
-                "frame_total_us": hydrated.frame_total_us,
-                "frame_p50_us": hydrated.frame_p50_us,
-                "frame_p95_us": hydrated.frame_p95_us,
-                "frame_p99_us": hydrated.frame_p99_us,
-                "frame_max_us": hydrated.frame_max_us,
-                "wall_us": hydrated.wall_us,
-                "thread_allocs": hydrated.thread_allocs,
-                "thread_bytes": hydrated.thread_bytes,
-                "process_alloc_bytes": hydrated.process_alloc_bytes,
-                "process_dealloc_bytes": hydrated.process_dealloc_bytes,
-                "record_slice_reads": hydrated.record_slice_reads,
+            "live": {
+                "frame_total_us": live.frame_total_us,
+                "frame_p50_us": live.frame_p50_us,
+                "frame_p95_us": live.frame_p95_us,
+                "frame_p99_us": live.frame_p99_us,
+                "frame_max_us": live.frame_max_us,
+                "wall_us": live.wall_us,
+                "thread_allocs": live.thread_allocs,
+                "thread_bytes": live.thread_bytes,
+                "process_alloc_bytes": live.process_alloc_bytes,
+                "process_dealloc_bytes": live.process_dealloc_bytes,
+                "record_slice_reads": live.record_slice_reads,
             },
             "sparse": {
                 "frame_total_us": sparse.frame_total_us,
@@ -2906,10 +2941,10 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
                 "record_slice_reads": sparse.record_slice_reads,
             },
             "ratios": {
-                "frame_total": sparse.frame_total_us as f64 / hydrated.frame_total_us as f64,
-                "thread_allocs": sparse.thread_allocs as f64 / hydrated.thread_allocs as f64,
-                "thread_bytes": sparse.thread_bytes as f64 / hydrated.thread_bytes as f64,
-                "process_alloc_bytes": sparse.process_alloc_bytes as f64 / hydrated.process_alloc_bytes as f64,
+                "frame_total": sparse.frame_total_us as f64 / live.frame_total_us as f64,
+                "thread_allocs": sparse.thread_allocs as f64 / live.thread_allocs as f64,
+                "thread_bytes": sparse.thread_bytes as f64 / live.thread_bytes as f64,
+                "process_alloc_bytes": sparse.process_alloc_bytes as f64 / live.process_alloc_bytes as f64,
             },
         })
     );
@@ -2919,12 +2954,9 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
 struct HotPathCounters {
     history_rows: u64,
     history_deleted: u64,
-    transcript_rows: u64,
+    transcript_ops: u64,
     transcript_deleted: u64,
     history_rows_read: u64,
-    user_turn_blocks_scanned: u64,
-    user_turns_cloned: u64,
-    user_turn_text_bytes_cloned: u64,
 }
 
 impl HotPathCounters {
@@ -2932,22 +2964,9 @@ impl HotPathCounters {
         Self {
             history_rows: perf_value_max(snapshot, "store:commit:history_rows"),
             history_deleted: perf_value_max(snapshot, "store:commit:history_rows_deleted"),
-            transcript_rows: perf_value_max(snapshot, "store:commit:transcript_rows"),
+            transcript_ops: perf_value_max(snapshot, "store:commit:transcript_ops"),
             transcript_deleted: perf_value_max(snapshot, "store:commit:transcript_rows_deleted"),
             history_rows_read: perf_value_max(snapshot, "store:history:rows_read"),
-            user_turn_blocks_scanned: perf_value_max(
-                snapshot,
-                "transcript:last_user_block_index:blocks_scanned",
-            )
-            .max(perf_value_max(
-                snapshot,
-                "transcript:user_turns:blocks_scanned",
-            )),
-            user_turns_cloned: perf_value_max(snapshot, "transcript:user_turns:users_cloned"),
-            user_turn_text_bytes_cloned: perf_value_max(
-                snapshot,
-                "transcript:user_turns:text_bytes_cloned",
-            ),
         }
     }
 }
@@ -3135,10 +3154,10 @@ struct StreamSample {
     process_dealloc_bytes: u64,
     process_retained_bytes: i64,
     metadata_readers: usize,
-    hydration_readers: usize,
+    window_readers: usize,
     total_readers: usize,
     metadata_open_attempts: usize,
-    hydration_open_attempts: usize,
+    window_open_attempts: usize,
     total_open_attempts: usize,
 }
 
@@ -3681,22 +3700,15 @@ fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snap
         "compositor:project_transcript",
         "compositor:lua_renderers",
         "compositor:input",
-        "compositor:render_flush",
         "session:live_store:open",
         "transcript:store:open_read_only",
         "store:transcript:read_record_slice",
         "transcript:plan_viewport_projection",
-        "transcript:plan_sparse_projection",
-        "transcript:hydration:plan_ids",
-        "transcript:hydration:projection_plan",
-        "transcript:hydration:ensure_ids",
-        "transcript:hydration:refine_plan",
+        "transcript:plan_window_projection",
+        "transcript:record_window:decode",
+        "transcript:record_window:install",
         "transcript:sparse:activate_tail_window",
-        "transcript:sparse:loaded_row_offset",
-        "transcript:sparse:estimated_loaded_rows",
         "transcript:sparse:scrollbar_total_rows",
-        "transcript:extent:estimated_rows_before_record",
-        "transcript:extent:estimated_rows_for_record_range",
         "transcript:extent:sqlite_estimated_record_rows",
         "transcript:navigation:block_from_anchor",
         "transcript:navigation:record_from_store",
@@ -3728,21 +3740,6 @@ fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snap
         "transcript:content:append_markdown_index",
         "render:layout",
         "render:layout:cap",
-        "render:layout:cap:measure_child",
-        "render:layout:cap:select_rows",
-        "render:layout:cap:render_rows",
-        "render:layout:cap:content",
-        "render:layout:cap:runs",
-        "render:layout:cap:leaf",
-        "render:layout:cap:vbox",
-        "render:layout:cap:hbox",
-        "render:layout:cap:gutter",
-        "render:layout:cap:row_prefix",
-        "render:layout:cap:panel",
-        "render:layout:cap:style",
-        "render:layout:cap:nested",
-        "render:layout:cap:refresh",
-        "render:layout:cap:empty",
         "render:layout:hbox:prepare",
         "render:layout:hbox:render_columns",
         "render:layout:hbox:runs",
@@ -3757,14 +3754,9 @@ fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snap
         "render:markdown",
     ];
     const VALUE_LABELS: &[&str] = &[
-        "transcript:hydration:ensure_ids:requested",
-        "transcript:hydration:ensure_ids:missing",
-        "transcript:hydration:ensure_ids:ranges",
-        "transcript:hydration:projection_plan:iterations",
-        "transcript:hydration:projection_plan:max_required_ids",
-        "transcript:block_cache:hydration_reads",
-        "transcript:block_cache:hydration_bytes",
-        "transcript:block_cache:hydration_duration_us",
+        "transcript:record_window:decode_rows",
+        "transcript:record_window:active_records",
+        "transcript:record_window:load_failures",
         "transcript:extent:estimated_rows_for_record_range:records",
         "transcript:extent:sqlite_estimated_record_rows:records",
         "transcript:pending_work:applied",
@@ -4121,10 +4113,10 @@ fn run_stream_benchmark_sample() -> StreamSample {
         process_retained_bytes: process_after.current_bytes as i64
             - process_before.current_bytes as i64,
         metadata_readers: readers_after.metadata_readers,
-        hydration_readers: readers_after.hydration_readers,
+        window_readers: readers_after.window_readers,
         total_readers: readers_after.total_readers,
         metadata_open_attempts: readers_after.metadata_open_attempts,
-        hydration_open_attempts: readers_after.hydration_open_attempts,
+        window_open_attempts: readers_after.window_open_attempts,
         total_open_attempts: readers_after.total_open_attempts,
     }
 }
@@ -4146,7 +4138,7 @@ fn print_stream_sample(sample: &StreamSample) {
         );
     }
     println!(
-        "TRANSCRIPT_STREAM_SAMPLE workload={} history_blocks={} resumed_bytes={} resumed_position={} boundary_record_bytes={} terminal_width={} terminal_height={} parallel_tools={} chunks={} events={} final_bytes={} active_output_bytes={} scheduled={} scroll={} idle_frames={} total_ms={:.3} dispatch_mean_ms={:.3} dispatch_p95_ms={:.3} dispatch_p99_ms={:.3} dispatch_max_ms={:.3} render_mean_ms={:.3} render_p95_ms={:.3} render_p99_ms={:.3} render_max_ms={:.3} frame_mean_ms={:.3} frame_p95_ms={:.3} frame_p99_ms={:.3} frame_max_ms={:.3} traced_frames={} request_to_flush_p99_ms={:.3} thread_allocs={} thread_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} metadata_readers={} hydration_readers={} total_readers={} metadata_open_attempts={} hydration_open_attempts={} total_open_attempts={}",
+        "TRANSCRIPT_STREAM_SAMPLE workload={} history_blocks={} resumed_bytes={} resumed_position={} boundary_record_bytes={} terminal_width={} terminal_height={} parallel_tools={} chunks={} events={} final_bytes={} active_output_bytes={} scheduled={} scroll={} idle_frames={} total_ms={:.3} dispatch_mean_ms={:.3} dispatch_p95_ms={:.3} dispatch_p99_ms={:.3} dispatch_max_ms={:.3} render_mean_ms={:.3} render_p95_ms={:.3} render_p99_ms={:.3} render_max_ms={:.3} frame_mean_ms={:.3} frame_p95_ms={:.3} frame_p99_ms={:.3} frame_max_ms={:.3} traced_frames={} request_to_flush_p99_ms={:.3} thread_allocs={} thread_bytes={} process_alloc_bytes={} process_dealloc_bytes={} process_retained_bytes={} metadata_readers={} window_readers={} total_readers={} metadata_open_attempts={} window_open_attempts={} total_open_attempts={}",
         sample.workload.label(),
         sample.history_blocks,
         sample.resumed_bytes,
@@ -4183,10 +4175,10 @@ fn print_stream_sample(sample: &StreamSample) {
         sample.process_dealloc_bytes,
         sample.process_retained_bytes,
         sample.metadata_readers,
-        sample.hydration_readers,
+        sample.window_readers,
         sample.total_readers,
         sample.metadata_open_attempts,
-        sample.hydration_open_attempts,
+        sample.window_open_attempts,
         sample.total_open_attempts,
     );
 }
@@ -4433,7 +4425,9 @@ fn saved_hot_path_app(
             .expect("project hot path fixture records");
         let mut commit =
             smelt_core::session::full_commit(&session).expect("prepare hot path fixture");
-        commit.transcript = Some(smelt_store::TranscriptRecordSuffix { start: 0, records });
+        commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+            0, records,
+        ));
         app.tui
             .core
             .sessions
@@ -4582,7 +4576,7 @@ fn run_noop_save_hot_path(history_len: usize) -> (HotPathSample, smelt_perf::per
     assert_hot_path_at_most(
         &snapshot,
         sample.operation,
-        "store:commit:transcript_rows",
+        "store:commit:transcript_ops",
         0,
     );
     assert_no_full_hot_path_reads(&snapshot, sample.operation);
@@ -4611,13 +4605,7 @@ fn run_request_append_hot_path(history_len: usize) -> (HotPathSample, smelt_perf
     assert_hot_path_at_most(
         &snapshot,
         sample.operation,
-        "store:commit:transcript_rows",
-        1,
-    );
-    assert_hot_path_at_most(
-        &snapshot,
-        sample.operation,
-        "store:commit:transcript_rows",
+        "store:commit:transcript_ops",
         1,
     );
     assert_no_full_hot_path_reads(&snapshot, sample.operation);
@@ -4703,7 +4691,7 @@ fn run_rewind_delete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
     let mut app = saved_hot_path_app("rewind-delete", history_len, None);
     let transcript = app.tui.conversation.transcript().history();
     let rewind_history_idx = transcript
-        .order
+        .window()
         .iter()
         .rev()
         .find_map(|block_id| {
@@ -4747,7 +4735,14 @@ fn run_provider_history_hot_path(
         let history = app.tui.model_history_source().unwrap().items;
         assert_eq!(history.len(), history_len - first_live + 1);
     });
-    assert_hot_path_at_most(&snapshot, sample.operation, "store:history:rows_read", 0);
+    // Durable history leaves memory, so a request reads the items after the
+    // checkpoint back from the store, and never the history before it.
+    assert_hot_path_at_most(
+        &snapshot,
+        sample.operation,
+        "store:history:rows_read",
+        (history_len - first_live) as u64,
+    );
     assert_no_full_hot_path_reads(&snapshot, sample.operation);
     (sample, snapshot)
 }
@@ -4761,7 +4756,14 @@ fn run_uncheckpointed_provider_history_hot_path(
             let history = app.tui.model_history_source().unwrap().items;
             assert_eq!(history.len(), history_len);
         });
-    assert_hot_path_at_most(&snapshot, sample.operation, "store:history:rows_read", 0);
+    // Without a checkpoint the model reads the whole history, from the store
+    // once it is durable.
+    assert_hot_path_at_most(
+        &snapshot,
+        sample.operation,
+        "store:history:rows_read",
+        history_len as u64,
+    );
     assert_no_full_hot_path_reads(&snapshot, sample.operation);
     (sample, snapshot)
 }
@@ -4805,7 +4807,13 @@ fn run_engine_request_materialization_hot_path(
             );
             std::hint::black_box((&mut engine_history, prepared));
         });
-    assert_hot_path_at_most(&snapshot, sample.operation, "store:history:rows_read", 0);
+    // The request reads the uncheckpointed history once, from the store.
+    assert_hot_path_at_most(
+        &snapshot,
+        sample.operation,
+        "store:history:rows_read",
+        history_len as u64,
+    );
     assert_no_full_hot_path_reads(&snapshot, sample.operation);
     (sample, snapshot)
 }
@@ -4884,7 +4892,7 @@ fn run_submit_hot_paths(
     assert_hot_path_at_most(
         &submit_snapshot,
         submit.operation,
-        "store:commit:transcript_rows",
+        "store:commit:transcript_ops",
         1,
     );
 
@@ -4951,7 +4959,7 @@ fn print_hot_path_perf(operation: &str, snapshot: &smelt_perf::perf::Snapshot) {
 
 fn print_hot_path_sample(run: usize, sample: &HotPathSample) {
     let c = sample.counters;
-    let fields: [(&str, String); 24] = [
+    let fields: [(&str, String); 21] = [
         ("run", run.to_string()),
         ("operation", sample.operation.to_string()),
         ("history_len", sample.history_len.to_string()),
@@ -4988,18 +4996,9 @@ fn print_hot_path_sample(run: usize, sample: &HotPathSample) {
         ),
         ("history_rows", c.history_rows.to_string()),
         ("history_deleted", c.history_deleted.to_string()),
-        ("transcript_rows", c.transcript_rows.to_string()),
+        ("transcript_ops", c.transcript_ops.to_string()),
         ("transcript_deleted", c.transcript_deleted.to_string()),
         ("history_rows_read", c.history_rows_read.to_string()),
-        (
-            "user_turn_blocks_scanned",
-            c.user_turn_blocks_scanned.to_string(),
-        ),
-        ("user_turns_cloned", c.user_turns_cloned.to_string()),
-        (
-            "user_turn_text_bytes_cloned",
-            c.user_turn_text_bytes_cloned.to_string(),
-        ),
     ];
     let text = fields
         .iter()
@@ -5315,9 +5314,9 @@ fn session_storage_clean_fork_capture_is_independent_of_record_count() {
             ..Default::default()
         });
         let mut commit = smelt_core::session::full_commit(&session).unwrap();
-        commit.transcript = Some(smelt_store::TranscriptRecordSuffix {
-            start: 0,
-            records: texts
+        commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+            0,
+            texts
                 .into_iter()
                 .enumerate()
                 .map(|(index, text)| {
@@ -5344,7 +5343,7 @@ fn session_storage_clean_fork_capture_is_independent_of_record_count() {
                         .unwrap()
                 })
                 .collect(),
-        });
+        ));
         let store = app.tui.core.sessions.store().clone();
         store
             .writer(&session.id)
@@ -5740,10 +5739,14 @@ fn transcript_active_memory_benchmark_suite() {
     smelt_perf::perf::set_enabled(true);
     let process_start = smelt_perf::alloc::snapshot();
     let started_at = std::time::Instant::now();
-    let body = "active transcript canonical payload with markdown wrapping and exact hydration. "
+    let body = "active transcript canonical payload with markdown wrapping and record windows. "
         .repeat(BLOCK_BYTES / 72);
     let mut app = TestApp::builder().with_vim(true).build();
     app.tui.handle_resize(100, 32);
+    // A window holds about a fresh window's rows of a viewport no taller
+    // than the terminal, and every record takes at least a row.
+    let max_window_records =
+        crate::app::transcript::TranscriptDocument::record_window_rows(32) as usize * 5 / 4;
     let mut generated_bytes = 0usize;
     let mut block_count = 0usize;
     let mut batch_count = 0usize;
@@ -5767,7 +5770,6 @@ fn transcript_active_memory_benchmark_suite() {
             block_count += 1;
         }
         save_bench_fixture(&mut app, "active memory");
-        while app.tui.conversation.drain_transcript_compaction_slice() {}
         batch_count += 1;
         if generated_bytes >= target_bytes {
             break;
@@ -5775,18 +5777,16 @@ fn transcript_active_memory_benchmark_suite() {
     }
     assert!(marker_written);
     let seeded_ms = elapsed_ms(started_at.elapsed());
-    let after_compaction = app
+    let after_saves = app
         .tui
         .conversation
         .transcript_memory_snapshot_for_harness();
-    // Compaction keeps blocks on screen live. Each block is taller than the
-    // viewport, so only the tail block stays.
-    assert_eq!(after_compaction.live_blocks, 1);
-    assert_eq!(after_compaction.stored_blocks, block_count - 1);
-    assert_eq!(after_compaction.hydrated_blocks, 0);
-    assert_eq!(
-        after_compaction.dematerialized_entries as usize,
-        block_count - 1
+    // Durable saves evict every finished block outside the tail window but
+    // the record above it, which the window groups with.
+    assert!(after_saves.offstage_blocks <= 1, "{after_saves:?}");
+    assert!(
+        after_saves.window_records <= max_window_records,
+        "the tail window grew with the session: {after_saves:?}"
     );
 
     app.tui.app_focus = AppFocus::Content;
@@ -5823,46 +5823,24 @@ fn transcript_active_memory_benchmark_suite() {
     app.render_silent();
     let next_ms = elapsed_ms(next_started_at.elapsed());
 
-    let churn_ids = app
-        .tui
-        .conversation
-        .transcript()
-        .history()
-        .order
-        .iter()
-        .copied()
-        .take(1_200)
-        .collect::<Vec<_>>();
-    let churn_started_at = std::time::Instant::now();
-    assert!(app.hydrate_transcript_blocks(&churn_ids));
-    let hydration_churn_ms = elapsed_ms(churn_started_at.elapsed());
-    let newest_hydrated_id = churn_ids
-        .iter()
-        .rev()
-        .copied()
-        .find(|id| {
-            app.tui
-                .conversation
-                .transcript()
-                .history()
-                .is_materialized(*id)
-        })
-        .expect("hydration churn should leave a bounded working set");
-    let reads_before_reuse = app
-        .tui
-        .conversation
-        .transcript()
-        .memory_snapshot()
-        .hydration_reads;
-    assert!(app.hydrate_transcript_blocks(&[newest_hydrated_id]));
-    let working_set_rereads = app
-        .tui
-        .conversation
-        .transcript()
-        .memory_snapshot()
-        .hydration_reads
-        .saturating_sub(reads_before_reuse);
-    assert_eq!(working_set_rereads, 0);
+    let window_loads = |app: &TestApp| {
+        app.tui
+            .conversation
+            .transcript()
+            .memory_snapshot()
+            .window_loads
+    };
+    let seek_started_at = std::time::Instant::now();
+    app.type_char('G');
+    app.render_silent();
+    app.type_char('g');
+    app.type_char('g');
+    app.render_silent();
+    let far_seek_ms = elapsed_ms(seek_started_at.elapsed());
+    let loads_before_revisit = window_loads(&app);
+    app.render_silent();
+    let window_rereads = window_loads(&app).saturating_sub(loads_before_revisit);
+    assert_eq!(window_rereads, 0, "a settled window was read again");
 
     let memory = app
         .tui
@@ -5870,31 +5848,15 @@ fn transcript_active_memory_benchmark_suite() {
         .transcript_memory_snapshot_for_harness();
     let process_end = smelt_perf::alloc::snapshot();
     let process_delta = smelt_perf::alloc::delta(process_start, process_end);
-    let hydrated_bytes = memory
-        .hydrated_block_bytes
-        .saturating_add(memory.hydrated_tool_state_bytes);
     let rendered_bytes = memory
         .layout_bytes
         .saturating_add(memory.height_index_bytes)
         .saturating_add(memory.height_index_cache_bytes)
         .saturating_add(memory.visible_rows_bytes)
         .saturating_add(memory.full_rows_bytes);
-    assert_eq!(memory.live_block_bytes, 0);
-    assert_eq!(memory.live_tool_state_bytes, 0);
     assert!(
-        hydrated_bytes
-            <= memory
-                .hydrated_budget_bytes
-                .saturating_add(memory.pinned_hydrated_bytes)
-                .saturating_add(memory.hydrated_oversize_debt_bytes),
-        "hydrated cache exceeded budget plus pins and oversize debt: {memory:?}"
-    );
-    assert!(
-        memory.record_window_bytes
-            <= memory
-                .record_budget_bytes
-                .saturating_add(memory.record_oversize_debt_bytes),
-        "record cache exceeded its measured bound: {memory:?}"
+        memory.window_records <= max_window_records,
+        "the record window grew with the session: {memory:?}"
     );
     assert!(
         rendered_bytes
@@ -5903,22 +5865,13 @@ fn transcript_active_memory_benchmark_suite() {
                 .saturating_add(memory.rendered_oversize_debt_bytes),
         "render cache exceeded its measured bound: {memory:?}"
     );
+    // The window may pass its budget by the tail's slack and keeps the record
+    // above it.
+    let budget = memory.record_window_budget_bytes;
     assert!(
-        memory.live_block_bytes.saturating_add(hydrated_bytes) < 64 * 1024 * 1024,
-        "full block content grew with committed transcript size: {memory:?}"
+        memory.resident_bytes <= budget + budget / 8 + 2 * BLOCK_BYTES,
+        "resident blocks passed the record window budget: {memory:?}"
     );
-    if target_bytes >= 50 * 1024 * 1024 {
-        assert!(
-            memory.evicted_entries > 0,
-            "default hydration budget never evicted"
-        );
-    }
-    if target_bytes >= 450 * 1024 * 1024 {
-        assert!(
-            memory.live_block_bytes.saturating_add(hydrated_bytes) < 50 * 1024 * 1024,
-            "500 MiB session retained a transcript-sized full-content copy: {memory:?}"
-        );
-    }
 
     let report = serde_json::json!({
         "type": "active_transcript_memory",
@@ -5928,32 +5881,24 @@ fn transcript_active_memory_benchmark_suite() {
         "blocks": block_count,
         "save_batches": batch_count,
         "timings_ms": {
-            "seed_persist_compact": seeded_ms,
+            "seed_persist": seeded_ms,
             "first_render": first_render_ms,
             "scroll_20": scroll_20_ms,
             "search": search_ms,
             "next": next_ms,
-            "hydration_churn": hydration_churn_ms,
+            "far_seek": far_seek_ms,
         },
         "block_counts": {
-            "live": memory.live_blocks,
-            "stored": memory.stored_blocks,
-            "hydrated": memory.hydrated_blocks,
+            "resident": memory.resident_blocks,
+            "offstage": memory.offstage_blocks,
+            "window_records": memory.window_records,
         },
         "budgets": {
-            "hydrated": memory.hydrated_budget_bytes,
-            "record_windows": memory.record_budget_bytes,
+            "record_window": memory.record_window_budget_bytes,
             "rendered": memory.rendered_budget_bytes,
         },
         "retained_bytes": {
-            "live_blocks": memory.live_block_bytes,
-            "live_tool_states": memory.live_tool_state_bytes,
-            "hydrated_blocks": memory.hydrated_block_bytes,
-            "hydrated_tool_states": memory.hydrated_tool_state_bytes,
-            "compact_records": memory.compact_record_bytes,
-            "record_windows": memory.record_window_bytes,
-            "tool_state_index": memory.tool_state_index_bytes,
-            "block_metadata": memory.block_metadata_bytes,
+            "resident_blocks": memory.resident_bytes,
             "layouts": memory.layout_bytes,
             "active_height_index": memory.height_index_bytes,
             "cached_height_indexes": memory.height_index_cache_bytes,
@@ -5962,28 +5907,15 @@ fn transcript_active_memory_benchmark_suite() {
             "rendered_total": rendered_bytes,
         },
         "pins": {
-            "hydrated_bytes": memory.pinned_hydrated_bytes,
             "rendered_bytes": memory.pinned_rendered_bytes,
         },
         "oversize_debt_bytes": {
-            "hydrated": memory.hydrated_oversize_debt_bytes,
-            "record_windows": memory.record_oversize_debt_bytes,
             "rendered": memory.rendered_oversize_debt_bytes,
         },
-        "hydration": {
-            "reads": memory.hydration_reads,
-            "ranges": memory.hydration_ranges,
-            "bytes": memory.hydration_bytes,
-            "duration_us": memory.hydration_duration_us,
-            "working_set_rereads": working_set_rereads,
-        },
-        "eviction": {
-            "entries": memory.evicted_entries,
-            "bytes": memory.evicted_bytes,
-        },
-        "dematerialization": {
-            "entries": memory.dematerialized_entries,
-            "bytes": memory.dematerialized_bytes,
+        "window_loads": {
+            "loads": memory.window_loads,
+            "duration_us": memory.window_load_duration_us,
+            "rereads": window_rereads,
         },
         "allocator": {
             "current_bytes_start": process_start.current_bytes,
@@ -6095,7 +6027,6 @@ fn directory_files(path: &std::path::Path, out: &mut Vec<(u64, String)>) {
 fn scaling_save(app: &mut TestApp, save_ms: &mut Vec<f64>) {
     let started_at = std::time::Instant::now();
     save_bench_fixture(app, "scaling");
-    while app.tui.conversation.drain_transcript_compaction_slice() {}
     save_ms.push(elapsed_ms(started_at.elapsed()));
 }
 
@@ -6266,12 +6197,12 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
         .conversation
         .transcript_memory_snapshot_for_harness();
     eprintln!(
-        "TRANSCRIPT_SCALING_FIXTURE compacted={compacted} blocks={blocks} build_ms={build_ms:.1} build_us_per_block={:.2} content_bytes={content_bytes} heap_retained_bytes={retained_bytes} heap_overhead_bytes_per_block={:.0} live_blocks={} stored_blocks={} compact_record_bytes={} height_index_bytes={} layout_bytes={} visible_rows_bytes={}",
+        "TRANSCRIPT_SCALING_FIXTURE compacted={compacted} blocks={blocks} build_ms={build_ms:.1} build_us_per_block={:.2} content_bytes={content_bytes} heap_retained_bytes={retained_bytes} heap_overhead_bytes_per_block={:.0} resident_blocks={} window_records={} resident_bytes={} height_index_bytes={} layout_bytes={} visible_rows_bytes={}",
         build_ms * 1000.0 / blocks as f64,
         (retained_bytes - content_bytes as i64) as f64 / blocks as f64,
-        memory.live_blocks,
-        memory.stored_blocks,
-        memory.compact_record_bytes,
+        memory.resident_blocks,
+        memory.window_records,
+        memory.resident_bytes,
         memory.height_index_bytes,
         memory.layout_bytes,
         memory.visible_rows_bytes,
@@ -6306,9 +6237,18 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
         app.render_silent();
     }));
 
-    let order = &app.tui.conversation.transcript().history().order;
-    let mid = blocks / 2;
-    let fold_id = order[mid - mid % 4 + 2];
+    // The middle block of the window with the kind the fourth slot holds; the
+    // transcript is a window, so only its blocks are in memory.
+    let candidates: Vec<_> = app
+        .tui
+        .conversation
+        .transcript()
+        .history()
+        .resident_records()
+        .filter(|(record, _)| record % 4 == 2)
+        .map(|(_, id)| id)
+        .collect();
+    let fold_id = candidates[candidates.len() / 2];
     samples.push(scaling_measure(&mut app, reps, |app, _| {
         app.tui
             .fold_transcript_node(RenderNodeId::Block(fold_id), FoldAction::Toggle);

@@ -3712,9 +3712,9 @@ mod tests {
             history: &smelt_transcript::transcript_model::BlockHistory,
         ) -> Vec<String> {
             let mut rows = Vec::new();
-            for index in 0..history.len() {
+            for index in 0..history.window().len() {
                 if let Some(smelt_transcript::transcript_model::Block::Text { content }) =
-                    history.materialized_block_at(index)
+                    history.block_at(index)
                 {
                     let content = content.snapshot();
                     let block = render_test(80, |sink| {

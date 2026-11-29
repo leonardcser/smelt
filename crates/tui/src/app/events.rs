@@ -35,7 +35,7 @@ impl TuiApp {
     /// next frame. An earlier event of the batch may have left a transcript
     /// projection to a target pending, such as the cursor move of `G`; it is
     /// resolved first, so `ev` reads the cursor and view it produced.
-    /// A projection that waits on hydration stays pending, and navigation
+    /// A projection that waits on a window load stays pending, and navigation
     /// continues from its target instead. Returns `true` if the app should quit.
     pub(crate) fn dispatch_batched_terminal_event<W: std::io::Write>(
         &mut self,
@@ -3254,7 +3254,7 @@ mod tests {
             .conversation
             .transcript()
             .history()
-            .order
+            .window()
             .iter()
             .filter_map(|id| app.tui.conversation.transcript().history().block(*id))
             .filter(|block| matches!(block, smelt_core::Block::User { .. }))
@@ -3269,7 +3269,7 @@ mod tests {
         assert!(app.agent_running());
         let history = app.tui.conversation.transcript().history();
         let user_blocks_after = history
-            .order
+            .window()
             .iter()
             .filter_map(|id| history.block(*id))
             .filter(|block| matches!(block, smelt_core::Block::User { .. }))

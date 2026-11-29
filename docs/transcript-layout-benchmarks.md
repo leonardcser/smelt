@@ -57,8 +57,9 @@ cargo xtask bench-transcript-layout --scaling --scaling-compacted
 Sweeps transcript block count (default `2000,8000,32000`) and reports the median
 cost of interactions that should not depend on session size, plus the fitted
 exponent between the smallest and largest session (about 0 is constant, about 1
-is linear). `--scaling-compacted` saves every 256 blocks and dematerializes the
-fixture first, and also reports on-disk bytes per block and each save duration.
+is linear). `--scaling-compacted` saves every 256 blocks, so durable blocks outside the
+record window leave memory, and also reports on-disk bytes per block and each
+save duration.
 `SMELT_TRANSCRIPT_SCALING_PERF=1` prints the top perf spans per operation.
 
 Operations: `prompt_key`, `idle_frame`, `gg_then_G`, `ctrl_d`, `fold_mid`,
@@ -195,11 +196,10 @@ from the key press until the landing settles, including record-window seeks.
 Every jump must land on an earlier record (on the generated session, the
 previous prompt), with no full-session reads, more than 4,096 materialized
 rows, or more than two record-slice reads. Reports p50, p95, and max per jump.
-Expected on the generated session: p95 under 5 ms and max under 20 ms at
-50 MiB. A window seek reads only each record's stored summary, so it stays
-about 1 ms per 128 records however large the tool output is. Real sessions with
-large tool output still pay to hydrate and lay out the blocks that land on
-screen; compare them on a copied fixture.
+Expected on the generated session: p95 under 5 ms and max under 25 ms at
+50 MiB. A window seek reads whole records, so its cost grows with the size of
+the blocks in the window. Real sessions with large tool output pay more to load
+and lay out the window they land in; compare them on a copied fixture.
 
 Search setup waits for the derived search projection before timing. Rare,
 common, and absent queries are all measured because latency scales with posting
@@ -214,14 +214,15 @@ TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --active-memory --active-memory-bytes 52428800
 ```
 
-Builds an active session in 256-block saves, drains compaction, then measures
-first render, Ctrl-D, indexed search, `n`, and one 1,200-block hydration request
-larger than the hydration budget. Emits `TRANSCRIPT_ACTIVE_MEMORY_JSON`. Fails if
-committed content stays live, a cache exceeds its budget, search skips the index,
-or a 50 MiB or larger workload does not exercise hydrated-block eviction.
+Builds an active session in 256-block saves, then measures first render,
+Ctrl-D, indexed search, `n`, and a `G` then `gg` round trip across record
+windows. Emits `TRANSCRIPT_ACTIVE_MEMORY_JSON`. Fails if durable blocks outside
+the window stay in memory, the window grows with the session, resident blocks
+pass the record window's byte budget, the render cache exceeds its budget,
+search skips the index, or a settled window is read again.
 
-Retained memory should grow only by compact per-block records between 50 MiB and
-500 MiB; hydrated content stays at its 32 MiB budget. Prebuild the test binary
+Resident blocks are one record window within its 16 MiB budget however large
+the session is, so retained memory should not grow between 50 MiB and 500 MiB. Prebuild the test binary
 before wrapping it with `/usr/bin/time -v`, or rustc dominates peak RSS.
 
 ## Startup and shutdown
@@ -278,10 +279,10 @@ load unchanged when comparing binaries.
 ## Direct suites
 
 ```bash
-# Sparse watcher dispatch; must reuse one metadata and one hydration reader.
+# Sparse watcher dispatch; must reuse one metadata and one window reader.
 cargo xtask bench-transcript-layout --suite sparse-watch
 
-# Sparse versus hydrated autonomous frames.
+# Resumed sparse versus live autonomous frames.
 cargo xtask bench-transcript-layout --suite sparse-idle
 ```
 

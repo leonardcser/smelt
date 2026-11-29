@@ -81,6 +81,7 @@ impl TestApp {
     pub fn wait_for_rewind(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while self.tui.pending_rewind.is_some() {
+            self.tui.drain_persist_reports();
             if let Some(event) = self.tui.platform.try_recv_app_event() {
                 self.tui.handle_app_event(event);
                 self.tui.pump_lua();
@@ -469,7 +470,7 @@ impl TestApp {
     /// Number of transcript blocks. Used by event invariants that assert
     /// a block was pushed.
     pub fn transcript_block_count(&self) -> usize {
-        self.tui.conversation.transcript().history().len()
+        self.tui.conversation.transcript().history().window().len()
     }
 
     /// Number of confirm dialogs currently registered with the core. Used

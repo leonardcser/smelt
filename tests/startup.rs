@@ -5029,7 +5029,9 @@ fn commit_session_fixture(
     records: Vec<smelt_store::StoredTranscriptBlock>,
 ) {
     let mut commit = smelt_core::session::full_commit(session).expect("build session fixture");
-    commit.transcript = Some(smelt_store::TranscriptRecordSuffix { start: 0, records });
+    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+        0, records,
+    ));
     smelt_store::Store::new(state_root)
         .writer(&session.id)
         .expect("own session fixture")

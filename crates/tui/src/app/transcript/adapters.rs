@@ -45,10 +45,14 @@ impl DisplayDocument for TranscriptDisplayDocument<'_> {
     }
 
     fn copy_range(&mut self, range: TextRange) -> Option<crate::smelt_edit::CopyOutput> {
-        range.rows().map(|range| {
+        range.rows().and_then(|range| {
             self.document
-                .copy_exact_loaded_range(self.lua, self.width, self.theme, range)
+                .copy_range(self.lua, self.width, self.theme, range)
         })
+    }
+
+    fn keep_marks(&mut self, marks: crate::smelt_edit::DocMarks) -> crate::smelt_edit::DocMarks {
+        self.document.keep_marks(self.lua, self.width, marks)
     }
 
     fn block_landing(

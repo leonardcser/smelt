@@ -18,7 +18,7 @@ use protocol::{AssistantStep, Content, HistoryItem, ReasoningBlock, ToolInvocati
 use serde_json::{json, Value};
 use smelt_store::{
     HistorySuffix, SessionCommit, SessionIdentity, SessionMetadata, Store, StoredTranscriptBlock,
-    TranscriptRecordSuffix, TranscriptSearchDirection,
+    TranscriptRecordChanges, TranscriptSearchDirection,
 };
 
 const DEFAULT_SESSIONS: usize = 300;
@@ -433,10 +433,10 @@ impl SessionBuilder<'_> {
                     start: head.history_len.get(),
                     items,
                 }),
-                transcript: Some(TranscriptRecordSuffix {
-                    start: head.transcript_record_count.get(),
+                transcript: Some(TranscriptRecordChanges::replace_from(
+                    head.transcript_record_count.get(),
                     records,
-                }),
+                )),
                 ..SessionCommit::default()
             };
             let started = Instant::now();
@@ -461,7 +461,6 @@ fn record(
         tool_name: None,
         content_hash: String::new(),
         estimated_text_bytes: text.len() as u64,
-        summary: text.as_bytes()[..text.len().min(160)].to_vec(),
         indexed_text: text.to_owned(),
         block_json: block.to_string(),
         origin_json: None,

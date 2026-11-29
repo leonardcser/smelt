@@ -1,10 +1,13 @@
 //! Transcript block history, streaming state, projection, and cursor glyph cache.
 
+#[cfg(test)]
+use crate::app::transcript_scroll_trace::TranscriptInteractionTraceEvent;
+#[cfg(any(test, feature = "harness"))]
+use crate::app::transcript_scroll_trace::TranscriptScrollTraceFrame;
 use crate::app::transcript_scroll_trace::{
-    TranscriptInteractionTraceEvent, TranscriptProjectionTargetTrace, TranscriptRecordTraceRange,
-    TranscriptRevealCursor, TranscriptScrollIntent, TranscriptScrollTrace,
-    TranscriptScrollTraceFrame, TranscriptScrollTraceFrameStart, TranscriptScrollTraceRenderInput,
-    TranscriptTraceAnchor, TranscriptVisibleContentAnchor,
+    TranscriptProjectionTargetTrace, TranscriptRecordTraceRange, TranscriptRevealCursor,
+    TranscriptScrollIntent, TranscriptScrollTrace, TranscriptScrollTraceFrameStart,
+    TranscriptScrollTraceRenderInput, TranscriptTraceAnchor, TranscriptVisibleContentAnchor,
 };
 use crate::app::TuiApp;
 use crate::smelt_edit::{
@@ -18,31 +21,29 @@ use smelt_view::transcript_buf::TranscriptRowAnchor;
 use smelt_core::lua::runtime::LuaRuntime;
 use smelt_transcript::content::transcript::Transcript;
 use smelt_transcript::transcript_model::{
-    Block, BlockHistory, BlockId, Status, StoredBlockWithId, ToolOutputRef, ToolStatus,
-    TranscriptBlockRecordWithId,
+    Block, BlockHistory, BlockId, Status, ToolOutputRef, ToolStatus, TranscriptBlockRecordWithId,
 };
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const DISPLAY_ONLY_TRANSCRIPT_OVERSCAN_VIEWPORTS: u16 = 3;
 const DISPLAY_ONLY_TRANSCRIPT_MIN_TARGET_ROWS: u16 = 80;
-const TRANSCRIPT_ACTIVE_RECORD_WINDOW_MAX_MULTIPLIER: usize = 3;
-const TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS: usize = 512;
-const TRANSCRIPT_RECORD_PAGE_SIZE: usize = 128;
-const TRANSCRIPT_RECORD_CACHE_GUARD_PAGES: usize = 2;
+/// Screens of rows a record window holds around what it is built for.
+const TRANSCRIPT_RECORD_WINDOW_SCREENS: RowIndex = 64;
+/// Records a growing window reads per store query.
+const TRANSCRIPT_RECORD_WINDOW_READ_STEP: usize = 128;
 const TRANSCRIPT_LOCAL_PAGE_GUARD_VIEWPORTS: RowIndex = 8;
-const TRANSCRIPT_IDLE_COMPACTION_BLOCKS: usize = 64;
-const TRANSCRIPT_IDLE_COMPACTION_BYTES: usize = 2 * 1024 * 1024;
 
 mod memory;
-use memory::{PendingTranscriptCompaction, TranscriptHydrationState};
-pub(crate) use memory::{TranscriptMemoryBudget, TranscriptMemorySnapshot};
+pub(crate) use memory::TranscriptMemoryBudget;
+#[cfg(test)]
+pub(crate) use memory::TranscriptMemorySnapshot;
 
-pub(crate) use super::transcript_hydration::LoadedRecordWindow;
-use super::transcript_hydration::{
-    TranscriptHydrationQueue, TranscriptHydrationRequest, TranscriptHydrationWorkerResult,
+pub(crate) use super::transcript_record_loader::LoadedRecordWindow;
+use super::transcript_record_loader::{
+    TranscriptWindowLoadResult, TranscriptWindowQueue, TranscriptWindowRequest,
 };
 
 pub(crate) type TranscriptStoreAddress = smelt_core::session::SessionStoreAddress;
@@ -125,13 +126,6 @@ pub(crate) fn record_tail_target_rows(viewport_rows: u16) -> u16 {
         .max(DISPLAY_ONLY_TRANSCRIPT_MIN_TARGET_ROWS)
 }
 
-fn record_window_payload_bytes(records: &[StoredBlockWithId]) -> u64 {
-    records
-        .iter()
-        .map(|record| record.stored.retained_bytes() as u64)
-        .sum()
-}
-
 fn record_record_window_metrics(window: &LoadedRecordWindow) {
     smelt_perf::perf::record_value("transcript:record_window:start", window.start.get() as u64);
     smelt_perf::perf::record_value("transcript:record_window:end", window.end().get() as u64);
@@ -140,16 +134,7 @@ fn record_record_window_metrics(window: &LoadedRecordWindow) {
         "transcript:record_window:loaded",
         window.records.len() as u64,
     );
-    smelt_perf::perf::record_value(
-        "transcript:record_window:payload_bytes",
-        record_window_payload_bytes(&window.records),
-    );
 }
-
-mod sparse_records;
-#[cfg(test)]
-use sparse_records::RecordRangeState;
-use sparse_records::SparseTranscriptRecords;
 
 mod extent;
 use extent::{ExtentEstimates, ExtentLayoutKey, TranscriptExtent};
@@ -195,31 +180,30 @@ pub(super) fn reasoning_summary_block(
     }
 }
 
-static NEXT_TRANSCRIPT_HYDRATION_CONTEXT_ID: std::sync::atomic::AtomicU64 =
+static NEXT_TRANSCRIPT_LOAD_CONTEXT_ID: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
 
-fn next_transcript_hydration_context_id() -> u64 {
-    NEXT_TRANSCRIPT_HYDRATION_CONTEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+fn next_transcript_load_context_id() -> u64 {
+    NEXT_TRANSCRIPT_LOAD_CONTEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(crate) struct TranscriptDocument {
-    hydration_context_id: u64,
+    load_context_id: u64,
+    /// Bumped whenever the history is replaced.
+    record_epoch: u64,
     content: TranscriptContentState,
     records: TranscriptRecordState,
     store_cache: TranscriptStoreCache,
     extent: TranscriptExtent,
-    /// Width, active window and extent generation the history's row hints
-    /// were last computed for.
-    row_hints_key: Option<(u16, usize, usize, u64)>,
+    /// The extent's rows for the active window, last computed.
+    window_rows: Option<WindowRows>,
+    /// Presentation generation whose view state changes the extent has
+    /// forgotten the rows of.
+    presentation_seen: u64,
     viewport: TranscriptViewportRuntime,
     memory_budget: TranscriptMemoryBudget,
     /// Whether `memory_budget` was set explicitly instead of following the viewport.
     memory_budget_fixed: bool,
-    hydration: TranscriptHydrationState,
-    pending_hydration: TranscriptHydrationQueue,
-    pending_compaction: Option<PendingTranscriptCompaction>,
-    compaction_order_index: usize,
-    compacted_record_len: usize,
 }
 
 struct TranscriptContentState {
@@ -228,181 +212,149 @@ struct TranscriptContentState {
     compaction_preview_id: Option<BlockId>,
 }
 
+/// Where the transcript records live and the window load in flight. The
+/// records themselves are the history's: its window and the blocks outside
+/// it that may still change.
+#[derive(Default)]
 struct TranscriptRecordState {
-    sparse: SparseTranscriptRecords,
-    // Global record index for local block zero, even when no records remain loaded.
-    projection_start: usize,
-    // Global record index of the live tail kept after a window that ends before it.
-    detached_tail_start: Option<usize>,
-    active_range: Option<Range<smelt_store::TranscriptRecordOffset>>,
     store_address: Option<TranscriptStoreAddress>,
+    loads: TranscriptWindowQueue,
+    /// The view's marks, by content.
+    marks: KeptMarks,
+    /// The range of the last window load, when it failed. It is not asked
+    /// for again until a retry; other ranges still load.
+    failed_load: Option<Range<smelt_store::TranscriptRecordOffset>>,
+    /// The last tail window found within its bounds, with the width,
+    /// viewport rows and kept record it was checked for, so frames that keep
+    /// it do not measure it again. Rows that grow in place are checked again
+    /// once the range moves.
+    tail_within_bounds: Option<(Range<usize>, u16, u16, Option<usize>)>,
+    window_loads: u64,
+    window_load_duration_us: u64,
+}
+
+/// The view's marks, each kept on its content.
+#[derive(Clone, Copy, Default)]
+struct KeptMarks {
+    selection_anchor: Option<PositionMark>,
+    drag_endpoint: Option<PositionMark>,
+}
+
+/// The record a window is chosen to hold, and whether the active window may
+/// stay.
+#[derive(Clone, Copy, Debug)]
+enum WindowTarget {
+    /// A window grown from `record`, `above` quarters of its rows before it.
+    Grown { record: usize, above: RowIndex },
+    /// The active window while it holds `record`, else one centered on it.
+    Holding(usize),
+    /// The active window while it keeps an eighth of a window's rows on each
+    /// side of `record`, else [`Self::Grown`].
+    Showing { record: usize, above: RowIndex },
+}
+
+impl WindowTarget {
+    /// A window grown from `record`, half of its rows on each side.
+    const fn centered(record: usize) -> Self {
+        Self::Grown { record, above: 2 }
+    }
+
+    /// The active window while it keeps room around `record`, else one that
+    /// starts at it. Near the end it extends backwards instead, so the
+    /// viewport below the record stays filled.
+    const fn starting_at(record: usize) -> Self {
+        Self::Showing { record, above: 0 }
+    }
+}
+
+/// The extent's rows for the records of a window, as running sums.
+struct WindowRows {
+    /// Width, window start and end, and extent revision they are for.
+    key: (u16, usize, usize, u64),
+    /// Rows before each record of the window, and of the whole window last.
+    prefix: Vec<RowIndex>,
+    /// Whether the projection holds these rows as its row hints.
+    hinted: bool,
+}
+
+impl WindowRows {
+    /// Rows of `range`, records of the window.
+    fn rows(&self, range: Range<usize>) -> RowIndex {
+        let start = self.key.1;
+        self.prefix[range.end - start] - self.prefix[range.start - start]
+    }
+}
+
+/// Rows and text bytes of a contiguous run of records, read a chunk at a
+/// time as a window grows over them.
+struct RecordCosts {
+    start: usize,
+    rows: VecDeque<RowIndex>,
+    bytes: VecDeque<usize>,
+}
+
+impl RecordCosts {
+    fn end(&self) -> usize {
+        self.start + self.rows.len()
+    }
+
+    fn covers(&self, record: usize) -> bool {
+        (self.start..self.end()).contains(&record)
+    }
+
+    fn at(&self, record: usize) -> (RowIndex, usize) {
+        let index = record - self.start;
+        (self.rows[index], self.bytes[index])
+    }
+
+    fn rows(&self, range: Range<usize>) -> impl Iterator<Item = RowIndex> + '_ {
+        range.map(|record| self.at(record).0)
+    }
+
+    fn bytes(&self, range: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+        range.map(|record| self.at(record).1)
+    }
+
+    /// Adds `other`, the run just before or just after this one.
+    fn join(&mut self, other: Self) {
+        if other.end() == self.start {
+            for (rows, bytes) in other.rows.into_iter().zip(other.bytes).rev() {
+                self.rows.push_front(rows);
+                self.bytes.push_front(bytes);
+            }
+            self.start = other.start;
+        } else {
+            debug_assert_eq!(other.start, self.end());
+            self.rows.extend(other.rows);
+            self.bytes.extend(other.bytes);
+        }
+    }
 }
 
 impl TranscriptRecordState {
-    fn from_loaded(loaded: &LoadedTranscript) -> Self {
-        let projection_start = loaded
-            .record_window
-            .as_ref()
-            .map(|window| window.start.get())
-            .unwrap_or_default();
-        Self {
-            sparse: SparseTranscriptRecords::from_loaded(loaded.record_window.as_ref()),
-            projection_start,
-            detached_tail_start: None,
-            active_range: loaded
-                .record_window
-                .as_ref()
-                .map(|window| window.start..window.end()),
-            store_address: loaded.store_address.clone(),
-        }
-    }
-
-    fn active_range(&self) -> Option<&Range<smelt_store::TranscriptRecordOffset>> {
-        self.active_range.as_ref()
-    }
-
-    fn projection_covers_persisted_tail(&self) -> bool {
-        let Some(total) = self.total_count() else {
-            return true;
-        };
-        total == 0
-            || self
-                .active_range()
-                .is_some_and(|active| active.end.get() >= total)
-    }
-
-    fn set_active_range(&mut self, range: Range<smelt_store::TranscriptRecordOffset>) {
-        self.projection_start = range.start.get();
-        self.active_range = Some(range);
-    }
-
-    fn store_address(&self) -> Option<&TranscriptStoreAddress> {
-        self.store_address.as_ref()
-    }
-
     fn extent_estimates<'a>(
         &'a self,
         store_cache: &'a TranscriptStoreCache,
         width: u16,
     ) -> ExtentEstimates<'a> {
-        let store = self
-            .store_address()
-            .filter(|_| self.total_count().is_some_and(|total| total > 0))
-            .and_then(|address| store_cache.cached_store_for_session(address));
         ExtentEstimates {
-            store,
-            records: &self.sparse,
+            store: self
+                .store_address
+                .as_ref()
+                .and_then(|address| store_cache.cached_store_for_session(address)),
             width,
         }
-    }
-
-    fn total_count(&self) -> Option<usize> {
-        self.sparse.total_count()
-    }
-
-    fn records_for_active_range(&self) -> Vec<StoredBlockWithId> {
-        self.sparse.records_for_range(self.active_range())
-    }
-
-    /// Order index and global record index where the detached live tail begins.
-    /// The tail follows the last window block, so blocks inserted inside the
-    /// window stay in the window.
-    fn detached_tail(&self, history: &BlockHistory) -> Option<(usize, usize)> {
-        let tail_start = self.detached_tail_start?;
-        let tail_order = history
-            .order
-            .iter()
-            .rposition(|id| {
-                history
-                    .stored_ref(*id)
-                    .is_some_and(|stored| stored.record_index < tail_start)
-            })
-            .map_or(0, |last_window_block| last_window_block + 1);
-        Some((tail_order, tail_start))
-    }
-
-    /// Global record index of the persisted block at or after `order_index`.
-    fn record_index_for_order(&self, history: &BlockHistory, order_index: usize) -> usize {
-        self.record_index_with_tail(history, self.detached_tail(history), order_index)
-    }
-
-    fn record_index_with_tail(
-        &self,
-        history: &BlockHistory,
-        detached_tail: Option<(usize, usize)>,
-        order_index: usize,
-    ) -> usize {
-        let local = history.record_index_for_order_index(order_index);
-        match detached_tail {
-            Some((tail_order, tail_start)) if order_index >= tail_order => {
-                let tail_local = history.record_index_for_order_index(tail_order);
-                tail_start.saturating_add(local.saturating_sub(tail_local))
-            }
-            _ => self.projection_start.saturating_add(local),
-        }
-    }
-
-    /// Whether a suffix from `order_start` would span records missing between the
-    /// window and the detached live tail.
-    fn save_spans_detached_gap(&self, history: &BlockHistory, order_start: usize) -> bool {
-        self.detached_tail(history)
-            .is_some_and(|(tail_order, _)| order_start < tail_order)
-    }
-
-    fn save_bounds(
-        &self,
-        history: &BlockHistory,
-        order_start: usize,
-    ) -> TranscriptRecordSaveBounds {
-        TranscriptRecordSaveBounds {
-            order_start,
-            record_start_idx: self.record_index_for_order(history, order_start),
-            record_end_idx: self.record_index_for_order(history, history.len()),
-        }
-    }
-
-    fn truncate(&mut self, total_count: usize) {
-        let total_count = self.sparse.truncate(total_count);
-        self.projection_start = self.projection_start.min(total_count);
-        self.detached_tail_start = self
-            .detached_tail_start
-            .filter(|tail_start| *tail_start <= total_count);
-        self.active_range = self.active_range.take().and_then(|mut range| {
-            range.end = range
-                .end
-                .min(smelt_store::TranscriptRecordOffset::new(total_count));
-            (range.start < range.end).then_some(range)
-        });
     }
 }
 
 #[derive(Default)]
 struct TranscriptViewportRuntime {
     state: TranscriptViewportState,
+    /// Width and rows of the viewport the last projection planned for.
+    size: Option<(u16, u16)>,
     trace: Option<TranscriptScrollTrace>,
     #[cfg(test)]
     projection_count: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct TranscriptRecordSaveBounds {
-    pub(crate) order_start: usize,
-    pub(crate) record_start_idx: usize,
-    pub(crate) record_end_idx: usize,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum RecordSaveBoundsError {
-    /// The dirty suffix reaches records between the scrolled-back window and the
-    /// live tail, which are not loaded. Saving resumes once the tail is projected.
-    DetachedTail,
-    Invalid(String),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TranscriptSaveHydrationError {
-    Pending,
-    Failed,
 }
 
 fn minimum_materialized_total_rows(
@@ -430,6 +382,8 @@ struct TranscriptContentAnchor {
     block_id: BlockId,
     /// Durable offset within `block_id`; grouped rows use the representative block's start.
     block_row_offset: RowIndex,
+    /// Rows above the text of `block_id`, in its leading gap; 0 in the text.
+    rows_above_text: RowIndex,
     /// Text position of `block_row_offset`, taken at the first reflow so later
     /// reflows place the same text instead of the same row index.
     display_offset: Option<usize>,
@@ -577,6 +531,9 @@ struct TranscriptExactViewport {
     row_offset: RowIndex,
     global_total_rows: RowIndex,
     active_record_range: Option<(usize, usize)>,
+    /// The extent the rows around the window were counted with. A new one
+    /// moves them, and may move the window.
+    extent_generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -873,29 +830,14 @@ pub(crate) struct TranscriptProjectionPlan {
     trace_started_at: Option<Instant>,
 }
 
+/// Why a projection waits for a record window load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TranscriptProjectionHydrationError {
-    MissingBlocks {
-        required_blocks: usize,
-        missing_blocks: usize,
-    },
-    Pending(TranscriptProjectionHydrationPending),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TranscriptProjectionHydrationPending {
+pub(crate) enum TranscriptProjectionPending {
     CommandTarget,
     LocalDelta,
     PreserveViewport,
     TailRecordWindow,
     FarSeek,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TranscriptTailRecordWindowState {
-    Ready,
-    Hydrating,
-    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -906,9 +848,9 @@ struct TranscriptSemanticFarSeek {
 
 enum TranscriptFarSeekResolution {
     Resolved(TranscriptSemanticFarSeek),
-    /// The target record window is still hydrating; committing now would
+    /// The target record window is still loading; committing now would
     /// project the previously loaded window instead of the requested row.
-    Hydrating,
+    Loading,
     Unresolved,
 }
 
@@ -947,8 +889,14 @@ impl TranscriptDocument {
     }
 
     fn from_loaded_transcript_with_store(mut loaded: LoadedTranscript, open_store: bool) -> Self {
-        if let Some(window) = loaded.record_window.as_ref() {
-            record_record_window_metrics(window);
+        if let Some(window) = loaded.record_window.take() {
+            record_record_window_metrics(&window);
+            loaded.transcript.history = BlockHistory::from_record_window(
+                window.total_count,
+                window.start.get(),
+                window.records,
+                window.above,
+            );
         }
         let mut store_cache = TranscriptStoreCache::default();
         if let (Some(address), Some(store)) =
@@ -958,39 +906,30 @@ impl TranscriptDocument {
         } else if open_store {
             store_cache.store_for_session(loaded.store_address.as_ref());
         }
-        let records = TranscriptRecordState::from_loaded(&loaded);
-        let compacted_record_len = records.projection_start;
         let mut document = Self {
-            hydration_context_id: next_transcript_hydration_context_id(),
+            load_context_id: next_transcript_load_context_id(),
+            record_epoch: 0,
             content: TranscriptContentState {
                 transcript: loaded.transcript,
                 projection: smelt_view::transcript_buf::TranscriptProjection::new(),
                 compaction_preview_id: None,
             },
-            records,
+            records: TranscriptRecordState {
+                store_address: loaded.store_address,
+                ..TranscriptRecordState::default()
+            },
             store_cache,
             extent: TranscriptExtent::default(),
-            row_hints_key: None,
+            window_rows: None,
+            presentation_seen: 0,
             viewport: TranscriptViewportRuntime::default(),
             memory_budget: TranscriptMemoryBudget::default(),
             memory_budget_fixed: false,
-            hydration: TranscriptHydrationState::default(),
-            pending_hydration: TranscriptHydrationQueue::default(),
-            pending_compaction: None,
-            compaction_order_index: 0,
-            compacted_record_len,
         };
         document
             .content
             .projection
             .set_memory_budget(document.memory_budget.rendered_rows);
-        if let Some(active_range) = document.records.active_range().cloned() {
-            document
-                .records
-                .sparse
-                .enforce_byte_budget(&active_range, document.memory_budget.record_windows);
-            document.install_active_record_projection();
-        }
         document
     }
 
@@ -1008,18 +947,66 @@ impl TranscriptDocument {
         let scroll_trace = self.viewport.trace.take();
         let memory_budget = self.memory_budget;
         let memory_budget_fixed = self.memory_budget_fixed;
+        let record_epoch = self.record_epoch.wrapping_add(1);
         *self = Self::from_loaded_transcript(loaded);
+        self.record_epoch = record_epoch;
         self.viewport.trace = scroll_trace;
         self.set_inline_options(inline_options);
         self.apply_memory_budget(memory_budget);
         self.memory_budget_fixed = memory_budget_fixed;
     }
 
-    pub(crate) fn install_rewind_prefix(&mut self, loaded: LoadedTranscript, record_count: usize) {
+    /// Installs `loaded`, the records before a rewind point, in place of a
+    /// transcript whose store holds more records. The next save drops them.
+    pub(crate) fn install_rewind_prefix(&mut self, loaded: LoadedTranscript) {
+        let stored = self.history().captured_record_count();
         self.replace_loaded_transcript(loaded);
-        self.records.truncate(record_count);
-        let order_start = self.history().len();
-        self.history_mut().require_record_resave_from(order_start);
+        self.history_mut().truncate_stored_records(stored);
+    }
+
+    /// Changes whenever the history is replaced. Record captures of an older
+    /// history do not apply to the current one.
+    pub(crate) fn record_epoch(&self) -> u64 {
+        self.record_epoch
+    }
+
+    /// Every record capture of the current history through `generation` is
+    /// durable: blocks outside the window that no longer change leave memory,
+    /// a session's first durable save makes its store readable, and the
+    /// extent forgets what it estimated from the records written before.
+    pub(crate) fn acknowledge_records(&mut self, epoch: u64, generation: u64) {
+        if epoch != self.record_epoch {
+            return;
+        }
+        self.open_store();
+        if let Some(first_written) = self
+            .content
+            .transcript
+            .history
+            .acknowledge_records(generation)
+        {
+            self.extent.invalidate_from(first_written);
+        }
+        self.evict_offstage_blocks();
+    }
+
+    /// The record captures of the current history that are not durable were
+    /// dropped. The next capture writes them again.
+    pub(crate) fn fail_records(&mut self, epoch: u64) {
+        if epoch == self.record_epoch {
+            self.content.transcript.history.fail_records();
+        }
+    }
+
+    /// Drops the durable, finished blocks outside the window, keeping the
+    /// records a window load in flight reads.
+    fn evict_offstage_blocks(&mut self) {
+        let keep = self
+            .records
+            .loads
+            .pending()
+            .map_or(0..0, |load| load.range.start.get()..load.range.end.get());
+        self.content.transcript.history.evict_outside_window(keep);
     }
 
     /// Pins the cache budgets, so viewport changes no longer resize them.
@@ -1030,6 +1017,7 @@ impl TranscriptDocument {
     }
 
     fn fit_memory_budget_to_viewport(&mut self, width: u16, rows: u16) {
+        self.viewport.size = Some((width, rows));
         let budget = TranscriptMemoryBudget::for_viewport(width, rows);
         if !self.memory_budget_fixed && budget != self.memory_budget {
             self.apply_memory_budget(budget);
@@ -1041,118 +1029,73 @@ impl TranscriptDocument {
         self.content
             .projection
             .set_memory_budget(budget.rendered_rows);
-        if let Some(active) = self.records.active_range().cloned() {
-            self.records.sparse.touch_range(&active);
-            self.records
-                .sparse
-                .enforce_byte_budget(&active, budget.record_windows);
-        }
-        self.enforce_hydrated_budget();
     }
 
-    fn invalidate_hydration_requests(&mut self) {
-        self.hydration_context_id = next_transcript_hydration_context_id();
-        self.pending_hydration = TranscriptHydrationQueue::default();
-        self.hydration.record_failed = false;
-        self.hydration.failed_blocks.clear();
-        self.hydration.detached.clear();
+    fn invalidate_window_loads(&mut self) {
+        self.load_context_id = next_transcript_load_context_id();
+        self.records.loads = TranscriptWindowQueue::default();
+        self.records.failed_load = None;
+        self.records.tail_within_bounds = None;
     }
 
     pub(crate) fn set_store_address(&mut self, store_address: Option<TranscriptStoreAddress>) {
         if self.records.store_address != store_address {
-            self.invalidate_hydration_requests();
-            self.hydration.operation_pins.clear();
+            self.invalidate_window_loads();
             self.records.store_address = store_address;
             self.store_cache = TranscriptStoreCache::default();
-            self.enforce_hydrated_budget();
         }
     }
 
     /// Opens the session's store once it holds records. A session that has not
-    /// saved yet has no store to read.
+    /// saved yet has no store to read. Rows the extent estimated without it
+    /// give way to the store's.
     fn open_store(&mut self) {
-        self.store_cache
-            .store_for_session(self.records.store_address.as_ref());
+        let Some(address) = self.records.store_address.as_ref() else {
+            return;
+        };
+        let was_open = self.store_cache.cached_store_for_session(address).is_some();
+        let is_open = self.store_cache.store_for_session(Some(address)).is_some();
+        if is_open && !was_open {
+            self.extent.forget_estimates();
+            self.records.tail_within_bounds = None;
+        }
     }
 
     pub(crate) fn store_address(&self) -> Option<&TranscriptStoreAddress> {
         self.records.store_address.as_ref()
     }
 
-    fn touch_hydrated(&mut self, ids: &[BlockId]) {
-        let hydrated = ids
-            .iter()
-            .copied()
-            .filter(|id| self.content.transcript.history.is_hydrated(*id))
-            .collect::<Vec<_>>();
-        self.hydration.touch_many(&hydrated);
+    /// Whether the window may hold only some records: a store holds them, or
+    /// the window was loaded without the records around it.
+    fn store_backed(&self) -> bool {
+        let history = &self.content.transcript.history;
+        self.records.store_address.is_some()
+            || history.window_start() > 0
+            || history.window_end() < history.record_count()
     }
 
-    pub(crate) fn ensure_hydrated_ids(&mut self, ids: &[BlockId]) -> bool {
-        let _perf = smelt_perf::perf::begin("transcript:hydration:ensure_ids");
-        smelt_perf::perf::record_value(
-            "transcript:hydration:ensure_ids:requested",
-            ids.len() as u64,
-        );
-        let mut requested = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.hydration.failed_blocks.contains(id))
-            .filter_map(|id| {
-                let history = &self.content.transcript.history;
-                (!history.is_materialized(id)).then(|| {
-                    history
-                        .stored_ref(id)
-                        .cloned()
-                        .or_else(|| {
-                            self.records
-                                .sparse
-                                .records
-                                .values()
-                                .find(|record| record.block_id == id)
-                                .map(|record| Arc::clone(&record.stored))
-                        })
-                        .map(|stored| (stored.record_index, id, stored))
-                })?
-            })
-            .collect::<Vec<_>>();
-        requested.sort_unstable_by_key(|(record_index, _, _)| *record_index);
-        requested.dedup_by_key(|(_, id, _)| *id);
-        smelt_perf::perf::record_value(
-            "transcript:hydration:ensure_ids:missing",
-            requested.len() as u64,
-        );
-        if requested.is_empty() {
-            self.touch_hydrated(ids);
-            self.enforce_hydrated_budget();
-            return ids
-                .iter()
-                .all(|id| self.content.transcript.history.is_materialized(*id));
-        }
-
-        let mut range_count = 0_u64;
-        let mut previous_record_index: Option<usize> = None;
-        for (record_index, _, _) in &requested {
-            if previous_record_index
-                .is_none_or(|previous| previous.saturating_add(1) != *record_index)
-            {
-                range_count = range_count.saturating_add(1);
-            }
-            previous_record_index = Some(*record_index);
-        }
-        smelt_perf::perf::record_value("transcript:hydration:ensure_ids:ranges", range_count);
-        if self.records.store_address.is_some() {
-            self.pending_hydration
-                .request_blocks(requested.into_iter().map(|(_, id, stored)| (id, stored)));
-        }
-        self.touch_hydrated(ids);
-        self.enforce_hydrated_budget();
-        ids.iter()
-            .all(|id| self.content.transcript.history.is_materialized(*id))
+    /// Records of the transcript, when a store holds them.
+    fn total_count(&self) -> Option<usize> {
+        self.store_backed()
+            .then(|| self.content.transcript.history.record_count())
     }
 
-    pub(super) fn hydration_context_id(&self) -> u64 {
-        self.hydration_context_id
+    /// The records the window shows, when a store holds them.
+    fn active_range(&self) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
+        let history = &self.content.transcript.history;
+        self.store_backed().then(|| {
+            smelt_store::TranscriptRecordOffset::new(history.window_start())
+                ..smelt_store::TranscriptRecordOffset::new(history.window_end())
+        })
+    }
+
+    /// Whether the window reaches the last record.
+    fn projection_covers_persisted_tail(&self) -> bool {
+        self.content.transcript.history.window_at_end()
+    }
+
+    pub(super) fn load_context_id(&self) -> u64 {
+        self.load_context_id
     }
 
     #[cfg(test)]
@@ -1160,336 +1103,95 @@ impl TranscriptDocument {
         self.content.projection.invalidate_source_sequence();
     }
 
-    pub(super) fn hydration_is_pending(&self) -> bool {
-        !self.pending_hydration.is_empty()
+    pub(super) fn window_load_is_pending(&self) -> bool {
+        self.records.loads.is_pending()
     }
 
-    pub(super) fn take_pending_hydration_request(&mut self) -> Option<TranscriptHydrationRequest> {
-        let total_count = self.records.total_count().unwrap_or_else(|| {
-            self.compacted_record_len
-                .max(self.content.transcript.history.persisted_block_count())
-        });
-        self.pending_hydration.request(
-            self.hydration_context_id,
+    pub(super) fn take_pending_window_request(&mut self) -> Option<TranscriptWindowRequest> {
+        let total_count = self.content.transcript.history.record_count();
+        self.records.loads.take_request(
+            self.load_context_id,
             self.records.store_address.as_ref(),
             total_count,
         )
     }
 
-    pub(super) fn take_pending_hydration_request_for_preview(
+    pub(super) fn take_pending_window_request_for_preview(
         &mut self,
-    ) -> Option<TranscriptHydrationRequest> {
-        self.pending_hydration.redispatch();
-        self.take_pending_hydration_request()
+    ) -> Option<TranscriptWindowRequest> {
+        self.records.loads.redispatch();
+        self.take_pending_window_request()
     }
 
     #[cfg(test)]
-    pub(crate) fn service_pending_hydration_for_test(&mut self) -> bool {
-        let Some(request) = self.take_pending_hydration_request() else {
+    pub(crate) fn service_pending_window_load_for_test(&mut self) -> bool {
+        let Some(request) = self.take_pending_window_request() else {
             return false;
         };
-        let Some(result) = super::transcript_hydration::execute_hydration_request_for_test(request)
-        else {
-            return false;
-        };
-        self.install_hydration_result(result);
+        let result = super::transcript_record_loader::execute_window_request_for_test(request);
+        self.install_window_load(result);
         true
     }
 
-    pub(super) fn install_hydration_result(
-        &mut self,
-        result: TranscriptHydrationWorkerResult,
-    ) -> bool {
-        if result.context_id != self.hydration_context_id
-            || self.records.store_address.as_ref() != Some(&result.store_address)
-        {
+    /// Installs a landed window load. Returns whether the window changed.
+    pub(super) fn install_window_load(&mut self, result: TranscriptWindowLoadResult) -> bool {
+        // A new store or a reset queue moves the load context.
+        if result.context_id != self.load_context_id || !self.records.loads.awaits(&result) {
             return false;
         }
-        let _perf = smelt_perf::perf::begin("transcript:hydration:install_result");
-        let record_current = self.pending_hydration.awaits_record(&result);
-        self.pending_hydration.complete(&result);
-        for (block_id, _, _) in &result.hydrated_blocks {
-            self.hydration.failed_blocks.remove(block_id);
-        }
-        self.hydration
-            .failed_blocks
-            .extend(result.failed_block_ids.iter().copied());
-        let total_count_before = self.records.total_count();
-        for window in &result.record_windows {
-            self.merge_record_cache_window(window);
-        }
-        let extent_changed = total_count_before != self.records.total_count();
-        let mut projection_changed = false;
-        if let Some(record) = result.record.as_ref().filter(|_| record_current) {
-            self.hydration.record_failed = !result.record_complete;
-            if !result.record_complete {
-                smelt_perf::perf::record_value("transcript:record_window:hydration_failures", 1);
-            } else if self
-                .records
-                .sparse
-                .range_is_loaded(&record.projection_range)
-            {
-                if self.records.active_range() != Some(&record.projection_range) {
-                    self.switch_active_record_range(record.projection_range.clone());
-                    projection_changed = true;
-                }
-                self.records.sparse.touch_range(&record.projection_range);
-                self.records.sparse.enforce_byte_budget(
-                    &record.projection_range,
-                    self.memory_budget.record_windows,
-                );
-            }
-        }
-
-        let visible_block_ids = self
-            .content
-            .projection
-            .visible_block_layout()
-            .map(|(block_id, _, _)| block_id)
-            .collect::<HashSet<_>>();
-        let projection_retry_pending =
-            self.viewport.state.pending_projection.is_some() || visible_block_ids.is_empty();
-        let mut hydrated = 0_u64;
-        let mut hydrated_bytes = 0_u64;
-        let mut hydrated_projection = false;
-        for (block_id, stored, record) in result.hydrated_blocks {
-            // A newer seek may have moved the active window off this read's
-            // records; installing one outside it would append it to the end.
-            if !self.content.transcript.history.contains(block_id) {
-                self.hydration.detached.insert(
-                    block_id,
-                    stored,
-                    record.record,
-                    self.memory_budget.hydrated_blocks / 4,
-                );
-                continue;
-            }
-            if self.content.transcript.history.install_hydrated_record(
-                block_id,
-                stored,
-                record.record,
-            ) {
-                hydrated = hydrated.saturating_add(1);
-                hydrated_bytes = hydrated_bytes.saturating_add(
-                    self.content
-                        .transcript
-                        .history
-                        .materialized_retained_bytes(block_id) as u64,
-                );
-                hydrated_projection |=
-                    projection_retry_pending || visible_block_ids.contains(&block_id);
-            }
-        }
-        if !result.blocks_complete {
-            smelt_perf::perf::record_value("transcript:block_cache:hydration_failures", 1);
-        }
-        self.hydration.hydration_reads = self.hydration.hydration_reads.saturating_add(hydrated);
-        self.hydration.hydration_ranges = self
-            .hydration
-            .hydration_ranges
-            .saturating_add(result.hydration_ranges);
-        self.hydration.hydration_bytes = self
-            .hydration
-            .hydration_bytes
-            .saturating_add(hydrated_bytes);
-        self.hydration.hydration_duration_us = self
-            .hydration
-            .hydration_duration_us
+        let _perf = smelt_perf::perf::begin("transcript:record_window:install");
+        self.records.loads.complete(&result);
+        self.records.window_loads = self.records.window_loads.saturating_add(1);
+        self.records.window_load_duration_us = self
+            .records
+            .window_load_duration_us
             .saturating_add(result.duration_us);
-        smelt_perf::perf::record_value("transcript:block_cache:hydration_reads", hydrated);
-        smelt_perf::perf::record_value("transcript:block_cache:hydration_bytes", hydrated_bytes);
-        smelt_perf::perf::record_value(
-            "transcript:block_cache:hydration_duration_us",
-            result.duration_us,
+        let Some(window) = result.window else {
+            self.records.failed_load = Some(result.load.range);
+            smelt_perf::perf::record_value("transcript:record_window:load_failures", 1);
+            return false;
+        };
+        // Records that moved since the load was asked for are not where the
+        // load read them.
+        if self.content.transcript.history.stored_layout() != Some(result.load.layout) {
+            return false;
+        }
+        record_record_window_metrics(&window);
+        // The store may lack records still resident, such as a block that is
+        // not saved yet: the requested range takes them from memory.
+        let range = result.load.range;
+        self.install_window(
+            range.start.get()..range.end.get(),
+            window.records,
+            window.above,
         );
-        smelt_perf::perf::record_value(
-            "transcript:block_cache:hydration_ranges",
-            self.hydration.hydration_ranges,
-        );
-        self.enforce_hydrated_budget();
-        projection_changed || extent_changed || hydrated_projection
+        true
     }
 
-    fn set_viewport_hydration_ids(&mut self, ids: &[BlockId]) -> bool {
-        let already_hydrated = ids
-            .iter()
-            .all(|id| self.content.transcript.history.is_materialized(*id));
-        if already_hydrated {
-            self.hydration.viewport_pins.clear();
-            self.hydration.viewport_pins.extend(ids.iter().copied());
-        } else {
-            self.hydration.projection_hydration_pins.clear();
-            self.hydration
-                .projection_hydration_pins
-                .extend(ids.iter().copied());
-        }
-        let hydrated = self.ensure_hydrated_ids(ids);
-        if hydrated {
-            self.hydration.viewport_pins.clear();
-            self.hydration.viewport_pins.extend(ids.iter().copied());
-            self.hydration.projection_hydration_pins.clear();
-        }
-        self.enforce_hydrated_budget();
-        hydrated
-    }
-
-    fn hydrate_projection_plan(
+    /// Makes the records of `range` the window, from the resident blocks and
+    /// `records`, read for the records from `range.start` on.
+    fn install_window(
         &mut self,
-        lua: &LuaRuntime,
-        theme: &Theme,
-        mut ids: Vec<BlockId>,
-        mut plan: smelt_view::transcript_buf::ProjectionPlan,
-    ) -> Result<smelt_view::transcript_buf::ProjectionPlan, TranscriptProjectionHydrationError>
-    {
-        let _perf = smelt_perf::perf::begin("transcript:hydration:projection_plan");
-        let mut iterations = 0_u64;
-        let mut max_required_ids = ids.len();
-        loop {
-            iterations = iterations.saturating_add(1);
-            max_required_ids = max_required_ids.max(ids.len());
-            let generation_before = self.content.transcript.history.generation();
-            let all_ids_hydrated = self.set_viewport_hydration_ids(&ids);
-            plan = {
-                let _perf = smelt_perf::perf::begin("transcript:hydration:refine_plan");
-                self.content.projection.refine_projection_plan(
-                    lua,
-                    &mut self.content.transcript.history,
-                    theme,
-                    plan,
-                )
-            };
-            let next_ids = self
-                .content
-                .projection
-                .projection_hydration_ids_for_plan(&plan);
-            if next_ids
-                .iter()
-                .all(|id| self.content.transcript.history.is_materialized(*id))
-            {
-                if next_ids != ids {
-                    let _ = self.set_viewport_hydration_ids(&next_ids);
-                    max_required_ids = max_required_ids.max(next_ids.len());
-                }
-                smelt_perf::perf::record_value(
-                    "transcript:hydration:projection_plan:iterations",
-                    iterations,
-                );
-                smelt_perf::perf::record_value(
-                    "transcript:hydration:projection_plan:max_required_ids",
-                    max_required_ids as u64,
-                );
-                return Ok(plan);
-            }
-            if !all_ids_hydrated
-                && self.content.transcript.history.generation() == generation_before
-                && next_ids == ids
-            {
-                let missing_blocks = next_ids
-                    .iter()
-                    .filter(|id| !self.content.transcript.history.is_materialized(**id))
-                    .count();
-                smelt_perf::perf::record_value(
-                    "transcript:hydration:projection_plan:iterations",
-                    iterations,
-                );
-                smelt_perf::perf::record_value(
-                    "transcript:hydration:projection_plan:max_required_ids",
-                    max_required_ids as u64,
-                );
-                return Err(TranscriptProjectionHydrationError::MissingBlocks {
-                    required_blocks: next_ids.len(),
-                    missing_blocks,
-                });
-            }
-            ids = next_ids;
+        range: Range<usize>,
+        records: Vec<TranscriptBlockRecordWithId>,
+        above: Option<TranscriptBlockRecordWithId>,
+    ) {
+        if let Some(width) = self.window_rows.as_ref().map(|rows| rows.key.0) {
+            self.sync_row_hints(width);
         }
+        let history = &mut self.content.transcript.history;
+        history.install_window(range, records, above);
+        self.evict_offstage_blocks();
+        self.content.projection.invalidate_source_sequence();
     }
 
-    pub(crate) fn pin_operation_blocks(&mut self, ids: &[BlockId]) -> bool {
-        if ids.is_empty() {
-            return true;
-        }
-        self.hydration.pin_operation(ids);
-        if self.ensure_hydrated_ids(ids) {
-            true
-        } else {
-            self.hydration.unpin_operation(ids);
-            self.enforce_hydrated_budget();
-            false
-        }
-    }
-
-    pub(crate) fn pin_deferred_operation_blocks(&mut self, ids: &[BlockId]) {
-        if ids.is_empty() {
-            return;
-        }
-        self.hydration.pin_operation(ids);
-        let _ = self.ensure_hydrated_ids(ids);
-    }
-
-    pub(crate) fn deferred_operation_blocks_are_ready(&self, ids: &[BlockId]) -> bool {
-        ids.iter()
-            .all(|id| self.content.transcript.history.is_materialized(*id))
-    }
-
-    pub(crate) fn deferred_operation_blocks_failed(&self, ids: &[BlockId]) -> bool {
-        ids.iter()
-            .any(|id| self.hydration.failed_blocks.contains(id))
-    }
-
-    pub(crate) fn request_deferred_operation_blocks(&mut self, ids: &[BlockId]) {
-        let _ = self.ensure_hydrated_ids(ids);
-    }
-
-    pub(crate) fn unpin_operation_blocks(&mut self, ids: &[BlockId]) {
-        if ids.is_empty() {
-            return;
-        }
-        self.hydration.unpin_operation(ids);
-        self.enforce_hydrated_budget();
-    }
-
-    pub(crate) fn defer_last_reasoning_summary_hydration(&mut self) -> Option<BlockId> {
-        let id = self.history().last_block_id()?;
-        if self.history().block_kind(id) != Some("thinking") || self.history().is_materialized(id) {
-            return None;
-        }
-        self.hydration.engine_event_pins.insert(id);
-        if self.ensure_hydrated_ids(&[id]) {
-            self.hydration.engine_event_pins.remove(&id);
-            None
-        } else {
-            Some(id)
-        }
-    }
-
-    pub(crate) fn deferred_engine_block_is_ready(&self, id: BlockId) -> bool {
-        self.history().is_materialized(id)
-    }
-
-    pub(crate) fn deferred_engine_block_failed(&self, id: BlockId) -> bool {
-        self.hydration.failed_blocks.contains(&id)
-    }
-
-    pub(crate) fn release_deferred_engine_block(&mut self, id: BlockId) {
-        self.hydration.engine_event_pins.remove(&id);
-        self.enforce_hydrated_budget();
-    }
-
-    pub(crate) fn release_all_deferred_engine_blocks(&mut self) {
-        self.hydration.engine_event_pins.clear();
-        self.enforce_hydrated_budget();
+    pub(crate) fn retry_failed_window_loads(&mut self) {
+        self.records.failed_load = None;
     }
 
     pub(crate) fn promote_last_reasoning_summary(&mut self) -> Option<ReasoningSummarySnapshot> {
-        let id = self.history().last_block_id()?;
-        if self.history().block_kind(id) != Some("thinking") {
-            return None;
-        }
-        if !self.pin_operation_blocks(&[id]) {
-            return None;
-        }
-        let summary = match self.history().block(id) {
+        let id = self.history().last_transcript_block_id()?;
+        match self.history().block(id) {
             Some(Block::Thinking {
                 title,
                 summary_titles,
@@ -1502,494 +1204,33 @@ impl TranscriptDocument {
                 content: content.snapshot(),
             }),
             _ => None,
-        };
-        if summary.is_some() {
-            let promoted = self.content.transcript.history.promote_hydrated(id);
-            debug_assert!(promoted, "materialized reasoning summary can be promoted");
-        }
-        self.unpin_operation_blocks(&[id]);
-        summary
-    }
-
-    pub(crate) fn pin_record_suffix_for_save(
-        &mut self,
-        bounds: Option<TranscriptRecordSaveBounds>,
-    ) -> Result<Vec<BlockId>, TranscriptSaveHydrationError> {
-        let Some(bounds) = bounds else {
-            self.hydration.record_save_pins.clear();
-            return Ok(Vec::new());
-        };
-        let ids = self
-            .content
-            .transcript
-            .history
-            .order
-            .iter()
-            .skip(bounds.order_start)
-            .copied()
-            .filter(|id| self.content.transcript.history.stored_ref(*id).is_some())
-            .collect::<Vec<_>>();
-        self.hydration.record_save_pins.clear();
-        if ids
-            .iter()
-            .any(|id| self.hydration.failed_blocks.contains(id))
-        {
-            return Err(TranscriptSaveHydrationError::Failed);
-        }
-        self.hydration.record_save_pins.extend(ids.iter().copied());
-        if self.ensure_hydrated_ids(&ids) {
-            Ok(ids)
-        } else {
-            Err(TranscriptSaveHydrationError::Pending)
         }
     }
 
-    pub(crate) fn unpin_record_suffix_after_save(&mut self) {
-        self.hydration.record_save_pins.clear();
-        self.enforce_hydrated_budget();
-    }
-
-    pub(crate) fn retry_failed_hydrations(&mut self) {
-        self.hydration.record_failed = false;
-        self.hydration.failed_blocks.clear();
-    }
-
-    pub(crate) fn apply_persisted_record_suffix(
-        &mut self,
-        bounds: TranscriptRecordSaveBounds,
-        total_count: usize,
-    ) {
-        self.content
-            .transcript
-            .history
-            .reindex_stored_records_from(bounds.order_start, bounds.record_start_idx);
-        if self.records.total_count().is_some() {
-            let record_start = smelt_store::TranscriptRecordOffset::new(bounds.record_start_idx);
-            self.records.sparse.invalidate_from(record_start);
-            self.records.sparse.total_count = Some(total_count);
-            if let Some(active) = self.records.active_range.as_ref() {
-                let start = active.start.get().min(total_count);
-                let end = if self.records.detached_tail_start.is_some() {
-                    active.end.get()
-                } else {
-                    start.saturating_add(self.content.transcript.history.persisted_block_count())
-                }
-                .min(total_count);
-                self.records.set_active_range(
-                    smelt_store::TranscriptRecordOffset::new(start)
-                        ..smelt_store::TranscriptRecordOffset::new(end),
-                );
-            } else {
-                self.records.projection_start = self.records.projection_start.min(total_count);
-            }
-            self.extent.invalidate_from(bounds.record_start_idx);
-        }
-    }
-
-    fn enforce_hydrated_budget(&mut self) {
-        let history = &self.content.transcript.history;
-        let revision = history.hydrated_revision();
-        let synced = self.hydration.lru_revision == Some(revision);
-        let mut retained = history.hydrated_retained_bytes();
-        if synced && retained <= self.memory_budget.hydrated_blocks {
-            return;
-        }
-        if !synced {
-            for (id, _) in history.hydrated_blocks() {
-                if self.hydration.lru_ids.insert(id) {
-                    self.hydration.lru.push_back(id);
-                }
-            }
-            self.hydration.lru.retain(|id| history.is_hydrated(*id));
-            self.hydration.lru_ids.retain(|id| history.is_hydrated(*id));
-        }
-
-        let mut attempts = self.hydration.lru.len();
-        while retained > self.memory_budget.hydrated_blocks && attempts > 0 {
-            attempts -= 1;
-            let Some(id) = self.hydration.lru.pop_front() else {
-                break;
-            };
-            self.hydration.lru_ids.remove(&id);
-            if self.hydration.is_pinned(id) {
-                self.hydration.lru_ids.insert(id);
-                self.hydration.lru.push_back(id);
-                continue;
-            }
-            let evicted = self.content.transcript.history.evict_hydrated(id);
-            if evicted == 0 {
-                continue;
-            }
-            retained = retained.saturating_sub(evicted);
-            self.hydration.evicted_entries = self.hydration.evicted_entries.saturating_add(1);
-            self.hydration.evicted_bytes =
-                self.hydration.evicted_bytes.saturating_add(evicted as u64);
-            attempts = self.hydration.lru.len();
-        }
-        self.hydration.lru_revision = Some(self.content.transcript.history.hydrated_revision());
-
-        let pinned_bytes = self
-            .content
-            .transcript
-            .history
-            .hydrated_blocks()
-            .filter(|(id, _)| self.hydration.is_pinned(*id))
-            .map(|(_, bytes)| bytes)
-            .sum::<usize>();
-        let debt = retained.saturating_sub(self.memory_budget.hydrated_blocks);
-        smelt_perf::perf::record_value("transcript:block_cache:retained_bytes", retained as u64);
-        smelt_perf::perf::record_value("transcript:block_cache:pinned_bytes", pinned_bytes as u64);
-        smelt_perf::perf::record_value("transcript:block_cache:oversize_debt_bytes", debt as u64);
-    }
-
+    #[cfg(test)]
     pub(crate) fn memory_snapshot(&self) -> TranscriptMemorySnapshot {
         let history = &self.content.transcript.history;
-        let mut record_window_bytes = 0;
-        let mut seen = HashSet::new();
-        for record in self.records.sparse.records.values() {
-            if seen.insert(Arc::as_ptr(&record.stored) as usize) {
-                record_window_bytes += record.stored.retained_bytes();
-            }
-        }
-        let mut compact_record_bytes = 0;
-        for id in &history.order {
-            let Some(stored) = history.stored_ref(*id) else {
-                continue;
-            };
-            if seen.insert(Arc::as_ptr(stored) as usize) {
-                compact_record_bytes += stored.retained_bytes();
-            }
-        }
-        let pinned_hydrated_bytes = history
-            .hydrated_blocks()
-            .filter(|(id, _)| self.hydration.is_pinned(*id))
-            .map(|(_, bytes)| bytes)
-            .sum();
-        let hydrated_block_bytes = history.hydrated_block_retained_bytes();
-        let hydrated_tool_state_bytes = history.hydrated_tool_state_retained_bytes();
-        let hydrated_cache_bytes = hydrated_block_bytes.saturating_add(hydrated_tool_state_bytes);
         let render = self.content.projection.memory_snapshot();
         TranscriptMemorySnapshot {
-            live_blocks: history.live_block_count(),
-            stored_blocks: history.stored_block_count(),
-            hydrated_blocks: history.hydrated_block_count(),
-            hydrated_budget_bytes: self.memory_budget.hydrated_blocks,
-            record_budget_bytes: self.memory_budget.record_windows,
+            resident_blocks: history.window().len() + history.offstage_block_count(),
+            offstage_blocks: history.offstage_block_count(),
+            window_records: history.window_end() - history.window_start(),
+            resident_bytes: history.resident_retained_bytes(),
+            record_window_budget_bytes: self.memory_budget.record_window,
             rendered_budget_bytes: self.memory_budget.rendered_rows,
-            live_block_bytes: history.live_block_retained_bytes(),
-            live_tool_state_bytes: history.live_tool_state_retained_bytes(),
-            hydrated_block_bytes,
-            hydrated_tool_state_bytes,
-            compact_record_bytes,
-            record_window_bytes,
-            tool_state_index_bytes: history.tool_state_index_retained_bytes(),
-            block_metadata_bytes: history.block_metadata_retained_bytes(),
             layout_bytes: render.layout_bytes,
             height_index_bytes: render.height_index_bytes,
             height_index_cache_bytes: render.height_index_cache_bytes,
             visible_rows_bytes: render.visible_rows_bytes,
             full_rows_bytes: render.full_rows_bytes,
-            pinned_hydrated_bytes,
             pinned_rendered_bytes: render
                 .pinned_layout_bytes
                 .saturating_add(render.height_index_bytes)
                 .saturating_add(render.visible_rows_bytes),
-            hydrated_oversize_debt_bytes: hydrated_cache_bytes
-                .saturating_sub(self.memory_budget.hydrated_blocks),
-            record_oversize_debt_bytes: record_window_bytes
-                .saturating_sub(self.memory_budget.record_windows),
             rendered_oversize_debt_bytes: render.oversize_debt_bytes,
-            hydration_reads: self.hydration.hydration_reads,
-            hydration_ranges: self.hydration.hydration_ranges,
-            hydration_bytes: self.hydration.hydration_bytes,
-            hydration_duration_us: self.hydration.hydration_duration_us,
-            evicted_entries: self.hydration.evicted_entries,
-            evicted_bytes: self.hydration.evicted_bytes,
-            dematerialized_entries: self.hydration.dematerialized_entries,
-            dematerialized_bytes: self.hydration.dematerialized_bytes,
+            window_loads: self.records.window_loads,
+            window_load_duration_us: self.records.window_load_duration_us,
         }
-    }
-
-    fn record_memory_metrics(&self) {
-        let snapshot = self.memory_snapshot();
-        for (label, value) in [
-            ("transcript:memory:live_blocks", snapshot.live_blocks as u64),
-            (
-                "transcript:memory:stored_blocks",
-                snapshot.stored_blocks as u64,
-            ),
-            (
-                "transcript:memory:hydrated_blocks",
-                snapshot.hydrated_blocks as u64,
-            ),
-            (
-                "transcript:memory:live_block_bytes",
-                snapshot.live_block_bytes as u64,
-            ),
-            (
-                "transcript:memory:live_tool_state_bytes",
-                snapshot.live_tool_state_bytes as u64,
-            ),
-            (
-                "transcript:memory:hydrated_block_bytes",
-                snapshot.hydrated_block_bytes as u64,
-            ),
-            (
-                "transcript:memory:hydrated_tool_state_bytes",
-                snapshot.hydrated_tool_state_bytes as u64,
-            ),
-            (
-                "transcript:memory:compact_record_bytes",
-                snapshot.compact_record_bytes as u64,
-            ),
-            (
-                "transcript:memory:record_window_bytes",
-                snapshot.record_window_bytes as u64,
-            ),
-            (
-                "transcript:memory:tool_state_index_bytes",
-                snapshot.tool_state_index_bytes as u64,
-            ),
-            (
-                "transcript:memory:block_metadata_bytes",
-                snapshot.block_metadata_bytes as u64,
-            ),
-            (
-                "transcript:memory:layout_bytes",
-                snapshot.layout_bytes as u64,
-            ),
-            (
-                "transcript:memory:height_index_bytes",
-                snapshot.height_index_bytes as u64,
-            ),
-            (
-                "transcript:memory:height_index_cache_bytes",
-                snapshot.height_index_cache_bytes as u64,
-            ),
-            (
-                "transcript:memory:visible_rows_bytes",
-                snapshot.visible_rows_bytes as u64,
-            ),
-            (
-                "transcript:memory:full_rows_bytes",
-                snapshot.full_rows_bytes as u64,
-            ),
-            (
-                "transcript:memory:pinned_hydrated_bytes",
-                snapshot.pinned_hydrated_bytes as u64,
-            ),
-            (
-                "transcript:memory:pinned_rendered_bytes",
-                snapshot.pinned_rendered_bytes as u64,
-            ),
-            (
-                "transcript:memory:hydrated_budget_bytes",
-                self.memory_budget.hydrated_blocks as u64,
-            ),
-            (
-                "transcript:memory:record_budget_bytes",
-                self.memory_budget.record_windows as u64,
-            ),
-            (
-                "transcript:memory:rendered_budget_bytes",
-                self.memory_budget.rendered_rows as u64,
-            ),
-            (
-                "transcript:memory:hydrated_oversize_debt_bytes",
-                snapshot.hydrated_oversize_debt_bytes as u64,
-            ),
-            (
-                "transcript:memory:record_oversize_debt_bytes",
-                snapshot.record_oversize_debt_bytes as u64,
-            ),
-            (
-                "transcript:memory:rendered_oversize_debt_bytes",
-                snapshot.rendered_oversize_debt_bytes as u64,
-            ),
-            (
-                "transcript:memory:hydration_reads",
-                snapshot.hydration_reads,
-            ),
-            (
-                "transcript:memory:hydration_ranges",
-                snapshot.hydration_ranges,
-            ),
-            (
-                "transcript:memory:hydration_bytes",
-                snapshot.hydration_bytes,
-            ),
-            (
-                "transcript:memory:hydration_duration_us",
-                snapshot.hydration_duration_us,
-            ),
-            (
-                "transcript:memory:evicted_entries",
-                snapshot.evicted_entries,
-            ),
-            ("transcript:memory:evicted_bytes", snapshot.evicted_bytes),
-            (
-                "transcript:memory:dematerialized_entries",
-                snapshot.dematerialized_entries,
-            ),
-            (
-                "transcript:memory:dematerialized_bytes",
-                snapshot.dematerialized_bytes,
-            ),
-        ] {
-            smelt_perf::perf::record_value(label, value);
-        }
-    }
-
-    pub(crate) fn schedule_durable_compaction(
-        &mut self,
-        record_len: usize,
-        persisted_bounds: Option<TranscriptRecordSaveBounds>,
-    ) {
-        if record_len > 0 {
-            self.open_store();
-        }
-        let mut next_order_index = self.compaction_order_index;
-        let mut next_record_index = self.compacted_record_len;
-        if let Some(bounds) =
-            persisted_bounds.filter(|bounds| bounds.order_start <= next_order_index)
-        {
-            next_order_index = bounds.order_start;
-            next_record_index = bounds.record_start_idx;
-        }
-        match self.pending_compaction.as_mut() {
-            Some(pending) => {
-                pending.record_len = record_len;
-                if next_order_index < pending.next_order_index
-                    || (next_order_index == pending.next_order_index
-                        && next_record_index != pending.next_record_index)
-                {
-                    pending.next_order_index = next_order_index;
-                    pending.next_record_index = next_record_index;
-                }
-            }
-            None => {
-                self.pending_compaction = Some(PendingTranscriptCompaction {
-                    record_len,
-                    next_order_index,
-                    next_record_index,
-                });
-            }
-        }
-    }
-
-    /// Stops compaction until the next durable acknowledgement reschedules it.
-    pub(crate) fn suspend_compaction(&mut self) {
-        self.pending_compaction = None;
-    }
-
-    pub(crate) fn drain_compaction_slice(&mut self) -> bool {
-        let Some(mut pending) = self.pending_compaction.take() else {
-            self.enforce_hydrated_budget();
-            return false;
-        };
-        let mut visited = 0;
-        let mut released_bytes = 0;
-        let mut progressed = false;
-        // Compaction keeps tail blocks at or past the tail start, so this holds for the slice.
-        let detached_tail = self.records.detached_tail(&self.content.transcript.history);
-        while visited < TRANSCRIPT_IDLE_COMPACTION_BLOCKS
-            && released_bytes < TRANSCRIPT_IDLE_COMPACTION_BYTES
-        {
-            if pending.next_record_index >= pending.record_len {
-                break;
-            }
-            let history = &self.content.transcript.history;
-            if history
-                .record_dirty_from()
-                .is_some_and(|dirty_from| pending.next_order_index >= dirty_from)
-            {
-                break;
-            }
-            let Some(id) = history.order.get(pending.next_order_index).copied() else {
-                break;
-            };
-            if let Some(stored) = self.content.transcript.history.stored_ref(id) {
-                pending.next_record_index = stored.record_index.saturating_add(1);
-                pending.next_order_index = pending.next_order_index.saturating_add(1);
-                visited += 1;
-                progressed = true;
-                continue;
-            }
-            let temporarily_pinned = self.hydration.is_pinned(id)
-                || history.status(id) == Some(Status::Streaming)
-                || history.tool_status(id).is_some_and(|status| {
-                    !matches!(
-                        status,
-                        ToolStatus::Ok | ToolStatus::Err | ToolStatus::Denied
-                    )
-                });
-            if temporarily_pinned {
-                break;
-            }
-            let candidate_bytes = history.materialized_retained_bytes(id);
-            if released_bytes > 0
-                && released_bytes.saturating_add(candidate_bytes) > TRANSCRIPT_IDLE_COMPACTION_BYTES
-            {
-                break;
-            }
-            if let Some((_, tail_start)) =
-                detached_tail.filter(|(tail_order, _)| *tail_order == pending.next_order_index)
-            {
-                pending.next_record_index = tail_start;
-            }
-            let stored = history.stored_ref_for_materialized(id, pending.next_record_index);
-            let Some(stored) = stored else {
-                pending.next_order_index = pending.next_order_index.saturating_add(1);
-                visited += 1;
-                progressed = true;
-                continue;
-            };
-            // A call whose background work runs stays live to record its end.
-            if history.is_pinned(id) {
-                pending.next_record_index = stored.record_index.saturating_add(1);
-                pending.next_order_index = pending.next_order_index.saturating_add(1);
-                visited += 1;
-                progressed = true;
-                continue;
-            }
-            let released = self
-                .content
-                .transcript
-                .history
-                .dematerialize_live(id, stored);
-            if released == 0 {
-                break;
-            }
-            released_bytes = released_bytes.saturating_add(released);
-            pending.next_record_index = pending.next_record_index.saturating_add(1);
-            pending.next_order_index = pending.next_order_index.saturating_add(1);
-            visited += 1;
-            progressed = true;
-            self.hydration.dematerialized_entries =
-                self.hydration.dematerialized_entries.saturating_add(1);
-            self.hydration.dematerialized_bytes = self
-                .hydration
-                .dematerialized_bytes
-                .saturating_add(released as u64);
-        }
-        self.compaction_order_index = pending.next_order_index;
-        self.compacted_record_len = pending.next_record_index;
-        if pending.next_record_index < pending.record_len {
-            self.pending_compaction = Some(pending);
-        }
-        smelt_perf::perf::record_value(
-            "transcript:block_cache:dematerialized_entries",
-            self.hydration.dematerialized_entries,
-        );
-        smelt_perf::perf::record_value(
-            "transcript:block_cache:dematerialized_bytes",
-            self.hydration.dematerialized_bytes,
-        );
-        self.enforce_hydrated_budget();
-        if self.pending_compaction.is_none() {
-            self.record_memory_metrics();
-        }
-        progressed
     }
 
     #[cfg(test)]
@@ -1997,28 +1238,57 @@ impl TranscriptDocument {
         &mut self,
         range: smelt_store::TranscriptRecordRange,
     ) -> Option<LoadedRecordWindow> {
-        let total_count = self.records.total_count()?;
-        let slice =
-            self.store_cache
-                .read_record_slice(self.records.store_address(), range, total_count)?;
+        let total_count = self.total_count()?;
+        let slice = self.store_cache.read_record_slice(
+            self.records.store_address.as_ref(),
+            range,
+            total_count,
+        )?;
         LoadedRecordWindow::from_slice(slice)
     }
 
-    fn merge_record_cache_window(&mut self, window: &LoadedRecordWindow) -> bool {
-        if !self.records.sparse.merge(window) {
-            return false;
-        }
-        record_record_window_metrics(window);
-        true
+    /// Every loaded row, measured exactly first.
+    #[cfg(test)]
+    pub(crate) fn copy_everything_for_test(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        theme: &Theme,
+    ) -> String {
+        let history = &mut self.content.transcript.history;
+        self.content
+            .projection
+            .measure_all_nodes(lua, history, width);
+        let rows = self
+            .content
+            .projection
+            .estimated_total_rows(lua, history, width);
+        let range = crate::smelt_edit::DocRange {
+            start: crate::smelt_edit::DocPosition {
+                row: 0,
+                byte_col: 0,
+            },
+            end: crate::smelt_edit::DocPosition {
+                row: rows.saturating_sub(1),
+                byte_col: usize::MAX,
+            },
+        };
+        self.content
+            .projection
+            .copy_range(lua, history, width, theme, range)
+            .clipboard
     }
 
     #[cfg(test)]
     pub(crate) fn merge_record_window(&mut self, window: LoadedRecordWindow) -> bool {
-        let active_range = window.start..window.end();
-        if !self.merge_record_cache_window(&window) {
+        if self.active_range() == Some(window.range()) {
             return false;
         }
-        self.switch_active_record_range(active_range);
+        self.install_window(
+            window.start.get()..window.end().get(),
+            window.records,
+            window.above,
+        );
         true
     }
 
@@ -2026,7 +1296,7 @@ impl TranscriptDocument {
         self.viewport.trace.is_some()
     }
 
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn set_scroll_trace_enabled(&mut self, enabled: bool) {
         match (enabled, self.viewport.trace.is_some()) {
             (true, false) => self.viewport.trace = Some(TranscriptScrollTrace::default()),
@@ -2035,7 +1305,7 @@ impl TranscriptDocument {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn set_scroll_trace_timings_enabled(&mut self, enabled: bool) {
         self.viewport.trace = Some(TranscriptScrollTrace::with_timings(enabled));
     }
@@ -2050,7 +1320,7 @@ impl TranscriptDocument {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn take_scroll_trace_interaction_events(
         &mut self,
     ) -> Vec<TranscriptInteractionTraceEvent> {
@@ -2061,7 +1331,7 @@ impl TranscriptDocument {
             .unwrap_or_default()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn scroll_trace_interaction_events(&self) -> &[TranscriptInteractionTraceEvent] {
         self.viewport
             .trace
@@ -2070,16 +1340,7 @@ impl TranscriptDocument {
             .unwrap_or(&[])
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn scroll_trace_frames(&self) -> &[TranscriptScrollTraceFrame] {
-        self.viewport
-            .trace
-            .as_ref()
-            .map(TranscriptScrollTrace::frames)
-            .unwrap_or(&[])
-    }
-
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn take_scroll_trace_frames(&mut self) -> Vec<TranscriptScrollTraceFrame> {
         self.viewport
             .trace
@@ -2117,35 +1378,8 @@ impl TranscriptDocument {
         );
     }
 
-    pub(crate) fn set_search_hydration_pin(&mut self, block_id: Option<BlockId>) {
-        if self.hydration.search_pin == block_id {
-            if block_id.is_none() {
-                self.hydration.search_candidate_pins.clear();
-                self.enforce_hydrated_budget();
-            }
-            return;
-        }
-        self.hydration.search_pin = block_id;
-        if let Some(block_id) = block_id {
-            let _ = self.ensure_hydrated_ids(&[block_id]);
-        } else {
-            self.hydration.search_candidate_pins.clear();
-            self.enforce_hydrated_budget();
-        }
-    }
-
-    fn set_pending_projection_pin(&mut self, block_id: Option<BlockId>) {
-        if self.hydration.pending_projection_pin == block_id {
-            return;
-        }
-        self.hydration.pending_projection_pin = block_id;
-        self.enforce_hydrated_budget();
-    }
-
     fn clear_pending_projection(&mut self) {
         self.viewport.state.pending_projection = None;
-        self.hydration.projection_hydration_pins.clear();
-        self.set_pending_projection_pin(None);
     }
 
     pub(crate) fn set_pending_projection_with_hint(
@@ -2155,7 +1389,7 @@ impl TranscriptDocument {
         local_scroll_top: Option<RowIndex>,
         hint: Option<TranscriptProjectionHint>,
     ) -> TranscriptScrollIntent {
-        let active_record_range_before = Self::trace_record_range(self.records.active_range());
+        let active_record_range_before = Self::trace_record_range(self.active_range());
         let previous = self.viewport.state.pending_projection.take();
         let mut next_restore = restore;
         let (intent, local_scroll_top, hint, active_record_range_before) = match (previous, intent)
@@ -2199,7 +1433,7 @@ impl TranscriptDocument {
                     TranscriptScrollIntent::ScrollbarFraction { .. }
                         | TranscriptScrollIntent::ApproximateRowSeek(_)
                 ) {
-                    self.pending_hydration.cancel_record();
+                    self.records.loads.cancel();
                 }
                 pending_restore.merge(next_restore);
                 next_restore = pending_restore;
@@ -2213,11 +1447,6 @@ impl TranscriptDocument {
             }
             (_, intent) => (intent, local_scroll_top, hint, active_record_range_before),
         };
-        self.set_pending_projection_pin(match &intent {
-            TranscriptScrollIntent::SearchJump { anchor, .. } => anchor.block_id(),
-            TranscriptScrollIntent::RevealBlock { block_id, .. } => Some(*block_id),
-            _ => None,
-        });
         match intent {
             TranscriptScrollIntent::Tail => {
                 self.viewport.state.needs_tail_repin = false;
@@ -2253,7 +1482,9 @@ impl TranscriptDocument {
         stored_intent
     }
 
-    pub(crate) fn defer_projection_until_hydrated(&mut self) {
+    /// Drops the pending projection: a search that is loading its target
+    /// decides the next one.
+    pub(crate) fn drop_pending_projection(&mut self) {
         self.clear_pending_projection();
         if let Some(trace) = self.viewport.trace.as_mut() {
             trace.clear_pending_input();
@@ -2431,11 +1662,8 @@ impl TranscriptDocument {
         let Some((exact, state)) = self.exact_viewport_state(lua, width, viewport_rows) else {
             return false;
         };
-        let active_record_range = self
-            .records
-            .active_range()
-            .map(|range| (range.start.get(), range.end.get()));
-        if exact.active_record_range != active_record_range
+        if exact.active_record_range != self.active_record_range_key()
+            || !self.extent_is_current(exact.extent_generation)
             || !self
                 .content
                 .projection
@@ -2587,7 +1815,7 @@ impl TranscriptDocument {
         }
     }
 
-    /// Where the scrollbar thumb belongs while a seek is still hydrating.
+    /// Where the scrollbar thumb belongs while a seek waits for its record window.
     pub(crate) fn pending_scrollbar_display_scroll_top(
         &self,
         total_rows: RowIndex,
@@ -2653,9 +1881,11 @@ impl TranscriptDocument {
     }
 
     fn trace_record_range(
-        range: Option<&Range<smelt_store::TranscriptRecordOffset>>,
+        range: Option<Range<smelt_store::TranscriptRecordOffset>>,
     ) -> Option<TranscriptRecordTraceRange> {
-        range.map(TranscriptRecordTraceRange::from_store_range)
+        range
+            .as_ref()
+            .map(TranscriptRecordTraceRange::from_store_range)
     }
 
     fn trace_anchor(anchor: TranscriptScrollAnchor) -> TranscriptTraceAnchor {
@@ -2727,7 +1957,7 @@ impl TranscriptDocument {
             .state
             .resolved_anchor
             .map(|anchor| Self::trace_anchor(anchor.top));
-        let active_record_range_before = Self::trace_record_range(self.records.active_range());
+        let active_record_range_before = Self::trace_record_range(self.active_range());
         let (prefix_estimate_before, suffix_estimate_before) = exact_extent
             .map(|(row_offset, total_rows)| (row_offset, total_rows.saturating_sub(row_offset)))
             .or_else(|| {
@@ -2790,7 +2020,7 @@ impl TranscriptDocument {
             last_visible_row,
             ctx.row_offset,
         );
-        let active_record_range_after = Self::trace_record_range(self.records.active_range());
+        let active_record_range_after = Self::trace_record_range(self.active_range());
         let viewport_anchor_after = self
             .viewport
             .state
@@ -2851,162 +2081,34 @@ impl TranscriptDocument {
             .collect()
     }
 
-    /// Project `range` in place of the active window. Live blocks outside it stay
-    /// after the window, so their global position is captured before the swap.
-    fn switch_active_record_range(&mut self, range: Range<smelt_store::TranscriptRecordOffset>) {
-        let history = &self.content.transcript.history;
-        let projected_ids = self
-            .records
-            .sparse
-            .records_for_range(Some(&range))
-            .into_iter()
-            .map(|record| record.block_id)
-            .collect::<HashSet<_>>();
-        let kept_tail_order = history
-            .order
-            .iter()
-            .position(|id| history.stored_ref(*id).is_none() && !projected_ids.contains(id))
-            .unwrap_or(history.len());
-        let tail_start = self
-            .records
-            .record_index_for_order(history, kept_tail_order);
-        let window_end = range.end.get();
-        self.records.set_active_range(range);
-        self.install_active_record_projection();
-        self.records.detached_tail_start = (tail_start > window_end).then_some(tail_start);
-        self.restart_compaction_scan();
-    }
-
-    /// Order indexes shift when the projection changes, so compaction rescans it.
-    fn restart_compaction_scan(&mut self) {
-        let record_start = self.records.projection_start;
-        self.compaction_order_index = 0;
-        self.compacted_record_len = record_start;
-        if let Some(pending) = self.pending_compaction.as_mut() {
-            pending.next_order_index = 0;
-            pending.next_record_index = record_start;
-        }
-    }
-
-    fn install_active_record_projection(&mut self) {
-        if let Some((width, ..)) = self.row_hints_key {
-            self.sync_row_hints(width);
-        }
-        let records = self.records.records_for_active_range();
-        smelt_perf::perf::record_value(
-            "transcript:record_window:active_records",
-            records.len() as u64,
-        );
-        if records.is_empty() {
-            return;
-        }
-        let mut projected = records
-            .into_iter()
-            .map(|record| (record.block_id, record.stored))
-            .collect::<Vec<_>>();
-        let projected_ids = projected
-            .iter()
-            .map(|(block_id, _)| *block_id)
-            .collect::<HashSet<_>>();
-        projected.extend(
-            self.content
-                .transcript
-                .history
-                .order
-                .iter()
-                .copied()
-                .filter(|block_id| {
-                    !projected_ids.contains(block_id)
-                        && (self.hydration.projection_hydration_pins.contains(block_id)
-                            || self.hydration.pending_projection_pin == Some(*block_id)
-                            || self.hydration.search_pin == Some(*block_id)
-                            || self.hydration.search_candidate_pins.contains(block_id)
-                            || self.hydration.record_save_pins.contains(block_id)
-                            || self.hydration.engine_event_pins.contains(block_id)
-                            || self.hydration.operation_pins.contains_key(block_id))
-                })
-                .filter_map(|block_id| {
-                    self.content
-                        .transcript
-                        .history
-                        .stored_ref(block_id)
-                        .map(|stored| (block_id, Arc::clone(stored)))
-                }),
-        );
-        projected.sort_by_key(|(block_id, stored)| (stored.record_index, *block_id));
-        self.content
-            .transcript
-            .history
-            .install_stored_projection(projected);
-        self.install_detached_hydrated_records();
-        self.content.projection.invalidate_source_sequence();
-    }
-
-    /// Installs the reads that landed while their block's window was inactive.
-    fn install_detached_hydrated_records(&mut self) {
-        if self.hydration.detached.is_empty() {
-            return;
-        }
-        let history = &self.content.transcript.history;
-        let returning = self
-            .hydration
-            .detached
-            .ids()
-            .filter(|id| history.contains(*id))
-            .collect::<Vec<_>>();
-        for id in returning {
-            let Some((stored, record)) = self.hydration.detached.remove(id) else {
-                continue;
-            };
-            if !self.content.transcript.history.is_materialized(id) {
-                self.content
-                    .transcript
-                    .history
-                    .install_hydrated_record(id, stored, record);
-            }
-        }
-    }
-
-    fn approximate_average_record_rows(&self, width: u16) -> RowIndex {
-        let records = &self.records.sparse.records;
-        if records.is_empty() {
+    fn approximate_average_record_rows(&mut self, width: u16) -> RowIndex {
+        let Some(total) = self.total_count().filter(|total| *total > 0) else {
             return 2;
-        }
-        let rows: RowIndex = records
-            .values()
-            .map(|record| record.stored.extent.estimated_rows(width))
-            .sum();
-        (rows / records.len() as RowIndex).max(1)
+        };
+        (self.rows_before_record(width, total) / total as RowIndex).max(1)
     }
 
     fn active_record_range_key(&self) -> Option<(usize, usize)> {
-        self.records
-            .active_range()
+        self.active_range()
             .map(|range| (range.start.get(), range.end.get()))
     }
 
     /// Hand the extent's rows for the active window to the projection, so its
     /// unmeasured nodes estimate exactly what the extent already knows.
     fn sync_row_hints(&mut self, width: u16) {
-        let Some(active) = self.records.active_range().cloned() else {
+        self.refresh_window_rows(width);
+        let Some(window) = self.window_rows.as_mut().filter(|window| !window.hinted) else {
             return;
         };
-        let (start, end) = (active.start.get(), active.end.get());
-        let key = (width, start, end, self.extent.generation());
-        if self.row_hints_key == Some(key) {
-            return;
-        }
-        self.row_hints_key = Some(key);
-        let estimates = self.records.extent_estimates(&self.store_cache, width);
-        let rows = self.extent.record_rows(&estimates, start..end);
+        window.hinted = true;
+        let (_, start, end, _) = window.key;
+        let history = &self.content.transcript.history;
         let hints = (start..end)
-            .zip(rows)
-            .filter_map(|(record, rows)| {
-                let record = self
-                    .records
-                    .sparse
-                    .record(smelt_store::TranscriptRecordOffset::new(record))?;
-                Some((record.block_id, rows))
+            .filter_map(|record| {
+                Some((
+                    history.block_at_record(record)?,
+                    window.rows(record..record + 1),
+                ))
             })
             .collect();
         self.content
@@ -3014,23 +2116,105 @@ impl TranscriptDocument {
             .set_row_hints(&self.content.transcript.history, width, hints);
     }
 
+    /// The extent, current with the records and the view state, and its
+    /// store estimates at `width`.
+    fn extent_at(&mut self, width: u16) -> (&mut TranscriptExtent, ExtentEstimates<'_>) {
+        self.sync_extent();
+        let estimates = self.records.extent_estimates(&self.store_cache, width);
+        (&mut self.extent, estimates)
+    }
+
+    /// Whether the extent is still at `generation`, with no record moves or
+    /// view changes it has not seen.
+    fn extent_is_current(&self, generation: u64) -> bool {
+        generation == self.extent.generation()
+            && !self.history().records_moved_pending()
+            && self.presentation_seen == self.content.projection.presentation_generation()
+    }
+
+    /// Brings the extent up to date: it forgets the rows of records that
+    /// moved, and of nodes whose view state changed, since it last looked.
+    fn sync_extent(&mut self) {
+        if let Some(record) = self.content.transcript.history.take_records_moved_from() {
+            self.extent.invalidate_from(record);
+        }
+        self.forget_view_changed_rows();
+    }
+
+    /// Forget the extent rows of the nodes whose view state changed since the
+    /// extent last looked: they were laid out in the old state.
+    fn forget_view_changed_rows(&mut self) {
+        let projection = &self.content.projection;
+        let generation = projection.presentation_generation();
+        if generation == self.presentation_seen {
+            return;
+        }
+        match projection.view_changed_blocks_since(self.presentation_seen) {
+            Some(blocks) => {
+                let history = &self.content.transcript.history;
+                let records: Vec<usize> = blocks
+                    .into_iter()
+                    .filter_map(|id| history.record_index(id))
+                    .collect();
+                self.extent.forget_records(records);
+            }
+            None => self.extent.forget_layout(),
+        }
+        // The projection dropped the hints of the changed nodes too.
+        if let Some(window) = self.window_rows.as_mut() {
+            window.hinted = false;
+        }
+        self.presentation_seen = generation;
+    }
+
+    /// Computes the extent's rows for the active window at `width` unless
+    /// they are current.
+    fn refresh_window_rows(&mut self, width: u16) {
+        let Some(active) = self.active_range() else {
+            return;
+        };
+        let (start, end) = (active.start.get(), active.end.get());
+        self.sync_extent();
+        let key = (width, start, end, self.extent.revision());
+        if self
+            .window_rows
+            .as_ref()
+            .is_some_and(|rows| rows.key == key)
+        {
+            return;
+        }
+        let (extent, estimates) = self.extent_at(width);
+        let rows = extent.record_rows(&estimates, start..end);
+        let prefix = std::iter::once(0)
+            .chain(rows.into_iter().scan(0, |sum: &mut RowIndex, rows| {
+                *sum = sum.saturating_add(rows);
+                Some(*sum)
+            }))
+            .collect();
+        self.window_rows = Some(WindowRows {
+            key,
+            prefix,
+            hinted: false,
+        });
+    }
+
     /// Rows above `record` in transcript coordinates.
     fn rows_before_record(&mut self, width: u16, record: usize) -> RowIndex {
-        let estimates = self.records.extent_estimates(&self.store_cache, width);
-        self.extent.rows_before(&estimates, record)
+        let (extent, estimates) = self.extent_at(width);
+        extent.rows_before(&estimates, record)
     }
 
     /// The record at transcript row `row` and the row's offset inside it.
     fn record_at_row(&mut self, width: u16, row: RowIndex) -> Option<(usize, RowIndex)> {
-        let total = self.records.total_count()?;
-        let estimates = self.records.extent_estimates(&self.store_cache, width);
-        self.extent.record_at_row(&estimates, total, row)
+        let total = self.total_count()?;
+        let (extent, estimates) = self.extent_at(width);
+        extent.record_at_row(&estimates, total, row)
     }
 
     /// Transcript row of the first loaded row.
     fn row_offset(&mut self, width: u16) -> RowIndex {
-        match self.records.active_range() {
-            Some(active) if self.records.total_count().is_some() => {
+        match self.active_range() {
+            Some(active) if self.total_count().is_some() => {
                 let start = active.start.get();
                 self.rows_before_record(width, start)
             }
@@ -3041,19 +2225,16 @@ impl TranscriptDocument {
     /// Feed what the projection laid out back into the extent so records keep
     /// their projected rows after they leave the loaded window.
     fn observe_projected_heights(&mut self) {
-        let (Some(total), Some(active)) = (
-            self.records.total_count(),
-            self.records.active_range().cloned(),
-        ) else {
+        let _perf = smelt_perf::perf::begin("transcript:observe_projected_heights");
+        let (Some(total), Some(active)) = (self.total_count(), self.active_range()) else {
             return;
         };
         let heights = self.content.projection.node_heights();
         let (start, end) = (active.start.get(), active.end.get());
         let last = heights.nodes.len().saturating_sub(1);
         // Only measured nodes count. Edge nodes are skipped unless they are the
-        // transcript's edges: their leading gap depends on the window, and
-        // groups may be cut by it. The extent counts one separator row above
-        // every record, so record 0 gets back the one it never renders.
+        // transcript's edges: the window may cut their groups.
+        let history = &self.content.transcript.history;
         let spans: Vec<(Range<usize>, RowIndex)> = heights
             .nodes
             .iter()
@@ -3064,10 +2245,9 @@ impl TranscriptDocument {
                 let mut records = node
                     .blocks
                     .iter()
-                    .map(|block_id| self.records.sparse.record_index_for_block_id(*block_id));
-                let first = records.next()??.get();
-                let last = records.try_fold(first, |last, record| Some(last.max(record?.get())))?;
-                let rows = rows + RowIndex::from(first == 0);
+                    .map(|block_id| history.record_index(*block_id));
+                let first = records.next()??;
+                let last = records.try_fold(first, |last, record| Some(last.max(record?)))?;
                 (start <= first && last < end).then_some((first..last + 1, rows))
             })
             .collect();
@@ -3076,8 +2256,8 @@ impl TranscriptDocument {
 
     /// The active window's records and the transcript rows above and below it.
     fn rows_around_window(&mut self, width: u16) -> Option<(Range<usize>, RowIndex, RowIndex)> {
-        let total = self.records.total_count()?;
-        let active = self.records.active_range()?;
+        let total = self.total_count()?;
+        let active = self.active_range()?;
         let (start, end) = (active.start.get(), active.end.get());
         let before = self.rows_before_record(width, start);
         let after = self
@@ -3096,7 +2276,7 @@ impl TranscriptDocument {
         if before == 0 && after == 0 {
             return false;
         }
-        let total = self.records.total_count().unwrap_or(window.end);
+        let total = self.total_count().unwrap_or(window.end);
         self.observe_spans(
             width,
             [(0..window.start, 0), (window.end..total, 0)],
@@ -3117,8 +2297,8 @@ impl TranscriptDocument {
             renderer_generation,
             render_env_key,
         };
-        let estimates = self.records.extent_estimates(&self.store_cache, width);
-        self.extent.observe(&estimates, layout, spans, keep_near);
+        let (extent, estimates) = self.extent_at(width);
+        extent.observe(&estimates, layout, spans, keep_near);
     }
 
     /// Scrollbar total: estimated rows around the loaded window plus its exact rows.
@@ -3126,7 +2306,7 @@ impl TranscriptDocument {
         if let Some((_, before, after)) = self.rows_around_window(width) {
             return before.saturating_add(loaded_rows).saturating_add(after);
         }
-        match self.records.total_count() {
+        match self.total_count() {
             Some(total) => self.rows_before_record(width, total),
             None => loaded_rows,
         }
@@ -3176,7 +2356,7 @@ impl TranscriptDocument {
             .map_or(0, |(_, store)| store.extent_read_count())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "transcript-bench"))]
     pub(crate) fn retained_store_reader_count_for_harness(&self) -> usize {
         usize::from(self.store_cache.store.is_some())
     }
@@ -3224,18 +2404,9 @@ impl TranscriptDocument {
         width: u16,
         theme: &Theme,
     ) -> Arc<Vec<String>> {
-        let ids = self.content.transcript.history.order.clone();
-        if !self.pin_operation_blocks(&ids) {
-            return Arc::new(Vec::new());
-        }
-        let rows = self.content.projection.build_rows(
-            lua,
-            &mut self.content.transcript.history,
-            width,
-            theme,
-        );
-        self.unpin_operation_blocks(&ids);
-        rows
+        self.content
+            .projection
+            .build_rows(lua, &mut self.content.transcript.history, width, theme)
     }
 
     /// Total transcript rows, the extent the scrollbar spans.
@@ -3254,19 +2425,12 @@ impl TranscriptDocument {
         width: u16,
         row_offset: RowIndex,
     ) -> Vec<(BlockId, RowIndex, RowIndex)> {
-        let ids = self.content.transcript.history.order.clone();
-        if !self.pin_operation_blocks(&ids) {
-            return Vec::new();
-        }
-        let layout = self
-            .content
+        self.content
             .projection
             .materialize_block_layout(lua, &mut self.content.transcript.history, width)
             .into_iter()
             .map(|(id, first_row, rows)| (id, first_row.saturating_add(row_offset), rows))
-            .collect();
-        self.unpin_operation_blocks(&ids);
-        layout
+            .collect()
     }
 
     pub(crate) fn materialize_exact_loaded_block_layout(
@@ -3287,7 +2451,7 @@ impl TranscriptDocument {
         let history = self.history();
         let record_index = self
             .record_index_for_block_id(block_id)
-            .or_else(|| history.order.iter().position(|id| *id == block_id))?;
+            .or_else(|| history.window_position(block_id))?;
         Some(TranscriptBlockSnapshot {
             record_index,
             block_id,
@@ -3329,58 +2493,45 @@ impl TranscriptDocument {
         self.block_snapshots_from_layout(layout.into_iter())
     }
 
-    fn navigation_block_from_record(
-        index: usize,
-        record: &StoredBlockWithId,
+    /// The navigation entry of resident block `block_id` at `record_index`.
+    fn resident_navigation_block(
+        &self,
+        record_index: usize,
+        block_id: BlockId,
     ) -> Option<TranscriptNavigationBlock> {
-        let first_line = record.stored.first_line().to_string();
-        if first_line.is_empty() {
-            return None;
-        }
-        Some(TranscriptNavigationBlock {
-            record_index: index,
-            block_id: record.block_id,
-            role: record.stored.kind.as_str(),
+        let history = self.history();
+        let first_line = transcript_raw_first_line(history, block_id);
+        (!first_line.is_empty()).then(|| TranscriptNavigationBlock {
+            record_index,
+            block_id,
+            role: transcript_history_role(history, block_id),
             first_line,
         })
     }
 
     fn record_index_for_block_id(&self, block_id: BlockId) -> Option<usize> {
-        if let Some(index) = self.records.sparse.record_index_for_block_id(block_id) {
-            return Some(index.get());
+        if let Some(index) = self.history().record_index(block_id) {
+            return Some(index);
         }
-        let history = self.history();
-        if let Some(stored) = history.stored_ref(block_id) {
-            return Some(stored.record_index);
-        }
-        if self.records.total_count().is_none() {
-            return history.order.iter().position(|id| *id == block_id);
-        }
-        if let Some(order_index) = history.order.iter().position(|id| *id == block_id) {
-            if !history.is_persisted_block(block_id) {
-                return None;
-            }
-            return Some(self.records.record_index_for_order(history, order_index));
-        }
+        self.total_count()?;
         self.stored_record_index_for_block_idx(block_id.get())
     }
 
     pub(crate) fn record_matches_block_id(&self, record_index: usize, block_id: BlockId) -> bool {
-        if self.records.total_count().is_none() {
-            return self.history().order.get(record_index).copied() == Some(block_id);
+        if let Some(resident) = self.history().block_at_record(record_index) {
+            return resident == block_id;
         }
-        if let Some(record) = self
-            .records
-            .sparse
-            .record(smelt_store::TranscriptRecordOffset::new(record_index))
-        {
-            return record.block_id == block_id;
-        }
-        self.stored_record_index_for_block_idx(block_id.get()) == Some(record_index)
+        self.total_count().is_some()
+            && self.stored_record_index_for_block_idx(block_id.get()) == Some(record_index)
     }
 
+    /// The record of stored block `block_idx`, while the store's record
+    /// indices match the ones in memory.
     fn stored_record_index_for_block_idx(&self, block_idx: u64) -> Option<usize> {
-        let store_address = self.records.store_address()?;
+        if self.history().record_shifts_pending() {
+            return None;
+        }
+        let store_address = self.store_address()?;
         self.store_cache
             .cached_store_for_session(store_address)?
             .record_index_for_block_idx(block_idx)
@@ -3394,7 +2545,7 @@ impl TranscriptDocument {
         block_idx: u64,
         viewport_rows: u16,
     ) -> bool {
-        if self.records.total_count().is_none() {
+        if self.total_count().is_none() {
             return false;
         }
         let record_index = self.record_index_for_block_id(BlockId::new(block_idx));
@@ -3402,11 +2553,11 @@ impl TranscriptDocument {
             return false;
         };
         let Some(range) =
-            self.record_window_range_around_center(width, record_index, viewport_rows, true)
+            self.record_window_for(width, viewport_rows, WindowTarget::Holding(record_index))
         else {
             return false;
         };
-        self.activate_semantic_record_window_range(range, BlockId::new(block_idx))
+        self.activate_record_window(range, true)
     }
 
     fn content_anchor_at_row_with_offset(
@@ -3427,24 +2578,29 @@ impl TranscriptDocument {
         fallback_row: RowIndex,
         bias: TranscriptAnchorBias,
     ) -> Option<TranscriptContentAnchor> {
-        let (block_id, block_row_offset) = if let Some(block_id) = row_anchor.id.as_block_id() {
-            let block_row_offset = self
+        let (block_id, position) = if let Some(block_id) = row_anchor.id.as_block_id() {
+            let position = self
                 .content
                 .projection
-                .block_row_offset_for_anchor(&self.content.transcript.history, row_anchor)?;
-            (block_id, block_row_offset)
+                .block_text_position_for_anchor(&self.content.transcript.history, row_anchor)?;
+            (block_id, position)
         } else {
             let block_id = self
                 .content
                 .projection
                 .representative_block_id_for_row_anchor(row_anchor)?;
-            (block_id, 0)
+            let position = smelt_view::transcript_buf::BlockTextPosition {
+                row: 0,
+                rows_above_text: 0,
+            };
+            (block_id, position)
         };
         let record_index = self.record_index_for_block_id(block_id)?;
         Some(TranscriptContentAnchor {
             record_index,
             block_id,
-            block_row_offset,
+            block_row_offset: position.row,
+            rows_above_text: position.rows_above_text,
             display_offset: None,
             bias,
             row_anchor,
@@ -3493,11 +2649,11 @@ impl TranscriptDocument {
         viewport_rows: u16,
         record_index: usize,
     ) -> Option<RowIndex> {
-        if self.records.total_count().is_some() {
-            let range =
-                self.record_window_range_around_center(width, record_index, viewport_rows, true)?;
-            self.activate_record_window_range(range);
-        }
+        let _ = self.activate_record_window_for(
+            width,
+            viewport_rows,
+            WindowTarget::Holding(record_index),
+        );
         Some(self.row_offset(width))
     }
 
@@ -3526,15 +2682,28 @@ impl TranscriptDocument {
                 return Some(row);
             }
         }
+        let row_anchor = self.block_row_anchor_for_content_anchor(lua, width, anchor)?;
+        self.row_for_anchor_with_offset(lua, width, row_anchor, row_offset)
+    }
+
+    /// The block-node row of `anchor` by its block: its text row, moved up
+    /// into the leading gap when it sits there.
+    fn block_row_anchor_for_content_anchor(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        anchor: TranscriptContentAnchor,
+    ) -> Option<TranscriptRowAnchor> {
         let block_id = self.current_block_id_for_content_anchor(anchor);
-        let row_anchor = self.content.projection.row_anchor_for_block(
+        let mut row_anchor = self.content.projection.row_anchor_for_block(
             lua,
             &mut self.content.transcript.history,
             width,
             block_id,
             anchor.block_row_offset,
         )?;
-        self.row_for_anchor_with_offset(lua, width, row_anchor, row_offset)
+        row_anchor.row_offset = row_anchor.row_offset.saturating_sub(anchor.rows_above_text);
+        Some(row_anchor)
     }
 
     fn row_for_preserved_content_anchor(
@@ -3544,30 +2713,22 @@ impl TranscriptDocument {
         viewport_rows: u16,
         anchor: TranscriptContentAnchor,
     ) -> Option<RowIndex> {
-        if self.records.total_count().is_none() {
+        if self.total_count().is_none() {
             return self.row_for_content_anchor(lua, width, viewport_rows, anchor);
         }
-        if self.records.active_range().is_some_and(|range| {
+        if self.active_range().is_some_and(|range| {
             range.start.get() <= anchor.record_index && anchor.record_index < range.end.get()
         }) {
             if let Some(row) = self.row_for_content_anchor(lua, width, viewport_rows, anchor) {
                 return Some(row);
             }
-            let block_id = self.current_block_id_for_content_anchor(anchor);
-            if !self.content.transcript.history.is_materialized(block_id) {
-                let _ = self.ensure_hydrated_ids(&[block_id]);
-            }
             return None;
         }
-        let _ = self.activate_semantic_far_seek_record_window(
+        let _ = self.activate_record_window_for(
             width,
-            anchor.record_index,
             viewport_rows,
+            WindowTarget::starting_at(anchor.record_index),
         );
-        let block_id = self.current_block_id_for_content_anchor(anchor);
-        if !self.content.transcript.history.is_materialized(block_id) {
-            let _ = self.ensure_hydrated_ids(&[block_id]);
-        }
         let row_offset = self.row_offset(width);
         self.row_for_content_anchor_with_offset(lua, width, anchor, row_offset)
     }
@@ -3664,27 +2825,12 @@ impl TranscriptDocument {
             });
         }
 
-        if let Some(active) = self.records.active_range() {
-            let record_index = active.start.get();
-            if let Some(record) = self
-                .records
-                .sparse
-                .record(smelt_store::TranscriptRecordOffset::new(record_index))
-            {
-                return Some(TranscriptSemanticAnchor {
-                    record_index,
-                    block_id: record.block_id,
-                    row_offset: 0,
-                });
-            }
-        }
-
-        self.history()
-            .order
-            .first()
-            .copied()
+        let history = self.history();
+        let record_index = history.window_start();
+        history
+            .block_at_record(record_index)
             .map(|block_id| TranscriptSemanticAnchor {
-                record_index: 0,
+                record_index,
                 block_id,
                 row_offset: 0,
             })
@@ -3695,11 +2841,11 @@ impl TranscriptDocument {
         role: &str,
         anchor_index: usize,
         direction: TranscriptNavigationDirection,
-    ) -> Option<(usize, StoredBlockWithId)> {
+    ) -> Option<TranscriptNavigationBlock> {
         let _perf = smelt_perf::perf::begin("transcript:navigation:record_from_store");
-        let store_address = self.records.store_address()?;
+        let store_address = self.store_address()?;
         let store = self.store_cache.cached_store_for_session(store_address)?;
-        let (index, mut record) = match direction {
+        let (record_index, row) = match direction {
             TranscriptNavigationDirection::Previous => {
                 let before = anchor_index.checked_sub(1)?;
                 store.record_before_kind(role, before).ok().flatten()?
@@ -3709,34 +2855,42 @@ impl TranscriptDocument {
                 .ok()
                 .flatten()?,
         };
-        let estimated_text_bytes = record.estimated_text_bytes;
-        let indexed_text = std::mem::take(&mut record.indexed_text);
-        let record = TranscriptBlockRecordWithId::try_from(record).ok()?;
-        let (block_id, stored) = smelt_transcript::transcript_model::StoredBlockRef::from_record(
-            index,
-            record.block_id,
-            &record.record,
-            &indexed_text,
-            estimated_text_bytes,
+        let record = TranscriptBlockRecordWithId::try_from(row).ok()?;
+        let first_line = smelt_transcript::transcript_model::block_first_line(
+            &record.record.block,
+            record.record.tool_state.as_ref(),
         );
-        Some((index, StoredBlockWithId { block_id, stored }))
+        (!first_line.is_empty()).then(|| TranscriptNavigationBlock {
+            record_index,
+            block_id: record.block_id,
+            role: record.record.block.kind(),
+            first_line,
+        })
     }
 
-    fn choose_navigation_record(
-        loaded: Option<(usize, StoredBlockWithId)>,
-        stored: Option<(usize, StoredBlockWithId)>,
+    fn choose_navigation_block(
+        first: Option<TranscriptNavigationBlock>,
+        second: Option<TranscriptNavigationBlock>,
         direction: TranscriptNavigationDirection,
-    ) -> Option<(usize, StoredBlockWithId)> {
-        match (loaded, stored) {
-            (Some(loaded), Some(stored)) => match direction {
+    ) -> Option<TranscriptNavigationBlock> {
+        match (first, second) {
+            (Some(first), Some(second)) => match direction {
                 TranscriptNavigationDirection::Previous => {
-                    Some(if loaded.0 >= stored.0 { loaded } else { stored })
+                    Some(if first.record_index >= second.record_index {
+                        first
+                    } else {
+                        second
+                    })
                 }
                 TranscriptNavigationDirection::Next => {
-                    Some(if loaded.0 <= stored.0 { loaded } else { stored })
+                    Some(if first.record_index <= second.record_index {
+                        first
+                    } else {
+                        second
+                    })
                 }
             },
-            (Some(record), None) | (None, Some(record)) => Some(record),
+            (Some(block), None) | (None, Some(block)) => Some(block),
             (None, None) => None,
         }
     }
@@ -3747,32 +2901,13 @@ impl TranscriptDocument {
         anchor: TranscriptSemanticAnchor,
         roles: &[&str],
     ) -> Option<TranscriptNavigationBlock> {
-        if self.records.total_count().is_some() {
-            let record = self
-                .records
-                .sparse
-                .record(smelt_store::TranscriptRecordOffset::new(
-                    anchor.record_index,
-                ))?;
-            if record.block_id != anchor.block_id || !roles.contains(&record.stored.kind.as_str()) {
-                return None;
-            }
-            return Self::navigation_block_from_record(anchor.record_index, record);
-        }
-
         let history = self.history();
-        if history.order.get(anchor.record_index).copied() != Some(anchor.block_id)
+        if history.block_at_record(anchor.record_index) != Some(anchor.block_id)
             || !roles.contains(&transcript_history_role(history, anchor.block_id))
         {
             return None;
         }
-        let first_line = transcript_raw_first_line(history, anchor.block_id);
-        (!first_line.is_empty()).then_some(TranscriptNavigationBlock {
-            record_index: anchor.record_index,
-            block_id: anchor.block_id,
-            role: transcript_history_role(history, anchor.block_id),
-            first_line,
-        })
+        self.resident_navigation_block(anchor.record_index, anchor.block_id)
     }
 
     /// Nearest actionable block matching any of `roles` in `direction`. A block
@@ -3790,61 +2925,40 @@ impl TranscriptDocument {
             }
         }
 
-        if self.records.total_count().is_some() {
-            let record_anchor = smelt_store::TranscriptRecordOffset::new(anchor.record_index);
-            let loaded = self
-                .records
-                .sparse
-                .navigation_record(roles, record_anchor, direction);
-            let stored = roles
-                .iter()
-                .filter_map(|role| {
-                    self.navigation_record_from_store(role, anchor.record_index, direction)
-                })
-                .fold(None, |best, record| {
-                    Self::choose_navigation_record(best, Some(record), direction)
-                });
-            let (index, record) = Self::choose_navigation_record(loaded, stored, direction)?;
-            return Self::navigation_block_from_record(index, &record);
+        let resident = self.resident_navigation_record(anchor.record_index, roles, direction);
+        if self.total_count().is_none() {
+            return resident;
         }
-
-        let history = self.history();
-        let iter: Box<dyn Iterator<Item = (usize, BlockId)> + '_> = match direction {
-            TranscriptNavigationDirection::Previous => Box::new(
-                history
-                    .order
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .take(anchor.record_index)
-                    .rev(),
-            ),
-            TranscriptNavigationDirection::Next => Box::new(
-                history
-                    .order
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .skip(anchor.record_index.saturating_add(1)),
-            ),
-        };
-        for (index, block_id) in iter {
-            let role = transcript_history_role(history, block_id);
-            if !roles.contains(&role) {
-                continue;
-            }
-            let first_line = transcript_raw_first_line(history, block_id);
-            if first_line.is_empty() {
-                continue;
-            }
-            return Some(TranscriptNavigationBlock {
-                record_index: index,
-                block_id,
-                role,
-                first_line,
+        // The store holds the saved records; resident ones may be newer.
+        let stored = roles
+            .iter()
+            .filter_map(|role| {
+                self.navigation_record_from_store(role, anchor.record_index, direction)
+            })
+            .fold(None, |best, block| {
+                Self::choose_navigation_block(best, Some(block), direction)
             });
-        }
-        None
+        Self::choose_navigation_block(resident, stored, direction)
+    }
+
+    /// Nearest resident actionable block matching any of `roles` in
+    /// `direction` from record `anchor_index`.
+    fn resident_navigation_record(
+        &self,
+        anchor_index: usize,
+        roles: &[&str],
+        direction: TranscriptNavigationDirection,
+    ) -> Option<TranscriptNavigationBlock> {
+        let history = self.history();
+        history
+            .resident_records_from(
+                anchor_index,
+                direction == TranscriptNavigationDirection::Next,
+            )
+            .filter(|(_, block_id)| roles.contains(&transcript_history_role(history, *block_id)))
+            .find_map(|(record_index, block_id)| {
+                self.resident_navigation_block(record_index, block_id)
+            })
     }
 
     #[cfg(test)]
@@ -3871,6 +2985,28 @@ impl TranscriptDocument {
         )
     }
 
+    /// The block of record `record`: resident, or read from the store while
+    /// its record indices match the ones in memory.
+    pub(crate) fn block_id_at_record(&self, record: usize) -> Option<BlockId> {
+        let history = &self.content.transcript.history;
+        if let Some(id) = history.block_at_record(record) {
+            return Some(id);
+        }
+        if history.record_shifts_pending() || record >= history.record_count() {
+            return None;
+        }
+        let store = self
+            .records
+            .store_address
+            .as_ref()
+            .and_then(|address| self.store_cache.cached_store_for_session(address))?;
+        store
+            .block_idx_at_record(record)
+            .ok()
+            .flatten()
+            .map(BlockId::new)
+    }
+
     fn record_block_target_row(
         &mut self,
         lua: &LuaRuntime,
@@ -3883,16 +3019,15 @@ impl TranscriptDocument {
         RowIndex,
         smelt_view::transcript_buf::TranscriptRowAnchor,
     )> {
-        let block_id = if self.records.total_count().is_some() {
-            let range = self.record_window_range_for_reveal(width, record_index, viewport_rows)?;
-            let _ = self.activate_record_window_range(range);
-            self.records
-                .sparse
-                .record(smelt_store::TranscriptRecordOffset::new(record_index))?
-                .block_id
-        } else {
-            self.history().order.get(record_index).copied()?
-        };
+        let _ = self.activate_record_window_for(
+            width,
+            viewport_rows,
+            WindowTarget::Showing {
+                record: record_index,
+                above: 2,
+            },
+        );
+        let block_id = self.history().block_at_record(record_index)?;
 
         let (target_row, row_anchor) = self.block_target_row(lua, width, block_id, row_offset)?;
         Some((block_id, target_row, row_anchor))
@@ -3908,9 +3043,6 @@ impl TranscriptDocument {
         row_offset: RowIndex,
     ) -> Option<(RowIndex, TranscriptRowAnchor)> {
         let global_row_offset = self.row_offset(width);
-        if !self.pin_operation_blocks(&[block_id]) {
-            return None;
-        }
         let target = self.content.projection.exact_block_row_target(
             lua,
             &mut self.content.transcript.history,
@@ -3918,7 +3050,6 @@ impl TranscriptDocument {
             block_id,
             row_offset,
         );
-        self.unpin_operation_blocks(&[block_id]);
         let (row_anchor, local_target_row) = target?;
         Some((
             global_row_offset.saturating_add(local_target_row),
@@ -3998,7 +3129,10 @@ impl TranscriptDocument {
             }
             None => {
                 let row_offset = self.row_offset(width);
-                self.row_anchor_at_row_with_offset(lua, width, from.row, row_offset)?
+                match self.row_anchor_at_row_with_offset(lua, width, from.row, row_offset) {
+                    Some(anchor) => anchor,
+                    None => return self.block_position_outside_window(width, from),
+                }
             }
         };
         if let Some(anchor) =
@@ -4018,6 +3152,30 @@ impl TranscriptDocument {
             row_offset: 0,
         };
         Some((anchor, None))
+    }
+
+    /// [`Self::block_position_at`] for a row outside the loaded window, found
+    /// from the extent. Each record but the first opens with one gap row, as
+    /// the extent counts them.
+    fn block_position_outside_window(
+        &mut self,
+        width: u16,
+        from: DocPosition,
+    ) -> Option<(TranscriptSemanticAnchor, Option<DocPosition>)> {
+        let (record_index, record_row) = self.record_at_row(width, from.row)?;
+        let block_id = self.block_id_at_record(record_index)?;
+        let anchor = TranscriptSemanticAnchor {
+            record_index,
+            block_id,
+            row_offset: 0,
+        };
+        let within = record_row
+            .checked_sub(RowIndex::from(record_index > 0))
+            .map(|row| DocPosition {
+                row,
+                byte_col: from.byte_col,
+            });
+        Some((anchor, within))
     }
 
     /// Where the text of the block [`Self::block_jump`] lands on starts, estimated
@@ -4062,17 +3220,12 @@ impl TranscriptDocument {
         width: u16,
         block_id: BlockId,
     ) -> Option<DocPosition> {
-        if !self.pin_operation_blocks(&[block_id]) {
-            return None;
-        }
-        let start = self.content.projection.block_text_start(
+        self.content.projection.block_text_start(
             lua,
             &mut self.content.transcript.history,
             width,
             block_id,
-        );
-        self.unpin_operation_blocks(&[block_id]);
-        start
+        )
     }
 
     pub(crate) fn record_block_reveal_position(
@@ -4115,21 +3268,6 @@ impl TranscriptDocument {
         width: u16,
         block_indices: &[u64],
     ) -> smelt_view::transcript_buf::TranscriptSearchLayout {
-        let hydration_ids = block_indices
-            .iter()
-            .copied()
-            .map(BlockId::new)
-            .collect::<Vec<_>>();
-        self.hydration.search_candidate_pins.clear();
-        self.hydration
-            .search_candidate_pins
-            .extend(hydration_ids.iter().copied());
-        if !self.pin_operation_blocks(&hydration_ids) {
-            return smelt_view::transcript_buf::TranscriptSearchLayout {
-                generation: 0,
-                entries: Vec::new(),
-            };
-        }
         let offset = self.row_offset(width);
         let mut layout = self
             .content
@@ -4140,7 +3278,6 @@ impl TranscriptDocument {
                 width,
                 block_indices,
             );
-        self.unpin_operation_blocks(&hydration_ids);
         for entry in &mut layout.entries {
             entry.first_row = entry.first_row.saturating_add(offset);
         }
@@ -4182,159 +3319,233 @@ impl TranscriptDocument {
             .map(move |(id, first_row, rows)| (id, first_row.saturating_add(row_offset), rows))
     }
 
-    fn record_window_count(&self, width: u16, viewport_rows: u16, total: usize) -> usize {
-        let avg_rows = self.approximate_average_record_rows(width).max(1);
-        let visible_records =
-            (RowIndex::from(viewport_rows.max(1)) / avg_rows).saturating_add(1) as usize;
-        let count = visible_records.saturating_mul(4).max(32);
-        let count = if total > TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS {
-            count.max(TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS)
-        } else {
-            count
-        }
-        .min(total);
-        if count >= TRANSCRIPT_RECORD_PAGE_SIZE {
-            count
-                .saturating_add(TRANSCRIPT_RECORD_PAGE_SIZE - 1)
-                .saturating_div(TRANSCRIPT_RECORD_PAGE_SIZE)
-                .saturating_mul(TRANSCRIPT_RECORD_PAGE_SIZE)
-                .min(total)
-                .max(1)
-        } else {
-            count.max(1)
-        }
+    /// Rows a record window holds for a `viewport_rows` viewport.
+    pub(crate) fn record_window_rows(viewport_rows: u16) -> RowIndex {
+        RowIndex::from(viewport_rows.max(1)).saturating_mul(TRANSCRIPT_RECORD_WINDOW_SCREENS)
     }
 
-    fn record_window_range_for_center(
-        &self,
+    /// The window grown from record `core` until it holds
+    /// [`Self::record_window_rows`] rows or its records reach the byte
+    /// budget. `above` is the share of its rows, in quarters, it takes from
+    /// the records before `core`; a side with too few records leaves its
+    /// share to the other. The budget never cuts it below three viewports
+    /// of rows, so the screen fills however large its blocks are.
+    fn grow_record_window(
+        &mut self,
         width: u16,
-        center: usize,
         viewport_rows: u16,
-        total: usize,
+        core: usize,
+        above: RowIndex,
     ) -> Range<smelt_store::TranscriptRecordOffset> {
-        let count = self.record_window_count(width, viewport_rows, total);
-        let centered_start = center
-            .saturating_sub(count / 2)
-            .min(total.saturating_sub(count));
-        let mut start = centered_start;
-        if count >= TRANSCRIPT_RECORD_PAGE_SIZE {
-            start = start / TRANSCRIPT_RECORD_PAGE_SIZE * TRANSCRIPT_RECORD_PAGE_SIZE;
-            if center >= start.saturating_add(count) {
-                start = centered_start;
+        let total = self.total_count().unwrap_or(0);
+        let core = core.min(total.saturating_sub(1));
+        let target = Self::record_window_rows(viewport_rows);
+        let want_above = target.saturating_mul(above.min(4)) / 4;
+        let want_below = target.saturating_sub(want_above);
+        let min_rows = RowIndex::from(viewport_rows.max(1)).saturating_mul(3);
+        let budget = self.memory_budget.record_window;
+        let mut costs = self.record_costs(width, core..(core + 1).min(total));
+        let (mut start, mut end) = (core, (core + 1).min(total));
+        let mut used_rows: RowIndex = costs.rows(start..end).sum();
+        let mut used_bytes: usize = costs.bytes(start..end).sum();
+        let (mut rows_above, mut rows_below): (RowIndex, RowIndex) = (0, 0);
+        while used_rows < target {
+            let deficit = |want: RowIndex, taken: RowIndex| want as i128 - taken as i128;
+            let grow_above = match (start > 0, end < total) {
+                (true, true) => deficit(want_above, rows_above) >= deficit(want_below, rows_below),
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => break,
+            };
+            let record = if grow_above { start - 1 } else { end };
+            if !costs.covers(record) {
+                let read = if grow_above {
+                    record.saturating_sub(TRANSCRIPT_RECORD_WINDOW_READ_STEP - 1)..costs.start
+                } else {
+                    costs.end()
+                        ..record
+                            .saturating_add(TRANSCRIPT_RECORD_WINDOW_READ_STEP)
+                            .min(total)
+                };
+                let chunk = self.record_costs(width, read);
+                costs.join(chunk);
+            }
+            let (rows, bytes) = costs.at(record);
+            if used_rows >= min_rows && used_bytes.saturating_add(bytes) > budget {
+                break;
+            }
+            used_rows = used_rows.saturating_add(rows);
+            used_bytes = used_bytes.saturating_add(bytes);
+            if grow_above {
+                rows_above = rows_above.saturating_add(rows);
+                start = record;
+            } else {
+                rows_below = rows_below.saturating_add(rows);
+                end = record + 1;
             }
         }
-        let end = start.saturating_add(count).min(total);
         smelt_store::TranscriptRecordOffset::new(start)
             ..smelt_store::TranscriptRecordOffset::new(end)
     }
 
-    fn record_window_range_around_center(
-        &self,
-        width: u16,
-        center: usize,
-        viewport_rows: u16,
-        reuse_active: bool,
-    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let total = self.records.total_count()?;
-        if total == 0 {
-            return None;
+    /// Rows and text bytes of each record of `range`.
+    fn record_costs(&mut self, width: u16, range: Range<usize>) -> RecordCosts {
+        let (extent, estimates) = self.extent_at(width);
+        let rows = extent.record_rows(&estimates, range.clone());
+        RecordCosts {
+            start: range.start,
+            bytes: self.record_bytes(range).into(),
+            rows: rows.into(),
         }
-        let center = center.min(total.saturating_sub(1));
-        if reuse_active {
-            if let Some(active) = self.records.active_range() {
-                if active.start.get() <= center && center < active.end.get() {
-                    return Some(active.clone());
-                }
-            }
-        }
-        Some(self.record_window_range_for_center(width, center, viewport_rows, total))
     }
 
-    /// The record window to reveal `record_index` in: the active one while it
-    /// keeps a quarter window of records around the record, so the viewport
-    /// fills on both sides of it, else one centered on the record.
-    fn record_window_range_for_reveal(
-        &self,
-        width: u16,
-        record_index: usize,
-        viewport_rows: u16,
-    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let total = self.records.total_count()?;
-        if total == 0 {
-            return None;
-        }
-        let center = record_index.min(total.saturating_sub(1));
-        if let Some(active) = self.records.active_range() {
-            let margin = self.record_window_count(width, viewport_rows, total) / 4;
-            let (start, end) = (active.start.get(), active.end.get());
-            let room_above = start == 0 || center >= start.saturating_add(margin);
-            let room_below = end >= total || center.saturating_add(margin) < end;
-            if start <= center && center < end && room_above && room_below {
-                return Some(active.clone());
-            }
-        }
-        Some(self.record_window_range_for_center(width, center, viewport_rows, total))
-    }
-
-    fn record_window_range_for_approximate_display_row(
+    /// Whether `range`, a window at the tail, covers what a fresh tail window
+    /// would and stays within an eighth past its rows and byte budget.
+    fn tail_window_within_bounds(
         &mut self,
         width: u16,
-        row: RowIndex,
         viewport_rows: u16,
-    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let total = self.records.total_count()?;
-        let center = self
-            .record_at_row(width, row)
-            .map(|(record_index, _)| record_index)
-            .unwrap_or_else(|| {
-                let avg_rows = self.approximate_average_record_rows(width).max(1);
-                ((row / avg_rows) as usize).min(total.saturating_sub(1))
-            });
-        self.record_window_range_around_center(width, center, viewport_rows, true)
-    }
-
-    fn semantic_far_seek_record_window_range(
-        &self,
-        width: u16,
-        record_index: usize,
-        viewport_rows: u16,
-    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let total = self.records.total_count()?;
-        if total == 0 {
-            return None;
-        }
-        // The window starts at the target record; near the end it extends
-        // backwards instead so the viewport below the target stays filled.
-        let count = self.record_window_count(width, viewport_rows, total);
-        let start = record_index.min(total.saturating_sub(count));
-        let end = start.saturating_add(count).min(total);
-        Some(
-            smelt_store::TranscriptRecordOffset::new(start)
-                ..smelt_store::TranscriptRecordOffset::new(end),
-        )
-    }
-
-    fn activate_semantic_far_seek_record_window(
-        &mut self,
-        width: u16,
-        record_index: usize,
-        viewport_rows: u16,
+        range: Range<usize>,
     ) -> bool {
-        let Some(projection_range) =
-            self.semantic_far_seek_record_window_range(width, record_index, viewport_rows)
+        let key = (range.clone(), width, viewport_rows, self.kept_record());
+        if self.records.tail_within_bounds.as_ref() == Some(&key) {
+            return true;
+        }
+        let rows = Self::record_window_rows(viewport_rows);
+        let budget = self.memory_budget.record_window;
+        let last = range.end.saturating_sub(1);
+        let Some(fresh) =
+            self.record_window_for(width, viewport_rows, WindowTarget::centered(last))
         else {
             return false;
         };
-        let cache_range = if self
-            .records
-            .total_count()
-            .is_some_and(|total| total > TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS)
-        {
-            self.records.sparse.cache_range_around(&projection_range)
+        let stretched = self.stretch_to_kept(fresh.clone());
+        let within = if stretched != fresh {
+            (stretched.start.get()..stretched.end.get()) == range
         } else {
-            projection_range.clone()
+            range.start <= fresh.start.get()
+                && self.record_range_rows(width, range.clone()) <= rows.saturating_add(rows / 8)
+                && self.record_bytes(range.clone()).iter().sum::<usize>()
+                    <= budget.saturating_add(budget / 8)
         };
-        self.activate_record_projection_range(projection_range, cache_range)
+        if within {
+            self.records.tail_within_bounds = Some(key);
+        }
+        within
+    }
+
+    /// Transcript rows of the records of `range`.
+    fn record_range_rows(&mut self, width: u16, range: Range<usize>) -> RowIndex {
+        if range.is_empty() {
+            return 0;
+        }
+        self.refresh_window_rows(width);
+        if let Some(window) = self.window_rows.as_ref().filter(|window| {
+            let (rows_width, start, end, _) = window.key;
+            rows_width == width && start <= range.start && range.end <= end
+        }) {
+            return window.rows(range);
+        }
+        self.rows_before_record(width, range.end)
+            .saturating_sub(self.rows_before_record(width, range.start))
+    }
+
+    /// Text bytes of each record of `range`, the size the store keeps for
+    /// it: read from the store, or from the resident block for a record the
+    /// store does not hold yet or holds an older version of.
+    fn record_bytes(&self, range: Range<usize>) -> Vec<usize> {
+        let stored = self
+            .records
+            .store_address
+            .as_ref()
+            .and_then(|address| self.store_cache.cached_store_for_session(address))
+            .and_then(|store| store.text_bytes_of_records(range.clone()).ok())
+            .unwrap_or_default();
+        let history = &self.content.transcript.history;
+        range
+            .clone()
+            .map(|record| {
+                let resident = history.block_at_record(record);
+                let stored = stored.get(record - range.start).copied().flatten();
+                match (resident, stored) {
+                    (Some(id), _) if history.is_unsaved(id) => history.record_text_bytes(id),
+                    (_, Some(bytes)) => bytes as usize,
+                    (Some(id), None) => history.record_text_bytes(id),
+                    (None, None) => 0,
+                }
+            })
+            .collect()
+    }
+
+    /// The window to show `target` in, when a store holds records.
+    fn record_window_for(
+        &mut self,
+        width: u16,
+        viewport_rows: u16,
+        target: WindowTarget,
+    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
+        let total = self.total_count().filter(|total| *total > 0)?;
+        let clamp = |record: usize| record.min(total - 1);
+        let (record, above, reused) = match target {
+            WindowTarget::Grown { record, above } => (clamp(record), above, None),
+            WindowTarget::Holding(record) => {
+                let record = clamp(record);
+                let active = self
+                    .active_range()
+                    .filter(|active| (active.start.get()..active.end.get()).contains(&record));
+                (record, 2, active)
+            }
+            WindowTarget::Showing { record, above } => {
+                let record = clamp(record);
+                let active = self.active_window_keeping(width, viewport_rows, record);
+                (record, above, active)
+            }
+        };
+        Some(reused.unwrap_or_else(|| self.grow_record_window(width, viewport_rows, record, above)))
+    }
+
+    /// Moves the window to show `target`. Returns whether it changed.
+    fn activate_record_window_for(
+        &mut self,
+        width: u16,
+        viewport_rows: u16,
+        target: WindowTarget,
+    ) -> bool {
+        self.record_window_for(width, viewport_rows, target)
+            .is_some_and(|range| self.activate_record_window(range, false))
+    }
+
+    /// The active window while it keeps an eighth of a window's rows on each
+    /// side of `record`, or reaches the transcript's edge, so the viewport
+    /// fills around the record. Nearby targets reuse it instead of loading a
+    /// window a few records off.
+    fn active_window_keeping(
+        &mut self,
+        width: u16,
+        viewport_rows: u16,
+        record: usize,
+    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
+        let total = self.total_count()?;
+        let active = self.active_range()?;
+        let (start, end) = (active.start.get(), active.end.get());
+        if !(start..end).contains(&record) {
+            return None;
+        }
+        let margin = Self::record_window_rows(viewport_rows) / 8;
+        let room_above = start == 0 || self.record_range_rows(width, start..record) >= margin;
+        let room_below = end >= total || self.record_range_rows(width, record + 1..end) >= margin;
+        (room_above && room_below).then_some(active)
+    }
+
+    /// The record at `row`, or one estimated from the average record rows
+    /// past the rows the extent knows.
+    fn record_at_approximate_row(&mut self, width: u16, row: RowIndex) -> Option<usize> {
+        let total = self.total_count()?;
+        if let Some((record, _)) = self.record_at_row(width, row) {
+            return Some(record);
+        }
+        let avg_rows = self.approximate_average_record_rows(width).max(1);
+        Some(((row / avg_rows) as usize).min(total.saturating_sub(1)))
     }
 
     fn resolve_semantic_far_seek(
@@ -4347,22 +3558,22 @@ impl TranscriptDocument {
         let Some((record_index, in_record_row)) = self.record_at_row(width, scroll_top) else {
             return TranscriptFarSeekResolution::Unresolved;
         };
-        let _ = self.activate_semantic_far_seek_record_window(width, record_index, viewport_rows);
-        let target_is_active = self.records.active_range().is_some_and(|range| {
+        let _ = self.activate_record_window_for(
+            width,
+            viewport_rows,
+            WindowTarget::starting_at(record_index),
+        );
+        let target_is_active = self.active_range().is_some_and(|range| {
             range.start.get() <= record_index && record_index < range.end.get()
         });
-        if !target_is_active && self.pending_hydration.record_is_pending() {
-            return TranscriptFarSeekResolution::Hydrating;
+        if !target_is_active && self.records.loads.is_pending() {
+            return TranscriptFarSeekResolution::Loading;
         }
-        let Some(record) = self
-            .records
-            .sparse
-            .record(smelt_store::TranscriptRecordOffset::new(record_index))
-        else {
+        let Some(block_id) = self.history().block_at_record(record_index) else {
             return TranscriptFarSeekResolution::Unresolved;
         };
-        let block_id = record.block_id;
-        let Some(row_anchor) = self.content.projection.row_anchor_for_block(
+        // Record rows count the gap above the block, as node rows do.
+        let Some(row_anchor) = self.content.projection.row_anchor_for_block_node_row_exact(
             lua,
             &mut self.content.transcript.history,
             width,
@@ -4377,122 +3588,147 @@ impl TranscriptDocument {
         })
     }
 
+    /// The window that shows the tail: the active one while it ends there,
+    /// covers what a fresh one would, and stays within an eighth past its
+    /// rows and byte budget, else a fresh one. A resumed tail grows to a full
+    /// window, and a growing session keeps a bounded one.
     fn tail_record_window_range(
-        &self,
+        &mut self,
         width: u16,
         viewport_rows: u16,
     ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let total = self.records.total_count()?;
-        if let Some(active) = self.records.active_range() {
-            if active.end.get() == total {
-                return Some(active.clone());
+        let total = self.total_count()?;
+        if let Some(active) = self.active_range() {
+            if active.end.get() == total
+                && self.tail_window_within_bounds(
+                    width,
+                    viewport_rows,
+                    active.start.get()..active.end.get(),
+                )
+            {
+                return Some(active);
             }
         }
-        self.record_window_range_around_center(width, total.saturating_sub(1), viewport_rows, false)
-    }
-
-    fn activate_record_window_range(
-        &mut self,
-        projection_range: Range<smelt_store::TranscriptRecordOffset>,
-    ) -> bool {
-        self.activate_record_window_range_inner(projection_range, None)
-    }
-
-    fn activate_semantic_record_window_range(
-        &mut self,
-        projection_range: Range<smelt_store::TranscriptRecordOffset>,
-        materialize_block_id: BlockId,
-    ) -> bool {
-        self.activate_record_window_range_inner(projection_range, Some(materialize_block_id))
-    }
-
-    fn activate_record_window_range_inner(
-        &mut self,
-        projection_range: Range<smelt_store::TranscriptRecordOffset>,
-        materialize_block_id: Option<BlockId>,
-    ) -> bool {
-        let mut cache_range = if self
-            .records
-            .total_count()
-            .is_some_and(|total| total > TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS)
-        {
-            self.records.sparse.cache_range_around(&projection_range)
-        } else {
-            projection_range.clone()
-        };
-        if self.records.store_address().is_none()
-            && !self.records.sparse.range_is_loaded(&cache_range)
-        {
-            cache_range = projection_range.clone();
-        }
-        self.activate_record_projection_range_inner(
-            projection_range,
-            cache_range,
-            materialize_block_id,
+        self.record_window_for(
+            width,
+            viewport_rows,
+            WindowTarget::centered(total.saturating_sub(1)),
         )
     }
 
-    fn activate_record_projection_range(
+    /// Keeps `marks` on their content, and returns where they are now: rows
+    /// measured above a mark move it. Windows keep the record of the
+    /// selection start while the cursor stays within two windows of it, so
+    /// its text stays exact.
+    pub(crate) fn keep_marks(
         &mut self,
-        projection_range: Range<smelt_store::TranscriptRecordOffset>,
-        cache_range: Range<smelt_store::TranscriptRecordOffset>,
-    ) -> bool {
-        self.activate_record_projection_range_inner(projection_range, cache_range, None)
-    }
-
-    fn activate_record_projection_range_inner(
-        &mut self,
-        projection_range: Range<smelt_store::TranscriptRecordOffset>,
-        cache_range: Range<smelt_store::TranscriptRecordOffset>,
-        materialize_block_id: Option<BlockId>,
-    ) -> bool {
-        if self.records.active_range() == Some(&projection_range)
-            && self.records.sparse.range_is_loaded(&projection_range)
-        {
-            return false;
-        }
-        let missing_ranges = self.records.sparse.missing_ranges(&cache_range);
-        let requested = !missing_ranges.is_empty();
-        // Without a store nothing can serve the request, so it is never queued.
-        if requested && !self.hydration.record_failed && self.records.store_address.is_some() {
-            if let Some(materialize_block_id) = materialize_block_id {
-                self.pending_hydration.request_semantic_record_ranges(
-                    projection_range.clone(),
-                    missing_ranges,
-                    materialize_block_id,
-                );
-            } else {
-                self.pending_hydration
-                    .request_record_ranges(projection_range.clone(), missing_ranges);
-            }
-        }
-        if !self.records.sparse.range_is_loaded(&projection_range) {
-            return false;
-        }
-        let active_changed = self.records.active_range() != Some(&projection_range);
-        if !active_changed {
-            return false;
-        }
-        self.switch_active_record_range(projection_range.clone());
-        self.records.sparse.touch_range(&cache_range);
-        self.records
-            .sparse
-            .enforce_byte_budget(&projection_range, self.memory_budget.record_windows);
-        true
-    }
-
-    fn activate_record_window_for_approximate_display_row(
-        &mut self,
+        lua: &LuaRuntime,
         width: u16,
-        row: RowIndex,
-        viewport_rows: u16,
-    ) -> bool {
-        let Some(range) =
-            self.record_window_range_for_approximate_display_row(width, row, viewport_rows)
-        else {
-            return false;
+        marks: crate::smelt_edit::DocMarks,
+    ) -> crate::smelt_edit::DocMarks {
+        let kept = self.records.marks;
+        let (selection_anchor, selection_kept) =
+            self.follow_mark(lua, width, marks.selection_anchor, kept.selection_anchor);
+        let (drag_endpoint, drag_kept) =
+            self.follow_mark(lua, width, marks.drag_endpoint, kept.drag_endpoint);
+        self.records.marks = KeptMarks {
+            selection_anchor: selection_kept,
+            drag_endpoint: drag_kept,
         };
-        self.activate_record_window_range(range)
+        crate::smelt_edit::DocMarks {
+            selection_anchor,
+            drag_endpoint,
+        }
+    }
+
+    /// The record windows stretch to cover: where the selection started.
+    fn kept_record(&self) -> Option<usize> {
+        self.records
+            .marks
+            .selection_anchor
+            .and_then(|start| start.at)
+            .map(|start| start.record)
+    }
+
+    /// Where mark `shown` is now, and its content. The document resolves
+    /// every mark after rows move, so a mark still where it was last shown
+    /// is the view's unchanged mark; one elsewhere is set anew there.
+    fn follow_mark(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        shown: Option<crate::smelt_edit::DocPosition>,
+        kept: Option<PositionMark>,
+    ) -> (Option<crate::smelt_edit::DocPosition>, Option<PositionMark>) {
+        let Some(shown) = shown else {
+            return (None, None);
+        };
+        let position = match kept {
+            Some(kept) if kept.shown == shown => self.position_of_mark(lua, width, kept),
+            _ => shown,
+        };
+        (
+            Some(position),
+            Some(self.mark_position(lua, width, position)),
+        )
+    }
+
+    /// `range` stretched to cover the kept record, while the stretched
+    /// window stays within its rows and the byte budget. Past that the kept
+    /// record is read from the store again, so memory stays bounded.
+    fn stretch_to_kept(
+        &mut self,
+        range: Range<smelt_store::TranscriptRecordOffset>,
+    ) -> Range<smelt_store::TranscriptRecordOffset> {
+        let (Some(kept), Some((width, viewport_rows))) = (self.kept_record(), self.viewport.size)
+        else {
+            return range;
+        };
+        let start = range.start.get().min(kept);
+        let end = range.end.get().max(kept + 1);
+        if (start, end) == (range.start.get(), range.end.get()) {
+            return range;
+        }
+        let rows = self
+            .rows_before_record(width, end)
+            .saturating_sub(self.rows_before_record(width, start));
+        if rows > Self::record_window_rows(viewport_rows).saturating_mul(2)
+            || self.record_bytes(start..end).iter().sum::<usize>()
+                > self.memory_budget.record_window
+        {
+            return range;
+        }
+        smelt_store::TranscriptRecordOffset::new(start)
+            ..smelt_store::TranscriptRecordOffset::new(end)
+    }
+
+    /// Makes `range` the window. Records all in memory switch it now;
+    /// others start a load, and the window moves when it lands. Returns
+    /// whether the window changed now.
+    fn activate_record_window(
+        &mut self,
+        range: Range<smelt_store::TranscriptRecordOffset>,
+        semantic: bool,
+    ) -> bool {
+        let range = self.stretch_to_kept(range);
+        if self.active_range().as_ref() == Some(&range) {
+            return false;
+        }
+        let history = &self.content.transcript.history;
+        // The record above the window decides its first gap, so it must be
+        // resident too.
+        if history.records_resident(range.start.get().saturating_sub(1)..range.end.get()) {
+            self.install_window(range.start.get()..range.end.get(), Vec::new(), None);
+            return true;
+        }
+        // Without a store nothing can serve the load, so it is never queued.
+        // Until the store's records line up with memory, a read would miss.
+        let loadable = self.records.failed_load.as_ref() != Some(&range)
+            && self.records.store_address.is_some();
+        if let Some(layout) = history.stored_layout().filter(|_| loadable) {
+            self.records.loads.request(range, semantic, layout);
+        }
+        false
     }
 
     fn active_virtual_row_span(
@@ -4505,74 +3741,15 @@ impl TranscriptDocument {
             &mut self.content.transcript.history,
             width,
         );
-        if self.records.active_range().is_none() {
-            return self
-                .records
-                .sparse
-                .total_count()
-                .is_none()
-                .then_some((0, loaded_rows));
+        if self.active_range().is_none() {
+            return Some((0, loaded_rows));
         }
         let row_offset = self.row_offset(width);
         Some((row_offset, row_offset.saturating_add(loaded_rows)))
     }
 
-    fn record_window_expanded_toward_row(
-        &self,
-        width: u16,
-        viewport_rows: u16,
-        row: RowIndex,
-        loaded_start: RowIndex,
-        loaded_end: RowIndex,
-    ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let active = self.records.active_range.clone()?;
-        let total = self.records.total_count()?;
-        let avg_rows = self.approximate_average_record_rows(width).max(1);
-        let missing_rows = if row < loaded_start {
-            loaded_start.saturating_sub(row)
-        } else {
-            row.saturating_sub(loaded_end).saturating_add(1)
-        };
-        let missing_records = missing_rows
-            .saturating_add(avg_rows.saturating_sub(1))
-            .saturating_div(avg_rows)
-            .max(TRANSCRIPT_RECORD_PAGE_SIZE as RowIndex) as usize;
-        let max_records = self
-            .record_window_count(width, viewport_rows, total)
-            .saturating_mul(TRANSCRIPT_ACTIVE_RECORD_WINDOW_MAX_MULTIPLIER)
-            .min(total);
-        let (mut start, mut end) = if row < loaded_start {
-            (
-                active.start.get().saturating_sub(missing_records),
-                active.end.get(),
-            )
-        } else {
-            (
-                active.start.get(),
-                active.end.get().saturating_add(missing_records).min(total),
-            )
-        };
-        if row < loaded_start {
-            start = start / TRANSCRIPT_RECORD_PAGE_SIZE * TRANSCRIPT_RECORD_PAGE_SIZE;
-        } else {
-            end = end
-                .saturating_add(TRANSCRIPT_RECORD_PAGE_SIZE - 1)
-                .saturating_div(TRANSCRIPT_RECORD_PAGE_SIZE)
-                .saturating_mul(TRANSCRIPT_RECORD_PAGE_SIZE)
-                .min(total);
-        }
-        if end.saturating_sub(start) > max_records {
-            if row < loaded_start {
-                end = start.saturating_add(max_records).min(total);
-            } else {
-                start = end.saturating_sub(max_records);
-            }
-        }
-        let range = smelt_store::TranscriptRecordOffset::new(start)
-            ..smelt_store::TranscriptRecordOffset::new(end);
-        (self.records.active_range() != Some(&range)).then_some(range)
-    }
-
+    /// A window centered on the record at transcript row `row`, when it
+    /// differs from the active one.
     fn activate_record_window_covering_approximate_display_row(
         &mut self,
         lua: &LuaRuntime,
@@ -4581,46 +3758,49 @@ impl TranscriptDocument {
         viewport_rows: u16,
     ) {
         let viewport_row_count = RowIndex::from(viewport_rows.max(1));
-        let _ = self.activate_record_window_for_approximate_display_row(width, row, viewport_rows);
-        if self.pending_hydration.record_is_pending() {
+        if let Some(record) = self.record_at_approximate_row(width, row) {
+            let _ = self.activate_record_window_for(
+                width,
+                viewport_rows,
+                WindowTarget::Holding(record),
+            );
+        }
+        if self.records.loads.is_pending() {
             return;
         }
+        // Each step installs a window that measures its rows exactly, which
+        // moves the row estimates. A window shown before ends the walk, so
+        // two windows that each point at the other cannot loop.
+        let mut shown = Vec::new();
         while let Some((loaded_start, loaded_end)) = self.active_virtual_row_span(lua, width) {
             let target_end = row.saturating_add(viewport_row_count);
             if row >= loaded_start && target_end <= loaded_end {
                 return;
             }
+            shown.extend(self.active_range());
             let edge = if row < loaded_start { row } else { target_end };
-            let Some(range) = self.record_window_expanded_toward_row(
-                width,
-                viewport_rows,
-                edge,
-                loaded_start,
-                loaded_end,
-            ) else {
+            let Some(range) = self
+                .record_at_row(width, edge)
+                .and_then(|(record, _)| {
+                    self.record_window_for(width, viewport_rows, WindowTarget::centered(record))
+                })
+                .filter(|range| !shown.contains(range))
+            else {
                 return;
             };
-            if !self.activate_record_window_range(range) {
+            if !self.activate_record_window(range, false) {
                 return;
             }
         }
     }
 
-    fn ensure_tail_record_window(
-        &mut self,
-        width: u16,
-        viewport_rows: u16,
-    ) -> TranscriptTailRecordWindowState {
+    /// Moves the window to the tail. Returns whether the tail is still
+    /// loading.
+    fn ensure_tail_record_window(&mut self, width: u16, viewport_rows: u16) -> bool {
         if let Some(range) = self.tail_record_window_range(width, viewport_rows) {
-            let _ = self.activate_record_window_range(range);
+            let _ = self.activate_record_window(range, false);
         }
-        if self.persisted_tail_record_is_materialized() {
-            TranscriptTailRecordWindowState::Ready
-        } else if self.hydration_is_pending() {
-            TranscriptTailRecordWindowState::Hydrating
-        } else {
-            TranscriptTailRecordWindowState::Unavailable
-        }
+        !self.projection_covers_persisted_tail() && self.window_load_is_pending()
     }
 
     fn scroll_anchor_for_projection_target(
@@ -4645,12 +3825,8 @@ impl TranscriptDocument {
     }
 
     fn current_block_id_for_content_anchor(&self, anchor: TranscriptContentAnchor) -> BlockId {
-        self.records
-            .sparse
-            .record(smelt_store::TranscriptRecordOffset::new(
-                anchor.record_index,
-            ))
-            .map(|record| record.block_id)
+        self.history()
+            .block_at_record(anchor.record_index)
             .unwrap_or(anchor.block_id)
     }
 
@@ -4671,16 +3847,7 @@ impl TranscriptDocument {
                 return Some(stable_anchor);
             }
         }
-        let block_id = self.current_block_id_for_content_anchor(anchor);
-        self.content
-            .projection
-            .row_anchor_for_block(
-                lua,
-                &mut self.content.transcript.history,
-                width,
-                block_id,
-                anchor.block_row_offset,
-            )
+        self.block_row_anchor_for_content_anchor(lua, width, anchor)
             .map(Into::into)
     }
 
@@ -4882,29 +4049,6 @@ impl TranscriptDocument {
         self.resolve_semantic_far_seek(lua, width, viewport_rows, scroll_top)
     }
 
-    fn persisted_tail_record_is_materialized(&self) -> bool {
-        let Some(total) = self.records.total_count() else {
-            return true;
-        };
-        if total == 0 {
-            return true;
-        }
-        if !self.records.projection_covers_persisted_tail() {
-            return false;
-        }
-        self.records
-            .sparse
-            .record(smelt_store::TranscriptRecordOffset::new(
-                total.saturating_sub(1),
-            ))
-            .is_some_and(|record| {
-                self.content
-                    .transcript
-                    .history
-                    .is_materialized(record.block_id)
-            })
-    }
-
     fn projected_viewport_reached_semantic_tail(
         &mut self,
         lua: &LuaRuntime,
@@ -4918,9 +4062,9 @@ impl TranscriptDocument {
         if rows.clamped_scroll.saturating_add(visible_rows) < rows.total_rows {
             return false;
         }
-        if self.records.total_count().is_some() {
+        if self.total_count().is_some() {
             let local_scroll = rows.clamped_scroll.saturating_sub(row_offset);
-            if !self.records.projection_covers_persisted_tail()
+            if !self.projection_covers_persisted_tail()
                 || local_scroll.saturating_add(visible_rows) < local_total_rows
             {
                 return false;
@@ -4969,15 +4113,11 @@ impl TranscriptDocument {
                 row_offset,
                 ..
             } => {
-                if self.records.total_count().is_some() {
-                    let range = self.record_window_range_around_center(
-                        width,
-                        record_index,
-                        viewport_rows,
-                        true,
-                    )?;
-                    let _ = self.activate_record_window_range(range);
-                }
+                let _ = self.activate_record_window_for(
+                    width,
+                    viewport_rows,
+                    WindowTarget::Holding(record_index),
+                );
                 self.row_for_anchor(
                     lua,
                     width,
@@ -5018,15 +4158,11 @@ impl TranscriptDocument {
     ) -> Option<RowIndex> {
         match anchor {
             TranscriptSearchAnchor::Content(node_anchor) => {
-                if self.records.total_count().is_some() {
-                    let range = self.record_window_range_around_center(
-                        width,
-                        node_anchor.record_index,
-                        viewport_rows,
-                        true,
-                    )?;
-                    let _ = self.activate_record_window_range(range);
-                }
+                let _ = self.activate_record_window_for(
+                    width,
+                    viewport_rows,
+                    WindowTarget::Holding(node_anchor.record_index),
+                );
                 let (hinted_row, prefer_projected_row) = match hint {
                     Some(TranscriptProjectionHint::SearchProjectedRow {
                         width: hint_width,
@@ -5086,41 +4222,25 @@ impl TranscriptDocument {
         anchor_record: usize,
         rows: isize,
     ) -> bool {
-        let Some(active) = self.records.active_range().cloned() else {
+        let Some(active) = self.active_range() else {
             return false;
         };
-        let Some(total) = self.records.total_count() else {
+        if self.total_count().is_none() {
             return false;
-        };
+        }
         if rows == 0 || anchor_record < active.start.get() || anchor_record >= active.end.get() {
             return false;
         }
-        let base_window_count = self.record_window_count(width, viewport_rows, total);
-        let window_count = base_window_count
-            .saturating_mul(TRANSCRIPT_ACTIVE_RECORD_WINDOW_MAX_MULTIPLIER)
-            .min(base_window_count.max(TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS))
-            .min(total);
-        let opposite_context = window_count.saturating_div(4).max(1);
-        let start = if rows < 0 {
-            anchor_record
-                .saturating_add(1)
-                .saturating_add(opposite_context)
-                .saturating_sub(window_count)
-        } else {
-            anchor_record.saturating_sub(opposite_context)
-        }
-        .min(total.saturating_sub(window_count));
-        let end = start.saturating_add(window_count).min(total);
-        let projection_range = smelt_store::TranscriptRecordOffset::new(start)
-            ..smelt_store::TranscriptRecordOffset::new(end);
-        let cache_range = if self.records.store_address().is_some()
-            && total > TRANSCRIPT_RECORD_WINDOW_MIN_RECORDS
-        {
-            self.records.sparse.cache_range_around(&projection_range)
-        } else {
-            projection_range.clone()
-        };
-        self.activate_record_projection_range(projection_range, cache_range)
+        // Three quarters of the window lie the way the delta moves.
+        let above = if rows < 0 { 3 } else { 1 };
+        self.activate_record_window_for(
+            width,
+            viewport_rows,
+            WindowTarget::Grown {
+                record: anchor_record,
+                above,
+            },
+        )
     }
 
     fn local_delta_needs_record_expansion(
@@ -5130,8 +4250,7 @@ impl TranscriptDocument {
         rows: isize,
         anchor_record: Option<usize>,
     ) -> bool {
-        let (Some(active), Some(total)) = (self.records.active_range(), self.records.total_count())
-        else {
+        let (Some(active), Some(total)) = (self.active_range(), self.total_count()) else {
             return false;
         };
         let active_start = active.start.get();
@@ -5339,7 +4458,7 @@ impl TranscriptDocument {
                         None,
                     );
                 }
-                if self.records.total_count().is_some() {
+                if self.total_count().is_some() {
                     let row_offset = self.row_offset(width);
                     if let Some((anchor, offset_rows)) = self
                         .content_anchor_at_or_after_row_with_offset(
@@ -5595,7 +4714,7 @@ impl TranscriptDocument {
                 };
                 // The window around the block is still loading: resolve once
                 // it lands, so the scroll is not clamped to the old window.
-                if reveal.block_id != *block_id || self.pending_hydration.record_is_pending() {
+                if reveal.block_id != *block_id || self.records.loads.is_pending() {
                     return (
                         smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                         None,
@@ -5743,7 +4862,7 @@ impl TranscriptDocument {
         )?;
         let local_rows = inner.rows();
         let target_top_anchor = inner.top_anchor();
-        if self.records.total_count().is_some() && rows != 0 {
+        if self.total_count().is_some() && rows != 0 {
             let target_anchor_record = target_top_anchor
                 .and_then(|anchor| anchor.block_id())
                 .and_then(|block_id| self.record_index_for_block_id(block_id));
@@ -5767,8 +4886,8 @@ impl TranscriptDocument {
                 .clamped_scroll
                 .saturating_add(RowIndex::from(viewport_rows.max(1)))
                 >= local_rows.total_rows
-            && self.records.projection_covers_persisted_tail();
-        if reaches_loaded_tail && !self.persisted_tail_record_is_materialized() {
+            && self.projection_covers_persisted_tail();
+        if reaches_loaded_tail && !self.projection_covers_persisted_tail() {
             return None;
         }
         let repin_at_semantic_tail = reaches_loaded_tail;
@@ -5808,10 +4927,9 @@ impl TranscriptDocument {
         &mut self,
         lua: &LuaRuntime,
         width: u16,
-        theme: &Theme,
         input: TranscriptViewportProjectionInput,
         viewport_rows: u16,
-    ) -> Result<TranscriptProjectionPlan, TranscriptProjectionHydrationError> {
+    ) -> Result<TranscriptProjectionPlan, TranscriptProjectionPending> {
         let _perf = smelt_perf::perf::begin("transcript:plan_viewport_projection");
         #[cfg(test)]
         {
@@ -5824,7 +4942,7 @@ impl TranscriptDocument {
         let active_record_range_before = deferred_projection
             .as_ref()
             .map(|pending| pending.active_record_range_before)
-            .unwrap_or_else(|| Self::trace_record_range(self.records.active_range()));
+            .unwrap_or_else(|| Self::trace_record_range(self.active_range()));
         let pending_intent = self.take_viewport_intent(input);
         let mut intent = pending_intent.intent;
         if let TranscriptScrollIntent::ResizeReflow { previous_width } = &intent {
@@ -5888,8 +5006,8 @@ impl TranscriptDocument {
                     top: TranscriptScrollAnchor::Content(anchor),
                     ..
                 })
-            ) if self.records.total_count().is_some()
-                && !self.records.active_range().is_some_and(|range| {
+            ) if self.total_count().is_some()
+                && !self.active_range().is_some_and(|range| {
                 range.start.get() <= anchor.record_index
                     && anchor.record_index < range.end.get()
             })
@@ -5922,8 +5040,7 @@ impl TranscriptDocument {
         let behavior = Self::intent_behavior(&intent);
         let semantic_far_seek =
             self.semantic_far_seek_for_intent(lua, width, viewport_rows, &intent);
-        let unresolved_far_seek_hydration =
-            matches!(semantic_far_seek, TranscriptFarSeekResolution::Hydrating);
+        let unresolved_far_seek = matches!(semantic_far_seek, TranscriptFarSeekResolution::Loading);
         let (scroll_target, cursor_target) = match semantic_far_seek {
             TranscriptFarSeekResolution::Resolved(far_seek) => (
                 smelt_view::transcript_buf::ScrollTarget::visible_stable_row_delta(
@@ -5933,18 +5050,17 @@ impl TranscriptDocument {
                 ),
                 None,
             ),
-            TranscriptFarSeekResolution::Hydrating | TranscriptFarSeekResolution::Unresolved => {
-                self.scroll_target_for_intent(
+            TranscriptFarSeekResolution::Loading | TranscriptFarSeekResolution::Unresolved => self
+                .scroll_target_for_intent(
                     lua,
                     width,
                     viewport_rows,
                     projection_fallback_scroll_top,
                     &intent,
                     pending_intent.hint,
-                )
-            }
+                ),
         };
-        let unresolved_command_hydration = matches!(
+        let unresolved_command_target = matches!(
             intent,
             TranscriptScrollIntent::ExactContentAnchor(_)
                 | TranscriptScrollIntent::RevealPosition { .. }
@@ -5956,16 +5072,16 @@ impl TranscriptDocument {
             smelt_view::transcript_buf::ScrollTarget::Visible(
                 smelt_view::transcript_buf::ScrollAnchor::Tail
             )
-        ) && self.hydration_is_pending();
-        let unresolved_local_delta_hydration = matches!(
+        ) && self.window_load_is_pending();
+        let unresolved_local_delta = matches!(
             intent,
             TranscriptScrollIntent::UserDelta { .. } | TranscriptScrollIntent::PageDelta { .. }
-        ) && self.pending_hydration.record_is_pending();
-        let unresolved_preserve_hydration = preserve_anchor_intent && self.hydration_is_pending();
-        if unresolved_command_hydration
-            || unresolved_local_delta_hydration
-            || unresolved_far_seek_hydration
-            || unresolved_preserve_hydration
+        ) && self.records.loads.is_pending();
+        let unresolved_preserve = preserve_anchor_intent && self.window_load_is_pending();
+        if unresolved_command_target
+            || unresolved_local_delta
+            || unresolved_far_seek
+            || unresolved_preserve
         {
             if self.viewport.state.pending_projection.is_none() {
                 self.viewport.state.pending_projection = deferred_projection.or_else(|| {
@@ -5978,16 +5094,16 @@ impl TranscriptDocument {
                     })
                 });
             }
-            let pending = if unresolved_command_hydration {
-                TranscriptProjectionHydrationPending::CommandTarget
-            } else if unresolved_local_delta_hydration {
-                TranscriptProjectionHydrationPending::LocalDelta
-            } else if unresolved_far_seek_hydration {
-                TranscriptProjectionHydrationPending::FarSeek
+            let pending = if unresolved_command_target {
+                TranscriptProjectionPending::CommandTarget
+            } else if unresolved_local_delta {
+                TranscriptProjectionPending::LocalDelta
+            } else if unresolved_far_seek {
+                TranscriptProjectionPending::FarSeek
             } else {
-                TranscriptProjectionHydrationPending::PreserveViewport
+                TranscriptProjectionPending::PreserveViewport
             };
-            return Err(TranscriptProjectionHydrationError::Pending(pending));
+            return Err(pending);
         }
         if self.scroll_trace_enabled() && !self.scroll_trace_has_pending_input() {
             self.set_next_scroll_trace_input(TranscriptScrollTraceRenderInput {
@@ -5999,10 +5115,9 @@ impl TranscriptDocument {
                 window_scroll_after_input: input.fallback_scroll_top,
             });
         }
-        let mut plan = match self.plan_sparse_projection_measured(
+        let mut plan = match self.plan_window_projection(
             lua,
             width,
-            theme,
             scroll_target,
             viewport_rows,
             TranscriptProjectionOptions {
@@ -6048,14 +5163,12 @@ impl TranscriptDocument {
         &mut self,
         lua: &LuaRuntime,
         width: u16,
-        theme: &Theme,
         scroll_target: smelt_view::transcript_buf::ScrollTarget,
         viewport_rows: u16,
-    ) -> Result<TranscriptProjectionPlan, TranscriptProjectionHydrationError> {
-        self.plan_sparse_projection_measured(
+    ) -> Result<TranscriptProjectionPlan, TranscriptProjectionPending> {
+        self.plan_window_projection(
             lua,
             width,
-            theme,
             scroll_target,
             viewport_rows,
             TranscriptProjectionOptions {
@@ -6064,17 +5177,16 @@ impl TranscriptDocument {
         )
     }
 
-    fn plan_sparse_projection_measured(
+    fn plan_window_projection(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
-        theme: &Theme,
         scroll_target: smelt_view::transcript_buf::ScrollTarget,
         viewport_rows: u16,
         options: TranscriptProjectionOptions,
-    ) -> Result<TranscriptProjectionPlan, TranscriptProjectionHydrationError> {
+    ) -> Result<TranscriptProjectionPlan, TranscriptProjectionPending> {
         self.sync_row_hints(width);
-        let _perf = smelt_perf::perf::begin("transcript:plan_sparse_projection");
+        let _perf = smelt_perf::perf::begin("transcript:plan_window_projection");
         let scroll_anchor = self.scroll_anchor_for_projection_target(scroll_target);
         match scroll_target {
             smelt_view::transcript_buf::ScrollTarget::Visible(
@@ -6086,6 +5198,9 @@ impl TranscriptDocument {
                     row,
                     viewport_rows,
                 );
+                if self.window_load_is_pending() {
+                    return Err(TranscriptProjectionPending::FarSeek);
+                }
             }
             smelt_view::transcript_buf::ScrollTarget::Visible(
                 smelt_view::transcript_buf::ScrollAnchor::StableRowDelta { .. },
@@ -6094,20 +5209,14 @@ impl TranscriptDocument {
                 smelt_view::transcript_buf::ScrollAnchor::Tail,
             ) => {
                 let _perf = smelt_perf::perf::begin("transcript:sparse:activate_tail_window");
-                match self.ensure_tail_record_window(width, viewport_rows) {
-                    TranscriptTailRecordWindowState::Hydrating => {
-                        return Err(TranscriptProjectionHydrationError::Pending(
-                            TranscriptProjectionHydrationPending::TailRecordWindow,
-                        ));
-                    }
-                    TranscriptTailRecordWindowState::Ready
-                    | TranscriptTailRecordWindowState::Unavailable => {}
+                if self.ensure_tail_record_window(width, viewport_rows) {
+                    return Err(TranscriptProjectionPending::TailRecordWindow);
                 }
             }
         }
         let mut row_offset = self.row_offset(width);
         let viewport_row_count = RowIndex::from(viewport_rows.max(1));
-        let projection_covers_persisted_tail = self.records.projection_covers_persisted_tail();
+        let projection_covers_persisted_tail = self.projection_covers_persisted_tail();
         let requested_scroll = match scroll_target {
             smelt_view::transcript_buf::ScrollTarget::Visible(
                 smelt_view::transcript_buf::ScrollAnchor::ExactRow(row),
@@ -6134,18 +5243,13 @@ impl TranscriptDocument {
                 smelt_view::transcript_buf::ScrollAnchor::Tail,
             ) => smelt_view::transcript_buf::ScrollTarget::visible_tail(),
         };
-        let (hydration_ids, hydration_plan) = {
-            let _perf = smelt_perf::perf::begin("transcript:hydration:plan_ids");
-            self.content.projection.projection_hydration_ids(
-                lua,
-                &mut self.content.transcript.history,
-                width,
-                theme,
-                local_target,
-                viewport_rows,
-            )
-        };
-        let mut inner = self.hydrate_projection_plan(lua, theme, hydration_ids, hydration_plan)?;
+        let mut inner = self.content.projection.plan_projection(
+            lua,
+            &mut self.content.transcript.history,
+            width,
+            local_target,
+            viewport_rows,
+        );
         let mut loaded_rows = inner.total_rows();
         if loaded_rows < viewport_row_count && self.observe_underfilled_window(width) {
             row_offset = self.row_offset(width);
@@ -6173,23 +5277,13 @@ impl TranscriptDocument {
                 )
             );
             if !planned_as_tail && options.repin_at_semantic_tail {
-                let (tail_hydration_ids, tail_hydration_plan) = {
-                    let _perf = smelt_perf::perf::begin("transcript:hydration:plan_ids");
-                    self.content.projection.projection_hydration_ids(
-                        lua,
-                        &mut self.content.transcript.history,
-                        width,
-                        theme,
-                        smelt_view::transcript_buf::ScrollTarget::visible_tail(),
-                        viewport_rows,
-                    )
-                };
-                inner = self.hydrate_projection_plan(
+                inner = self.content.projection.plan_projection(
                     lua,
-                    theme,
-                    tail_hydration_ids,
-                    tail_hydration_plan,
-                )?;
+                    &mut self.content.transcript.history,
+                    width,
+                    smelt_view::transcript_buf::ScrollTarget::visible_tail(),
+                    viewport_rows,
+                );
                 loaded_rows = inner.total_rows();
                 total_rows = self.scrollbar_total_rows(width, loaded_rows);
             }
@@ -6351,15 +5445,17 @@ impl TranscriptDocument {
             )
             .map(|(anchor, _)| anchor.into());
         let active_record_range = self
-            .records
             .active_range()
             .map(|range| (range.start.get(), range.end.get()));
+        self.sync_extent();
+        let extent_generation = self.extent.generation();
         self.viewport.state.exact_viewport = Some(TranscriptExactViewport {
             tape: exact_tape,
             width,
             row_offset,
             global_total_rows: rows.total_rows,
             active_record_range,
+            extent_generation,
         });
         let (first_row, anchors) = self.content.projection.materialized_row_anchors();
         self.viewport.state.presented_rows = TranscriptPresentedRows {
@@ -6431,15 +5527,6 @@ impl TranscriptDocument {
         }
         let local_start = start.saturating_sub(row_offset);
         let local_end = end.saturating_sub(row_offset).min(loaded_rows);
-        let hydration_ids = self.content.projection.row_range_hydration_ids(
-            lua,
-            &mut self.content.transcript.history,
-            width,
-            local_start..local_end,
-        );
-        if !self.pin_operation_blocks(&hydration_ids) {
-            return DisplayRows { rows };
-        }
         let mut loaded = self.content.projection.display_rows_for_range(
             lua,
             &mut self.content.transcript.history,
@@ -6447,7 +5534,6 @@ impl TranscriptDocument {
             theme,
             local_start..local_end,
         );
-        self.unpin_operation_blocks(&hydration_ids);
         rows.append(&mut loaded.rows);
         if end > loaded_end {
             rows.extend(inert_sparse_gap_rows(end.saturating_sub(loaded_end)));
@@ -6563,31 +5649,33 @@ impl TranscriptDocument {
             .map(|row| row.saturating_add(row_offset))
     }
 
-    pub(super) fn position_anchor(
+    /// `position` with the content there, to find it again once rows move.
+    pub(super) fn mark_position(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
         position: crate::smelt_edit::DocPosition,
-    ) -> TranscriptPositionAnchor {
-        TranscriptPositionAnchor {
-            anchor: self.node_anchor_at_row(lua, width, position.row),
-            position,
+    ) -> PositionMark {
+        PositionMark {
+            shown: position,
+            at: self.content_position(lua, width, position),
         }
     }
 
-    pub(super) fn resolve_position_anchor(
+    /// Where the content of `mark` is now; where it was shown when it has
+    /// no content.
+    pub(super) fn position_of_mark(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
-        anchor: TranscriptPositionAnchor,
+        mark: PositionMark,
     ) -> crate::smelt_edit::DocPosition {
-        let row = anchor
-            .anchor
-            .and_then(|anchor| self.row_for_node_anchor(lua, width, 20, anchor))
-            .unwrap_or(anchor.position.row);
+        let Some(at) = mark.at else {
+            return mark.shown;
+        };
         crate::smelt_edit::DocPosition {
-            row,
-            byte_col: anchor.position.byte_col,
+            row: self.content_row(lua, width, at),
+            byte_col: mark.shown.byte_col,
         }
     }
 
@@ -6614,18 +5702,12 @@ impl TranscriptDocument {
         anchor: TranscriptSearchRangeAnchor,
     ) -> TranscriptSearchMatch {
         if let TranscriptSearchAnchor::Content(target) = anchor.anchor {
-            if self.records.total_count().is_some()
-                && !self
-                    .content
-                    .transcript
-                    .history
-                    .is_materialized(target.block_id)
-            {
-                if let Some(range) =
-                    self.record_window_range_around_center(width, target.record_index, 20, true)
-                {
-                    let _ = self.activate_record_window_range(range);
-                }
+            if !self.content.transcript.history.contains(target.block_id) {
+                let _ = self.activate_record_window_for(
+                    width,
+                    20,
+                    WindowTarget::Holding(target.record_index),
+                );
             }
             let layout = self.materialize_exact_loaded_search_layout_for_blocks(
                 lua,
@@ -6721,14 +5803,9 @@ impl TranscriptDocument {
     ) -> bool {
         let _perf = smelt_perf::perf::begin("transcript:fold_all");
         self.prepare_layout(lua, width);
-        let changed = self
-            .content
+        self.content
             .projection
-            .fold_all(&self.content.transcript.history, action);
-        if changed {
-            self.extent.forget_layout();
-        }
-        changed
+            .fold_all(&self.content.transcript.history, action)
     }
 
     pub(crate) fn fold_block_kind(
@@ -6739,17 +5816,272 @@ impl TranscriptDocument {
         action: smelt_view::transcript_buf::FoldAction,
     ) -> bool {
         self.prepare_layout(lua, width);
-        let changed =
-            self.content
-                .projection
-                .fold_block_kind(&self.content.transcript.history, kind, action);
-        if changed {
-            self.extent.forget_layout();
-        }
-        changed
+        self.content
+            .projection
+            .fold_block_kind(&self.content.transcript.history, kind, action)
     }
 
-    pub(crate) fn copy_exact_loaded_range(
+    /// Copies `range`. A range reaching past the loaded window is copied one
+    /// window of records at a time, then the window is put back.
+    pub(crate) fn copy_range(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        theme: &Theme,
+        range: crate::smelt_edit::DocRange,
+    ) -> Option<crate::smelt_edit::CopyOutput> {
+        let row_offset = self.row_offset(width);
+        let loaded_rows = self.content.projection.estimated_total_rows(
+            lua,
+            &mut self.content.transcript.history,
+            width,
+        );
+        let loaded = row_offset..row_offset.saturating_add(loaded_rows);
+        if loaded.contains(&range.start.row) && range.end.row < loaded.end {
+            return Some(self.copy_loaded_range(lua, width, theme, range));
+        }
+        self.copy_across_windows(lua, width, theme, range)
+            .map(crate::smelt_edit::CopyOutput::same)
+    }
+
+    /// Copies `range` window by window, then puts the window back. `None`
+    /// when the records cannot be read now.
+    fn copy_across_windows(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        theme: &Theme,
+        range: crate::smelt_edit::DocRange,
+    ) -> Option<String> {
+        let _perf = smelt_perf::perf::begin("transcript:copy_across_windows");
+        let original = self.active_range()?;
+        self.content.transcript.history.stored_layout()?;
+        let start = self.content_position(lua, width, range.start)?;
+        let end = self.content_position(lua, width, range.end)?;
+        let copied = self.copy_windows(lua, width, theme, start, end);
+        self.show_records(original);
+        copied
+    }
+
+    /// Copies from `start` to `end`, one window of records at a time. Each
+    /// window starts at the node the window before it did not finish, so no
+    /// node is cut.
+    fn copy_windows(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        theme: &Theme,
+        start: ContentPosition,
+        end: ContentPosition,
+    ) -> Option<String> {
+        let total = self.total_count()?;
+        let mut copied = smelt_buffer::coords::CopyRangeAccumulator::new(0, RowIndex::MAX);
+        let mut from = start;
+        let mut row_base: RowIndex = 0;
+        loop {
+            if !self.show_records_from(from.record) {
+                return None;
+            }
+            let history = &mut self.content.transcript.history;
+            self.content
+                .projection
+                .measure_all_nodes(lua, history, width);
+            let first = self.loaded_row_of(lua, width, from)?;
+            let window_end = self.active_range()?.end.get();
+            let (last, next) = if end.record < window_end {
+                let row = self.loaded_row_of(lua, width, end)?;
+                (
+                    crate::smelt_edit::DocPosition {
+                        row,
+                        byte_col: end.byte_col,
+                    },
+                    None,
+                )
+            } else {
+                let next = self.unfinished_node_record(from.record, window_end);
+                let next_row = if next < window_end {
+                    self.loaded_row_of(lua, width, ContentPosition::record_start(next))?
+                } else {
+                    let history = &mut self.content.transcript.history;
+                    self.content
+                        .projection
+                        .estimated_total_rows(lua, history, width)
+                };
+                let last = crate::smelt_edit::DocPosition {
+                    row: next_row.saturating_sub(1),
+                    byte_col: usize::MAX,
+                };
+                (last, (next < total).then_some(next))
+            };
+            let local = crate::smelt_edit::DocRange {
+                start: crate::smelt_edit::DocPosition {
+                    row: first,
+                    byte_col: from.byte_col,
+                },
+                end: last,
+            };
+            self.content.projection.copy_rows_into(
+                lua,
+                &mut self.content.transcript.history,
+                width,
+                theme,
+                local,
+                row_base,
+                &mut copied,
+            );
+            let Some(next) = next else {
+                return Some(copied.finish());
+            };
+            row_base = row_base.saturating_add(last.row.saturating_sub(first) + 1);
+            from = ContentPosition::record_start(next);
+        }
+    }
+
+    /// Where `position` is by content, which outlives window moves and
+    /// rows measured above it.
+    fn content_position(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        position: crate::smelt_edit::DocPosition,
+    ) -> Option<ContentPosition> {
+        let anchor = self
+            .exact_loaded_row_for_virtual_content_row(lua, width, position.row)
+            .and_then(|_| self.node_anchor_at_row(lua, width, position.row));
+        let (record, row_in_record) = match self.record_at_row(width, position.row) {
+            Some(at) => at,
+            None => (anchor?.record_index, 0),
+        };
+        Some(ContentPosition {
+            record: anchor.map_or(record, |anchor| anchor.record_index),
+            anchor,
+            row_in_record,
+            byte_col: position.byte_col,
+        })
+    }
+
+    /// The transcript row of `position` now: exact while its record is
+    /// loaded, else from the extent. Loads nothing.
+    fn content_row(&mut self, lua: &LuaRuntime, width: u16, position: ContentPosition) -> RowIndex {
+        let loaded = self
+            .active_range()
+            .is_none_or(|active| (active.start.get()..active.end.get()).contains(&position.record));
+        if let Some(row) = loaded
+            .then(|| self.loaded_row_of(lua, width, position))
+            .flatten()
+        {
+            return row.saturating_add(self.row_offset(width));
+        }
+        self.rows_before_record(width, position.record)
+            .saturating_add(position.row_in_record)
+    }
+
+    /// The loaded row of `position`, once its record is in the window.
+    fn loaded_row_of(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        end: ContentPosition,
+    ) -> Option<RowIndex> {
+        if let Some(anchor) = end.anchor {
+            if let Some(row) = self.row_for_node_anchor_with_offset(lua, width, anchor, 0) {
+                return Some(row);
+            }
+        }
+        let history = &mut self.content.transcript.history;
+        let block = history.block_at_record(end.record)?;
+        let anchor = self.content.projection.row_anchor_for_block_node_row(
+            lua,
+            history,
+            width,
+            block,
+            end.row_in_record,
+        )?;
+        self.content
+            .projection
+            .row_for_anchor(lua, history, width, anchor)
+    }
+
+    /// The record the last node of a window from `start` to `end` begins
+    /// at, when that node may go on past `end`; else `end`.
+    fn unfinished_node_record(&self, start: usize, end: usize) -> usize {
+        if Some(end) == self.total_count() {
+            return end;
+        }
+        let projection = &self.content.projection;
+        projection
+            .last_node_id()
+            .and_then(|id| {
+                projection.representative_block_id_for_row_anchor(TranscriptRowAnchor {
+                    id,
+                    row_offset: 0,
+                })
+            })
+            .and_then(|block| self.record_index_for_block_id(block))
+            .filter(|record| (start + 1..end).contains(record))
+            .unwrap_or(end)
+    }
+
+    /// Makes the records from `start` that fit the record window budget the
+    /// window now.
+    fn show_records_from(&mut self, start: usize) -> bool {
+        let Some(total) = self.total_count().filter(|total| start < *total) else {
+            return false;
+        };
+        let budget = self.memory_budget.record_window;
+        let (mut end, mut used) = (start, 0usize);
+        'grow: while end < total {
+            let step_end = end
+                .saturating_add(TRANSCRIPT_RECORD_WINDOW_READ_STEP)
+                .min(total);
+            for bytes in self.record_bytes(end..step_end) {
+                if end > start && used.saturating_add(bytes) > budget {
+                    break 'grow;
+                }
+                used = used.saturating_add(bytes);
+                end += 1;
+            }
+        }
+        self.show_records(
+            smelt_store::TranscriptRecordOffset::new(start)
+                ..smelt_store::TranscriptRecordOffset::new(end),
+        )
+    }
+
+    /// Makes `range` the window now, reading the records that are not
+    /// resident from the store.
+    fn show_records(&mut self, range: Range<smelt_store::TranscriptRecordOffset>) -> bool {
+        if self.active_range().as_ref() == Some(&range) {
+            return true;
+        }
+        let (start, end) = (range.start.get(), range.end.get());
+        let history = &self.content.transcript.history;
+        if history.records_resident(start.saturating_sub(1)..end) {
+            self.install_window(start..end, Vec::new(), None);
+            return true;
+        }
+        if history.stored_layout().is_none() {
+            return false;
+        }
+        let Some(total) = self.total_count() else {
+            return false;
+        };
+        let Some(window) = self
+            .store_cache
+            .read_record_slice(
+                self.records.store_address.as_ref(),
+                (start..end).into(),
+                total,
+            )
+            .and_then(LoadedRecordWindow::from_slice)
+        else {
+            return false;
+        };
+        self.install_window(start..end, window.records, window.above);
+        true
+    }
+
+    fn copy_loaded_range(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
@@ -6778,65 +6110,13 @@ impl TranscriptDocument {
         {
             return crate::smelt_edit::CopyOutput::default();
         }
-        let hydration_ids = self.content.projection.row_range_hydration_ids(
-            lua,
-            &mut self.content.transcript.history,
-            width,
-            local_range.start.row..local_range.end.row.saturating_add(1),
-        );
-        if !self.pin_operation_blocks(&hydration_ids) {
-            return crate::smelt_edit::CopyOutput::default();
-        }
-        let copied = self.content.projection.copy_range(
+        self.content.projection.copy_range(
             lua,
             &mut self.content.transcript.history,
             width,
             theme,
             local_range,
-        );
-        self.unpin_operation_blocks(&hydration_ids);
-        copied
-    }
-
-    pub(crate) fn record_save_bounds(
-        &self,
-        dirty_history_from: Option<usize>,
-    ) -> Option<TranscriptRecordSaveBounds> {
-        let history = self.history();
-        let history_order_dirty = dirty_history_from
-            .and_then(|idx| history.first_block_index_for_history_origin_at_or_after(idx));
-        let order_start = match (history.record_dirty_from(), history_order_dirty) {
-            (Some(record), Some(history)) => Some(record.min(history)),
-            (dirty, None) | (None, dirty) => dirty,
-        }?;
-        Some(self.records.save_bounds(history, order_start))
-    }
-
-    pub(crate) fn record_save_bounds_at_or_before(
-        &self,
-        dirty_history_from: Option<usize>,
-        base_record_count: usize,
-    ) -> Result<Option<TranscriptRecordSaveBounds>, RecordSaveBoundsError> {
-        let Some(mut bounds) = self.record_save_bounds(dirty_history_from) else {
-            return Ok(None);
-        };
-        if bounds.record_start_idx > base_record_count {
-            let record_base_idx = self.records.projection_start;
-            if record_base_idx > base_record_count {
-                return Err(RecordSaveBoundsError::Invalid(format!(
-                    "loaded transcript starts at record {record_base_idx}, beyond persisted length {base_record_count}"
-                )));
-            }
-            bounds.order_start = 0;
-            bounds.record_start_idx = record_base_idx;
-        }
-        if self
-            .records
-            .save_spans_detached_gap(self.history(), bounds.order_start)
-        {
-            return Err(RecordSaveBoundsError::DetachedTail);
-        }
-        Ok(Some(bounds))
+        )
     }
 
     pub(crate) fn history(&self) -> &BlockHistory {
@@ -6850,7 +6130,11 @@ impl TranscriptDocument {
     pub(crate) fn clear(&mut self) {
         self.content.transcript.history.clear();
         let transcript = std::mem::take(&mut self.content.transcript);
+        // The cleared history keeps its record changes: its captures in
+        // flight still apply to it.
+        let record_epoch = self.record_epoch;
         self.replace_transcript(transcript);
+        self.record_epoch = record_epoch;
     }
 
     pub(crate) fn projection_generation(&self) -> u64 {
@@ -6873,21 +6157,17 @@ impl TranscriptDocument {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.content.transcript.history.is_empty()
-            && self
-                .records
-                .sparse
-                .total_count()
-                .is_none_or(|total_count| total_count == 0)
+        let history = &self.content.transcript.history;
+        history.window().is_empty() && history.record_count() == 0
     }
 
     pub(crate) fn has_unloaded_records_before_block(&self, block_idx: usize) -> bool {
-        block_idx == 0 && self.records.projection_start > 0
+        block_idx == 0 && self.content.transcript.history.window_start() > 0
     }
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn record_total_count(&self) -> Option<usize> {
-        self.records.total_count()
+        self.total_count()
     }
 
     #[cfg(test)]
@@ -6895,43 +6175,9 @@ impl TranscriptDocument {
         self.observe_spans(width, [(record..record + 1, rows)], record);
     }
 
-    #[cfg(test)]
-    fn loaded_record_count(&self) -> usize {
-        self.records.sparse.loaded_record_count()
-    }
-
-    #[cfg(test)]
-    fn loaded_record_ranges(&self) -> &[Range<smelt_store::TranscriptRecordOffset>] {
-        self.records.sparse.loaded_ranges()
-    }
-
-    #[cfg(test)]
-    fn record_range_state(&self, range: Range<usize>) -> RecordRangeState {
-        let Some(total_count) = self.records.total_count() else {
-            return RecordRangeState::Unavailable;
-        };
-        let start = range.start.min(total_count);
-        let end = range.end.min(total_count);
-        if start >= end {
-            return RecordRangeState::Loaded;
-        }
-        let start = smelt_store::TranscriptRecordOffset::new(start);
-        let end = smelt_store::TranscriptRecordOffset::new(end);
-        if self
-            .records
-            .sparse
-            .loaded_ranges()
-            .iter()
-            .any(|loaded| loaded.start <= start && loaded.end >= end)
-        {
-            RecordRangeState::Loaded
-        } else {
-            RecordRangeState::Missing
-        }
-    }
-
-    pub(crate) fn push(&mut self, block: Block) {
-        self.content.transcript.push(block);
+    /// Appends `block` at the end of the transcript and returns its id.
+    pub(crate) fn push(&mut self, block: Block) -> Option<BlockId> {
+        self.content.transcript.push(block)
     }
 
     pub(crate) fn push_tool_call(
@@ -6950,8 +6196,8 @@ impl TranscriptDocument {
         &mut self,
         block: Block,
         origin: smelt_transcript::transcript_model::BlockOrigin,
-    ) {
-        self.content.transcript.push_with_origin(block, origin);
+    ) -> Option<BlockId> {
+        self.content.transcript.push_with_origin(block, origin)
     }
 
     pub(crate) fn set_compaction_preview(&mut self, summary: String) -> Option<BlockId> {
@@ -6982,40 +6228,35 @@ impl TranscriptDocument {
         self.content.compaction_preview_id
     }
 
-    pub(crate) fn insert_checkpoint_marker_at(
+    /// Inserts a checkpoint marker as record `record`, resident or not.
+    pub(crate) fn insert_checkpoint_marker_at_record(
         &mut self,
-        block_index: usize,
+        record: usize,
         history_index: usize,
         block: Block,
     ) {
         self.content
             .transcript
-            .insert_checkpoint_marker_at(block_index, history_index, block);
+            .insert_checkpoint_marker_at_record(record, history_index, block);
     }
 
-    pub(crate) fn remove_unoriginated_at(&mut self, block_index: usize) -> Option<Block> {
-        self.content.transcript.remove_unoriginated_at(block_index)
+    /// Removes the resident block `id` and its record. Returns whether it was resident.
+    pub(crate) fn remove_block(&mut self, id: BlockId) -> bool {
+        self.content.transcript.remove_block(id)
     }
 
     pub(crate) fn drain_finished_blocks(&mut self) -> Vec<BlockId> {
         self.content.transcript.drain_finished_blocks()
     }
 
-    pub(crate) fn truncate_to(&mut self, block_idx: usize) {
-        let history = &self.content.transcript.history;
-        if block_idx >= history.len() {
+    /// Removes the records from `len` on, resident or not, and the blocks
+    /// never saved after the last one kept.
+    pub(crate) fn truncate_records(&mut self, len: usize) {
+        if len >= self.content.transcript.history.record_count() {
             return;
         }
-        let record_len = self
-            .records
-            .total_count()
-            .map(|_| self.records.record_index_for_order(history, block_idx));
-        self.content.transcript.truncate_to(block_idx);
-        self.invalidate_hydration_requests();
-        if let Some(record_len) = record_len {
-            self.records.truncate(record_len);
-            self.extent.invalidate_from(record_len);
-        }
+        self.content.transcript.truncate_records(len);
+        self.invalidate_window_loads();
     }
 }
 
@@ -7052,7 +6293,9 @@ pub(crate) fn seed_test_transcript_rows_for(
     let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
     session.id = session_id.into();
     let mut commit = smelt_core::session::full_commit(&session).unwrap();
-    commit.transcript = Some(smelt_store::TranscriptRecordSuffix { start: 0, records });
+    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+        0, records,
+    ));
     let store = smelt_store::Store::new(root);
     store
         .writer(session_id)
@@ -7069,279 +6312,38 @@ mod document_tests {
         TranscriptProjectionTargetTrace, TranscriptRecordTraceRange, TranscriptScrollIntent,
         TranscriptScrollTraceRenderInput, TranscriptTraceAnchor,
     };
-    use smelt_transcript::transcript_model::{
-        block_retained_bytes, ToolState, TranscriptBlockRecord,
-    };
+    use smelt_transcript::transcript_model::{ToolState, TranscriptBlockRecord};
 
-    fn stored_count(document: &TranscriptDocument) -> usize {
-        document
-            .history()
-            .order
-            .iter()
-            .filter(|id| document.history().stored_ref(**id).is_some())
-            .count()
-    }
-
-    fn hydrate_ids(document: &mut TranscriptDocument, ids: &[BlockId]) {
-        if document.ensure_hydrated_ids(ids) {
-            return;
-        }
-        assert!(document.service_pending_hydration_for_test());
-        assert!(document.ensure_hydrated_ids(ids));
-    }
-
-    fn pin_blocks_after_hydration(document: &mut TranscriptDocument, ids: &[BlockId]) {
-        if document.pin_operation_blocks(ids) {
-            return;
-        }
-        document.hydration.pin_operation(ids);
-        assert!(document.service_pending_hydration_for_test());
-        assert!(ids.iter().all(|id| document.history().is_materialized(*id)));
-    }
-
-    fn plan_projection_after_hydration(
+    fn plan_projection_after_loads(
         document: &mut TranscriptDocument,
         lua: &LuaRuntime,
         width: u16,
-        theme: &Theme,
         scroll_target: smelt_view::transcript_buf::ScrollTarget,
         viewport_rows: u16,
     ) -> TranscriptProjectionPlan {
         for _ in 0..4 {
-            match document.plan_projection_measured(lua, width, theme, scroll_target, viewport_rows)
-            {
+            match document.plan_projection_measured(lua, width, scroll_target, viewport_rows) {
                 Ok(plan) => return plan,
-                Err(_) => assert!(document.service_pending_hydration_for_test()),
+                Err(_) => assert!(document.service_pending_window_load_for_test()),
             }
         }
-        panic!("projection did not converge after hydration")
+        panic!("projection did not converge after window loads")
     }
 
-    fn plan_viewport_after_hydration(
+    fn plan_viewport_after_loads(
         document: &mut TranscriptDocument,
         lua: &LuaRuntime,
         width: u16,
-        theme: &Theme,
         input: TranscriptViewportProjectionInput,
         viewport_rows: u16,
     ) -> TranscriptProjectionPlan {
         for _ in 0..4 {
-            match document.plan_viewport_projection_measured(
-                lua,
-                width,
-                theme,
-                input,
-                viewport_rows,
-            ) {
+            match document.plan_viewport_projection_measured(lua, width, input, viewport_rows) {
                 Ok(plan) => return plan,
-                Err(_) => assert!(document.service_pending_hydration_for_test()),
+                Err(_) => assert!(document.service_pending_window_load_for_test()),
             }
         }
-        panic!("viewport projection did not converge after hydration")
-    }
-
-    fn comparable_record_rows(
-        records: Vec<smelt_core::TranscriptBlockRecordWithId>,
-    ) -> Vec<(u64, String)> {
-        records
-            .into_iter()
-            .map(|record| {
-                (
-                    record.block_id.get(),
-                    serde_json::to_string(&record.record).expect("serialize record"),
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn record_window_lru_respects_recent_access_and_active_pins() {
-        let records = transcript_records(4);
-        let first = LoadedRecordWindow {
-            start: smelt_store::TranscriptRecordOffset::new(0),
-            total_count: 4,
-            records: records_with_ids(&records[0..2], 0),
-        };
-        let second = LoadedRecordWindow {
-            start: smelt_store::TranscriptRecordOffset::new(2),
-            total_count: 4,
-            records: records_with_ids(&records[2..4], 2),
-        };
-        let mut cache = SparseTranscriptRecords::default();
-        assert!(cache.merge(&first));
-        assert!(cache.merge(&second));
-        let zero = smelt_store::TranscriptRecordOffset::new(0);
-        let two = smelt_store::TranscriptRecordOffset::new(2);
-        cache.touch_range(&(zero..smelt_store::TranscriptRecordOffset::new(1)));
-        let budget = cache.records[&zero]
-            .stored
-            .retained_bytes()
-            .saturating_add(cache.records[&two].stored.retained_bytes());
-
-        cache.enforce_byte_budget(&(two..smelt_store::TranscriptRecordOffset::new(3)), budget);
-
-        assert_eq!(cache.records.len(), 2);
-        assert!(cache.records.contains_key(&zero));
-        assert!(cache.records.contains_key(&two));
-        assert_eq!(cache.retained_bytes(), budget);
-    }
-
-    #[test]
-    fn sqlite_hydration_reads_only_requested_record_ranges() {
-        let records = transcript_records(4);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            0..4,
-            Some(store_address.clone()),
-        ));
-        document.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: usize::MAX,
-            ..Default::default()
-        });
-        let ids = document.history().order.clone();
-
-        hydrate_ids(&mut document, &[ids[0], ids[2]]);
-        let first = document.memory_snapshot();
-        assert_eq!(first.hydration_reads, 2);
-        assert_eq!(first.hydration_ranges, 2);
-        assert!(
-            matches!(document.history().block(ids[0]), Some(Block::Text { content }) if content == "block 0")
-        );
-        assert!(
-            matches!(document.history().block(ids[2]), Some(Block::Text { content }) if content == "block 2")
-        );
-
-        assert!(document.ensure_hydrated_ids(&[ids[0], ids[2]]));
-        let second = document.memory_snapshot();
-        assert_eq!(second.hydration_reads, first.hydration_reads);
-        assert_eq!(second.hydration_ranges, first.hydration_ranges);
-    }
-
-    #[test]
-    fn hydration_install_requests_redraw_only_for_visible_payload() {
-        let lua = LuaRuntime::new();
-        let theme = Theme::default();
-        let mut source = fixed_transcript(40);
-        let records = source.history.block_records();
-        let first_id = source.history.order[0];
-        let last_id = *source.history.order.last().expect("last block");
-        let first_stored = source
-            .history
-            .stored_ref_for_materialized(first_id, 0)
-            .expect("first stored block reference");
-        let last_stored = source
-            .history
-            .stored_ref_for_materialized(last_id, 39)
-            .expect("last stored block reference");
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        source.history.clear_record_dirty();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.set_store_address(Some(store_address));
-        let mut buf = Buffer::new(crate::smelt_edit::BufId(771), Default::default());
-        let plan = plan_projection_after_hydration(
-            &mut document,
-            &lua,
-            80,
-            &theme,
-            smelt_view::transcript_buf::ScrollTarget::visible_tail(),
-            5,
-        );
-        document.project_applied_viewport(&lua, &mut buf, &theme, plan);
-        assert!(
-            document
-                .history_mut()
-                .dematerialize_live(first_id, first_stored)
-                > 0
-        );
-
-        assert!(!document.ensure_hydrated_ids(&[first_id]));
-        let request = document
-            .take_pending_hydration_request()
-            .expect("off-viewport hydration request");
-        let result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(request)
-                .expect("off-viewport hydration result");
-
-        assert!(
-            !document.install_hydration_result(result),
-            "off-viewport hydration must not request a redraw"
-        );
-        assert!(document.history().is_materialized(first_id));
-
-        assert!(
-            document
-                .history_mut()
-                .dematerialize_live(last_id, last_stored)
-                > 0
-        );
-        assert!(!document.ensure_hydrated_ids(&[last_id]));
-        let request = document
-            .take_pending_hydration_request()
-            .expect("visible hydration request");
-        let result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(request)
-                .expect("visible hydration result");
-        assert!(
-            document.install_hydration_result(result),
-            "visible hydration must request one redraw"
-        );
-        assert!(document.history().is_materialized(last_id));
-    }
-
-    #[test]
-    fn deferred_hydration_merges_adjacent_windows_and_reuses_one_reader() {
-        let records = transcript_records(300);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            0..4,
-            Some(store_address),
-        ));
-        assert_eq!(document.store_cache.open_attempt_count, 1);
-        assert_eq!(document.retained_store_reader_count_for_harness(), 1);
-        assert_eq!(document.store_payload_read_count_for_harness(), 0);
-
-        assert!(!document.activate_record_window_range(
-            smelt_store::TranscriptRecordOffset::new(100)
-                ..smelt_store::TranscriptRecordOffset::new(110),
-        ));
-        assert!(!document.activate_record_window_range(
-            smelt_store::TranscriptRecordOffset::new(110)
-                ..smelt_store::TranscriptRecordOffset::new(120),
-        ));
-        let request = document
-            .take_pending_hydration_request()
-            .expect("pending merged hydration");
-        let pending = request.record.as_ref().expect("pending record hydration");
-        assert_eq!(pending.cache_ranges.len(), 1);
-        assert_eq!(pending.cache_ranges[0].start.get(), 100);
-        assert_eq!(pending.cache_ranges[0].end.get(), 120);
-        let projection_range = smelt_store::TranscriptRecordOffset::new(110)
-            ..smelt_store::TranscriptRecordOffset::new(120);
-        assert!(!document.records.sparse.range_is_loaded(&projection_range));
-        assert_eq!(
-            document.store_payload_read_count_for_harness(),
-            0,
-            "viewport planning must not read transcript payloads"
-        );
-
-        let result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(request)
-                .expect("background hydration result");
-        assert!(document.install_hydration_result(result));
-        assert_eq!(document.store_cache.open_attempt_count, 1);
-        assert_eq!(document.store_payload_read_count_for_harness(), 0);
-        let merged_range = smelt_store::TranscriptRecordOffset::new(100)
-            ..smelt_store::TranscriptRecordOffset::new(120);
-        assert!(document.records.sparse.range_is_loaded(&merged_range));
-        assert_eq!(document.records.active_range(), Some(&projection_range));
+        panic!("viewport projection did not converge after window loads")
     }
 
     #[test]
@@ -7369,214 +6371,7 @@ mod document_tests {
     }
 
     #[test]
-    fn active_full_document_hydrates_stored_block_without_sparse_extent() {
-        let mut source = fixed_transcript(3);
-        let records = source.history.block_records();
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        source.history.clear_record_dirty();
-        let first_id = source.history.order[0];
-        let stored = source
-            .history
-            .stored_ref_for_materialized(first_id, 0)
-            .unwrap();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.set_store_address(Some(store_address));
-
-        assert_eq!(document.records.total_count(), None);
-        assert_eq!(document.compacted_record_len, 0);
-        assert!(document.history_mut().dematerialize_live(first_id, stored) > 0);
-        assert_eq!(document.history().persisted_block_count(), records.len());
-        hydrate_ids(&mut document, &[first_id]);
-        assert!(
-            matches!(document.history().block(first_id), Some(Block::Text { content }) if content == "block 0")
-        );
-    }
-
-    #[test]
-    fn hydration_finishing_after_truncation_does_not_restore_the_block() {
-        let mut source = fixed_transcript(3);
-        let records = source.history.block_records();
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        source.history.clear_record_dirty();
-        let last_id = source.history.order[2];
-        let stored = source
-            .history
-            .stored_ref_for_materialized(last_id, 2)
-            .unwrap();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.set_store_address(Some(store_address));
-        assert!(document.history_mut().dematerialize_live(last_id, stored) > 0);
-        assert!(!document.ensure_hydrated_ids(&[last_id]));
-        let request = document.take_pending_hydration_request().unwrap();
-
-        document.truncate_to(1);
-        let result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(request)
-                .unwrap();
-        document.install_hydration_result(result);
-
-        assert_eq!(document.history().order.len(), 1);
-        assert!(document.history().block(last_id).is_none());
-    }
-
-    #[test]
-    fn hydration_read_after_a_shifting_save_stays_saveable() {
-        let mut source = fixed_transcript(3);
-        let records = source.history.block_records_with_ids();
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix_with_ids(&store_address, 0, &records)
-            .unwrap();
-        source.history.clear_record_dirty();
-        let last_id = source.history.order[2];
-        let stored = source
-            .history
-            .stored_ref_for_materialized(last_id, 2)
-            .unwrap();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.set_store_address(Some(store_address.clone()));
-        assert!(document.history_mut().dematerialize_live(last_id, stored) > 0);
-        assert!(!document.ensure_hydrated_ids(&[last_id]));
-        let stale_request = document.take_pending_hydration_request().unwrap();
-
-        document.insert_checkpoint_marker_at(
-            1,
-            0,
-            Block::Text {
-                content: "inserted".into(),
-            },
-        );
-        let mut shifted = document.history().block_records_with_ids_from(1);
-        shifted.truncate(1);
-        shifted.extend(records[1..].iter().cloned());
-        crate::persist::write_transcript_record_suffix_with_ids(&store_address, 1, &shifted)
-            .unwrap();
-        let bounds = TranscriptRecordSaveBounds {
-            order_start: 1,
-            record_start_idx: 1,
-            record_end_idx: 4,
-        };
-        document.apply_persisted_record_suffix(bounds, 4);
-        assert_eq!(
-            document.history().stored_ref(last_id).unwrap().record_index,
-            3
-        );
-
-        let result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(stale_request)
-                .unwrap();
-        document.install_hydration_result(result);
-
-        let save_bounds = TranscriptRecordSaveBounds {
-            order_start: 3,
-            record_start_idx: 3,
-            record_end_idx: 4,
-        };
-        assert_ne!(
-            document.pin_record_suffix_for_save(Some(save_bounds)),
-            Err(TranscriptSaveHydrationError::Failed),
-            "a read against a newer head must not fail the save"
-        );
-        document.unpin_record_suffix_after_save();
-        hydrate_ids(&mut document, &[last_id]);
-        assert!(
-            matches!(document.history().block(last_id), Some(Block::Text { content }) if content == "block 2")
-        );
-    }
-
-    #[test]
-    fn hydration_installed_after_a_shifting_save_keeps_the_new_record_index() {
-        let mut source = fixed_transcript(3);
-        let records = source.history.block_records_with_ids();
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix_with_ids(&store_address, 0, &records)
-            .unwrap();
-        source.history.clear_record_dirty();
-        let last_id = source.history.order[2];
-        let stored = source
-            .history
-            .stored_ref_for_materialized(last_id, 2)
-            .unwrap();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.set_store_address(Some(store_address.clone()));
-        assert!(
-            document
-                .history_mut()
-                .dematerialize_live(last_id, Arc::clone(&stored))
-                > 0
-        );
-        assert!(!document.ensure_hydrated_ids(&[last_id]));
-        let request = document.take_pending_hydration_request().unwrap();
-        let early_result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(request)
-                .unwrap();
-
-        document.insert_checkpoint_marker_at(
-            1,
-            0,
-            Block::Text {
-                content: "inserted".into(),
-            },
-        );
-        let mut shifted = document.history().block_records_with_ids_from(1);
-        shifted.truncate(1);
-        shifted.extend(records[1..].iter().cloned());
-        crate::persist::write_transcript_record_suffix_with_ids(&store_address, 1, &shifted)
-            .unwrap();
-        document.apply_persisted_record_suffix(
-            TranscriptRecordSaveBounds {
-                order_start: 1,
-                record_start_idx: 1,
-                record_end_idx: 4,
-            },
-            4,
-        );
-        document.install_hydration_result(early_result);
-
-        assert_eq!(
-            document.history().stored_ref(last_id).unwrap().record_index,
-            3,
-            "a result read before the save must not restore the old record index"
-        );
-        assert!(document.history_mut().evict_hydrated(last_id) > 0);
-        hydrate_ids(&mut document, &[last_id]);
-        assert!(
-            matches!(document.history().block(last_id), Some(Block::Text { content }) if content == "block 2")
-        );
-    }
-
-    #[test]
-    fn transcript_replacement_preserves_session_store_for_hydration() {
-        let mut rebuilt = fixed_transcript(3);
-        let records = rebuilt.history.block_records();
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        rebuilt.history.clear_record_dirty();
-        let first_id = rebuilt.history.order[0];
-        let stored = rebuilt
-            .history
-            .stored_ref_for_materialized(first_id, 0)
-            .unwrap();
-        assert!(rebuilt.history.dematerialize_live(first_id, stored) > 0);
-
-        let mut document = TranscriptDocument::new();
-        document.set_store_address(Some(store_address));
-        document.replace_transcript(rebuilt);
-
-        hydrate_ids(&mut document, &[first_id]);
-        assert!(
-            matches!(document.history().block(first_id), Some(Block::Text { content }) if content == "block 0")
-        );
-    }
-
-    #[test]
-    fn clear_resets_sparse_state_and_preserves_record_deletion_tracking() {
+    fn clear_resets_the_window_and_keeps_the_record_deletion() {
         let records = transcript_records(6);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
@@ -7585,473 +6380,25 @@ mod document_tests {
             2..5,
             Some(store_address.clone()),
         ));
-        document.history_mut().clear_record_dirty();
+        document.history_mut().clear_record_changes();
         document.viewport.state.mode = TranscriptViewportMode::FarSeek;
         document.viewport.projection_count = 3;
+        let epoch = document.record_epoch();
 
-        assert_eq!(document.records.total_count(), Some(records.len()));
+        assert_eq!(document.total_count(), Some(records.len()));
         assert_eq!(document.active_record_range_key(), Some((2, 5)));
-        assert!(!document.history().is_empty());
+        assert!(!document.history().window().is_empty());
 
         document.clear();
 
-        assert!(document.history().is_empty());
-        assert_eq!(document.history().record_dirty_from(), Some(0));
-        assert_eq!(document.records.total_count(), None);
-        assert_eq!(document.active_record_range_key(), None);
-        assert!(document.records.sparse.loaded_ranges().is_empty());
-        assert_eq!(document.records.store_address(), Some(&store_address));
+        assert!(document.history().window().is_empty());
+        assert_eq!(document.total_count(), Some(0));
+        assert_eq!(document.active_record_range_key(), Some((0, 0)));
+        assert!(document.history().record_shifts_pending());
+        assert_eq!(document.record_epoch(), epoch);
+        assert_eq!(document.store_address(), Some(&store_address));
         assert_eq!(document.viewport.state, TranscriptViewportState::default());
         assert_eq!(document.viewport.projection_count, 0);
-        assert_eq!(document.compacted_record_len, 0);
-    }
-
-    #[test]
-    fn hydrated_lru_evicts_by_bytes_and_rehydrates_exactly() {
-        let records = transcript_records(3);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            0..3,
-            Some(store_address),
-        ));
-        let ids = document.history().order.clone();
-        let one_block_budget = block_retained_bytes(&records[0].block);
-        document.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: one_block_budget,
-            ..Default::default()
-        });
-
-        hydrate_ids(&mut document, &[ids[0]]);
-        assert!(document.history().is_hydrated(ids[0]));
-        hydrate_ids(&mut document, &[ids[1]]);
-        assert!(!document.history().is_materialized(ids[0]));
-        assert!(document.history().is_hydrated(ids[1]));
-        assert_eq!(document.memory_snapshot().evicted_entries, 1);
-
-        hydrate_ids(&mut document, &[ids[0]]);
-        assert!(
-            matches!(document.history().block(ids[0]), Some(Block::Text { content }) if content == "block 0")
-        );
-        assert!(!document.history().is_materialized(ids[1]));
-        assert_eq!(document.memory_snapshot().hydration_reads, 3);
-    }
-
-    #[test]
-    fn copy_range_hydrates_exact_content_and_releases_operation_pins() {
-        let lua = LuaRuntime::new();
-        let theme = Theme::default();
-        let records = transcript_records(1);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            0..1,
-            Some(store_address.clone()),
-        ));
-        document.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: 1,
-            ..Default::default()
-        });
-        let id = document.history().order[0];
-
-        pin_blocks_after_hydration(&mut document, &[id]);
-        let copy = document.copy_exact_loaded_range(
-            &lua,
-            80,
-            &theme,
-            DocRange {
-                start: DocPosition {
-                    row: 0,
-                    byte_col: 0,
-                },
-                end: DocPosition {
-                    row: 1,
-                    byte_col: 0,
-                },
-            },
-        );
-        document.unpin_operation_blocks(&[id]);
-
-        assert!(copy.kill_ring.text().contains("block 0"));
-        assert!(!document.history().is_materialized(id));
-        assert_eq!(document.memory_snapshot().hydration_reads, 1);
-
-        pin_blocks_after_hydration(&mut document, &[id]);
-        let second = document.copy_exact_loaded_range(
-            &lua,
-            80,
-            &theme,
-            DocRange {
-                start: DocPosition {
-                    row: 0,
-                    byte_col: 0,
-                },
-                end: DocPosition {
-                    row: 1,
-                    byte_col: 0,
-                },
-            },
-        );
-        document.unpin_operation_blocks(&[id]);
-        assert_eq!(second, copy);
-        assert_eq!(document.memory_snapshot().hydration_reads, 2);
-        assert!(!document.history().is_materialized(id));
-    }
-
-    #[test]
-    fn exact_reveal_rows_and_scroll_anchors_survive_eviction_and_rehydration() {
-        let lua = LuaRuntime::new();
-        let records = varied_transcript_records(40);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            0..records.len(),
-            Some(store_address.clone()),
-        ));
-        document.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: 1,
-            ..Default::default()
-        });
-        let reveal_id = document.history().order[23];
-
-        pin_blocks_after_hydration(&mut document, &[reveal_id]);
-        let first = document
-            .record_block_reveal_position(&lua, 48, 23, 2, 12)
-            .expect("first exact reveal");
-        let anchor = document
-            .row_anchor_at_row(&lua, 48, first.target_row)
-            .expect("target row anchor");
-        document.unpin_operation_blocks(&[reveal_id]);
-        let first_snapshot = document.memory_snapshot();
-        assert!(first_snapshot.hydration_reads > 0);
-        assert_eq!(first_snapshot.hydrated_blocks, 0);
-
-        pin_blocks_after_hydration(&mut document, &[reveal_id]);
-        let second = document
-            .record_block_reveal_position(&lua, 48, 23, 2, 12)
-            .expect("rehydrated exact reveal");
-        assert_eq!(second, first);
-        assert_eq!(
-            document.row_for_anchor(&lua, 48, anchor),
-            Some(first.target_row)
-        );
-        document.unpin_operation_blocks(&[reveal_id]);
-        let second_snapshot = document.memory_snapshot();
-        assert!(second_snapshot.hydration_reads > first_snapshot.hydration_reads);
-        assert_eq!(second_snapshot.hydrated_blocks, 0);
-    }
-
-    #[test]
-    fn randomized_bounded_cache_matches_non_evicting_transcript_behavior() {
-        let records = transcript_records(32);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let loaded =
-            || sparse_loaded_transcript(&records, 0..records.len(), Some(store_address.clone()));
-        let mut bounded = TranscriptDocument::from_loaded_transcript(loaded());
-        let mut non_evicting = TranscriptDocument::from_loaded_transcript(loaded());
-        bounded.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: block_retained_bytes(&records[0].block),
-            ..Default::default()
-        });
-        non_evicting.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: usize::MAX,
-            ..Default::default()
-        });
-
-        let mut seed = 0x9e37_79b9_u64;
-        for step in 0..160_u64 {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            let index = (seed as usize) % bounded.history().order.len();
-            let bounded_id = bounded.history().order[index];
-            let non_evicting_id = non_evicting.history().order[index];
-            assert_eq!(bounded_id, non_evicting_id);
-            pin_blocks_after_hydration(&mut bounded, &[bounded_id]);
-            pin_blocks_after_hydration(&mut non_evicting, &[non_evicting_id]);
-            assert_eq!(
-                bounded.history().block(bounded_id),
-                non_evicting.history().block(non_evicting_id)
-            );
-            assert_eq!(
-                bounded.history().block_origin(bounded_id),
-                non_evicting.history().block_origin(non_evicting_id)
-            );
-            assert_eq!(
-                bounded.history().content_hash(bounded_id),
-                non_evicting.history().content_hash(non_evicting_id)
-            );
-
-            if step.is_multiple_of(29) {
-                let replacement = Block::Text {
-                    content: format!("rewritten block {index} at step {step}").into(),
-                };
-                bounded
-                    .history_mut()
-                    .rewrite(bounded_id, replacement.clone());
-                non_evicting
-                    .history_mut()
-                    .rewrite(non_evicting_id, replacement);
-            }
-            bounded.unpin_operation_blocks(&[bounded_id]);
-            non_evicting.unpin_operation_blocks(&[non_evicting_id]);
-
-            assert_eq!(bounded.history().order, non_evicting.history().order);
-            assert_eq!(
-                bounded.history().generation(),
-                non_evicting.history().generation()
-            );
-            assert_eq!(
-                bounded.history().navigation_generation(),
-                non_evicting.history().navigation_generation()
-            );
-            assert_eq!(
-                bounded.history().record_dirty_from(),
-                non_evicting.history().record_dirty_from()
-            );
-        }
-
-        let bounded_prefetch = bounded.history().order.clone();
-        let non_evicting_prefetch = non_evicting.history().order.clone();
-        pin_blocks_after_hydration(&mut bounded, &bounded_prefetch);
-        pin_blocks_after_hydration(&mut non_evicting, &non_evicting_prefetch);
-        let bounded_bounds = bounded.record_save_bounds(None);
-        let non_evicting_bounds = non_evicting.record_save_bounds(None);
-        let bounded_pins = bounded.pin_record_suffix_for_save(bounded_bounds).unwrap();
-        let non_evicting_pins = non_evicting
-            .pin_record_suffix_for_save(non_evicting_bounds)
-            .unwrap();
-        assert_eq!(bounded_bounds, non_evicting_bounds);
-        let bounded_records = bounded_bounds.map(|bounds| {
-            comparable_record_rows(
-                bounded
-                    .history()
-                    .block_records_with_ids_from(bounds.order_start),
-            )
-        });
-        let non_evicting_records = non_evicting_bounds.map(|bounds| {
-            comparable_record_rows(
-                non_evicting
-                    .history()
-                    .block_records_with_ids_from(bounds.order_start),
-            )
-        });
-        assert_eq!(bounded_records, non_evicting_records);
-        bounded.unpin_operation_blocks(&bounded_pins);
-        non_evicting.unpin_operation_blocks(&non_evicting_pins);
-        bounded.unpin_operation_blocks(&bounded_prefetch);
-        non_evicting.unpin_operation_blocks(&non_evicting_prefetch);
-
-        bounded.history_mut().clear_record_dirty();
-        non_evicting.history_mut().clear_record_dirty();
-        bounded.truncate_to(17);
-        non_evicting.truncate_to(17);
-        assert_eq!(bounded.history().order, non_evicting.history().order);
-        let bounded_bounds = bounded.record_save_bounds(None);
-        let non_evicting_bounds = non_evicting.record_save_bounds(None);
-        assert_eq!(bounded_bounds, non_evicting_bounds);
-        let bounded_records = bounded_bounds.map(|bounds| {
-            comparable_record_rows(
-                bounded
-                    .history()
-                    .block_records_with_ids_from(bounds.order_start),
-            )
-        });
-        let non_evicting_records = non_evicting_bounds.map(|bounds| {
-            comparable_record_rows(
-                non_evicting
-                    .history()
-                    .block_records_with_ids_from(bounds.order_start),
-            )
-        });
-        assert_eq!(bounded_records, non_evicting_records);
-        assert!(bounded.memory_snapshot().evicted_entries > 0);
-    }
-
-    #[test]
-    fn pinned_oversize_hydration_records_debt_and_converges_after_unpin() {
-        let records = transcript_records(1);
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            0..1,
-            Some(store_address.clone()),
-        ));
-        document.set_memory_budget(TranscriptMemoryBudget {
-            hydrated_blocks: 1,
-            ..Default::default()
-        });
-        let id = document.history().order[0];
-
-        pin_blocks_after_hydration(&mut document, &[id]);
-        let pinned = document.memory_snapshot();
-        assert!(pinned.pinned_hydrated_bytes > 1);
-        assert_eq!(
-            pinned.hydrated_oversize_debt_bytes,
-            pinned.pinned_hydrated_bytes - 1
-        );
-        document.unpin_operation_blocks(&[id]);
-
-        let converged = document.memory_snapshot();
-        assert_eq!(converged.hydrated_block_bytes, 0);
-        assert_eq!(converged.hydrated_tool_state_bytes, 0);
-        assert_eq!(converged.hydrated_oversize_debt_bytes, 0);
-        assert!(!document.history().is_materialized(id));
-    }
-
-    #[test]
-    fn idle_compaction_obeys_block_and_byte_slice_limits() {
-        let mut source = Transcript::new();
-        for index in 0..(TRANSCRIPT_IDLE_COMPACTION_BLOCKS + 6) {
-            source.push(Block::Text {
-                content: format!("small durable block {index}").into(),
-            });
-        }
-        source.history.clear_record_dirty();
-        let record_len = source.history.block_records().len();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.schedule_durable_compaction(record_len, None);
-
-        assert!(document.drain_compaction_slice());
-        assert_eq!(stored_count(&document), TRANSCRIPT_IDLE_COMPACTION_BLOCKS);
-        assert!(document.drain_compaction_slice());
-        assert_eq!(stored_count(&document), record_len);
-
-        let mut source = Transcript::new();
-        for marker in ['a', 'b', 'c'] {
-            source.push(Block::Text {
-                content: marker
-                    .to_string()
-                    .repeat(TRANSCRIPT_IDLE_COMPACTION_BYTES / 2 + 1024)
-                    .into(),
-            });
-        }
-        source.history.clear_record_dirty();
-        let record_len = source.history.block_records().len();
-        let mut document = TranscriptDocument::from_transcript(source);
-        document.schedule_durable_compaction(record_len, None);
-
-        assert!(document.drain_compaction_slice());
-        assert_eq!(stored_count(&document), 1);
-        assert!(document.memory_snapshot().dematerialized_bytes > 0);
-    }
-
-    #[test]
-    fn idle_compaction_preserves_pins_pending_tools_and_identity() {
-        let mut source = Transcript::new();
-        source.push(Block::User {
-            text: "durable user".into(),
-            image_labels: vec![],
-            command: false,
-            sent_at_ms: None,
-        });
-        source.push_tool_call(
-            Block::ToolCall {
-                call_id: "pending-call".into(),
-                name: "bash".into(),
-                summary: "running".into(),
-                args: HashMap::new().into(),
-            },
-            ToolState {
-                status: ToolStatus::Pending,
-                elapsed: None,
-                called_at_ms: None,
-                elapsed_active: true,
-                output: None,
-                user_message: None,
-                preview_output: None,
-                in_background: false,
-                background_outcome: None,
-            },
-        );
-        source.history.clear_record_dirty();
-        let mut document = TranscriptDocument::from_transcript(source);
-        let ids = document.history().order.clone();
-        let generation = document.history().generation();
-        let navigation_generation = document.history().navigation_generation();
-        let record_generation = document.history().record_dirty_generation();
-        document.schedule_durable_compaction(2, None);
-
-        assert!(document.pin_operation_blocks(&[ids[0]]));
-        assert!(!document.drain_compaction_slice());
-        assert!(document.history().is_live(ids[0]));
-        document.unpin_operation_blocks(&[ids[0]]);
-
-        assert!(document.drain_compaction_slice());
-        assert!(!document.history().is_materialized(ids[0]));
-        assert!(document.history().is_live(ids[1]));
-        assert_eq!(document.history().order, ids);
-        assert_eq!(document.history().generation(), generation);
-        assert_eq!(
-            document.history().navigation_generation(),
-            navigation_generation
-        );
-        assert_eq!(
-            document.history().record_dirty_generation(),
-            record_generation
-        );
-
-        assert!(document.history_mut().apply_tool_state_mutation(
-            ids[1],
-            smelt_transcript::transcript_model::ToolStateMutation::SetStatus {
-                status: ToolStatus::Ok,
-                elapsed: None,
-            },
-        ));
-        let persisted_bounds = document.record_save_bounds(None);
-        document.history_mut().clear_record_dirty();
-        document.schedule_durable_compaction(2, persisted_bounds);
-        assert!(document.drain_compaction_slice());
-        assert!(!document.history().is_materialized(ids[1]));
-    }
-
-    #[test]
-    fn idle_compaction_skips_transient_blocks_and_stops_at_new_dirtiness() {
-        let mut source = Transcript::new();
-        source.push_compaction_preview("transient".into());
-        source.push(Block::Text {
-            content: "durable".into(),
-        });
-        source.history.clear_record_dirty();
-        let mut document = TranscriptDocument::from_transcript(source);
-        let preview_id = document.history().order[0];
-        let durable_id = document.history().order[1];
-        document.schedule_durable_compaction(1, None);
-
-        assert!(document.drain_compaction_slice());
-        assert!(document.history().is_live(preview_id));
-        assert!(!document.history().is_materialized(durable_id));
-
-        let mut source = Transcript::new();
-        source.push(Block::Text {
-            content: "acknowledged".into(),
-        });
-        source.history.clear_record_dirty();
-        let mut document = TranscriptDocument::from_transcript(source);
-        let id = document.history().order[0];
-        document.schedule_durable_compaction(1, None);
-        document.history_mut().rewrite(
-            id,
-            Block::Text {
-                content: "new dirty content".into(),
-            },
-        );
-
-        assert!(!document.drain_compaction_slice());
-        assert!(document.history().is_live(id));
-        assert!(
-            matches!(document.history().block(id), Some(Block::Text { content }) if content == "new dirty content")
-        );
     }
 
     #[test]
@@ -8066,11 +6413,10 @@ mod document_tests {
                 .plan_projection_measured(
                     &lua,
                     80,
-                    &theme,
                     smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                     0,
                 )
-                .expect("projection hydration");
+                .expect("projection plan");
             let applied = document.project_applied_viewport(&lua, &mut buf, &theme, plan);
             assert_eq!(applied.materialized_rows.materialized_rows, 0);
         }
@@ -8119,12 +6465,11 @@ mod document_tests {
         let records = source.history.block_records();
         let loaded = loaded_transcript_with_window(&records[..1], 0, 8, None);
         let mut document = TranscriptDocument::from_loaded_transcript(loaded);
-        let id = document.history().order[0];
-        let plan = plan_projection_after_hydration(
+        let id = document.history().window()[0];
+        let plan = plan_projection_after_loads(
             &mut document,
             &lua,
             80,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(0),
             36,
         );
@@ -8165,14 +6510,12 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             80,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_tail(),
             10,
         );
         let mut buf = Buffer::new(crate::smelt_edit::BufId(401), Default::default());
 
-        let rows =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+        let rows = document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
 
         assert!(offset > 0);
         assert_eq!(rows.total_rows, rows.materialized_rows);
@@ -8193,7 +6536,7 @@ mod document_tests {
             content: "trace tail".into(),
         });
         let records = source.history.block_records();
-        let loaded = loaded_transcript_with_window(&records, 0, 2, None);
+        let loaded = loaded_transcript_with_window(&records, 1, 3, None);
         let mut document = TranscriptDocument::from_loaded_transcript(loaded);
         document.set_scroll_trace_enabled(true);
         document.set_next_scroll_trace_input(TranscriptScrollTraceRenderInput {
@@ -8205,13 +6548,11 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             80,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_tail(),
             10,
         );
         let mut buf = Buffer::new(crate::smelt_edit::BufId(409), Default::default());
-        let rows =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+        let rows = document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
 
         let frames = document.take_scroll_trace_frames();
         assert_eq!(frames.len(), 1);
@@ -8231,7 +6572,7 @@ mod document_tests {
         assert_eq!(frame.materialized_range, rows.materialized_range().into());
         assert_eq!(
             frame.active_record_range_after,
-            Some(TranscriptRecordTraceRange { start: 0, end: 2 })
+            Some(TranscriptRecordTraceRange { start: 1, end: 3 })
         );
         assert!(!frame.placeholder_rows_visible);
         assert!(matches!(
@@ -8264,7 +6605,6 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(0),
             viewport_rows,
         );
@@ -8272,7 +6612,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            plan.expect("projection hydration"),
+            plan.expect("projection plan"),
         );
 
         assert_eq!(applied.materialized_rows.clamped_scroll, 0);
@@ -8302,13 +6642,12 @@ mod document_tests {
         draft.append("{}".into());
         source.push(Block::ToolDraft(draft));
         let mut document = TranscriptDocument::from_transcript(source);
-        let draft_id = *document.history().order.last().expect("draft block id");
+        let draft_id = *document.history().window().last().expect("draft block id");
         let mut buf = Buffer::new(crate::smelt_edit::BufId(414), Default::default());
 
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(10),
             viewport_rows,
         );
@@ -8316,7 +6655,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            plan.expect("projection hydration"),
+            plan.expect("projection plan"),
         );
         assert_eq!(first.materialized_rows.clamped_scroll, 10);
 
@@ -8339,7 +6678,6 @@ mod document_tests {
         let plan = document.plan_viewport_projection_measured(
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: first.materialized_rows.clamped_scroll,
                 follow_tail: false,
@@ -8352,7 +6690,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            plan.expect("projection hydration"),
+            plan.expect("projection plan"),
         );
 
         assert_eq!(applied.materialized_rows.clamped_scroll, 7);
@@ -8370,12 +6708,11 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(8),
             viewport_rows,
         );
         let first =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
         assert_eq!(first.clamped_scroll, 8);
 
         document.set_scroll_trace_enabled(true);
@@ -8383,7 +6720,6 @@ mod document_tests {
         let plan = document.plan_viewport_projection_measured(
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: first.clamped_scroll,
                 follow_tail: false,
@@ -8396,7 +6732,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            plan.expect("projection hydration"),
+            plan.expect("projection plan"),
         );
 
         assert_eq!(
@@ -8431,12 +6767,11 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(20),
             viewport_rows,
         );
         let first =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
         assert_eq!(first.clamped_scroll, 20);
 
         document.set_scroll_trace_enabled(true);
@@ -8446,7 +6781,6 @@ mod document_tests {
         let plan = document.plan_viewport_projection_measured(
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: first.clamped_scroll,
                 follow_tail: false,
@@ -8459,7 +6793,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            plan.expect("projection hydration"),
+            plan.expect("projection plan"),
         );
 
         assert_eq!(applied.materialized_rows.clamped_scroll, 17);
@@ -8493,7 +6827,6 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(initial_scroll),
             viewport_rows,
         );
@@ -8501,7 +6834,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            plan.expect("projection hydration"),
+            plan.expect("projection plan"),
         );
         assert!(
             first.materialized_rows.total_rows > 600,
@@ -8513,7 +6846,6 @@ mod document_tests {
             .plan_viewport_projection_measured(
                 &lua,
                 width,
-                &theme,
                 TranscriptViewportProjectionInput {
                     fallback_scroll_top: first.materialized_rows.clamped_scroll,
                     follow_tail: false,
@@ -8522,7 +6854,7 @@ mod document_tests {
                 },
                 viewport_rows,
             )
-            .expect("projection hydration");
+            .expect("projection plan");
         assert!(matches!(
             plan.materialization,
             TranscriptMaterializationPlan::ExactRowTape(_)
@@ -8552,7 +6884,6 @@ mod document_tests {
         let tail_plan = document.plan_viewport_projection_measured(
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: 0,
                 follow_tail: true,
@@ -8565,7 +6896,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            tail_plan.expect("projection hydration"),
+            tail_plan.expect("projection plan"),
         );
         assert!(tail.has_exact_backing(viewport_rows));
 
@@ -8573,7 +6904,6 @@ mod document_tests {
         let local_plan = document.plan_viewport_projection_measured(
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: tail.materialized_rows.clamped_scroll.saturating_sub(10_000),
                 follow_tail: false,
@@ -8586,7 +6916,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            local_plan.expect("projection hydration"),
+            local_plan.expect("projection plan"),
         );
         assert!(
             local.has_exact_backing(viewport_rows),
@@ -8601,7 +6931,6 @@ mod document_tests {
         let far_plan = document.plan_viewport_projection_measured(
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: local.materialized_rows.clamped_scroll,
                 follow_tail: false,
@@ -8614,7 +6943,7 @@ mod document_tests {
             &lua,
             &mut buf,
             &theme,
-            far_plan.expect("projection hydration"),
+            far_plan.expect("projection plan"),
         );
         assert!(
             far.has_exact_backing(viewport_rows),
@@ -8640,11 +6969,10 @@ mod document_tests {
         ));
         let mut buf = Buffer::new(crate::smelt_edit::BufId(414), Default::default());
         let loaded_start = document.row_offset(width);
-        let plan = plan_projection_after_hydration(
+        let plan = plan_projection_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(loaded_start),
             viewport_rows,
         );
@@ -8663,7 +6991,7 @@ mod document_tests {
         let payload_reads = document.store_payload_read_count_for_harness();
         assert!(
             document
-                .plan_viewport_projection_measured(&lua, width, &theme, input, viewport_rows,)
+                .plan_viewport_projection_measured(&lua, width, input, viewport_rows)
                 .is_err(),
             "cross-boundary planning must defer missing records"
         );
@@ -8677,9 +7005,8 @@ mod document_tests {
             payload_reads,
             "compositor planning must not read transcript payloads"
         );
-        assert!(document.service_pending_hydration_for_test());
-        let plan =
-            plan_viewport_after_hydration(&mut document, &lua, width, &theme, input, viewport_rows);
+        assert!(document.service_pending_window_load_for_test());
+        let plan = plan_viewport_after_loads(&mut document, &lua, width, input, viewport_rows);
         let local = document.project_applied_viewport(&lua, &mut buf, &theme, plan);
 
         assert!(
@@ -8687,20 +7014,11 @@ mod document_tests {
             "local deltas must load adjacent content instead of exposing sparse placeholders"
         );
         let active = document
-            .records
-            .active_range
-            .as_ref()
+            .active_range()
             .expect("active adjacent record window");
         assert!(active.start.get() < 60);
         assert!(active.end.get() >= 80);
-        assert!(
-            active.end.get().saturating_sub(active.start.get())
-                <= document
-                    .record_window_count(width, viewport_rows, records.len())
-                    .saturating_mul(TRANSCRIPT_ACTIVE_RECORD_WINDOW_MAX_MULTIPLIER)
-                    .saturating_add(TRANSCRIPT_RECORD_PAGE_SIZE.saturating_sub(1))
-                    .min(records.len())
-        );
+        assert_window_rows_bounded(&mut document, width, viewport_rows, "adjacent window");
         assert!(active_history_contains(&document, "block 59"));
         assert!(active_history_contains(&document, "block 60"));
         assert!(matches!(
@@ -8733,11 +7051,10 @@ mod document_tests {
             .active_virtual_row_span(&lua, width)
             .expect("active row span");
         let top = loaded_end.saturating_sub(RowIndex::from(viewport_rows));
-        let plan = plan_projection_after_hydration(
+        let plan = plan_projection_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(top),
             viewport_rows,
         );
@@ -8746,11 +7063,10 @@ mod document_tests {
         assert!(active_history_contains(&document, "block 39"));
 
         document.set_pending_scroll_intent(TranscriptScrollIntent::UserDelta { rows: 4 });
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: first.materialized_rows.clamped_scroll,
                 follow_tail: false,
@@ -8766,21 +7082,11 @@ mod document_tests {
             "local downward deltas must load adjacent content instead of sparse placeholders"
         );
         let active = document
-            .records
-            .active_range
-            .as_ref()
+            .active_range()
             .expect("active adjacent record window");
         assert!(active.start.get() <= 20);
         assert!(active.end.get() > 40);
-        assert!(
-            active.end.get().saturating_sub(active.start.get())
-                <= document
-                    .record_window_count(width, viewport_rows, records.len())
-                    .saturating_mul(TRANSCRIPT_ACTIVE_RECORD_WINDOW_MAX_MULTIPLIER)
-                    .saturating_add(TRANSCRIPT_RECORD_PAGE_SIZE.saturating_sub(1))
-                    .min(records.len()),
-            "adjacent window grew beyond its memory bound: active={active:?}"
-        );
+        assert_window_rows_bounded(&mut document, width, viewport_rows, "adjacent window");
         assert!(active_history_contains(&document, "block 39"));
         assert!(active_history_contains(&document, "block 40"));
         assert!(matches!(
@@ -8815,13 +7121,12 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(0),
             10,
         );
         let mut buf = Buffer::new(crate::smelt_edit::BufId(410), Default::default());
         let _rows =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
 
         let frames = document.take_scroll_trace_frames();
         assert_eq!(frames.len(), 1);
@@ -8848,14 +7153,12 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             80,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(target),
             10,
         );
         let mut buf = Buffer::new(crate::smelt_edit::BufId(402), Default::default());
 
-        let rows =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+        let rows = document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
 
         assert_ne!(
             rows.clamped_scroll, target,
@@ -8896,7 +7199,7 @@ mod document_tests {
         assert!(display.rows[0].text.is_empty());
         assert!(display.rows[0].actions.is_empty());
 
-        let copy = document.copy_exact_loaded_range(
+        let copy = document.copy_range(
             &lua,
             width,
             &theme,
@@ -8911,7 +7214,7 @@ mod document_tests {
                 },
             },
         );
-        assert!(copy.is_empty());
+        assert!(copy.is_none());
         assert!(document
             .node_metadata_at_row(&lua, width, gap_row)
             .is_none());
@@ -8947,7 +7250,7 @@ mod document_tests {
             document.exact_or_gap_display_rows_for_range(&lua, width, &theme, suffix_gap_row, 1);
         assert!(display.rows.iter().all(|row| row.text.is_empty()));
         assert!(display.rows.iter().all(|row| row.actions.is_empty()));
-        let copy = document.copy_exact_loaded_range(
+        let copy = document.copy_range(
             &lua,
             width,
             &theme,
@@ -8962,7 +7265,7 @@ mod document_tests {
                 },
             },
         );
-        assert!(copy.is_empty());
+        assert!(copy.is_none());
         assert!(document
             .node_metadata_at_row(&lua, width, suffix_gap_row)
             .is_none());
@@ -9030,6 +7333,7 @@ mod document_tests {
                         .saturating_add(1)
                 })
                 .sum::<RowIndex>()
+                - 1
         );
     }
 
@@ -9050,22 +7354,19 @@ mod document_tests {
         let plan = document.plan_projection_measured(
             &lua,
             width,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(original_top),
             viewport_rows,
         );
-        let rows =
-            document.project_planned(&lua, &mut buf, &theme, plan.expect("projection hydration"));
+        let rows = document.project_planned(&lua, &mut buf, &theme, plan.expect("projection plan"));
         assert_eq!(rows.clamped_scroll, original_top);
         assert!(buf.lines().iter().any(|line| line.contains("block 64")));
 
         let refined_top = original_top.saturating_add(25);
         document.observe_record_rows(width, 10, 27);
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: rows.clamped_scroll,
                 follow_tail: false,
@@ -9195,51 +7496,58 @@ mod document_tests {
                             .into(),
                     });
                 }
-                1 => source.push(Block::Text {
+                1 => {
+                    source.push(Block::Text {
                     content: format!(
                         "{marker} {}",
                         "one very long markdown paragraph with `inline code`, **bold**, and wide 語 text "
                             .repeat(8 + idx % 23)
                     )
                     .into(),
-                }),
-                2 => source.push(Block::Text {
+                });
+                }
+                2 => {
+                    source.push(Block::Text {
                     content: format!(
                         "# {marker}\n\n| item | value |\n| --- | ---: |\n| alpha | {idx} |\n\n- {}\n\n```rust\nlet extent = {idx};\n```",
                         "list content with wrapping pressure ".repeat(4 + idx % 7)
                     )
                     .into(),
-                }),
-                3 => source.push(Block::Thinking {
-                    title: Some(format!("Reasoning {marker}")),
-                    summary_titles: vec![format!("Summary {idx}")],
-                    content: format!(
-                        "{}\n{}",
-                        "thinking paragraph with several wrapped words ".repeat(5 + idx % 13),
-                        (0..idx % 11)
-                            .map(|line| format!("detail {line}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    )
-                    .into(),
-                    kind: protocol::ReasoningKind::default(),
-                }),
-                4 => source.push(Block::User {
-                    text: format!(
-                        "{marker} {}",
-                        "user request with Unicode 語界 and wrapped context ".repeat(3 + idx % 9)
-                    ),
-                    image_labels: vec![format!("image-{idx}")],
-                    command: false,
-                    sent_at_ms: None,
-                }),
+                });
+                }
+                3 => {
+                    source.push(Block::Thinking {
+                        title: Some(format!("Reasoning {marker}")),
+                        summary_titles: vec![format!("Summary {idx}")],
+                        content: format!(
+                            "{}\n{}",
+                            "thinking paragraph with several wrapped words ".repeat(5 + idx % 13),
+                            (0..idx % 11)
+                                .map(|line| format!("detail {line}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        )
+                        .into(),
+                        kind: protocol::ReasoningKind::default(),
+                    });
+                }
+                4 => {
+                    source.push(Block::User {
+                        text: format!(
+                            "{marker} {}",
+                            "user request with Unicode 語界 and wrapped context "
+                                .repeat(3 + idx % 9)
+                        ),
+                        image_labels: vec![format!("image-{idx}")],
+                        command: false,
+                        sent_at_ms: None,
+                    });
+                }
                 _ => source.push_tool_call(
                     Block::ToolCall {
                         call_id: format!("extent-call-{idx}"),
                         name: "read_file".into(),
-                        summary: protocol::StyledLines::from_plain(format!(
-                            "read {marker}.rs"
-                        )),
+                        summary: protocol::StyledLines::from_plain(format!("read {marker}.rs")),
                         args: std::collections::HashMap::from([(
                             "file_path".into(),
                             serde_json::json!(format!("src/{marker}.rs")),
@@ -9275,25 +7583,15 @@ mod document_tests {
     fn records_with_ids(
         records: &[TranscriptBlockRecord],
         block_id_start: usize,
-    ) -> Vec<StoredBlockWithId> {
-        let rows = records
+    ) -> Vec<smelt_core::TranscriptBlockRecordWithId> {
+        records
             .iter()
             .enumerate()
-            .map(|(offset, record)| {
-                smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                    block_id_start.saturating_add(offset),
-                    block_id_start.saturating_add(offset) as u64,
-                    record,
-                )
-                .expect("record row")
+            .map(|(offset, record)| smelt_core::TranscriptBlockRecordWithId {
+                block_id: BlockId::new(block_id_start.saturating_add(offset) as u64),
+                record: record.clone(),
             })
-            .map(|row| smelt_store::TranscriptRecordSummary {
-                block_idx: row.block_idx,
-                summary: row.summary,
-            })
-            .collect();
-        smelt_transcript::transcript_model::compact_record_summaries(block_id_start, rows)
-            .expect("compact record summaries")
+            .collect()
     }
 
     fn loaded_transcript_with_window(
@@ -9302,23 +7600,13 @@ mod document_tests {
         total_count: usize,
         store_address: Option<TranscriptStoreAddress>,
     ) -> LoadedTranscript {
-        let window_records = records_with_ids(records, start);
-        let mut transcript = Transcript::new();
-        if store_address.is_none() {
-            for (stored, record) in window_records.iter().zip(records.iter().cloned()) {
-                assert!(transcript.history.install_hydrated_record(
-                    stored.block_id,
-                    Arc::clone(&stored.stored),
-                    record,
-                ));
-            }
-        }
         LoadedTranscript {
-            transcript,
+            transcript: Transcript::new(),
             record_window: Some(LoadedRecordWindow {
                 start: smelt_store::TranscriptRecordOffset::new(start),
                 total_count,
-                records: window_records,
+                records: records_with_ids(records, start),
+                above: None,
             }),
             store_address,
             retained_store: None,
@@ -9339,31 +7627,6 @@ mod document_tests {
     }
 
     #[test]
-    fn superseded_projection_replaces_pending_hydration_pins() {
-        let records = transcript_records(3);
-        let stored = records_with_ids(&records, 0);
-        let first = stored[0].block_id;
-        let second = stored[1].block_id;
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = create_test_session(dir.path());
-        let mut document = TranscriptDocument::from_loaded_transcript(
-            loaded_transcript_with_window(&records, 0, records.len(), Some(store_address)),
-        );
-
-        assert!(!document.set_viewport_hydration_ids(&[first]));
-        assert_eq!(
-            document.hydration.projection_hydration_pins,
-            HashSet::from([first])
-        );
-
-        assert!(!document.set_viewport_hydration_ids(&[second]));
-        assert_eq!(
-            document.hydration.projection_hydration_pins,
-            HashSet::from([second])
-        );
-    }
-
-    #[test]
     fn observed_record_rows_override_estimates() {
         let records = transcript_records(3);
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
@@ -9372,12 +7635,13 @@ mod document_tests {
             None,
         ));
         let width = 80;
-        assert_eq!(document.rows_before_record(width, 3), 6);
+        // Record 0 renders no separator above it.
+        assert_eq!(document.rows_before_record(width, 3), 5);
 
         document.observe_record_rows(width, 1, 17);
 
-        assert_eq!(document.rows_before_record(width, 1), 2);
-        assert_eq!(document.rows_before_record(width, 3), 21);
+        assert_eq!(document.rows_before_record(width, 1), 1);
+        assert_eq!(document.rows_before_record(width, 3), 20);
     }
 
     #[test]
@@ -9392,7 +7656,7 @@ mod document_tests {
         assert!(!document.invalidate_renderer_if_changed(7, 11));
         document.observe_record_rows(width, 0, 19);
         assert_eq!(document.rows_before_record(width, 1), 19);
-        assert_eq!(document.rows_before_record(width - 1, 1), 2);
+        assert_eq!(document.rows_before_record(width - 1, 1), 1);
 
         document.invalidate_theme();
         assert_eq!(
@@ -9402,7 +7666,7 @@ mod document_tests {
         );
 
         assert!(document.invalidate_renderer_if_changed(8, 11));
-        assert_eq!(document.rows_before_record(width, 1), 2);
+        assert_eq!(document.rows_before_record(width, 1), 1);
 
         document.observe_record_rows(width, 0, 19);
         document.set_inline_options(InlineOptions::default());
@@ -9416,7 +7680,7 @@ mod document_tests {
             math_graphics: true,
             ..InlineOptions::default()
         });
-        assert_eq!(document.rows_before_record(width, 1), 2);
+        assert_eq!(document.rows_before_record(width, 1), 1);
     }
 
     fn skewed_transcript_records(count: usize) -> Vec<TranscriptBlockRecord> {
@@ -9440,7 +7704,8 @@ mod document_tests {
         let expected = SqliteTranscriptStore::open_read_only(&store_address)
             .unwrap()
             .estimated_record_rows(width, 0..220)
-            .unwrap() as RowIndex;
+            .unwrap() as RowIndex
+            - 1;
 
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
@@ -9469,37 +7734,48 @@ mod document_tests {
             start: smelt_store::TranscriptRecordOffset::new(5),
             total_count: records.len(),
             records: records_with_ids(&records[5..8], 5),
+            above: None,
         };
         assert!(document.merge_record_window(window));
         let persisted_prefix = SqliteTranscriptStore::open_read_only(&store_address)
             .unwrap()
             .estimated_record_rows(width, 0..5)
             .unwrap() as RowIndex;
-        assert_eq!(document.row_offset(width), persisted_prefix + 17 - 2);
+        assert_eq!(document.row_offset(width), persisted_prefix + 17 - 2 - 1);
+    }
+
+    /// A window holds about a fresh window's rows: the last record it takes
+    /// may pass them, and a tail window may grow an eighth past them.
+    fn assert_window_rows_bounded(
+        document: &mut TranscriptDocument,
+        width: u16,
+        viewport_rows: u16,
+        context: &str,
+    ) {
+        let Some(active) = document.active_range() else {
+            return;
+        };
+        let rows = document.record_range_rows(width, active.start.get()..active.end.get());
+        let max = TranscriptDocument::record_window_rows(viewport_rows);
+        assert!(
+            rows <= max + max / 4,
+            "{context}: record window grew past its rows: rows={rows}, max={max}, active={active:?}"
+        );
     }
 
     fn assert_sparse_projection_is_bounded(
-        document: &TranscriptDocument,
+        document: &mut TranscriptDocument,
         rows: &crate::smelt_edit::MaterializedRows,
         width: u16,
         viewport_rows: u16,
         step: usize,
     ) {
-        if let (Some(active), Some(total)) = (
-            document.records.active_range(),
-            document.records.total_count(),
-        ) {
-            let max_records = document
-                .record_window_count(width, viewport_rows, total)
-                .saturating_mul(TRANSCRIPT_ACTIVE_RECORD_WINDOW_MAX_MULTIPLIER)
-                .saturating_add(TRANSCRIPT_RECORD_PAGE_SIZE.saturating_sub(1))
-                .min(total);
-            let active_len = active.end.get().saturating_sub(active.start.get());
-            assert!(
-                active_len <= max_records,
-                "scroll step {step} active record window grew past bound: len={active_len}, max={max_records}, active={active:?}, rows={rows:?}"
-            );
-        }
+        assert_window_rows_bounded(
+            document,
+            width,
+            viewport_rows,
+            &format!("scroll step {step}"),
+        );
 
         let max_materialized_rows = RowIndex::from(viewport_rows.max(1)).saturating_mul(2);
         assert!(
@@ -9548,17 +7824,16 @@ mod document_tests {
         let mut document = TranscriptDocument::from_loaded_transcript(loaded);
         let mut buf = Buffer::new(crate::smelt_edit::BufId(403), Default::default());
         let mut rows = {
-            let plan = plan_projection_after_hydration(
+            let plan = plan_projection_after_loads(
                 &mut document,
                 &lua,
                 width,
-                &theme,
                 smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                 viewport_rows,
             );
             document.project_planned(&lua, &mut buf, &theme, plan)
         };
-        assert_sparse_projection_is_bounded(&document, &rows, width, viewport_rows, 0);
+        assert_sparse_projection_is_bounded(&mut document, &rows, width, viewport_rows, 0);
 
         for step in 0..600 {
             if rows.clamped_scroll == 0 {
@@ -9567,11 +7842,10 @@ mod document_tests {
             let previous = rows.clamped_scroll;
             let before = materialized_viewport_lines(&buf, &rows, viewport_rows);
             document.set_pending_scroll_intent(TranscriptScrollIntent::UserDelta { rows: -3 });
-            let plan = plan_viewport_after_hydration(
+            let plan = plan_viewport_after_loads(
                 &mut document,
                 &lua,
                 width,
-                &theme,
                 TranscriptViewportProjectionInput {
                     fallback_scroll_top: previous,
                     follow_tail: false,
@@ -9582,14 +7856,20 @@ mod document_tests {
             );
             let applied = document.project_applied_viewport(&lua, &mut buf, &theme, plan);
             rows = applied.materialized_rows;
-            assert_sparse_projection_is_bounded(&document, &rows, width, viewport_rows, step + 1);
+            assert_sparse_projection_is_bounded(
+                &mut document,
+                &rows,
+                width,
+                viewport_rows,
+                step + 1,
+            );
 
             let after = materialized_viewport_lines(&buf, &rows, viewport_rows);
             assert_eq!(
                 &after[3..],
                 &before[..before.len().saturating_sub(3)],
                 "scroll step {step} did not move by three exact content rows: previous={previous}, rows={rows:?}, active={:?}",
-                document.records.active_range,
+                document.active_range(),
             );
             assert!(applied.has_exact_backing(viewport_rows));
             assert!(
@@ -9623,11 +7903,10 @@ mod document_tests {
         let mut document = TranscriptDocument::from_loaded_transcript(loaded);
         let mut buf = Buffer::new(crate::smelt_edit::BufId(404), Default::default());
         let mut rows = {
-            let plan = plan_projection_after_hydration(
+            let plan = plan_projection_after_loads(
                 &mut document,
                 &lua,
                 width,
-                &theme,
                 smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                 viewport_rows,
             );
@@ -9635,7 +7914,7 @@ mod document_tests {
                 .project_applied_viewport(&lua, &mut buf, &theme, plan)
                 .materialized_rows
         };
-        assert_sparse_projection_is_bounded(&document, &rows, width, viewport_rows, 0);
+        assert_sparse_projection_is_bounded(&mut document, &rows, width, viewport_rows, 0);
 
         for step in 0..1000 {
             if rows.clamped_scroll == 0 {
@@ -9644,11 +7923,10 @@ mod document_tests {
             let previous = rows.clamped_scroll;
             let before = materialized_viewport_lines(&buf, &rows, viewport_rows);
             document.set_pending_scroll_intent(TranscriptScrollIntent::UserDelta { rows: -3 });
-            let plan = plan_viewport_after_hydration(
+            let plan = plan_viewport_after_loads(
                 &mut document,
                 &lua,
                 width,
-                &theme,
                 TranscriptViewportProjectionInput {
                     fallback_scroll_top: previous,
                     follow_tail: false,
@@ -9659,26 +7937,32 @@ mod document_tests {
             );
             let applied = document.project_applied_viewport(&lua, &mut buf, &theme, plan);
             rows = applied.materialized_rows;
-            assert_sparse_projection_is_bounded(&document, &rows, width, viewport_rows, step + 1);
+            assert_sparse_projection_is_bounded(
+                &mut document,
+                &rows,
+                width,
+                viewport_rows,
+                step + 1,
+            );
 
             let after = materialized_viewport_lines(&buf, &rows, viewport_rows);
             assert_eq!(
                 after.len(),
                 before.len(),
                 "scroll step {step} changed visible row count: previous={previous}, rows={rows:?}, active={:?}",
-                document.records.active_range,
+                document.active_range(),
             );
             assert_eq!(
                 &after[3..],
                 &before[..before.len().saturating_sub(3)],
                 "scroll step {step} did not move by three exact tape rows: previous={previous}, rows={rows:?}, active={:?}",
-                document.records.active_range,
+                document.active_range(),
             );
             assert!(
                 applied.has_exact_backing(viewport_rows)
                     && buf.lines().iter().any(|line| !line.is_empty()),
                 "scroll step {step} materialized only sparse placeholders: rows={rows:?}, active={:?}",
-                document.records.active_range,
+                document.active_range(),
             );
         }
     }
@@ -9703,11 +7987,10 @@ mod document_tests {
         } else {
             smelt_view::transcript_buf::ScrollTarget::visible_row(win.scroll_top())
         };
-        let plan = plan_projection_after_hydration(
+        let plan = plan_projection_after_loads(
             document,
             ctx.lua,
             ctx.width,
-            ctx.theme,
             scroll_target,
             ctx.viewport_rows,
         );
@@ -9738,11 +8021,10 @@ mod document_tests {
             .filter(|row| *row < RowIndex::from(ctx.viewport_rows))
             .map(|row| row as u16);
         document.set_pending_scroll_intent(TranscriptScrollIntent::UserDelta { rows: delta });
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             document,
             ctx.lua,
             ctx.width,
-            ctx.theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top,
                 follow_tail: false,
@@ -9787,11 +8069,10 @@ mod document_tests {
             numerator: u64::from(thumb_top),
             denominator: u64::from(max_thumb_top),
         });
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             document,
             ctx.lua,
             ctx.width,
-            ctx.theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: win.scroll_top(),
                 follow_tail: false,
@@ -9865,7 +8146,7 @@ mod document_tests {
                 &before[..before.len().saturating_sub(3)],
                 "wheel step {step} did not move by three exact content rows: previous={previous}, resolved={}, rows={rows:?}, active={:?}",
                 win.scroll_top(),
-                document.records.active_range,
+                document.active_range(),
             );
             assert_eq!(win.scroll_top(), rows.clamped_scroll);
         }
@@ -9910,7 +8191,7 @@ mod document_tests {
                 win.scroll_top() > previous,
                 "wheel step {step} reversed or stalled: previous={previous}, requested={requested}, resolved={}, rows={rows:?}, active={:?}",
                 win.scroll_top(),
-                document.records.active_range,
+                document.active_range(),
             );
             assert_eq!(
                 win.scroll_top(),
@@ -9927,7 +8208,7 @@ mod document_tests {
             win.scroll_top(),
             settled,
             "idle projection snapped after scroll-down settled: rows={rows:?}, active={:?}",
-            document.records.active_range,
+            document.active_range(),
         );
     }
 
@@ -9993,13 +8274,13 @@ mod document_tests {
                 after.len(),
                 before.len(),
                 "drag step {step} changed visible row count: previous={previous}, requested={requested}, rows={rows:?}, active={:?}",
-                document.records.active_range,
+                document.active_range(),
             );
             assert_eq!(
                 &after[1..],
                 &before[..before.len().saturating_sub(1)],
                 "drag step {step} did not move by one exact tape row: previous={previous}, requested={requested}, rows={rows:?}, active={:?}",
-                document.records.active_range,
+                document.active_range(),
             );
             assert_eq!(
                 state.drag_endpoint.map(|pos| pos.row),
@@ -10023,7 +8304,6 @@ mod document_tests {
             let plan = full_document.plan_projection_measured(
                 &lua,
                 width,
-                &theme,
                 smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                 viewport_rows,
             );
@@ -10031,7 +8311,7 @@ mod document_tests {
                 &lua,
                 &mut full_buf,
                 &theme,
-                plan.expect("projection hydration"),
+                plan.expect("projection plan"),
             )
         };
 
@@ -10044,11 +8324,10 @@ mod document_tests {
         let mut sparse_document = TranscriptDocument::from_loaded_transcript(loaded);
         let mut sparse_buf = Buffer::new(crate::smelt_edit::BufId(3), Default::default());
         let sparse_rows = {
-            let plan = plan_projection_after_hydration(
+            let plan = plan_projection_after_loads(
                 &mut sparse_document,
                 &lua,
                 width,
-                &theme,
                 smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                 viewport_rows,
             );
@@ -10168,7 +8447,6 @@ mod document_tests {
             let plan = full_document.plan_projection_measured(
                 &lua,
                 width,
-                &theme,
                 smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                 viewport_rows,
             );
@@ -10176,7 +8454,7 @@ mod document_tests {
                 &lua,
                 &mut full_buf,
                 &theme,
-                plan.expect("projection hydration"),
+                plan.expect("projection plan"),
             )
         };
 
@@ -10295,17 +8573,12 @@ mod document_tests {
         let records = source.history.block_records();
         let store_address = create_test_session(dir.path());
         crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
+        let document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             68..100,
             Some(store_address.clone()),
         ));
-        assert!(document.records.sparse.merge(&LoadedRecordWindow {
-            start: smelt_store::TranscriptRecordOffset::new(0),
-            total_count: records.len(),
-            records: records_with_ids(&records[0..1], 0),
-        }));
-        let active_before = document.records.active_range.clone();
+        let active_before = document.active_range();
         assert!(!active_history_contains(&document, "user 0"));
         assert!(!active_history_contains(&document, "user 50"));
 
@@ -10326,7 +8599,7 @@ mod document_tests {
         assert_eq!(next.block_id, BlockId::new(80));
         assert_eq!(next.role, "user");
         assert_eq!(next.first_line, "user 80");
-        assert_eq!(document.records.active_range, active_before);
+        assert_eq!(document.active_range(), active_before);
         assert!(!active_history_contains(&document, "user 0"));
         assert!(!active_history_contains(&document, "user 50"));
     }
@@ -10371,12 +8644,10 @@ mod document_tests {
             screen_padding_top: top_padding,
             cursor: None,
         });
-        assert_eq!(document.hydration.pending_projection_pin, Some(block_id));
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: 0,
                 follow_tail: false,
@@ -10387,7 +8658,6 @@ mod document_tests {
         );
         let mut buf = Buffer::new(crate::smelt_edit::BufId(911), Default::default());
         let rows = document.project_planned(&lua, &mut buf, &theme, plan);
-        assert_eq!(document.hydration.pending_projection_pin, None);
         let first_scroll = rows.clamped_scroll;
         let reveal = document
             .record_block_reveal_position(&lua, width, record_index, 0, viewport_rows)
@@ -10400,9 +8670,7 @@ mod document_tests {
         assert!(active_history_contains(&document, "user 100"));
 
         let active_start = document
-            .records
-            .active_range
-            .as_ref()
+            .active_range()
             .expect("active reveal window")
             .start
             .get();
@@ -10414,12 +8682,10 @@ mod document_tests {
             screen_padding_top: top_padding,
             cursor: None,
         });
-        assert_eq!(document.hydration.pending_projection_pin, Some(block_id));
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: rows.clamped_scroll,
                 follow_tail: false,
@@ -10429,7 +8695,6 @@ mod document_tests {
             viewport_rows,
         );
         let rows = document.project_planned(&lua, &mut buf, &theme, plan);
-        assert_eq!(document.hydration.pending_projection_pin, None);
         assert_ne!(rows.clamped_scroll, first_scroll);
         let reveal = document
             .record_block_reveal_position(&lua, width, record_index, 0, viewport_rows)
@@ -10480,11 +8745,10 @@ mod document_tests {
             screen_padding_top: 0,
             cursor: None,
         });
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: 0,
                 follow_tail: false,
@@ -10506,7 +8770,7 @@ mod document_tests {
         assert_eq!(anchor.block_row_offset, 0);
         assert_eq!(anchor.bias, TranscriptAnchorBias::Top);
         assert_eq!(anchor.fallback_row, rows.clamped_scroll);
-        let position_anchor = document.position_anchor(
+        let mark = document.mark_position(
             &lua,
             width,
             crate::smelt_edit::DocPosition {
@@ -10514,23 +8778,25 @@ mod document_tests {
                 byte_col: 0,
             },
         );
-        let position_node_anchor = position_anchor
-            .anchor
+        let position_node_anchor = mark
+            .at
+            .and_then(|at| at.anchor)
             .expect("position preservation should store a node anchor");
         assert_eq!(position_node_anchor.record_index, record_index);
         assert_eq!(position_node_anchor.block_id, block_id);
 
-        assert!(document.activate_record_window_range(
-            smelt_store::TranscriptRecordOffset::new(80)
-                ..smelt_store::TranscriptRecordOffset::new(100)
-        ));
+        let tail = smelt_store::TranscriptRecordOffset::new(80)
+            ..smelt_store::TranscriptRecordOffset::new(100);
+        if !document.activate_record_window(tail.clone(), false) {
+            assert!(document.service_pending_window_load_for_test());
+        }
+        assert_eq!(document.active_range(), Some(tail));
         assert!(!active_history_contains(&document, "user 50"));
 
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: rows.clamped_scroll.saturating_add(999),
                 follow_tail: false,
@@ -10584,7 +8850,7 @@ mod document_tests {
                 },
             );
         }
-        let first_child = source.history.order[0];
+        let first_child = source.history.window()[0];
         let mut document = TranscriptDocument::from_transcript(source);
         let original = document
             .node_metadata_at_row(&lua, width, 0)
@@ -10597,9 +8863,12 @@ mod document_tests {
             row: original.first_row + original.rows - 1,
             byte_col: 0,
         };
-        let anchor = document.position_anchor(&lua, width, position);
+        let mark = document.mark_position(&lua, width, position);
         assert_eq!(
-            anchor.anchor.expect("stable group anchor").block_id,
+            mark.at
+                .and_then(|at| at.anchor)
+                .expect("stable group anchor")
+                .block_id,
             first_child
         );
         let search_anchor = document.search_anchor_at_row(&lua, width, position.row);
@@ -10636,7 +8905,7 @@ mod document_tests {
             .exec()
             .expect("register replacement transcript group");
 
-        let resolved = document.resolve_position_anchor(&lua, width, anchor);
+        let resolved = document.position_of_mark(&lua, width, mark);
         let replacement = document
             .node_metadata_at_row(&lua, width, resolved.row)
             .expect("replacement group at resolved cursor");
@@ -10658,42 +8927,8 @@ mod document_tests {
     }
 
     #[test]
-    fn sparse_active_window_keeps_loaded_ranges_separate() {
-        let records = transcript_records(100);
-        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
-            &records,
-            68..100,
-            None,
-        ));
-
-        assert!(document.merge_record_window(LoadedRecordWindow {
-            start: smelt_store::TranscriptRecordOffset::new(40),
-            total_count: records.len(),
-            records: records_with_ids(&records[40..48], 40),
-        }));
-
-        assert_eq!(document.records.sparse.loaded_ranges().len(), 2);
-        assert_eq!(
-            document.records.active_range,
-            Some(
-                smelt_store::TranscriptRecordOffset::new(40)
-                    ..smelt_store::TranscriptRecordOffset::new(48)
-            )
-        );
-        assert_eq!(document.content.transcript.history.order.len(), 8);
-        let first = document.content.transcript.history.order[0];
-        assert_eq!(
-            document.content.transcript.history.first_line(first),
-            Some("block 40".to_string())
-        );
-        assert!(!document.content.transcript.history.is_materialized(first));
-        assert!(!active_history_contains(&document, "block 90"));
-    }
-
-    #[test]
     fn sparse_tail_projection_keeps_the_loaded_resume_window_active() {
         let lua = LuaRuntime::new();
-        let theme = Theme::default();
         let dir = tempfile::tempdir().unwrap();
         let records = transcript_records(900);
         let store_address = create_test_session(dir.path());
@@ -10703,35 +8938,36 @@ mod document_tests {
             860..900,
             Some(store_address.clone()),
         ));
-        let active_before = document.records.active_range.clone();
-        let loaded_before = document.loaded_record_count();
+        let active_before = document.active_range();
+        let loaded_before = document.history().window().len();
 
         for _ in 0..3 {
-            plan_projection_after_hydration(
+            plan_projection_after_loads(
                 &mut document,
                 &lua,
                 80,
-                &theme,
                 smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                 10,
             );
         }
 
-        assert_eq!(document.records.active_range, active_before);
-        assert_eq!(document.loaded_record_count(), loaded_before);
+        assert_eq!(document.active_range(), active_before);
+        assert_eq!(document.history().window().len(), loaded_before);
     }
 
     #[test]
     fn centered_record_window_contains_every_requested_record() {
         let records = transcript_records(700);
-        let document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
+        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             0..512,
             None,
         ));
 
         for center in 0..records.len() {
-            let range = document.record_window_range_for_center(100, center, 32, records.len());
+            let range = document
+                .record_window_for(100, 32, WindowTarget::centered(center))
+                .expect("a window");
             assert!(
                 range.start.get() <= center && center < range.end.get(),
                 "record {center} escaped window {:?}",
@@ -10743,58 +8979,57 @@ mod document_tests {
     #[test]
     fn sparse_row_jump_loads_bounded_record_window() {
         let lua = LuaRuntime::new();
-        let theme = Theme::default();
         let dir = tempfile::tempdir().unwrap();
-        let records = transcript_records(100);
+        let records = transcript_records(2000);
         let store_address = create_test_session(dir.path());
         crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
-            68..100,
+            1968..2000,
             Some(store_address.clone()),
         ));
+        let row = 2000;
+        let (target, _) = document.record_at_row(80, row).unwrap();
 
-        let _plan = plan_projection_after_hydration(
+        let _plan = plan_projection_after_loads(
             &mut document,
             &lua,
             80,
-            &theme,
-            smelt_view::transcript_buf::ScrollTarget::visible_row(80),
+            smelt_view::transcript_buf::ScrollTarget::visible_row(row),
             10,
         );
-        let active = document.records.active_range.clone().unwrap();
+        let active = document.active_range().unwrap();
 
-        assert!(active.start.get() <= 40);
-        assert!(active.end.get() > 40);
+        assert!(active.start.get() <= target && target < active.end.get());
         assert!(active.start.get() > 0);
         assert!(active.end.get() < records.len());
-        assert_eq!(document.records.sparse.loaded_ranges().len(), 2);
-        assert!(active_history_contains(&document, "block 40"));
-        assert!(!active_history_contains(&document, "block 90"));
+        assert!(active_history_contains(
+            &document,
+            &format!("block {target}")
+        ));
+        assert!(!active_history_contains(&document, "block 1990"));
+        assert_window_rows_bounded(&mut document, 80, 10, "row jump");
     }
 
     #[test]
     fn sparse_nearby_scroll_reuses_active_record_window() {
         let lua = LuaRuntime::new();
-        let theme = Theme::default();
         let records = transcript_records(100);
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             40..48,
             None,
         ));
-        let active_before = document.records.active_range.clone();
+        let active_before = document.active_range();
 
         let _plan = document.plan_projection_measured(
             &lua,
             80,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_row(82),
             10,
         );
 
-        assert_eq!(document.records.active_range, active_before);
-        assert_eq!(document.records.sparse.loaded_ranges().len(), 1);
+        assert_eq!(document.active_range(), active_before);
         assert!(active_history_contains(&document, "block 40"));
     }
 
@@ -10816,11 +9051,10 @@ mod document_tests {
         let mut buf = Buffer::new(crate::smelt_edit::BufId(416), Default::default());
 
         document.set_pending_scroll_intent(TranscriptScrollIntent::ApproximateRowSeek(80));
-        let plan = plan_viewport_after_hydration(
+        let plan = plan_viewport_after_loads(
             &mut document,
             &lua,
             width,
-            &theme,
             TranscriptViewportProjectionInput {
                 fallback_scroll_top: 80,
                 follow_tail: false,
@@ -10851,7 +9085,6 @@ mod document_tests {
     #[test]
     fn sparse_average_rows_stays_stable_when_switching_loaded_windows() {
         let lua = LuaRuntime::new();
-        let theme = Theme::default();
         let mut source = Transcript::new();
         for idx in 0..100 {
             let content = if idx >= 68 {
@@ -10873,13 +9106,13 @@ mod document_tests {
             start: smelt_store::TranscriptRecordOffset::new(40),
             total_count: records.len(),
             records: records_with_ids(&records[40..48], 40),
+            above: None,
         }));
         let average_before = document.approximate_average_record_rows(20);
 
         let _plan = document.plan_projection_measured(
             &lua,
             20,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_tail(),
             10,
         );
@@ -10890,43 +9123,41 @@ mod document_tests {
     #[test]
     fn sparse_tail_target_reactivates_loaded_tail_window() {
         let lua = LuaRuntime::new();
-        let theme = Theme::default();
-        let records = transcript_records(100);
+        let dir = tempfile::tempdir().unwrap();
+        let records = transcript_records(2000);
+        let store_address = create_test_session(dir.path());
+        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
-            68..100,
-            None,
+            1968..2000,
+            Some(store_address),
         ));
         assert!(document.merge_record_window(LoadedRecordWindow {
             start: smelt_store::TranscriptRecordOffset::new(40),
             total_count: records.len(),
             records: records_with_ids(&records[40..48], 40),
+            above: None,
         }));
 
-        let _plan = document.plan_projection_measured(
+        let _plan = plan_projection_after_loads(
+            &mut document,
             &lua,
             80,
-            &theme,
             smelt_view::transcript_buf::ScrollTarget::visible_tail(),
             10,
         );
 
-        assert_eq!(
-            document.records.active_range,
-            Some(
-                smelt_store::TranscriptRecordOffset::new(68)
-                    ..smelt_store::TranscriptRecordOffset::new(100)
-            )
-        );
+        assert!(document.projection_covers_persisted_tail());
+        assert!(document.active_range().unwrap().end.get() == records.len());
         let active_first_lines = document
             .content
             .transcript
             .history
-            .order
+            .window()
             .iter()
             .filter_map(|id| document.content.transcript.history.first_line(*id))
             .collect::<Vec<_>>();
-        assert!(active_first_lines.iter().any(|line| line == "block 90"));
+        assert!(active_first_lines.iter().any(|line| line == "block 1990"));
         assert!(!active_first_lines.iter().any(|line| line == "block 40"));
     }
 }
@@ -11026,10 +9257,32 @@ fn transcript_history_role(history: &BlockHistory, id: BlockId) -> &'static str 
     history.block_kind(id).unwrap_or_default()
 }
 
+/// A position by content: its node while it was loaded, and its record and
+/// the row inside it.
 #[derive(Clone, Copy)]
-pub(super) struct TranscriptPositionAnchor {
+struct ContentPosition {
+    record: usize,
     anchor: Option<TranscriptNodeAnchor>,
-    position: crate::smelt_edit::DocPosition,
+    row_in_record: RowIndex,
+    byte_col: usize,
+}
+
+impl ContentPosition {
+    fn record_start(record: usize) -> Self {
+        Self {
+            record,
+            anchor: None,
+            row_in_record: 0,
+            byte_col: 0,
+        }
+    }
+}
+
+/// A position as the view showed it, and the content there.
+#[derive(Clone, Copy)]
+pub(super) struct PositionMark {
+    shown: crate::smelt_edit::DocPosition,
+    at: Option<ContentPosition>,
 }
 
 #[derive(Clone)]
@@ -11055,11 +9308,11 @@ impl TranscriptSearchRangeAnchor {
 struct TranscriptViewAnchors {
     following_tail: bool,
     pinned_to_tail: bool,
-    scroll_top: Option<TranscriptPositionAnchor>,
+    scroll_top: Option<PositionMark>,
     cursor_screen_row: Option<crate::smelt_edit::RowIndex>,
-    cursor: Option<TranscriptPositionAnchor>,
-    selection_anchor: Option<TranscriptPositionAnchor>,
-    drag_endpoint: Option<TranscriptPositionAnchor>,
+    cursor: Option<PositionMark>,
+    selection_anchor: Option<PositionMark>,
+    drag_endpoint: Option<PositionMark>,
     search_current: Option<TranscriptSearchRangeAnchor>,
 }
 
@@ -11289,16 +9542,16 @@ impl TuiApp {
         };
         let direction = TranscriptNavigationDirection::from_forward(motion.forward);
         let width = self.transcript_width() as u16;
-        // A reveal still waiting on hydration has not moved the row cursor
+        // A reveal still waiting on a window load has not moved the row cursor
         // yet; the next motion continues from the block it is moving to.
         let from = match self.conversation.transcript().pending_cursor_block() {
             Some(anchor) => TranscriptNavigationOrigin::BlockText(anchor),
             None => TranscriptNavigationOrigin::Position(from),
         };
-        let Some(block) = self
+        let block = self
             .conversation
-            .transcript_block_jump(&self.lua, width, from, &roles, direction, count)
-        else {
+            .transcript_block_jump(&self.lua, width, from, &roles, direction, count);
+        let Some(block) = block else {
             return false;
         };
         let top_inset = self.transcript_top_inset();
@@ -11340,12 +9593,18 @@ impl TuiApp {
                 reveal.block_id
             }
             None => {
-                let Some(block_id) = expected_block_id else {
-                    return false;
-                };
-                if !self.conversation.transcript_hydration_is_pending() {
+                // The window around the record is loading; the reveal lands
+                // with it.
+                if !self.conversation.transcript_window_load_is_pending() {
                     return false;
                 }
+                let Some(block_id) = expected_block_id.or_else(|| {
+                    self.conversation
+                        .transcript()
+                        .block_id_at_record(record_index)
+                }) else {
+                    return false;
+                };
                 block_id
             }
         };
@@ -11468,7 +9727,7 @@ impl TuiApp {
             return false;
         }
         let history = self.conversation.transcript().history();
-        let Some(id) = history.order.last().copied() else {
+        let Some(id) = history.last_transcript_block_id() else {
             return false;
         };
         if !matches!(history.block(id), Some(Block::Mode { .. })) {
@@ -11479,11 +9738,11 @@ impl TuiApp {
 
     fn remove_last_mode_block(&mut self) {
         let history = self.conversation.transcript().history();
-        let Some((idx, id)) = history.order.iter().copied().enumerate().next_back() else {
+        let Some(id) = history.last_transcript_block_id() else {
             return;
         };
         if matches!(history.block(id), Some(Block::Mode { .. })) {
-            self.truncate_to(idx);
+            self.conversation.remove_transcript_block(id);
         }
     }
 
@@ -11551,8 +9810,9 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn truncate_to(&mut self, block_idx: usize) {
-        self.conversation.truncate_transcript(block_idx);
+    /// Removes the transcript records from `len` on.
+    pub(crate) fn truncate_transcript_records(&mut self, len: usize) {
+        self.conversation.truncate_transcript_records(len);
         self.conversation.clear_stream_tools();
     }
 
@@ -11718,6 +9978,114 @@ mod tests {
     }
 
     #[test]
+    fn a_leading_gap_row_anchors_to_its_block() {
+        let lua = smelt_core::lua::runtime::LuaRuntime::new();
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        transcript.push(smelt_core::Block::Text {
+            content: "first".into(),
+        });
+        transcript.push(smelt_core::Block::Text {
+            content: "second".into(),
+        });
+        let mut document = super::TranscriptDocument::from_transcript(transcript);
+        document.prepare_layout(&lua, 80);
+        let second = (0..document.total_rows(&lua, 80))
+            .filter_map(|row| document.node_metadata_at_row(&lua, 80, row))
+            .find(|node| node.first_row > 0)
+            .expect("second block node");
+        let gap_row = second.first_row;
+        let row_anchor = document
+            .row_anchor_at_row(&lua, 80, gap_row)
+            .expect("gap row anchor");
+        let content_anchor = document
+            .content_anchor_for_row_anchor(row_anchor, gap_row, super::TranscriptAnchorBias::Top)
+            .expect("a gap row has a content anchor");
+
+        assert!(content_anchor.rows_above_text > 0);
+        assert_eq!(
+            document.row_for_content_anchor_with_offset(&lua, 80, content_anchor, 0),
+            Some(gap_row)
+        );
+    }
+
+    #[test]
+    fn marks_stay_on_their_content_when_rows_above_move() {
+        use smelt_view::transcript_buf::{FoldAction, FoldActivation};
+
+        let lua = smelt_core::lua::runtime::LuaRuntime::new();
+        let width = 80;
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        transcript.push(smelt_core::Block::Thinking {
+            title: None,
+            summary_titles: Vec::new(),
+            kind: protocol::ReasoningKind::Raw,
+            content: (0..20)
+                .map(|i| format!("folded prefix {i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into(),
+        });
+        transcript.push(smelt_core::Block::Text {
+            content: "selection start\ndrag end".into(),
+        });
+        let mut document = super::TranscriptDocument::from_transcript(transcript);
+        let target_row = |document: &mut super::TranscriptDocument| {
+            document
+                .materialize_block_snapshots(&lua, width)
+                .into_iter()
+                .find(|snap| snap.first_line == "selection start")
+                .map(|snap| snap.first_row)
+                .expect("target block")
+        };
+        assert!(document.fold_node_at_row(
+            &lua,
+            width,
+            0,
+            FoldAction::Open,
+            FoldActivation::AnyNodeRow
+        ));
+        let before = target_row(&mut document);
+        let shown = crate::smelt_edit::DocMarks {
+            selection_anchor: Some(DocPosition {
+                row: before,
+                byte_col: 0,
+            }),
+            drag_endpoint: Some(DocPosition {
+                row: before + 1,
+                byte_col: "drag".len(),
+            }),
+        };
+        assert_eq!(document.keep_marks(&lua, width, shown), shown);
+
+        assert!(document.fold_node_at_row(
+            &lua,
+            width,
+            0,
+            FoldAction::Close,
+            FoldActivation::AnyNodeRow
+        ));
+        let after = target_row(&mut document);
+        assert!(
+            after < before,
+            "folding the block above moves the target up"
+        );
+
+        assert_eq!(
+            document.keep_marks(&lua, width, shown),
+            crate::smelt_edit::DocMarks {
+                selection_anchor: Some(DocPosition {
+                    row: after,
+                    byte_col: 0,
+                }),
+                drag_endpoint: Some(DocPosition {
+                    row: after + 1,
+                    byte_col: "drag".len(),
+                }),
+            }
+        );
+    }
+
+    #[test]
     fn fold_preserves_transcript_document_anchors() {
         let mut app = TestApp::builder().build().tui;
         app.push_block(smelt_core::Block::Thinking {
@@ -11818,14 +10186,6 @@ mod tests {
         assert!(app.transcript_win().is_following_tail());
     }
 
-    fn test_record_summary(idx: u64) -> smelt_store::TranscriptRecordSummary {
-        let row = test_record_record(idx);
-        smelt_store::TranscriptRecordSummary {
-            block_idx: row.block_idx,
-            summary: row.summary,
-        }
-    }
-
     fn test_record_record(idx: u64) -> smelt_store::StoredTranscriptBlock {
         let block = smelt_core::Block::Text {
             content: format!("block {idx}").into(),
@@ -11871,7 +10231,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_document_merges_record_windows_without_discarding_tail() {
+    fn installing_a_record_window_replaces_the_window() {
         let dir = tempfile::tempdir().unwrap();
         let records = (0..6).map(test_record_record).collect::<Vec<_>>();
         let store_address = seed_test_transcript_rows(dir.path(), records);
@@ -11886,43 +10246,17 @@ mod tests {
             super::LoadedTranscript::from_record_slice(tail, store_address).expect("loaded tail");
         let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
         assert_eq!(document.record_total_count(), Some(6));
-        assert_eq!(document.loaded_record_count(), 2);
-        let ranges = document.loaded_record_ranges();
-        assert_eq!(ranges.len(), 1);
-        assert_eq!(ranges[0].start.get(), 4);
-        assert_eq!(ranges[0].end.get(), 6);
-        assert_eq!(
-            document.record_range_state(4..6),
-            super::RecordRangeState::Loaded
-        );
-        assert_eq!(
-            document.record_range_state(1..3),
-            super::RecordRangeState::Missing
-        );
+        assert_eq!(document.active_record_range_key(), Some((4, 6)));
 
         let middle = document
             .load_record_window((1..3).into())
             .expect("loaded middle window");
         assert!(document.merge_record_window(middle));
 
-        assert_eq!(document.loaded_record_count(), 4);
-        let ranges = document.loaded_record_ranges();
-        assert_eq!(ranges.len(), 2);
-        assert_eq!(ranges[0].start.get(), 1);
-        assert_eq!(ranges[0].end.get(), 3);
-        assert_eq!(ranges[1].start.get(), 4);
-        assert_eq!(ranges[1].end.get(), 6);
+        assert_eq!(document.record_total_count(), Some(6));
+        assert_eq!(document.active_record_range_key(), Some((1, 3)));
         assert_eq!(
-            document.record_range_state(1..3),
-            super::RecordRangeState::Loaded
-        );
-        assert_eq!(
-            document.record_range_state(3..4),
-            super::RecordRangeState::Missing
-        );
-        assert_eq!(document.history().order.len(), 2);
-        assert_eq!(
-            document.history().order,
+            document.history().window(),
             vec![
                 smelt_transcript::transcript_model::BlockId::new(1),
                 smelt_transcript::transcript_model::BlockId::new(2),
@@ -11930,7 +10264,7 @@ mod tests {
         );
         let origins = document
             .history()
-            .order
+            .window()
             .iter()
             .map(|id| document.history().block_origin(*id))
             .collect::<Vec<_>>();
@@ -11948,7 +10282,7 @@ mod tests {
         let slice = smelt_store::TranscriptRecordSlice::new(
             smelt_store::TranscriptRecordOffset::new(34),
             100,
-            (34..37).map(test_record_summary).collect(),
+            (34..37).map(test_record_record).collect(),
         );
         let dir = tempfile::tempdir().unwrap();
         let loaded = super::LoadedTranscript::from_record_slice(
@@ -11961,22 +10295,20 @@ mod tests {
         .expect("loaded sparse window");
         let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
 
-        document.truncate_to(3);
+        document.truncate_records(100);
         assert_eq!(document.record_total_count(), Some(100));
 
-        document.truncate_to(1);
+        document.truncate_records(35);
         assert_eq!(document.record_total_count(), Some(35));
-        assert_eq!(document.loaded_record_ranges().len(), 1);
-        assert_eq!(document.loaded_record_ranges()[0].start.get(), 34);
-        assert_eq!(document.loaded_record_ranges()[0].end.get(), 35);
+        assert_eq!(document.active_record_range_key(), Some((34, 35)));
     }
 
     #[test]
-    fn transcript_truncation_preserves_sparse_projection_start_when_window_empties() {
+    fn truncating_the_whole_window_truncates_the_stored_records_at_its_start() {
         let slice = smelt_store::TranscriptRecordSlice::new(
             smelt_store::TranscriptRecordOffset::new(34),
             100,
-            (34..37).map(test_record_summary).collect(),
+            (34..37).map(test_record_record).collect(),
         );
         let dir = tempfile::tempdir().unwrap();
         let loaded = super::LoadedTranscript::from_record_slice(
@@ -11989,23 +10321,70 @@ mod tests {
         .expect("loaded sparse window");
         let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
 
-        document.truncate_to(0);
+        document.truncate_records(34);
 
         assert_eq!(document.record_total_count(), Some(34));
-        assert!(document.history().is_empty());
-        let bounds = document
-            .record_save_bounds(None)
-            .expect("empty sparse projection still truncates at its global boundary");
-        assert_eq!(bounds.record_start_idx, 34);
-        assert_eq!(bounds.record_end_idx, 34);
+        assert!(document.history().window().is_empty());
+        let changes = document.history_mut().capture_records(None);
+        assert_eq!(
+            changes.shifts,
+            vec![smelt_transcript::transcript_model::RecordShift::Truncate { len: 34 }]
+        );
+        assert!(changes.puts.is_empty());
     }
 
     #[test]
-    fn transcript_truncation_does_not_extend_sparse_extent_for_dirty_tail() {
+    fn blocks_appended_past_a_middle_window_are_the_transcript_end() {
+        let slice = smelt_store::TranscriptRecordSlice::new(
+            smelt_store::TranscriptRecordOffset::new(34),
+            100,
+            (34..37).map(test_record_record).collect(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = super::LoadedTranscript::from_record_slice(
+            slice,
+            super::TranscriptStoreAddress::new(
+                smelt_store::Store::new(dir.path()),
+                TEST_SESSION_ID.into(),
+            ),
+        )
+        .expect("loaded sparse window");
+        let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
+        let window = document.history().window().to_vec();
+
+        let first = document
+            .push(smelt_core::Block::Text {
+                content: "first appended".into(),
+            })
+            .expect("appended block");
+        let second = document
+            .push(smelt_core::Block::Text {
+                content: "second appended".into(),
+            })
+            .expect("appended block");
+
+        let history = document.history();
+        assert_eq!(history.window(), window.as_slice());
+        assert_eq!(history.last_transcript_block_id(), Some(second));
+        assert_eq!(history.record_index(first), Some(100));
+        assert_eq!(history.block_after(first), Some(second));
+        assert!(history.is_before(*window.last().unwrap(), first));
+
+        document.truncate_records(101);
+
+        let history = document.history();
+        assert_eq!(document.record_total_count(), Some(101));
+        assert_eq!(history.last_transcript_block_id(), Some(first));
+        assert!(!history.contains(second));
+        assert_eq!(history.window(), window.as_slice());
+    }
+
+    #[test]
+    fn truncating_an_unsaved_tail_writes_only_the_kept_blocks() {
         let slice = smelt_store::TranscriptRecordSlice::new(
             smelt_store::TranscriptRecordOffset::new(98),
             100,
-            (98..100).map(test_record_summary).collect(),
+            (98..100).map(test_record_record).collect(),
         );
         let dir = tempfile::tempdir().unwrap();
         let loaded = super::LoadedTranscript::from_record_slice(
@@ -12024,238 +10403,16 @@ mod tests {
             content: "truncated dirty tail".into(),
         });
 
-        document.truncate_to(3);
+        document.truncate_records(101);
 
-        assert_eq!(document.record_total_count(), Some(100));
-        assert_eq!(document.loaded_record_ranges().len(), 1);
-        assert_eq!(document.loaded_record_ranges()[0].start.get(), 98);
-        assert_eq!(document.loaded_record_ranges()[0].end.get(), 100);
-        let bounds = document
-            .record_save_bounds(None)
-            .expect("dirty tail produces save bounds");
-        assert_eq!(bounds.record_start_idx, 100);
+        assert_eq!(document.record_total_count(), Some(101));
+        assert_eq!(document.active_record_range_key(), Some((98, 101)));
+        let changes = document.history_mut().capture_records(None);
+        assert!(changes.shifts.is_empty());
         assert_eq!(
-            document
-                .history()
-                .block_records_with_ids_from(bounds.order_start)
-                .len(),
-            1
+            changes.puts.iter().map(|(idx, _)| *idx).collect::<Vec<_>>(),
+            [100]
         );
-    }
-
-    #[test]
-    fn record_save_bounds_keep_live_tail_position_while_scrolled_back() {
-        let tail = smelt_store::TranscriptRecordSlice::new(
-            smelt_store::TranscriptRecordOffset::new(280),
-            300,
-            (280..300).map(test_record_summary).collect(),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let loaded = super::LoadedTranscript::from_record_slice(
-            tail,
-            super::TranscriptStoreAddress::new(
-                smelt_store::Store::new(dir.path()),
-                TEST_SESSION_ID.into(),
-            ),
-        )
-        .expect("loaded sparse tail");
-        let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
-        document.push(smelt_core::Block::Text {
-            content: "streamed 300".into(),
-        });
-        document.push(smelt_core::Block::Text {
-            content: "streamed 301".into(),
-        });
-        let at_tail = document.record_save_bounds(None).expect("dirty live tail");
-        assert_eq!(
-            (at_tail.record_start_idx, at_tail.record_end_idx),
-            (300, 302)
-        );
-
-        let earlier = smelt_store::TranscriptRecordSlice::new(
-            smelt_store::TranscriptRecordOffset::new(100),
-            300,
-            (100..120).map(test_record_summary).collect(),
-        );
-        assert!(document.merge_record_window(
-            super::LoadedRecordWindow::from_slice(earlier).expect("earlier window")
-        ));
-
-        let scrolled_back = document
-            .record_save_bounds(None)
-            .expect("dirty live tail while scrolled back");
-        assert_eq!(
-            (scrolled_back.record_start_idx, scrolled_back.record_end_idx),
-            (300, 302)
-        );
-        let records = document
-            .history()
-            .block_records_with_ids_from(scrolled_back.order_start);
-        assert_eq!(records.len(), 2);
-
-        document.push(smelt_core::Block::Text {
-            content: "streamed 302".into(),
-        });
-        let streamed = document
-            .record_save_bounds_at_or_before(None, 300)
-            .expect("live tail suffix")
-            .expect("dirty live tail");
-        assert_eq!(
-            (streamed.record_start_idx, streamed.record_end_idx),
-            (300, 303)
-        );
-
-        let tail = smelt_store::TranscriptRecordSlice::new(
-            smelt_store::TranscriptRecordOffset::new(280),
-            300,
-            (280..300).map(test_record_summary).collect(),
-        );
-        assert!(document.merge_record_window(
-            super::LoadedRecordWindow::from_slice(tail).expect("tail window")
-        ));
-        let back_at_tail = document
-            .record_save_bounds(None)
-            .expect("dirty live tail at tail");
-        assert_eq!(
-            (back_at_tail.record_start_idx, back_at_tail.record_end_idx),
-            (300, 303)
-        );
-        assert_eq!(
-            document
-                .history()
-                .block_records_with_ids_from(back_at_tail.order_start)
-                .len(),
-            3
-        );
-
-        let earlier = smelt_store::TranscriptRecordSlice::new(
-            smelt_store::TranscriptRecordOffset::new(100),
-            300,
-            (100..120).map(test_record_summary).collect(),
-        );
-        assert!(document.merge_record_window(
-            super::LoadedRecordWindow::from_slice(earlier).expect("earlier window")
-        ));
-        document.history_mut().require_record_resave_from(0);
-        assert_eq!(
-            document.record_save_bounds_at_or_before(None, 300),
-            Err(super::RecordSaveBoundsError::DetachedTail)
-        );
-    }
-
-    #[test]
-    fn record_save_bounds_reject_gap_before_sparse_window() {
-        let slice = smelt_store::TranscriptRecordSlice::new(
-            smelt_store::TranscriptRecordOffset::new(98),
-            100,
-            (98..100).map(test_record_summary).collect(),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let store_address =
-            super::TranscriptStoreAddress::new(smelt_store::Store::new(dir.path()), "1".repeat(64));
-        let loaded = super::LoadedTranscript::from_record_slice(slice, store_address)
-            .expect("loaded sparse tail");
-        let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
-        document.history_mut().require_record_resave_from(1);
-
-        assert_eq!(
-            document
-                .record_save_bounds_at_or_before(None, 97)
-                .expect_err("missing record gap must not be skipped"),
-            super::RecordSaveBoundsError::Invalid(
-                "loaded transcript starts at record 98, beyond persisted length 97".into()
-            )
-        );
-    }
-
-    #[test]
-    fn record_save_bounds_use_earliest_dirty_source() {
-        let mut document = super::TranscriptDocument::new();
-        document.push_with_origin(
-            smelt_core::Block::Text {
-                content: "persisted".into(),
-            },
-            smelt_core::BlockOrigin::History(0),
-        );
-        document.history_mut().clear_record_dirty();
-        document.push_with_origin(
-            smelt_core::Block::Text {
-                content: "dirty tail".into(),
-            },
-            smelt_core::BlockOrigin::History(1),
-        );
-        assert_eq!(document.history().record_dirty_from(), Some(1));
-
-        let bounds = document
-            .record_save_bounds(Some(0))
-            .expect("dirty record sources should produce save bounds");
-        assert_eq!(bounds.record_start_idx, 0);
-        assert_eq!(
-            document
-                .history()
-                .block_records_with_ids_from(bounds.order_start)
-                .len(),
-            2
-        );
-    }
-
-    #[test]
-    fn record_save_pins_history_dirty_prefix() {
-        let mut source = smelt_transcript::content::transcript::Transcript::new();
-        for index in 0..2 {
-            source.push_with_origin(
-                smelt_core::Block::Text {
-                    content: format!("history block {index}").into(),
-                },
-                smelt_core::BlockOrigin::History(index),
-            );
-        }
-        let records = source.history.block_records();
-        let record_rows = records
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, mut record)| {
-                record.origin = None;
-                smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                    index,
-                    index as u64,
-                    &record,
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let dir = tempfile::tempdir().unwrap();
-        let store_address = seed_test_transcript_rows(dir.path(), record_rows);
-        source.history.clear_record_dirty();
-        let mut document = super::TranscriptDocument::from_transcript(source);
-        document.set_store_address(Some(store_address));
-        document.schedule_durable_compaction(records.len(), None);
-        while document.drain_compaction_slice() {}
-
-        let bounds = document.record_save_bounds(Some(0));
-        assert_eq!(
-            document.pin_record_suffix_for_save(bounds),
-            Err(super::TranscriptSaveHydrationError::Pending)
-        );
-        let request = document
-            .take_pending_hydration_request()
-            .expect("record save hydration request");
-        let result =
-            super::super::transcript_hydration::execute_hydration_request_for_test(request)
-                .expect("record save hydration result");
-        document.install_hydration_result(result);
-        let pins = document.pin_record_suffix_for_save(bounds).unwrap();
-        assert_eq!(pins.len(), records.len());
-        let bounds = bounds.expect("history dirtiness should produce save bounds");
-        assert_eq!(
-            document
-                .history()
-                .block_records_with_ids_from(bounds.order_start)
-                .len(),
-            records.len()
-        );
-        document.unpin_operation_blocks(&pins);
     }
 
     #[test]
@@ -12275,8 +10432,11 @@ mod tests {
             super::LoadedTranscript::from_record_slice(tail, store_address).expect("loaded tail");
         let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
 
+        let record = document
+            .record_at_approximate_row(20, 60)
+            .expect("an estimated record");
         let range = document
-            .record_window_range_for_approximate_display_row(20, 60, 10)
+            .record_window_for(20, 10, super::WindowTarget::Holding(record))
             .expect("record range");
 
         // Record 0 estimates 52 rows at width 20 and every later record 2, so
@@ -12285,9 +10445,10 @@ mod tests {
             range.start.get() <= 5 && 5 < range.end.get(),
             "seek should center near the record whose cumulative estimate contains the row: {range:?}"
         );
-        assert!(
-            range.end.get() < 60,
-            "seek must not use loaded tail average rows per record: {range:?}"
+        assert_eq!(
+            document.record_at_row(20, 60).map(|(record, _)| record),
+            Some(5),
+            "seek must not use loaded tail average rows per record"
         );
     }
 
@@ -12308,7 +10469,7 @@ mod tests {
         let mut document = super::TranscriptDocument::from_loaded_transcript(loaded);
         let before = document.scrollbar_total_rows(10, 1_000);
 
-        let active_start = document.records.active_range().unwrap().start.get();
+        let active_start = document.active_range().unwrap().start.get();
         document.observe_record_rows(10, active_start, 1_000);
         let after = document.scrollbar_total_rows(10, 1_000);
 

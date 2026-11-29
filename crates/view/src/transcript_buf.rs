@@ -13,7 +13,7 @@ use smelt_buffer::coords::{copy_byte_range, CopyRangeAccumulator, CopyRow};
 use smelt_edit::Theme;
 use smelt_edit::{
     add_signed_row, clamp_scroll, row_to_usize, BufCreateOpts, BufId, Buffer, CopyOutput,
-    DisplayRow, DisplayRows, DocRange, MaterializedRows, RowBreak, RowIndex,
+    DisplayRow, DisplayRows, DocPosition, DocRange, MaterializedRows, RowBreak, RowIndex,
 };
 use smelt_transcript::content::highlight::InlineOptions;
 use smelt_transcript::transcript_model::{BlockHistory, BlockId, BlockText, LayoutKey, ViewState};
@@ -43,24 +43,19 @@ pub struct TranscriptProjection {
 }
 
 /// Rows the caller already knows for unmeasured persisted blocks at one width,
-/// preferred over the blocks' stored estimates.
+/// preferred over the blocks' stored estimates. A block's hint holds only
+/// for the view state it was given in.
 #[derive(Default)]
 struct RowHints {
     width: u16,
     rows: HashMap<BlockId, RowIndex>,
+    /// Presentation generation the hints hold for.
+    presentation_generation: u64,
 }
 
 impl RowHints {
-    fn estimated_rows(&self, history: &BlockHistory, id: BlockId, width: u16) -> Option<RowIndex> {
-        self.rows
-            .get(&id)
-            .filter(|_| self.width == width)
-            .copied()
-            .or_else(|| {
-                history
-                    .stored_ref(id)
-                    .map(|stored| stored.extent.estimated_rows(width))
-            })
+    fn estimated_rows(&self, id: BlockId, width: u16) -> Option<RowIndex> {
+        self.rows.get(&id).filter(|_| self.width == width).copied()
     }
 }
 
@@ -90,8 +85,7 @@ impl ProjectedRowIdentity {
             ProjectionAnchor::Node { id, row_offset } => {
                 Some(TranscriptRowAnchor { id, row_offset })
             }
-            ProjectionAnchor::RenderedBlockRow { .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { .. } => None,
+            ProjectionAnchor::RenderedBlockRow { .. } => None,
         }
     }
 }
@@ -596,7 +590,22 @@ impl TranscriptHeightIndex {
         self.prefix_rows.last().copied().unwrap_or(0)
     }
 
-    #[allow(dead_code)]
+    /// The node holding `row` and the row's offset inside it. Measuring
+    /// nodes moves rows, but not this anchor.
+    fn node_anchor_at_row(&self, row: RowIndex) -> Option<(usize, RowIndex)> {
+        let index = self.node_index_at_row(row)?;
+        Some((index, row.saturating_sub(self.prefix_row(index))))
+    }
+
+    fn row_at_node_anchor(&self, (index, row_offset): (usize, RowIndex)) -> RowIndex {
+        let rows = self
+            .nodes
+            .get(index)
+            .map_or(1, |node| node.measured_or_estimated_height().max(1));
+        self.prefix_row(index)
+            .saturating_add(row_offset.min(rows.saturating_sub(1)))
+    }
+
     fn scroll_anchor_at_row(&self, row: RowIndex) -> Option<ProjectionAnchor> {
         let index = self.node_index_before_or_at_row(row)?;
         let node = self.nodes.get(index)?;
@@ -887,7 +896,6 @@ impl MeasurementIndexStore {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 enum ProjectionAnchor {
     Node {
         id: RenderNodeId,
@@ -896,11 +904,6 @@ enum ProjectionAnchor {
     RenderedBlockRow {
         id: BlockId,
         row_offset: RowIndex,
-    },
-    RenderedBlockDisplayOffset {
-        id: BlockId,
-        row_offset: RowIndex,
-        display_offset: usize,
     },
 }
 
@@ -917,8 +920,7 @@ impl StableRowAnchor {
     pub fn block_id(self) -> Option<BlockId> {
         match self.0 {
             ProjectionAnchor::Node { id, .. } => id.as_block_id(),
-            ProjectionAnchor::RenderedBlockRow { id, .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { id, .. } => Some(id),
+            ProjectionAnchor::RenderedBlockRow { id, .. } => Some(id),
         }
     }
 }
@@ -1063,6 +1065,14 @@ pub struct TranscriptNodeRow {
 pub struct TranscriptRowAnchor {
     pub id: RenderNodeId,
     pub row_offset: RowIndex,
+}
+
+/// A row of a block node, by its block: `row` rows into the block's text,
+/// or `rows_above_text` rows above it in the block's leading gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockTextPosition {
+    pub row: RowIndex,
+    pub rows_above_text: RowIndex,
 }
 
 impl TranscriptNodeRow {
@@ -1264,12 +1274,6 @@ fn estimate_block_text_rows(history: &BlockHistory, id: BlockId, width: u16) -> 
     if let Some(content) = tool_output {
         return estimate_content_rows(content, width);
     }
-    if !history.is_materialized(id) {
-        let estimated_bytes = history.estimated_text_bytes(id);
-        if estimated_bytes > 0 {
-            return estimated_bytes.div_ceil(u64::from(width.max(1)));
-        }
-    }
     match history.row_estimate_text(id) {
         Some(BlockText::Plain(text)) => estimate_text_rows(text, width),
         Some(BlockText::Content(content)) => estimate_content_rows(content, width),
@@ -1300,8 +1304,8 @@ fn estimate_block_text_rows(history: &BlockHistory, id: BlockId, width: u16) -> 
 }
 
 /// Estimated rows of a node before it is measured. Persisted blocks use their
-/// row hint or stored estimate, so a node estimates the same rows whether it is loaded,
-/// hydrated or only known to the store.
+/// row hint or stored estimate, so a node estimates the same rows whether it is
+/// loaded or only known to the store.
 fn estimate_node_height(
     history: &BlockHistory,
     hints: &RowHints,
@@ -1309,7 +1313,7 @@ fn estimate_node_height(
     index: usize,
     key: NodeLayoutKey,
 ) -> RowIndex {
-    let stored_rows = |id: BlockId| hints.estimated_rows(history, id, key.width);
+    let stored_rows = |id: BlockId| hints.estimated_rows(id, key.width);
     let stored = match plan.node(index) {
         Some(RenderNode::Block { id, .. }) => stored_rows(*id),
         Some(RenderNode::Group(group)) => group.child_ids().map(stored_rows).sum(),
@@ -1655,6 +1659,23 @@ impl TranscriptProjection {
         self.projection_generation
     }
 
+    /// Generation of the per-node view state.
+    pub fn presentation_generation(&self) -> u64 {
+        self.presentation.generation()
+    }
+
+    /// Blocks of the nodes whose view state changed after `generation`, or
+    /// `None` when the changes are not known node by node.
+    pub fn view_changed_blocks_since(&self, generation: u64) -> Option<Vec<BlockId>> {
+        let mut blocks = Vec::new();
+        for id in self.presentation.changed_since(generation)? {
+            let index = self.transcript_scene.index_of(id)?;
+            self.transcript_scene
+                .push_block_ids_for_node(index, &mut blocks);
+        }
+        Some(blocks)
+    }
+
     pub fn node_heights(&self) -> TranscriptNodeHeights {
         self.measurements
             .active
@@ -1669,7 +1690,11 @@ impl TranscriptProjection {
         width: u16,
         rows: HashMap<BlockId, RowIndex>,
     ) {
-        self.row_hints = RowHints { width, rows };
+        self.row_hints = RowHints {
+            width,
+            rows,
+            presentation_generation: self.presentation.generation(),
+        };
         let index = &mut self.measurements.active;
         let mut first_changed = None;
         for (position, node) in index.nodes.iter_mut().enumerate() {
@@ -1901,6 +1926,15 @@ impl TranscriptProjection {
     }
 
     fn invalidate_presentation_projection(&mut self) {
+        match self.view_changed_blocks_since(self.row_hints.presentation_generation) {
+            Some(blocks) => {
+                for block in blocks {
+                    self.row_hints.rows.remove(&block);
+                }
+            }
+            None => self.row_hints.rows.clear(),
+        }
+        self.row_hints.presentation_generation = self.presentation.generation();
         self.clear_visible_state();
         self.visible.full_rows = None;
         self.projection_generation = self.projection_generation.wrapping_add(1);
@@ -2015,7 +2049,7 @@ impl TranscriptProjection {
         let _perf = smelt_perf::perf::begin("transcript:prepare_row_index");
         smelt_perf::perf::record_value(
             "transcript:prepare_row_index:blocks",
-            history.order.len() as u64,
+            history.window().len() as u64,
         );
         smelt_perf::perf::record_value(
             "transcript:prepare_row_index:generation",
@@ -2195,37 +2229,6 @@ impl TranscriptProjection {
         self.measure_node_indices(history, renderer_generation, render_env_key, missing)
     }
 
-    fn stable_row_delta_hydration_range(
-        &self,
-        anchor: ProjectionAnchor,
-        delta: isize,
-        viewport_rows: u16,
-    ) -> Option<std::ops::Range<usize>> {
-        let anchor_index = match anchor {
-            ProjectionAnchor::Node { id, .. } => self.measurements.active.node_index(id),
-            ProjectionAnchor::RenderedBlockRow { id, .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { id, .. } => {
-                self.measurements.active.block_index(id)
-            }
-        }?;
-        let distance = delta.unsigned_abs();
-        let viewport_nodes = usize::from(viewport_rows.max(1));
-        let (start, end) = if delta < 0 {
-            (
-                anchor_index.saturating_sub(distance),
-                anchor_index.saturating_add(viewport_nodes),
-            )
-        } else {
-            (
-                anchor_index,
-                anchor_index
-                    .saturating_add(distance)
-                    .saturating_add(viewport_nodes),
-            )
-        };
-        Some(start..end.min(self.measurements.active.nodes.len()))
-    }
-
     fn exactify_stable_row_delta_path(
         &mut self,
         env: TranscriptRenderEnv<'_>,
@@ -2235,8 +2238,7 @@ impl TranscriptProjection {
     ) {
         let anchor_index = match anchor {
             ProjectionAnchor::Node { id, .. } => self.measurements.active.node_index(id),
-            ProjectionAnchor::RenderedBlockRow { id, .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { id, .. } => {
+            ProjectionAnchor::RenderedBlockRow { id, .. } => {
                 self.measurements.active.block_index(id)
             }
         };
@@ -2287,25 +2289,6 @@ impl TranscriptProjection {
         }
         smelt_perf::perf::record_value("transcript:row_index:exactify_budget_exhausted", 1);
         (node_range, changed_any)
-    }
-
-    pub fn row_range_hydration_ids(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        history: &mut BlockHistory,
-        width: u16,
-        rows: std::ops::Range<RowIndex>,
-    ) -> Vec<BlockId> {
-        let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
-        self.prepare_row_index_with_env(env, history, width);
-        let mut ids = Vec::new();
-        for index in self.measurements.active.node_range_for_rows(rows) {
-            self.transcript_scene
-                .push_block_ids_for_node(index, &mut ids);
-        }
-        ids.sort_unstable_by_key(|id| id.get());
-        ids.dedup();
-        ids
     }
 
     fn rebuild_row_index_with_env(
@@ -2778,8 +2761,7 @@ impl TranscriptProjection {
         self.prepare_layout(lua, history, width);
         match anchor.0 {
             ProjectionAnchor::Node { id, .. } => self.measurements.active.node_index(id).is_some(),
-            ProjectionAnchor::RenderedBlockRow { id, .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { id, .. } => {
+            ProjectionAnchor::RenderedBlockRow { id, .. } => {
                 self.measurements.active.block_index(id).is_some()
             }
         }
@@ -2811,26 +2793,42 @@ impl TranscriptProjection {
         Some(TranscriptRowAnchor { id, row_offset })
     }
 
-    pub fn block_row_offset_for_anchor(
+    /// Where block-node row `anchor` sits in its block: the text row, and
+    /// the rows above the text when the row is in the block's leading gap.
+    pub fn block_text_position_for_anchor(
         &self,
         history: &BlockHistory,
         anchor: TranscriptRowAnchor,
-    ) -> Option<RowIndex> {
+    ) -> Option<BlockTextPosition> {
         anchor.id.as_block_id()?;
-        let Some(index) = self.measurements.active.node_index(anchor.id) else {
-            return Some(anchor.row_offset);
-        };
-        let Some(node) = self.measurements.active.nodes.get(index) else {
-            return Some(anchor.row_offset);
-        };
-        let height = node.measured_or_estimated_height();
-        let gap = (self
-            .transcript_scene
-            .rendered_node_gap(history, index, height as usize) as RowIndex)
-            .min(height);
-        anchor.row_offset.checked_sub(gap)
+        let gap = self
+            .measurements
+            .active
+            .node_index(anchor.id)
+            .and_then(|index| {
+                let height = self
+                    .measurements
+                    .active
+                    .nodes
+                    .get(index)?
+                    .measured_or_estimated_height();
+                Some(
+                    (self
+                        .transcript_scene
+                        .rendered_node_gap(history, index, height as usize)
+                        as RowIndex)
+                        .min(height),
+                )
+            })
+            .unwrap_or(0);
+        Some(BlockTextPosition {
+            row: anchor.row_offset.saturating_sub(gap),
+            rows_above_text: gap.saturating_sub(anchor.row_offset),
+        })
     }
 
+    /// The anchor and row `row_offset` rows into the text of `block_id`,
+    /// below its leading gap.
     pub fn exact_block_row_target(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
@@ -2838,6 +2836,38 @@ impl TranscriptProjection {
         width: u16,
         block_id: BlockId,
         row_offset: RowIndex,
+    ) -> Option<(TranscriptRowAnchor, RowIndex)> {
+        self.exact_row_target(lua, history, width, block_id, |gap, height| {
+            let block_rows = height.saturating_sub(gap);
+            gap.saturating_add(row_offset.min(block_rows.saturating_sub(1)))
+        })
+    }
+
+    /// The anchor of the row `node_row_offset` rows into the node of
+    /// `block_id`, counting its leading gap.
+    pub fn row_anchor_for_block_node_row_exact(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        history: &mut BlockHistory,
+        width: u16,
+        block_id: BlockId,
+        node_row_offset: RowIndex,
+    ) -> Option<TranscriptRowAnchor> {
+        self.exact_row_target(lua, history, width, block_id, |_, height| {
+            node_row_offset.min(height.saturating_sub(1))
+        })
+        .map(|(anchor, _)| anchor)
+    }
+
+    /// Measures the node of `block_id` exactly and targets the node row that
+    /// `node_row` picks from its gap and height.
+    fn exact_row_target(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        history: &mut BlockHistory,
+        width: u16,
+        block_id: BlockId,
+        node_row: impl FnOnce(RowIndex, RowIndex) -> RowIndex,
     ) -> Option<(TranscriptRowAnchor, RowIndex)> {
         let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
         self.prepare_row_index_with_env(env.clone(), history, width);
@@ -2855,9 +2885,7 @@ impl TranscriptProjection {
                     .rendered_node_gap(history, index, exact_height as usize)
                     as RowIndex)
                     .min(exact_height);
-            let block_rows = exact_height.saturating_sub(gap);
-            let block_row_offset = row_offset.min(block_rows.saturating_sub(1));
-            let node_row_offset = gap.saturating_add(block_row_offset);
+            let node_row_offset = node_row(gap, exact_height);
             let target_row = self
                 .measurements
                 .active
@@ -3004,113 +3032,15 @@ impl TranscriptProjection {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn projection_hydration_ids(
+    pub fn plan_projection(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
         history: &mut BlockHistory,
         width: u16,
-        theme: &Theme,
-        scroll_target: ScrollTarget,
-        viewport_rows: u16,
-    ) -> (Vec<BlockId>, ProjectionPlan) {
-        let viewport_rows = viewport_rows.max(1);
-        let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
-        let anchor = self.target_anchor(scroll_target);
-        self.prepare_row_index_with_env(env.clone(), history, width);
-        let request = ProjectionRequest {
-            key: self.project_key(
-                width,
-                env.renderer_generation,
-                env.render_env_key,
-                scroll_target,
-                viewport_rows,
-            ),
-            target: ResolvedProjectionTarget {
-                requested: scroll_target,
-                anchor,
-            },
-            viewport_rows,
-        };
-        let plan = self.plan_projection_from_prepared(history, theme, &request);
-        let mut ids = self.projection_hydration_ids_for_plan(&plan);
-        if let (Some(anchor), ScrollTarget::Visible(ScrollAnchor::StableRowDelta { delta, .. })) =
-            (anchor, scroll_target)
-        {
-            if let Some(range) = self.stable_row_delta_hydration_range(anchor, delta, viewport_rows)
-            {
-                for index in range {
-                    self.transcript_scene
-                        .push_block_ids_for_node(index, &mut ids);
-                }
-            }
-        }
-        ids.sort_unstable_by_key(|id| id.get());
-        ids.dedup();
-        (ids, plan)
-    }
-
-    pub fn projection_hydration_ids_for_plan(&self, plan: &ProjectionPlan) -> Vec<BlockId> {
-        let mut ids = Vec::new();
-        for index in plan.node_range() {
-            self.transcript_scene
-                .push_block_ids_for_node(index, &mut ids);
-        }
-        if let Some(
-            ProjectionAnchor::RenderedBlockRow { id, .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { id, .. },
-        ) = plan.target.anchor
-        {
-            ids.push(id);
-        }
-        ids.sort_unstable_by_key(|id| id.get());
-        ids.dedup();
-        ids
-    }
-
-    pub fn refine_projection_plan(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        history: &mut BlockHistory,
-        theme: &Theme,
-        plan: ProjectionPlan,
-    ) -> ProjectionPlan {
-        let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
-        if self.transcript_scene.history_generation != history.generation()
-            || self.transcript_scene.group_generation != lua.transcript_group_generation()
-            || self.transcript_scene.revision != plan.key.generation
-            || env.renderer_generation != plan.key.renderer_generation
-            || env.render_env_key != plan.key.render_env_key
-            || self.presentation.generation() != plan.key.presentation_generation
-            || self.projection_generation != plan.key.row_generation
-        {
-            self.prepare_row_index_with_env(env.clone(), history, plan.key.width);
-        }
-        let request = ProjectionRequest {
-            key: self.project_key(
-                plan.key.width,
-                env.renderer_generation,
-                env.render_env_key,
-                plan.target.requested,
-                plan.viewport_rows,
-            ),
-            target: plan.target,
-            viewport_rows: plan.viewport_rows,
-        };
-        self.plan_projection_progressive(env, history, theme, request)
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    #[allow(clippy::too_many_arguments)]
-    pub fn plan_projection_measured(
-        &mut self,
-        lua: &smelt_core::lua::runtime::LuaRuntime,
-        history: &mut BlockHistory,
-        width: u16,
-        theme: &Theme,
         scroll_target: ScrollTarget,
         viewport_rows: u16,
     ) -> ProjectionPlan {
-        let _perf = smelt_perf::perf::begin("transcript:plan_projection_measured");
+        let _perf = smelt_perf::perf::begin("transcript:plan_projection");
         let viewport_rows = viewport_rows.max(1);
         let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
         let anchor = self.target_anchor(scroll_target);
@@ -3125,7 +3055,6 @@ impl TranscriptProjection {
         self.plan_projection_progressive(
             env,
             history,
-            theme,
             ProjectionRequest {
                 key,
                 target: ResolvedProjectionTarget {
@@ -3160,7 +3089,6 @@ impl TranscriptProjection {
         &mut self,
         env: TranscriptRenderEnv<'_>,
         history: &BlockHistory,
-        theme: &Theme,
         mut request: ProjectionRequest,
     ) -> ProjectionPlan {
         if let (Some(anchor), ScrollTarget::Visible(ScrollAnchor::StableRowDelta { delta, .. })) =
@@ -3168,17 +3096,13 @@ impl TranscriptProjection {
         {
             self.exactify_stable_row_delta_path(env.clone(), history, anchor, delta);
         }
-        if let Some(
-            ProjectionAnchor::RenderedBlockRow { id, .. }
-            | ProjectionAnchor::RenderedBlockDisplayOffset { id, .. },
-        ) = request.target.anchor
-        {
+        if let Some(ProjectionAnchor::RenderedBlockRow { id, .. }) = request.target.anchor {
             if let Some(index) = self.measurements.active.block_index(id) {
                 let _ =
                     self.exactify_node_range(env.clone(), history, index..index.saturating_add(1));
             }
         }
-        let mut plan = self.plan_projection_from_prepared(history, theme, &request);
+        let mut plan = self.plan_projection_from_prepared(history, &request);
         let pass_budget = self.measurements.active.nodes.len().saturating_add(1);
         for _ in 0..pass_budget {
             #[cfg(any(test, feature = "harness"))]
@@ -3187,8 +3111,11 @@ impl TranscriptProjection {
                     self.counters.projection_planning_passes.saturating_add(1);
             }
             self.pin_display_node_range(plan.node_range());
-            let changed =
-                self.ensure_projectable_node_range(env.clone(), history, plan.node_range());
+            let changed = self.ensure_projectable_node_range(
+                env.clone(),
+                history,
+                self.overscan_node_range(&plan),
+            );
             request.key = self.project_key(
                 request.key.width,
                 env.renderer_generation,
@@ -3196,7 +3123,7 @@ impl TranscriptProjection {
                 request.target.requested,
                 request.viewport_rows,
             );
-            let refined = self.plan_projection_from_prepared(history, theme, &request);
+            let refined = self.plan_projection_from_prepared(history, &request);
             if !changed
                 && refined.node_range == plan.node_range
                 && refined.scroll_top == plan.scroll_top
@@ -3209,10 +3136,22 @@ impl TranscriptProjection {
         plan
     }
 
+    /// `plan`'s nodes and those within one viewport above and below its
+    /// rows. Measuring them with the viewport keeps row positions stable while
+    /// commands read rows near the cursor between frames.
+    fn overscan_node_range(&self, plan: &ProjectionPlan) -> std::ops::Range<usize> {
+        let viewport = RowIndex::from(plan.viewport_rows);
+        let rows = plan.row_window();
+        let around = self.measurements.active.node_range_for_rows(
+            rows.start.saturating_sub(viewport)..rows.end.saturating_add(viewport),
+        );
+        let planned = plan.node_range();
+        around.start.min(planned.start)..around.end.max(planned.end)
+    }
+
     fn scroll_top_for_anchor(
         &self,
         history: &BlockHistory,
-        theme: &Theme,
         anchor: ProjectionAnchor,
     ) -> Option<RowIndex> {
         match anchor {
@@ -3238,61 +3177,19 @@ impl TranscriptProjection {
                         .saturating_add(row_offset.min(block_rows.saturating_sub(1))),
                 )
             }
-            ProjectionAnchor::RenderedBlockDisplayOffset {
-                id,
-                row_offset,
-                display_offset,
-            } => {
-                let index = self.measurements.active.block_index(id)?;
-                let node = self.measurements.active.nodes.get(index)?;
-                let exact_height = node.exact_height?;
-                let gap =
-                    (self
-                        .transcript_scene
-                        .rendered_node_gap(history, index, exact_height as usize)
-                        as RowIndex)
-                        .min(exact_height);
-                let block_rows = exact_height.saturating_sub(gap);
-                let offset = {
-                    let (block_buf, rendered_rows) = render_cached_layout_to_buffer(
-                        &self.layout_cache,
-                        node.id,
-                        node.key,
-                        self.measurements.active.renderer_generation,
-                        self.measurements.active.render_env_key,
-                        theme,
-                        history,
-                        &self.inline_options,
-                    )?;
-                    row_offset_for_display_offset(
-                        &block_buf,
-                        rendered_rows,
-                        display_offset,
-                        row_offset,
-                    )
-                };
-                Some(
-                    self.measurements
-                        .active
-                        .prefix_row(index)
-                        .saturating_add(gap)
-                        .saturating_add(offset.min(block_rows.saturating_sub(1))),
-                )
-            }
         }
     }
 
     fn plan_projection_from_prepared(
         &self,
         history: &BlockHistory,
-        theme: &Theme,
         request: &ProjectionRequest,
     ) -> ProjectionPlan {
         let total_rows = self.measurements.active.total_rows();
         let requested_scroll_top = request
             .target
             .anchor
-            .and_then(|anchor| self.scroll_top_for_anchor(history, theme, anchor))
+            .and_then(|anchor| self.scroll_top_for_anchor(history, anchor))
             .map(|row| match request.target.requested.anchor() {
                 ScrollAnchor::StableRowDelta { delta, .. } => add_signed_row(row, delta),
                 ScrollAnchor::ExactRow(_) | ScrollAnchor::Tail => row,
@@ -3479,14 +3376,7 @@ impl TranscriptProjection {
         viewport_rows: u16,
     ) -> MaterializedRows {
         let lua = smelt_core::lua::runtime::LuaRuntime::new();
-        let plan = self.plan_projection_measured(
-            &lua,
-            history,
-            width,
-            theme,
-            scroll_target,
-            viewport_rows,
-        );
+        let plan = self.plan_projection(&lua, history, width, scroll_target, viewport_rows);
         self.project_planned(&lua, buf, history, theme, plan)
     }
 
@@ -3521,7 +3411,6 @@ impl TranscriptProjection {
             plan = self.plan_projection_progressive(
                 current_env.clone(),
                 history,
-                theme,
                 ProjectionRequest {
                     key,
                     target: plan.target,
@@ -4004,7 +3893,10 @@ impl TranscriptProjection {
         {
             self.counters.full_row_builds += 1;
         }
-        smelt_perf::perf::record_value("transcript:build_rows:blocks", history.order.len() as u64);
+        smelt_perf::perf::record_value(
+            "transcript:build_rows:blocks",
+            history.window().len() as u64,
+        );
         let row_key = RowIndexKey::new(
             width,
             renderer_generation,
@@ -4174,32 +4066,69 @@ impl TranscriptProjection {
         theme: &Theme,
         range: DocRange,
     ) -> CopyOutput {
+        let mut copied = CopyRangeAccumulator::new(range.start.row, range.end.row);
+        self.copy_rows_into(
+            lua,
+            history,
+            width,
+            theme,
+            range,
+            range.start.row,
+            &mut copied,
+        );
+        CopyOutput::same(copied.finish())
+    }
+
+    /// Copies the loaded rows of `range` into `copied`, numbering them from
+    /// `row_base` at `range.start.row`, so one copy can span several loads.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_rows_into(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        history: &mut BlockHistory,
+        width: u16,
+        theme: &Theme,
+        range: DocRange,
+        row_base: RowIndex,
+        copied: &mut CopyRangeAccumulator,
+    ) {
         let _perf = smelt_perf::perf::begin("transcript:copy_range");
         if (range.start.row, range.start.byte_col) >= (range.end.row, range.end.byte_col) {
-            return CopyOutput::default();
+            return;
         }
         let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
         self.prepare_row_index_with_env(env.clone(), history, width);
-        let requested_end_row = range.end.row.saturating_add(1);
+        let index = &self.measurements.active;
+        let last_row = index.total_rows().saturating_sub(1);
+        let (Some(start_anchor), Some(end_anchor)) = (
+            index.node_anchor_at_row(range.start.row),
+            index.node_anchor_at_row(range.end.row.min(last_row)),
+        ) else {
+            return;
+        };
         smelt_perf::perf::record_value(
             "transcript:exactified_rows",
-            requested_end_row.saturating_sub(range.start.row),
+            range
+                .end
+                .row
+                .saturating_add(1)
+                .saturating_sub(range.start.row),
         );
-        let _ = self.exactify_row_range(env.clone(), history, range.start.row..requested_end_row);
-        let total_rows = self.measurements.active.total_rows();
-        if total_rows == 0 || range.start.row >= total_rows {
-            return CopyOutput::default();
-        }
-        let end_row = range.end.row.min(total_rows.saturating_sub(1));
-        let node_range = self
-            .measurements
-            .active
-            .node_range_for_rows(range.start.row..end_row.saturating_add(1));
-        if node_range.start >= node_range.end {
-            return CopyOutput::default();
-        }
+        let node_range = start_anchor.0..end_anchor.0.saturating_add(1);
+        let _ = self.exactify_node_range(env.clone(), history, node_range.clone());
+        let index = &self.measurements.active;
+        let range = DocRange {
+            start: DocPosition {
+                row: index.row_at_node_anchor(start_anchor),
+                ..range.start
+            },
+            end: DocPosition {
+                row: index.row_at_node_anchor(end_anchor),
+                ..range.end
+            },
+        };
+        let end_row = range.end.row;
 
-        let mut copied = CopyRangeAccumulator::new(range.start.row, end_row);
         let renderer_env = TranscriptRenderEnv::with_renderer(
             lua,
             self.measurements.active.renderer_generation,
@@ -4228,10 +4157,28 @@ impl TranscriptProjection {
                 Vec::new(),
                 Vec::new(),
             );
-            append_copy_chunk(&mut copied, materialized, range, end_row);
+            append_copy_chunk(copied, materialized, range, end_row, row_base);
             start = end;
         }
-        CopyOutput::same(copied.finish())
+    }
+
+    /// Measures every loaded node exactly, so their rows and anchors are
+    /// exact.
+    pub fn measure_all_nodes(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        history: &mut BlockHistory,
+        width: u16,
+    ) {
+        let env = TranscriptRenderEnv::with_inline_options(lua, self.inline_options.clone());
+        self.prepare_row_index_with_env(env.clone(), history, width);
+        let _ = self.exactify_node_range(env, history, 0..self.transcript_scene.len());
+    }
+
+    /// The last loaded node.
+    pub fn last_node_id(&self) -> Option<RenderNodeId> {
+        let last = self.transcript_scene.len().checked_sub(1)?;
+        Some(self.transcript_scene.node(last)?.id())
     }
 }
 
@@ -4240,6 +4187,7 @@ fn append_copy_chunk(
     materialized: MaterializedTranscriptRange,
     range: DocRange,
     end_row: RowIndex,
+    copy_row_base: RowIndex,
 ) {
     let row_count = materialized.rebuild.lines.len();
     if row_count == 0 {
@@ -4293,7 +4241,7 @@ fn append_copy_chunk(
             continue;
         };
         copied.push_row(
-            abs_row,
+            abs_row - range.start.row + copy_row_base,
             CopyRow {
                 text,
                 highlights: highlight_row,
@@ -4393,6 +4341,7 @@ pub mod tests {
                     },
                 },
                 0,
+                0,
             );
             assert_eq!(head.finish(), "a", "{grapheme:?}");
 
@@ -4410,6 +4359,7 @@ pub mod tests {
                         byte_col: text.len(),
                     },
                 },
+                0,
                 0,
             );
             assert_eq!(tail.finish(), format!("{grapheme}b"));
@@ -4480,7 +4430,7 @@ pub mod tests {
         transcript.push(Block::Text {
             content: "refreshing".into(),
         });
-        let refreshing_id = transcript.history.order[1];
+        let refreshing_id = transcript.history.window()[1];
         let mut projection = TranscriptProjection::new();
         projection.prepare_layout(&lua, &mut transcript.history, 80);
 
@@ -4671,7 +4621,7 @@ pub mod tests {
         );
         let tool_block_id = transcript
             .history
-            .last_block_id()
+            .last_transcript_block_id()
             .expect("tool block should exist");
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(101), Default::default());
@@ -4723,7 +4673,7 @@ pub mod tests {
                 content: format!("assistant response {i}\n{}", "detail line\n".repeat(8)).into(),
             });
         }
-        let target_id = transcript.history.order[237];
+        let target_id = transcript.history.window()[237];
         let mut projection = TranscriptProjection::new();
         projection.reset_counters();
 
@@ -4977,7 +4927,7 @@ pub mod tests {
         transcript.push(Block::Text {
             content: "one\ntwo\nthree".into(),
         });
-        let id = transcript.history.order[0];
+        let id = transcript.history.window()[0];
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(77), Default::default());
@@ -5299,11 +5249,10 @@ pub mod tests {
         });
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
-        let plan = projection.plan_projection_measured(
+        let plan = projection.plan_projection(
             &lua,
             &mut transcript.history,
             80,
-            &theme,
             ScrollTarget::visible_row(0),
             10,
         );
@@ -5339,11 +5288,10 @@ pub mod tests {
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(24), Default::default());
-        let plan = projection.plan_projection_measured(
+        let plan = projection.plan_projection(
             &lua,
             &mut transcript.history,
             80,
-            &theme,
             ScrollTarget::visible_row(5),
             5,
         );
@@ -5375,11 +5323,10 @@ pub mod tests {
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(25), Default::default());
-        let plan = projection.plan_projection_measured(
+        let plan = projection.plan_projection(
             &lua,
             &mut transcript.history,
             80,
-            &theme,
             ScrollTarget::visible_row(5),
             5,
         );
@@ -5421,11 +5368,10 @@ pub mod tests {
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(25), Default::default());
-        let plan = projection.plan_projection_measured(
+        let plan = projection.plan_projection(
             &lua,
             &mut transcript.history,
             80,
-            &theme,
             ScrollTarget::visible_row(0),
             5,
         );
@@ -5944,8 +5890,8 @@ pub mod tests {
             ToolStatus::Ok,
             tool_args(&[("file_path", "crates/tui/src/content/display_layout.rs")]),
         );
-        let first = transcript.history.order[0];
-        let second = transcript.history.order[1];
+        let first = transcript.history.window()[0];
+        let second = transcript.history.window()[1];
         let mut projection = TranscriptProjection::new();
 
         let layout = projection.materialize_block_layout(&lua, &mut transcript.history, 80);
@@ -6248,7 +6194,6 @@ pub mod tests {
 
     #[test]
     fn visible_projection_resolves_scroll_top_from_semantic_anchor_after_prefix_changes() {
-        let theme = Theme::default();
         let transcript = Transcript::new();
         let mut projection = TranscriptProjection::new();
         let layout_key = base_layout_key(80);
@@ -6292,7 +6237,7 @@ pub mod tests {
             },
             viewport_rows: 3,
         };
-        let plan = projection.plan_projection_from_prepared(&transcript.history, &theme, &request);
+        let plan = projection.plan_projection_from_prepared(&transcript.history, &request);
 
         assert_eq!(plan.scroll_top, 6);
         assert_eq!(plan.node_range(), 1..2);
@@ -6376,7 +6321,7 @@ pub mod tests {
                 background_outcome: None,
             },
         );
-        let target = transcript.history.order[1];
+        let target = transcript.history.window()[1];
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(103), Default::default());
 
@@ -6963,7 +6908,7 @@ pub mod tests {
         projection.reset_counters();
 
         transcript.history.rewrite(
-            transcript.history.order[10],
+            transcript.history.window()[10],
             Block::Text {
                 content: "rewritten block with different height".into(),
             },
@@ -6990,8 +6935,8 @@ pub mod tests {
         projection.exact_total_rows(&test_lua(), &mut transcript.history, 80);
         projection.reset_counters();
 
-        transcript.history.order.remove(10);
-        transcript.history.mark_changed();
+        let removed = transcript.history.window()[10];
+        transcript.remove_block(removed);
         projection.exact_total_rows(&test_lua(), &mut transcript.history, 80);
 
         let counters = projection.counters();
@@ -7032,7 +6977,7 @@ pub mod tests {
         assert_eq!(counters.layout_cache, 0);
         assert_eq!(counters.exact_height_measured_blocks, 0);
         assert!(
-            counters.range_materialized_blocks < transcript.history.order.len(),
+            counters.range_materialized_blocks < transcript.history.window().len(),
             "range rows should materialize only intersecting blocks, got {counters:?}"
         );
     }
@@ -7108,7 +7053,7 @@ pub mod tests {
         assert_eq!(counters.layout_cache, 0);
         assert_eq!(counters.exact_height_measured_blocks, 0);
         assert!(
-            counters.range_materialized_blocks < transcript.history.order.len(),
+            counters.range_materialized_blocks < transcript.history.window().len(),
             "copy should materialize only intersecting blocks, got {counters:?}"
         );
     }
@@ -7156,7 +7101,7 @@ pub mod tests {
             "copy should never materialize the entire selected node set at once: {counters:?}"
         );
         assert!(
-            counters.range_materialized_blocks >= transcript.history.order.len(),
+            counters.range_materialized_blocks >= transcript.history.window().len(),
             "large copy should stream through selected nodes: {counters:?}"
         );
     }
@@ -7189,7 +7134,7 @@ pub mod tests {
         assert!(buf.lines().iter().any(|line| line == "line 99"));
         assert!(!buf.lines().iter().any(|line| line == "line 0"));
         assert!(
-            projection.counters().range_materialized_blocks < transcript.history.order.len(),
+            projection.counters().range_materialized_blocks < transcript.history.window().len(),
             "tail projection should materialize a bounded block range"
         );
     }
@@ -7377,7 +7322,7 @@ pub mod tests {
         assert!(buf.lines().iter().any(|line| line == "block 119 line 4"));
         assert!(!buf.lines().iter().any(|line| line == "block 0 line 0"));
         assert!(
-            projection.counters().exact_height_measured_blocks < transcript.history.order.len(),
+            projection.counters().exact_height_measured_blocks < transcript.history.window().len(),
             "cold tail projection should not measure every block: {:?}",
             projection.counters()
         );
@@ -7456,7 +7401,7 @@ pub mod tests {
                 .join("\n")
                 .into(),
         });
-        let after_id = *transcript.history.order.last().expect("after block id");
+        let after_id = *transcript.history.window().last().expect("after block id");
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(16), Default::default());
@@ -7505,7 +7450,7 @@ pub mod tests {
         let theme = Theme::default();
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(13), Default::default());
-        let anchor_id = transcript.history.order[10];
+        let anchor_id = transcript.history.window()[10];
         let anchor_row = projection
             .materialize_block_layout(&test_lua(), &mut transcript.history, 80)
             .into_iter()
@@ -7523,7 +7468,7 @@ pub mod tests {
         );
         assert!(buf.lines().iter().any(|line| line == "block 10 line 0"));
 
-        let tail_id = *transcript.history.order.last().expect("tail block");
+        let tail_id = *transcript.history.window().last().expect("tail block");
         transcript.history.rewrite(
             tail_id,
             Block::Text {
@@ -7689,10 +7634,10 @@ pub mod tests {
             5,
         );
         let visible_count = projection.visible_block_layout().count();
-        assert!(visible_count < transcript.history.order.len());
+        assert!(visible_count < transcript.history.window().len());
 
         let layout = projection.materialize_block_layout(&test_lua(), &mut transcript.history, 80);
-        assert_eq!(layout.len(), transcript.history.order.len());
+        assert_eq!(layout.len(), transcript.history.window().len());
         assert_eq!(layout.first().map(|(_, start, _)| *start), Some(0));
         assert_eq!(layout.last().map(|(_, _, rows)| *rows), Some(1));
         assert_eq!(projection.visible_block_layout().count(), visible_count);
@@ -7830,7 +7775,7 @@ pub mod tests {
         let mut projection = TranscriptProjection::new();
         let mut buf = Buffer::new(smelt_edit::BufId(10), Default::default());
 
-        let anchor_id = transcript.history.order[10];
+        let anchor_id = transcript.history.window()[10];
         let anchor_row = projection
             .materialize_block_layout(&test_lua(), &mut transcript.history, 80)
             .into_iter()
@@ -7970,14 +7915,7 @@ pub mod tests {
         scroll_target: ScrollTarget,
         viewport_rows: u16,
     ) -> MaterializedRows {
-        let plan = projection.plan_projection_measured(
-            lua,
-            history,
-            width,
-            theme,
-            scroll_target,
-            viewport_rows,
-        );
+        let plan = projection.plan_projection(lua, history, width, scroll_target, viewport_rows);
         projection.project_planned(lua, buf, history, theme, plan)
     }
 

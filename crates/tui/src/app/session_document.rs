@@ -7,10 +7,7 @@ use smelt_core::session_runtime::LiveSession;
 use smelt_transcript::content::stream_parser::{StreamParser, ToolStart};
 use smelt_transcript::transcript_model::{Block, BlockId, BlockOrigin, ToolOutputRef, ToolStatus};
 
-use crate::app::transcript::{
-    RecordSaveBoundsError, TranscriptDocument, TranscriptRecordSaveBounds,
-    TranscriptSaveHydrationError,
-};
+use crate::app::transcript::TranscriptDocument;
 
 /// Save bookkeeping: what changed, what was captured for saving, and what is durable.
 ///
@@ -33,8 +30,6 @@ struct DocumentChanges {
     /// A save failed: the next capture rewrites everything after the durable head.
     resync: bool,
     in_flight: VecDeque<InFlightSave>,
-    /// Transcript records made durable since the transcript last learned about them.
-    durable_records: Option<TranscriptRecordSaveBounds>,
     /// Last captured values, so unchanged ones are not written again.
     first_user_message: Option<Option<std::sync::Arc<str>>>,
     checkpoint: Option<Option<serde_json::Value>>,
@@ -46,7 +41,15 @@ struct InFlightSave {
     generation: u64,
     /// Where the save's history suffix starts, if it has one.
     history_start: Option<usize>,
-    records: Option<TranscriptRecordSaveBounds>,
+    records: RecordCapture,
+}
+
+/// The transcript record capture a save holds: the record history it came
+/// from and its capture generation there.
+#[derive(Clone, Copy, Debug)]
+struct RecordCapture {
+    epoch: u64,
+    generation: u64,
 }
 
 impl DocumentChanges {
@@ -84,25 +87,8 @@ impl DocumentChanges {
     }
 }
 
-fn merge_record_bounds(
-    current: Option<TranscriptRecordSaveBounds>,
-    next: Option<TranscriptRecordSaveBounds>,
-) -> Option<TranscriptRecordSaveBounds> {
-    match (current, next) {
-        (Some(current), Some(next)) if current.order_start <= next.order_start => {
-            Some(TranscriptRecordSaveBounds {
-                record_end_idx: next.record_end_idx,
-                ..current
-            })
-        }
-        (_, Some(next)) => Some(next),
-        (current, None) => current,
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SaveCaptureError {
-    HydrationPending,
     Invalid(String),
 }
 
@@ -121,7 +107,6 @@ impl From<smelt_core::session::SessionStoreError> for SaveCaptureError {
 impl std::fmt::Display for SaveCaptureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::HydrationPending => f.write_str("transcript hydration is pending"),
             Self::Invalid(message) => f.write_str(message),
         }
     }
@@ -144,6 +129,9 @@ pub(crate) struct TuiSessionDocument {
     pub(crate) transcript: TranscriptDocument,
     pub(crate) live_session: Option<LiveSession>,
     pub(crate) navigation: smelt_core::session_runtime::HistoryNavigation,
+    /// Whether the history moves into the transcript's store once a save is
+    /// durable, as for a session started here. Otherwise it stays in memory.
+    history_moves_to_store: bool,
     changes: DocumentChanges,
     change_tracking: ChangeTracking,
 }
@@ -151,12 +139,20 @@ pub(crate) struct TuiSessionDocument {
 impl TuiSessionDocument {
     pub(crate) fn new(transcript: TranscriptDocument) -> Self {
         Self {
+            history_moves_to_store: transcript.store_address().is_some(),
             transcript,
             live_session: None,
             navigation: Default::default(),
             changes: DocumentChanges::default(),
             change_tracking: ChangeTracking::Enabled,
         }
+    }
+
+    /// Binds the session to `store`: its transcript reads records from it, and
+    /// its history moves into it once a save is durable.
+    pub(crate) fn set_store(&mut self, store: Option<smelt_core::session::SessionStoreAddress>) {
+        self.history_moves_to_store = store.is_some();
+        self.transcript.set_store_address(store);
     }
 
     fn record_change(&mut self, change: &DocumentChange) {
@@ -263,18 +259,18 @@ impl TuiSessionDocument {
     pub(crate) fn has_unsaved_work(&self) -> bool {
         self.changes.current > self.changes.durable
             || self.changes.resync
-            || self.transcript.history().record_dirty_from().is_some()
+            || !self.transcript.history().records_durable()
     }
 
     /// Whether some change is not captured into a save yet.
     pub(crate) fn has_uncaptured_work(&self) -> bool {
         self.changes.current > self.changes.captured
             || self.changes.resync
-            || self.transcript.history().record_dirty_from().is_some()
+            || self.transcript.history().has_record_changes()
     }
 
     pub(crate) fn records_persisted(&self) -> bool {
-        self.transcript.history().record_dirty_from().is_none()
+        self.transcript.history().records_durable()
             && self.changes.in_flight.is_empty()
             && !self.changes.resync
     }
@@ -291,24 +287,22 @@ impl TuiSessionDocument {
     /// The store holds nothing of this session: the next save writes all of it.
     pub(crate) fn mark_session_unpersisted(&mut self) {
         self.changes.rewrite_all(smelt_store::StoreHead::default());
-        self.transcript.history_mut().require_record_resave_from(0);
+        self.transcript.history_mut().require_full_record_rewrite();
     }
 
     pub(crate) fn install_materialized_session(&mut self, records_persisted: bool) {
         if records_persisted {
-            self.transcript.history_mut().clear_record_dirty();
+            self.transcript.history_mut().clear_record_changes();
         } else {
-            self.transcript.history_mut().require_record_resave_from(0);
+            self.transcript.history_mut().require_full_record_rewrite();
         }
     }
 
     pub(crate) fn install_rewind_prefix(
         &mut self,
         transcript: crate::app::transcript::LoadedTranscript,
-        record_count: usize,
     ) {
-        self.transcript
-            .install_rewind_prefix(transcript, record_count);
+        self.transcript.install_rewind_prefix(transcript);
     }
 
     /// Installs a session whose store copy at `store_head` the next save rewrites.
@@ -318,9 +312,10 @@ impl TuiSessionDocument {
         store_head: smelt_store::StoreHead,
     ) {
         self.live_session = None;
+        self.history_moves_to_store = false;
         self.transcript.replace_loaded_transcript(transcript);
         self.changes.rewrite_all(store_head);
-        self.transcript.history_mut().require_record_resave_from(0);
+        self.transcript.history_mut().require_full_record_rewrite();
     }
 
     pub(crate) fn install_loaded_store_session(
@@ -380,7 +375,12 @@ impl TuiSessionDocument {
             SessionHistoryRef::new(self.live_session.as_ref(), &session.history),
             base,
             self.changes.history_dirty_from,
+            RecordChanges::Take,
         )?;
+        let records = RecordCapture {
+            epoch: self.transcript.record_epoch(),
+            generation: suffix.record_generation,
+        };
 
         if resync {
             session.turn_metas.mark_all_dirty();
@@ -388,39 +388,51 @@ impl TuiSessionDocument {
             session.context_snapshots.mark_all_dirty();
             session.checkpoint_events.mark_all_dirty();
         }
-        let encode = |error: serde_json::Error| format!("encode session rows: {error}");
         let first_user_message = Some(session.first_user_message.clone());
-        let checkpoint = Some(smelt_core::session::store_checkpoint(
-            session.checkpoint.as_ref(),
-            history_len,
-        )?);
         let history_start = suffix
             .history
             .as_ref()
             .map(|history| history.start as usize);
-        let commit = smelt_store::SessionCommit {
-            metadata: smelt_core::session::store_metadata(session)?,
-            first_user_message: (resync || first_user_message != self.changes.first_user_message)
-                .then(|| {
-                    first_user_message
-                        .clone()
-                        .flatten()
-                        .map(|text| text.to_string())
-                }),
-            checkpoint: (resync || checkpoint != self.changes.checkpoint)
-                .then(|| checkpoint.clone().flatten()),
-            history: suffix.history,
-            turn_metas: session.turn_metas.take_changes().map_err(encode)?,
-            metadata_snapshots: session.metadata_snapshots.take_changes().map_err(encode)?,
-            context_snapshots: session.context_snapshots.take_changes().map_err(encode)?,
-            checkpoint_events: session.checkpoint_events.take_changes().map_err(encode)?,
-            transcript: suffix.transcript,
-        };
+        let head = suffix.head;
+        let built = (|| -> Result<_, SaveCaptureError> {
+            let encode = |error: serde_json::Error| format!("encode session rows: {error}");
+            let checkpoint = Some(smelt_core::session::store_checkpoint(
+                session.checkpoint.as_ref(),
+                history_len,
+            )?);
+            let commit = smelt_store::SessionCommit {
+                metadata: smelt_core::session::store_metadata(session)?,
+                first_user_message: (resync
+                    || first_user_message != self.changes.first_user_message)
+                    .then(|| {
+                        first_user_message
+                            .clone()
+                            .flatten()
+                            .map(|text| text.to_string())
+                    }),
+                checkpoint: (resync || checkpoint != self.changes.checkpoint)
+                    .then(|| checkpoint.clone().flatten()),
+                history: suffix.history,
+                turn_metas: session.turn_metas.take_changes().map_err(encode)?,
+                metadata_snapshots: session.metadata_snapshots.take_changes().map_err(encode)?,
+                context_snapshots: session.context_snapshots.take_changes().map_err(encode)?,
+                checkpoint_events: session.checkpoint_events.take_changes().map_err(encode)?,
+                transcript: suffix.transcript,
+            };
+            Ok((commit, checkpoint))
+        })();
+        // The record changes were taken above; a capture that fails gives
+        // them back to the next one.
+        let (commit, checkpoint) = built.inspect_err(|_| {
+            self.transcript
+                .history_mut()
+                .abandon_capture(records.generation);
+        })?;
 
         let changes = &mut self.changes;
         changes.seq += 1;
         changes.captured = changes.current;
-        changes.captured_head = suffix.head;
+        changes.captured_head = head;
         changes.history_dirty_from = None;
         changes.resync = false;
         changes.first_user_message = first_user_message;
@@ -429,13 +441,8 @@ impl TuiSessionDocument {
             seq: changes.seq,
             generation: changes.current,
             history_start,
-            records: suffix.records,
+            records,
         });
-        if suffix.records.is_some() {
-            // Released records are read back from the store, which lags this capture.
-            self.transcript.suspend_compaction();
-        }
-        self.transcript.history_mut().clear_record_dirty();
         Ok(Some(crate::persist::SessionSave {
             seq: changes.seq,
             resync,
@@ -467,6 +474,7 @@ impl TuiSessionDocument {
             history,
             self.changes.durable_head,
             self.changes.history_dirty_from,
+            RecordChanges::Peek,
         )?;
         let mut commit = smelt_core::session::full_commit(forked)?;
         commit.checkpoint = Some(smelt_core::session::store_checkpoint(
@@ -494,7 +502,8 @@ impl TuiSessionDocument {
             .filter(|save| save.seq <= durable.seq)
         {
             changes.in_flight.pop_front();
-            changes.durable_records = merge_record_bounds(changes.durable_records, save.records);
+            self.transcript
+                .acknowledge_records(save.records.epoch, save.records.generation);
             acknowledged = Some(save);
         }
         let Some(save) = acknowledged else {
@@ -506,14 +515,6 @@ impl TuiSessionDocument {
             return true;
         }
         debug_assert_eq!(durable.head, changes.captured_head);
-        let record_len = durable.head.transcript_record_count.as_usize();
-        let records = changes.durable_records.take();
-        if let Some(bounds) = records {
-            self.transcript
-                .apply_persisted_record_suffix(bounds, record_len);
-        }
-        self.transcript
-            .schedule_durable_compaction(record_len, records);
         self.adopt_stored_history(session);
         if let Some(live) = self.live_session.as_mut() {
             let keep_from = durable
@@ -529,7 +530,7 @@ impl TuiSessionDocument {
     /// Moves the history of a session that now exists in the store into a
     /// store-backed live session, like a resumed one, so durable items can leave memory.
     fn adopt_stored_history(&mut self, session: &mut Session) {
-        if self.live_session.is_some() {
+        if self.live_session.is_some() || !self.history_moves_to_store {
             return;
         }
         let Some(address) = self
@@ -561,14 +562,10 @@ impl TuiSessionDocument {
             return false;
         }
         let failed: Vec<_> = changes.in_flight.drain(..).collect();
-        if let Some(order_start) = failed
-            .iter()
-            .filter_map(|save| save.records.map(|bounds| bounds.order_start))
-            .min()
-        {
-            self.transcript
-                .history_mut()
-                .require_record_resave_from(order_start);
+        // Only the current history replays; earlier ones were replaced whole.
+        let epoch = self.transcript.record_epoch();
+        if failed.iter().any(|save| save.records.epoch == epoch) {
+            self.transcript.fail_records(epoch);
         }
         changes.resync = true;
         changes.captured_head = changes.durable_head;
@@ -591,7 +588,7 @@ impl TuiSessionDocument {
         self.changes.durable = self.changes.current;
         self.changes.history_dirty_from = None;
         self.changes.resync = false;
-        self.transcript.history_mut().clear_record_dirty();
+        self.transcript.history_mut().clear_record_changes();
     }
 
     fn apply_runtime_metadata(&mut self, session: &mut Session, metadata: RuntimeSessionMetadata) {
@@ -600,11 +597,19 @@ impl TuiSessionDocument {
     }
 }
 
+/// Whether a capture takes the record changes or only reads them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecordChanges {
+    Take,
+    Peek,
+}
+
 fn capture_suffix(
     transcript: &mut TranscriptDocument,
     source_history: SessionHistoryRef<'_>,
     base: smelt_store::StoreHead,
     history_dirty_from: Option<usize>,
+    record_changes: RecordChanges,
 ) -> Result<CapturedSuffix, SaveCaptureError> {
     let history_len = source_history.len();
     let base_history_len = base.history_len.as_usize();
@@ -620,73 +625,86 @@ fn capture_suffix(
         })
         .transpose()?;
 
-    let base_record_len = base.transcript_record_count.as_usize();
     // A record's stored origin depends on the history saved with it, so records
-    // that point into a rewritten history suffix are rewritten too.
-    let origins_dirty_from = history.as_ref().map(|suffix| suffix.start as usize);
-    let records = transcript
-        .record_save_bounds_at_or_before(origins_dirty_from, base_record_len)
-        .map_err(|error| match error {
-            RecordSaveBoundsError::DetachedTail => SaveCaptureError::HydrationPending,
-            RecordSaveBoundsError::Invalid(message) => SaveCaptureError::Invalid(message),
-        })?;
-    transcript
-        .pin_record_suffix_for_save(records)
-        .map_err(|error| match error {
-            TranscriptSaveHydrationError::Pending => SaveCaptureError::HydrationPending,
-            TranscriptSaveHydrationError::Failed => {
-                SaveCaptureError::Invalid("hydrate canonical transcript record suffix".to_owned())
-            }
-        })?;
-    let captured = records.map(|bounds| {
-        transcript
+    // that point into a rewritten history suffix are written again.
+    let origins_rewritten_from = history.as_ref().map(|suffix| suffix.start as usize);
+    let changes = match record_changes {
+        RecordChanges::Take => transcript
+            .history_mut()
+            .capture_records(origins_rewritten_from),
+        RecordChanges::Peek => transcript
             .history()
-            .capture_block_records_with_ids_from(bounds.order_start)
-    });
-    transcript.unpin_record_suffix_after_save();
-    let transcript_suffix =
-        records
-            .zip(captured)
-            .map(|(bounds, captured)| {
-                let mut rows = Vec::with_capacity(captured.len());
-                for (offset, record) in captured.into_iter().enumerate() {
-                    let mut record = record.prepare();
-                    // The store keeps only origins that name a history item. The
-                    // in-memory origin stays: a pending rebuild may still need it.
-                    if record.record.origin.is_some_and(|origin| {
-                        !origin_matches(&record.record, origin, source_history)
-                    }) {
-                        record.record.origin = None;
-                    }
-                    rows.push(transcript_record_row(
-                        bounds.record_start_idx + offset,
-                        &record,
-                    )?);
-                }
-                Ok::<_, smelt_store::StoreError>(smelt_store::TranscriptRecordSuffix {
-                    start: bounds.record_start_idx as u64,
-                    records: rows,
-                })
-            })
-            .transpose()
-            .map_err(|error| format!("encode transcript records: {error}"))?;
+            .pending_record_changes(origins_rewritten_from),
+    };
+    let record_generation = changes.generation;
+    let transcript_changes = match (!changes.is_empty())
+        .then(|| record_ops(changes, source_history))
+        .transpose()
+    {
+        Ok(changes) => changes,
+        Err(error) => {
+            if matches!(record_changes, RecordChanges::Take) {
+                transcript.history_mut().abandon_capture(record_generation);
+            }
+            return Err(format!("encode transcript records: {error}").into());
+        }
+    };
     Ok(CapturedSuffix {
         history,
-        transcript: transcript_suffix,
-        records,
+        transcript: transcript_changes,
+        record_generation,
         head: smelt_store::StoreHead {
             history_len: history_len.into(),
-            transcript_record_count: records
-                .map_or(base_record_len, |bounds| bounds.record_end_idx)
-                .into(),
+            transcript_record_count: transcript.history().record_count().into(),
         },
     })
 }
 
+/// The store operations for `changes`: the shifts in order, then the puts.
+fn record_ops(
+    changes: smelt_transcript::transcript_model::CapturedRecordChanges,
+    source_history: SessionHistoryRef<'_>,
+) -> Result<smelt_store::TranscriptRecordChanges, smelt_store::StoreError> {
+    use smelt_store::TranscriptRecordOp;
+    use smelt_transcript::transcript_model::RecordShift;
+    let row =
+        |idx: usize, record: smelt_transcript::transcript_model::CapturedTranscriptBlockRecord| {
+            let mut record = record.prepare();
+            // The store keeps only origins that name a history item. The
+            // in-memory origin stays: a pending rebuild may still need it.
+            if record
+                .record
+                .origin
+                .is_some_and(|origin| !origin_matches(&record.record, origin, source_history))
+            {
+                record.record.origin = None;
+            }
+            transcript_record_row(idx, &record)
+        };
+    let mut ops = Vec::with_capacity(changes.shifts.len() + changes.puts.len());
+    for shift in changes.shifts {
+        ops.push(match shift {
+            RecordShift::Insert { idx, record } => TranscriptRecordOp::Insert {
+                idx: idx as u64,
+                record: row(idx, *record)?,
+            },
+            RecordShift::Remove { idx } => TranscriptRecordOp::Remove { idx: idx as u64 },
+            RecordShift::Truncate { len } => TranscriptRecordOp::Truncate { len: len as u64 },
+        });
+    }
+    for (idx, record) in changes.puts {
+        ops.push(TranscriptRecordOp::Put {
+            idx: idx as u64,
+            record: row(idx, record)?,
+        });
+    }
+    Ok(smelt_store::TranscriptRecordChanges { ops })
+}
+
 struct CapturedSuffix {
     history: Option<smelt_store::HistorySuffix>,
-    transcript: Option<smelt_store::TranscriptRecordSuffix>,
-    records: Option<TranscriptRecordSaveBounds>,
+    transcript: Option<smelt_store::TranscriptRecordChanges>,
+    record_generation: u64,
     head: smelt_store::StoreHead,
 }
 
@@ -806,18 +824,19 @@ pub(crate) enum TranscriptMutation {
         history_index: usize,
     },
     InsertCheckpointMarker {
-        block_index: usize,
+        record: usize,
         history_index: usize,
         block: Block,
     },
-    RemoveUnoriginatedBlockAt {
-        block_index: usize,
+    RemoveBlock {
+        id: BlockId,
     },
     ReplaceFromHistory {
         transcript: Box<smelt_transcript::content::transcript::Transcript>,
     },
-    TruncateTo {
-        block_index: usize,
+    /// Removes the records from `len` on.
+    TruncateRecords {
+        len: usize,
     },
     Clear,
     UpdateCompactionPreview {
@@ -996,7 +1015,6 @@ pub(crate) enum TurnStateMutation {
 #[derive(Default)]
 pub(crate) struct DocumentChange {
     pub(crate) session_dirty: bool,
-    #[allow(dead_code)]
     pub(crate) transcript_dirty: bool,
     pub(crate) records_unpersisted: bool,
     pub(crate) context_tokens_updated: bool,
@@ -1080,8 +1098,7 @@ impl SessionDocument {
         block: Option<Block>,
         first_user_message: Option<String>,
     ) -> DocumentChange {
-        let before_generation = transcript.history().record_dirty_generation();
-        let before_dirty_from = transcript.history().record_dirty_from();
+        let before_generation = transcript.history().record_change_generation();
         let idx = live_session
             .as_ref()
             .map_or(session.history.len(), |live| live.history_len());
@@ -1103,8 +1120,7 @@ impl SessionDocument {
         let history = transcript.history();
         DocumentChange {
             session_dirty: true,
-            transcript_dirty: history.record_dirty_generation() != before_generation
-                || history.record_dirty_from() != before_dirty_from,
+            transcript_dirty: history.record_change_generation() != before_generation,
             applied: true,
             history_idx: Some(idx),
             history_dirty_from: Some(idx),
@@ -1449,8 +1465,7 @@ impl SessionDocument {
         transcript: &mut TranscriptDocument,
         mutation: StreamMutation,
     ) -> DocumentChange {
-        let before_generation = transcript.history().record_dirty_generation();
-        let before_dirty_from = transcript.history().record_dirty_from();
+        let before_generation = transcript.history().record_change_generation();
         let mut applied = false;
         let mut block_id = None;
         let mut presentation_changed = false;
@@ -1614,8 +1629,7 @@ impl SessionDocument {
             }
         }
         let history = transcript.history();
-        let transcript_dirty = history.record_dirty_generation() != before_generation
-            || history.record_dirty_from() != before_dirty_from;
+        let transcript_dirty = history.record_change_generation() != before_generation;
         DocumentChange {
             transcript_dirty,
             records_unpersisted: transcript_dirty,
@@ -1630,30 +1644,23 @@ impl SessionDocument {
         transcript: &mut TranscriptDocument,
         mutation: TranscriptMutation,
     ) -> DocumentChange {
-        let before_generation = transcript.history().record_dirty_generation();
-        let before_dirty_from = transcript.history().record_dirty_from();
+        let before_generation = transcript.history().record_change_generation();
         let mut records_unpersisted = false;
         let mut block_id = None;
         let applied = match mutation {
             TranscriptMutation::AppendBlock { block } => {
-                transcript.push(block);
-                let applied = transcript.history().record_dirty_generation() != before_generation
-                    || transcript.history().record_dirty_from() != before_dirty_from;
-                if applied {
-                    block_id = transcript.history().last_block_id();
-                }
-                applied
+                block_id = transcript.push(block);
+                block_id.is_some()
             }
             TranscriptMutation::InsertBlockBefore { before, block } => {
                 block_id = transcript.insert_before(before, block);
                 block_id.is_some()
             }
             TranscriptMutation::AppendAccepted { block } => {
-                transcript.push_with_origin(
+                block_id = transcript.push_with_origin(
                     block,
                     smelt_transcript::transcript_model::BlockOrigin::Accepted,
                 );
-                block_id = transcript.history().last_block_id();
                 block_id.is_some()
             }
             TranscriptMutation::PromoteAccepted { id, history_index } => {
@@ -1666,34 +1673,29 @@ impl SessionDocument {
                 .history_mut()
                 .remove_submitted_user(id, history_index),
             TranscriptMutation::InsertCheckpointMarker {
-                block_index,
+                record,
                 history_index,
                 block,
             } => {
-                transcript.insert_checkpoint_marker_at(block_index, history_index, block);
-                transcript.history().record_dirty_generation() != before_generation
-                    || transcript.history().record_dirty_from() != before_dirty_from
+                transcript.insert_checkpoint_marker_at_record(record, history_index, block);
+                transcript.history().record_change_generation() != before_generation
             }
-            TranscriptMutation::RemoveUnoriginatedBlockAt { block_index } => {
-                transcript.remove_unoriginated_at(block_index).is_some()
-            }
+            TranscriptMutation::RemoveBlock { id } => transcript.remove_block(id),
             TranscriptMutation::ReplaceFromHistory {
                 transcript: rebuilt,
             } => {
                 transcript.replace_transcript(*rebuilt);
-                transcript.history_mut().mark_changed();
+                transcript.history_mut().require_full_record_rewrite();
                 records_unpersisted = true;
                 true
             }
-            TranscriptMutation::TruncateTo { block_index } => {
-                transcript.truncate_to(block_index);
-                transcript.history().record_dirty_generation() != before_generation
-                    || transcript.history().record_dirty_from() != before_dirty_from
+            TranscriptMutation::TruncateRecords { len } => {
+                transcript.truncate_records(len);
+                transcript.history().record_change_generation() != before_generation
             }
             TranscriptMutation::Clear => {
                 transcript.clear();
-                transcript.history().record_dirty_generation() != before_generation
-                    || transcript.history().record_dirty_from() != before_dirty_from
+                transcript.history().record_change_generation() != before_generation
             }
             TranscriptMutation::UpdateCompactionPreview { summary } => {
                 block_id = transcript.set_compaction_preview(summary);
@@ -1717,8 +1719,7 @@ impl SessionDocument {
         };
         let history = transcript.history();
         DocumentChange {
-            transcript_dirty: history.record_dirty_generation() != before_generation
-                || history.record_dirty_from() != before_dirty_from,
+            transcript_dirty: history.record_change_generation() != before_generation,
             records_unpersisted,
             applied,
             block_id,
@@ -2289,7 +2290,7 @@ mod tests {
             transcript.history().block_origin_at(0),
             Some(BlockOrigin::History(1))
         );
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
@@ -2394,7 +2395,7 @@ mod tests {
         );
 
         assert!(result.transcript_dirty);
-        assert_eq!(document.transcript.history().record_dirty_from(), Some(0));
+        assert!(document.transcript.history().has_record_changes());
         assert_eq!(document.revision(), 1);
     }
 
@@ -2438,8 +2439,8 @@ mod tests {
 
         assert!(result.applied);
         assert!(result.transcript_dirty);
-        assert!(!transcript.history().is_empty());
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(!transcript.history().window().is_empty());
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
@@ -2457,8 +2458,8 @@ mod tests {
 
         assert!(!result.applied);
         assert!(!result.transcript_dirty);
-        assert!(transcript.history().is_empty());
-        assert_eq!(transcript.history().record_dirty_from(), None);
+        assert!(transcript.history().window().is_empty());
+        assert!(!transcript.history().has_record_changes());
     }
 
     #[test]
@@ -2467,8 +2468,8 @@ mod tests {
         transcript.push(Block::Text {
             content: "old".into(),
         });
-        let id = transcript.history().order[0];
-        transcript.history_mut().clear_record_dirty();
+        let id = transcript.history().window()[0];
+        transcript.history_mut().clear_record_changes();
 
         let result = apply_transcript(
             &mut transcript,
@@ -2482,7 +2483,7 @@ mod tests {
 
         assert!(result.applied);
         assert!(result.transcript_dirty);
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(transcript.history().has_record_changes());
         assert!(matches!(
             transcript.history().block(id),
             Some(Block::Text { content }) if content == "new"
@@ -2495,7 +2496,7 @@ mod tests {
         transcript.push(Block::Text {
             content: "old".into(),
         });
-        transcript.history_mut().clear_record_dirty();
+        transcript.history_mut().clear_record_changes();
 
         let mut rebuilt = smelt_transcript::content::transcript::Transcript::new();
         rebuilt.push_with_origin(
@@ -2515,8 +2516,8 @@ mod tests {
         assert!(result.applied);
         assert!(result.transcript_dirty);
         assert!(result.records_unpersisted);
-        assert_eq!(transcript.history().len(), 1);
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert_eq!(transcript.history().window().len(), 1);
+        assert!(transcript.history().has_record_changes());
         assert_eq!(
             transcript.history().block_origin_at(0),
             Some(BlockOrigin::History(0))
@@ -2529,12 +2530,12 @@ mod tests {
         transcript.push(Block::Text {
             content: "history text".into(),
         });
-        transcript.history_mut().clear_record_dirty();
+        transcript.history_mut().clear_record_changes();
 
         let result = apply_transcript(
             &mut transcript,
             TranscriptMutation::InsertCheckpointMarker {
-                block_index: 0,
+                record: 0,
                 history_index: 3,
                 block: Block::Compacted {
                     summary: "summary".into(),
@@ -2549,37 +2550,38 @@ mod tests {
             transcript.history().block_origin_at(0),
             Some(BlockOrigin::Checkpoint { history_index: 3 })
         );
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
-    fn remove_unoriginated_transcript_mutation_reports_when_applied() {
+    fn remove_block_transcript_mutation_reports_when_applied() {
         let mut transcript = TranscriptDocument::new();
         transcript.push(Block::Text {
             content: "temporary".into(),
         });
+        let temporary = transcript.history().window()[0];
         transcript.push_with_origin(
             Block::Text {
                 content: "history".into(),
             },
             BlockOrigin::History(0),
         );
-        transcript.history_mut().clear_record_dirty();
+        transcript.history_mut().clear_record_changes();
 
         let removed = apply_transcript(
             &mut transcript,
-            TranscriptMutation::RemoveUnoriginatedBlockAt { block_index: 0 },
+            TranscriptMutation::RemoveBlock { id: temporary },
         );
         let skipped = apply_transcript(
             &mut transcript,
-            TranscriptMutation::RemoveUnoriginatedBlockAt { block_index: 0 },
+            TranscriptMutation::RemoveBlock { id: temporary },
         );
 
         assert!(removed.applied);
         assert!(removed.transcript_dirty);
         assert!(!skipped.applied);
         assert!(!skipped.transcript_dirty);
-        assert_eq!(transcript.history().len(), 1);
+        assert_eq!(transcript.history().window().len(), 1);
         assert_eq!(
             transcript.history().block_origin_at(0),
             Some(BlockOrigin::History(0))
@@ -2595,17 +2597,17 @@ mod tests {
         transcript.push(Block::Text {
             content: "two".into(),
         });
-        transcript.history_mut().clear_record_dirty();
+        transcript.history_mut().clear_record_changes();
 
         let result = apply_transcript(
             &mut transcript,
-            TranscriptMutation::TruncateTo { block_index: 1 },
+            TranscriptMutation::TruncateRecords { len: 1 },
         );
 
         assert!(result.applied);
         assert!(result.transcript_dirty);
-        assert_eq!(transcript.history().len(), 1);
-        assert_eq!(transcript.history().record_dirty_from(), Some(1));
+        assert_eq!(transcript.history().window().len(), 1);
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
@@ -2617,18 +2619,18 @@ mod tests {
         transcript.push(Block::Text {
             content: "two".into(),
         });
-        transcript.history_mut().clear_record_dirty();
+        transcript.history_mut().clear_record_changes();
 
         let result = apply_transcript(&mut transcript, TranscriptMutation::Clear);
 
         assert!(result.applied);
         assert!(result.transcript_dirty);
-        assert!(transcript.history().is_empty());
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(transcript.history().window().is_empty());
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
-    fn compaction_preview_mutations_update_transcript_and_report_dirty() {
+    fn compaction_preview_mutations_update_transcript_without_record_changes() {
         let mut transcript = TranscriptDocument::new();
 
         let updated = apply_transcript(
@@ -2639,16 +2641,16 @@ mod tests {
         );
         let id = updated.block_id.expect("preview block id");
 
+        // A preview is never saved, so it changes no record.
         assert!(updated.applied);
-        assert!(updated.transcript_dirty);
+        assert!(!updated.transcript_dirty);
         assert_eq!(transcript.compaction_preview_id(), Some(id));
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(!transcript.history().has_record_changes());
 
-        transcript.history_mut().clear_record_dirty();
         let cleared = apply_transcript(&mut transcript, TranscriptMutation::ClearCompactionPreview);
 
         assert!(cleared.applied);
-        assert!(cleared.transcript_dirty);
+        assert!(!cleared.transcript_dirty);
         assert_eq!(cleared.block_id, Some(id));
         assert_eq!(transcript.compaction_preview_id(), None);
     }
@@ -2660,7 +2662,7 @@ mod tests {
         transcript.push(Block::Text {
             content: "already dirty".into(),
         });
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(transcript.history().has_record_changes());
 
         let result = apply_stream_parser_transcript(
             &mut parser,
@@ -2670,7 +2672,7 @@ mod tests {
 
         assert!(!result.transcript_dirty);
         assert!(!result.records_unpersisted);
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
@@ -2688,8 +2690,8 @@ mod tests {
 
         assert!(result.transcript_dirty);
         assert!(result.records_unpersisted);
-        assert!(!transcript.history().is_empty());
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
+        assert!(!transcript.history().window().is_empty());
+        assert!(transcript.history().has_record_changes());
     }
 
     #[test]
@@ -2714,7 +2716,7 @@ mod tests {
                 now,
             },
         );
-        transcript.history_mut().clear_record_dirty();
+        transcript.history_mut().clear_record_changes();
 
         let result = apply_stream_parser_transcript(
             &mut parser,
@@ -2726,11 +2728,11 @@ mod tests {
 
         assert!(!result.transcript_dirty);
         assert!(!result.records_unpersisted);
-        assert_eq!(transcript.history().record_dirty_from(), None);
+        assert!(!transcript.history().has_record_changes());
         assert_eq!(
             transcript
                 .history()
-                .tool_state(transcript.history().order[0])
+                .tool_state(transcript.history().window()[0])
                 .and_then(|state| state.elapsed),
             Some(Duration::from_secs(2)),
         );
@@ -2781,12 +2783,12 @@ mod tests {
         assert!(started.transcript_dirty);
         assert!(output.transcript_dirty);
         assert!(finished.transcript_dirty);
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
-        assert_eq!(transcript.history().len(), 1);
+        assert!(transcript.history().has_record_changes());
+        assert_eq!(transcript.history().window().len(), 1);
     }
 
     #[test]
-    fn draft_tool_mutations_update_transcript_and_report_dirty() {
+    fn promoting_a_tool_draft_reports_the_first_record_change() {
         let mut parser = StreamParser::new();
         let mut transcript = TranscriptDocument::new();
         let now = Instant::now();
@@ -2801,7 +2803,6 @@ mod tests {
                 delta: "{}".into(),
             },
         );
-        transcript.history_mut().clear_record_dirty();
         let promoted = apply_stream_parser_transcript(
             &mut parser,
             &mut transcript,
@@ -2820,11 +2821,13 @@ mod tests {
             },
         );
 
-        assert!(appended.transcript_dirty);
+        // A draft is never saved; the tool call it becomes is.
+        assert!(appended.applied);
+        assert!(!appended.transcript_dirty);
         assert!(promoted.applied);
         assert!(promoted.transcript_dirty);
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
-        assert_eq!(transcript.history().len(), 1);
+        assert!(transcript.history().has_record_changes());
+        assert_eq!(transcript.history().window().len(), 1);
     }
 
     #[test]
@@ -2855,9 +2858,12 @@ mod tests {
         assert!(started.transcript_dirty);
         assert!(output.transcript_dirty);
         assert!(finished.transcript_dirty);
-        assert_eq!(transcript.history().record_dirty_from(), Some(0));
-        assert_eq!(transcript.history().len(), 1);
-        let exec_id = transcript.history().last_block_id().expect("exec block id");
+        assert!(transcript.history().has_record_changes());
+        assert_eq!(transcript.history().window().len(), 1);
+        let exec_id = transcript
+            .history()
+            .last_transcript_block_id()
+            .expect("exec block id");
         let Block::Exec { output, .. } = transcript.history().block(exec_id).unwrap() else {
             panic!("expected exec block");
         };
@@ -2913,10 +2919,10 @@ mod tests {
             let mut reference = session.clone();
             reference.id = "f".repeat(64);
             let mut commit = smelt_core::session::full_commit(&reference).unwrap();
-            commit.transcript = Some(smelt_store::TranscriptRecordSuffix {
-                start: 0,
-                records: expected_records(transcript, &session.history),
-            });
+            commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+                0,
+                expected_records(transcript, &session.history),
+            ));
             self.store
                 .writer(&reference.id)
                 .unwrap()
@@ -3186,8 +3192,15 @@ mod tests {
         assert_eq!(history.start, 32);
         assert_eq!(history.items.len(), 1);
         let transcript = save.commit.transcript.as_ref().expect("transcript suffix");
-        assert_eq!(transcript.start, 32);
-        assert_eq!(transcript.records.len(), 1);
+        let written = transcript
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                smelt_store::TranscriptRecordOp::Put { idx, .. } => Some(*idx),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(written, [32]);
         assert!(
             save.commit.first_user_message.is_none(),
             "unchanged first message is not rewritten"

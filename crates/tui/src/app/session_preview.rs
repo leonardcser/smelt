@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::transcript::{LoadedTranscript, TranscriptDocument, TranscriptStoreAddress};
-use super::transcript_hydration::{TranscriptHydrationRequest, TranscriptHydrationWorkerResult};
+use super::transcript_record_loader::{TranscriptWindowLoadResult, TranscriptWindowRequest};
 
 #[derive(Clone)]
 pub(crate) struct SessionPreviewRender {
@@ -19,7 +19,7 @@ pub(crate) struct SessionPreviewRender {
 pub(crate) enum SessionPreviewRenderOutcome {
     Ready(crate::smelt_edit::MaterializedRows),
     Pending,
-    Unavailable(super::transcript::TranscriptProjectionHydrationError),
+    Unavailable,
 }
 
 #[derive(Clone)]
@@ -36,7 +36,7 @@ enum SessionPreviewWorkerOperation {
         width: u16,
         height: u16,
     },
-    Hydrate(TranscriptHydrationRequest),
+    LoadWindow(TranscriptWindowRequest),
 }
 
 struct SessionPreviewWorkerRequest {
@@ -46,8 +46,11 @@ struct SessionPreviewWorkerRequest {
 }
 
 pub(crate) enum SessionPreviewWorkerOutcome {
+    /// The session's tail, or `None` when it has no saved transcript.
     Loaded(Option<Box<LoadedTranscript>>),
-    Hydrated(Box<TranscriptHydrationWorkerResult>),
+    /// The session's store could not be read or decoded.
+    Unreadable,
+    WindowLoaded(Box<TranscriptWindowLoadResult>),
 }
 
 pub struct SessionPreviewWorkerResult {
@@ -61,7 +64,8 @@ impl std::fmt::Debug for SessionPreviewWorkerResult {
         let outcome = match self.outcome {
             SessionPreviewWorkerOutcome::Loaded(Some(_)) => "loaded",
             SessionPreviewWorkerOutcome::Loaded(None) => "missing",
-            SessionPreviewWorkerOutcome::Hydrated(_) => "hydrated",
+            SessionPreviewWorkerOutcome::Unreadable => "unreadable",
+            SessionPreviewWorkerOutcome::WindowLoaded(_) => "window loaded",
         };
         f.debug_struct("SessionPreviewWorkerResult")
             .field("worker_generation", &self.worker_generation)
@@ -183,7 +187,7 @@ pub(super) struct SessionPreviewRuntime {
     next_generation: u64,
     live_revision: Option<(String, u64)>,
     live_history_revision: Option<(String, u64)>,
-    live_history_blocks: usize,
+    live_history_records: usize,
     live_follow_tail: bool,
 }
 
@@ -361,45 +365,38 @@ fn session_preview_worker_loop(
                 id,
                 width,
                 height,
-            } => SessionPreviewWorkerOutcome::Loaded(
-                load_session_preview(
-                    &sessions,
-                    &id,
-                    width,
-                    height,
-                    &mut retained_reader,
-                    &cancelled,
-                )
-                .map(Box::new),
-            ),
-            SessionPreviewWorkerOperation::Hydrate(hydration) => {
+            } => match load_session_preview(
+                &sessions,
+                &id,
+                width,
+                height,
+                &mut retained_reader,
+                &cancelled,
+            ) {
+                Ok(loaded) => SessionPreviewWorkerOutcome::Loaded(loaded.map(Box::new)),
+                Err(PreviewUnreadable) => SessionPreviewWorkerOutcome::Unreadable,
+            },
+            SessionPreviewWorkerOperation::LoadWindow(request) => {
                 let started_at = Instant::now();
                 let needs_open = retained_reader
                     .as_ref()
-                    .is_none_or(|(address, _)| address != &hydration.store_address);
+                    .is_none_or(|(address, _)| address != &request.store_address);
                 if needs_open {
-                    retained_reader = hydration
+                    retained_reader = request
                         .store_address
                         .reader()
                         .ok()
-                        .map(|reader| (hydration.store_address.clone(), reader));
+                        .map(|reader| (request.store_address.clone(), reader));
                 }
-                let hydrated = retained_reader
+                let window = retained_reader
                     .as_ref()
-                    .filter(|(address, _)| address == &hydration.store_address)
+                    .filter(|(address, _)| address == &request.store_address)
                     .and_then(|(_, reader)| {
-                        super::transcript_hydration::execute_hydration_request(
-                            reader,
-                            hydration.clone(),
-                            cancelled,
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        super::transcript_hydration::failed_hydration_result(
-                            hydration, false, false, 0, started_at,
-                        )
+                        super::transcript_record_loader::read_window(reader, &request)
                     });
-                SessionPreviewWorkerOutcome::Hydrated(Box::new(hydrated))
+                SessionPreviewWorkerOutcome::WindowLoaded(Box::new(
+                    super::transcript_record_loader::load_result(request, window, started_at),
+                ))
             }
         };
         #[cfg(test)]
@@ -426,6 +423,11 @@ fn session_preview_worker_loop(
     }
 }
 
+/// A session whose store exists but cannot be read or decoded.
+struct PreviewUnreadable;
+
+/// The tail of session `id`, or `None` when it is missing, has no saved
+/// transcript, or the load was cancelled.
 fn load_session_preview(
     sessions: &smelt_core::session::SessionStorage,
     id: &str,
@@ -433,31 +435,41 @@ fn load_session_preview(
     height: u16,
     retained_reader: &mut Option<(TranscriptStoreAddress, smelt_store::SessionReader)>,
     cancelled: &dyn Fn() -> bool,
-) -> Option<LoadedTranscript> {
-    let address = sessions.resolve(id).ok()?;
+) -> Result<Option<LoadedTranscript>, PreviewUnreadable> {
+    let Ok(address) = sessions.resolve(id) else {
+        return Ok(None);
+    };
     if cancelled() {
-        return None;
+        return Ok(None);
     }
     let needs_open = retained_reader
         .as_ref()
         .is_none_or(|(current, _)| current != &address);
     if needs_open {
-        let reader = address.reader().ok()?;
+        let reader = address.reader().map_err(|_| PreviewUnreadable)?;
         *retained_reader = Some((address.clone(), reader));
     }
-    let reader = &retained_reader.as_ref()?.1;
-    let total_count = reader.head().ok()?.transcript_record_count.as_usize();
+    let Some((_, reader)) = retained_reader.as_ref() else {
+        return Ok(None);
+    };
+    let total_count = reader
+        .head()
+        .map_err(|_| PreviewUnreadable)?
+        .transcript_record_count
+        .as_usize();
     if total_count == 0 {
-        return None;
+        return Ok(None);
     }
     let target_rows = super::transcript::record_tail_target_rows(height);
     let slice = reader
         .transcript_tail_for_rows_with_total(total_count, width, target_rows)
-        .ok()?;
+        .map_err(|_| PreviewUnreadable)?;
     if cancelled() {
-        return None;
+        return Ok(None);
     }
     LoadedTranscript::from_record_slice(slice, address)
+        .map(Some)
+        .ok_or(PreviewUnreadable)
 }
 
 impl super::TuiApp {
@@ -490,12 +502,12 @@ impl super::TuiApp {
                 {
                     let transcript =
                         super::history::build_transcript_from_session(&self.lua, &child.session);
-                    self.session_preview.live_history_blocks = transcript.history.len();
+                    self.session_preview.live_history_records = transcript.history.record_count();
                     cached = Some(TranscriptDocument::from_transcript(transcript));
                     self.session_preview.live_history_revision = Some(history_revision);
                 }
                 let transcript = cached.as_mut().expect("live history is materialized");
-                transcript.truncate_to(self.session_preview.live_history_blocks);
+                transcript.truncate_records(self.session_preview.live_history_records);
                 if !child.streaming_reasoning.is_empty() {
                     transcript.push(smelt_core::Block::Thinking {
                         title: None,
@@ -526,7 +538,7 @@ impl super::TuiApp {
         );
         if let Some(view) = cached {
             let outcome = self.continue_session_preview(active.clone(), view);
-            if matches!(outcome, SessionPreviewRenderOutcome::Unavailable(_)) {
+            if matches!(outcome, SessionPreviewRenderOutcome::Unavailable) {
                 self.install_unavailable_session_preview(&active);
             }
             return outcome;
@@ -576,7 +588,6 @@ impl super::TuiApp {
         let plan = match view.plan_viewport_projection_measured(
             &execution,
             active.render.width,
-            &theme,
             crate::app::transcript::TranscriptViewportProjectionInput {
                 fallback_scroll_top,
                 follow_tail: active.follow_tail,
@@ -586,20 +597,20 @@ impl super::TuiApp {
             active.render.height,
         ) {
             Ok(plan) => plan,
-            Err(error) => {
-                let hydration = view.take_pending_hydration_request_for_preview();
+            Err(_) => {
+                let request = view.take_pending_window_request_for_preview();
                 self.conversation
                     .store_resume_preview(active.render.cache_key.clone(), view);
-                if let Some(hydration) = hydration {
+                if let Some(request) = request {
                     self.session_preview.active = Some(active.clone());
                     self.request_session_preview_worker(
                         active.generation,
-                        SessionPreviewWorkerOperation::Hydrate(hydration),
+                        SessionPreviewWorkerOperation::LoadWindow(request),
                     );
                     return SessionPreviewRenderOutcome::Pending;
                 }
                 self.session_preview.finish(active.generation);
-                return SessionPreviewRenderOutcome::Unavailable(error);
+                return SessionPreviewRenderOutcome::Unavailable;
             }
         };
         let (applied, backing_lines_tick) = {
@@ -706,7 +717,7 @@ impl super::TuiApp {
             return true;
         };
         let outcome = self.continue_session_preview(active.clone(), view);
-        if matches!(outcome, SessionPreviewRenderOutcome::Unavailable(_)) {
+        if matches!(outcome, SessionPreviewRenderOutcome::Unavailable) {
             self.install_unavailable_session_preview(&active);
         }
         true
@@ -756,9 +767,15 @@ impl super::TuiApp {
                 self.request_session_preview_redraw();
                 return;
             }
-            SessionPreviewWorkerOutcome::Hydrated(hydrated) => {
-                let hydrated = *hydrated;
-                let complete = hydrated.record_complete && hydrated.blocks_complete;
+            SessionPreviewWorkerOutcome::Unreadable => {
+                self.session_preview.finish(active.generation);
+                self.install_unavailable_session_preview(&active);
+                self.request_session_preview_redraw();
+                return;
+            }
+            SessionPreviewWorkerOutcome::WindowLoaded(loaded) => {
+                let loaded = *loaded;
+                let complete = loaded.window.is_some();
                 let Some(mut view) = self
                     .conversation
                     .take_resume_preview(&active.render.cache_key)
@@ -766,7 +783,7 @@ impl super::TuiApp {
                     self.session_preview.finish(active.generation);
                     return;
                 };
-                view.install_hydration_result(hydrated);
+                view.install_window_load(loaded);
                 if !complete {
                     self.conversation
                         .store_resume_preview(active.render.cache_key.clone(), view);
@@ -782,7 +799,7 @@ impl super::TuiApp {
         match outcome {
             SessionPreviewRenderOutcome::Ready(_) => self.request_session_preview_redraw(),
             SessionPreviewRenderOutcome::Pending => {}
-            SessionPreviewRenderOutcome::Unavailable(_) => {
+            SessionPreviewRenderOutcome::Unavailable => {
                 self.install_unavailable_session_preview(&active);
                 self.request_session_preview_redraw();
             }
@@ -799,7 +816,7 @@ impl super::TuiApp {
             vec![
                 "  (session preview unavailable)".into(),
                 String::new(),
-                "  persisted content could not be hydrated".into(),
+                "  persisted content could not be loaded".into(),
             ],
         );
     }

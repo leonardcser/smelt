@@ -307,7 +307,7 @@ mod tests {
         assert!(app.render_pending_transient_frame_to(&mut std::io::sink()));
         let history = app.conversation.transcript().history();
         let block = history
-            .last_block_id()
+            .last_transcript_block_id()
             .and_then(|id| history.block(id))
             .expect("completed exec block");
         let smelt_transcript::transcript_model::Block::Exec { output, .. } = block else {

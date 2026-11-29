@@ -176,48 +176,25 @@ pub(super) struct TranscriptSearchProjection<'a> {
     pub(super) match_after: &'a mut Option<crate::app::transcript::TranscriptSearchMatch>,
 }
 
-fn record_transcript_projection_hydration_deferred(
-    error: crate::app::transcript::TranscriptProjectionHydrationError,
+fn record_transcript_projection_pending(
+    pending: crate::app::transcript::TranscriptProjectionPending,
 ) {
-    use crate::app::transcript::{
-        TranscriptProjectionHydrationError, TranscriptProjectionHydrationPending,
-    };
+    use crate::app::transcript::TranscriptProjectionPending;
 
-    match error {
-        TranscriptProjectionHydrationError::MissingBlocks {
-            required_blocks,
-            missing_blocks,
-        } => {
-            smelt_perf::perf::record_value(
-                "transcript:projection_hydration_failure:required_blocks",
-                required_blocks as u64,
-            );
-            smelt_perf::perf::record_value(
-                "transcript:projection_hydration_failure:missing_blocks",
-                missing_blocks as u64,
-            );
+    let metric = match pending {
+        TranscriptProjectionPending::CommandTarget => {
+            "transcript:projection_pending:command_target"
         }
-        TranscriptProjectionHydrationError::Pending(pending) => {
-            let metric = match pending {
-                TranscriptProjectionHydrationPending::CommandTarget => {
-                    "transcript:projection_hydration_pending:command_target"
-                }
-                TranscriptProjectionHydrationPending::LocalDelta => {
-                    "transcript:projection_hydration_pending:local_delta"
-                }
-                TranscriptProjectionHydrationPending::PreserveViewport => {
-                    "transcript:projection_hydration_pending:preserve_viewport"
-                }
-                TranscriptProjectionHydrationPending::TailRecordWindow => {
-                    "transcript:projection_hydration_pending:tail_record_window"
-                }
-                TranscriptProjectionHydrationPending::FarSeek => {
-                    "transcript:projection_hydration_pending:far_seek"
-                }
-            };
-            smelt_perf::perf::record_value(metric, 1);
+        TranscriptProjectionPending::LocalDelta => "transcript:projection_pending:local_delta",
+        TranscriptProjectionPending::PreserveViewport => {
+            "transcript:projection_pending:preserve_viewport"
         }
-    }
+        TranscriptProjectionPending::TailRecordWindow => {
+            "transcript:projection_pending:tail_record_window"
+        }
+        TranscriptProjectionPending::FarSeek => "transcript:projection_pending:far_seek",
+    };
+    smelt_perf::perf::record_value(metric, 1);
 }
 
 fn transcript_search_range_matches_buffer(
@@ -287,6 +264,31 @@ fn sync_retained_transcript_window(
     win.scroll_left = 0;
 }
 
+/// Keeps the view's marks on their content: they follow rows that get
+/// measured. Run it before the projection, so windows keep the selection
+/// start's record, and after it, so the marks match the rows the projection
+/// measured.
+fn keep_transcript_marks(
+    transcript: &mut crate::app::transcript::TranscriptDocument,
+    lua: &smelt_core::lua::runtime::LuaRuntime,
+    ui: &mut crate::smelt_edit::Ui,
+    win: crate::smelt_edit::WinId,
+    width: u16,
+) {
+    let Some(shown) = ui.win(win).map(|win| win.document_view_state().marks()) else {
+        return;
+    };
+    let kept = transcript.keep_marks(lua, width, shown);
+    if kept == shown {
+        return;
+    }
+    if let Some(win) = ui.win_mut(win) {
+        let mut state = win.document_view_state();
+        state.set_marks(kept);
+        win.set_document_view_state(state);
+    }
+}
+
 pub(super) fn prepare_transcript_window(
     transcript: &mut crate::app::transcript::TranscriptDocument,
     lua: &smelt_core::lua::runtime::LuaRuntime,
@@ -317,10 +319,10 @@ pub(super) fn prepare_transcript_window(
             .and_then(|win| win.viewport.map(|viewport| viewport.content_width));
         let width_changed = previous_content_width.is_some_and(|previous| previous != width);
         let search_anchor = search_projection.anchor.clone();
+        keep_transcript_marks(transcript, lua, ui, request.win, width);
         let plan = transcript.plan_viewport_projection_measured(
             lua,
             width,
-            theme,
             crate::app::transcript::TranscriptViewportProjectionInput {
                 fallback_scroll_top: request.scroll_top,
                 follow_tail: request.follow_tail,
@@ -332,7 +334,7 @@ pub(super) fn prepare_transcript_window(
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
-                record_transcript_projection_hydration_deferred(error);
+                record_transcript_projection_pending(error);
                 sync_retained_transcript_window(ui, request);
                 return;
             }
@@ -387,7 +389,6 @@ pub(super) fn prepare_transcript_window(
                 let search_plan = transcript.plan_viewport_projection_measured(
                     lua,
                     width,
-                    theme,
                     crate::app::transcript::TranscriptViewportProjectionInput {
                         fallback_scroll_top: applied.materialized_rows.clamped_scroll,
                         follow_tail: false,
@@ -407,7 +408,7 @@ pub(super) fn prepare_transcript_window(
                         );
                         settled_search_match = Some(resolved_match);
                     }
-                    Err(error) => record_transcript_projection_hydration_deferred(error),
+                    Err(error) => record_transcript_projection_pending(error),
                 }
             }
             [
@@ -451,6 +452,7 @@ pub(super) fn prepare_transcript_window(
             win.apply_materialized_rows_at_tick(tdata, backing_lines_tick);
             win.apply_projected_scroll(tdata.clamped_scroll, desired_scroll_state);
         }
+        keep_transcript_marks(transcript, lua, ui, request.win, width);
     }
     let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
     if let (Some(win), Some(buf)) = (win, buf) {
@@ -599,7 +601,7 @@ impl TuiApp {
                                 }
                             }
                         }
-                        if !conversation.transcript_hydration_is_pending() {
+                        if !conversation.transcript_window_load_is_pending() {
                             conversation.trace_retained_transcript_frame(
                                 &lua,
                                 request.content_width.max(1),
@@ -652,12 +654,12 @@ impl TuiApp {
                 transcript_visible,
             );
         }
-        self.dispatch_pending_transcript_hydration();
+        self.dispatch_pending_transcript_window_load();
         prepared_transcript
     }
 
     /// Paint each transcript-backed thumb where a pending scrollbar seek is
-    /// headed while its records hydrate.
+    /// headed while its record window loads.
     fn sync_transcript_scrollbar_displays(&mut self) {
         let windows = [
             Some(crate::app::TRANSCRIPT_WIN),
@@ -690,23 +692,20 @@ impl TuiApp {
         }
     }
 
-    fn dispatch_pending_transcript_hydration(&mut self) {
-        let context_id = self.conversation.transcript_hydration_context_id();
-        if let Some(worker) = self.transcript_hydration_worker.as_ref() {
-            worker.set_context(context_id);
+    fn dispatch_pending_transcript_window_load(&mut self) {
+        let context_id = self.conversation.transcript_load_context_id();
+        if let Some(loader) = self.transcript_window_loader.as_ref() {
+            loader.set_context(context_id);
         }
-        let Some(request) = self
-            .conversation
-            .take_pending_transcript_hydration_request()
-        else {
+        let Some(request) = self.conversation.take_pending_transcript_window_request() else {
             return;
         };
-        let worker = self.transcript_hydration_worker.get_or_insert_with(|| {
-            crate::app::transcript_hydration::TranscriptHydrationWorker::spawn(
+        let loader = self.transcript_window_loader.get_or_insert_with(|| {
+            crate::app::transcript_record_loader::TranscriptWindowLoader::spawn(
                 self.platform.app_event_sender(),
             )
         });
-        worker.request(request);
+        loader.request(request);
     }
 
     fn capture_committed_transcript_view(&mut self, focused: bool, visible: bool) {
@@ -1134,7 +1133,7 @@ impl TuiApp {
         self.plugin_streams
             .retain(|stream| stream.strong_count() > 0);
         self.refresh_pending_tool_draft_summaries();
-        if !self.transcript_work.is_empty() && !self.transcript_work.front_waits_for_hydration() {
+        if !self.transcript_work.is_empty() {
             self.frame_scheduler.request_stream();
         }
         // Signal subscribers drive retained window and layout invalidation. Drain
@@ -2074,7 +2073,7 @@ mod tests {
                 .conversation
                 .transcript()
                 .history()
-                .last_block_id()
+                .last_transcript_block_id()
                 .expect("streamed text block");
             let smelt_transcript::transcript_model::Block::Text { content } = app
                 .tui
@@ -2312,7 +2311,7 @@ mod tests {
             .conversation
             .transcript()
             .history()
-            .last_block_id()
+            .last_transcript_block_id()
             .expect("exec block");
 
         app.tui.append_exec_output("first".into());

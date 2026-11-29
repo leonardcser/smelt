@@ -28,14 +28,7 @@ fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
         .transcript()
         .history()
         .block_records_with_ids();
-    let mut restored = Transcript::from_block_records_with_ids(records.clone());
-    for row in records {
-        let id = row.block_id;
-        let reference = restored.history.stored_ref(id).unwrap().clone();
-        assert!(restored
-            .history
-            .install_hydrated_record(id, reference, row.record));
-    }
+    let restored = Transcript::from_block_records_with_ids(records);
     let mut resumed = TestApp::builder().build();
     resumed
         .tui
@@ -45,7 +38,7 @@ fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
     resumed.tui.sync_background_calls();
     let history = resumed.tui.conversation.transcript().history();
     let mut calls = history
-        .order
+        .window()
         .iter()
         .filter_map(|id| history.tool_state(*id))
         .map(|s| (s.background_outcome, s.elapsed));

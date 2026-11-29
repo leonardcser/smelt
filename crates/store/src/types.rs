@@ -119,11 +119,49 @@ impl SideTable {
     ];
 }
 
-/// Transcript records from `start` on replace the stored ones.
+/// Changes to the stored transcript records, applied in order.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct TranscriptRecordChanges {
+    pub ops: Vec<TranscriptRecordOp>,
+}
+
+impl TranscriptRecordChanges {
+    /// Replaces the stored records from `start` on with `records`.
+    pub fn replace_from(start: u64, records: Vec<StoredTranscriptBlock>) -> Self {
+        let mut ops = Vec::with_capacity(records.len() + 1);
+        ops.push(TranscriptRecordOp::Truncate { len: start });
+        ops.extend(records.into_iter().enumerate().map(|(offset, record)| {
+            TranscriptRecordOp::Put {
+                idx: start + offset as u64,
+                record,
+            }
+        }));
+        Self { ops }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+}
+
+/// One change to the stored transcript records.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub struct TranscriptRecordSuffix {
-    pub start: u64,
-    pub records: Vec<StoredTranscriptBlock>,
+pub enum TranscriptRecordOp {
+    /// Removes the records from `len` on.
+    Truncate { len: u64 },
+    /// Writes `record` at `idx`: it replaces the record there, or appends one
+    /// when `idx` is the record count.
+    Put {
+        idx: u64,
+        record: StoredTranscriptBlock,
+    },
+    /// Moves the records from `idx` on one place later, then writes `record` at `idx`.
+    Insert {
+        idx: u64,
+        record: StoredTranscriptBlock,
+    },
+    /// Removes the record at `idx` and moves the later ones one place earlier.
+    Remove { idx: u64 },
 }
 
 /// One atomic save. `None` leaves a part as stored.
@@ -137,7 +175,7 @@ pub struct SessionCommit {
     pub metadata_snapshots: Option<SideRows>,
     pub context_snapshots: Option<SideRows>,
     pub checkpoint_events: Option<SideRows>,
-    pub transcript: Option<TranscriptRecordSuffix>,
+    pub transcript: Option<TranscriptRecordChanges>,
 }
 
 impl SessionCommit {

@@ -31,6 +31,15 @@ pub struct DocPosition {
     pub byte_col: usize,
 }
 
+/// The positions a view sets on content and a document keeps there while
+/// rows move under it: where a visual selection started, and where a drag
+/// last reached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocMarks {
+    pub selection_anchor: Option<DocPosition>,
+    pub drag_endpoint: Option<DocPosition>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocRange {
     pub start: DocPosition,
@@ -159,6 +168,14 @@ pub trait DisplayDocument {
     fn snapshot(&mut self) -> DisplaySnapshot;
     fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows;
     fn copy_range(&mut self, range: TextRange) -> Option<CopyOutput>;
+
+    /// Where `marks` are now. A document that measures rows as it loads
+    /// them moves its content to other rows; it keeps each mark on the
+    /// content it was set on. A mark the view changed since the document
+    /// last returned it is set anew where it is.
+    fn keep_marks(&mut self, marks: DocMarks) -> DocMarks {
+        marks
+    }
 
     fn search_matches(
         &mut self,
