@@ -973,6 +973,7 @@ fn run_watcher(
     let recursive = matches!(coverage, Some(TreeCoverage::Recursive));
     let watches_dirs = matches!(coverage, Some(TreeCoverage::Dirs(_)));
     let mut tree_events = tree_watch.map(|watch| TreeEvents::new(root.clone(), watch, recursive));
+    let event_worker_tx = worker_tx.clone();
     let mut watcher = match RecommendedWatcher::new(
         move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
@@ -984,7 +985,7 @@ fn run_watcher(
                 .as_mut()
                 .is_some_and(|events| events.relevant(&event));
             if index_changed || tree_changed {
-                let _ = worker_tx.send(WorkerMsg::Changed);
+                let _ = event_worker_tx.send(WorkerMsg::Changed);
             }
             if watches_dirs {
                 forward_directory_changes(&watch_root, &event, &watch_tx);
@@ -1005,7 +1006,7 @@ fn run_watcher(
         Some(TreeCoverage::Recursive) => watcher
             .watch(&root, RecursiveMode::Recursive)
             .map_err(|err| err.to_string()),
-        Some(TreeCoverage::Dirs(tree)) => tree.add(&mut watcher, &root),
+        Some(TreeCoverage::Dirs(tree)) => tree.add(&mut watcher, &root).map(|_| ()),
         None if index_watched => Ok(()),
         None => Err("git index is not watchable".to_string()),
     };
@@ -1019,8 +1020,14 @@ fn run_watcher(
     while let Ok(command) = watch_rx.recv() {
         match (command, coverage.as_mut()) {
             (WatcherCommand::WatchDir(path), Some(TreeCoverage::Dirs(tree))) => {
-                if let Err(reason) = tree.add(&mut watcher, &path) {
-                    return stop_watching(&state, &root, &reason);
+                match tree.add(&mut watcher, &path) {
+                    Ok(true) => {
+                        // The creation event may have triggered a scan before the new
+                        // watches were installed. Pick up writes missed in that gap.
+                        let _ = worker_tx.send(WorkerMsg::Changed);
+                    }
+                    Ok(false) => {}
+                    Err(reason) => return stop_watching(&state, &root, &reason),
                 }
             }
             (WatcherCommand::Forget(path), Some(TreeCoverage::Dirs(tree))) => tree.forget(&path),
@@ -1106,14 +1113,15 @@ impl WatchedTree {
         }
     }
 
-    /// Watch `start` and the directories below it. Fails without adding any
-    /// when they would exceed the budget, and fails when the OS runs out of
-    /// watches or `root` itself cannot be watched.
-    fn add(&mut self, watcher: &mut RecommendedWatcher, start: &Path) -> Result<(), String> {
+    /// Watch `start` and the directories below it, returning whether any
+    /// watches were added. Fails without adding any when they would exceed the
+    /// budget, and fails if the OS runs out of watches or cannot watch `root`.
+    fn add(&mut self, watcher: &mut RecommendedWatcher, start: &Path) -> Result<bool, String> {
         if self.dirs.contains(start) || !self.covers(start) {
-            return Ok(());
+            return Ok(false);
         }
-        let limit = self.budget.saturating_sub(self.dirs.len());
+        let previous_count = self.dirs.len();
+        let limit = self.budget.saturating_sub(previous_count);
         let dirs = tree_dirs(&self.root, self.watch, start, limit)
             .ok_or_else(|| format!("more than {} directories to watch", self.budget))?;
         for dir in dirs {
@@ -1132,7 +1140,7 @@ impl WatchedTree {
                 Err(_) => {}
             }
         }
-        Ok(())
+        Ok(self.dirs.len() > previous_count)
     }
 
     fn forget(&mut self, dir: &Path) {
