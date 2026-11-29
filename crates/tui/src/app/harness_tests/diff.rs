@@ -779,6 +779,28 @@ fn diff_preview_order_matches_tree_and_scroll_moves_selection_forward() {
 }
 
 #[test]
+fn diff_preview_cursor_follows_file_boundaries_without_scrolling() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(110, 28);
+    open_fixture(&mut app, 100);
+    let win = preview(&app);
+    let files = sidebar(&app);
+    focus_pane(&mut app, win);
+    app.type_char('G');
+    paint_diff(&mut app);
+    let top = app.ui_probe().win(win).unwrap().scroll_top();
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 2);
+    for (keys, row, file) in [("6k", 101, 1), ("3j", 104, 2)] {
+        app.type_text(keys);
+        paint_diff(&mut app);
+        let preview = app.ui_probe().win(win).unwrap();
+        assert_eq!(preview.cursor_abs_row(), row);
+        assert_eq!(preview.scroll_top(), top);
+        assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), file);
+    }
+}
+
+#[test]
 fn diff_ctrl_j_k_select_files_from_either_pane_without_changing_focus() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(110, 28);
@@ -824,6 +846,43 @@ fn open_sidebar_motion_fixture(app: &mut TestApp) -> WinId {
     focus_pane(app, sidebar);
     paint_diff(app);
     sidebar
+}
+
+#[test]
+fn diff_next_file_uses_the_sidebar_cursor_before_the_next_frame() {
+    let mut app = TestApp::builder().build();
+    let files = open_sidebar_motion_fixture(&mut app);
+    // Mix normal cursor motion and file jumps, including past the viewport edge.
+    for index in (3..=31).step_by(2) {
+        app.type_char('j');
+        app.press_mod(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        paint_diff(&mut app);
+        assert_eq!(
+            app.ui_probe().win(files).unwrap().cursor_abs_row(),
+            index + 1
+        );
+        let win = app.ui_probe().win(preview(&app)).unwrap();
+        let row = win.cursor_abs_row();
+        let header = &win
+            .row_source()
+            .unwrap()
+            .rows(row..row + 1, app.ui_probe().theme())[0];
+        assert!(
+            header.text.contains(&format!("file{index:03}.rs")),
+            "{header:?}"
+        );
+    }
+    assert!(app.ui_probe().win(files).unwrap().scroll_top() > 0);
+
+    // A file jump followed by a normal motion returns to the last painted
+    // sidebar row. The preview must return there too, without another key.
+    let win = preview(&app);
+    let original = app.ui_probe().win(win).unwrap().cursor_abs_row();
+    app.press_mod(KeyCode::Char('k'), KeyModifiers::CONTROL);
+    app.type_char('j');
+    paint_diff(&mut app);
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 32);
+    assert_eq!(app.ui_probe().win(win).unwrap().cursor_abs_row(), original);
 }
 
 #[test]
@@ -1859,6 +1918,19 @@ fn diff_tree_passive_preview_sync_keeps_folders_collapsed() {
     assert!(!Arc::ptr_eq(&source, refreshed));
     assert_eq!(refreshed.snapshot().total_rows, collapsed);
     assert_eq!(app.ui_probe().win(sidebar).unwrap().cursor_abs_row(), 1);
+
+    // Reading into the folded subtree highlights the visible folder, not the
+    // previous file. Following the preview must not expand that folder.
+    for (motion, path) in [("G", "test.rs"), ("gg", "src/")] {
+        app.type_text(motion);
+        paint_diff(&mut app);
+        let tree = app.ui_probe().win(sidebar).unwrap();
+        let row = tree.cursor_abs_row();
+        let source = tree.row_source().unwrap();
+        let line = &source.rows(row..row + 1, app.ui_probe().theme())[0].text;
+        assert!(line.contains(path), "{motion} selected {line:?}");
+        assert_eq!(source.snapshot().total_rows, collapsed);
+    }
 }
 
 #[test]
@@ -4555,6 +4627,133 @@ fn diff_preview_pan_stops_at_row_end_and_each_file_starts_at_left_edge() {
     paint_diff(&mut app);
     assert_eq!(left(&app), 0);
     assert!(app.render_to_frame().text().contains("last change"));
+}
+
+#[test]
+fn diff_refresh_updates_the_preview_with_a_folder_selected() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(110, 28);
+    app.run_lua_result(
+        r#"
+        local function patch(path, text)
+            return ('diff --git a/%s b/%s\n@@ -0,0 +1 @@\n+%s\n'):format(path, path, text)
+        end
+        local diff_patch = patch('src/old.rs', 'old patch')
+        smelt.git.diff = function() return { diff = smelt.diff.parse(diff_patch) } end
+        smelt.cmd.run('diff')
+        function replace_patch() diff_patch = patch('src/new.rs', 'new patch') end
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    paint_diff(&mut app);
+    let files = sidebar(&app);
+    app.type_char('k');
+    paint_diff(&mut app);
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 1);
+    assert!(app.render_to_frame().text().contains("old patch"));
+
+    app.run_lua_result("replace_patch()").unwrap();
+    app.type_char('r');
+    drive_lua_tasks(&mut app);
+    paint_diff(&mut app);
+    let frame = app.render_to_frame().text();
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 1);
+    assert!(frame.contains("new patch"), "{frame}");
+    assert!(!frame.contains("old.rs"), "{frame}");
+}
+
+#[test]
+fn diff_history_enter_opens_the_commit_under_the_cursor() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result(
+        r#"
+        local commits = {}
+        for i = 1, 2 do
+            commits[i] = { id = string.rep(tostring(i), 40), subject = 'commit ' .. i,
+                author = 'a', age = 'now', message = 'commit ' .. i }
+        end
+        local loaded = false
+        smelt.git.history = function()
+            if loaded then smelt.sleep(100) end
+            loaded = true
+            return { commits = commits, head = commits[1].id }
+        end
+        smelt.git.stats = function() return {} end
+        local function patch(path, text)
+            return ('diff --git a/%s b/%s\n@@ -0,0 +1 @@\n+%s\n'):format(path, path, text)
+        end
+        smelt.git.diff = function(o)
+            local n = o.revision and o.revision:sub(1, 1) or 'w'
+            local text = patch('file' .. n .. '.rs', 'patch ' .. n)
+            if n == '2' then
+                smelt.sleep(100)
+                if fail_preview then return nil, 'failed commit 2' end
+                text = text .. patch('other.rs', 'another file')
+            end
+            return { diff = smelt.diff.parse(text) }
+        end
+        smelt.cmd.run('diff --history')
+    "#,
+    )
+    .unwrap();
+    app.settle_lua();
+    paint_diff(&mut app);
+    let before = app.render_to_frame().text();
+    assert!(before.contains("patch 1"), "{before}");
+
+    // Both keys can arrive in one terminal batch, before cursor_moved runs.
+    // A result arriving after we move back must neither open the old entry
+    // nor replace the current preview with the old entry's error.
+    for fail in [true, false] {
+        app.run_lua_result(&format!("fail_preview = {fail}"))
+            .unwrap();
+        app.type_char('j');
+        app.press(KeyCode::Enter);
+        app.settle_lua();
+        app.type_char('k');
+        app.feed_one(SourceEvent::Tick(200));
+        app.tick_timers();
+        app.settle_lua();
+        paint_diff(&mut app);
+        app.settle_lua();
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains("1111111 commit 1"), "{frame}");
+        assert!(frame.contains("patch 1"), "{frame}");
+    }
+
+    app.type_char('j');
+    app.press(KeyCode::Enter);
+    app.settle_lua();
+    app.feed_one(SourceEvent::Tick(400));
+    app.tick_timers();
+    app.settle_lua();
+    paint_diff(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("patch 2"), "{frame}");
+    assert!(frame.contains("22222222 - first parent"), "{frame}");
+    assert!(!frame.contains("1111111 commit 1"), "{frame}");
+
+    // The old file tree remains active until the refreshed commit list arrives.
+    app.type_char('r');
+    app.settle_lua();
+    app.type_char('j');
+    paint_diff(&mut app);
+    let win = app.ui_probe().win(preview(&app)).unwrap();
+    let row = win.cursor_abs_row();
+    let header = &win
+        .row_source()
+        .unwrap()
+        .rows(row..row + 1, app.ui_probe().theme())[0];
+    assert!(header.text.contains("other.rs"), "{header:?}");
+
+    app.feed_one(SourceEvent::Tick(200));
+    app.tick_timers();
+    app.settle_lua();
+    paint_diff(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("1111111 commit 1"), "{frame}");
 }
 
 #[test]

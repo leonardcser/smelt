@@ -2205,9 +2205,9 @@ impl Ui {
     /// Register an event callback. Multiple callbacks per (win, event) fire in registration order.
     /// A `CursorMoved` subscription starts from the current row, so the next move fires.
     pub fn win_on_event(&mut self, win: WinId, ev: WinEvent, cb: Callback) {
-        if ev == WinEvent::CursorMoved {
+        if ev == WinEvent::CursorMoved && !self.has_win_event(win, ev) {
             if let Some(w) = self.wins.get_mut(&win) {
-                w.last_emitted_cursor.get_or_insert(w.cursor_abs_row());
+                w.last_emitted_cursor = Some(w.cursor_abs_row());
             }
         }
         self.callbacks.on_event(win, ev, cb);
@@ -3889,7 +3889,7 @@ impl Ui {
             };
             let row = w.cursor_abs_row();
             let previous = w.last_emitted_cursor.replace(row);
-            if previous.is_none_or(|previous| previous == row) {
+            if previous == Some(row) {
                 continue;
             }
             fired = true;

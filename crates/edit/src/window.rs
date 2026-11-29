@@ -2467,6 +2467,7 @@ impl Window {
     /// this leaf takes the cursor (e.g. when focus lands here, or when a drag
     /// ends here).
     pub fn jump_to_row(&mut self, buf: &Buffer, row: RowIndex, viewport_rows: u16) {
+        let before = self.cursor_abs_row();
         if let Some(source) = self.row_source() {
             let mut state = self.document_view_state();
             state.cursor = DocPosition {
@@ -2478,6 +2479,11 @@ impl Window {
             self.set_document_view_state(state);
         } else {
             self.jump_to_line_col(buf, row_to_usize(row), 0, viewport_rows);
+        }
+        // The caller can act on this jump before cursor events are dispatched.
+        // Report the final row even if a later key returns to the last emitted row.
+        if self.cursor_abs_row() != before {
+            self.last_emitted_cursor = None;
         }
     }
 

@@ -476,6 +476,7 @@ Independent virtual file sidebar sharing immutable file metadata and ordering. E
 | `width` | `fun(self: smelt.diff.Tree, width: integer)` | yes | Set fallback content width for row access outside a window. Attached windows use their own content width automatically. |
 | `node` | `fun(self: smelt.diff.Tree, row: integer): smelt.diff.TreeNode?` | yes | Metadata for one visible row, or nil for the blank section separator or an invalid row. Constant-time lookup. |
 | `file_row` | `fun(self: smelt.diff.Tree, index: integer, reveal: boolean?): integer?` | yes | Visible row of a file, or nil when hidden. With reveal=true, expand its ancestors first. Logarithmic lookup when no folders change. |
+| `visible_file_row` | `fun(self: smelt.diff.Tree, index: integer): integer?` | yes | Row of a file or its nearest visible ancestor. Never expands folders. Returns nil for an invalid file index. |
 | `toggle` | `fun(self: smelt.diff.Tree, row: integer): integer?` | yes | Toggle a directory and return its row. Files, section headings, the blank separator and invalid rows return nil. |
 | `collapsed` | `fun(self: smelt.diff.Tree): string[]` | yes | Opaque collapsed directory keys for restoring a new snapshot. |
 | `commit_row` | `fun(self: smelt.diff.Tree, id: string): integer?` | yes | Visible row of an unpushed or unpulled commit, or nil when the tree does not list it. |

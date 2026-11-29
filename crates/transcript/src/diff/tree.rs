@@ -445,7 +445,7 @@ impl DiffTree {
             *state.visible.get(usize::try_from(row).ok()?)?
         };
         let old = &previous.index.nodes[old_index];
-        let mut index = if old.group {
+        let index = if old.group {
             self.index.group(old.section)?
         } else if old.is_directory() {
             self.index
@@ -454,6 +454,10 @@ impl DiffTree {
         } else {
             return None;
         };
+        self.visible_row_or_ancestor(index)
+    }
+
+    fn visible_row_or_ancestor(&self, mut index: usize) -> Option<u64> {
         let state = self.state.lock().unwrap();
         loop {
             if let Some(row) = state.row(index) {
@@ -522,6 +526,11 @@ impl DiffTree {
             }
         }
         state.row(index)
+    }
+
+    /// Row of the file or its nearest visible ancestor, without unfolding.
+    pub fn visible_file_row(&self, file: usize) -> Option<u64> {
+        self.visible_row_or_ancestor(*self.index.files.get(file)?)
     }
 
     pub fn toggle(&self, row: u64) -> Option<u64> {

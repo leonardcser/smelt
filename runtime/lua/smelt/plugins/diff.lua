@@ -199,7 +199,9 @@ function M.open(opts)
   -- Whatever the preview shows next replaces the comparison still loading
   -- for it, so a late result never covers a newer selection.
   local function cancel_preview(v)
-    if v.preview_job then v.preview_job:remove(); v.preview_job = nil end
+    local request = v.preview_request
+    v.preview_request = nil
+    if request then request.job:remove() end
   end
 
   local function notice(v, text, hint)
@@ -316,24 +318,25 @@ function M.open(opts)
     return result
   end
 
-  -- Compare revisions for the preview of `v`; `loading` names what for.
-  -- `on_diff` gets the diff unless the preview showed something else first.
-  local function load_preview(v, loading, opts, on_diff)
+  -- Only the request still attached to the preview may install its result.
+  local function load_preview(v, opts, on_diff, still_selected)
     notice(v, "Loading")
     opts.cwd, opts.paths = cwd, paths
-    v.loading = loading
-    v.preview_job = smelt.spawn(function()
+    local request = { opts = opts }
+    v.preview_request = request
+    request.job = smelt.spawn(function()
       local result, err = smelt.git.diff(opts)
-      if closed then return end
-      v.preview_job = nil
+      if closed or v.preview_request ~= request then return end
+      v.preview_request, request.job = nil, nil
+      if still_selected and not still_selected(request) then return end
       if not result then notice(v, "Comparison failed: " .. summary(err), "r retry"); return end
-      on_diff(result.diff)
+      on_diff(result.diff, request)
     end)
   end
 
   -- ── status ───────────────────────────────────────────────────────────
 
-  local load_status, load_list, reload_list
+  local load_status, load_list, reload_list, open_files
 
   local function tracking_caption()
     local t = status.tracking
@@ -350,8 +353,9 @@ function M.open(opts)
   local function show_status_commit(commit)
     status.caption = commit.id:sub(1, 8) .. " " .. display(commit.subject)
     render_header()
-    if status.shown == commit.id or (status.preview_job and status.loading == commit.id) then return end
-    load_preview(status, commit.id, { revision = commit.id }, function(diff)
+    local pending = status.preview_request
+    if status.shown == commit.id or (pending and pending.opts.revision == commit.id) then return end
+    load_preview(status, { revision = commit.id }, function(diff)
       if diff:file_count() > 0 then show_diff(status, diff, commit.id); return end
       notice(status, "No changes")
       status.shown = commit.id
@@ -376,8 +380,8 @@ function M.open(opts)
     elseif node.last < node.first then
       notice(status, status.diff:file_count() == 0 and "Working tree clean"
         or (node.section == "staged" and "Nothing staged" or "Everything is staged"), "r refresh")
-    elseif status.shown ~= status then
-      -- A heading or folder with files replaces a notice with its first file.
+    elseif status.shown ~= status or status.shown_diff ~= status.diff then
+      -- A heading or folder can keep the reading position only in the current patch.
       show_file(status, status, node.first)
     end
   end
@@ -406,9 +410,14 @@ function M.open(opts)
     local preview_scroll = status.preview:scroll() or {}
     local was_reading = status.shown == status and status.diff
     local reading = o.restore and was_reading
-    local cursor, top
+    local cursor, top, reading_file
     if reading then
-      cursor, top = diff:restore(status.diff, status.preview:cursor() or 0, preview_scroll.top or 0)
+      local old_cursor, old_top = status.preview:cursor() or 0, preview_scroll.top or 0
+      if keep.group then
+        local file = status.diff:file_at(math.max(old_cursor, old_top))
+        if file then reading_file = status.diff:file(file) end
+      end
+      cursor, top = diff:restore(status.diff, old_cursor, old_top)
     end
     status.diff, status.tracking, status.stale, status.file = diff, snapshot, false, nil
     status.tree = diff:tree(previous and previous:collapsed() or nil)
@@ -430,9 +439,18 @@ function M.open(opts)
       if first <= last then index = first elseif diff:file_count() > 0 and not keep.file then index = 1 end
       if not index then target = status.tree:section_row(section) end
     end
-    if index then
-      target = status.tree:file_row(index, true)
-      show_file(status, status, index)
+    if index then target = status.tree:file_row(index, true) end
+    local preview_index = index
+    if not preview_index and reading_file and target then
+      local node = status.tree:node(target)
+      if node and node.last >= node.first then
+        preview_index = diff:find_file(reading_file.section, reading_file.key)
+        same_file = preview_index ~= nil
+      end
+    end
+    if preview_index then
+      status.caption = nil
+      show_file(status, status, preview_index)
       if same_file and reading then
         if top then status.preview:scroll(top) end
         if cursor then status.preview:cursor(cursor) end
@@ -441,7 +459,7 @@ function M.open(opts)
     end
     if offset then status.sidebar:scroll(math.max(0, (target or 0) - offset)) end
     place_cursor(status, target or 0)
-    if not index then select_status_row(target or 0) end
+    if not preview_index then select_status_row(target or 0) end
   end
 
   load_status = function()
@@ -743,10 +761,22 @@ function M.open(opts)
     return lines
   end
 
+  local function entry_target(v, entry)
+    if not entry or entry.more then return end
+    if entry.combined then return v.head, v.base_id end
+    return entry.id
+  end
+
+  local function matches_entry(v, request, entry)
+    if not request then return false end
+    local revision, base_id = entry_target(v, entry)
+    return revision ~= nil and request.opts.revision == revision and request.opts.base == base_id
+  end
+
   -- Show the list entry under the cursor.
   local function select_entry(v)
     local row = v.sidebar:cursor() or 0
-    v.row = row
+    v.row, v.shown_row = row, row
     cancel_preview(v)
     v.selected = nil
     local entry = v.entries[row + 1]
@@ -764,20 +794,29 @@ function M.open(opts)
     v.info:scroll(0)
     if v.name == current then render_header() end
     local owner = entry.combined and "combined" or entry.id
-    local opts = { revision = entry.combined and v.head or entry.id, base = entry.combined and v.base_id or nil }
-    load_preview(v, owner, opts, function(diff)
-      v.selected = diff
+    local revision, base_id = entry_target(v, entry)
+    local function still_selected(request)
+      -- A motion can change the cursor before its event is dispatched.
+      if matches_entry(v, request, v.entries[(v.sidebar:cursor() or 0) + 1]) then return true end
+      select_entry(v)
+      return false
+    end
+    load_preview(v, { revision = revision, base = base_id }, function(diff, request)
+      request.diff = diff
+      v.selected = request
       if entry.combined then
         local additions, deletions, binary = diff:totals()
         v.totals = { additions = additions, deletions = deletions, binary = binary }
         redraw_list(v)
       end
-      if diff:file_count() > 0 then show_diff(v, diff, owner)
+      if request.open and v.name == current then
+        open_files(v, diff)
+      elseif diff:file_count() > 0 then show_diff(v, diff, owner)
       else notice(v, "No changes") end
-    end)
+    end, still_selected)
   end
 
-  load_list = function(v, append)
+  load_list = function(v, append, return_from)
     if v.job then return end
     v.busy = "loading commits"
     if v.name == current then render_header() end
@@ -789,7 +828,7 @@ function M.open(opts)
       if closed then return end
       v.job, v.busy = nil, nil
       if not page then
-        if append then
+        if append or v.opened then
           flash("History load failed: " .. summary(err), "error")
           return
         end
@@ -807,6 +846,7 @@ function M.open(opts)
       for _, entry in ipairs(page.commits) do v.commits[#v.commits + 1] = entry end
       v.head, v.more, v.base_id = page.head, page.more, page.base_id
       if not append and page.base then v.base = page.base end
+      if v.opened == return_from then v.opened = nil end
       if not v.opened then
         local row = v.sidebar:cursor() or 0
         render_list(v)
@@ -820,12 +860,12 @@ function M.open(opts)
 
   reload_list = function(v)
     stop(v)
-    v.opened = nil
-    load_list(v, false)
+    -- Keep the displayed tree navigable until the new list is ready.
+    load_list(v, false, v.opened)
   end
 
   -- Show the files of a commit in the sidebar; Backspace returns to the list.
-  local function open_files(v, diff)
+  open_files = function(v, diff)
     if not v.opened then v.list_top = (v.sidebar:scroll() or {}).top or 0 end
     v.opened = { diff = diff, tree = diff:tree() }
     v.sidebar:document(v.opened.tree:document())
@@ -853,7 +893,7 @@ function M.open(opts)
     local v = views.history
     v.caption = display(revision) .. " - first parent"
     v.info_buf:lines({ "Revision " .. display(revision), "Read-only commit review", "Backspace returns to commits" })
-    load_preview(v, revision, { revision = revision }, function(diff)
+    load_preview(v, { revision = revision }, function(diff)
       open_files(v, diff)
       if v.name == current then render_header() end
     end)
@@ -869,8 +909,7 @@ function M.open(opts)
     dismiss()
     local files = files_of(v)
     if not files then
-      v.shown_row = row
-      select_entry(v)
+      if v.name ~= "status" then select_entry(v) end
       return
     end
     local last = files.tree:document():row_count() - 1
@@ -888,17 +927,21 @@ function M.open(opts)
     if node and node.index then show_file(v, files, node.index) end
   end
 
+  local function preview_file(v, files)
+    if v.shown ~= files or v.shown_diff ~= files.diff then return end
+    local scroll = v.preview:scroll()
+    if scroll then return files.diff:file_at(math.max(scroll.top, v.preview:cursor() or 0)) end
+  end
+
   -- Follow the preview with the sidebar while reading a file diff. Folded
   -- folders stay folded.
   local function follow_preview(v)
     local files = files_of(v)
-    if closed or not files or v.shown ~= files or v.focus ~= "preview" or v.press then return end
-    local scroll = v.preview:scroll()
-    if not scroll then return end
-    local index = files.diff:file_at(math.max(scroll.top, v.preview:cursor() or 0))
+    if closed or not files or v.focus ~= "preview" or v.press then return end
+    local index = preview_file(v, files)
     if index and index ~= files.file then
       files.file = index
-      place_cursor(v, files.tree:file_row(index))
+      place_cursor(v, files.tree:visible_file_row(index))
     end
   end
 
@@ -906,7 +949,9 @@ function M.open(opts)
     local v = view()
     local files = files_of(v)
     if not files then
-      v.sidebar:cursor(math.max(0, math.min(#v.entries - 1, (v.sidebar:cursor() or 0) + delta)))
+      if v.entries then
+        v.sidebar:cursor(math.max(0, math.min(#v.entries - 1, (v.sidebar:cursor() or 0) + delta)))
+      end
       return
     end
     local count = files.diff:file_count()
@@ -918,7 +963,8 @@ function M.open(opts)
       -- From a heading or folder, step to its first file or the one before.
       index = delta > 0 and node.first or node.first - 1
     else
-      index = (files.file or 0) + delta
+      local file = node and node.index or (v.focus == "preview" and preview_file(v, files))
+      index = (file or files.file or 0) + delta
     end
     index = math.max(1, math.min(count, index))
     show_file(v, files, index)
@@ -937,9 +983,17 @@ function M.open(opts)
   local function activate(v)
     local files = files_of(v)
     if not files then
-      local entry = v.entries[(v.sidebar:cursor() or 0) + 1]
-      if entry and entry.more then load_list(v, true)
-      elseif v.selected and not v.preview_job then open_files(v, v.selected) end
+      local row = v.sidebar:cursor() or 0
+      local entry = v.entries and v.entries[row + 1]
+      if not entry then return end
+      if entry.more then load_list(v, true); return end
+      -- Enter can arrive in the same input batch as the sidebar motion.
+      if row ~= v.row then select_entry(v) end
+      if matches_entry(v, v.preview_request, entry) then
+        v.preview_request.open = true
+      elseif matches_entry(v, v.selected, entry) then
+        open_files(v, v.selected.diff)
+      end
       return
     end
     local row = v.sidebar:cursor() or 0
@@ -1012,7 +1066,7 @@ function M.open(opts)
     v.sidebar:on("focus", function() v.focus = "files" end)
     v.preview:on("focus", function() v.focus = "preview"; follow_preview(v) end)
     v.preview:on("scrolled", function() follow_preview(v) end)
-    v.preview:on("selection_changed", function() follow_preview(v) end)
+    v.preview:on("cursor_moved", function() follow_preview(v) end)
     v.sidebar:scope("diff.files", {
       open = function() activate(v) end,
       collapse = function() collapse(v) end,

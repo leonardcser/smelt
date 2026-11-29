@@ -333,6 +333,7 @@
 ---@field width fun(self: smelt.diff.Tree, width: integer) Set fallback content width for row access outside a window. Attached windows use their own content width automatically.
 ---@field node fun(self: smelt.diff.Tree, row: integer): smelt.diff.TreeNode? Metadata for one visible row, or nil for the blank section separator or an invalid row. Constant-time lookup.
 ---@field file_row fun(self: smelt.diff.Tree, index: integer, reveal: boolean?): integer? Visible row of a file, or nil when hidden. With reveal=true, expand its ancestors first. Logarithmic lookup when no folders change.
+---@field visible_file_row fun(self: smelt.diff.Tree, index: integer): integer? Row of a file or its nearest visible ancestor. Never expands folders. Returns nil for an invalid file index.
 ---@field toggle fun(self: smelt.diff.Tree, row: integer): integer? Toggle a directory and return its row. Files, section headings, the blank separator and invalid rows return nil.
 ---@field collapsed fun(self: smelt.diff.Tree): string[] Opaque collapsed directory keys for restoring a new snapshot.
 ---@field commit_row fun(self: smelt.diff.Tree, id: string): integer? Visible row of an unpushed or unpulled commit, or nil when the tree does not list it.

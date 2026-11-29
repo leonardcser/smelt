@@ -116,6 +116,11 @@ impl mlua::UserData for LuaDiffTree {
                     .and_then(|index| this.0.file_row(index, reveal.unwrap_or(false))))
             },
         );
+        methods.add_method("visible_file_row", |_, this, index: usize| {
+            Ok(index
+                .checked_sub(1)
+                .and_then(|index| this.0.visible_file_row(index)))
+        });
         methods.add_method("node", |lua, this, row: u64| {
             this.0
                 .node(row)
@@ -501,6 +506,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             LuaClassField { name: "width", ty: "fun(self: smelt.diff.Tree, width: integer)".into(), optional: false, doc: "Set fallback content width for row access outside a window. Attached windows use their own content width automatically." },
             LuaClassField { name: "node", ty: "fun(self: smelt.diff.Tree, row: integer): smelt.diff.TreeNode?".into(), optional: false, doc: "Metadata for one visible row, or nil for the blank section separator or an invalid row. Constant-time lookup." },
             LuaClassField { name: "file_row", ty: "fun(self: smelt.diff.Tree, index: integer, reveal: boolean?): integer?".into(), optional: false, doc: "Visible row of a file, or nil when hidden. With reveal=true, expand its ancestors first. Logarithmic lookup when no folders change." },
+            LuaClassField { name: "visible_file_row", ty: "fun(self: smelt.diff.Tree, index: integer): integer?".into(), optional: false, doc: "Row of a file or its nearest visible ancestor. Never expands folders. Returns nil for an invalid file index." },
             LuaClassField { name: "toggle", ty: "fun(self: smelt.diff.Tree, row: integer): integer?".into(), optional: false, doc: "Toggle a directory and return its row. Files, section headings, the blank separator and invalid rows return nil." },
             LuaClassField { name: "collapsed", ty: "fun(self: smelt.diff.Tree): string[]".into(), optional: false, doc: "Opaque collapsed directory keys for restoring a new snapshot." },
             LuaClassField { name: "commit_row", ty: "fun(self: smelt.diff.Tree, id: string): integer?".into(), optional: false, doc: "Visible row of an unpushed or unpulled commit, or nil when the tree does not list it." },
