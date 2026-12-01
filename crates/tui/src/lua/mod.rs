@@ -591,15 +591,7 @@ impl LuaLaunch {
             let _perf = smelt_perf::perf::begin("lua:launch:bootstrap");
             self.core.load_full_bootstrap();
         }
-        {
-            let _perf = smelt_perf::perf::begin("lua:launch:autoload");
-            self.core.load_autoload();
-        }
-        {
-            let _perf = smelt_perf::perf::begin("lua:launch:user_config");
-            self.core.load_user_config();
-            self.core.load_global_plugins();
-        }
+        self.core.load_user_layers();
         let _perf = smelt_perf::perf::begin("lua:launch:project_config");
         self.core.load_project_config(cwd)
     }
@@ -780,6 +772,24 @@ impl LuaRuntime {
 
     fn collect_desired_state(&self) -> LuaDesiredState {
         collect_desired_state(&self.core)
+    }
+
+    /// Settings from the user's own configuration, evaluated as the TUI loads
+    /// it but without a terminal: UI declarations stay inert. Project config
+    /// is skipped.
+    pub fn user_settings(
+        core: smelt_core::lua::LuaRuntime,
+    ) -> Result<smelt_core::config::ResolvedSettings, String> {
+        let mut runtime = Self::from_core(core);
+        let lua = runtime.core.lua.clone();
+        smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
+            runtime.core.load_full_bootstrap();
+            runtime.core.load_user_layers();
+        });
+        match runtime.load_error() {
+            Some(error) => Err(error.to_string()),
+            None => Ok(runtime.core.to_config().settings),
+        }
     }
 
     /// Register the full API surface (host + UiHost) and bundled bootstrap
@@ -3581,6 +3591,7 @@ mod tests {
     /// startup status read is done. The armed check timer is `_G.upgrade_check`
     /// (`_G.check_armed`), the progress poll `_G.upgrade_progress_tick`
     /// (`_G.progress_armed`), the `autoupgrade` listener `_G.settings_changed`,
+    /// the `autoupgrade_channel` listener `_G.channel_changed`,
     /// the status-file watcher `_G.upgrade_watch`, the banner source
     /// `_G.upgrade_banner` (rebuilt `_G.banner_refreshes` times), and the
     /// persistent state `_G.seen`.
@@ -3614,8 +3625,9 @@ mod tests {
                       return {{ remove = function() _G.check_armed = false end }}
                     end
                     smelt.signal.subscribe = function(name, fn)
-                      assert(name == "settings_autoupgrade", name)
-                      _G.settings_changed = fn
+                      if name == "settings_autoupgrade" then _G.settings_changed = fn
+                      elseif name == "settings_autoupgrade_channel" then _G.channel_changed = fn
+                      else error(name) end
                     end
                     smelt.fs.watch = function(path, fn, opts)
                       assert(path == "/opt/smelt/bin" and opts.recursive == false, path)
@@ -3797,6 +3809,61 @@ mod tests {
             .unwrap();
         assert!(!lua_eval::<bool>(&rt, "return _G.check_armed"));
         assert!(cli_calls(&rt).is_empty());
+    }
+
+    #[test]
+    fn upgrade_channel_switch_drops_the_old_result_and_checks_now() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(&rt, "_G.cli.check = check_report(true, false)");
+        rt.lua.load("_G.tick()").exec().unwrap();
+        assert_eq!(cli_calls(&rt), [CHECK]);
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /upgrade"));
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.check_delay_ms"), 3_600_000);
+
+        rt.lua
+            .load(
+                r#"
+                    smelt.settings.autoupgrade_channel = "unstable"
+                    _G.cli.check = report('{"channel":"unstable","current":"v0.6.2","latest":"main@abc1234","update":true,"auto_install":false}')
+                    _G.channel_changed()
+                "#,
+            )
+            .exec()
+            .unwrap();
+        assert_eq!(upgrade_banner(&rt), None);
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.check_delay_ms"), 0);
+
+        rt.lua.load("_G.upgrade_check()").exec().unwrap();
+        assert_eq!(cli_calls(&rt), ["upgrade check --json --channel unstable"]);
+        assert_eq!(
+            upgrade_banner(&rt).as_deref(),
+            Some("→ main@abc1234 · /upgrade")
+        );
+
+        // Publishing the channel the last check used changes nothing.
+        rt.lua.load("_G.channel_changed()").exec().unwrap();
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.check_delay_ms"), 3_600_000);
+    }
+
+    #[test]
+    fn upgrade_drops_a_check_that_finishes_after_a_channel_switch() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            r#"
+                _G.cli.check = check_report(true, false)
+                _G.after_load = function()
+                  local run = smelt.process.run
+                  smelt.process.run = function(exe, args)
+                    if args[2] == "check" then smelt.settings.autoupgrade_channel = "unstable" end
+                    return run(exe, args)
+                  end
+                end
+            "#,
+        );
+        rt.lua.load("_G.tick()").exec().unwrap();
+        assert_eq!(cli_calls(&rt), [CHECK]);
+        assert_eq!(upgrade_banner(&rt), None);
     }
 
     #[test]

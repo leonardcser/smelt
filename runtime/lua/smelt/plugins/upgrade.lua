@@ -294,6 +294,8 @@ local function check_updates(automatic, verbose)
         if check_verbose then notify.warn("upgrade check failed: " .. check_err) end
         return
       end
+      -- The channel changed while this check ran; the next check follows it.
+      if report.channel ~= channel() then return end
       apply_check(report, check_verbose)
       if automatic and mode() == "auto" and report.update and report.auto_install == true then
         request("auto", false)
@@ -341,6 +343,16 @@ function schedule_check()
 end
 
 smelt.signal.subscribe("settings_autoupgrade", schedule_check)
+
+-- A channel switch drops the other channel's result and checks again now.
+smelt.signal.subscribe("settings_autoupgrade_channel", function()
+  if session.check and session.check.channel == channel() then return end
+  local previous_banner = banner_text()
+  session.check = nil
+  session.last_check = 0
+  if previous_banner ~= banner_text() then smelt.banner.refresh() end
+  schedule_check()
+end)
 
 -- Installations started elsewhere (another session, `smelt upgrade` in a
 -- shell) announce themselves by writing the shared status file.

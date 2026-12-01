@@ -693,6 +693,11 @@ impl TuiApp {
                 .signals
                 .publish_if_changed("settings_autoupgrade", settings.autoupgrade);
         }
+        if settings.autoupgrade_channel != old.autoupgrade_channel {
+            self.core
+                .signals
+                .publish_if_changed("settings_autoupgrade_channel", settings.autoupgrade_channel);
+        }
     }
 
     fn committed_watch_paths(&self) -> crate::auto_reload::WatchPaths {

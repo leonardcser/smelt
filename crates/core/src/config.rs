@@ -261,8 +261,9 @@ settings! {
     /// background, and the next launch uses them. Source builds, the
     /// unstable channel, and unwritable install directories only notify.
     autoupgrade:           String = "auto", choices: ["off", "notify", "auto"];
-    /// Release channel autoupgrade tracks: `"stable"` (published GitHub
-    /// releases) or `"unstable"` (`main` HEAD).
+    /// Release channel that autoupgrade, `/upgrade`, and `smelt upgrade`
+    /// without `--channel` use: `"stable"` (published GitHub releases) or
+    /// `"unstable"` (`main` HEAD). Project config cannot change it.
     autoupgrade_channel:   String = "stable", choices: ["stable", "unstable"];
 }
 

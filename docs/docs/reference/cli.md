@@ -189,9 +189,13 @@ instead of starting another.
 | Flag | Description |
 | ---- | ----------- |
 | `--background` | Run installation in the background |
-| `--channel stable` | Download the latest stable release (default) |
+| `--channel stable` | Download the latest stable release |
 | `--channel unstable` | Build from `main` |
 | `--json` | Print one JSON result |
+
+Without `--channel`, the command uses the `autoupgrade_channel` setting from
+your user config (`init.lua` and global plugins; project config is ignored). If
+that config fails to load, the command stops and asks for `--channel`.
 
 `smelt upgrade check` accepts `--channel` and `--json` and never installs.
 `smelt upgrade status [--json]` reads shared installation status without

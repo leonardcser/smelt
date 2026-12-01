@@ -56,7 +56,7 @@ Read or write via `smelt.settings.<key>` from `init.lua`. Saved Lua config reloa
 | `web_fetch_renderer_command` | string | `""` | Renderer executable used by `web_fetch`. It reads a JSON request from stdin and writes rendered HTML, status, and final URL as JSON to stdout. |
 | `worktree_root` | string | `".worktrees"` | Root directory for managed git worktrees. Relative paths are resolved inside the git root and contain worktrees directly; absolute paths are external roots and get a per-repository bucket. Supports leading `~`, `$VAR`, and `${VAR}` expansion; relative roots may not escape the repo. |
 | `autoupgrade` | `"off"` \| `"notify"` \| `"auto"` | `"auto"` | Autoupgrade behavior. `"off"` skips checks; `"notify"` announces updates for `/upgrade`; `"auto"` installs stable releases in the background, and the next launch uses them. Source builds, the unstable channel, and unwritable install directories only notify. |
-| `autoupgrade_channel` | `"stable"` \| `"unstable"` | `"stable"` | Release channel autoupgrade tracks: `"stable"` (published GitHub releases) or `"unstable"` (`main` HEAD). |
+| `autoupgrade_channel` | `"stable"` \| `"unstable"` | `"stable"` | Release channel that autoupgrade, `/upgrade`, and `smelt upgrade` without `--channel` use: `"stable"` (published GitHub releases) or `"unstable"` (`main` HEAD). Project config cannot change it. |
 
 <!-- SETTINGS_REFERENCE_END -->
 

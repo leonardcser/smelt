@@ -56,9 +56,10 @@ const SELF_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Args)]
 pub struct UpgradeArgs {
-    /// Upgrade channel to check or install from
-    #[arg(long, value_enum, default_value_t = Channel::Stable, global = true)]
-    channel: Channel,
+    /// Upgrade channel to check or install from [default: the
+    /// `autoupgrade_channel` setting]
+    #[arg(long, value_enum, global = true)]
+    channel: Option<Channel>,
     /// Print one JSON status line on stdout instead of text
     #[arg(long, global = true)]
     json: bool,
@@ -83,7 +84,7 @@ enum UpgradeCommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Channel {
+pub enum Channel {
     Stable,
     Unstable,
 }
@@ -191,8 +192,14 @@ fn say_out(line: std::fmt::Arguments) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
-pub async fn run_upgrade_command(args: UpgradeArgs) {
-    match execute(&args).await {
+/// Runs `smelt upgrade`. `configured_channel` reads the user's
+/// `autoupgrade_channel` setting; it runs only when `--channel` is absent and
+/// the command needs a channel.
+pub async fn run_upgrade_command(
+    args: UpgradeArgs,
+    configured_channel: impl FnOnce() -> Result<Channel, String>,
+) {
+    match execute(&args, configured_channel).await {
         Ok(_) if args.worker => {}
         Ok(Outcome::Complete(report)) if args.json => print_json(&report),
         Ok(Outcome::Complete(report)) => print_report(&report, args.command.is_some()),
@@ -216,13 +223,20 @@ fn print_json(value: &impl Serialize) {
     ));
 }
 
-async fn execute(args: &UpgradeArgs) -> Result<Outcome, String> {
+async fn execute(
+    args: &UpgradeArgs,
+    configured_channel: impl FnOnce() -> Result<Channel, String>,
+) -> Result<Outcome, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate smelt: {e}"))?;
     if matches!(args.command, Some(UpgradeCommand::Status)) {
         return Snapshot::read(&exe, tui::DISPLAY).map(Outcome::Following);
     }
+    let channel = match args.channel {
+        Some(channel) => channel,
+        None => configured_channel()?,
+    };
     if args.background && args.command.is_none() {
-        return start_background(args.channel, args.policy)
+        return start_background(channel, args.policy)
             .await
             .map(Outcome::Following);
     }
@@ -233,7 +247,7 @@ async fn execute(args: &UpgradeArgs) -> Result<Outcome, String> {
     let source = Source::default();
     let build = Build::current();
     if matches!(args.command, Some(UpgradeCommand::Check)) {
-        return check(&client, &source, &build, args.channel)
+        return check(&client, &source, &build, channel)
             .await
             .map(Outcome::Complete);
     }
@@ -243,7 +257,7 @@ async fn execute(args: &UpgradeArgs) -> Result<Outcome, String> {
         &build,
         &exe,
         InstallOptions {
-            channel: args.channel,
+            channel,
             policy: args.policy,
             acknowledge: args.worker,
         },

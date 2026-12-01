@@ -436,6 +436,25 @@ fn run_status_command(args: StatusArgs) {
     }
 }
 
+/// The `autoupgrade_channel` setting from the user's init.lua, or `config`
+/// when given. Project config is not loaded: a repository must not choose
+/// which smelt build gets installed.
+fn configured_upgrade_channel(
+    mut lua: smelt_core::lua::LuaRuntime,
+    config: Option<String>,
+) -> Result<upgrade::Channel, String> {
+    if let Some(path) = config {
+        lua.set_init_lua_path(PathBuf::from(path));
+    }
+    let settings = tui::lua::LuaRuntime::user_settings(lua).map_err(|err| {
+        format!("lua init: {err}; pass --channel stable|unstable to upgrade without it")
+    })?;
+    Ok(match settings.autoupgrade_channel.as_str() {
+        "unstable" => upgrade::Channel::Unstable,
+        _ => upgrade::Channel::Stable,
+    })
+}
+
 fn run_config_command(args: ConfigArgs) {
     match args.command {
         ConfigCommand::Default => setup::print_default_config(),
@@ -787,7 +806,11 @@ async fn async_main() {
                 return;
             }
             Commands::Upgrade(upgrade_args) => {
-                upgrade::run_upgrade_command(upgrade_args).await;
+                let config = args.config.take();
+                upgrade::run_upgrade_command(upgrade_args, || {
+                    configured_upgrade_channel(lua_runtime, config)
+                })
+                .await;
                 return;
             }
         }

@@ -14,6 +14,7 @@ use tokio::process::Command;
 struct Installation {
     _dir: tempfile::TempDir,
     exe: PathBuf,
+    config: PathBuf,
 }
 
 impl Installation {
@@ -21,34 +22,57 @@ impl Installation {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("smelt");
         fs::copy(env!("CARGO_BIN_EXE_smelt"), &exe).unwrap();
-        Self { _dir: dir, exe }
+        let config = dir.path().join("config");
+        fs::create_dir_all(config.join("smelt")).unwrap();
+        Self {
+            _dir: dir,
+            exe,
+            config,
+        }
+    }
+
+    fn with_init_lua(source: &str) -> Self {
+        let install = Self::new();
+        fs::write(install.config.join("smelt/init.lua"), source).unwrap();
+        install
+    }
+
+    /// `program` with this installation's private config, routing HTTPS
+    /// through `proxy` when given.
+    fn command(&self, program: &Path, proxy: Option<&str>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("XDG_CONFIG_HOME", &self.config)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(proxy) = proxy {
+            command
+                .env("HTTPS_PROXY", proxy)
+                .env("https_proxy", proxy)
+                .env("NO_PROXY", "")
+                .env("no_proxy", "");
+        }
+        command
     }
 
     async fn cli(&self, args: &[&str]) -> Value {
-        cli(&self.exe, args, None).await
+        self.cli_via(args, None).await
     }
-}
 
-async fn cli(exe: &Path, args: &[&str], proxy: Option<&str>) -> Value {
-    let mut command = Command::new(exe);
-    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
-    if let Some(proxy) = proxy {
-        command
-            .env("HTTPS_PROXY", proxy)
-            .env("https_proxy", proxy)
-            .env("NO_PROXY", "")
-            .env("no_proxy", "");
+    async fn cli_via(&self, args: &[&str], proxy: Option<&str>) -> Value {
+        let mut command = self.command(&self.exe, proxy);
+        command.args(args);
+        let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+            .await
+            .expect("CLI deadline")
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("JSON report")
     }
-    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
-        .await
-        .expect("CLI deadline")
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("JSON report")
 }
 
 struct Worker(u32);
@@ -74,14 +98,18 @@ impl Drop for Worker {
 }
 
 async fn start(install: &Installation) -> (Worker, Value, TcpStream) {
+    let (worker, report, connection, request) =
+        start_with(install, &["upgrade", "--background", "--json"]).await;
+    assert!(request.starts_with("CONNECT github.com:443"), "{request}");
+    (worker, report, connection)
+}
+
+/// Start a background upgrade whose worker blocks on a local proxy. Returns
+/// the worker, its acknowledgement, the held connection and the proxy request.
+async fn start_with(install: &Installation, args: &[&str]) -> (Worker, Value, TcpStream, String) {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", proxy.local_addr().unwrap());
-    let report = cli(
-        &install.exe,
-        &["upgrade", "--background", "--json"],
-        Some(&url),
-    )
-    .await;
+    let report = install.cli_via(args, Some(&url)).await;
     let worker = Worker(report["status"]["worker_pid"].as_u64().unwrap() as u32);
     let (stream, _) = tokio::time::timeout(Duration::from_secs(10), proxy.accept())
         .await
@@ -101,9 +129,8 @@ async fn start(install: &Installation) -> (Worker, Value, TcpStream) {
         }
         request.push_str(&line);
     }
-    assert!(request.starts_with("CONNECT github.com:443"), "{request}");
     // Keep the response pending so the worker remains in a deterministic stage.
-    (worker, report, reader.into_inner())
+    (worker, report, reader.into_inner(), request)
 }
 
 async fn wait_for_unlock(exe: &Path) {
@@ -129,16 +156,11 @@ async fn standalone_check_does_not_publish_status_or_block_installer() {
     let install = Installation::new();
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", proxy.local_addr().unwrap());
-    let check = Command::new(&install.exe)
+    let check = install
+        .command(&install.exe, Some(&url))
         .args(["upgrade", "check", "--json"])
-        .env("HTTPS_PROXY", &url)
-        .env("https_proxy", &url)
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .unwrap();
     let (connection, _) = tokio::time::timeout(Duration::from_secs(10), proxy.accept())
@@ -201,7 +223,7 @@ async fn killing_initiating_process_group_does_not_kill_worker() {
     let install = Installation::new();
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", proxy.local_addr().unwrap());
-    let mut parent = Command::new("sh");
+    let mut parent = install.command(Path::new("sh"), Some(&url));
     parent
         .args([
             "-c",
@@ -209,15 +231,10 @@ async fn killing_initiating_process_group_does_not_kill_worker() {
             "upgrade-parent",
         ])
         .arg(&install.exe)
-        .env("HTTPS_PROXY", &url)
-        .env("https_proxy", &url)
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
+        .process_group(0);
     let mut parent = parent.spawn().unwrap();
     let group = parent.id().unwrap() as i32;
     let mut output = BufReader::new(parent.stdout.take().unwrap());
@@ -295,4 +312,53 @@ async fn sessions_follow_detached_worker_without_network_or_duplicate_installs()
     assert_eq!(restarted["status"]["stage"], "checking");
     replacement.kill();
     wait_for_unlock(&install.exe).await;
+}
+
+#[tokio::test]
+async fn upgrade_without_channel_flag_follows_the_configured_channel() {
+    // Real configs load UI plugins; the CLI evaluates them without a terminal.
+    let install = Installation::with_init_lua(
+        r#"
+            require("smelt.plugins.which_key")
+            require("smelt.plugins.goal")
+            smelt.settings.autoupgrade_channel = "unstable"
+        "#,
+    );
+    let (mut worker, started, _connection, request) =
+        start_with(&install, &["upgrade", "--background", "--json"]).await;
+    assert_eq!(started["status"]["channel"], "unstable");
+    assert!(
+        request.starts_with("CONNECT api.github.com:443"),
+        "unstable compares with main through the API: {request}"
+    );
+    worker.kill();
+    wait_for_unlock(&install.exe).await;
+
+    let (mut worker, started, _connection, request) = start_with(
+        &install,
+        &["upgrade", "--background", "--json", "--channel", "stable"],
+    )
+    .await;
+    assert_eq!(started["status"]["channel"], "stable", "the flag wins");
+    assert!(request.starts_with("CONNECT github.com:443"), "{request}");
+    worker.kill();
+    wait_for_unlock(&install.exe).await;
+}
+
+#[tokio::test]
+async fn upgrade_without_channel_flag_refuses_a_broken_config() {
+    let install = Installation::with_init_lua("error('broken config')");
+    let output = install
+        .command(&install.exe, None)
+        .args(["upgrade", "check", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("broken config") && stderr.contains("pass --channel"),
+        "{stderr}"
+    );
+    assert!(install.cli(&["upgrade", "status", "--json"]).await["status"].is_null());
 }

@@ -135,7 +135,7 @@ smelt.settings.worktree_root = ".worktrees"
 -- possible values: off, notify, auto
 smelt.settings.autoupgrade = "auto"
 
--- Release channel autoupgrade tracks: `"stable"` (published GitHub releases) or `"unstable"` (`main` HEAD).
+-- Release channel that autoupgrade, `/upgrade`, and `smelt upgrade` without `--channel` use: `"stable"` (published GitHub releases) or `"unstable"` (`main` HEAD). Project config cannot change it.
 -- possible values: stable, unstable
 smelt.settings.autoupgrade_channel = "stable"
 

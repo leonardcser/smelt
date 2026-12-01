@@ -388,16 +388,8 @@ impl LuaLaunch {
         self.runtime.load_full_bootstrap();
     }
 
-    pub fn load_autoload(&mut self) {
-        self.runtime.load_autoload();
-    }
-
-    pub fn load_user_config(&mut self) {
-        self.runtime.load_user_config();
-    }
-
-    pub fn load_global_plugins(&mut self) {
-        self.runtime.load_global_plugins();
+    pub fn load_user_layers(&mut self) {
+        self.runtime.load_user_layers();
     }
 
     pub fn load_project_config(&mut self, cwd: &std::path::Path) -> crate::trust::TrustState {
@@ -743,6 +735,18 @@ impl LuaRuntime {
         if let Err(error) = result {
             self.set_load_error("bootstrap", None, format!("bootstrap: {error}"));
         }
+    }
+
+    /// Bundled plugins, then the user's init.lua and global plugins:
+    /// everything except project config, in load order.
+    pub fn load_user_layers(&mut self) {
+        {
+            let _perf = smelt_perf::perf::begin("lua:autoload");
+            self.load_autoload();
+        }
+        let _perf = smelt_perf::perf::begin("lua:user_config");
+        self.load_user_config();
+        self.load_global_plugins();
     }
 
     pub fn load_user_config(&mut self) {
@@ -1182,9 +1186,7 @@ impl LuaRuntime {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = values;
         }
-        self.load_autoload();
-        self.load_user_config();
-        self.load_global_plugins();
+        self.load_user_layers();
         if let Some(cwd) = cwd {
             let _ = self.load_project_config(cwd);
         }
