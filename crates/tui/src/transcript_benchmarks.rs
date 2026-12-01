@@ -1821,6 +1821,7 @@ fn seed_resume_bench_preview_session(
 fn run_resume_command_to_dialog(app: &mut TestApp) -> f64 {
     let start = std::time::Instant::now();
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    app.wait_for_lua_dialog();
     app.settle_lua();
     app.render_silent();
     elapsed_ms(start.elapsed())
@@ -1896,9 +1897,9 @@ fn resume_dialog_open_benchmark_suite() {
         "resume preview must use sparse sqlite transcript records, not full session load"
     );
     assert_eq!(
-        duration_count(&open_snapshot, "session:list_page"),
-        count.div_ceil(500),
-        "resume should load each catalog page exactly once"
+        duration_count(&open_snapshot, "session:list_all"),
+        1,
+        "resume should read the session list once"
     );
 
     smelt_perf::perf::clear();
@@ -1925,7 +1926,7 @@ fn resume_dialog_open_benchmark_suite() {
         seeded_preview_bytes,
         open_ms,
         preview_ms,
-        duration_total_us(&open_snapshot, "session:list_page"),
+        duration_total_us(&open_snapshot, "session:list_all"),
         duration_total_us(&open_snapshot, "session:render_preview_into")
             + duration_total_us(&preview_snapshot, "session:render_preview_into"),
     );

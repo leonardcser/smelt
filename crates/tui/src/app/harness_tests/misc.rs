@@ -1873,6 +1873,7 @@ fn open_sparse_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
     app.set_terminal_size(120, 32);
 
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    app.wait_for_lua_dialog();
     app.settle_lua();
     app.render_silent();
     app.feed_one(SourceEvent::Tick(50));
@@ -1909,6 +1910,7 @@ fn resume_filter_finds_sessions_by_saved_conversation_text() {
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    app.wait_for_lua_dialog();
     let settle = |app: &mut TestApp| {
         app.settle_lua();
         app.render_silent();
@@ -2102,6 +2104,7 @@ fn resume_overlay_reports_unreadable_preview_without_panicking() {
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    app.wait_for_lua_dialog();
     app.settle_lua();
     app.render_silent();
     app.feed_one(SourceEvent::Tick(50));
@@ -9196,6 +9199,7 @@ fn resume_preview_mouse_drag_paints_selection_and_copies() {
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(120, 32);
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    app.wait_for_lua_dialog();
     app.settle_lua();
     app.render_silent();
     app.feed_one(SourceEvent::Tick(50));

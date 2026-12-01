@@ -48,35 +48,32 @@ async fn run_rewind_page_read(
 const DEFAULT_LUA_SESSION_LIMIT: usize = 200;
 const DEFAULT_LUA_SESSION_MAX_BYTES: usize = 1024 * 1024;
 
-fn session_entries_to_lua(
-    lua: &Lua,
-    sessions: Vec<smelt_core::session::SessionListMeta>,
-    current_id: &str,
-) -> LuaResult<mlua::Table> {
-    let out = lua.create_table()?;
-    let mut index = 1;
-    for meta in sessions {
-        if meta.id == current_id {
-            continue;
+/// A saved session as `smelt.session.list` returns it.
+#[derive(serde::Serialize)]
+struct SessionEntry {
+    id: String,
+    title: Option<String>,
+    subtitle: Option<String>,
+    cwd: Option<String>,
+    parent_id: Option<String>,
+    updated_at_ms: u64,
+    created_at_ms: u64,
+    size_bytes: Option<u64>,
+}
+
+impl From<smelt_core::session::SessionListMeta> for SessionEntry {
+    fn from(meta: smelt_core::session::SessionListMeta) -> Self {
+        Self {
+            id: meta.id,
+            title: meta.title,
+            subtitle: meta.first_user_message.as_deref().map(str::to_owned),
+            cwd: meta.cwd,
+            parent_id: meta.parent_id,
+            updated_at_ms: meta.updated_at_ms,
+            created_at_ms: meta.created_at_ms,
+            size_bytes: meta.text_bytes,
         }
-        let row = lua.create_table()?;
-        row.set("id", meta.id)?;
-        row.set("title", meta.title.unwrap_or_default())?;
-        row.set(
-            "subtitle",
-            meta.first_user_message.as_deref().unwrap_or_default(),
-        )?;
-        row.set("cwd", meta.cwd.unwrap_or_default())?;
-        row.set("parent_id", meta.parent_id.unwrap_or_default())?;
-        row.set("updated_at_ms", meta.updated_at_ms)?;
-        row.set("created_at_ms", meta.created_at_ms)?;
-        if let Some(size) = meta.text_bytes {
-            row.set("size_bytes", size)?;
-        }
-        out.set(index, row)?;
-        index += 1;
     }
-    Ok(out)
 }
 
 fn opt_field<T: mlua::FromLua>(table: &Option<mlua::Table>, key: &str) -> LuaResult<Option<T>> {
@@ -979,46 +976,27 @@ pub(super) fn register(
             }))
         },
     )?;
-    m.fn_(
-        "list",
-        "List saved sessions other than the current one, newest first. Without `opts`, returns all rows. With `opts = { limit, cursor, cwd }`, returns `{ entries, next_cursor }`.",
-        &["opts"],
-        |lua, opts: Option<mlua::Table>| -> LuaResult<mlua::Table> {
-            let current_id =
-                crate::lua::try_with_session_host(|host| host.session_id()).unwrap_or_default();
-            let Some(opts) = opts else {
-                let entries = crate::lua::with_session_host(|host| host.list_session_entries())
-                    .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
-                return session_entries_to_lua(lua, entries, &current_id);
-            };
-            let cursor = opts
-                .get::<Option<mlua::Table>>("cursor")?
-                .map(|cursor| -> LuaResult<smelt_core::session::SessionListCursor> {
-                    Ok(smelt_core::session::SessionListCursor {
-                        updated_at_ms: cursor.get("updated_at_ms")?,
-                        id: cursor.get("id")?,
-                    })
-                })
-                .transpose()?;
-            let query = smelt_core::session::SessionListQuery {
-                limit: opts.get::<Option<u32>>("limit")?.unwrap_or(200),
-                cursor,
-                cwd: opts.get("cwd")?,
-            };
-            let page = crate::lua::with_session_host(|host| host.list_session_page(query))
-            .map_err(|error| mlua::Error::RuntimeError(error.to_string()))?;
-            let result = lua.create_table()?;
-            result.set(
-                "entries",
-                session_entries_to_lua(lua, page.sessions, &current_id)?,
-            )?;
-            if let Some(cursor) = page.next_cursor {
-                let next = lua.create_table()?;
-                next.set("updated_at_ms", cursor.updated_at_ms)?;
-                next.set("id", cursor.id)?;
-                result.set("next_cursor", next)?;
-            }
-            Ok(result)
+    let list_sink = shared.core.resume_sink();
+    m.private_live_only_fn(
+        "__start_list",
+        &["task_id"],
+        move |_, task_id: u64| -> LuaResult<()> {
+            let (storage, current_id) =
+                crate::lua::with_session_host(|host| (host.session_storage(), host.session_id()));
+            list_sink.clone().spawn_blocking_resolve(task_id, move || {
+                match storage.list_all_sessions() {
+                    Ok(sessions) => {
+                        let entries: Vec<SessionEntry> = sessions
+                            .into_iter()
+                            .filter(|meta| meta.id != current_id)
+                            .map(SessionEntry::from)
+                            .collect();
+                        serde_json::json!({ "entries": entries })
+                    }
+                    Err(error) => serde_json::json!({ "err": error.to_string() }),
+                }
+            });
+            Ok(())
         },
     )?;
     m.advanced_live_only_fn(

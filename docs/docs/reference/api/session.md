@@ -169,10 +169,13 @@ Return current session metadata as a table. Includes id, title, slug, timestamps
 ## `smelt.session.list`
 
 ```lua
-fun(opts: table?): table
+fun(): table[]
 ```
 
-List saved sessions other than the current one, newest first. Without `opts`, returns all rows. With `opts = { limit, cursor, cwd }`, returns `{ entries, next_cursor }`.
+List saved sessions other than the current one, newest first, reading
+the store off the UI thread. Must run in a yieldable task. Rows are
+`{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
+size_bytes? }`; `subtitle` is the start of the first user message.
 
 ## `smelt.session.load`
 

@@ -14,7 +14,6 @@ use smelt_buffer::buffer::{LineDecoration, SourceLine, Span, SpanMeta};
 use smelt_buffer::document::{DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, ViewId};
 use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup, Theme};
 use syntect::parsing::Scope;
-use tokio::sync::mpsc::UnboundedSender;
 
 use crate::code_search::Pattern;
 use crate::content::highlight::source::{stack_colors, LineSource, SourceHighlighter, Syntax};
@@ -102,7 +101,7 @@ struct State {
     chunks: BTreeMap<usize, (u64, Arc<Chunk>)>,
     clock: u64,
     worker: bool,
-    wakeup: Option<UnboundedSender<()>>,
+    wake: Option<crate::Wake>,
 }
 
 impl State {
@@ -237,8 +236,8 @@ impl FilePreview {
         })
     }
 
-    pub fn set_wakeup(&self, wakeup: Option<UnboundedSender<()>>) {
-        self.shared.state.lock().unwrap().wakeup = wakeup;
+    pub fn set_wake(&self, wake: crate::Wake) {
+        self.shared.state.lock().unwrap().wake = Some(wake);
     }
 
     pub fn line_count(&self) -> usize {
@@ -354,8 +353,8 @@ fn run(source: &Source, syntax: Syntax, shared: &Shared) {
         state.publish(start, chunk, count);
         shared.generation.fetch_add(1, Ordering::Release);
         shared.published.notify_all();
-        if let Some(wakeup) = &state.wakeup {
-            let _ = wakeup.send(());
+        if let Some(wake) = &state.wake {
+            wake.wake();
         }
     }
 }

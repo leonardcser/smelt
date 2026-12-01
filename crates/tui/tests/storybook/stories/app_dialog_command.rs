@@ -716,6 +716,7 @@ app_story!(resume_dialog, |ctx| {
         ctx.write_session_meta(&meta);
     }
     ctx.run_command("resume");
+    ctx.settle_tasks();
     ctx.assert_snapshot();
 
     ctx.type_prompt("parser");

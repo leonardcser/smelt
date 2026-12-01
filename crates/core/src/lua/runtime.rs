@@ -2019,9 +2019,7 @@ impl LuaRuntime {
             }
         }
         if self.shared.has_pending_task_events() {
-            if let Some(sender) = self.shared.wakeup_tx.get() {
-                let _ = sender.send(());
-            }
+            self.shared.waker().wake();
         }
     }
 
@@ -2037,9 +2035,7 @@ impl LuaRuntime {
         if let Ok(mut tasks) = self.shared.tasks.lock() {
             tasks.cancel_invocation(&self.lua, invocation_id);
         }
-        if let Some(sender) = self.shared.wakeup_tx.get() {
-            let _ = sender.send(());
-        }
+        self.shared.waker().wake();
     }
 
     pub fn cancel_turn_tasks(&self) {
@@ -2062,7 +2058,7 @@ impl LuaRuntime {
     }
 
     pub fn set_wakeup_sender(&self, tx: tokio::sync::mpsc::UnboundedSender<()>) {
-        let _ = self.shared.wakeup_tx.set(tx);
+        self.shared.waker().install(tx);
     }
 
     pub fn next_task_wakeup(&self, now: Instant) -> Option<Instant> {
@@ -2113,9 +2109,7 @@ impl LuaRuntime {
             }
         }
         if self.next_task_wakeup(now).is_some_and(|at| at <= now) {
-            if let Some(sender) = self.shared.wakeup_tx.get() {
-                let _ = sender.send(());
-            }
+            self.shared.waker().wake();
         }
         let mut forward = Vec::with_capacity(outs.len());
         for out in outs {
@@ -4576,6 +4570,19 @@ fn build_tool_ctx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_sinks_taken_before_the_wakeup_sender_wake_the_main_loop() {
+        let rt = LuaRuntime::new();
+        // API registration takes its sinks before the host installs the sender.
+        let sink = rt.shared().resume_sink();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.set_wakeup_sender(tx);
+
+        sink.resolve_json(1, serde_json::Value::Null);
+
+        assert!(rx.try_recv().is_ok());
+    }
 
     #[test]
     fn builtins_refresh_when_same_version_mirror_has_old_content() {

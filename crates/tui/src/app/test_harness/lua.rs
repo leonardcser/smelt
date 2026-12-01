@@ -66,6 +66,23 @@ impl TestApp {
         }
     }
 
+    /// Advance Lua work one step the way the event loop does: run work that is
+    /// ready now, or else wait for the wakeup that background work sends the
+    /// main loop. Background results reach Lua only through a wakeup, so work
+    /// that never wakes the loop stalls here instead of passing.
+    pub(crate) fn advance_lua(&mut self, deadline: std::time::Instant, what: &str) {
+        if !self.lua_work_ready() {
+            while !self.tui.try_receive_lua_wakeup() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{what} stalled: no wakeup reached the main loop"
+                );
+                std::thread::sleep(super::POLL_INTERVAL);
+            }
+        }
+        self.feed_one(SourceEvent::LuaWakeup);
+    }
+
     pub fn wait_for_tool_result(&mut self, call_id: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !self.actions.iter().any(|action| {
@@ -73,12 +90,7 @@ impl TestApp {
             Action::EngineSend(command) if matches!(command.as_ref(),
                 protocol::UiCommand::ToolResult { call_id: completed, .. } if completed == call_id))
         }) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "tool {call_id} stalled"
-            );
-            self.feed_one(SourceEvent::LuaWakeup);
-            std::thread::sleep(super::POLL_INTERVAL);
+            self.advance_lua(deadline, &format!("tool {call_id}"));
         }
     }
 
@@ -100,9 +112,7 @@ impl TestApp {
             if let Some(id) = ask {
                 return id;
             }
-            assert!(std::time::Instant::now() < deadline, "{format} ask stalled");
-            self.feed_one(SourceEvent::LuaWakeup);
-            std::thread::sleep(super::POLL_INTERVAL);
+            self.advance_lua(deadline, &format!("{format} ask"));
         }
     }
 
@@ -123,12 +133,7 @@ impl TestApp {
             if let Some(evaluation) = evaluation {
                 return evaluation;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "tool evaluation {request_id} stalled"
-            );
-            self.feed_one(SourceEvent::LuaWakeup);
-            std::thread::sleep(super::POLL_INTERVAL);
+            self.advance_lua(deadline, &format!("tool evaluation {request_id}"));
         }
     }
 
@@ -191,17 +196,32 @@ impl TestApp {
                 "Lua work did not settle"
             );
             if self.tui.lua.shared().has_blocking_work_in_flight() {
-                std::thread::sleep(super::POLL_INTERVAL);
+                self.advance_lua(deadline, "blocking Lua work");
             }
         }
     }
 
     fn lua_work_runnable(&self) -> bool {
-        let shared = self.tui.lua.shared();
+        self.lua_work_ready() || self.tui.lua.shared().has_blocking_work_in_flight()
+    }
+
+    /// Lua work that can run now. Results from other threads are not ready
+    /// until their wakeup reaches the main loop.
+    fn lua_work_ready(&self) -> bool {
         let now = self.tui.core.clock.instant_now();
-        self.tui.has_queued_lua_work()
-            || shared.has_blocking_work_in_flight()
-            || shared
+        let core = self.tui.lua.core_shared();
+        self.tui.core.signals.has_pending()
+            || self.tui.lua.shared().has_pending_callbacks()
+            || self.tui.lua.shared().has_pending_commands()
+            || !core
+                .task_inbox
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_empty()
+            || self
+                .tui
+                .lua
+                .shared()
                 .tasks
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())

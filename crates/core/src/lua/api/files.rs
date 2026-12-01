@@ -76,7 +76,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             pattern,
                             limit,
                             presentation,
-                            grep_context.wakeup_tx.get().cloned(),
+                            Some(grep_context.waker().as_wake()),
                         )),
                         indexing: list.scanning,
                     }),

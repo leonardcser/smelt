@@ -262,7 +262,7 @@ pub struct LuaShared {
     /// Session-long HTTP transport shared by replacement Lua generations.
     pub(crate) http_client: Arc<crate::http::Client>,
     /// Wakes the main loop when a coroutine resume payload is queued.
-    pub wakeup_tx: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<()>>,
+    waker: Waker,
     pub providers: Mutex<Vec<crate::config::ProviderConfig>>,
     /// Agent modes registered with `smelt.mode.register`.
     pub modes: Mutex<crate::modes::Modes>,
@@ -437,7 +437,7 @@ impl Default for LuaShared {
             json_inbox: Arc::new(Mutex::new(VecDeque::new())),
             blocking_in_flight: Arc::new(AtomicUsize::new(0)),
             http_client: Arc::new(crate::http::Client::default()),
-            wakeup_tx: std::sync::OnceLock::new(),
+            waker: Waker::default(),
             providers: Mutex::new(Vec::new()),
             modes: Mutex::new(crate::modes::Modes::default()),
             path_rules: Mutex::new(crate::permissions::RuleSet::default()),
@@ -871,14 +871,42 @@ impl LuaShared {
         self.blocking_in_flight.load(Ordering::Acquire) > 0
     }
 
+    pub fn waker(&self) -> &Waker {
+        &self.waker
+    }
+
     /// `Send`-safe handle for pushing JSON resume payloads from tokio tasks.
     /// `Arc<LuaShared>` is `!Send` (owns `mlua::Thread`s); this is the narrowest cross-thread surface.
     pub fn resume_sink(&self) -> LuaResumeSink {
         LuaResumeSink {
             inbox: Arc::clone(&self.json_inbox),
-            wakeup: self.wakeup_tx.get().cloned(),
+            waker: self.waker.clone(),
             blocking_in_flight: Arc::clone(&self.blocking_in_flight),
         }
+    }
+}
+
+/// Wakes the main loop. The host installs its sender after the Lua API has
+/// registered, so clones share one cell and read it only when they wake.
+#[derive(Clone, Default)]
+pub struct Waker(Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<()>>>);
+
+impl Waker {
+    /// Installs the main loop's sender. The first one stays.
+    pub fn install(&self, sender: tokio::sync::mpsc::UnboundedSender<()>) {
+        let _ = self.0.set(sender);
+    }
+
+    pub fn wake(&self) {
+        if let Some(sender) = self.0.get() {
+            let _ = sender.send(());
+        }
+    }
+
+    /// This waker as a callback for transcript background work.
+    pub fn as_wake(&self) -> smelt_transcript::Wake {
+        let waker = self.clone();
+        smelt_transcript::Wake::new(move || waker.wake())
     }
 }
 
@@ -886,7 +914,7 @@ impl LuaShared {
 #[derive(Clone)]
 pub struct LuaResumeSink {
     inbox: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
-    wakeup: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    waker: Waker,
     blocking_in_flight: Arc<AtomicUsize>,
 }
 
@@ -911,9 +939,7 @@ impl LuaResumeSink {
         if let Ok(mut inbox) = self.inbox.lock() {
             inbox.push_back((external_id, value));
         }
-        if let Some(ref tx) = self.wakeup {
-            let _ = tx.send(());
-        }
+        self.waker.wake();
     }
 
     /// Run `work` on tokio's blocking-thread pool and resolve `task_id`

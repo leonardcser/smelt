@@ -145,15 +145,16 @@ smelt.lifecycle.on_ready(function(ctx)
   end
 end)
 
+-- True while the session list loads, so repeated triggers open one picker.
+local loading = false
+
 smelt.cmd.register("resume", function()
+  if loading then return end
+  loading = true
   smelt.spawn(function()
-    local entries = {}
-    local cursor = nil
-    repeat
-      local page = smelt.session.list({ limit = 500, cursor = cursor })
-      for _, entry in ipairs(page.entries) do table.insert(entries, entry) end
-      cursor = page.next_cursor
-    until cursor == nil
+    local ok, entries = pcall(smelt.session.list)
+    loading = false
+    if not ok then error(entries, 0) end
     if #entries == 0 then
       smelt.notify.error("no saved sessions")
       return

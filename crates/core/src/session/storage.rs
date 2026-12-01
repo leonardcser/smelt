@@ -283,6 +283,7 @@ impl SessionStorage {
     }
 
     pub fn list_all_sessions(&self) -> SessionStoreResult<Vec<SessionListMeta>> {
+        let _perf = smelt_perf::perf::begin("session:list_all");
         self.list_all(None)
     }
 

@@ -1869,19 +1869,6 @@ impl SessionLuaHost<'_> {
         self.app.render_session_preview(request)
     }
 
-    pub(crate) fn list_session_entries(
-        &self,
-    ) -> smelt_core::session::SessionStoreResult<Vec<smelt_core::session::SessionListMeta>> {
-        self.app.conversation.sessions().list_all_sessions()
-    }
-
-    pub(crate) fn list_session_page(
-        &self,
-        query: smelt_core::session::SessionListQuery,
-    ) -> smelt_core::session::SessionStoreResult<smelt_core::session::SessionListPage> {
-        self.app.conversation.sessions().list_page(query)
-    }
-
     pub(crate) fn session_conversation_text(&self, id: &str) -> Option<String> {
         self.app
             .conversation

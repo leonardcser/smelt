@@ -3093,7 +3093,6 @@ dependencies = [
  "syntect",
  "tempfile",
  "term-maths",
- "tokio",
  "two-face",
  "url",
 ]

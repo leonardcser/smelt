@@ -69,7 +69,7 @@ pub(super) fn register(
             let marks = smelt_transcript::file_preview::Marks { pattern, focus };
             match smelt_transcript::file_preview::FilePreview::open(&path, max_bytes, marks) {
                 Ok(preview) => {
-                    preview.set_wakeup(file_shared.wakeup_tx.get().cloned());
+                    preview.set_wake(file_shared.waker().as_wake());
                     Ok((Some(LuaDocument(Arc::new(preview))), None))
                 }
                 Err(smelt_transcript::file_preview::OpenError::Binary) => Ok((None, Some("binary".into()))),

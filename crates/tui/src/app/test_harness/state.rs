@@ -71,9 +71,7 @@ impl TestApp {
     pub fn wait_for_lua_dialog(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while self.state().active_modal.is_none() {
-            self.feed_one(SourceEvent::LuaWakeup);
-            assert!(std::time::Instant::now() < deadline, "Lua dialog timed out");
-            std::thread::sleep(super::POLL_INTERVAL);
+            self.advance_lua(deadline, "Lua dialog");
         }
     }
 

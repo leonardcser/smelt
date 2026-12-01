@@ -96,8 +96,11 @@ session.id = nil
 ---@type fun(): table
 session.info = nil
 
---- List saved sessions other than the current one, newest first. Without `opts`, returns all rows. With `opts = { limit, cursor, cwd }`, returns `{ entries, next_cursor }`.
----@type fun(opts: table?): table
+--- List saved sessions other than the current one, newest first, reading
+--- the store off the UI thread. Must run in a yieldable task. Rows are
+--- `{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
+--- size_bytes? }`; `subtitle` is the start of the first user message.
+---@type fun(): table[]
 session.list = nil
 
 --- Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.

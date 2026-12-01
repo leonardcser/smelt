@@ -879,8 +879,8 @@ impl DiffView {
         tree::DiffTree::from_index(Arc::clone(&self.tree))
     }
 
-    pub fn set_wakeup(&self, wakeup: Option<tokio::sync::mpsc::UnboundedSender<()>>) {
-        self.syntax.set_wakeup(wakeup);
+    pub fn set_wake(&self, wake: crate::Wake) {
+        self.syntax.set_wake(wake);
     }
 
     pub fn file_row(&self, index: usize) -> Option<u64> {
@@ -1832,8 +1832,11 @@ mod tests {
         let patch = "diff --git a/file.rs b/file.rs\n@@ -0,0 +1,21000 @@\n".to_string()
             + &"+let x = 1;\n".repeat(21000);
         let view = DiffView::new(Arc::new(Diff::parse(patch)), 3);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        view.set_wakeup(Some(tx));
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        view.set_wake(crate::Wake::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
         let generation = view.snapshot().generation;
         for row in (0..20480).step_by(128) {
             highlighted(&view, row..row + 40);
@@ -1842,7 +1845,10 @@ mod tests {
         assert_eq!(chunks, 64);
         assert!(bytes < 2 * 1024 * 1024, "{bytes}");
         assert!(view.snapshot().generation > generation);
-        assert!(rx.try_recv().is_ok(), "syntax never requested a repaint");
+        assert!(
+            wakes.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            "syntax never requested a repaint"
+        );
         assert!(
             view.syntax.cached(&view.diff, 12000..12001).is_empty(),
             "test did not revisit an evicted chunk"

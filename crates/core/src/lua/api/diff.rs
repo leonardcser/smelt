@@ -365,7 +365,7 @@ where
     let output = Arc::clone(&result);
     let cancel = crate::lua::current_task_cancel().unwrap_or_default();
     let sink = shared.resume_sink();
-    let wakeup = shared.wakeup_tx.get().cloned();
+    let wake = shared.waker().as_wake();
     tokio::spawn(async move {
         let root = repository.root.clone();
         let mutation = tokio::time::timeout(
@@ -390,7 +390,7 @@ where
                 )
                 .await;
                 if let Ok(snapshot) = &refresh {
-                    snapshot.view.set_wakeup(wakeup);
+                    snapshot.view.set_wake(wake);
                 }
                 Ok(GitResult::IndexUpdated {
                     root: repository.root.clone(),
@@ -539,7 +539,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     m.fn_("parse", "Index Git patch rows and folds without tokenizing source. `context` defaults to 3 visible lines at each edge of an unchanged run. Row indexing is linear and synchronous; use `smelt.git.diff` for asynchronous repository acquisition. Syntax and inline highlights are computed on demand in a background worker with bounded caches and old/new parser checkpoints. Each visible window submits its own demand; copying and searching only read cached results. Inline results publish before distant syntax seeks; large replacement blocks compare only viewport pairs. The first 128-256 rows of the previous and next file are prefetched after visible work, without keeping the UI repainting. Text and navigation are immediately available; highlights appear when ready without blocking a frame.", &["patch", "context"],
         move |_, (patch, context): (String, Option<usize>)| -> LuaResult<LuaDiff> {
             let view = Arc::new(DiffView::new(Arc::new(Diff::parse(patch)), context.unwrap_or(3)));
-            view.set_wakeup(parse_shared.wakeup_tx.get().cloned());
+            view.set_wake(parse_shared.waker().as_wake());
             Ok(LuaDiff(view, None))
         })?;
     let git = LuaMod::advanced(lua, smelt, "git", "Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes; then acquires and indexes a fresh grouped snapshot off-thread. Mutation success is explicit (`index_updated=true`); if only the refresh fails, the result contains `refresh_error` and no `diff`. Retain the old snapshot as stale and refresh before another mutation. The original snapshot remains immutable.", Tier::Host)?;
@@ -672,7 +672,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             let output = Arc::clone(&result);
             let cancel = crate::lua::current_task_cancel().unwrap_or_default();
             let sink = shared.resume_sink();
-            let wakeup = shared.wakeup_tx.get().cloned();
+            let wake = shared.waker().as_wake();
             tokio::spawn(async move {
                 let value = match revision {
                     Some(revision) => {
@@ -682,7 +682,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     None => crate::git::working_diff(cwd, paths, context, cancel).await,
                 };
                 if let Ok(snapshot) = &value {
-                    snapshot.view.set_wakeup(wakeup);
+                    snapshot.view.set_wake(wake);
                 }
                 *output.lock().unwrap() = Some(value.map(GitResult::Snapshot));
                 sink.resolve_json(id, serde_json::Value::Null);

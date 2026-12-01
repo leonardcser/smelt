@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use smelt_buffer::buffer::{LineDecoration, Span, SpanMeta};
 use smelt_buffer::document::{DocumentRow, DocumentSnapshot, RowSource};
 use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup, Theme};
-use tokio::sync::mpsc::UnboundedSender;
 
 use crate::content::file_icons::{lookup_path_with_color, FileIconOptions};
 use crate::content::highlight::source::{line_spans, Syntax};
@@ -89,7 +88,7 @@ pub struct Progress {
 struct Shared {
     progress: Mutex<Progress>,
     cancel: AtomicBool,
-    wakeup: Option<UnboundedSender<()>>,
+    wake: Option<crate::Wake>,
 }
 
 /// How a search shows its matches as document rows.
@@ -135,7 +134,7 @@ impl Search {
         pattern: Pattern,
         limit: usize,
         presentation: Presentation,
-        wakeup: Option<UnboundedSender<()>>,
+        wake: Option<crate::Wake>,
     ) -> Self {
         let shared = Arc::new(Shared {
             progress: Mutex::new(Progress {
@@ -143,7 +142,7 @@ impl Search {
                 ..Default::default()
             }),
             cancel: AtomicBool::new(false),
-            wakeup,
+            wake,
         });
         let job = Job {
             root: root.clone(),
@@ -454,8 +453,8 @@ impl Job {
                     progress.done = finished;
                     progress.version += 1;
                 }
-                if let Some(wakeup) = &self.shared.wakeup {
-                    let _ = wakeup.send(());
+                if let Some(wake) = &self.shared.wake {
+                    wake.wake();
                 }
             }
             if finished {
@@ -636,7 +635,7 @@ mod tests {
         let shared = Arc::new(Shared {
             progress: Mutex::default(),
             cancel: AtomicBool::new(false),
-            wakeup: None,
+            wake: None,
         });
         let job = Job {
             root: PathBuf::new(),

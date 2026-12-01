@@ -11,7 +11,6 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup};
 use syntect::parsing::Scope;
-use tokio::sync::mpsc::UnboundedSender;
 
 use super::{inline, Diff, Kind};
 use crate::content::highlight::sides::{DiffSides, RowSide};
@@ -159,7 +158,7 @@ struct State {
     chunks: BTreeMap<usize, (u64, Arc<Chunk>)>,
     clock: u64,
     bytes: usize,
-    wakeup: Option<UnboundedSender<()>>,
+    wake: Option<crate::Wake>,
     /// The worker is waiting with no visible or speculative work left.
     idle: bool,
 }
@@ -295,8 +294,8 @@ impl SyntaxCache {
         Self { shared }
     }
 
-    pub fn set_wakeup(&self, wakeup: Option<UnboundedSender<()>>) {
-        self.shared.state.lock().unwrap().wakeup = wakeup;
+    pub fn set_wake(&self, wake: crate::Wake) {
+        self.shared.state.lock().unwrap().wake = Some(wake);
     }
 
     pub fn generation(&self) -> u64 {
@@ -558,8 +557,8 @@ fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
             if changed {
                 shared.generation.fetch_add(1, Ordering::Release);
                 if state.wanted.contains(&request) {
-                    if let Some(wakeup) = &state.wakeup {
-                        let _ = wakeup.send(());
+                    if let Some(wake) = &state.wake {
+                        wake.wake();
                     }
                 }
             }
@@ -630,8 +629,8 @@ fn publish_syntax(
     });
     shared.generation.fetch_add(1, Ordering::Release);
     if state.wanted.contains(&request) {
-        if let Some(wakeup) = &state.wakeup {
-            let _ = wakeup.send(());
+        if let Some(wake) = &state.wake {
+            wake.wake();
         }
     }
 }

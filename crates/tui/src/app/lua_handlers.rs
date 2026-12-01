@@ -29,7 +29,7 @@ pub(crate) struct LuaRuntimeController {
 impl LuaRuntimeController {
     pub(super) fn new(generation: crate::lua::LuaGeneration) -> Self {
         let (wakeup_tx, wakeup_rx) = tokio::sync::mpsc::unbounded_channel();
-        let _ = generation.shared().wakeup_tx.set(wakeup_tx.clone());
+        generation.shared().waker().install(wakeup_tx.clone());
         Self {
             generation,
             wakeup_tx,
@@ -313,7 +313,7 @@ impl TuiApp {
         self.lua.runtime_reconcile_pending()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn try_receive_lua_wakeup(&mut self) -> bool {
         self.lua.take_wakeups()
     }

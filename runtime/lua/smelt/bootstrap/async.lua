@@ -67,6 +67,19 @@ if smelt.session then
     return result
   end
 
+  --- List saved sessions other than the current one, newest first, reading
+  --- the store off the UI thread. Must run in a yieldable task. Rows are
+  --- `{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
+  --- size_bytes? }`; `subtitle` is the start of the first user message.
+  ---@tier ui_host
+  ---@type fun(): table[]
+  function smelt.session.list()
+    require_yieldable("smelt.session.list")
+    local result = smelt.task.external(function(id) internal.session.__start_list(id) end)
+    if result.err then error(result.err, 2) end
+    return result.entries
+  end
+
   --- Find saved sessions whose conversation text (`smelt.session.text`)
   --- contains `query`, ignoring case, using the full-text index off the UI
   --- thread. Must run in a yieldable task. Returns the matching session ids
