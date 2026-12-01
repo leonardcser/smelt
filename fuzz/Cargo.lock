@@ -2930,7 +2930,6 @@ dependencies = [
  "smelt-store",
  "syntect",
  "term-maths",
- "tokio",
  "two-face",
  "url",
 ]
