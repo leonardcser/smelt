@@ -58,7 +58,7 @@ fn transcript_settings_reject_unknown_keys_after_table_replacement() {
         local settings = smelt.settings
         local function rejected(fn, key)
             local ok, err = pcall(fn)
-            assert(not ok and tostring(err):find("smelt.settings.transcript: unknown key `" .. key .. "`", 1, true), tostring(err))
+            assert(not ok and tostring(err):find("smelt.settings.transcript." .. key .. ": unknown setting", 1, true), tostring(err))
         end
         rejected(function() settings.transcript.tool_marker = "" end, "tool_marker")
         rejected(function() return settings.transcript.typo end, "typo")

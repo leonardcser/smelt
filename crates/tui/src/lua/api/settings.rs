@@ -55,10 +55,21 @@ fn validate_transcript_key(key: &str) -> LuaResult<()> {
     if KEYS.contains(&key) {
         Ok(())
     } else {
-        Err(LuaError::external(format!(
-            "smelt.settings.transcript: unknown key `{key}`; known keys are {KEYS:?}"
-        )))
+        Err(unknown_setting(&format!("transcript.{key}"), key, KEYS))
     }
+}
+
+/// `smelt.settings.<path>: unknown setting`, naming the closest of `known`.
+fn unknown_setting(path: &str, key: &str, known: &[&str]) -> LuaError {
+    let closest = known
+        .iter()
+        .map(|name| (strsim::jaro_winkler(key, name), name))
+        .filter(|(score, _)| *score >= 0.8)
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    LuaError::external(match closest {
+        Some((_, name)) => format!("smelt.settings.{path}: unknown setting, did you mean {name}?"),
+        None => format!("smelt.settings.{path}: unknown setting"),
+    })
 }
 
 fn guard_table_setting(lua: &Lua, key: &str, table: mlua::Table) -> LuaResult<mlua::Table> {
@@ -92,9 +103,7 @@ fn guard_table_setting(lua: &Lua, key: &str, table: mlua::Table) -> LuaResult<ml
 fn unknown_key_err(key: &str) -> LuaError {
     let mut names: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
     names.extend(TABLE_SETTINGS.iter().map(|decl| decl.key));
-    LuaError::external(format!(
-        "smelt.settings: unknown key `{key}`; known keys are {names:?}"
-    ))
+    unknown_setting(key, key, &names)
 }
 
 fn apply_setting(
@@ -131,10 +140,18 @@ fn lua_to_setting(key: &str, value: mlua::Value) -> LuaResult<SettingValue> {
             SettingValue::String(s.to_string_lossy().to_string())
         }
         (expected, got) => {
+            let expected = match expected {
+                SettingKind::Bool => "a boolean",
+                SettingKind::Number => "a number",
+                SettingKind::String => "a string",
+            };
+            let got = match got {
+                mlua::Value::Integer(_) => "number",
+                other => other.type_name(),
+            };
             return Err(LuaError::external(format!(
-                "smelt.settings.{key}: expected {expected:?}, got {}",
-                got.type_name()
-            )))
+                "smelt.settings.{key}: expected {expected}, got {got}"
+            )));
         }
     };
     if matches!(parsed, SettingValue::Number(number) if !number.is_finite()) {
@@ -146,8 +163,10 @@ fn lua_to_setting(key: &str, value: mlua::Value) -> LuaResult<SettingValue> {
     // call site, not an internal write.
     if let (SettingValue::String(ref s), Some(choices)) = (&parsed, decl.choices) {
         if !choices.contains(&s.as_str()) {
+            let quoted: Vec<String> = choices.iter().map(|c| format!("\"{c}\"")).collect();
             return Err(LuaError::external(format!(
-                "smelt.settings.{key}: '{s}' is not one of {choices:?}"
+                "smelt.settings.{key}: expected {}, got \"{s}\"",
+                quoted.join(" or ")
             )));
         }
     }

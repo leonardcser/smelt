@@ -446,9 +446,8 @@ fn configured_upgrade_channel(
     if let Some(path) = config {
         lua.set_init_lua_path(PathBuf::from(path));
     }
-    let settings = tui::lua::LuaRuntime::user_settings(lua).map_err(|err| {
-        format!("lua init: {err}; pass --channel stable|unstable to upgrade without it")
-    })?;
+    let settings = tui::lua::LuaRuntime::user_settings(lua)
+        .map_err(|err| format!("{err}\nhint: fix the config, or pass --channel stable|unstable"))?;
     Ok(match settings.autoupgrade_channel.as_str() {
         "unstable" => upgrade::Channel::Unstable,
         _ => upgrade::Channel::Stable,
@@ -881,7 +880,7 @@ async fn async_main() {
         lua_runtime.load_global_plugins();
         let project_trust = lua_runtime.load_project_config(&cwd);
         if let Some(err) = lua_runtime.load_error() {
-            eprintln!("error: lua init: {err}");
+            eprintln!("error: {err}");
             std::process::exit(1);
         }
         let resolved = startup::resolve(

@@ -759,12 +759,8 @@ impl LuaRuntime {
             .unwrap_or_else(|| self.load_paths.config_dir.join("init.lua"));
         if path.exists() {
             if let Err(error) = self.load_init(&path) {
-                let label = self
-                    .init_lua_path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "~/.config/smelt/init.lua".to_string());
-                self.set_load_error("user", Some(path), format!("{label}: {error}"));
+                let message = super::load_error::describe(&error, &path);
+                self.set_load_error("user", Some(path), message);
             }
         }
     }
@@ -823,12 +819,9 @@ impl LuaRuntime {
         if !path.exists() {
             return;
         }
-        if let Err(e) = self.run_early_phase(&path, "early.lua") {
-            self.set_load_error(
-                "early",
-                Some(path.clone()),
-                format!("{}: {e}", path.display()),
-            );
+        if let Err(e) = self.run_early_phase(&path) {
+            let message = super::load_error::describe(&e, &path);
+            self.set_load_error("early", Some(path), message);
         }
     }
 
@@ -848,19 +841,16 @@ impl LuaRuntime {
         if !path.exists() {
             return;
         }
-        if let Err(e) = self.run_early_phase(&path, ".smelt/early.lua") {
-            self.set_load_error(
-                "early",
-                Some(path.clone()),
-                format!("{}: {e}", path.display()),
-            );
+        if let Err(e) = self.run_early_phase(&path) {
+            let message = super::load_error::describe(&e, &path);
+            self.set_load_error("early", Some(path), message);
         }
     }
 
-    fn run_early_phase(&mut self, path: &std::path::Path, name: &str) -> LuaResult<()> {
+    fn run_early_phase(&mut self, path: &std::path::Path) -> LuaResult<()> {
         self.record_loaded_file(path.to_path_buf());
-        let src = std::fs::read_to_string(path)
-            .map_err(|e| LuaError::RuntimeError(format!("read {name}: {e}")))?;
+        let src = read_config_file(path)?;
+        let name = super::load_error::chunk_name(path);
         self.with_early_smelt(|this| this.lua.load(&src).set_name(name).exec())
     }
 
@@ -1409,12 +1399,15 @@ impl LuaRuntime {
 
     pub fn load_init(&mut self, path: &std::path::Path) -> LuaResult<()> {
         self.record_loaded_file(path.to_path_buf());
-        let src = std::fs::read_to_string(path)
-            .map_err(|e| LuaError::RuntimeError(format!("read init.lua: {e}")))?;
+        let src = read_config_file(path)?;
         // Push an unnamed loader frame; `smelt.plugin("name")` inside
         // the body opts in to hot-reload survival. Falls back to plain
         // execution when bootstrap has not installed the private scope wrapper.
-        let loader = self.lua.load(&src).set_name("init.lua").into_function()?;
+        let loader = self
+            .lua
+            .load(&src)
+            .set_name(super::load_error::chunk_name(path))
+            .into_function()?;
         match wrap_in_scope(&self.lua, loader.clone()) {
             Ok(wrapped) => wrapped.call::<()>(()),
             Err(_) => loader.call::<()>(()),
@@ -1428,11 +1421,8 @@ impl LuaRuntime {
         let dir = self.load_paths.config_dir.join("plugins");
         for path in lua_files_in(&dir) {
             if let Err(e) = self.load_plugin_file(&path) {
-                self.set_load_error(
-                    "plugin",
-                    Some(path.clone()),
-                    format!("{}: {e}", path.display()),
-                );
+                let message = super::load_error::describe(&e, &path);
+                self.set_load_error("plugin", Some(path), message);
                 return;
             }
         }
@@ -1454,22 +1444,16 @@ impl LuaRuntime {
         }
         for path in lua_files_in(&smelt_dir.join("plugins")) {
             if let Err(e) = self.load_plugin_file(&path) {
-                self.set_load_error(
-                    "plugin",
-                    Some(path.clone()),
-                    format!("{}: {e}", path.display()),
-                );
+                let message = super::load_error::describe(&e, &path);
+                self.set_load_error("plugin", Some(path), message);
                 return state;
             }
         }
         let init = smelt_dir.join("init.lua");
         if init.exists() {
             if let Err(e) = self.load_init(&init) {
-                self.set_load_error(
-                    "project",
-                    Some(init.clone()),
-                    format!("{}: {e}", init.display()),
-                );
+                let message = super::load_error::describe(&e, &init);
+                self.set_load_error("project", Some(init), message);
             }
         }
         state
@@ -1477,13 +1461,11 @@ impl LuaRuntime {
 
     fn load_plugin_file(&mut self, path: &std::path::Path) -> LuaResult<()> {
         self.record_loaded_file(path.to_path_buf());
-        let src = std::fs::read_to_string(path)
-            .map_err(|e| LuaError::RuntimeError(format!("read {}: {e}", path.display())))?;
-        let name = path.display().to_string();
+        let src = read_config_file(path)?;
         let loader = self
             .lua
             .load(&src)
-            .set_name(name.as_str())
+            .set_name(super::load_error::chunk_name(path))
             .into_function()?;
         // Push an unnamed loader frame; the plugin opts in via
         // `smelt.plugin("name")`. Falls back to plain execution when bootstrap
@@ -4474,15 +4456,17 @@ fn register_module_searcher_with_roots(
                         .unwrap_or_else(|error| error.into_inner())
                         .push(path.clone());
                 }
-                let name = path.display().to_string();
-                let mut chunk = lua.load(source).set_name(name);
-                if trusted_root
+                let bundled = trusted_root
                     .as_ref()
-                    .is_some_and(|root| path.starts_with(root))
-                {
-                    chunk =
-                        chunk.set_environment(crate::lua::module::bundled_chunk_environment(lua)?);
-                }
+                    .is_some_and(|root| path.starts_with(root));
+                let chunk = if bundled {
+                    lua.load(source)
+                        .set_name(path.display().to_string())
+                        .set_environment(crate::lua::module::bundled_chunk_environment(lua)?)
+                } else {
+                    lua.load(source)
+                        .set_name(super::load_error::chunk_name(&path))
+                };
                 let loader = chunk.into_function()?;
                 // Push an unnamed loader frame so the required module can opt
                 // in to hot-reload survival via `smelt.plugin(name)`.
@@ -4516,6 +4500,10 @@ fn register_module_searcher_with_roots(
 /// Wrap a Lua loader function so its body runs inside a fresh private scope
 /// frame. The frame starts unnamed; the module body opts in to hot-reload
 /// survival via `smelt.plugin(name)`.
+fn read_config_file(path: &std::path::Path) -> LuaResult<String> {
+    std::fs::read_to_string(path).map_err(|e| LuaError::RuntimeError(format!("cannot read: {e}")))
+}
+
 fn wrap_in_scope(lua: &Lua, loader: mlua::Function) -> LuaResult<mlua::Function> {
     let with_scope = crate::lua::module::internal_api_function(lua, "smelt", "__with_scope")?;
     lua.create_function(move |_, args: mlua::MultiValue| {

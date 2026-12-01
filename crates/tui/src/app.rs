@@ -3749,7 +3749,7 @@ impl TuiApp {
         let lua_launch_error = self.finish_lua_launch(true);
         drop(lua_launch_startup);
         if let Some(error) = lua_launch_error {
-            self.notify_workspace_error_sticky(format!("lua init: {error}"));
+            self.notify_workspace_error_sticky(error.to_string());
         }
 
         let mut pre_first_frame_startup = smelt_perf::perf::begin("startup:pre_first_frame");

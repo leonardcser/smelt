@@ -6,6 +6,7 @@ pub mod command_line;
 pub mod doc;
 pub mod hooks;
 pub mod keymaps;
+mod load_error;
 pub mod lua_type;
 pub mod module;
 pub mod options;

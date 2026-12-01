@@ -2323,7 +2323,7 @@ error("single-generation-config-error")
 
     loop {
         drain_pty(&mut master, &mut captured);
-        if contains(&captured, b"~/.config/smelt/init.lua: runtime error") {
+        if contains(&captured, b"init.lua:6: single-generation-config-error") {
             break;
         }
         if let Some(status) = process.child.try_wait().expect("inspect smelt process") {
@@ -5010,15 +5010,28 @@ assert(smelt.settings.fast_mode == true)
 
 #[test]
 fn headless_config_errors_prevent_shell_dispatch() {
-    for source in [
-        "error('invalid headless config')",
-        "smelt.settings.unknown_setting = true",
-        "smelt.settings.fast_mode = 'true'",
+    for (source, problem) in [
+        (
+            "error('invalid headless config')",
+            "init.lua:7: invalid headless config",
+        ),
+        (
+            "smelt.settings.unknown_setting = true",
+            "init.lua:7: smelt.settings.unknown_setting: unknown setting",
+        ),
+        (
+            "\nsmelt.settings.fast_mode = 'true'",
+            "init.lua:8: smelt.settings.fast_mode: expected a boolean, got string",
+        ),
     ] {
         let output = run_headless_config(source);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("error: lua init:"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("error: ") && stderr.trim_end().ends_with(problem),
+            "{stderr}"
+        );
     }
 }
 

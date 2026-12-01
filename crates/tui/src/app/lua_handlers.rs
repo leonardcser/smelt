@@ -495,7 +495,7 @@ impl TuiApp {
 
         let failure = load_failure.or(runtime_failure);
         if run_ready_hooks {
-            let reason = failure.as_ref().map(|error| format!("lua init: {error}"));
+            let reason = failure.as_ref().map(ToString::to_string);
             self.require_standalone_view(reason.as_deref());
         }
         failure
