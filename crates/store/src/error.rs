@@ -27,6 +27,11 @@ pub enum StoreError {
         found: i32,
         expected: i32,
     },
+    /// The database needs an upgrade while other processes have these
+    /// sessions open.
+    UpgradeBlocked {
+        session_ids: Vec<String>,
+    },
 }
 
 impl StoreError {
@@ -57,6 +62,7 @@ impl StoreError {
             Self::Cancelled => "cancelled",
             Self::Integrity(_) => "integrity",
             Self::UnsupportedSchema { .. } => "unsupported_schema",
+            Self::UpgradeBlocked { .. } => "upgrade_blocked",
         }
     }
 }
@@ -90,6 +96,12 @@ impl fmt::Display for StoreError {
             ),
             Self::UnsupportedSchema { .. } => f.write_str(
                 "the session database was not written by this smelt release; move it aside to start with an empty one"
+            ),
+            Self::UpgradeBlocked { session_ids } => write!(
+                f,
+                "saved sessions need a one-time upgrade, but {} smelt session(s) of an earlier release are open ({}); close them and start smelt again",
+                session_ids.len(),
+                session_ids.join(", ")
             ),
         }
     }

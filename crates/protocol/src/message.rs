@@ -904,7 +904,7 @@ struct RawToolOutcome {
     display_content: Vec<ToolDisplayContent>,
     #[serde(default)]
     attachments: Vec<ToolAttachment>,
-    // COMPAT(tool-outcome-single-attachment): sessions saved before results held a list.
+    // COMPAT(schema-0.8-upgrade): the upgrade reads results saved before they held a list.
     #[serde(default)]
     attachment: Option<ToolAttachment>,
 }

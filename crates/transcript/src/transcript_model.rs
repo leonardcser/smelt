@@ -393,15 +393,11 @@ pub enum Block {
         hl_group: String,
     },
     /// What joined the conversation on its own, and what it carries.
-    ///
-    /// COMPAT(delivery-notes): the aliases read the `ProcessStatus` and
-    /// `AgentMessage` blocks this replaces.
-    #[serde(alias = "ProcessStatus", alias = "AgentMessage")]
     Delivery {
         text: String,
         #[serde(default)]
         event: protocol::DeliveryEvent,
-        #[serde(skip_serializing_if = "Option::is_none", default, alias = "output")]
+        #[serde(skip_serializing_if = "Option::is_none", default)]
         body: Option<TranscriptContent>,
     },
     Thinking {

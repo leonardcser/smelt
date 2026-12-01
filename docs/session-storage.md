@@ -14,7 +14,7 @@ not the session size.
 | `session_values` | Named values that change rarely, such as the first user message and the active checkpoint |
 | `history` | One row per model history item, with the cumulative user ordinal, mode and note columns that indexed queries need |
 | `side_rows` | Turn metadata, metadata snapshots, context snapshots and checkpoint events, keyed by history position |
-| `transcript` | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state. An unused `summary` column stays until the next schema migration of the table |
+| `transcript` | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state |
 | `blobs` | Large JSON string contents, once each across the whole database, keyed by SHA-256 |
 | `blob_refs` | Which history, transcript and request rows hold which blobs |
 | `search_text` | Conversation text of each history item that has any: user input, assistant replies and compaction summaries |
@@ -166,8 +166,10 @@ materialization is a cold operation.
 A smelt database has `PRAGMA application_id` "smlt" and `PRAGMA user_version`
 `SCHEMA_VERSION` from `crates/store/src/db.rs`, both checked on open. An empty
 file is created with the current schema and a smelt database with the schema
-of the previous minor release is upgraded in one short write transaction; any
-other file is refused without writing to it.
+of the previous minor release is upgraded in one write transaction at startup;
+any other file is refused without writing to it. Processes of the earlier
+release write the earlier schema, so smelt refuses to upgrade while another
+process has a session open and names those sessions.
 
 A later schema change must not rewrite the whole database while every process
 waits: add columns and tables, and convert existing rows lazily, per session.

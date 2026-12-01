@@ -151,8 +151,8 @@ impl DeliveryRun {
 /// What joined the conversation on its own, outside a tool call: background
 /// work ended or reported, or another agent wrote.
 ///
-/// COMPAT(delivery-notes): the aliases read the events of the
-/// `process_status` and `agent_message` notes they replace.
+/// COMPAT(schema-0.8-upgrade): the aliases let the upgrade read the events of
+/// the `process_status` and `agent_message` notes they replace.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum DeliveryEvent {
@@ -428,8 +428,8 @@ pub enum HistoryNote {
     /// What joined the conversation on its own: what `text` names, and what
     /// it carries in `body`, such as a message or a process's output.
     ///
-    /// COMPAT(delivery-notes): the aliases read the `process_status` and
-    /// `agent_message` notes this replaces.
+    /// COMPAT(schema-0.8-upgrade): the aliases let the upgrade read the
+    /// `process_status` and `agent_message` notes this replaces.
     #[serde(alias = "process_status", alias = "agent_message")]
     Delivery {
         text: String,

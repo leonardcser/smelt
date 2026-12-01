@@ -219,8 +219,6 @@ pub fn transcript_role(kind: &str) -> &'static str {
         "user" => "user",
         "mode" => "mode",
         "delivery" => "delivery",
-        // COMPAT(delivery-notes): records written before deliveries.
-        "process_status" | "agent_message" => "delivery",
         _ => "assistant",
     }
 }
@@ -297,12 +295,7 @@ pub fn transcript_text_extent_profile(
     indexed_text: &str,
     estimated_text_bytes: u64,
 ) -> TranscriptExtentProfile {
-    let compact = matches!(
-        kind,
-        // COMPAT(delivery-notes): `process_status` and `agent_message` name
-        // records written before deliveries.
-        "tool" | "thinking" | "delivery" | "process_status" | "agent_message" | "mode"
-    );
+    let compact = matches!(kind, "tool" | "thinking" | "delivery" | "mode");
     let text = if matches!(kind, "tool" | "thinking") && !preview_text.is_empty() {
         preview_text
             .lines()

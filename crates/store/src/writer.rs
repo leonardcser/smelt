@@ -598,9 +598,9 @@ fn insert_record(
     tx.prepare_cached(
         "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, role, rows_20, rows_40,
              rows_80, rows_120, rows_160, rows_240, text_bytes, tool_render_revision,
-             tool_call_id, tool_name, content_hash, first_line, summary, indexed_text, payload)
+             tool_call_id, tool_name, content_hash, first_line, indexed_text, payload)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18, ?19, ?20, ?21)",
+             ?18, ?19, ?20)",
     )?
     .execute(params![
         sid,
@@ -621,8 +621,6 @@ fn insert_record(
         record.tool_name,
         record.content_hash,
         record.first_line(),
-        // COMPAT(transcript-summary-column)
-        document::compress(&[]),
         document::store_text(tx, row, &record.indexed_text)?,
         transcript::encode_payload(
             tx,
@@ -674,13 +672,12 @@ pub(crate) fn fork(
          SELECT ?2, idx, text FROM search_text WHERE sid = ?1",
         "INSERT INTO blob_refs (sid, tbl, key, blob)
          SELECT ?2, tbl, key, blob FROM blob_refs WHERE sid = ?1 AND tbl IN (0, 1)",
-        // COMPAT(transcript-summary-column): copies write the unused column empty.
         "INSERT INTO transcript (sid, idx, block_idx, history_idx, kind, role, rows_20, rows_40,
              rows_80, rows_120, rows_160, rows_240, text_bytes, tool_render_revision,
-             tool_call_id, tool_name, content_hash, first_line, summary, indexed_text, payload)
+             tool_call_id, tool_name, content_hash, first_line, indexed_text, payload)
          SELECT ?2, idx, block_idx, history_idx, kind, role, rows_20, rows_40, rows_80,
              rows_120, rows_160, rows_240, text_bytes, tool_render_revision, tool_call_id,
-             tool_name, content_hash, first_line, X'', indexed_text, payload
+             tool_name, content_hash, first_line, indexed_text, payload
          FROM transcript WHERE sid = ?1",
     ] {
         tx.execute(sql, params![source, target])?;
@@ -854,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn history_chain_covers_every_prefix_through_rewrites_forks_and_legacy_rows() {
+    fn history_chain_covers_every_prefix_through_rewrites_forks_and_appends() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let items = vec![
@@ -889,16 +886,6 @@ mod tests {
             chain_of(&rewritten)
         );
 
-        // Rows from earlier releases have no chain until a later row covers them.
-        store
-            .connect()
-            .unwrap()
-            .execute("UPDATE history SET chain = NULL", [])
-            .unwrap();
-        assert_eq!(
-            reader.history_chain_before(2).unwrap(),
-            chain_of(&rewritten)
-        );
         let appended = reply("more", "");
         writer
             .commit(&identity("a"), &history(2, vec![appended.clone()]))

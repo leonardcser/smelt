@@ -675,6 +675,17 @@ async fn async_main() {
     let env = Arc::new(engine::env::RuntimeEnv::snapshot());
     drop(environment_startup);
 
+    // An upgrade of the session database rewrites every session once, before
+    // the terminal UI takes the screen. Other failures surface on first use.
+    if let Err(err @ smelt_store::StoreError::UpgradeBlocked { .. }) =
+        smelt_core::session::SessionStorage::from_env(&env)
+            .store()
+            .prepare(|| eprintln!("smelt: upgrading saved sessions, once; this can take a minute"))
+    {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
+
     // Mirror the embedded runtime tree to the user data directory's `builtins/` tree
     // on first launch / after a version bump, so the `customize` skill
     // can point the agent at on-disk source for inspection. Nothing reads the

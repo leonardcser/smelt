@@ -61,9 +61,9 @@ CREATE TABLE history (
     base_mode TEXT,
     text_bytes INTEGER NOT NULL,
     body BLOB NOT NULL,
-    -- `protocol::HistoryChain` over the conversation in [0, idx]. NULL in rows
-    -- that 0.8 releases wrote; see `history::chain_before`.
-    chain BLOB,
+    -- `protocol::HistoryChain` over the conversation in [0, idx]. Upgraded
+    -- databases declare it nullable, but no row holds NULL.
+    chain BLOB NOT NULL,
     PRIMARY KEY (sid, idx)
 );
 CREATE INDEX history_user_turns ON history (sid, idx) WHERE user_turn;
@@ -84,7 +84,6 @@ CREATE TABLE side_rows (
 
 -- Transcript records. `rows_*` hold the cumulative estimated row count through
 -- this record at each profile width, so any range's extent is one subtraction.
--- COMPAT(transcript-summary-column): `summary` is unused and written empty.
 -- `indexed_text` is the record's search text as a document holding one JSON string.
 -- `payload` is a document of the block, origin and tool state, one JSON line each.
 CREATE TABLE transcript (
@@ -106,7 +105,6 @@ CREATE TABLE transcript (
     tool_name TEXT,
     content_hash TEXT NOT NULL,
     first_line TEXT NOT NULL,
-    summary BLOB NOT NULL,
     indexed_text BLOB NOT NULL,
     payload BLOB NOT NULL,
     PRIMARY KEY (sid, idx)
