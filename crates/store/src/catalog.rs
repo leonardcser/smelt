@@ -54,14 +54,9 @@ pub struct CatalogPage {
     pub next_cursor: Option<CatalogCursor>,
 }
 
-// The session list shows the first 512 characters of the first message.
-const COLUMNS: &str = "s.id, s.parent_id, s.title, s.slug, substr(v.value, 1, 512), s.cwd,
-    s.mode, s.reasoning_effort, s.model, s.fast_mode,
-    coalesce(s.display_context_tokens, s.context_tokens), s.history_len, s.text_bytes,
-    s.created_at, s.updated_at";
-
-const FROM: &str = "FROM sessions s LEFT JOIN session_values v
-    ON v.sid = s.sid AND v.name = 'first_user_message'";
+const COLUMNS: &str = "id, parent_id, title, slug, preview, cwd, mode, reasoning_effort, model,
+    fast_mode, coalesce(display_context_tokens, context_tokens), history_len, text_bytes,
+    created_at, updated_at";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<CatalogSession> {
     Ok(CatalogSession {
@@ -136,15 +131,15 @@ fn list_statement(query: &CatalogQuery) -> (String, Vec<&dyn ToSql>) {
     let mut clauses = Vec::new();
     let mut values: Vec<&dyn ToSql> = Vec::new();
     if let Some(cwd) = &query.cwd {
-        clauses.push("s.cwd = ?");
+        clauses.push("cwd = ?");
         values.push(cwd);
     }
     if let Some(parent_id) = &query.parent_id {
-        clauses.push("s.parent_id = ?");
+        clauses.push("parent_id = ?");
         values.push(parent_id);
     }
     if let Some(cursor) = &query.cursor {
-        clauses.push("(s.updated_at, s.id) < (?, ?)");
+        clauses.push("(updated_at, id) < (?, ?)");
         values.push(&cursor.updated_at);
         values.push(&cursor.id);
     }
@@ -153,14 +148,15 @@ fn list_statement(query: &CatalogQuery) -> (String, Vec<&dyn ToSql>) {
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
-    let sql =
-        format!("SELECT {COLUMNS} {FROM} {filter} ORDER BY s.updated_at DESC, s.id DESC LIMIT ?");
+    let sql = format!(
+        "SELECT {COLUMNS} FROM sessions {filter} ORDER BY updated_at DESC, id DESC LIMIT ?"
+    );
     (sql, values)
 }
 
 pub(crate) fn session(conn: &Connection, id: &str) -> Result<Option<CatalogSession>> {
     Ok(conn
-        .prepare_cached(&format!("SELECT {COLUMNS} {FROM} WHERE s.id = ?1"))?
+        .prepare_cached(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"))?
         .query_row([id], from_row)
         .optional()?)
 }

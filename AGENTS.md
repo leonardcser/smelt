@@ -49,6 +49,9 @@ the release page from them. See `RELEASE.md`.
 
 ### Compatibility debt
 
+What to keep compatible, and for how long: see "Versioning and breaking
+changes" in `RELEASE.md`.
+
 Mark removable compatibility code with `COMPAT(<id>)` and add the id to
 `docs/compat.md` with when and why to remove it. Don't tag normal fallbacks or
 provider quirks unless we intend to delete them.

@@ -189,6 +189,8 @@ fn apply(
     }
     if let Some(message) = &commit.first_user_message {
         write_value(tx, sid, "first_user_message", message.as_deref())?;
+        tx.prepare_cached("UPDATE sessions SET preview = substr(?2, 1, 512) WHERE sid = ?1")?
+            .execute(params![sid, message])?;
     }
     if let Some(checkpoint) = &commit.checkpoint {
         let json = checkpoint.as_ref().map(serde_json::to_string).transpose()?;
@@ -651,10 +653,10 @@ pub(crate) fn fork(
         "INSERT INTO sessions (id, parent_id, created_at, updated_at, title, slug, cwd, mode,
              reasoning_effort, model, fast_mode, accounting, context_tokens,
              context_tokens_history_len, display_context_tokens, cost_usd, last_turn_id,
-             history_len, record_count, text_bytes)
+             history_len, record_count, text_bytes, preview)
          SELECT ?2, id, ?3, ?3, title, slug, cwd, mode, reasoning_effort, model, fast_mode,
              accounting, context_tokens, context_tokens_history_len, display_context_tokens,
-             cost_usd, last_turn_id, history_len, record_count, text_bytes
+             cost_usd, last_turn_id, history_len, record_count, text_bytes, preview
          FROM sessions WHERE sid = ?1",
         params![source, target_id, created_at],
     )?;

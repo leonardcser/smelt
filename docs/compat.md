@@ -37,6 +37,16 @@ once, for about a second at 10k rows.
 Remove the NULL fallback in `chain_before` together with a migration that
 backfills every chain, once support for 0.8 databases ends.
 
+## `schema-0.8-upgrade`
+
+`db::upgrade` in `crates/store` brings a session database to schema 3 from
+schema 1, which 0.8 releases write, and from schema 2, which development builds
+after 0.8.1 wrote. Schema 2 adds `history.chain`; schema 3 gives
+`session_values` and `side_rows` a rowid and adds `sessions.preview`.
+
+Remove `upgrade`, its tests and `has_column` in 0.10, and raise
+`OLDEST_UPGRADABLE_VERSION` to `SCHEMA_VERSION`.
+
 ## `delivery-notes`
 
 Background processes, monitors and other agents once joined the conversation

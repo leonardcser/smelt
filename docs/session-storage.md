@@ -10,8 +10,8 @@ not the session size.
 
 | Table | Contents |
 | --- | --- |
-| `sessions` | Identity, parent, metadata, and the running `history_len`, `record_count` and `text_bytes` totals |
-| `session_values` | Small named values such as the first user message and the active checkpoint |
+| `sessions` | Identity, parent, metadata, the running `history_len`, `record_count` and `text_bytes` totals, and the `preview`, the first 512 characters of the first user message, so the session list reads only this table |
+| `session_values` | Named values that change rarely, such as the first user message and the active checkpoint |
 | `history` | One row per model history item, with the cumulative user ordinal, mode and note columns that indexed queries need |
 | `side_rows` | Turn metadata, metadata snapshots, context snapshots and checkpoint events, keyed by history position |
 | `transcript` | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state. An unused `summary` column stays until the next schema migration of the table |
@@ -165,12 +165,19 @@ materialization is a cold operation.
 
 A smelt database has `PRAGMA application_id` "smlt" and `PRAGMA user_version`
 `SCHEMA_VERSION` from `crates/store/src/db.rs`, both checked on open. An empty
-file is created with the current schema and a smelt database with an earlier
-schema is upgraded in one short write transaction; any other file is refused
-without writing to it.
+file is created with the current schema and a smelt database with the schema
+of the previous minor release is upgraded in one short write transaction; any
+other file is refused without writing to it.
 
 A later schema change must not rewrite the whole database while every process
 waits: add columns and tables, and convert existing rows lazily, per session.
+Rebuilding a small table, as schema 3 does for `session_values` and
+`side_rows`, is fine.
+
+Only tables with small rows are `WITHOUT ROWID`. There the whole row is the
+key, so a lookup that passes a large value reads its overflow pages: with
+checkpoints and first messages of 40 to 100 KiB in `session_values`, listing
+819 sessions read 3,400 pages instead of 200.
 
 ## Scaling
 

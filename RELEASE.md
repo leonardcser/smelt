@@ -15,6 +15,22 @@ never edits `main`, creates commits, pushes generated changes, or moves tags.
 - If publishing fails after a version becomes externally visible, prepare a new
   version and create a new tag.
 
+## Versioning and breaking changes
+
+Until 1.0:
+
+- A release with a breaking change bumps the minor version (`0.9.x` to
+  `0.10.0`). Other releases bump the patch version.
+- The Lua API, internal APIs and other interfaces break without compatibility
+  code. Mark the commit as breaking (`type(scope)!: ...`) and say in the
+  changelog what users must change.
+- Saved sessions are the exception. A release resumes every session the
+  previous minor release saved: `0.10` resumes sessions from `0.9`. Code that
+  reads or upgrades the older format is compatibility debt (see `AGENTS.md`),
+  removed in the next minor release (`0.11`). Users who skip a minor release
+  lose those sessions.
+- Schema and format versions only grow; never reuse an earlier number.
+
 ## Agent binary
 
 1. Choose the next normal SemVer version. Do not edit Cargo manifests or

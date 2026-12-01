@@ -7,7 +7,11 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::error::{Result, StoreError};
 use crate::Store;
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
+/// The oldest schema [`upgrade`] brings to [`SCHEMA_VERSION`]. Versions only
+/// grow, so an older file is refused, never misread.
+// COMPAT(schema-0.8-upgrade): raise to `SCHEMA_VERSION` with the upgrade's removal.
+const OLDEST_UPGRADABLE_VERSION: i32 = 1;
 /// `PRAGMA application_id` of a smelt database: "smlt".
 const APPLICATION_ID: i32 = 0x736d_6c74;
 const SCHEMA: &str = include_str!("schema.sql");
@@ -35,7 +39,11 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(64);
     match schema_of(&conn)? {
         (APPLICATION_ID, SCHEMA_VERSION) => {}
-        (APPLICATION_ID, 1) => upgrade(&conn)?,
+        (APPLICATION_ID, version)
+            if (OLDEST_UPGRADABLE_VERSION..SCHEMA_VERSION).contains(&version) =>
+        {
+            upgrade(&conn)?
+        }
         (0, 0) => create(&conn)?,
         (application_id, version) => {
             return Err(StoreError::UnsupportedSchema {
@@ -66,30 +74,65 @@ fn schema_of(conn: &Connection) -> Result<(i32, i32)> {
     ))
 }
 
-/// Upgrades a schema 1 database, unless another process did while this one
-/// waited for the write lock. Schema 2 adds `history.chain`, which some 0.8
-/// releases already created; rows without it keep NULL.
+/// Upgrades an earlier schema, unless another process did while this one
+/// waited for the write lock.
+///
+/// COMPAT(schema-0.8-upgrade): schema 1 is what 0.8 releases write, schema 2
+/// what development builds after them wrote.
+///
+/// - Schema 2 adds `history.chain`, which some 0.8 releases already created;
+///   rows without it keep NULL.
+/// - Schema 3 gives `session_values` and `side_rows` a rowid and adds
+///   `sessions.preview`. These tables are small, so rebuilding them is quick.
 fn upgrade(conn: &Connection) -> Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
-        match schema_of(conn)? {
-            (APPLICATION_ID, 1) => {}
+        let version = match schema_of(conn)? {
             (APPLICATION_ID, SCHEMA_VERSION) => return Ok(()),
+            (APPLICATION_ID, version)
+                if (OLDEST_UPGRADABLE_VERSION..SCHEMA_VERSION).contains(&version) =>
+            {
+                version
+            }
             (_, found) => {
                 return Err(StoreError::UnsupportedSchema {
                     found,
                     expected: SCHEMA_VERSION,
                 })
             }
-        }
-        let has_chain: i64 = conn.query_row(
-            "SELECT count(*) FROM pragma_table_info('history') WHERE name = 'chain'",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_chain == 0 {
+        };
+        if version < 2 && !has_column(conn, "history", "chain")? {
             conn.execute_batch("ALTER TABLE history ADD COLUMN chain BLOB")?;
         }
+        conn.execute_batch(
+            "CREATE TABLE session_values_v3 (
+                 sid INTEGER NOT NULL REFERENCES sessions (sid) ON DELETE CASCADE,
+                 name TEXT NOT NULL,
+                 value TEXT NOT NULL,
+                 PRIMARY KEY (sid, name)
+             );
+             INSERT INTO session_values_v3 SELECT sid, name, value FROM session_values;
+             DROP TABLE session_values;
+             ALTER TABLE session_values_v3 RENAME TO session_values;
+             CREATE TABLE side_rows_v3 (
+                 sid INTEGER NOT NULL REFERENCES sessions (sid) ON DELETE CASCADE,
+                 tbl INTEGER NOT NULL,
+                 key INTEGER NOT NULL,
+                 value TEXT NOT NULL,
+                 PRIMARY KEY (sid, tbl, key)
+             );
+             INSERT INTO side_rows_v3 SELECT sid, tbl, key, value FROM side_rows;
+             DROP TABLE side_rows;
+             ALTER TABLE side_rows_v3 RENAME TO side_rows;",
+        )?;
+        if !has_column(conn, "sessions", "preview")? {
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN preview TEXT")?;
+        }
+        conn.execute_batch(
+            "UPDATE sessions SET preview = (
+                 SELECT substr(value, 1, 512) FROM session_values v
+                 WHERE v.sid = sessions.sid AND v.name = 'first_user_message')",
+        )?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
     })();
@@ -101,6 +144,14 @@ fn upgrade(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        [table, column],
+        |row| row.get::<_, i64>(0),
+    )? > 0)
 }
 
 /// Creates the schema in a new database, unless another process did while this
@@ -353,6 +404,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn schema_2_databases_upgrade_their_value_tables_and_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let identity = crate::SessionIdentity {
+            id: "a".into(),
+            created_at: 0,
+            parent_id: None,
+        };
+        let commit = crate::SessionCommit {
+            first_user_message: Some(Some("é".repeat(600))),
+            turn_metas: Some(crate::SideRows {
+                start: 0,
+                rows: vec![(0, serde_json::json!({ "turn": 1 }))],
+            }),
+            ..Default::default()
+        };
+        store
+            .writer("a")
+            .unwrap()
+            .commit(&identity, &commit)
+            .unwrap();
+        // The schema 2 layout: value tables without a rowid and no preview.
+        open(&store)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA user_version = 2;
+                 ALTER TABLE sessions DROP COLUMN preview;
+                 CREATE TABLE v2 (sid INTEGER NOT NULL, name TEXT NOT NULL,
+                     value TEXT NOT NULL, PRIMARY KEY (sid, name)) WITHOUT ROWID;
+                 INSERT INTO v2 SELECT * FROM session_values;
+                 DROP TABLE session_values;
+                 ALTER TABLE v2 RENAME TO session_values;
+                 CREATE TABLE s2 (sid INTEGER NOT NULL, tbl INTEGER NOT NULL,
+                     key INTEGER NOT NULL, value TEXT NOT NULL,
+                     PRIMARY KEY (sid, tbl, key)) WITHOUT ROWID;
+                 INSERT INTO s2 SELECT * FROM side_rows;
+                 DROP TABLE side_rows;
+                 ALTER TABLE s2 RENAME TO side_rows;",
+            )
+            .unwrap();
+
+        let conn = open(&store).unwrap();
+        assert_eq!(schema_of(&conn).unwrap(), (APPLICATION_ID, SCHEMA_VERSION));
+        let without_rowid: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%WITHOUT ROWID%'
+                     AND name IN ('session_values', 'side_rows')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(without_rowid, 0);
+        let listed = store.list(&crate::CatalogQuery::default()).unwrap();
+        assert_eq!(listed.sessions[0].first_user_message, Some("é".repeat(512)));
+        let state = store.reader("a").unwrap().state().unwrap();
+        assert_eq!(state.first_user_message, Some("é".repeat(600)));
+        assert_eq!(state.turn_metas, [(0, serde_json::json!({ "turn": 1 }))]);
     }
 
     #[test]

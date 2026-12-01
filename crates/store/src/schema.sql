@@ -26,20 +26,25 @@ CREATE TABLE sessions (
     last_turn_id INTEGER NOT NULL DEFAULT 0,
     history_len INTEGER NOT NULL DEFAULT 0,
     record_count INTEGER NOT NULL DEFAULT 0,
-    text_bytes INTEGER NOT NULL DEFAULT 0
+    text_bytes INTEGER NOT NULL DEFAULT 0,
+    -- The first 512 characters of the first user message, which the session
+    -- list shows without reading `session_values`.
+    preview TEXT
 );
 CREATE INDEX sessions_by_updated ON sessions (updated_at DESC, id DESC);
 CREATE INDEX sessions_by_cwd ON sessions (cwd, updated_at DESC, id DESC);
 CREATE INDEX sessions_by_parent ON sessions (parent_id) WHERE parent_id IS NOT NULL;
 
 -- Session values that are large and change rarely, kept out of the session row so
--- that ordinary saves do not rewrite them.
+-- that ordinary saves do not rewrite them. Tables with large values keep a rowid:
+-- in a WITHOUT ROWID table a value is part of the key, and a lookup that passes
+-- a large one reads its overflow pages.
 CREATE TABLE session_values (
     sid INTEGER NOT NULL REFERENCES sessions (sid) ON DELETE CASCADE,
     name TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (sid, name)
-) WITHOUT ROWID;
+);
 
 -- Model history. The leading columns describe the item so navigation queries
 -- never decode bodies.
@@ -75,7 +80,7 @@ CREATE TABLE side_rows (
     key INTEGER NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (sid, tbl, key)
-) WITHOUT ROWID;
+);
 
 -- Transcript records. `rows_*` hold the cumulative estimated row count through
 -- this record at each profile width, so any range's extent is one subtraction.
