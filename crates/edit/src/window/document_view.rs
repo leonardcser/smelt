@@ -235,6 +235,24 @@ pub struct DocumentViewState {
     pub selection_includes_cursor_cell: bool,
     /// Last Visual selection, restored by `gv`.
     pub(crate) last_visual: Option<RowVisual>,
+    /// The word or line a double or triple click selected. A drag from that
+    /// press grows the selection by the same unit and never shrinks it.
+    pub(crate) unit_selection: Option<UnitSelection>,
+}
+
+/// The unit a multi-click mouse press selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionUnit {
+    /// Double click: the whitespace-delimited word, or the atomic object.
+    Word,
+    /// Triple click: the soft-wrapped line.
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UnitSelection {
+    unit: SelectionUnit,
+    range: DocRange,
 }
 
 impl DocumentViewState {
@@ -242,12 +260,17 @@ impl DocumentViewState {
         DocMarks {
             selection_anchor: self.selection_anchor,
             drag_endpoint: self.drag_endpoint,
+            unit_range: self.unit_selection.map(|selection| selection.range),
         }
     }
 
     pub fn set_marks(&mut self, marks: DocMarks) {
         self.selection_anchor = marks.selection_anchor;
         self.drag_endpoint = marks.drag_endpoint;
+        self.unit_selection = self
+            .unit_selection
+            .zip(marks.unit_range)
+            .map(|(selection, range)| UnitSelection { range, ..selection });
     }
 }
 
@@ -1690,72 +1713,44 @@ impl DocumentViewExecutor {
         } else {
             raw_pos
         };
-        if let Some(cell) = document_position_cell(document, pos) {
-            state.preferred_cell_col = Some(cell);
-        }
 
-        match event.kind {
+        let handled = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 state.cursor = pos;
                 state.drag_endpoint = Some(pos);
                 state.selection_anchor = None;
                 state.yank_flash = None;
                 state.selection_includes_cursor_cell = false;
-                match click_count {
-                    2 => {
-                        if let Some((start, end)) =
-                            atomic_object_bounds(document, total_rows, raw_pos)
-                        {
-                            state.selection_anchor = Some(start);
-                            state.cursor = end;
-                        } else if let Some(row) = document_row_string(document, pos.row) {
-                            let snap_col = text::snap_grapheme(&row, pos.byte_col.min(row.len()));
-                            if let Some((start, end)) =
-                                text::big_word_range_at_transparent(&row, snap_col, &[])
-                            {
-                                state.selection_anchor = Some(DocPosition {
-                                    row: pos.row,
-                                    byte_col: start,
-                                });
-                                state.cursor = DocPosition {
-                                    row: pos.row,
-                                    byte_col: end,
-                                };
-                            }
-                        }
-                    }
-                    3 => {
-                        if let Some((start, end)) =
-                            document_copy_group_range(document, total_rows, pos.row)
-                        {
-                            state.selection_anchor = Some(DocPosition {
-                                row: start,
-                                byte_col: 0,
-                            });
-                            state.cursor = DocPosition {
-                                row: end,
-                                byte_col: document_row_string(document, end)
-                                    .map(|row| row.len())
-                                    .unwrap_or(0),
-                            };
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(cell) = document_position_cell(document, state.cursor) {
-                    state.preferred_cell_col = Some(cell);
-                }
+                let unit = match click_count {
+                    2 => Some(SelectionUnit::Word),
+                    3 => Some(SelectionUnit::Line),
+                    _ => None,
+                };
+                state.unit_selection = unit.and_then(|unit| {
+                    let range = unit_range_at(document, total_rows, unit, raw_pos)?;
+                    state.selection_anchor = Some(range.start);
+                    state.cursor = range.end;
+                    Some(UnitSelection { unit, range })
+                });
                 if vim_enabled && matches!(*vim_mode, VimMode::Visual | VimMode::VisualLine) {
                     *vim_mode = VimMode::Normal;
                 }
                 (Status::Capture, None)
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if state.selection_anchor.is_none() {
-                    state.selection_anchor = state.drag_endpoint.or(Some(state.cursor));
-                    state.selection_includes_cursor_cell = true;
+                if let Some(selection) = state.unit_selection {
+                    let (anchor, cursor) =
+                        extend_unit_selection(document, total_rows, selection, raw_pos, pos);
+                    state.selection_anchor = Some(anchor);
+                    state.cursor = cursor;
+                    state.selection_includes_cursor_cell = false;
+                } else {
+                    if state.selection_anchor.is_none() {
+                        state.selection_anchor = state.drag_endpoint.or(Some(state.cursor));
+                        state.selection_includes_cursor_cell = true;
+                    }
+                    state.cursor = pos;
                 }
-                state.cursor = pos;
                 state.drag_endpoint = Some(pos);
                 state.yank_flash = None;
                 (Status::Consumed, None)
@@ -1778,12 +1773,10 @@ impl DocumentViewExecutor {
                 if state.selection_anchor.is_none() {
                     state.cursor = pos;
                 }
-                if let Some(cell) = document_position_cell(document, state.cursor) {
-                    state.preferred_cell_col = Some(cell);
-                }
                 state.drag_endpoint = None;
                 state.selection_anchor = None;
                 state.selection_includes_cursor_cell = false;
+                state.unit_selection = None;
                 state.yank_flash = copy.map(|range| RowYankFlash {
                     range,
                     until: now + YANK_FLASH_DURATION,
@@ -1793,8 +1786,13 @@ impl DocumentViewExecutor {
                 }
                 (Status::Consumed, copy)
             }
-            _ => (Status::Ignored, None),
+            _ => return (Status::Ignored, None),
+        };
+        // Vertical motion and drag-endpoint restores start from this column.
+        if let Some(cell) = document_position_cell(document, state.cursor) {
+            state.preferred_cell_col = Some(cell);
         }
+        handled
     }
 }
 
@@ -1865,6 +1863,73 @@ fn atomic_object_bounds<D: DisplayDocument + ?Sized>(
             byte_col: text::cell_to_byte(&last_line, end_col),
         },
     ))
+}
+
+/// The `unit` around `position`: the atomic object or whitespace-delimited
+/// word there, or its soft-wrapped line. `None` on whitespace.
+fn unit_range_at<D: DisplayDocument + ?Sized>(
+    document: &mut D,
+    total_rows: RowIndex,
+    unit: SelectionUnit,
+    position: DocPosition,
+) -> Option<DocRange> {
+    match unit {
+        SelectionUnit::Word => {
+            if let Some((start, end)) = atomic_object_bounds(document, total_rows, position) {
+                return Some(DocRange { start, end });
+            }
+            let row = document_row_string(document, position.row)?;
+            let col = text::snap_grapheme(&row, position.byte_col.min(row.len()));
+            let (start, end) = text::big_word_range_at_transparent(&row, col, &[])?;
+            Some(DocRange {
+                start: DocPosition {
+                    row: position.row,
+                    byte_col: start,
+                },
+                end: DocPosition {
+                    row: position.row,
+                    byte_col: end,
+                },
+            })
+        }
+        SelectionUnit::Line => {
+            let (first, last) = document_copy_group_range(document, total_rows, position.row)?;
+            Some(DocRange {
+                start: DocPosition {
+                    row: first,
+                    byte_col: 0,
+                },
+                end: DocPosition {
+                    row: last,
+                    byte_col: document_row_string(document, last).map_or(0, |row| row.len()),
+                },
+            })
+        }
+    }
+}
+
+/// The anchor and cursor of `selection` dragged to `raw_pos`: the clicked
+/// unit, grown to the whole unit under the pointer once it leaves it.
+fn extend_unit_selection<D: DisplayDocument + ?Sized>(
+    document: &mut D,
+    total_rows: RowIndex,
+    selection: UnitSelection,
+    raw_pos: DocPosition,
+    pos: DocPosition,
+) -> (DocPosition, DocPosition) {
+    let DocRange { start, end } = selection.range;
+    let at = |p: &DocPosition| (p.row, p.byte_col);
+    if at(&raw_pos) < at(&start) {
+        let cursor = unit_range_at(document, total_rows, selection.unit, raw_pos)
+            .map_or(pos, |range| range.start);
+        (end, std::cmp::min_by_key(cursor, start, at))
+    } else if at(&raw_pos) >= at(&end) {
+        let cursor = unit_range_at(document, total_rows, selection.unit, raw_pos)
+            .map_or(pos, |range| range.end);
+        (start, std::cmp::max_by_key(cursor, end, at))
+    } else {
+        (start, end)
+    }
 }
 
 fn document_copy_group_range<D: DisplayDocument + ?Sized>(

@@ -238,6 +238,8 @@ struct TranscriptRecordState {
 struct KeptMarks {
     selection_anchor: Option<PositionMark>,
     drag_endpoint: Option<PositionMark>,
+    unit_start: Option<PositionMark>,
+    unit_end: Option<PositionMark>,
 }
 
 /// The record a window is chosen to hold, and whether the active window may
@@ -3631,13 +3633,30 @@ impl TranscriptDocument {
             self.follow_mark(lua, width, marks.selection_anchor, kept.selection_anchor);
         let (drag_endpoint, drag_kept) =
             self.follow_mark(lua, width, marks.drag_endpoint, kept.drag_endpoint);
+        let (unit_start, unit_start_kept) = self.follow_mark(
+            lua,
+            width,
+            marks.unit_range.map(|range| range.start),
+            kept.unit_start,
+        );
+        let (unit_end, unit_end_kept) = self.follow_mark(
+            lua,
+            width,
+            marks.unit_range.map(|range| range.end),
+            kept.unit_end,
+        );
         self.records.marks = KeptMarks {
             selection_anchor: selection_kept,
             drag_endpoint: drag_kept,
+            unit_start: unit_start_kept,
+            unit_end: unit_end_kept,
         };
         crate::smelt_edit::DocMarks {
             selection_anchor,
             drag_endpoint,
+            unit_range: unit_start
+                .zip(unit_end)
+                .map(|(start, end)| crate::smelt_edit::DocRange { start, end }),
         }
     }
 
@@ -10054,6 +10073,16 @@ mod tests {
                 row: before + 1,
                 byte_col: "drag".len(),
             }),
+            unit_range: Some(crate::smelt_edit::DocRange {
+                start: DocPosition {
+                    row: before,
+                    byte_col: 0,
+                },
+                end: DocPosition {
+                    row: before,
+                    byte_col: "selection".len(),
+                },
+            }),
         };
         assert_eq!(document.keep_marks(&lua, width, shown), shown);
 
@@ -10080,6 +10109,16 @@ mod tests {
                 drag_endpoint: Some(DocPosition {
                     row: after + 1,
                     byte_col: "drag".len(),
+                }),
+                unit_range: Some(crate::smelt_edit::DocRange {
+                    start: DocPosition {
+                        row: after,
+                        byte_col: 0,
+                    },
+                    end: DocPosition {
+                        row: after,
+                        byte_col: "selection".len(),
+                    },
                 }),
             }
         );

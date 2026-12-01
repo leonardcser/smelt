@@ -277,6 +277,102 @@ fn transcript_triple_click_event_pipeline_yanks_clicked_display_line() {
     );
 }
 
+/// Screen cell of byte `byte_offset` into the first rendered `needle` in
+/// the transcript.
+fn transcript_cell_of(app: &TestApp, needle: &str, byte_offset: usize) -> (u16, u16) {
+    let win = app.transcript_window();
+    let vp = win.viewport.expect("transcript viewport after render");
+    let local_scroll = win.local_visual_row(win.scroll_top()) as usize;
+    let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
+    let (line_idx, byte_col) = buf
+        .lines()
+        .iter()
+        .enumerate()
+        .find_map(|(idx, line)| line.find(needle).map(|col| (idx, col)))
+        .unwrap_or_else(|| panic!("{needle:?} rendered in {:?}", buf.lines()));
+    let line = buf.get_line(line_idx).expect("line");
+    let cell = smelt_buffer::text::byte_to_cell(line, byte_col + byte_offset) as u16;
+    let row = vp.rect.y + (line_idx - local_scroll) as u16;
+    let column = vp.rect.x + vp.gutter_width + win.gutter_pad_left + cell;
+    (row, column)
+}
+
+/// Double-clicks `(row, column)`, then drags the second press to `drag_to`
+/// before releasing, as a pointer that jitters or moves on does.
+fn double_click_and_drag(app: &mut TestApp, (row, column): (u16, u16), drag_to: (u16, u16)) {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let send = |app: &mut TestApp, kind, (row, column): (u16, u16)| {
+        app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+            kind,
+            row,
+            column,
+            modifiers: KeyModifiers::empty(),
+        })));
+        app.render_silent();
+    };
+    send(app, MouseEventKind::Down(MouseButton::Left), (row, column));
+    send(app, MouseEventKind::Up(MouseButton::Left), (row, column));
+    send(app, MouseEventKind::Down(MouseButton::Left), (row, column));
+    send(app, MouseEventKind::Drag(MouseButton::Left), drag_to);
+    send(app, MouseEventKind::Up(MouseButton::Left), drag_to);
+}
+
+fn running_tool_output_app() -> TestApp {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(60, 30);
+    app.start_turn(1);
+    let invocation_id = app.tool_started(
+        "shell",
+        "bash",
+        std::collections::HashMap::from([("command".into(), serde_json::json!("cargo test"))]),
+    );
+    for line in 0..4 {
+        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
+            invocation_id,
+            call_id: "shell".into(),
+            line: format!("output line {line} with several words"),
+        }));
+    }
+    app.render_silent();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    app
+}
+
+#[test]
+fn transcript_double_click_keeps_word_when_pointer_jitters() {
+    let mut app = running_tool_output_app();
+    let cell = transcript_cell_of(&app, "several", 2);
+
+    double_click_and_drag(&mut app, cell, cell);
+
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        "several"
+    );
+}
+
+#[test]
+fn transcript_double_click_drag_extends_by_whole_words() {
+    let mut app = running_tool_output_app();
+    let cell = transcript_cell_of(&app, "several", 2);
+    let forward = transcript_cell_of(&app, "words", 1);
+    let backward = transcript_cell_of(&app, "with several", 1);
+
+    double_click_and_drag(&mut app, cell, forward);
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        "several words"
+    );
+
+    app.clock.advance(std::time::Duration::from_secs(1));
+    double_click_and_drag(&mut app, cell, backward);
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        "with several"
+    );
+}
+
 #[test]
 fn decorative_copy_owner_does_not_exclude_adjacent_content() {
     let mut app = TestApp::builder().with_vim(false).build();
