@@ -102,6 +102,39 @@ impl<T> InlineLine<T> {
         joined_text_width(self.runs.iter().map(|run| run.text.as_str()))
     }
 
+    /// Width of the widest segment the wrapper keeps on one row: a word, an
+    /// unbreakable run, or a grapheme of preserved text, together with any
+    /// `AttachNext` runs that lead into it. Wrapping at this width or wider
+    /// never splits such a segment.
+    pub fn min_width(&self) -> usize {
+        let mut max_width = 0usize;
+        let mut attached = 0usize;
+        for run in &self.runs {
+            let text = run.text.as_str();
+            if text.is_empty() {
+                continue;
+            }
+            let mut segment = |width: usize| {
+                max_width = max_width.max(std::mem::take(&mut attached) + width);
+            };
+            match run.break_policy {
+                BreakPolicy::AttachNext => attached += text_width(text),
+                BreakPolicy::Unbreakable => segment(text_width(text)),
+                BreakPolicy::Normal | BreakPolicy::BreakOnSpaces => {
+                    for word in words(text) {
+                        segment(text_width(&text[word.text]));
+                    }
+                }
+                BreakPolicy::PreserveSpaces => {
+                    for (_, grapheme) in grapheme_indices(text) {
+                        segment(text_width(grapheme));
+                    }
+                }
+            }
+        }
+        max_width.max(attached)
+    }
+
     /// Wrap the concatenated plain text into byte ranges using the transcript
     /// output's word-boundary behavior. If a separating space does not fit at
     /// the end of a row, it is treated as the break point rather than emitted
@@ -325,34 +358,67 @@ impl<T: Clone> WrapState<T> {
     }
 }
 
+/// A word of a breakable run and the space grapheme that follows it, if any.
+struct Word {
+    text: Range<usize>,
+    space_end: usize,
+}
+
+impl Word {
+    fn has_space(&self) -> bool {
+        self.space_end > self.text.end
+    }
+}
+
+/// Words of `text` split at space graphemes, the break points of `Normal`
+/// and `BreakOnSpaces` runs.
+fn words(text: &str) -> impl Iterator<Item = Word> + '_ {
+    let mut offset = 0usize;
+    std::iter::from_fn(move || {
+        if offset >= text.len() {
+            return None;
+        }
+        let next_space = grapheme_indices(&text[offset..]).find(|(_, grapheme)| *grapheme == " ");
+        let word = match next_space {
+            Some((space, grapheme)) => Word {
+                text: offset..offset + space,
+                space_end: offset + space + grapheme.len(),
+            },
+            None => Word {
+                text: offset..text.len(),
+                space_end: text.len(),
+            },
+        };
+        offset = word.space_end;
+        Some(word)
+    })
+}
+
 fn append_normal_fragments<T: Clone>(
     run_index: usize,
     run: &InlineRun<T>,
     break_on_spaces: bool,
     state: &mut WrapState<T>,
 ) {
-    let mut offset = 0usize;
     let text = run.text.as_str();
-    while offset < text.len() {
-        let relative = &text[offset..];
-        let next_space = grapheme_indices(relative).find(|(_, grapheme)| *grapheme == " ");
-        let word_start = offset;
-        let word_end = next_space
-            .as_ref()
-            .map(|(space, _)| offset + space)
-            .unwrap_or(text.len());
-        let has_space = next_space.is_some();
-        let space_end = word_end + usize::from(has_space);
+    for word in words(text) {
+        let Range {
+            start: word_start,
+            end: word_end,
+        } = word.text;
+        let has_space = word.has_space();
+        let space_end = word.space_end;
         let segment_width = text_width(&text[word_start..space_end]);
         let word_width = text_width(&text[word_start..word_end]);
+        let attached_width = state.pending_width() + word_width;
 
         let word_overflows_current_row =
             state.col + state.pending_width() + segment_width > state.max_cells() && state.col > 0;
-        if word_overflows_current_row && word_width <= state.max_cells() {
+        if word_overflows_current_row && attached_width <= state.max_cells() {
             state.push_row();
         }
 
-        if word_width > state.max_cells() {
+        if state.col + attached_width > state.max_cells() {
             append_grapheme_fragments(run_index, run, word_start..word_end, state);
         } else {
             state.append_fragment(run_index, word_start..word_end, run);
@@ -373,7 +439,6 @@ fn append_normal_fragments<T: Clone>(
                 state.col += 1;
             }
         }
-        offset = space_end;
     }
 }
 
@@ -717,6 +782,40 @@ mod tests {
                 vec![String::from("lename")],
             ]
         );
+    }
+
+    #[test]
+    fn attach_next_prefix_never_pushes_word_past_row_width() {
+        let line = InlineLine::new(vec![
+            InlineRun::new("I ", (), BreakPolicy::AttachNext),
+            InlineRun::new("abcde", (), BreakPolicy::Normal),
+        ]);
+        assert_eq!(
+            texts(line.wrap_ranges(6)),
+            vec![
+                vec![String::from("I "), String::from("abcd")],
+                vec![String::from("e")],
+            ]
+        );
+    }
+
+    #[test]
+    fn min_width_keeps_attached_prefix_with_next_word() {
+        let line = InlineLine::new(vec![
+            InlineRun::new("ab ", (), BreakPolicy::Normal),
+            InlineRun::new("I ", (), BreakPolicy::AttachNext),
+            InlineRun::new("abcde fg", (), BreakPolicy::Normal),
+            InlineRun::new("x y z", (), BreakPolicy::Unbreakable),
+        ]);
+        assert_eq!(line.min_width(), 7);
+        for width in line.min_width()..12 {
+            assert!(
+                line.wrap_ranges(width)
+                    .iter()
+                    .all(|row| joined_text_width(row.iter().map(|run| run.text.as_str())) <= width),
+                "row overflows width {width}"
+            );
+        }
     }
 
     #[test]

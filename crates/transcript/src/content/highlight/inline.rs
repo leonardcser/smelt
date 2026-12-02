@@ -628,38 +628,23 @@ fn inline_visual_width(text: &str, options: &InlineOptions) -> usize {
     inline_spans_width(&parse_inline_spans_with_options(text, false, options))
 }
 
-fn max_word_width(text: &str) -> usize {
-    let mut max_width = 0usize;
-    let mut start = 0usize;
-    for (byte, grapheme) in smelt_buffer::cell_width::grapheme_indices(text) {
-        if grapheme == " " {
-            max_width = max_width.max(display_width(&text[start..byte]));
-            start = byte + grapheme.len();
-        }
-    }
-    max_width.max(display_width(&text[start..]))
-}
-
-/// Visual width of the longest unwrappable segment; used for minimum column widths.
+/// Visual width of the longest unwrappable segment; used for minimum column
+/// widths. Inline code counts as one segment so columns avoid splitting it.
 fn min_visual_width(text: &str, options: &InlineOptions) -> usize {
-    let line = InlineLine::new(
+    InlineLine::new(
         parse_inline_spans_with_options(text, false, options)
             .into_iter()
             .map(|span| {
-                let is_code = span.style.group == Some(intern("SmeltAccent"));
-                InlineRun::new(span.text, is_code, span.break_policy)
+                let policy = if span.style.code {
+                    BreakPolicy::Unbreakable
+                } else {
+                    span.break_policy
+                };
+                InlineRun::new(span.text, (), policy)
             })
             .collect(),
-    );
-    let mut max_w = 0usize;
-    for run in line.runs {
-        if run.meta {
-            max_w = max_w.max(display_width(&run.text));
-        } else {
-            max_w = max_w.max(max_word_width(&run.text));
-        }
-    }
-    max_w
+    )
+    .min_width()
 }
 
 #[cfg(test)]
@@ -695,6 +680,9 @@ pub struct InlineStyle {
     pub dim: bool,
     pub underline: bool,
     pub crossedout: bool,
+    /// Text of an inline code span. Layout keeps it on one row when the
+    /// available width allows.
+    pub code: bool,
     /// Theme group for the span; `None` for plain text.
     pub group: Option<HlGroup>,
 }
@@ -1221,16 +1209,23 @@ fn lower_inline_event(
         }
         Event::Code(text) => {
             let text = text.as_ref();
+            let code = InlineStyle {
+                code: true,
+                ..*styles.last().unwrap()
+            };
             let code_style = InlineStyle {
                 group: Some(intern("SmeltAccent")),
-                ..*styles.last().unwrap()
+                ..code
             };
             if let Some(action) = link_action {
                 push_inline_span_meta(out, text, code_style, SpanMeta::action(action.clone()));
                 return;
             }
             if let Some(icon) = inline_file_icon(text, &options.file_icons) {
-                let mut icon_style = code_style;
+                let mut icon_style = InlineStyle {
+                    code: false,
+                    ..code_style
+                };
                 if let Some(group) = icon.group {
                     icon_style.group = Some(group);
                 }
@@ -1247,7 +1242,7 @@ fn lower_inline_event(
                 push_inline_span_meta(
                     out,
                     text,
-                    file_reference_style(*styles.last().unwrap()),
+                    file_reference_style(code),
                     SpanMeta::action(SpanAction::OpenFile {
                         path: file.path,
                         line: file.line,
@@ -1255,12 +1250,7 @@ fn lower_inline_event(
                     }),
                 );
             } else if let Some(action) = url_action(text) {
-                push_inline_span_meta(
-                    out,
-                    text,
-                    link_style(*styles.last().unwrap()),
-                    SpanMeta::action(action),
-                );
+                push_inline_span_meta(out, text, link_style(code), SpanMeta::action(action));
             } else {
                 push_inline_span(out, text, code_style);
             }
@@ -2446,6 +2436,50 @@ mod tests {
             inline_visual_width("`main.rs`", &options) + 4,
             top_width,
             "table border width should include the file icon: {file_row:?}"
+        );
+    }
+
+    #[test]
+    fn table_min_width_keeps_icon_and_spaced_file_path_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("my notes.md"), "").unwrap();
+        let options = file_icon_options(true, Some(dir.path().to_path_buf()));
+
+        assert_eq!(
+            min_visual_width("see `my notes.md`", &options),
+            inline_visual_width("`my notes.md`", &options),
+        );
+        assert_eq!(min_visual_width("`a b c` x", &InlineOptions::default()), 5);
+    }
+
+    #[test]
+    fn shrunk_markdown_table_keeps_file_icon_rows_aligned() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("suite")).unwrap();
+        for name in ["limits.py", "provider.py"] {
+            std::fs::write(dir.path().join("suite").join(name), "").unwrap();
+        }
+        let options = file_icon_options(true, Some(dir.path().to_path_buf()));
+        let long_change = "word ".repeat(30);
+        let rows = vec![
+            vec!["File".to_string(), "Change".to_string()],
+            vec!["`suite/limits.py`".to_string(), long_change.clone()],
+            vec!["`suite/provider.py`".to_string(), long_change],
+        ];
+
+        let block = render_test(60, |out| {
+            render_markdown_table_with_options(out, &rows, &[], 60, false, None, "", &options);
+        });
+        let widths: Vec<usize> = block
+            .lines
+            .iter()
+            .map(|line| display_width(&line.text))
+            .collect();
+
+        assert!(
+            widths.iter().all(|&width| width == widths[0]),
+            "every table row should match the border width: {:#?}",
+            block.lines.iter().map(|l| &l.text).collect::<Vec<_>>()
         );
     }
 
