@@ -96,12 +96,12 @@ pub use row::{
 };
 pub use vim::VimMode;
 pub use window::{
-    clamp_scroll, materialized_row_range, scroll_to_show, BlockMotion, CursorScreenRowSelection,
-    CursorShape, DocumentCommand, DocumentCopy, DocumentKeyResult, DocumentTextObject,
-    DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState, DrawContext, EventCtx,
-    Gutters, MouseCtx, PadPrefix, RowHighlight, RowHighlightMode, RowHighlightRows,
-    RowHighlightWidth, RowYankFlash, ScrollTo, ScrollbarState, SplitConfig, VerticalScroll,
-    ViewportMetrics, Window, WindowSurface, WindowViewport,
+    clamp_scroll, materialized_row_range, scroll_to_show, tail_scroll_top, BlockMotion,
+    CursorScreenRowSelection, CursorShape, DocumentCommand, DocumentCopy, DocumentKeyResult,
+    DocumentTextObject, DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState,
+    DrawContext, EventCtx, Gutters, MouseCtx, PadPrefix, RowHighlight, RowHighlightMode,
+    RowHighlightRows, RowHighlightWidth, RowYankFlash, ScrollPolicy, ScrollTo, ScrollbarState,
+    SplitConfig, VerticalScroll, ViewportMetrics, Window, WindowSurface, WindowViewport,
 };
 
 /// Byte offsets of hard `\n` line breaks in `text`.
@@ -2893,7 +2893,9 @@ impl Ui {
             }
             let scrollbar = if win.config.gutters.scrollbar && rect.width > 0 {
                 let bar_col = rect.x + rect.width.saturating_sub(1);
-                window::ScrollbarState::new(bar_col, total_rows, viewport_height).map(|mut bar| {
+                let max_scroll_top = win.max_scroll_top(total_rows, viewport_height);
+                window::ScrollbarState::new(bar_col, total_rows, viewport_height).map(|bar| {
+                    let mut bar = bar.with_max_scroll_top(max_scroll_top);
                     bar.set_drag_fraction(drag_fraction);
                     bar
                 })
@@ -3841,9 +3843,8 @@ impl Ui {
                 (Some(buf), Some(win)) => win.scroll_row_total(buf),
                 _ => 0,
             };
-            let max_scroll = total_rows.saturating_sub(viewport_rows as RowIndex);
             if let Some(w) = self.wins.get_mut(&id) {
-                w.resolve_tail_scroll(max_scroll);
+                w.resolve_tail_scroll(window::tail_scroll_top(total_rows, viewport_rows));
             }
         }
     }

@@ -169,8 +169,11 @@ function M.open(opts)
       surface = "readonly_text", vim_enabled = true, hide_cursor = true, cursor_line = true,
       scrollbar = true, pad_left = 1, pad_right = 1,
     })
+    -- Scrolling past the end lets every file, the last one too, start at
+    -- the top of the preview.
     v.preview, v.preview_buf = window(name .. ".preview", {
       surface = "readonly_text", vim_enabled = true, scrollbar = true, pad_left = 1, pad_right = 1,
+      scroll_past_end = true,
     })
     if name ~= "status" then
       v.info, v.info_buf = window(name .. ".commit", { surface = "readonly_text", pad_left = 1, scrollbar = true })

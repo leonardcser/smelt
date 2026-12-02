@@ -524,7 +524,7 @@ impl TuiApp {
             mut vim_mode,
             mut scroll_top,
             mut scroll_left,
-            following_tail,
+            scroll,
             viewport_cols,
             cursor,
         ) = {
@@ -540,7 +540,7 @@ impl TuiApp {
                 win.vim_mode(),
                 win.scroll_top(),
                 win.scroll_left,
-                win.is_following_tail(),
+                win.scroll_policy(),
                 win.viewport
                     .map(|viewport| viewport.content_width)
                     .unwrap_or(0),
@@ -606,7 +606,7 @@ impl TuiApp {
                     "document_state_cursor_before": trace_doc_position_json(state.cursor),
                     "document_state_cursor_anchor_before": format!("{:?}", cursor_anchor),
                     "materialized_before": trace_materialized_rows_json(state.materialized),
-                    "following_tail_before": following_tail,
+                    "following_tail_before": scroll.following_tail,
                 }),
             );
         }
@@ -730,7 +730,7 @@ impl TuiApp {
                 &mut scroll_left,
                 viewport_rows,
                 viewport_cols,
-                following_tail,
+                scroll,
                 now,
             )
         })?;

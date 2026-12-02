@@ -272,11 +272,28 @@ pub struct ViewportMetrics {
 }
 
 impl ViewportMetrics {
+    /// Metrics of a viewport that scrolls until the last row is at its bottom.
     pub fn new(scroll_top: RowIndex, total_rows: RowIndex, viewport_rows: u16) -> Self {
         let viewport_rows = viewport_rows.max(1);
-        let max_scroll = total_rows.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = tail_scroll_top(total_rows, viewport_rows);
+        Self::with_max_scroll(scroll_top, total_rows, viewport_rows, max_scroll)
+    }
+
+    /// Metrics of a viewport that scrolls until `max_scroll`. The thumb
+    /// track spans every row the viewport can show, blank rows past the end
+    /// included.
+    pub fn with_max_scroll(
+        scroll_top: RowIndex,
+        total_rows: RowIndex,
+        viewport_rows: u16,
+        max_scroll: RowIndex,
+    ) -> Self {
+        let viewport_rows = viewport_rows.max(1);
         let scroll_top = scroll_top.min(max_scroll);
-        let thumb_size = Self::thumb_size_for(total_rows, viewport_rows);
+        let thumb_size = Self::thumb_size_for(
+            max_scroll.saturating_add(viewport_rows as RowIndex),
+            viewport_rows,
+        );
         let max_thumb_top = viewport_rows.saturating_sub(thumb_size);
         let thumb_top = Self::thumb_top_for_scroll(scroll_top, max_scroll, max_thumb_top);
         let scroll_pct = Self::scroll_pct(scroll_top, max_scroll);
@@ -348,6 +365,9 @@ pub struct ScrollbarState {
     pub col: u16,
     pub total_rows: RowIndex,
     pub viewport_rows: u16,
+    /// The largest `scroll_top`; past the bottom when the window scrolls
+    /// past the end.
+    max_scroll_top: RowIndex,
     display_scroll_top: Option<RowIndex>,
     drag_fraction: Option<(u64, u64)>,
 }
@@ -358,13 +378,26 @@ impl ScrollbarState {
             col,
             total_rows,
             viewport_rows,
+            max_scroll_top: tail_scroll_top(total_rows, viewport_rows),
             display_scroll_top: None,
             drag_fraction: None,
         })
     }
 
+    /// Map the thumb track onto a viewport that scrolls until
+    /// `max_scroll_top`, which may lie past the last row.
+    pub fn with_max_scroll_top(mut self, max_scroll_top: RowIndex) -> Self {
+        self.max_scroll_top = max_scroll_top;
+        self
+    }
+
     pub fn metrics(&self, scroll_top: RowIndex) -> ViewportMetrics {
-        ViewportMetrics::new(scroll_top, self.total_rows, self.viewport_rows)
+        ViewportMetrics::with_max_scroll(
+            scroll_top,
+            self.total_rows,
+            self.viewport_rows,
+            self.max_scroll_top,
+        )
     }
 
     /// Metrics of the thumb as painted. A drag pointer owns the thumb, so row
@@ -450,7 +483,37 @@ impl WindowViewport {
 }
 
 pub fn clamp_scroll(scroll_top: RowIndex, total_rows: RowIndex, viewport_rows: u16) -> RowIndex {
-    scroll_top.min(total_rows.saturating_sub(viewport_rows as RowIndex))
+    scroll_top.min(tail_scroll_top(total_rows, viewport_rows))
+}
+
+/// The `scroll_top` that puts the last of `total_rows` at the bottom of a
+/// viewport `viewport_rows` tall: where tail-follow and jumps to the bottom
+/// rest.
+pub fn tail_scroll_top(total_rows: RowIndex, viewport_rows: u16) -> RowIndex {
+    total_rows.saturating_sub(viewport_rows as RowIndex)
+}
+
+/// How a window's viewport scrolls vertically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollPolicy {
+    /// The viewport stays at the tail as rows arrive.
+    pub following_tail: bool,
+    /// An overflowing document scrolls until its last row is at the top of
+    /// the viewport, not only at the bottom.
+    pub past_end: bool,
+}
+
+impl ScrollPolicy {
+    /// The largest `scroll_top` of `total_rows` in a viewport
+    /// `viewport_rows` tall.
+    pub fn max_scroll_top(self, total_rows: RowIndex, viewport_rows: u16) -> RowIndex {
+        let tail = tail_scroll_top(total_rows, viewport_rows);
+        if self.past_end && tail > 0 {
+            total_rows - 1
+        } else {
+            tail
+        }
+    }
 }
 
 pub fn scroll_to_show(scroll_top: RowIndex, target: RowIndex, viewport_rows: u16) -> RowIndex {
@@ -750,6 +813,9 @@ pub struct Window {
     pub gutter: Option<Arc<dyn GutterProvider>>,
     /// Whether long lines wrap to the window's content width on render.
     pub wrap: bool,
+    /// See [`ScrollPolicy::past_end`]. Tail-follow and jumps to the bottom
+    /// still put the last row at the bottom.
+    pub scroll_past_end: bool,
     /// For editable wrapped inputs, reserve an empty visual row when a row ends
     /// exactly at the right edge so the caret has a visible end-of-line cell.
     /// Display-only wrapped panes leave this off to avoid synthetic blank rows.
@@ -843,6 +909,7 @@ impl Window {
             // Direct callers (host code, tests) default to no-wrap; the Lua API
             // overrides this to `true` so end-user content panes wrap by default.
             wrap: false,
+            scroll_past_end: false,
             wrap_cursor_padding: false,
             layout: WrappedLayout::default(),
             layout_key: None,
@@ -1047,11 +1114,11 @@ impl Window {
         self.wrap = false;
         let source = Arc::clone(native.view.source());
         let snapshot = source.snapshot();
-        let max_top = snapshot.total_rows.saturating_sub(u64::from(height));
         let top = if follow_tail {
-            max_top
+            tail_scroll_top(snapshot.total_rows, height)
         } else {
-            self.scroll_top().min(max_top)
+            self.scroll_top()
+                .min(self.max_scroll_top(snapshot.total_rows, height))
         };
         let viewport = smelt_buffer::document::DocumentViewport {
             rows: top..top.saturating_add(u64::from(height)),
@@ -1811,13 +1878,21 @@ impl Window {
         }
     }
 
-    pub fn max_scroll(&self, buf: &Buffer, viewport_rows: u16) -> RowIndex {
-        self.scroll_row_total(buf)
-            .saturating_sub(viewport_rows as RowIndex)
+    pub fn scroll_policy(&self) -> ScrollPolicy {
+        ScrollPolicy {
+            following_tail: self.is_following_tail(),
+            past_end: self.scroll_past_end,
+        }
+    }
+
+    /// The largest `scroll_top` of `total_rows` in this window.
+    pub fn max_scroll_top(&self, total_rows: RowIndex, viewport_rows: u16) -> RowIndex {
+        self.scroll_policy()
+            .max_scroll_top(total_rows, viewport_rows)
     }
 
     pub fn is_at_tail(&self, buf: &Buffer, viewport_rows: u16) -> bool {
-        self.scroll_top >= self.max_scroll(buf, viewport_rows)
+        self.scroll_top >= tail_scroll_top(self.scroll_row_total(buf), viewport_rows)
     }
 
     pub fn is_following_tail(&self) -> bool {
@@ -2863,7 +2938,7 @@ impl Window {
             self.follow_tail();
             return;
         }
-        let max_scroll = total.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = tail_scroll_top(total, viewport_rows);
         if self.selection_anchor().is_some() {
             self.set_scroll(max_scroll, buf);
             self.pin_current_scroll();
@@ -2918,15 +2993,15 @@ impl Window {
         }
     }
 
-    /// Clamp `scroll_top` to the valid range `[0, total_rows - viewport_rows]`
-    /// and stamp the scroll anchor. Returns `max_scroll`.
+    /// Clamp `scroll_top` to the valid range `[0, max_scroll_top]` and stamp
+    /// the scroll anchor. Returns `max_scroll_top`.
     fn clamp_scroll_top(
         &mut self,
         total_rows: RowIndex,
         viewport_rows: u16,
         buf: &Buffer,
     ) -> RowIndex {
-        let max_scroll = total_rows.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = self.max_scroll_top(total_rows, viewport_rows);
         if self.scroll_top > max_scroll {
             self.set_scroll(max_scroll, buf);
         }
@@ -3422,7 +3497,7 @@ impl Window {
             ScrollTo::Bottom => viewport_rows as RowIndex - 1,
         };
         let want = self.absolute_cursor_row().saturating_sub(above);
-        let max_scroll = total_rows.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = self.max_scroll_top(total_rows, viewport_rows);
         self.set_scroll(want.min(max_scroll), buf);
         self.update_tail_state(buf, viewport_rows);
     }
@@ -3477,7 +3552,7 @@ impl Window {
         if total == 0 {
             return false;
         }
-        let max_scroll = total.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = self.max_scroll_top(total, viewport_rows);
         let cur_scroll = self.scroll_top.min(max_scroll);
         let new_scroll = add_signed_row(cur_scroll, delta).min(max_scroll);
         if new_scroll == self.scroll_top {
@@ -3575,7 +3650,7 @@ impl Window {
         if total_visual == 0 || viewport_rows == 0 {
             return;
         }
-        let max_scroll = total_visual.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = self.max_scroll_top(total_visual, viewport_rows);
         let cur_scroll = self.scroll_top.min(max_scroll);
         let new_scroll = new_scroll_top.min(max_scroll);
         let screen_row =
@@ -3621,7 +3696,7 @@ impl Window {
         if total_visual == 0 || viewport_rows == 0 {
             return;
         }
-        let max_scroll = total_visual.saturating_sub(viewport_rows as RowIndex);
+        let max_scroll = self.max_scroll_top(total_visual, viewport_rows);
         let new_scroll = scroll_top.min(max_scroll);
         // List selection belongs to the item, not its screen position. Text
         // surfaces retain screen-relative Vim panning, except during mouse selection.
@@ -5211,6 +5286,34 @@ mod tests {
         w.text_state_mut().cursor_row = 7;
         w.keep_cursor_visible(&buf, 8, 4, 0);
         assert_eq!(w.scroll_top, 4);
+    }
+
+    #[test]
+    fn scroll_past_end_scrolls_overflowing_content_until_last_row_is_top() {
+        let mut w = make_win();
+        let buf = make_buf(sample_rows(20));
+        w.scroll_to_preserving_cursor_screen_row(100, &buf, 5);
+        assert_eq!(w.scroll_top(), 15);
+
+        w.scroll_past_end = true;
+        w.scroll_to_preserving_cursor_screen_row(100, &buf, 5);
+        assert_eq!(w.scroll_top(), 19);
+        assert!(w.is_at_tail(&buf, 5));
+
+        let short = make_buf(sample_rows(3));
+        w.scroll_to_preserving_cursor_screen_row(100, &short, 5);
+        assert_eq!(w.scroll_top(), 0);
+    }
+
+    #[test]
+    fn scrollbar_track_spans_scroll_past_end() {
+        let bar = ScrollbarState::new(0, 100, 10)
+            .expect("overflowing scrollbar")
+            .with_max_scroll_top(99);
+        let metrics = bar.metrics(0);
+        assert_eq!(metrics.scroll_from_thumb_top(metrics.max_thumb_top), 99);
+        assert_eq!(bar.metrics(99).thumb_top, metrics.max_thumb_top);
+        assert!(bar.metrics(90).thumb_top < metrics.max_thumb_top);
     }
 
     #[test]

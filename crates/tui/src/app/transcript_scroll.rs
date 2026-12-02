@@ -46,10 +46,10 @@ impl TuiApp {
             .viewport
             .map(|viewport| viewport.rect.height)
             .unwrap_or(0);
-        let max = total.saturating_sub(RowIndex::from(viewport));
+        let max = window.max_scroll_top(total, viewport);
         let top = window.scroll_top().min(max);
         let overflow = total > RowIndex::from(viewport);
-        let numeric_at_bottom = top >= max;
+        let numeric_at_bottom = top >= crate::smelt_edit::tail_scroll_top(total, viewport);
         let semantic_needs_tail_repin = window_id == crate::app::TRANSCRIPT_WIN
             && self.conversation.transcript().needs_tail_repin();
         let needs_tail_repin = overflow && (semantic_needs_tail_repin || !numeric_at_bottom);

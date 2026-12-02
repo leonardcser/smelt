@@ -1218,7 +1218,7 @@ impl Window {
         let mut vim_mode = self.vim_mode();
         let mut scroll_top = self.scroll_top;
         let mut scroll_left = self.scroll_left;
-        let following_tail = self.is_following_tail();
+        let scroll = self.scroll_policy();
         let viewport_cols = self.viewport.map(|v| v.content_width).unwrap_or(0);
         let copy = DocumentViewExecutor::execute(
             &mut state,
@@ -1229,7 +1229,7 @@ impl Window {
             &mut scroll_left,
             viewport_rows,
             viewport_cols,
-            following_tail,
+            scroll,
             now,
         );
         *self.document_view_state_mut() = state;
@@ -1268,7 +1268,7 @@ impl DocumentViewExecutor {
         scroll_left: &mut u16,
         viewport_rows: u16,
         viewport_cols: u16,
-        following_tail: bool,
+        scroll: ScrollPolicy,
         now: Instant,
     ) -> Option<DocRange> {
         state.set_marks(document.keep_marks(state.marks()));
@@ -1281,7 +1281,7 @@ impl DocumentViewExecutor {
             scroll_left,
             viewport_rows,
             viewport_cols,
-            following_tail,
+            scroll,
             now,
         );
         state.set_marks(document.keep_marks(state.marks()));
@@ -1298,7 +1298,7 @@ impl DocumentViewExecutor {
         scroll_left: &mut u16,
         viewport_rows: u16,
         viewport_cols: u16,
-        following_tail: bool,
+        scroll: ScrollPolicy,
         now: Instant,
     ) -> Option<DocRange> {
         if !state.active {
@@ -1340,9 +1340,10 @@ impl DocumentViewExecutor {
                 move_document_cursor_to_row_preserving_cell(document, state, &mut next, row);
             }
             DocumentCommand::ScrollRows(delta) => {
-                let max_scroll = total_rows.saturating_sub(viewport_rows as RowIndex);
-                let cur_scroll = if following_tail && *scroll_top != max_scroll {
-                    max_scroll
+                let tail_scroll = tail_scroll_top(total_rows, viewport_rows);
+                let max_scroll = scroll.max_scroll_top(total_rows, viewport_rows);
+                let cur_scroll = if scroll.following_tail && *scroll_top != tail_scroll {
+                    tail_scroll
                 } else {
                     *scroll_top
                 };
@@ -1541,8 +1542,10 @@ impl DocumentViewExecutor {
                     ScrollTo::Center => viewport_rows as RowIndex / 2,
                     ScrollTo::Bottom => (viewport_rows as RowIndex).saturating_sub(1),
                 };
-                let max_scroll = total_rows.saturating_sub(viewport_rows as RowIndex);
-                *scroll_top = current.row.saturating_sub(above).min(max_scroll);
+                *scroll_top = current
+                    .row
+                    .saturating_sub(above)
+                    .min(scroll.max_scroll_top(total_rows, viewport_rows));
             }
             DocumentCommand::PanColumns(delta) => {
                 *scroll_left =
@@ -2406,7 +2409,7 @@ mod tests {
             &mut scroll_left,
             viewport_rows,
             80,
-            false,
+            ScrollPolicy::default(),
             Instant::now(),
         );
         (state.cursor, scroll_top)
@@ -2485,7 +2488,7 @@ mod tests {
             &mut scroll_left,
             viewport_rows,
             80,
-            false,
+            ScrollPolicy::default(),
             Instant::now(),
         )
     }
@@ -3195,7 +3198,7 @@ mod tests {
             &mut scroll_left,
             5,
             80,
-            false,
+            ScrollPolicy::default(),
             Instant::now(),
         );
 
