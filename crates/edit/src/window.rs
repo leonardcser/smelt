@@ -912,6 +912,28 @@ impl Window {
         }
     }
 
+    /// The buffer this window shows once no native document is attached.
+    pub(crate) fn backing_buf(&self) -> BufId {
+        match &self.document {
+            DocumentBinding::Native(native) => native.backing.buf,
+            _ => self.buf,
+        }
+    }
+
+    /// Show `buf` from its start, returning the buffer it replaces. The caller
+    /// detaches any document first.
+    pub(crate) fn replace_buf(&mut self, buf: BufId) -> BufId {
+        let previous = std::mem::replace(&mut self.buf, buf);
+        self.reset_cursor();
+        self.clear_selection_anchor();
+        self.search_ranges.clear();
+        self.scroll_anchor = None;
+        self.layout_key = None;
+        self.pin_scroll(0);
+        self.scroll_left = 0;
+        previous
+    }
+
     /// Buffer resources retained by this window, including a temporarily hidden
     /// backing buffer while a native document is attached.
     pub(crate) fn retained_buffers(&self) -> impl Iterator<Item = BufId> {

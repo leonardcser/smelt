@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 pub enum LuaWinEvent {
     /// Window was created.
     Open,
-    /// Window was closed.
+    /// Window was closed. Runs once, after the window is gone.
     Close,
     /// Window gained focus.
     #[lua(rename = "focus")]
@@ -1041,7 +1041,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     static NEW_DOC: OnceLock<String> = OnceLock::new();
     let new_doc = NEW_DOC.get_or_init(|| {
         format!(
-            "Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival; omitted from a module body, a stable per-(plugin, declaration-index) name is auto-assigned. `opts.surface = \"editable_text\"|\"readonly_text\"|\"selectable_text\"|\"inert\"|\"list\"|\"list_inert\"` sets the leaf interaction role. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = \"input\"` (`opts.placeholder?`) marks the window as a single-line text input; `opts.kind = \"list\"` (`opts.initial_cursor?`) marks it as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope(\"list\", actions)` replaces them. `opts.scrollbar` reserves the rightmost column for an overflow scrollbar (default `{}`); pass `false` on 1-row pills / dialog chrome to reclaim that cell. `opts.pad_left` / `opts.pad_right` inset the content. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding (see `Win:configure`). `Win:configure(opts)` changes these later.",
+            "Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival: while a window of that name is open, the call returns it, now showing `buf`, and keeps its view when `buf` is the buffer it already shows. Omitted from a module body, a stable per-(plugin, declaration-index) name is auto-assigned. `opts.surface = \"editable_text\"|\"readonly_text\"|\"selectable_text\"|\"inert\"|\"list\"|\"list_inert\"` sets the leaf interaction role. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = \"input\"` (`opts.placeholder?`) marks the window as a single-line text input; `opts.kind = \"list\"` (`opts.initial_cursor?`) marks it as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope(\"list\", actions)` replaces them. `opts.scrollbar` reserves the rightmost column for an overflow scrollbar (default `{}`); pass `false` on 1-row pills / dialog chrome to reclaim that cell. `opts.pad_left` / `opts.pad_right` inset the content. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding (see `Win:configure`). `Win:configure(opts)` changes these later.",
             crate::smelt_edit::Gutters::default().scrollbar
         )
     });
@@ -1138,7 +1138,10 @@ impl WindowOptions {
         crate::lua::try_with_ui_host(|host| {
             if let Some(name) = &name {
                 if let Some(existing) = host.with_ui(|ui| ui.touch_named_win(name)) {
-                    host.with_ui(|ui| self.apply(ui, existing));
+                    host.with_ui(|ui| {
+                        ui.win_set_buf(existing, buf);
+                        self.apply(ui, existing);
+                    });
                     return Some(existing);
                 }
             }

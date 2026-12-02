@@ -467,23 +467,20 @@ impl TuiApp {
             return GlobalLuaKeymapRoute::Dispatch;
         }
 
-        if self.app_focus == crate::app::AppFocus::Prompt
-            && self.ui.focused_overlay().is_none()
+        if self.focused_pane() == Some(crate::app::AppFocus::Prompt)
             && self.prompt_escape_owned_by_vim()
         {
             return GlobalLuaKeymapRoute::ObservePrefix;
         }
 
-        if self.prompt_escape_owned_by_vim()
-            || matches!(
-                self.focused_vim_mode(),
-                Some(
-                    crate::smelt_edit::VimMode::Insert
-                        | crate::smelt_edit::VimMode::Visual
-                        | crate::smelt_edit::VimMode::VisualLine
-                )
+        if matches!(
+            self.focused_vim_mode(),
+            Some(
+                crate::smelt_edit::VimMode::Insert
+                    | crate::smelt_edit::VimMode::Visual
+                    | crate::smelt_edit::VimMode::VisualLine
             )
-        {
+        ) {
             return GlobalLuaKeymapRoute::Skip;
         }
 
@@ -1041,7 +1038,7 @@ impl TuiApp {
     fn handle_notification_key(&mut self, key: KeyEvent) -> Option<EventOutcome> {
         let sticky = self.overlays.notification_is_sticky()?;
         if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
-            if matches!(self.app_focus, crate::app::AppFocus::Prompt)
+            if self.focused_pane() == Some(crate::app::AppFocus::Prompt)
                 && self.prompt_escape_owned_by_vim()
             {
                 return None;
@@ -1354,8 +1351,21 @@ impl TuiApp {
                               payload: &crate::smelt_edit::Payload| {
             lua.queue_invocation(handle, win, payload);
         };
-        self.ui
-            .try_dismiss_modal_for_chord(k.code, k.modifiers, &mut lua_invoke)
+        let Some(owner) = self
+            .ui
+            .dismiss_modal_for_chord(k.code, k.modifiers, &mut lua_invoke)
+        else {
+            return Status::Ignored;
+        };
+        // Dismiss handlers run while the overlay is still open; one still
+        // open afterwards closes with all its windows and callbacks.
+        self.flush_lua_callbacks();
+        if let crate::smelt_edit::ModalOwner::Overlay(overlay) = owner {
+            if self.ui.overlay(overlay).is_some() {
+                self.close_overlay(overlay);
+            }
+        }
+        Status::Consumed
     }
 
     /// Run the focused leaf's keymap for `k`.

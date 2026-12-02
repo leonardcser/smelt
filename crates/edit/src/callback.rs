@@ -42,6 +42,8 @@ impl KeyBind {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum WinEvent {
     Open,
+    /// The window was removed. Lua handlers run once afterwards, from the
+    /// host's callback drain, and are then released.
     Close,
     FocusGained,
     FocusLost,
@@ -222,6 +224,9 @@ pub(crate) struct Callbacks {
     /// Native keymap scopes of windows, whose actions the host implements.
     /// They sit under the window's own scope frame.
     base_scopes: HashMap<WinId, &'static str>,
+    /// Lua `Close` handlers of removed windows, each to run once and then
+    /// be released by the host.
+    closed: Vec<(WinId, LuaHandle)>,
 }
 
 impl Callbacks {
@@ -288,7 +293,9 @@ impl Callbacks {
             .is_some_and(|callbacks| !callbacks.is_empty())
     }
 
-    /// Remove every binding for `win`. Returns Lua handle IDs for caller cleanup.
+    /// Remove every binding for `win`. Returns Lua handle IDs for caller
+    /// cleanup, except its Lua `Close` handlers, which wait in
+    /// [`Self::take_closed`] to run once first.
     #[must_use]
     pub(crate) fn clear_all(&mut self, win: WinId) -> Vec<u64> {
         let mut lua_ids = Vec::new();
@@ -296,8 +303,15 @@ impl Callbacks {
             lua_ids.extend(table.into_values().filter_map(|cb| cb.lua_id()));
         }
         if let Some(events) = self.events.remove(&win) {
-            for cbs in events.into_values() {
-                lua_ids.extend(cbs.into_iter().filter_map(|cb| cb.lua_id()));
+            for (event, cbs) in events {
+                for cb in cbs {
+                    match cb {
+                        Callback::Lua(handle) if event == WinEvent::Close => {
+                            self.closed.push((win, handle));
+                        }
+                        cb => lua_ids.extend(cb.lua_id()),
+                    }
+                }
             }
         }
         if let Some(cb) = self.key_fallback.remove(&win) {
@@ -331,7 +345,17 @@ impl Callbacks {
             .retain(|_, callback| matches!(callback, Callback::Rust(_)));
         // Scope frames hold Lua callbacks only; native scopes stay.
         callbacks.scopes.clear();
+        callbacks.closed.clear();
         callbacks
+    }
+
+    /// Take the Lua `Close` handlers of windows removed since the last call.
+    pub(crate) fn take_closed(&mut self) -> Vec<(WinId, LuaHandle)> {
+        std::mem::take(&mut self.closed)
+    }
+
+    pub(crate) fn has_closed(&self) -> bool {
+        !self.closed.is_empty()
     }
 
     /// Merge callbacks owned by the Rust UI into a committed candidate.

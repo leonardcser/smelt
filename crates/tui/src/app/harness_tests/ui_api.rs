@@ -891,3 +891,68 @@ fn style_merge_preserves_references_false_values_and_inputs() {
     )
     .expect("compose styles without freezing theme references");
 }
+
+/// A window's `close` handler runs once after the window is gone, however it
+/// closes: its own `close`, its overlay closing, or a dialog closing.
+#[test]
+fn close_handlers_run_once_after_the_window_is_removed() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        _G.closed = {}
+        local function watched(label)
+          local win = smelt.win.new(smelt.buf.new({ readonly = true }), { surface = "readonly_text" })
+          win:on("close", function()
+            closed[#closed + 1] = label .. (win:content_width() == nil and ":gone" or ":open")
+          end)
+          return win
+        end
+        local leaf = watched("leaf")
+        smelt.overlay.new({ layout = smelt.ui.layout.leaf(leaf), modal = false })
+        leaf:close()
+        local first, second = watched("first"), watched("second")
+        _G.pair = smelt.overlay.new({ layout = smelt.ui.layout.vbox({
+          { smelt.ui.layout.leaf(first), height = 1 },
+          { smelt.ui.layout.leaf(second), height = 1 },
+        }), modal = false })
+        pair:close()
+        _G.viewer = smelt.dialog.viewer({ title = "viewer", text = "read only" })
+        viewer.win:on("close", function() closed[#closed + 1] = "dialog" end)
+        "#
+    ));
+    app.settle_lua();
+    app.press(KeyCode::Char('q'));
+    app.settle_lua();
+    let closed = app
+        .eval_lua::<String>("return table.concat(closed, ',')")
+        .unwrap();
+    assert_eq!(closed, "leaf:gone,first:gone,second:gone,dialog");
+}
+
+/// Reopening a named window returns it showing the new buffer; the same
+/// buffer keeps its view.
+#[test]
+fn named_window_reuse_shows_the_buffer_it_is_given() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local first = smelt.buf.new()
+        first:lines({ "one", "two", "three" })
+        _G.win = smelt.win.new(first, { name = "test.reuse" })
+        smelt.overlay.new({ layout = smelt.ui.layout.leaf(win), modal = false })
+        win:cursor(2)
+        _G.same = smelt.win.new(first, { name = "test.reuse" })
+        _G.kept_row = same:cursor()
+        _G.second = smelt.buf.new()
+        second:lines({ "fresh" })
+        _G.again = smelt.win.new(second, { name = "test.reuse" })
+        "#
+    ));
+    assert!(app
+        .eval_lua::<bool>("return same == win and again == win")
+        .unwrap());
+    assert_eq!(app.eval_lua::<i64>("return kept_row").unwrap(), 2);
+    assert!(app
+        .eval_lua::<bool>("return again:buf() == second and again:cursor() == 0")
+        .unwrap());
+}

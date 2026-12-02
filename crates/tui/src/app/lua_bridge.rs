@@ -175,7 +175,7 @@ impl TuiApp {
             None => {
                 let editable = match self.ui.focused_window() {
                     Some(win) => win.surface().is_editable_text(),
-                    None => self.app_focus == crate::app::AppFocus::Prompt,
+                    None => self.focused_pane() == Some(crate::app::AppFocus::Prompt),
                 };
                 if editable {
                     "i"
@@ -194,11 +194,11 @@ impl TuiApp {
                 return Some(win.vim_mode());
             }
         }
-        match self.app_focus {
-            crate::app::AppFocus::Content if self.transcript_win().vim_enabled() => {
+        match self.focused_pane() {
+            Some(crate::app::AppFocus::Content) if self.transcript_win().vim_enabled() => {
                 Some(self.transcript_win().vim_mode())
             }
-            crate::app::AppFocus::Prompt if self.prompt.vim_enabled(self.prompt_win()) => {
+            Some(crate::app::AppFocus::Prompt) if self.prompt.vim_enabled(self.prompt_win()) => {
                 Some(self.prompt.vim_mode(self.prompt_win()))
             }
             _ => None,
@@ -325,6 +325,7 @@ impl TuiApp {
     /// Whether a budgeted pump left signals, callbacks, commands or task resumes queued.
     pub(crate) fn has_queued_lua_work(&self) -> bool {
         self.core.signals.has_pending()
+            || self.ui.has_closed_handlers()
             || self.lua.shared().has_pending_callbacks()
             || self.lua.shared().has_pending_commands()
             || self.lua.core_shared().has_pending_task_events()
@@ -385,27 +386,38 @@ impl TuiApp {
     pub(crate) fn drain_lua_invocations(&mut self) {
         let work = self.lua.shared().begin_work();
         for _ in 0..crate::lua::LUA_WORK_BATCH {
+            // A callback may remove windows; their close handlers run next.
+            for (win, handle) in self.ui.take_closed_handlers() {
+                self.invoke_lua_callback(handle, win, &crate::smelt_edit::Payload::None);
+                self.lua.remove_callback(handle.0);
+            }
             if !self.lua.shared().has_pending_callbacks() || !self.lua.shared().claim_work() {
                 break;
             }
             let Some(inv) = self.lua.pop_invocation() else {
                 break;
             };
-            let Some((func, payload)) =
-                self.lua
-                    .prepare_invocation(inv.handle, inv.win, &inv.payload)
-            else {
-                continue;
-            };
-            let lua = self.lua.execution();
-            crate::lua::scope_app(self, move || {
-                let _perf = smelt_perf::perf::begin("lua:event_cb");
-                if let Err(error) = func.call::<()>(payload) {
-                    lua.record_error(format!("callback `{}`: {error}", inv.handle.0));
-                }
-            });
+            self.invoke_lua_callback(inv.handle, inv.win, &inv.payload);
         }
         self.finish_lua_work(&work);
+    }
+
+    fn invoke_lua_callback(
+        &mut self,
+        handle: crate::smelt_edit::LuaHandle,
+        win: crate::smelt_edit::WinId,
+        payload: &crate::smelt_edit::Payload,
+    ) {
+        let Some((func, payload)) = self.lua.prepare_invocation(handle, win, payload) else {
+            return;
+        };
+        let lua = self.lua.execution();
+        crate::lua::scope_app(self, move || {
+            let _perf = smelt_perf::perf::begin("lua:event_cb");
+            if let Err(error) = func.call::<()>(payload) {
+                lua.record_error(format!("callback `{}`: {error}", handle.0));
+            }
+        });
     }
 
     /// Resume Lua tasks that are waiting on a wakeup. A frame painted first

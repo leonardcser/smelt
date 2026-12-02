@@ -1364,9 +1364,19 @@ function M.open(opts)
 
   -- ── keys ─────────────────────────────────────────────────────────────
 
+  -- Every view reads the same repository: the shown list reloads now, the
+  -- other lists when next shown, and the status in the background.
   local function refresh()
-    local v = view()
-    if v.name == "status" then load_status() else reload_list(v) end
+    for _, name in ipairs({ "branch", "history" }) do
+      local v = views[name]
+      if name == current then
+        reload_list(v)
+      else
+        stop(v)
+        v.loaded = false
+      end
+    end
+    load_status()
   end
 
   local function dismissing(fn)

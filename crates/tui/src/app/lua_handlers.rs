@@ -551,6 +551,8 @@ impl TuiApp {
             );
             while self.close_active_modal() {}
         }
+        // Close handlers belong to the retiring generation, so they run now.
+        self.flush_lua_callbacks();
         let lua = self.lua.execution();
         let flush_error = crate::lua::scope_app(self, move || lua.flush_persistent_state());
         if let Some(error) = flush_error {

@@ -107,21 +107,7 @@ fn open_fixture(app: &mut TestApp, lines: usize) {
 
 #[tokio::test]
 async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main() {
-    let dir = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-    };
-    git(&["init", "-qb", "main"]);
-    git(&["config", "user.name", "review tester"]);
-    git(&["config", "user.email", "test@example.invalid"]);
-    std::fs::write(dir.path().join("file.rs"), "base\n").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-qm", "initial version"]);
+    let (dir, _) = committed_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(140, 40);
     app.type_text("/diff --branch");
@@ -152,6 +138,70 @@ async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main
     let frame = app.render_to_frame().text();
     assert!(frame.contains("Up to date with main"), "{frame}");
     assert!(!frame.contains("initial version"), "{frame}");
+}
+
+/// With the prompt in Vim Insert mode, Esc still closes the viewer through
+/// its own binding, and the next viewer switches tabs and loads its lists.
+#[tokio::test]
+async fn esc_from_vim_insert_prompt_closes_the_viewer_for_a_clean_reopen() {
+    let (dir, _) = committed_repo();
+    let mut app = TestApp::builder()
+        .with_cwd(dir.path())
+        .with_vim(true)
+        .build();
+    app.set_terminal_size(140, 40);
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("Working tree clean")
+    })
+    .await;
+    app.press(KeyCode::Esc);
+    paint_diff(&mut app);
+    assert!(diff_closed(&app), "{}", app.render_to_frame().text());
+
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("Working tree clean")
+    })
+    .await;
+    app.press(KeyCode::Tab);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame()
+            .text()
+            .contains("Up to date with main")
+    })
+    .await;
+}
+
+/// A refresh reloads every view: History shows a commit made outside the
+/// viewer after Status was refreshed.
+#[tokio::test]
+async fn refresh_reloads_lists_loaded_before_it() {
+    let (dir, git) = committed_repo();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(140, 40);
+    app.type_text("/diff --history");
+    app.press(KeyCode::Enter);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("initial version")
+    })
+    .await;
+    app.press(KeyCode::Tab);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("Working tree clean")
+    })
+    .await;
+
+    std::fs::write(dir.path().join("file.rs"), "changed\n").unwrap();
+    git(&["commit", "-qam", "outside work"]);
+    app.type_char('r');
+    app.press_mod(KeyCode::BackTab, KeyModifiers::SHIFT);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("outside work")
+    })
+    .await;
 }
 
 /// `/diff -- PATH` shows only changes there and names the paths in the
@@ -197,21 +247,7 @@ async fn diff_paths_limit_the_view_and_conflicting_views_are_errors() {
 /// `/diff main..feature` reviews a branch that is not checked out.
 #[tokio::test]
 async fn diff_range_reviews_a_branch_against_a_base_without_checkout() {
-    let dir = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-    };
-    git(&["init", "-qb", "main"]);
-    git(&["config", "user.name", "review tester"]);
-    git(&["config", "user.email", "test@example.invalid"]);
-    std::fs::write(dir.path().join("file.rs"), "base\n").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-qm", "initial version"]);
+    let (dir, git) = committed_repo();
     git(&["switch", "-qc", "feature"]);
     std::fs::write(dir.path().join("file.rs"), "feature\n").unwrap();
     git(&["commit", "-qam", "feature work"]);
@@ -4386,6 +4422,32 @@ fn diff_discard_question_ends_when_the_cursor_moves() {
     app.type_char('y');
     drive_lua_tasks(&mut app);
     assert!(app.run_lua("assert(_G.discarded == 0)"));
+}
+
+/// A repository on `main` with one commit, "initial version", and a clean
+/// working tree.
+fn committed_repo() -> (tempfile::TempDir, impl Fn(&[&str])) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let git = move |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["config", "user.name", "review tester"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(dir.path().join("file.rs"), "base\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial version"]);
+    (dir, git)
 }
 
 /// A repository whose `file.rs` has two changes far enough apart to show as

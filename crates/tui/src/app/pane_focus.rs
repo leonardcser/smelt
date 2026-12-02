@@ -22,6 +22,17 @@ impl TuiApp {
         true
     }
 
+    /// The primary pane the user is driving, or `None` while another window,
+    /// such as an overlay, a dialog or a side split, holds focus.
+    pub(crate) fn focused_pane(&self) -> Option<crate::app::AppFocus> {
+        match self.ui.focus() {
+            None => Some(self.app_focus),
+            Some(crate::app::PROMPT_WIN) => Some(crate::app::AppFocus::Prompt),
+            Some(crate::app::TRANSCRIPT_WIN) => Some(crate::app::AppFocus::Content),
+            Some(_) => None,
+        }
+    }
+
     pub(crate) fn handle_pane_chord(&mut self, ev: &Event) -> Option<EventOutcome> {
         use crossterm::event::KeyModifiers as M;
         let Event::Key(k) = ev else { return None };

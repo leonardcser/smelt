@@ -1093,6 +1093,26 @@ impl Ui {
         }
     }
 
+    /// Show `buf` in window `id`. A window already backed by `buf` keeps its
+    /// document and view. Otherwise its document is detached, the view starts
+    /// at the top of `buf`, and the previous buffer is released once no window
+    /// retains it. Returns `false` when the window or buffer does not exist.
+    pub fn win_set_buf(&mut self, id: WinId, buf: BufId) -> bool {
+        if !self.bufs.contains_key(&buf) {
+            return false;
+        }
+        let Some(win) = self.wins.get(&id) else {
+            return false;
+        };
+        if win.backing_buf() == buf {
+            return true;
+        }
+        self.set_window_host_document(id, None);
+        let previous = self.wins.get_mut(&id).unwrap().replace_buf(buf);
+        self.release_buf(previous);
+        true
+    }
+
     fn is_native_scratch(&self, id: BufId) -> bool {
         self.wins
             .values()
@@ -2125,6 +2145,17 @@ impl Ui {
     }
 
     // ── Callbacks ────────────────────────────────────────────────────
+
+    /// Take the Lua `Close` handlers of windows removed since the last call,
+    /// each with its window. The host runs each once, then releases it.
+    pub fn take_closed_handlers(&mut self) -> Vec<(WinId, LuaHandle)> {
+        self.callbacks.take_closed()
+    }
+
+    /// Whether removed windows have Lua `Close` handlers still to run.
+    pub fn has_closed_handlers(&self) -> bool {
+        self.callbacks.has_closed()
+    }
 
     /// Bind a key to a callback. Returns the displaced callback, if any.
     #[must_use]
@@ -3209,7 +3240,8 @@ impl Ui {
         }
     }
 
-    /// Route a terminal event. Key: fires keymaps; bare Esc/Ctrl-C on a modal dismisses it.
+    /// Route a terminal event. Key: fires keymaps; the host's key cascade
+    /// dismisses modals with [`Ui::dismiss_modal_for_chord`].
     /// Resize: updates terminal size. Mouse: owns scrollbar drag and chrome drag; absorbs
     /// wheel on focused overlays. Clicks outside a modal pass through to the host so
     /// drag-select on background splits still works - the host is expected to skip
@@ -3224,10 +3256,7 @@ impl Ui {
                 if let Status::Consumed = self.dispatch_key(code, modifiers, lua_invoke) {
                     return Status::Consumed;
                 }
-                if let Status::Consumed = self.dispatch_key_fallback(code, modifiers, lua_invoke) {
-                    return Status::Consumed;
-                }
-                self.try_dismiss_modal_for_chord(code, modifiers, lua_invoke)
+                self.dispatch_key_fallback(code, modifiers, lua_invoke)
             }
             Event::Resize(w, h) => {
                 self.set_terminal_size(w, h);
@@ -3752,42 +3781,33 @@ impl Ui {
         self.run_focused_callback(Payload::Key { code, mods }, lua_invoke, take, restore)
     }
 
-    /// Final tier of the key cascade: dismiss the active modal on a bare
-    /// `Esc` or `Ctrl-C`. Returns `Status::Consumed` only when a modal was
-    /// actually dismissed. Caller runs this AFTER specific keymaps, global
-    /// Lua keymaps, leaf fallback, and any overlay-viewer handler - the
-    /// modal should close only when no one else claimed the chord.
-    pub fn try_dismiss_modal_for_chord(
+    /// Final tier of the key cascade: fire `Dismiss` on the active modal's
+    /// root for a bare `Esc` or `Ctrl-C`, and return the dismissed modal's
+    /// owner. Caller runs this AFTER specific keymaps, global Lua keymaps,
+    /// leaf fallback, and any overlay-viewer handler - the modal should close
+    /// only when no one else claimed the chord.
+    ///
+    /// Root dialogs close through their Lua lifecycle callback. A floating
+    /// overlay still open once its `Dismiss` handlers have run closes as a
+    /// whole: the caller runs any queued handlers first, then closes it with
+    /// [`Ui::overlay_close_tree`].
+    pub fn dismiss_modal_for_chord(
         &mut self,
         code: crossterm::event::KeyCode,
         mods: crossterm::event::KeyModifiers,
         lua_invoke: &mut LuaInvoke,
-    ) -> Status {
+    ) -> Option<ModalOwner> {
         let is_dismiss_chord = matches!(code, crossterm::event::KeyCode::Esc)
             && mods == crossterm::event::KeyModifiers::NONE
             || matches!(code, crossterm::event::KeyCode::Char('c'))
                 && mods == crossterm::event::KeyModifiers::CONTROL;
         if !is_dismiss_chord {
-            return Status::Ignored;
+            return None;
         }
-        let Some(modal_id) = self.active_modal() else {
-            return Status::Ignored;
-        };
-        let Some(modal) = self.modal(modal_id).cloned() else {
-            return Status::Ignored;
-        };
-        let Some(root) = modal.leaves.first().copied() else {
-            return Status::Ignored;
-        };
+        let modal = self.modal(self.active_modal()?)?.clone();
+        let root = modal.leaves.first().copied()?;
         self.fire_win_event(root, WinEvent::Dismiss, Payload::None, lua_invoke);
-        // Floating overlays retain their historical close-on-unhandled-dismiss
-        // behavior. Root dialogs close through their Lua lifecycle callback.
-        if let ModalOwner::Overlay(overlay) = modal.owner {
-            if self.modal_for_overlay(overlay).is_some() {
-                let _ = self.overlay_close(overlay);
-            }
-        }
-        Status::Consumed
+        Some(modal.owner)
     }
 
     /// Whether `win`'s tail-follow should fire this frame: tail mode is active,
@@ -6651,115 +6671,38 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_event_esc_with_modifiers_does_not_dismiss_modal() {
+    fn dismiss_chord_fires_dismiss_once_on_the_modal_root() {
+        // dialog.lua registers one `dismiss` handler on the root leaf, so a
+        // multi-leaf modal must fire it once, not once per leaf.
+        use crossterm::event::{KeyCode, KeyModifiers};
         let mut ui = make_ui();
-        let id = ui.overlay_open(modal_overlay_with_leaves(WinId(50), WinId(51), WinId(52)));
-        // Esc + Shift falls through to normal dispatch - built-in
-        // dismiss is bare Esc only.
-        let _ = dispatch_key(
-            &mut ui,
-            crossterm::event::KeyCode::Esc,
-            crossterm::event::KeyModifiers::SHIFT,
-        );
-        assert_eq!(ui.active_modal_overlay(), Some(id));
-    }
-
-    #[test]
-    fn modal_esc_fires_dismiss_once_on_overlay_root() {
-        // Multi-panel overlay: dialog.lua registers
-        // `on_event("dismiss", …)` on the dialog's root WinId (the
-        // first leaf in declaration order, returned from `_open`).
-        // Esc must fire Dismiss exactly once on the root - not
-        // once per leaf - so dialog.lua's single handler runs once
-        // and the parked task resumes once. Non-root leaves with
-        // their own Dismiss callbacks are addressed via root
-        // redirect inside `fire_win_event`.
-        let mut ui = make_ui();
-        let a = WinId(60);
-        let b = WinId(61);
-        let c = WinId(62);
-        let id = ui.overlay_open(modal_overlay_with_leaves(a, b, c));
+        let root = WinId(60);
+        let id = ui.overlay_open(modal_overlay_with_leaves(root, WinId(61), WinId(62)));
         let count = std::sync::Arc::new(std::sync::Mutex::new(0u32));
-        // Only the root (a) gets a callback - like dialog.lua does.
         let count_cb = count.clone();
         ui.win_on_event(
-            a,
+            root,
             WinEvent::Dismiss,
             Callback::Rust(Box::new(move |_| {
                 *count_cb.lock().unwrap() += 1;
                 CallbackResult::Consumed
             })),
         );
-        let result = dispatch_key(
-            &mut ui,
-            crossterm::event::KeyCode::Esc,
-            crossterm::event::KeyModifiers::NONE,
-        );
-        assert_eq!(result, Status::Consumed);
-        assert_eq!(*count.lock().unwrap(), 1);
-        assert!(ui.overlay(id).is_none());
-    }
+        let dismiss =
+            |ui: &mut Ui, code, mods| ui.dismiss_modal_for_chord(code, mods, &mut |_, _, _| {});
 
-    #[test]
-    fn modal_ctrl_c_fires_dismiss_once_on_overlay_root() {
-        let mut ui = make_ui();
-        let a = WinId(60);
-        let b = WinId(61);
-        let c = WinId(62);
-        let id = ui.overlay_open(modal_overlay_with_leaves(a, b, c));
-        let count = std::sync::Arc::new(std::sync::Mutex::new(0u32));
-        let count_cb = count.clone();
-        ui.win_on_event(
-            a,
-            WinEvent::Dismiss,
-            Callback::Rust(Box::new(move |_| {
-                *count_cb.lock().unwrap() += 1;
-                CallbackResult::Consumed
-            })),
-        );
-        let result = dispatch_key(
-            &mut ui,
-            crossterm::event::KeyCode::Char('c'),
-            crossterm::event::KeyModifiers::CONTROL,
-        );
-        assert_eq!(result, Status::Consumed);
-        assert_eq!(*count.lock().unwrap(), 1);
-        assert!(ui.overlay(id).is_none());
-    }
+        assert!(dismiss(&mut ui, KeyCode::Esc, KeyModifiers::SHIFT).is_none());
+        assert!(dismiss(&mut ui, KeyCode::Char('c'), KeyModifiers::NONE).is_none());
+        assert_eq!(*count.lock().unwrap(), 0);
 
-    #[test]
-    fn modal_esc_consumed_by_focused_leaf_does_not_dismiss() {
-        // Esc chain: the focused window gets first dibs. If its
-        // keymap consumes Esc, the modal stays open.
-        let mut ui = make_ui();
-        let a = WinId(60);
-        let b = WinId(61);
-        let id = ui.overlay_open(modal_overlay_with_leaves(a, b, WinId(62)));
-        ui.set_focus(a);
-
-        let esc_consumed = std::sync::Arc::new(std::sync::Mutex::new(false));
-        let esc_cb = esc_consumed.clone();
-        let cb: Callback = Callback::Rust(Box::new(move |_| {
-            *esc_cb.lock().unwrap() = true;
-            CallbackResult::Consumed
-        }));
-        let _ = ui.win_set_keymap(
-            a,
-            KeyBind::new(
-                crossterm::event::KeyCode::Esc,
-                crossterm::event::KeyModifiers::NONE,
-            ),
-            cb,
-        );
-
-        let result = dispatch_key(
-            &mut ui,
-            crossterm::event::KeyCode::Esc,
-            crossterm::event::KeyModifiers::NONE,
-        );
-        assert_eq!(result, Status::Consumed);
-        assert!(*esc_consumed.lock().unwrap());
-        // Modal stays open because the leaf consumed Esc.
+        for (code, mods) in [
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(dismiss(&mut ui, code, mods), Some(ModalOwner::Overlay(id)));
+        }
+        assert_eq!(*count.lock().unwrap(), 2);
+        // Closing is the host's choice once handlers have run.
         assert!(ui.overlay(id).is_some());
     }
 

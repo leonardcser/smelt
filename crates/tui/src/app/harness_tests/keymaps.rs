@@ -282,3 +282,63 @@ fn lists_navigate_through_the_list_scope() {
     app.press(KeyCode::Enter);
     assert_eq!(count(&mut app, "picked"), 1);
 }
+
+/// Esc that no binding claims dismisses a modal overlay: its dismiss handler
+/// runs while the overlay is open, then the overlay closes with its windows,
+/// so a named window opens fresh on the next overlay.
+#[test]
+fn unclaimed_esc_closes_a_modal_overlay_with_its_windows() {
+    let mut app = TestApp::builder().build();
+    let open = r#"
+        _G.body = smelt.win.new(smelt.buf.new({ readonly = true }),
+          { name = "test.dismiss.body", surface = "readonly_text" })
+        body:on("dismiss", function()
+          _G.dismissed_open = (_G.dismissed_open or 0) + (body:content_width() and 1 or 0)
+        end)
+        smelt.overlay.new({ layout = smelt.ui.layout.leaf(body), modal = true })
+        body:focus()
+    "#;
+    assert!(app.run_lua(open));
+    app.render_silent();
+    let first = app.ui_probe().named_win("test.dismiss.body").unwrap();
+
+    app.press(KeyCode::Esc);
+    assert_eq!(count(&mut app, "dismissed_open"), 1);
+    assert!(app.state().active_modal.is_none());
+    assert!(app.ui_probe().named_win("test.dismiss.body").is_none());
+    assert!(app.ui_probe().win(first).is_none());
+
+    assert!(app.run_lua(open));
+    let second = app.ui_probe().named_win("test.dismiss.body").unwrap();
+    assert_ne!(second, first);
+}
+
+/// The prompt's Vim Insert mode owns Esc only while the prompt has focus; a
+/// focused overlay's scope keeps its Esc binding.
+#[test]
+fn overlay_scope_esc_wins_over_a_vim_insert_prompt() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.type_text("draft");
+    assert!(app.run_lua(
+        r#"
+        smelt.keymap.scope("test.esc", {
+          actions = { back = "Step back" },
+          keys = { { "", "<Esc>", "back" } },
+        })
+        local win = smelt.win.new(smelt.buf.new({ readonly = true }), { surface = "readonly_text" })
+        smelt.overlay.new({
+          layout = smelt.ui.layout.leaf(win),
+          modal = true,
+          scope = "test.esc",
+          actions = { back = function() _G.backs = (_G.backs or 0) + 1 end },
+        })
+        win:focus()
+        "#
+    ));
+    app.press(KeyCode::Esc);
+    assert_eq!(count(&mut app, "backs"), 1);
+    assert!(
+        app.state().active_modal.is_some(),
+        "the binding handled Esc"
+    );
+}
