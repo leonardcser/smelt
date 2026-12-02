@@ -2963,6 +2963,7 @@ dependencies = [
  "smelt-transcript",
  "smelt-view",
  "smelt-worktree",
+ "strsim",
  "tempfile",
  "tokio",
  "tokio-util",
