@@ -2136,11 +2136,17 @@ impl TuiApp {
         let prompt_history = History::load(smelt_store::Store::new(env.state_dir()));
         let prompt_inputs =
             prompt_inputs.unwrap_or_else(|| crate::prompt_inputs::PromptInputs::for_runtime(&env));
+        let frontend = lua.core_shared().frontend();
+        debug_assert_eq!(
+            frontend,
+            FrontendKind::Tui,
+            "TuiApp needs a TUI Lua runtime"
+        );
         let mut core = smelt_core::Core::new(
             runtime_state,
             startup_overrides,
             engine,
-            FrontendKind::Tui,
+            frontend,
             clock,
             env,
         );

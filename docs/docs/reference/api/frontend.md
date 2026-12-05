@@ -17,7 +17,7 @@ Query which frontend is active (TUI vs headless).
 fun(): boolean
 ```
 
-Return `true` when the frontend supports interactive prompts (a TTY user is present). Defaults to `true` when no host is installed.
+Return `true` when the frontend supports interactive prompts (a TTY user is present). Valid from the first line of `init.lua`.
 
 ## `smelt.frontend.kind`
 
@@ -25,5 +25,5 @@ Return `true` when the frontend supports interactive prompts (a TTY user is pres
 fun(): string
 ```
 
-Return the active frontend kind (e.g. `"tui"` or `"headless"`). Falls back to `"tui"` when no host is installed.
+Return the active frontend kind (`"tui"` or `"headless"`). Valid from the first line of `init.lua`.
 

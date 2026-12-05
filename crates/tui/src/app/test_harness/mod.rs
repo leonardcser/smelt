@@ -495,6 +495,7 @@ impl TestAppBuilder {
         ));
         let mut lua = crate::lua::LuaRuntime::new_for_runtime(
             &env,
+            smelt_core::FrontendKind::Tui,
             Some(lua_config_dir),
             self.lua_runtime_override,
             Some(cwd.clone()),

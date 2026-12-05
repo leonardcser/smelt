@@ -702,11 +702,16 @@ impl LuaRuntime {
 
     pub fn new_for_runtime(
         env: &engine::env::RuntimeEnv,
+        frontend: smelt_core::FrontendKind,
         config_dir: Option<std::path::PathBuf>,
         runtime_override: Option<std::path::PathBuf>,
         project_cwd: Option<std::path::PathBuf>,
     ) -> Self {
-        let shared = Arc::new(LuaShared::default());
+        let shared = Arc::new(LuaShared::with_core(Arc::new(
+            smelt_core::lua::LuaShared::with_host_services(
+                smelt_core::lua::LuaHostServices::for_frontend(frontend),
+            ),
+        )));
         let core = smelt_core::lua::LuaRuntime::with_shared_for_runtime(
             shared.core_arc(),
             env,
@@ -1689,7 +1694,13 @@ mod tests {
             cwd.clone(),
             std::num::NonZeroUsize::new(1).unwrap(),
         ));
-        let mut runtime = LuaRuntime::new_for_runtime(&env, None, None, Some(cwd.clone()));
+        let mut runtime = LuaRuntime::new_for_runtime(
+            &env,
+            smelt_core::FrontendKind::Headless,
+            None,
+            None,
+            Some(cwd.clone()),
+        );
         runtime.load_host_bootstrap();
         runtime.load_host_autoload();
         assert!(

@@ -420,15 +420,19 @@ impl LuaRuntime {
         Self::with_host_bootstrap(shared, LuaLoadPaths::from_process())
     }
 
-    /// Build a launch runtime with host APIs and no evaluated bootstrap chunks.
+    /// Build a launch runtime for `frontend` with host APIs and no evaluated
+    /// bootstrap chunks.
     pub fn new_for_runtime(
         env: &engine::env::RuntimeEnv,
+        frontend: crate::FrontendKind,
         config_dir: Option<PathBuf>,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
         #[allow(clippy::arc_with_non_send_sync)]
-        let shared = Arc::new(LuaShared::default());
+        let shared = Arc::new(LuaShared::with_host_services(
+            crate::lua::LuaHostServices::for_frontend(frontend),
+        ));
         Self::with_shared_for_runtime(shared, env, config_dir, runtime_override, project_cwd)
     }
 
@@ -4572,6 +4576,23 @@ mod tests {
         sink.resolve_json(1, serde_json::Value::Null);
 
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn frontend_kind_is_fixed_at_launch_and_survives_reload() {
+        let env = engine::env::RuntimeEnv::snapshot();
+        let rt = LuaRuntime::new_for_runtime(&env, crate::FrontendKind::Headless, None, None, None);
+
+        let (kind, interactive): (String, bool) = rt
+            .lua
+            .load("return smelt.frontend.kind(), smelt.frontend.is_interactive()")
+            .eval()
+            .unwrap();
+
+        assert_eq!(kind, "headless");
+        assert!(!interactive);
+        let reloaded = LuaShared::with_host_services(rt.shared().host_services());
+        assert_eq!(reloaded.frontend(), crate::FrontendKind::Headless);
     }
 
     #[test]

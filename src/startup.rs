@@ -1,10 +1,16 @@
 use crate::Args;
 use protocol::{AgentMode, ReasoningEffort};
 
-pub fn prepare_launch<I, S>(
-    args: I,
-    mut cwd: std::path::PathBuf,
-) -> (std::path::PathBuf, Result<Option<String>, String>)
+/// What startup learns from argv before Lua or clap runs.
+pub struct Launch {
+    pub cwd: std::path::PathBuf,
+    /// The `--prompt-file` contents. Read errors surface after the full CLI parse.
+    pub initial_message: Result<Option<String>, String>,
+    /// The frontend that will host the Lua runtime, fixed before any config loads.
+    pub frontend: smelt_core::FrontendKind,
+}
+
+pub fn prepare_launch<I, S>(args: I, mut cwd: std::path::PathBuf) -> Launch
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
@@ -27,7 +33,15 @@ where
             enter_startup_worktree(&mut cwd, requested, bootstrap.worktree_root.as_deref());
         }
     }
-    (cwd, prompt)
+    Launch {
+        cwd,
+        initial_message: prompt,
+        frontend: if bootstrap.headless {
+            smelt_core::FrontendKind::Headless
+        } else {
+            smelt_core::FrontendKind::Tui
+        },
+    }
 }
 
 fn enter_startup_cwd(cwd: &mut std::path::PathBuf, dir: &std::path::Path) {
@@ -126,6 +140,7 @@ struct BootstrapArgs {
     worktree: Option<String>,
     worktree_root: Option<String>,
     prompt_file: Option<std::path::PathBuf>,
+    headless: bool,
 }
 
 fn scan_bootstrap_args<I, S>(args: I) -> BootstrapArgs
@@ -137,6 +152,7 @@ where
     let mut worktree = None;
     let mut worktree_root = None;
     let mut prompt_file = None;
+    let mut headless = false;
     let mut after_separator = false;
     let mut iter = args.into_iter().map(Into::into).skip(1).peekable();
     while let Some(arg) = iter.next() {
@@ -149,6 +165,10 @@ where
             continue;
         }
         if after_separator {
+            continue;
+        }
+        if s == "--headless" {
+            headless = true;
             continue;
         }
         if s == "--prompt-file" {
@@ -218,6 +238,7 @@ where
         worktree,
         worktree_root,
         prompt_file,
+        headless,
     }
 }
 
@@ -496,6 +517,21 @@ mod tests {
             resolved.startup_overrides.settings.get("fast_mode"),
             Some(&smelt_core::config::SettingValue::Bool(true))
         );
+    }
+
+    #[test]
+    fn bootstrap_args_detect_headless_like_clap() {
+        for argv in [
+            &["smelt", "--headless", "hi"][..],
+            &["smelt", "hi", "--headless"],
+            &["smelt", "-C", "/tmp", "--headless", "hi"],
+            &["smelt", "--headless", "--", "--headless"],
+            &["smelt", "--", "--headless"],
+            &["smelt", "hi"],
+        ] {
+            let args = Args::try_parse_from(clap_args(argv.iter().copied())).unwrap();
+            assert_eq!(bootstrap(argv).headless, args.headless, "{argv:?}");
+        }
     }
 
     #[test]

@@ -88,7 +88,7 @@ pub fn register_host_api(
     diff::register(lua, smelt, shared)?;
     events::register(lua, smelt, shared)?;
     files::register(lua, smelt, shared)?;
-    frontend::register(lua, smelt)?;
+    frontend::register(lua, smelt, shared)?;
     fs::register(lua, smelt, shared)?;
     fuzzy::register(lua, smelt)?;
     grep::register(lua, smelt, shared)?;

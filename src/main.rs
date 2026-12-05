@@ -736,10 +736,15 @@ async fn async_main() {
     // We do the early run BEFORE detecting the `auth` subcommand
     // because clap can't know about Lua flags until early has fired.
     let lua_early_startup = smelt_perf::perf::begin("startup:lua_early");
-    let (mut cwd, initial_message) = startup::prepare_launch(std::env::args_os(), env.cwd());
+    let startup::Launch {
+        mut cwd,
+        initial_message,
+        frontend,
+    } = startup::prepare_launch(std::env::args_os(), env.cwd());
     env.set_cwd(cwd.clone());
     let mut lua_runtime = smelt_core::lua::LuaRuntime::new_for_runtime(
         &env,
+        frontend,
         None,
         std::env::var_os("SMELT_RUNTIME_DIR").map(std::path::PathBuf::from),
         Some(cwd.clone()),
@@ -825,6 +830,11 @@ async fn async_main() {
         eprintln!("error: --headless requires a message argument or --prompt-file");
         std::process::exit(1);
     }
+    debug_assert_eq!(
+        frontend == smelt_core::FrontendKind::Headless,
+        args.headless,
+        "argv pre-scan and clap disagree on --headless"
+    );
     // A Lua subcommand such as `smelt diff` runs its plugin's UI without an
     // agent session: nothing to resume, set up, persist or publish.
     let agent_session = lua_command.is_none();
@@ -1113,7 +1123,7 @@ async fn async_main() {
             runtime,
             startup_overrides,
             engine_handle,
-            smelt_core::FrontendKind::Headless,
+            lua_runtime.shared().frontend(),
             Arc::clone(&clock),
             Arc::clone(&env),
         );

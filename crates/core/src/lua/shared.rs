@@ -322,6 +322,9 @@ pub struct LuaShared {
     runtime_home: Mutex<PathBuf>,
     /// Runtime-owned project cwd used by candidate and committed generations.
     project_cwd: Mutex<PathBuf>,
+    /// Frontend that hosts this runtime. Fixed when the launcher builds the
+    /// runtime, so `smelt.frontend` is correct before any config loads.
+    frontend: crate::FrontendKind,
     /// Current boot phase. Phase-sensitive APIs use this to gate their
     /// behavior (refuse-when-late or warn-when-late). Defaults to `Early`;
     /// the runtime promotes it to `Init` before autoload and `Running` once
@@ -390,6 +393,7 @@ pub struct LuaHostServices {
     pub next_callback_id: Arc<AtomicU64>,
     clock: Arc<Mutex<Arc<dyn engine::clock::Clock>>>,
     lua_handle_ledger: Arc<LuaHandleLedger>,
+    frontend: crate::FrontendKind,
 }
 
 impl Default for LuaHostServices {
@@ -401,6 +405,17 @@ impl Default for LuaHostServices {
             next_callback_id: Arc::new(AtomicU64::new(1)),
             clock: Arc::new(Mutex::new(Arc::new(engine::clock::RealClock))),
             lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
+            frontend: crate::FrontendKind::Tui,
+        }
+    }
+}
+
+impl LuaHostServices {
+    /// Fresh services for a runtime hosted by `frontend`.
+    pub fn for_frontend(frontend: crate::FrontendKind) -> Self {
+        Self {
+            frontend,
+            ..Self::default()
         }
     }
 }
@@ -467,6 +482,7 @@ impl Default for LuaShared {
             staged_logs: Mutex::new(Vec::new()),
             runtime_home: Mutex::new(PathBuf::new()),
             project_cwd: Mutex::new(PathBuf::new()),
+            frontend: crate::FrontendKind::Tui,
             phase: AtomicU8::new(Phase::Early as u8),
             generation_id: AtomicU64::new(0),
         }
@@ -559,6 +575,7 @@ impl LuaShared {
             next_id: host.next_callback_id,
             clock: host.clock,
             lua_handle_ledger: host.lua_handle_ledger,
+            frontend: host.frontend,
             ..Self::default()
         }
     }
@@ -571,6 +588,7 @@ impl LuaShared {
             next_callback_id: Arc::clone(&self.next_id),
             clock: Arc::clone(&self.clock),
             lua_handle_ledger: Arc::clone(&self.lua_handle_ledger),
+            frontend: self.frontend,
         }
     }
 
@@ -663,6 +681,10 @@ impl LuaShared {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) =
             cwd.map(Path::to_path_buf).unwrap_or_default();
+    }
+
+    pub fn frontend(&self) -> crate::FrontendKind {
+        self.frontend
     }
 
     /// Resolve cwd-sensitive reads against this generation's runtime project.

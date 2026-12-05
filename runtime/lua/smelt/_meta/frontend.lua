@@ -8,11 +8,11 @@
 ---@class smelt.frontend
 local frontend = {}
 
---- Return `true` when the frontend supports interactive prompts (a TTY user is present). Defaults to `true` when no host is installed.
+--- Return `true` when the frontend supports interactive prompts (a TTY user is present). Valid from the first line of `init.lua`.
 ---@type fun(): boolean
 frontend.is_interactive = nil
 
---- Return the active frontend kind (e.g. `"tui"` or `"headless"`). Falls back to `"tui"` when no host is installed.
+--- Return the active frontend kind (`"tui"` or `"headless"`). Valid from the first line of `init.lua`.
 ---@type fun(): string
 frontend.kind = nil
 
