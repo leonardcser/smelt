@@ -207,14 +207,7 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     let min_height = parse_overlay_constraint_opt(&opts, "min_height", "overlay.min_height")?;
 
     let mut window_leaves: Vec<WinId> = Vec::new();
-    let (_root_constraint, inner) = build_layout_tree(app, &layout_node, &mut window_leaves)?;
-    let mut layout = inner;
-    if let Some(b) = border {
-        layout = layout.with_border(b);
-    }
-    if let Some(t) = title {
-        layout = layout.with_title(t);
-    }
+    let (_root_constraint, layout) = build_layout_tree(app, &layout_node, &mut window_leaves)?;
 
     let replaced = name
         .as_deref()
@@ -230,7 +223,9 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
 
     if let Some(ref n) = name {
         if let Some((id, ov)) = app.ui.lookup_named_overlay_mut(n) {
-            ov.layout = layout;
+            ov.frame_border = border;
+            ov.frame_title = title;
+            ov.set_layout(layout);
             ov.anchor = anchor;
             ov.reserve = reserve;
             ov.width = width;
@@ -250,19 +245,10 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
         }
     }
 
-    // First-frame prime: render every window leaf's buffer at the terminal
-    // width so wrap-driven gutters and intra-frame paints have something to
-    // read. Subsequent frames hit the buffer's wrap cache.
-    for &win_id in &window_leaves {
-        let content_w = app.ui.win_content_width(win_id).unwrap_or(term_w);
-        if let Some(buf_id) = app.ui.win(win_id).map(|w| w.buf) {
-            if let Some(buf) = app.ui.buf_mut(buf_id) {
-                buf.ensure_rendered_at(content_w);
-            }
-        }
-    }
+    prime_window_leaves(app, &window_leaves);
 
     let mut overlay = Overlay::new(layout, anchor)
+        .with_frame(border, title)
         .with_z(z)
         .modal(modal)
         .blocks_agent(blocks_agent)
@@ -282,6 +268,50 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     }
     app.ui.prime_overlay_viewports();
     Ok(id.0 as u64)
+}
+
+/// First-frame prime: render every window leaf's buffer at its width so
+/// wrap-driven gutters and intra-frame paints have something to read.
+/// Subsequent frames hit the buffer's wrap cache.
+fn prime_window_leaves(app: &mut TuiApp, window_leaves: &[WinId]) {
+    let term_w = app.ui.terminal_size().0;
+    for &win_id in window_leaves {
+        let content_w = app.ui.win_content_width(win_id).unwrap_or(term_w);
+        if let Some(buf_id) = app.ui.win(win_id).map(|w| w.buf) {
+            if let Some(buf) = app.ui.buf_mut(buf_id) {
+                buf.ensure_rendered_at(content_w);
+            }
+        }
+    }
+}
+
+/// Show `layout_node` in open overlay `id`, keeping its other options.
+/// Returns `false` without changing anything once the overlay is closed.
+pub(crate) fn set_overlay_layout(
+    app: &mut TuiApp,
+    id: crate::smelt_edit::OverlayId,
+    layout_node: &crate::lua::api::overlay_layout::LayoutNode,
+) -> Result<bool, String> {
+    if app.ui.overlay(id).is_none() {
+        return Ok(false);
+    }
+    let mut window_leaves = Vec::new();
+    let (_, layout) = build_layout_tree(app, layout_node, &mut window_leaves)?;
+    let current = app.ui.overlay(id).map(|overlay| &overlay.layout);
+    validate_split_mounts(
+        &layout,
+        app.ui
+            .layout_trees()
+            .filter(|tree| !current.is_some_and(|current| std::ptr::eq(*tree, current))),
+        |_| false,
+    )?;
+    prime_window_leaves(app, &window_leaves);
+    if let Some(overlay) = app.ui.overlay_mut(id) {
+        overlay.set_layout(layout);
+    }
+    app.ui.sync_overlay_modal(id);
+    app.ui.prime_overlay_viewports();
+    Ok(true)
 }
 
 pub(crate) fn open_decoration(
@@ -627,9 +657,13 @@ fn apply_cursor(app: &mut TuiApp, leaf: WinId, target: RowIndex) {
     // Re-anchor even on the same row: retained renderers may have replaced
     // earlier text, making the cursor's byte position stale.
     win.jump_to_row(buf, target, viewport.unwrap_or(0));
-    if abs == target {
-        return;
+    if abs != target {
+        fire_selection_changed(app, leaf, target);
     }
+}
+
+/// Emit `SelectionChanged` for list `leaf`, now at `row`.
+pub(crate) fn fire_selection_changed(app: &mut TuiApp, leaf: WinId, row: RowIndex) {
     let lua = &app.lua;
     let mut lua_invoke =
         |handle: crate::smelt_edit::LuaHandle, win: WinId, payload: &crate::smelt_edit::Payload| {
@@ -639,7 +673,7 @@ fn apply_cursor(app: &mut TuiApp, leaf: WinId, target: RowIndex) {
         leaf,
         crate::smelt_edit::WinEvent::SelectionChanged,
         crate::smelt_edit::Payload::Selection {
-            index: target as usize,
+            index: row as usize,
         },
         &mut lua_invoke,
     );

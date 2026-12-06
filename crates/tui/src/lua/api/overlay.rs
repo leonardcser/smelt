@@ -91,6 +91,14 @@ impl mlua::UserData for LuaOverlay {
                 .transpose()
         });
 
+        methods.add_method(
+            "set_layout",
+            |_, this, layout: super::overlay_layout::LuaUiLayout| -> LuaResult<bool> {
+                crate::lua::with_ui_host(|host| host.set_overlay_layout(this.id, &layout.0))
+                    .map_err(|e| LuaError::RuntimeError(format!("overlay:set_layout: {e}")))
+            },
+        );
+
         methods.add_method("close", |_, this, ()| -> LuaResult<()> {
             crate::lua::with_ui_host(|host| host.close_overlay(this.id));
             Ok(())
@@ -184,6 +192,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         doc: "Overlay handle returned by `smelt.overlay.new(opts)`.",
         fields: smelt_core::class_methods! {
             "rect" => fn() -> Option<mlua::Table>, "Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.",
+            "set_layout" => fn(layout: super::overlay_layout::LuaUiLayout) -> bool, "Show `layout` (a `smelt.ui.layout` userdata) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.",
             "close" => fn() -> (), "Close the overlay. No-op if already closed.",
             "scope" => fn(name: String, actions: Option<mlua::Table>) -> (), "Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.",
         },

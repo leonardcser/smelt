@@ -763,6 +763,10 @@ impl WindowSurface {
     }
 
     pub fn accepts_wheel_scroll(self) -> bool {
+        self.is_list()
+    }
+
+    pub fn is_list(self) -> bool {
         matches!(self.kind, WindowSurfaceKind::List { .. })
     }
 
@@ -3303,9 +3307,18 @@ impl Window {
         }
         // Commit-or-discard the drag endpoint. Caret leaves keep a visible
         // text cursor, so a click should park that cursor at the release byte.
-        // List, selectable-text, and inert surfaces skip the commit: their
-        // `cpos` either has no visible meaning or is owned by another widget.
+        // A plain click on a list selects the clicked row; a drag there only
+        // selects text. Selectable-text and inert surfaces skip the commit:
+        // their `cpos` either has no visible meaning or is owned by another widget.
+        let clicked = self.text_state().pending_press.is_some();
         if let Some(end) = self.text_state_mut().drag_endpoint.take() {
+            if clicked && self.surface.is_list() {
+                let text = Self::coordinate_text(buf);
+                self.set_cpos(text::snap_grapheme(text.as_ref(), end.min(text.len())));
+                self.sync_from_cpos(buf, viewport_rows);
+                let row = self.cursor_abs_row();
+                self.jump_to_row(buf, row, viewport_rows);
+            }
             if self.is_caret_leaf() {
                 // The drag endpoint was computed at mouse-down against the
                 // buffer state then; by mouse-up the source or projected lines

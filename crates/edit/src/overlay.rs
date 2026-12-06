@@ -1,7 +1,7 @@
 //! Z-stacked overlay window groups positioned via an `Anchor` over a `LayoutTree`.
 
 use super::WinId;
-use crate::layout::{Constraint, ContainerId, LayoutTree, PaintId, Rect};
+use crate::layout::{Border, Constraint, ContainerId, LayoutTree, PaintId, Rect, Title};
 use std::collections::HashMap;
 
 /// Which corner of a rectangle serves as its anchor point. Used by
@@ -378,6 +378,10 @@ pub struct Overlay {
     /// Explicit size override; set by resize gesture, preserved across frames.
     /// Wins over [`Self::width`]/[`Self::height`] when set.
     pub size_override: Option<(u16, u16)>,
+    /// Border the overlay puts over its layout's root, whatever layout it shows.
+    pub frame_border: Option<Border>,
+    /// Title the overlay puts over its layout's root, whatever layout it shows.
+    pub frame_title: Option<Title>,
 }
 
 impl Overlay {
@@ -403,7 +407,32 @@ impl Overlay {
             draggable: DragConfig::none(),
             resizable: ResizeConfig::none(),
             size_override: None,
+            frame_border: None,
+            frame_title: None,
         }
+    }
+
+    /// Frame every layout this overlay shows with `border` and `title`.
+    pub fn with_frame(mut self, border: Option<Border>, title: Option<Title>) -> Self {
+        self.frame_border = border;
+        self.frame_title = title;
+        self.layout = self.framed(self.layout.clone());
+        self
+    }
+
+    /// Show `layout` inside the overlay's frame.
+    pub fn set_layout(&mut self, layout: LayoutTree) {
+        self.layout = self.framed(layout);
+    }
+
+    fn framed(&self, mut layout: LayoutTree) -> LayoutTree {
+        if let Some(border) = self.frame_border {
+            layout = layout.with_border(border);
+        }
+        if let Some(title) = self.frame_title.clone() {
+            layout = layout.with_title(title);
+        }
+        layout
     }
 
     pub fn with_z(mut self, z: u16) -> Self {

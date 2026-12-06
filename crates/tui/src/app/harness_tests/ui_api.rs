@@ -956,3 +956,33 @@ fn named_window_reuse_shows_the_buffer_it_is_given() {
         .eval_lua::<bool>("return again:buf() == second and again:cursor() == 0")
         .unwrap());
 }
+
+#[test]
+fn overlay_set_layout_keeps_the_frame_and_never_reopens_a_closed_overlay() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 20);
+    app.run_lua_result(
+        r#"
+        local layout = smelt.ui.layout
+        local function leaf(text)
+          local buf = smelt.buf.new({ readonly = true })
+          buf:lines({ text })
+          return layout.leaf(smelt.win.new(buf, { scrollbar = false }))
+        end
+        layout_overlay = smelt.overlay.new({ anchor = "center", width = 30, height = 5,
+          title = " FRAME_TITLE ", layout = leaf("FIRST_LAYOUT") })
+        second_layout = leaf("SECOND_LAYOUT")
+        "#,
+    )
+    .unwrap();
+    assert!(app.run_lua("assert(layout_overlay:set_layout(second_layout))"));
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("SECOND_LAYOUT"), "{frame}");
+    assert!(!frame.contains("FIRST_LAYOUT"), "{frame}");
+    assert!(frame.contains("FRAME_TITLE"), "{frame}");
+
+    assert!(
+        app.run_lua("layout_overlay:close(); assert(not layout_overlay:set_layout(second_layout))")
+    );
+    assert!(!app.render_to_frame().text().contains("SECOND_LAYOUT"));
+}

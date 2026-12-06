@@ -152,7 +152,7 @@ impl TuiApp {
                     agent
                         .live_tools
                         .iter()
-                        .any(|(id, _, _)| *id == invocation_id)
+                        .any(|tool| tool.invocation_id == invocation_id)
                 })
         {
             return;

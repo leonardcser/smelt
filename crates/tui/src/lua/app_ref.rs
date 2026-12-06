@@ -1365,6 +1365,14 @@ impl UiLuaHost<'_> {
         crate::lua::ui_ops::open_overlay(self.app, options)
     }
 
+    pub(crate) fn set_overlay_layout(
+        &mut self,
+        overlay: crate::smelt_edit::OverlayId,
+        layout: &crate::lua::api::overlay_layout::LayoutNode,
+    ) -> Result<bool, String> {
+        crate::lua::ui_ops::set_overlay_layout(self.app, overlay, layout)
+    }
+
     pub(crate) fn keymap_chain(&self) -> crate::app::lua_bridge::KeymapChain {
         self.app.keymap_chain()
     }

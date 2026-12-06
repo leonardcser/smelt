@@ -179,6 +179,29 @@ struct SessionPreviewBinding {
     state: SessionPreviewBindingState,
 }
 
+/// What a live agent preview's history records were built from.
+struct LiveHistory {
+    session: String,
+    revision: u64,
+    task: String,
+}
+
+impl LiveHistory {
+    fn of(child: &smelt_core::agents::Agent) -> Self {
+        Self {
+            session: child.session.id.clone(),
+            revision: child.history_revision,
+            task: child.info.task.clone(),
+        }
+    }
+
+    fn is_for(&self, child: &smelt_core::agents::Agent) -> bool {
+        self.session == child.session.id
+            && self.revision == child.history_revision
+            && self.task == child.info.task
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SessionPreviewRuntime {
     worker: Option<SessionPreviewWorker>,
@@ -186,7 +209,7 @@ pub(super) struct SessionPreviewRuntime {
     binding: Option<SessionPreviewBinding>,
     next_generation: u64,
     live_revision: Option<(String, u64)>,
-    live_history_revision: Option<(String, u64)>,
+    live_history: Option<LiveHistory>,
     live_history_records: usize,
     live_follow_tail: bool,
 }
@@ -496,15 +519,21 @@ impl super::TuiApp {
             }
             active.follow_tail = self.session_preview.live_follow_tail;
             if self.session_preview.live_revision.as_ref() != Some(&revision) || cached.is_none() {
-                let history_revision = (child.session.id.clone(), child.history_revision);
-                if self.session_preview.live_history_revision.as_ref() != Some(&history_revision)
+                if !self
+                    .session_preview
+                    .live_history
+                    .as_ref()
+                    .is_some_and(|built| built.is_for(child))
                     || cached.is_none()
                 {
-                    let transcript =
-                        super::history::build_transcript_from_session(&self.lua, &child.session);
+                    let transcript = super::history::build_agent_transcript(
+                        &self.lua,
+                        &child.info.task,
+                        &child.session,
+                    );
                     self.session_preview.live_history_records = transcript.history.record_count();
                     cached = Some(TranscriptDocument::from_transcript(transcript));
-                    self.session_preview.live_history_revision = Some(history_revision);
+                    self.session_preview.live_history = Some(LiveHistory::of(child));
                 }
                 let transcript = cached.as_mut().expect("live history is materialized");
                 transcript.truncate_records(self.session_preview.live_history_records);
@@ -521,8 +550,16 @@ impl super::TuiApp {
                         content: child.streaming_text.clone().into(),
                     });
                 }
-                for (_, block, state) in &child.live_tools {
-                    transcript.push_tool_call(block.clone(), state.clone());
+                for tool in &child.live_tools {
+                    transcript.push_tool_call(
+                        smelt_core::Block::ToolCall {
+                            call_id: tool.call_id.clone(),
+                            name: tool.name.clone(),
+                            summary: self.lua.tool_summary(&tool.name, &tool.args),
+                            args: tool.args.clone().into(),
+                        },
+                        tool.state.clone(),
+                    );
                 }
                 if let Some(error) = &child.info.error {
                     transcript.push(smelt_core::Block::Text {

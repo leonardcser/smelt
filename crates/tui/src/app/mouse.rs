@@ -556,11 +556,19 @@ impl TuiApp {
                 // overlays with multiple leaves (e.g. side-by-side panes) need click
                 // to follow keyboard focus, not just the first leaf the overlay opened.
                 // A non-focusable selectable leaf must not steal app_focus.
+                let list_row = self
+                    .ui
+                    .win(win)
+                    .filter(|w| w.surface().is_list())
+                    .map(|w| w.cursor_abs_row());
                 let (status, yank) = if self.win_uses_document_view(win) {
                     self.handle_document_view_mouse_for_win(win, me, count, now)
                 } else {
                     self.handle_selectable_leaf_mouse(win, me, count)
                 };
+                if let Some(before) = list_row {
+                    self.notify_list_selection(win, before);
+                }
                 if matches!(status, crate::smelt_edit::Status::Ignored) {
                     let is_resize_handle = self.ui.win(win).is_some_and(is_prompt_resize_handle);
                     if is_down && is_resize_handle && self.ui.active_modal().is_none() {
@@ -825,6 +833,16 @@ impl TuiApp {
                 let now = self.core.clock.instant_now();
                 self.core.clipboard.kill_ring.flash_range(start, end, now);
             }
+        }
+    }
+
+    /// Report a list row a click selected.
+    fn notify_list_selection(&mut self, win: WinId, before: RowIndex) {
+        let Some(row) = self.ui.win(win).map(|w| w.cursor_abs_row()) else {
+            return;
+        };
+        if row != before {
+            crate::lua::ui_ops::fire_selection_changed(self, win, row);
         }
     }
 

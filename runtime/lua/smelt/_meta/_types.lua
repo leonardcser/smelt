@@ -634,6 +634,7 @@
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.overlay.Overlay
 ---@field rect fun(): table? Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.
+---@field set_layout fun(layout: smelt.ui.layout): boolean Show `layout` (a `smelt.ui.layout` userdata) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.
 ---@field close fun(): nil Close the overlay. No-op if already closed.
 ---@field scope fun(name: string, actions: table?): nil Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.
 

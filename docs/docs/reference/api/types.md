@@ -921,6 +921,7 @@ Overlay handle returned by `smelt.overlay.new(opts)`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `rect` | `fun(): table?` | yes | Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable. |
+| `set_layout` | `fun(layout: smelt.ui.layout): boolean` | yes | Show `layout` (a `smelt.ui.layout` userdata) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it. |
 | `close` | `fun(): nil` | yes | Close the overlay. No-op if already closed. |
 | `scope` | `fun(name: string, actions: table?): nil` | yes | Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope. |
 

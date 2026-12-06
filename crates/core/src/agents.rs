@@ -12,13 +12,18 @@ pub struct Agent {
     pub session: crate::session::Session,
     pub streaming_text: String,
     pub streaming_reasoning: String,
-    pub live_tools: Vec<(
-        protocol::InvocationId,
-        crate::Block,
-        smelt_transcript::transcript_model::ToolState,
-    )>,
+    pub live_tools: Vec<LiveTool>,
     pub revision: u64,
     pub history_revision: u64,
+}
+
+/// A tool call the agent started that its history does not hold yet.
+pub struct LiveTool {
+    pub invocation_id: protocol::InvocationId,
+    pub call_id: String,
+    pub name: String,
+    pub args: std::collections::HashMap<String, serde_json::Value>,
+    pub state: smelt_transcript::transcript_model::ToolState,
 }
 
 type RestoreResult = Result<Vec<(archive::SavedAgent, crate::session::Session)>, String>;
@@ -186,15 +191,12 @@ impl Agent {
                 args,
                 called_at_ms,
             } => {
-                self.live_tools.push((
-                    *invocation_id,
-                    crate::Block::ToolCall {
-                        call_id: call_id.clone(),
-                        name: tool_name.clone(),
-                        summary: protocol::StyledLines::default(),
-                        args: args.clone().into(),
-                    },
-                    ToolState {
+                self.live_tools.push(LiveTool {
+                    invocation_id: *invocation_id,
+                    call_id: call_id.clone(),
+                    name: tool_name.clone(),
+                    args: args.clone(),
+                    state: ToolState {
                         status: ToolStatus::Pending,
                         elapsed: None,
                         called_at_ms: Some(*called_at_ms),
@@ -205,7 +207,7 @@ impl Agent {
                         in_background: false,
                         background_outcome: None,
                     },
-                ));
+                });
             }
             EngineEvent::ToolFinished {
                 invocation_id,
@@ -213,10 +215,11 @@ impl Agent {
                 elapsed_ms,
                 ..
             } => {
-                if let Some((_, _, state)) = self
+                if let Some(state) = self
                     .live_tools
                     .iter_mut()
-                    .find(|(id, _, _)| id == invocation_id)
+                    .find(|tool| tool.invocation_id == *invocation_id)
+                    .map(|tool| &mut tool.state)
                 {
                     state.status = if result.is_error {
                         ToolStatus::Err
@@ -233,16 +236,27 @@ impl Agent {
                 }
             }
             EngineEvent::HistoryAppended { delta, .. }
-            | EngineEvent::HistoryUpdated { update: delta, .. } => {
+            | EngineEvent::HistoryUpdated { update: delta, .. }
+            | EngineEvent::Steered { delta, .. } => {
                 let index = delta.first_index.get();
-                if index <= self.session.history.len() {
-                    self.session.history.truncate(index);
-                    self.session.history.extend(delta.items.iter().cloned());
-                    self.history_revision = self.history_revision.wrapping_add(1);
-                    self.streaming_text.clear();
-                    self.streaming_reasoning.clear();
-                    self.live_tools.clear();
+                if index > self.session.history.len() {
+                    engine::log::entry(
+                        engine::log::Level::Warn,
+                        "agent_history_gap",
+                        &serde_json::json!({
+                            "agent": &self.info.id,
+                            "index": index,
+                            "len": self.session.history.len(),
+                        }),
+                    );
+                    return;
                 }
+                self.session.history.truncate(index);
+                self.session.history.extend(delta.items.iter().cloned());
+                self.history_revision = self.history_revision.wrapping_add(1);
+                self.streaming_text.clear();
+                self.streaming_reasoning.clear();
+                self.live_tools.clear();
             }
             _ => {}
         }
@@ -265,7 +279,9 @@ impl crate::Core {
                 ..
             } if matches!(
                 event.as_ref(),
-                EngineEvent::HistoryAppended { .. } | EngineEvent::HistoryUpdated { .. }
+                EngineEvent::HistoryAppended { .. }
+                    | EngineEvent::HistoryUpdated { .. }
+                    | EngineEvent::Steered { .. }
             ) =>
             {
                 Some((session_id.clone(), agent_id.clone()))

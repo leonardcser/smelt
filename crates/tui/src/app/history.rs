@@ -467,19 +467,47 @@ pub(crate) fn build_transcript_from_session(
     lua: &smelt_core::lua::LuaRuntime,
     session: &session::Session,
 ) -> Transcript {
+    let mut transcript = Transcript::new();
+    append_session_history(&mut transcript, lua, session);
+    transcript
+}
+
+/// The transcript of an agent's session, opening with the task it was given.
+pub(crate) fn build_agent_transcript(
+    lua: &smelt_core::lua::LuaRuntime,
+    task: &str,
+    session: &session::Session,
+) -> Transcript {
+    let mut transcript = Transcript::new();
+    if !task.is_empty() {
+        transcript.push(plain_user_history_block(
+            &Content::text(task),
+            None,
+            false,
+            None,
+        ));
+    }
+    append_session_history(&mut transcript, lua, session);
+    transcript
+}
+
+fn append_session_history(
+    transcript: &mut Transcript,
+    lua: &smelt_core::lua::LuaRuntime,
+    session: &session::Session,
+) {
     let _perf = smelt_perf::perf::begin("transcript:build_from_session");
     smelt_perf::perf::record_value(
         "transcript:build_from_session:history_items",
         session.history.len() as u64,
     );
-    let mut transcript = Transcript::new();
     if session.history.is_empty() {
-        return transcript;
+        return;
     }
 
     let mut checkpoint_markers = checkpoint_markers_by_completion_index(session);
     for (idx, item) in session.history.iter().enumerate() {
-        insert_checkpoint_markers(&mut transcript, &mut checkpoint_markers, idx, |range| {
+        insert_checkpoint_markers(transcript, &mut checkpoint_markers, idx, |range| {
             kept_history_items(kept_history_slice(&session.history, range), lua)
         });
         match item {
@@ -490,7 +518,7 @@ pub(crate) fn build_transcript_from_session(
                 sent_at_ms,
                 ..
             } => push_user_block(
-                &mut transcript,
+                transcript,
                 lua,
                 idx,
                 content,
@@ -498,13 +526,13 @@ pub(crate) fn build_transcript_from_session(
                 *command,
                 *sent_at_ms,
             ),
-            HistoryItem::Assistant(turn) => push_assistant_blocks(&mut transcript, lua, idx, turn),
-            HistoryItem::Note(note) => push_note_block(&mut transcript, lua, idx, note),
+            HistoryItem::Assistant(turn) => push_assistant_blocks(transcript, lua, idx, turn),
+            HistoryItem::Note(note) => push_note_block(transcript, lua, idx, note),
             HistoryItem::System { .. } => {}
         }
     }
     insert_checkpoint_markers(
-        &mut transcript,
+        transcript,
         &mut checkpoint_markers,
         session.history.len(),
         |range| kept_history_items(kept_history_slice(&session.history, range), lua),
@@ -514,7 +542,6 @@ pub(crate) fn build_transcript_from_session(
         "transcript:build_from_session:blocks",
         transcript.history.window().len() as u64,
     );
-    transcript
 }
 
 #[cfg(feature = "transcript-fixture")]

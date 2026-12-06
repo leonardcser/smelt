@@ -127,26 +127,30 @@ local function list_title(runs)
   return " agents  " .. table.concat(counts, " · ") .. " "
 end
 
+-- One open viewer. Each open starts from the run list with fresh state, and
+-- any close (its keys, a dismiss, or the host closing the overlay) ends it:
+-- the timer stops, every window goes, and nothing redraws afterwards.
 function M.open()
   if active then active() end
   local parent_id = smelt.session.info().id
   local layout = smelt.ui.layout
-  local closed, detail, focused = false, false, "runs"
-  local overlay, timer, layout_key, restore_error
+  local closed, detail = false, false
+  local overlay, timer, layout_key, restore_error, close
   local rows, records, rows_key = {}, {}, nil
-  local function window(name, surface)
+  local function window(surface)
     local buf = smelt.buf.new({ readonly = true })
+    local list_leaf = surface == "list"
     local win = smelt.win.new(buf, {
-      name = "smelt.subagents." .. name, surface = surface, vim_enabled = surface == "readonly_text",
+      surface = surface, vim_enabled = surface == "readonly_text",
       wrap = false, scrollbar = surface == "readonly_text", pad_left = 1, pad_right = 1,
-      kind = surface == "list_inert" and "list" or nil, initial_cursor = surface == "list_inert" and 0 or nil,
-      hide_cursor = surface == "list_inert",
+      kind = list_leaf and "list" or nil, initial_cursor = list_leaf and 0 or nil,
+      hide_cursor = list_leaf,
     })
     return win, buf
   end
-  local sidebar, sidebar_buf = window("runs", "list_inert")
-  local preview, preview_buf = window("transcript", "readonly_text")
-  local problem, problem_buf = window("problem", "selectable_text")
+  local sidebar, sidebar_buf = window("list")
+  local preview, preview_buf = window("readonly_text")
+  local problem, problem_buf = window("selectable_text")
   preview_buf:lines({ "Select an agent to view its transcript." })
   local split = layout.split("horizontal", { key = "agent_view", size = 34, min_first = 24, min_second = 32 })
   local list = smelt.list.new({
@@ -183,6 +187,7 @@ function M.open()
   end
   local opts = { name = "smelt.subagents", anchor = "center", width = "94%", height = "85%", modal = true, blocks_agent = false, border = "none" }
   local function draw()
+    if closed then return end
     local run = list:selected()
     local title = run and (" " .. run.title .. " ") or " transcript "
     local sidebar_title = list_title(rows)
@@ -201,8 +206,13 @@ function M.open()
       transcript = layout.vbox({ { layout.leaf(problem), height = 1 }, { transcript, height = "fill" } })
     end
     local right = layout.frame(transcript, { border = (compact or detail) and { all = "Comment" } or { top = "Comment", bottom = "Comment", right = "Comment" }, title = smelt.dialog.title(title) })
-    opts.layout = detail and right or compact and left or split:layout(left, right)
-    overlay = smelt.overlay.new(opts)
+    local tree = detail and right or compact and left or split:layout(left, right)
+    if not overlay then
+      opts.layout = tree
+      overlay = smelt.overlay.new(opts)
+    elseif not overlay:set_layout(tree) then
+      close()
+    end
   end
   local function render_preview()
     if closed or (narrow() and not detail) then return end
@@ -215,6 +225,10 @@ function M.open()
     if not ok then preview_buf:lines({ "Transcript unavailable:", tostring(result) })
     elseif not result or result.status == "pending" then preview_buf:lines({ "Loading transcript..." })
     elseif result.status == "ready" and result.total_rows == 0 then preview_buf:lines({ "Waiting for the first response..." }) end
+  end
+  local function update()
+    draw()
+    render_preview()
   end
   local function refresh()
     if closed then return end
@@ -243,18 +257,18 @@ function M.open()
       rows_key = next_key
       list:set_items_preserve(rows, function(run) return run.id end)
     end
-    draw()
-    render_preview()
+    update()
   end
-  local function close()
+  function close()
     if closed then return end
     closed = true
+    if active == close then active = nil end
     if timer then timer:remove() end
     if overlay then overlay:close() end
-    active = nil
+    -- Windows the current layout leaves out are not part of the overlay.
+    for _, win in ipairs({ sidebar, preview, problem }) do win:close() end
   end
   local function focus(pane)
-    focused = pane
     if narrow() then detail = pane == "preview" end
     draw()
     if pane == "preview" then preview:focus() else sidebar:focus() end
@@ -265,16 +279,12 @@ function M.open()
   opts.actions = {
     back = back,
     close = close,
-    switch_pane = function() detail = false; focus(focused == "runs" and "preview" or "runs") end,
+    switch_pane = function() detail = false; focus(preview:focused() and "runs" or "preview") end,
     open = function() detail = true; focus("preview") end,
     stop = function() local run = list:selected(); if run then smelt.agent.stop(parent_id, run.id); refresh() end end,
   }
   local count
-  local function nav(delta)
-    list:move_cursor(delta)
-    draw()
-    render_preview()
-  end
+  local function nav(delta) list:move_cursor(delta) end
   -- A typed count repeats the next motion, as in Vim.
   local function counted(action)
     return function() local n = count or 1; count = nil; action(n) end
@@ -295,12 +305,15 @@ function M.open()
     page_up = pages(-1),
     page_down = pages(1),
   })
-  sidebar:on("selection_changed", function() draw(); render_preview() end)
-  sidebar:on("resized", function() draw(); render_preview() end)
-  preview:on("resized", function() draw(); render_preview() end)
+  -- The selection moves from keys, clicks and list updates alike.
+  sidebar:on("selection_changed", update)
+  for _, win in ipairs({ sidebar, preview, problem }) do
+    win:on("resized", update)
+    win:on("dismiss", close)
+    win:on("close", close)
+  end
   active = close
   refresh()
-  opts.scope, opts.actions = nil, nil
   sidebar:focus()
   timer = smelt.timer.every(250, refresh)
 end

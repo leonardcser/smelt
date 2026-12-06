@@ -885,3 +885,209 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
         .unwrap_or_else(|| panic!("{}", frame.text()));
     assert!(!frame.styles[row as usize][col as usize].dim);
 }
+
+fn agent_event(app: &mut TestApp, parent: &str, id: &str, event: EngineEvent) {
+    app.feed_one(SourceEvent::engine(EngineEvent::AgentOutput {
+        session_id: parent.into(),
+        agent_id: id.into(),
+        generation: 1,
+        event: Box::new(event),
+    }));
+}
+
+fn said(text: &str) -> Vec<protocol::HistoryItem> {
+    vec![protocol::HistoryItem::Assistant(
+        protocol::AssistantStep::terminal(Some(protocol::Content::text(text)), None, Vec::new()),
+    )]
+}
+
+fn agent_says(app: &mut TestApp, parent: &str, id: &str, index: usize, text: &str) {
+    agent_event(
+        app,
+        parent,
+        id,
+        EngineEvent::HistoryAppended {
+            turn_id: 0,
+            delta: protocol::CanonicalHistoryDelta::new(index, said(text)),
+        },
+    );
+}
+
+/// Opens the viewer over two running agents, Alpha and Beta.
+fn viewer_over_two_agents(app: &mut TestApp) -> String {
+    app.animate_with_virtual_clock();
+    app.set_terminal_size(110, 30);
+    let parent = app.session_snapshot().id;
+    for (id, title) in [("a", "Alpha"), ("b", "Beta")] {
+        app.feed_one(SourceEvent::engine(agent(
+            &parent,
+            id,
+            None,
+            title,
+            protocol::AgentStatus::Running,
+        )));
+    }
+    agent_says(app, &parent, "a", 0, "ALPHA_TEXT");
+    agent_says(app, &parent, "b", 0, "BETA_TEXT");
+    app.run_lua_result("require('smelt.plugins.agent_view').open()")
+        .unwrap();
+    drive_lua_tasks(app);
+    parent
+}
+
+fn click(app: &mut TestApp, text: &str) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let at = app
+        .screen_position(text)
+        .unwrap_or_else(|| panic!("{text} on screen"));
+    app.mouse(MouseEventKind::Down(MouseButton::Left), at);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), at);
+    drive_lua_tasks(app);
+}
+
+fn viewer_visible(app: &mut TestApp) -> bool {
+    app.render_to_frame().text().contains("┌ agents")
+}
+
+#[test]
+fn clicking_a_run_shows_its_transcript_and_clicking_the_transcript_focuses_it() {
+    let mut app = TestApp::builder().build();
+    viewer_over_two_agents(&mut app);
+    assert!(app.render_to_frame().text().contains("ALPHA_TEXT"));
+
+    click(&mut app, "Beta");
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("BETA_TEXT"), "{frame}");
+    assert!(!frame.contains("ALPHA_TEXT"), "{frame}");
+
+    let runs = app.ui_probe().focus();
+    click(&mut app, "BETA_TEXT");
+    assert_ne!(app.ui_probe().focus(), runs);
+    // Tab returns to the run list from a clicked transcript.
+    app.press(KeyCode::Tab);
+    assert_eq!(app.ui_probe().focus(), runs);
+}
+
+#[test]
+fn the_viewer_stays_closed_however_it_closes() {
+    let close_with: [fn(&mut TestApp); 3] = [
+        |app| app.press(KeyCode::Esc),
+        |app| assert!(app.tui.close_active_modal()),
+        |app| {
+            app.press(KeyCode::Enter);
+            app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        },
+    ];
+    for close in close_with {
+        let mut app = TestApp::builder().build();
+        let parent = viewer_over_two_agents(&mut app);
+        let windows = app.ui_probe().iter_wins().count();
+        close(&mut app);
+        drive_lua_tasks(&mut app);
+        assert!(!viewer_visible(&mut app));
+
+        app.feed_one(SourceEvent::engine(agent(
+            &parent,
+            "a",
+            None,
+            "Alpha",
+            protocol::AgentStatus::Completed,
+        )));
+        agent_says(&mut app, &parent, "b", 1, "MORE");
+        app.advance_animation(300);
+        assert!(!viewer_visible(&mut app));
+        assert!(app.state().focused_overlay.is_none());
+        assert_eq!(
+            app.ui_probe().iter_wins().count(),
+            windows - 3,
+            "viewer windows remain"
+        );
+    }
+}
+
+#[test]
+fn a_permission_prompt_closes_the_viewer() {
+    let mut app = TestApp::builder().build();
+    viewer_over_two_agents(&mut app);
+    app.start_submitted_turn("delegate");
+    app.feed_one(SourceEvent::engine(EngineEvent::RequestPermission {
+        invocation_id: protocol::InvocationId::new(7),
+        request_id: 7,
+        call_id: "call-7".into(),
+        tool_name: "ToolSearch".into(),
+        provider: Some("claude-code".into()),
+        args: std::collections::HashMap::from([("query".into(), serde_json::json!("x"))]),
+        called_at_ms: 0,
+        summary: protocol::StyledLines::from_plain("x"),
+        access: protocol::Access::Write,
+    }));
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("┌ agents"), "{frame}");
+    assert!(frame.contains("Run claude-code/ToolSearch?"), "{frame}");
+}
+
+#[test]
+fn reopening_the_viewer_starts_at_the_run_list() {
+    let mut app = TestApp::builder().build();
+    viewer_over_two_agents(&mut app);
+    app.press(KeyCode::Enter);
+    assert!(!viewer_visible(&mut app), "the transcript fills the viewer");
+    app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    drive_lua_tasks(&mut app);
+
+    app.run_lua_result("require('smelt.plugins.agent_view').open()")
+        .unwrap();
+    drive_lua_tasks(&mut app);
+    assert!(viewer_visible(&mut app));
+    app.press(KeyCode::Char('j'));
+    assert!(app.render_to_frame().text().contains("BETA_TEXT"));
+}
+
+#[test]
+fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
+    let mut app = TestApp::builder().build();
+    let parent = viewer_over_two_agents(&mut app);
+    agent_event(
+        &mut app,
+        &parent,
+        "a",
+        EngineEvent::Steered {
+            turn_id: 0,
+            ids: Vec::new(),
+            delta: protocol::CanonicalHistoryDelta::new(
+                1,
+                vec![protocol::HistoryItem::user(protocol::Content::text(
+                    "STEERED_TEXT",
+                ))],
+            ),
+        },
+    );
+    agent_says(&mut app, &parent, "a", 2, "AFTER_STEER");
+    agent_event(
+        &mut app,
+        &parent,
+        "a",
+        EngineEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(41),
+            call_id: "call-41".into(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::from([(
+                "command".into(),
+                serde_json::json!("sleep 4; echo LIVE_COMMAND"),
+            )]),
+            called_at_ms: 0,
+        },
+    );
+    app.advance_animation(300);
+    let frame = app.render_to_frame().text();
+    for text in [
+        "Review",
+        "ALPHA_TEXT",
+        "STEERED_TEXT",
+        "AFTER_STEER",
+        "LIVE_COMMAND",
+    ] {
+        assert!(frame.contains(text), "{text} missing:\n{frame}");
+    }
+}
