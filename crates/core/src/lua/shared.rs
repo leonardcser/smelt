@@ -3,7 +3,7 @@
 use super::command_line::{CommandArgs, CommandSpec, FlagSpec, FlagValue};
 use super::hooks::HookRegistry;
 use super::{LuaHandle, LuaHandleLedger, LuaTaskRuntime, TaskEvent};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -318,6 +318,9 @@ pub struct LuaShared {
     external_effects_active: AtomicBool,
     candidate_skills: Mutex<Option<Arc<engine::SkillLoader>>>,
     staged_logs: Mutex<Vec<(engine::log::Level, String, serde_json::Value)>>,
+    /// Environment writes made while external effects are staged. `None`
+    /// records a removal. Applied when the generation activates.
+    staged_env: Mutex<BTreeMap<String, Option<String>>>,
     /// Runtime-owned home used by path expansion and display callbacks.
     runtime_home: Mutex<PathBuf>,
     /// Runtime-owned project cwd used by candidate and committed generations.
@@ -480,6 +483,7 @@ impl Default for LuaShared {
             external_effects_active: AtomicBool::new(true),
             candidate_skills: Mutex::new(None),
             staged_logs: Mutex::new(Vec::new()),
+            staged_env: Mutex::new(BTreeMap::new()),
             runtime_home: Mutex::new(PathBuf::new()),
             project_cwd: Mutex::new(PathBuf::new()),
             frontend: crate::FrontendKind::Tui,
@@ -661,6 +665,44 @@ impl LuaShared {
         }
     }
 
+    /// Read an environment variable as this generation sees it: staged
+    /// writes first, then the process environment.
+    pub fn env_var(&self, name: &str) -> Option<String> {
+        let staged = self
+            .staged_env
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match staged.get(name) {
+            Some(value) => value.clone(),
+            None => std::env::var(name).ok(),
+        }
+    }
+
+    /// Set (`Some`) or remove (`None`) an environment variable. Staged until
+    /// the generation activates when external effects are staged.
+    pub fn set_env_var(&self, name: String, value: Option<String>) {
+        if self.external_effects_active() {
+            apply_env_var(&name, value.as_deref());
+        } else {
+            self.staged_env
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(name, value);
+        }
+    }
+
+    fn commit_staged_env(&self) {
+        let writes = std::mem::take(
+            &mut *self
+                .staged_env
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        for (name, value) in writes {
+            apply_env_var(&name, value.as_deref());
+        }
+    }
+
     pub fn set_runtime_home(&self, home: &Path) {
         *self
             .runtime_home
@@ -713,6 +755,7 @@ impl LuaShared {
             watcher.activate()?;
         }
         self.external_effects_active.store(true, Ordering::Release);
+        self.commit_staged_env();
         self.candidate_skills
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -870,6 +913,15 @@ impl LuaShared {
     pub fn clear_for_reload(&self) {
         self.clear_lua_handles();
         self.clear_reload_scoped_config();
+    }
+}
+
+fn apply_env_var(name: &str, value: Option<&str>) {
+    // SAFETY: Lua runs on a single thread; setenv on POSIX is safe so long
+    // as nothing else is reading concurrently.
+    match value {
+        Some(value) => unsafe { std::env::set_var(name, value) },
+        None => unsafe { std::env::remove_var(name) },
     }
 }
 

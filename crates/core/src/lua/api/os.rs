@@ -6,6 +6,17 @@ use crate::lua::LuaShared;
 use mlua::prelude::*;
 use std::sync::Arc;
 
+/// `std::env::set_var` and `remove_var` panic on empty, `=`-containing, or
+/// NUL-containing names; reject them as a Lua error instead.
+fn validate_env_name(api: &str, name: &str) -> LuaResult<()> {
+    if name.is_empty() || name.contains('=') || name.contains('\0') {
+        return Err(mlua::Error::RuntimeError(format!(
+            "{api}: invalid name {name:?}"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::supported(
         lua,
@@ -14,50 +25,39 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.",
         Tier::Host,
     )?;
+    let env_context = Arc::clone(shared);
     m.fn_(
         "getenv",
         "Return the value of the environment variable `name`, or `nil` if it is not set.",
         &["name"],
-        |_, name: String| Ok(std::env::var(name).ok()),
+        move |_, name: String| Ok(env_context.env_var(&name)),
     )?;
 
-    m.live_only_fn(
+    let setenv_context = Arc::clone(shared);
+    m.fn_(
         "setenv",
-        "Set the process environment variable `name` to `value`. Mutates the live process env; visible to subsequent `getenv` calls and child processes.",
+        "Set the process environment variable `name` to `value`. Visible to subsequent `getenv` calls and child processes. During a config reload the change is staged and applies only when the reload commits.",
         &["name", "value"],
-        |_, (name, value): (String, String)| -> LuaResult<()> {
-            // `std::env::set_var` panics on empty / `=`-containing / NUL-
-            // containing names; reject them as a Lua error instead.
-            if name.is_empty() || name.contains('=') || name.contains('\0') {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "setenv: invalid name {name:?}"
-                )));
-            }
+        move |_, (name, value): (String, String)| -> LuaResult<()> {
+            validate_env_name("setenv", &name)?;
             if value.contains('\0') {
                 return Err(mlua::Error::RuntimeError(
                     "setenv: value contains NUL".into(),
                 ));
             }
-            // SAFETY: Lua runs on a single thread; setenv on POSIX is
-            // safe so long as nothing else is reading concurrently.
-            unsafe { std::env::set_var(name, value) };
+            setenv_context.set_env_var(name, Some(value));
             Ok(())
         },
     )?;
 
-    m.live_only_fn(
+    let unsetenv_context = Arc::clone(shared);
+    m.fn_(
         "unsetenv",
-        "Remove the environment variable `name` from the process environment.",
+        "Remove the environment variable `name` from the process environment. During a config reload the removal is staged and applies only when the reload commits.",
         &["name"],
-        |_, name: String| -> LuaResult<()> {
-            // Mirror `setenv`'s validation; the libc call panics on the
-            // same illegal inputs.
-            if name.is_empty() || name.contains('=') || name.contains('\0') {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "unsetenv: invalid name {name:?}"
-                )));
-            }
-            unsafe { std::env::remove_var(name) };
+        move |_, name: String| -> LuaResult<()> {
+            validate_env_name("unsetenv", &name)?;
+            unsetenv_context.set_env_var(name, None);
             Ok(())
         },
     )?;

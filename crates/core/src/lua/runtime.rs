@@ -1301,6 +1301,9 @@ impl LuaRuntime {
                         return path_join(candidate_cwd, path)
                     end
 
+                    if os and type(os.getenv) == "function" then
+                        os.getenv = smelt.os.getenv
+                    end
                     if io and type(io.open) == "function" then
                         local original_open = io.open
                         io.open = function(path, mode)

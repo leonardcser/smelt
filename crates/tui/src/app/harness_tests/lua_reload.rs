@@ -747,6 +747,50 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
 }
 
 #[test]
+fn reload_applies_env_writes_only_when_candidate_commits() {
+    let committed = "SMELT_TEST_RELOAD_ENV_COMMITTED";
+    let discarded = "SMELT_TEST_RELOAD_ENV_DISCARDED";
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(&init, "").unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+
+    std::fs::write(
+        &init,
+        format!(
+            r#"
+            smelt.os.setenv("{committed}", "staged")
+            assert(smelt.os.getenv("{committed}") == "staged")
+            assert(os.getenv("{committed}") == "staged")
+            smelt.cmd.register("env_reload_committed", function() end)
+            "#
+        ),
+    )
+    .unwrap();
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_none());
+    assert_eq!(std::env::var(committed).as_deref(), Ok("staged"));
+
+    std::fs::write(
+        &init,
+        format!(
+            r#"
+            smelt.os.setenv("{discarded}", "staged")
+            smelt.os.unsetenv("{committed}")
+            error("discard candidate")
+            "#
+        ),
+    )
+    .unwrap();
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_some());
+    assert!(std::env::var(discarded).is_err());
+    assert_eq!(std::env::var(committed).as_deref(), Ok("staged"));
+}
+
+#[test]
 fn bundled_composition_uses_live_effect_guards() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");

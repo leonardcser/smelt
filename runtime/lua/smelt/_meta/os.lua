@@ -44,7 +44,7 @@ os.pid = nil
 ---@type fun(): string
 os.platform = nil
 
---- Set the process environment variable `name` to `value`. Mutates the live process env; visible to subsequent `getenv` calls and child processes.
+--- Set the process environment variable `name` to `value`. Visible to subsequent `getenv` calls and child processes. During a config reload the change is staged and applies only when the reload commits.
 ---@type fun(name: string, value: string): nil
 os.setenv = nil
 
@@ -52,7 +52,7 @@ os.setenv = nil
 ---@type fun(): string
 os.tempdir = nil
 
---- Remove the environment variable `name` from the process environment.
+--- Remove the environment variable `name` from the process environment. During a config reload the removal is staged and applies only when the reload commits.
 ---@type fun(name: string): nil
 os.unsetenv = nil
 

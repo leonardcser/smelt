@@ -89,7 +89,7 @@ Return the target operating system as reported by `std::env::consts::OS` (e.g. `
 fun(name: string, value: string): nil
 ```
 
-Set the process environment variable `name` to `value`. Mutates the live process env; visible to subsequent `getenv` calls and child processes.
+Set the process environment variable `name` to `value`. Visible to subsequent `getenv` calls and child processes. During a config reload the change is staged and applies only when the reload commits.
 
 ## `smelt.os.tempdir`
 
@@ -105,5 +105,5 @@ Return the platform temporary directory path.
 fun(name: string): nil
 ```
 
-Remove the environment variable `name` from the process environment.
+Remove the environment variable `name` from the process environment. During a config reload the removal is staged and applies only when the reload commits.
 
