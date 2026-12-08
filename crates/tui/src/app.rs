@@ -1387,10 +1387,10 @@ impl TuiApp {
             .request(crate::app::render_loop::FrameUrgency::Animation(at));
     }
 
-    /// Schedules the frame that repaints invalidated Lua renderers, whatever
-    /// timer, task, signal or command invalidated them.
-    pub(crate) fn schedule_win_repaint(&mut self) {
-        if self.lua.shared().take_win_repaint() {
+    /// Schedules the frame that paints what Lua changed, whatever timer,
+    /// task, signal or command changed it.
+    pub(crate) fn schedule_lua_frame(&mut self) {
+        if self.lua.shared().take_frame_request() {
             self.request_continuation_render();
         }
     }
@@ -2317,6 +2317,8 @@ impl TuiApp {
         if due.is_empty() {
             return;
         }
+        self.deliver_window_events();
+        self.lua.shared().request_frame();
         let lua = self.lua.execution();
         crate::lua::scope_app(self, move || {
             for func in due {
@@ -2735,6 +2737,7 @@ impl TuiApp {
             let Some(fire) = self.core.signals.pop_pending_callback() else {
                 break;
             };
+            self.lua.shared().request_frame();
             let callback = fire.callbacks.front().expect("one pending callback");
             let lua = self.lua.lua();
             let value = self.core.signals.project_to_lua(&*fire.value, lua);
@@ -3528,43 +3531,41 @@ impl TuiApp {
         };
     }
 
-    /// A cursor handler that moves the cursor again sees that move in the
-    /// same dispatch, so a later key cannot hide it. The rounds are bounded
-    /// so handlers that keep moving the cursor cannot loop forever.
-    ///
+    /// Deliver the window events of what the user did so far. Lua runs only
+    /// after them: a key binding, task step or timer never reads a cursor or
+    /// scroll the window's handlers have not seen, so a Lua write of the
+    /// view can treat it as known. The loop delivers each key batch's events
+    /// before anything else runs, so this matters within a batch and to
+    /// callers that drive tasks or timers themselves.
+    pub(crate) fn deliver_window_events(&mut self) {
+        self.dispatch_ui_window_events(false);
+    }
+
     /// Focus, resize, scroll and cursor events report a change from the
     /// last frame, often after the loop has painted it. Their handlers may
     /// change what is shown, so they get a frame of their own.
     fn dispatch_ui_window_events(&mut self, include_tick: bool) {
-        const CURSOR_ROUNDS: usize = 4;
         let mut changed = false;
-        for round in 0..CURSOR_ROUNDS {
-            let cursor_moved = {
-                let lua = &self.lua;
-                if round == 0 && include_tick {
-                    self.ui.dispatch_tick(&mut |handle, win, payload| {
-                        lua.queue_invocation(handle, win, payload);
-                    });
-                }
-                let mut lua_invoke =
-                    |handle: crate::smelt_edit::LuaHandle,
-                     win: crate::smelt_edit::WinId,
-                     payload: &crate::smelt_edit::Payload| {
-                        changed = true;
-                        lua.queue_invocation(handle, win, payload);
-                    };
-                if round == 0 {
-                    self.ui.dispatch_focus_events(&mut lua_invoke);
-                    self.ui.dispatch_resize_events(&mut lua_invoke);
-                    self.ui.dispatch_scroll_events(&mut lua_invoke);
-                }
-                self.ui.dispatch_cursor_events(&mut lua_invoke)
-            };
-            self.flush_lua_callbacks();
-            if !cursor_moved {
-                break;
+        {
+            let lua = &self.lua;
+            if include_tick {
+                self.ui.dispatch_tick(&mut |handle, win, payload| {
+                    lua.queue_invocation(handle, win, payload);
+                });
             }
+            let mut lua_invoke =
+                |handle: crate::smelt_edit::LuaHandle,
+                 win: crate::smelt_edit::WinId,
+                 payload: &crate::smelt_edit::Payload| {
+                    changed = true;
+                    lua.queue_invocation(handle, win, payload);
+                };
+            self.ui.dispatch_focus_events(&mut lua_invoke);
+            self.ui.dispatch_resize_events(&mut lua_invoke);
+            self.ui.dispatch_scroll_events(&mut lua_invoke);
+            self.ui.dispatch_cursor_events(&mut lua_invoke);
         }
+        self.flush_lua_callbacks();
         if changed {
             self.request_continuation_render();
         }
@@ -4008,7 +4009,7 @@ impl TuiApp {
                 self.request_urgent_render();
             }
             animating_last_tick = has_animation;
-            self.schedule_win_repaint();
+            self.schedule_lua_frame();
             let next_scheduled_frame_delay = self.scheduled_frame_delay();
             let persistence_wake = self.conversation.persistence_wake();
 

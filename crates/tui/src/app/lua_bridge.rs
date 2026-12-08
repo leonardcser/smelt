@@ -430,6 +430,7 @@ impl TuiApp {
     }
 
     pub(crate) fn drive_lua_tasks(&mut self) {
+        self.deliver_window_events();
         let work = self.lua.shared().begin_work();
         self.flush_lua_callbacks();
         let now = self.core.clock.instant_now();

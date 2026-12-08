@@ -2272,7 +2272,7 @@ impl Ui {
     pub fn win_on_event(&mut self, win: WinId, ev: WinEvent, cb: Callback) {
         if ev == WinEvent::CursorMoved && !self.has_win_event(win, ev) {
             if let Some(w) = self.wins.get_mut(&win) {
-                w.last_emitted_cursor = Some(w.cursor_abs_row());
+                w.known_cursor = Some(w.cursor_abs_row());
             }
         }
         self.callbacks.on_event(win, ev, cb);
@@ -3917,7 +3917,7 @@ impl Ui {
     }
 
     /// Fire `WinEvent::Scrolled` on every subscribed window whose
-    /// `(scroll_top, tail-follow)` changed since the last emission.
+    /// `(scroll_top, tail-follow)` differs from the one its handlers know.
     pub fn dispatch_scroll_events(&mut self, lua_invoke: &mut LuaInvoke) {
         let wins: Vec<WinId> = self.callbacks.wins_with_event(WinEvent::Scrolled);
         for win in wins {
@@ -3925,10 +3925,10 @@ impl Ui {
                 continue;
             };
             let cur = (w.scroll_top(), w.is_following_tail());
-            if w.last_emitted_scroll == Some(cur) {
+            if w.known_scroll == Some(cur) {
                 continue;
             }
-            w.last_emitted_scroll = Some(cur);
+            w.known_scroll = Some(cur);
             let payload = Payload::Scroll {
                 top: cur.0,
                 follow: cur.1,
@@ -3938,20 +3938,17 @@ impl Ui {
     }
 
     /// Fire `WinEvent::CursorMoved` on every subscribed window whose cursor
-    /// row changed since the last emission or since the subscription.
-    /// Returns whether any event fired.
-    pub fn dispatch_cursor_events(&mut self, lua_invoke: &mut LuaInvoke) -> bool {
-        let mut fired = false;
+    /// row differs from the one its handlers know.
+    pub fn dispatch_cursor_events(&mut self, lua_invoke: &mut LuaInvoke) {
         for win in self.callbacks.wins_with_event(WinEvent::CursorMoved) {
             let Some(w) = self.wins.get_mut(&win) else {
                 continue;
             };
             let row = w.cursor_abs_row();
-            let previous = w.last_emitted_cursor.replace(row);
+            let previous = w.known_cursor.replace(row);
             if previous == Some(row) {
                 continue;
             }
-            fired = true;
             self.fire_win_event(
                 win,
                 WinEvent::CursorMoved,
@@ -3959,7 +3956,6 @@ impl Ui {
                 lua_invoke,
             );
         }
-        fired
     }
 
     /// Fire `WinEvent::Resized` on every subscribed window whose viewport

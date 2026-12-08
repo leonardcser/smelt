@@ -2072,6 +2072,8 @@ impl LuaRuntime {
         now: Instant,
         outs: &mut Vec<TaskDriveOutput>,
     ) -> Result<(), ()> {
+        // A step may change what windows show, whoever drives it.
+        self.shared.request_frame();
         // Keep the task mutex unlocked while resuming Lua; task code can re-enter
         // the runtime via `smelt.spawn`, cancellation handles, or task helpers.
         if let Some(parked) = crate::lua::step_task_owned(&self.lua, task, now, outs) {

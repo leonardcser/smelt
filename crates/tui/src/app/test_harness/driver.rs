@@ -1,5 +1,15 @@
 use super::*;
 
+/// A key press, to feed alone or in a batch.
+pub fn key_press(code: KeyCode, modifiers: KeyModifiers) -> Event {
+    Event::Key(KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    })
+}
+
 impl TestApp {
     /// Feed a single event. Drains any engine commands the dispatch
     /// produced into the action log. Captures the per-thread allocation
@@ -16,12 +26,12 @@ impl TestApp {
         {
             match ev {
                 SourceEvent::Term(ev) => {
-                    let quit = self
-                        .tui
-                        .dispatch_batched_terminal_event(ev, &mut std::io::sink());
-                    if quit {
-                        self.quit = true;
-                        self.actions.push(Action::Quit);
+                    let needs_frame = self.tui.event_needs_frame(&ev);
+                    self.dispatch_term(ev);
+                    // The render loop reports window events before it paints
+                    // the batch, here a batch of one event.
+                    if needs_frame {
+                        self.tui.deliver_window_events();
                     }
                 }
                 SourceEvent::Engine { event } => {
@@ -410,6 +420,31 @@ impl TestApp {
             })
     }
 
+    fn dispatch_term(&mut self, ev: Event) {
+        if self
+            .tui
+            .dispatch_batched_terminal_event(ev, &mut std::io::sink())
+        {
+            self.quit = true;
+            self.actions.push(Action::Quit);
+        }
+    }
+
+    /// Feed terminal events that arrive in one read, as a burst of keys may:
+    /// the render loop dispatches them all, then reports window events once.
+    pub fn feed_batch<I>(&mut self, events: I)
+    where
+        I: IntoIterator<Item = Event>,
+    {
+        for ev in events {
+            self.dispatch_term(ev);
+        }
+        self.tui.deliver_window_events();
+        self.tui.pump_lua();
+        self.tui.drain_idle_work();
+        self.drain_cmd();
+    }
+
     pub fn feed<I>(&mut self, events: I)
     where
         I: IntoIterator<Item = SourceEvent>,
@@ -440,13 +475,7 @@ impl TestApp {
     }
 
     pub fn press_mod(&mut self, code: KeyCode, mods: KeyModifiers) {
-        let ev = Event::Key(KeyEvent {
-            code,
-            modifiers: mods,
-            kind: KeyEventKind::Press,
-            state: KeyEventState::NONE,
-        });
-        self.feed_one(SourceEvent::Term(ev));
+        self.feed_one(SourceEvent::Term(key_press(code, mods)));
     }
 
     pub fn inject_engine(&self, ev: EngineEvent) -> Result<(), Box<EngineEvent>> {

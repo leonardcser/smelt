@@ -63,11 +63,15 @@ pub enum LuaWinEvent {
     Leave,
     /// The pointer moved within the window with no button held. Payload: `{ x, y }`.
     Move,
-    /// Window's scroll state changed. Payload: `{ top, follow }` where
-    /// `top` is the new `scroll_top` and `follow` is the pin-to-tail flag.
+    /// Window's scroll state changed from keys, mouse or layout. Payload:
+    /// `{ top, follow }` where `top` is the new `scroll_top` and `follow` is
+    /// the pin-to-tail flag. A Lua `win:scroll`, `win:cursor` or
+    /// `win:document` write is not reported: the caller acts on it. Lua
+    /// runs only after the user's earlier moves are reported.
     Scrolled,
-    /// Window's cursor row changed, from keys, mouse or Lua. Payload:
+    /// Window's cursor row changed from keys, mouse or layout. Payload:
     /// `{ row }`, the new 0-based cursor row. Fires at most once per frame.
+    /// Lua writes are not reported, as with `scrolled`.
     CursorMoved,
     /// Leaf's viewport rect changed. Payload: `{ x, y, width, height,
     /// content_width }` for the new outer rect and inner cell budget.
@@ -246,6 +250,9 @@ impl mlua::UserData for LuaWin {
                 crate::lua::with_ui_host(|host| {
                     host.with_ui(|ui| {
                         ui.set_window_document(this.id, source.map(|source| source.0));
+                        if let Some(win) = ui.win_mut(this.id) {
+                            win.acknowledge_view();
+                        }
                     })
                 });
                 Ok(this_ud)
@@ -733,7 +740,7 @@ impl mlua::UserData for LuaWin {
                     }
                 }
                 if installed {
-                    shared.request_win_repaint();
+                    shared.request_frame();
                 }
                 if installed && smelt_core::lua::reg::RegistrationScope::owns("window", this.id.0) {
                     let weak = Arc::downgrade(&shared.core);

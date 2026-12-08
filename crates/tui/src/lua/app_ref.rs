@@ -1446,6 +1446,7 @@ impl UiLuaHost<'_> {
         command: crate::app::transcript_scroll::WindowScrollCommand,
     ) {
         self.app.scroll_window(window, command);
+        crate::lua::ui_ops::acknowledge_view(self.app, window);
     }
 
     pub(crate) fn clear_search(&mut self) {

@@ -691,9 +691,19 @@ pub(crate) fn move_cursor(app: &mut TuiApp, leaf: WinId, delta: isize) {
     apply_cursor(app, leaf, target);
 }
 
-/// Place `leaf`'s cursor at an absolute row.
+/// Move `leaf`'s cursor to an absolute row for its Lua owner, which acts on
+/// its own move, so no `CursorMoved` or `Scrolled` reports it.
 pub(crate) fn set_cursor_row(app: &mut TuiApp, leaf: WinId, row: RowIndex) {
     apply_cursor(app, leaf, row);
+    acknowledge_view(app, leaf);
+}
+
+/// Acknowledge a move of `leaf`'s view by its Lua owner. See
+/// [`crate::smelt_edit::Window::acknowledge_view`].
+pub(crate) fn acknowledge_view(app: &mut TuiApp, leaf: WinId) {
+    if let Some(win) = app.ui.win_mut(leaf) {
+        win.acknowledge_view();
+    }
 }
 
 /// Read the current cursor row of `leaf` (0-based), or `None` if the leaf doesn't exist.

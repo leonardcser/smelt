@@ -1766,7 +1766,7 @@ impl TuiApp {
         let lua = self.lua.lua();
         let shared = self.lua.shared();
         if windows.is_none() {
-            shared.take_win_repaint();
+            shared.take_frame_request();
         }
         // Snapshot dirty callbacks so the registry mutex is not held across Lua
         // calls. Mark them clean first so a callback can invalidate itself for a
@@ -2412,22 +2412,59 @@ mod tests {
             "#,
         )
         .expect("install animated renderer");
-        app.tui.schedule_win_repaint();
+        app.tui.schedule_lua_frame();
         app.render_normal_to(&mut std::io::sink());
-        app.tui.schedule_win_repaint();
+        app.tui.schedule_lua_frame();
         assert_eq!(app.tui.scheduled_frame_delay(), None);
 
         app.clock.advance(std::time::Duration::from_millis(16));
         app.tui.tick_runtime();
-        app.tui.schedule_win_repaint();
+        app.tui.schedule_lua_frame();
         assert!(
             app.tui.scheduled_frame_delay().is_some(),
             "a renderer invalidated outside a frame must schedule its repaint"
         );
 
         app.render_normal_to(&mut std::io::sink());
-        app.tui.schedule_win_repaint();
+        app.tui.schedule_lua_frame();
         assert_eq!(app.tui.scheduled_frame_delay(), None);
+    }
+
+    #[test]
+    fn lua_task_step_schedules_the_frame_that_paints_it() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        // The task resumes on a process result, not a timer, and changes Lua
+        // state only, as a buffer write does: no renderer is invalidated, yet
+        // what windows show may have changed.
+        app.run_lua_result(
+            r#"
+            smelt.spawn(function()
+              smelt.process.run("true", {})
+              stepped = true
+            end)
+            "#,
+        )
+        .expect("spawn task");
+        app.tui.tick_runtime();
+        app.tui.schedule_lua_frame();
+        app.render_normal_to(&mut std::io::sink());
+        app.tui.schedule_lua_frame();
+        assert_eq!(app.tui.scheduled_frame_delay(), None);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.eval_lua::<bool>("return stepped == true").unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the task never resumed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.tui.drive_lua_tasks();
+        }
+        app.tui.schedule_lua_frame();
+        assert!(
+            app.tui.scheduled_frame_delay().is_some(),
+            "a task step must schedule a frame"
+        );
     }
 
     #[test]

@@ -510,6 +510,23 @@ impl TuiApp {
             && !self.lua.chord_has_longer(&frames, &candidate)
     }
 
+    /// When `seq` runs a Lua binding, deliver the window events of the keys
+    /// typed before it first: see [`TuiApp::deliver_window_events`]. Keys
+    /// without a binding, such as a burst of motions, still report once per
+    /// batch. Returns the keymap chain around focus after the handlers ran.
+    fn deliver_window_events_before_binding(
+        &mut self,
+        chain: KeymapChain,
+        reach: KeymapReach,
+        seq: &str,
+    ) -> KeymapChain {
+        if !self.lua.chord_has_binding(&chain.frames(), seq) {
+            return chain;
+        }
+        self.deliver_window_events();
+        self.keymap_chain().reach(reach)
+    }
+
     /// Run the binding `seq` resolves to around focus. A native action comes
     /// back for the caller to run.
     fn run_lua_keymap(
@@ -541,6 +558,7 @@ impl TuiApp {
             return false;
         };
         let chain = self.keymap_chain().reach(reach);
+        let chain = self.deliver_window_events_before_binding(chain, reach, &token);
         use smelt_core::lua::runtime::KeymapResult;
         let (result, native) = self.run_lua_keymap(&chain, &token);
         self.flush_lua_callbacks();
@@ -584,6 +602,11 @@ impl TuiApp {
             self.timers.pending_chord = None;
             return Some(EventOutcome::Noop);
         }
+        let sequence = match &self.timers.pending_chord {
+            Some(pending) => pending.tokens.concat() + &token,
+            None => token.clone(),
+        };
+        let chain = self.deliver_window_events_before_binding(chain, reach, &sequence);
         use smelt_core::lua::runtime::KeymapResult;
 
         // If no sequence is pending, try exact single-key bindings first. Once a

@@ -894,10 +894,12 @@ pub struct Window {
     /// Used when callers set a cursor position before the viewport height is known
     /// (e.g. opening a list dialog with an initial selection partway down the list).
     pub pending_scroll_to_cursor: bool,
-    /// `(scroll_top, tail-follow)` last emitted via `WinEvent::Scrolled`.
-    pub(crate) last_emitted_scroll: Option<(RowIndex, bool)>,
-    /// Cursor row last emitted via `WinEvent::CursorMoved`.
-    pub(crate) last_emitted_cursor: Option<RowIndex>,
+    /// `(scroll_top, tail-follow)` the window's handlers know: the last one
+    /// reported via `WinEvent::Scrolled` or written by the window's owner.
+    pub(crate) known_scroll: Option<(RowIndex, bool)>,
+    /// Cursor row the window's handlers know: the last one reported via
+    /// `WinEvent::CursorMoved` or written by the window's owner.
+    pub(crate) known_cursor: Option<RowIndex>,
     /// `(rect, content_width)` last emitted via `WinEvent::Resized`. Tracked
     /// here so the dispatcher can fire only when the leaf's geometry
     /// actually changed since the last frame.
@@ -937,8 +939,8 @@ impl Window {
             scroll_left: 0,
             pending_recenter: false,
             pending_scroll_to_cursor: false,
-            last_emitted_scroll: None,
-            last_emitted_cursor: None,
+            known_scroll: None,
+            known_cursor: None,
             last_emitted_resize: None,
         }
     }
@@ -2537,7 +2539,6 @@ impl Window {
     /// this leaf takes the cursor (e.g. when focus lands here, or when a drag
     /// ends here).
     pub fn jump_to_row(&mut self, buf: &Buffer, row: RowIndex, viewport_rows: u16) {
-        let before = self.cursor_abs_row();
         if let Some(source) = self.row_source() {
             let mut state = self.document_view_state();
             state.cursor = DocPosition {
@@ -2550,11 +2551,15 @@ impl Window {
         } else {
             self.jump_to_line_col(buf, row_to_usize(row), 0, viewport_rows);
         }
-        // The caller can act on this jump before cursor events are dispatched.
-        // Report the final row even if a later key returns to the last emitted row.
-        if self.cursor_abs_row() != before {
-            self.last_emitted_cursor = None;
-        }
+    }
+
+    /// Treat the current cursor row and scroll as known, so `CursorMoved` and
+    /// `Scrolled` report only later moves. The window's owner calls this after
+    /// moving the view itself: it acts on its own moves. The host delivers
+    /// the user's earlier moves before the owner runs, so none is lost here.
+    pub fn acknowledge_view(&mut self) {
+        self.known_cursor = Some(self.cursor_abs_row());
+        self.known_scroll = Some((self.scroll_top(), self.is_following_tail()));
     }
 
     /// Set `selection_anchor` to `cpos` if unset. Call before a shift-move.

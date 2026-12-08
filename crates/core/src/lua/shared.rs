@@ -216,9 +216,9 @@ pub struct LuaShared {
     /// runs after registration, explicit invalidation, or a resolved size change;
     /// its backing buffer remains authoritative between runs.
     pub win_renderers: Mutex<HashMap<u64, RegisteredWinRenderer>>,
-    /// Set when a renderer is invalidated, until the host schedules the frame
-    /// that repaints it.
-    win_repaint_requested: AtomicBool,
+    /// Set when Lua may have changed what windows show, until the host
+    /// schedules the frame that paints it.
+    frame_requested: AtomicBool,
     pub tools: Mutex<HashMap<String, ToolHandles>>,
     pub(crate) tool_preparations:
         Mutex<HashMap<protocol::InvocationId, (super::task::TaskScope, mlua::Table)>>,
@@ -432,7 +432,7 @@ impl Default for LuaShared {
             keymap_leader: Mutex::new("\\".to_string()),
             main_layout_composer: Mutex::new(None),
             win_renderers: Mutex::new(HashMap::new()),
-            win_repaint_requested: AtomicBool::new(false),
+            frame_requested: AtomicBool::new(false),
             tools: Mutex::new(HashMap::new()),
             tool_preparations: Mutex::new(HashMap::new()),
             transcript_renderer: Mutex::new(None),
@@ -504,7 +504,7 @@ impl LuaShared {
                 .is_some()
         });
         if found {
-            self.request_win_repaint();
+            self.request_frame();
         }
         found
     }
@@ -516,18 +516,20 @@ impl LuaShared {
                 renderer.dirty = true;
             }
         }
-        self.request_win_repaint();
+        self.request_frame();
     }
 
-    pub fn request_win_repaint(&self) {
-        self.win_repaint_requested.store(true, Ordering::Release);
+    /// Ask for a frame: Lua may have changed what windows show. Renderer
+    /// invalidations ask, and so does every task step, timer and signal
+    /// handler, whatever drove it.
+    pub fn request_frame(&self) {
+        self.frame_requested.store(true, Ordering::Release);
     }
 
-    /// Takes the pending repaint request, so each invalidation schedules one
-    /// frame. A renderer of an unmounted window stays dirty without asking
-    /// for more.
-    pub fn take_win_repaint(&self) -> bool {
-        self.win_repaint_requested.swap(false, Ordering::AcqRel)
+    /// Takes the pending frame request, so each change schedules one frame.
+    /// A renderer of an unmounted window stays dirty without asking for more.
+    pub fn take_frame_request(&self) -> bool {
+        self.frame_requested.swap(false, Ordering::AcqRel)
     }
 
     pub fn begin_work(self: &Arc<Self>) -> LuaWorkGuard {
