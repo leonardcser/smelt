@@ -34,12 +34,6 @@ const MAX_TOOL_TIMEOUT_MS: u64 = 600_000;
 
 pub use super::permission::{PermissionCheck, PermissionTarget};
 
-pub struct ShutdownHookContext<'a> {
-    pub session_id: &'a str,
-    pub has_messages: bool,
-    pub ephemeral: bool,
-}
-
 /// Embedded `runtime/lua/smelt/` tree; every `.lua` file is `require`-able as `smelt.<path>`.
 static EMBEDDED_LUA: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../runtime/lua/smelt");
 
@@ -1846,20 +1840,6 @@ impl LuaRuntime {
             }
         }
         errors
-    }
-
-    /// Convenience over [`drain_lifecycle_hooks`] for the `"shutdown"` event:
-    /// builds the standard shutdown context table so callers don't need a direct
-    /// `mlua` dependency.
-    pub fn drain_shutdown_hooks(&mut self, ctx: ShutdownHookContext<'_>) -> Vec<String> {
-        let sid = ctx.session_id.to_string();
-        self.drain_lifecycle_hooks("shutdown", |lua| {
-            let t = lua.create_table()?;
-            t.set("session_id", sid.as_str())?;
-            t.set("has_messages", ctx.has_messages)?;
-            t.set("ephemeral", ctx.ephemeral)?;
-            Ok(mlua::Value::Table(t))
-        })
     }
 
     pub fn command_busy_behavior(
@@ -5698,31 +5678,24 @@ mod tests {
             .load(
                 r#"
                 LIFECYCLE_CTX = nil
-                smelt.lifecycle.on("shutdown", function(ctx) LIFECYCLE_CTX = ctx end)
+                smelt.lifecycle.on("ready", function(ctx) LIFECYCLE_CTX = ctx end)
                 "#,
             )
             .exec()
             .expect("register");
 
-        let errs = rt.drain_lifecycle_hooks("shutdown", |lua| {
+        let errs = rt.drain_lifecycle_hooks("ready", |lua| {
             let t = lua.create_table()?;
-            t.set("session_id", "sess-42")?;
-            t.set("has_messages", true)?;
+            t.set("kind", "launch")?;
             Ok(mlua::Value::Table(t))
         });
         assert!(errs.is_empty(), "no errors expected, got {errs:?}");
-        let id: String = rt
+        let kind: String = rt
             .lua
-            .load("return LIFECYCLE_CTX.session_id")
+            .load("return LIFECYCLE_CTX.kind")
             .eval()
-            .expect("ctx.session_id readable");
-        let has: bool = rt
-            .lua
-            .load("return LIFECYCLE_CTX.has_messages")
-            .eval()
-            .expect("ctx.has_messages readable");
-        assert_eq!(id, "sess-42");
-        assert!(has);
+            .expect("ctx.kind readable");
+        assert_eq!(kind, "launch");
     }
 
     #[test]

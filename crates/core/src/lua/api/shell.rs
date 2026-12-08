@@ -1,4 +1,4 @@
-//! `smelt.shell` - shell command splitting and interactive/background-operator validators.
+//! `smelt.shell` - shell command quoting, splitting and interactive/background-operator validators.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -124,8 +124,18 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "shell",
-        "Shell command splitting and interactive/background-operator validators.",
+        "Shell command quoting, splitting and interactive/background-operator validators.",
         Tier::Host,
+    )?;
+    m.fn_(
+        "join",
+        "Quote `argv`, such as `{ \"git\", \"commit\", \"-m\", \"a b\" }`, into one POSIX shell command line that runs it. Raises when an argument contains a NUL byte.",
+        &["argv"],
+        |_, argv: Vec<String>| {
+            crate::process::shell_join(&argv).ok_or_else(|| {
+                mlua::Error::runtime("smelt.shell.join: arguments cannot contain NUL bytes")
+            })
+        },
     )?;
     m.fn_(
         "split",
@@ -151,6 +161,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_quotes_only_arguments_that_need_it() {
+        assert_eq!(
+            crate::process::shell_join(&["smelt", "--resume", "a b", "it's"]).as_deref(),
+            Some("smelt --resume 'a b' \"it's\"")
+        );
+        assert_eq!(crate::process::shell_join(&["a\0b"]), None);
+    }
 
     #[test]
     fn splits_at_operators_outside_quotes() {

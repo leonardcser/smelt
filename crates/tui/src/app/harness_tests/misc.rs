@@ -1795,15 +1795,13 @@ fn display_only_resume_sets_resume_hint_state() {
             .map(|live| live.id()),
         Some(session_id.as_str())
     );
-    let shutdown = app.shutdown_context();
-    assert_eq!(shutdown.session_id, session_id);
-    assert!(shutdown.has_messages);
+    let resume = app.resume_argv().expect("resumable session");
+    assert_eq!(resume[1..], ["--resume".to_string(), session_id.clone()]);
     let state = app
         .conversation_probe()
         .shared_state()
         .expect("shared session state");
-    assert_eq!(state.id, session_id);
-    assert!(state.has_messages);
+    assert_eq!(state.resume_argv, Some(resume));
 }
 
 fn assert_resume_preview_is_visible(
@@ -2140,7 +2138,7 @@ fn resume_overlay_reports_unreadable_preview_without_panicking() {
 }
 
 #[test]
-fn shared_session_state_uses_resume_hint_message_state() {
+fn shared_session_state_carries_resume_argv() {
     let mut app = TestApp::builder().build();
     app.install_live_session_for_harness(crate::app::history::live_session_for_test(
         "saved-session".into(),
@@ -2153,8 +2151,8 @@ fn shared_session_state_uses_resume_hint_message_state() {
         .conversation_probe()
         .shared_state()
         .expect("shared session state");
-    assert_eq!(state.id, app.session_snapshot().id);
-    assert!(state.has_messages);
+    let resume = state.resume_argv.expect("resumable session");
+    assert_eq!(resume[2], app.session_snapshot().id);
 }
 
 #[test]

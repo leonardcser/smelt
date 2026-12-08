@@ -1146,8 +1146,8 @@ impl TestApp {
         self.tui.clear_transcript();
     }
 
-    pub(crate) fn shutdown_context(&self) -> crate::app::ShutdownContext {
-        self.tui.conversation.shutdown_context()
+    pub(crate) fn resume_argv(&self) -> Option<Vec<String>> {
+        self.tui.conversation.resume_argv()
     }
 
     pub(crate) fn set_session_title(

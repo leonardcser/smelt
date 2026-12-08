@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 93 namespace(s), 501 function(s), 123 class(es), 16 alias(es).
+**Coverage:** 93 namespace(s), 503 function(s), 123 class(es), 16 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -108,7 +108,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.
 - [`smelt.search`](search.md) (UI only): Search controls for the active UI session.
-- [`smelt.shell`](shell.md): Shell command splitting and interactive/background-operator validators.
+- [`smelt.shell`](shell.md): Shell command quoting, splitting and interactive/background-operator validators.
 
 ## Utilities
 

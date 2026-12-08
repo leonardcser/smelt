@@ -213,6 +213,14 @@ fun(): nil
 
 Cancel any in-flight agent and clear the session to a blank slate. Logs an `agent_stop` event with reason `user_cancel_and_clear`.
 
+## `smelt.session.resume_argv`
+
+```lua
+fun(): string[]?
+```
+
+Return the command that reopens this session, such as `{ "smelt", "--resume", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.
+
 ## `smelt.session.retry_persistence`
 
 ```lua

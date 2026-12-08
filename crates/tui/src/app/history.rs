@@ -5164,9 +5164,9 @@ mod checkpoint_tests {
         assert!(app.tui.ephemeral());
         assert!(temp_dir.exists());
         assert!(!persistent_dir.exists());
-        assert!(app.tui.shutdown_context().ephemeral);
+        assert_eq!(app.tui.conversation.resume_argv(), None);
         let shared = app.tui.conversation.shared_state().unwrap();
-        assert!(shared.ephemeral);
+        assert_eq!(shared.resume_argv, None);
     }
 
     #[tokio::test(flavor = "current_thread")]

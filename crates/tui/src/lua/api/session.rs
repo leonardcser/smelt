@@ -664,6 +664,14 @@ pub(super) fn register(
         |_, ()| Ok(crate::lua::try_with_session_host(|host| host.session_id()).unwrap_or_default()),
     )?;
     m.fn_(
+        "resume_argv",
+        "Return the command that reopens this session, such as `{ \"smelt\", \"--resume\", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.",
+        &[],
+        |_, ()| {
+            Ok(crate::lua::try_with_session_host(|host| host.session_resume_argv()).flatten())
+        },
+    )?;
+    m.fn_(
         "artifact_dir",
         "Absolute path for artifacts owned by the current session, such as plans. Saved sessions keep them in `artifacts/<id>/` under the state directory. Ephemeral sessions return a temporary directory that is removed when smelt exits.",
         &[],

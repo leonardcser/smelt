@@ -14,7 +14,7 @@ local lifecycle = {}
 ---@type fun(scopes: string|string[]|table?): smelt.lifecycle.Guard
 lifecycle.guard = nil
 
---- Queue `fn(ctx)` for the lifecycle event named `event`. Multiple hooks per event fire in registration order. Emitted events: `"ready"` (after launch and after each `/reload`; `ctx = { kind = "launch" | "reload" }`) and `"shutdown"` (after the TUI tears down, before process exit; `ctx = { session_id, has_messages, ephemeral }`). Returns a `Reg` whose `:remove()` unregisters the hook before it fires; calling `:remove()` after the hook has already fired is a no-op returning `false`.
+--- Queue `fn(ctx)` for the lifecycle event named `event`. Multiple hooks per event fire in registration order. Emitted events: `"ready"` (after launch and after each `/reload`; `ctx = { kind = "launch" | "reload" }`) and `"shutdown"` (after the TUI tears down, before process exit; no ctx). Returns a `Reg` whose `:remove()` unregisters the hook before it fires; calling `:remove()` after the hook has already fired is a no-op returning `false`.
 ---@type fun(event: string, fn: function): smelt.Reg
 lifecycle.on = nil
 
@@ -22,7 +22,8 @@ lifecycle.on = nil
 ---@type fun(fn: function): smelt.Reg
 lifecycle.on_ready = nil
 
---- Shorthand for `lifecycle.on("shutdown", fn)`. The host calls `fn(ctx)` once after the TUI tears down, before the process exits. Stdout is cooked at that point so `print` writes land in the user's terminal scrollback. `ctx = { session_id: string, has_messages: boolean, ephemeral: boolean }`. Hooks fire on graceful exit paths, including handled interrupt and termination signals. Returns a `Reg` whose `:remove()` unregisters the hook before `shutdown` fires.
+--- Shorthand for `lifecycle.on("shutdown", fn)`. The host calls `fn()` once after the TUI tears down, before the process exits. Stdout is cooked at that point so `print` writes land in the user's terminal scrollback, and `smelt.session` still reads the session, e.g. `smelt.session.resume_argv()`. Hooks run synchronously and cannot yield. Hooks fire on graceful exit paths, including handled interrupt and termination signals. Returns a `Reg` whose `:remove()` unregisters the hook before `shutdown` fires.
+---@see smelt.session.resume_argv
 ---@type fun(fn: function): smelt.Reg
 lifecycle.on_shutdown = nil
 

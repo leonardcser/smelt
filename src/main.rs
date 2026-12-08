@@ -1004,21 +1004,19 @@ async fn async_main() {
             {
                 return;
             }
-            let session_id = if let Ok(guard) = shared.lock() {
+            let resume = shared.lock().ok().and_then(|guard| {
                 guard
                     .as_ref()
-                    .filter(|session| session.has_messages && !session.ephemeral)
-                    .map(|session| session.id.clone())
-            } else {
-                None
-            };
+                    .and_then(|session| session.resume_argv.as_deref())
+                    .and_then(smelt_core::process::shell_join)
+            });
             let _ = std::io::stdout().execute(crossterm::event::DisableMouseCapture);
             let _ = std::io::stdout().execute(crossterm::terminal::LeaveAlternateScreen);
             let _ = crossterm::terminal::disable_raw_mode();
             let _ = std::io::stdout().execute(crossterm::event::DisableBracketedPaste);
             let _ = std::io::stdout().execute(crossterm::event::DisableFocusChange);
-            if let Some(id) = session_id {
-                eprintln!("\nresume with:\nsmelt --resume {id}\n");
+            if let Some(resume) = resume {
+                eprintln!("\nresume with:\n{resume}\n");
             }
             std::process::exit(0);
         });

@@ -2706,6 +2706,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "smelt-buffer",
  "smelt-engine",
  "smelt-lua-doc-derive",

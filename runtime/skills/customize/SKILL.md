@@ -692,7 +692,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.remember` - Per-key opt-in to last-used recall on launch.
 - `smelt.sandbox` - The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - `smelt.settings` - Metatable-backed proxy table for preferences.
-- `smelt.shell` - Shell command splitting and interactive/background-operator validators.
+- `smelt.shell` - Shell command quoting, splitting and interactive/background-operator validators.
 - `smelt.signal` - Named reactive values.
 - `smelt.skills` - List and load skill content from the SkillLoader populated at startup.
 - `smelt.state` - Per-plugin state.

@@ -25,7 +25,7 @@ pub use hooks::{HookEntry, HookRegistry};
 pub use runtime::{
     args_summary, autoload_modules, autoload_modules_filtered, ensure_builtins_extracted,
     init_lua_path, load_bootstrap_chunks, LuaLoadFailureLocation, LuaRuntime, PermissionCheck,
-    PermissionTarget, ShutdownHookContext, ToolVisibility, OPTIONAL_PLUGINS,
+    PermissionTarget, ToolVisibility, OPTIONAL_PLUGINS,
 };
 pub use shared::{
     AskCallbacks, CommandBusyBehavior, DefaultShell, Hooks, LuaHostServices, LuaResumeSink,

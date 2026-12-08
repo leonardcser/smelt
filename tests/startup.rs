@@ -2362,9 +2362,9 @@ fn graceful_interactive_exit_runs_shutdown_hook_once() {
         format!(
             r#"
 smelt.settings.autoupgrade = "off"
-smelt.lifecycle.on_shutdown(function(ctx)
+smelt.lifecycle.on_shutdown(function()
   local previous = smelt.fs.read({marker_path}) or ""
-  local call = tostring(ctx.ephemeral) .. ":" .. tostring(ctx.has_messages) .. "\n"
+  local call = tostring(smelt.session.id() ~= "") .. ":" .. tostring(smelt.session.resume_argv()) .. "\n"
   local ok, err = smelt.fs.write({marker_path}, previous .. call)
   assert(ok, err)
 end)
@@ -2430,8 +2430,8 @@ end)
     );
     assert_eq!(
         std::fs::read_to_string(shutdown_marker).expect("shutdown marker"),
-        "true:false\n",
-        "shutdown hook must run exactly once with the final session context"
+        "true:nil\n",
+        "shutdown hook must run exactly once and read the final session"
     );
 }
 

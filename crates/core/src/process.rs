@@ -21,6 +21,12 @@ use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+/// Quote `argv` into one POSIX shell command line, or `None` when an
+/// argument contains a NUL byte and cannot be quoted.
+pub fn shell_join<S: AsRef<str>>(argv: &[S]) -> Option<String> {
+    shlex::try_join(argv.iter().map(AsRef::as_ref)).ok()
+}
+
 pub(crate) const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 const OVERSIZED_GRAPHEME_NOTICE: &str =
     "[process output truncated; oversized grapheme and following text discarded]";

@@ -1353,9 +1353,9 @@ fn shutdown_hooks_and_state_flush_lend_the_tui_host() {
     let expected_session_id = app.session_snapshot().id.clone();
     app.exec_lua_entry(
         r#"
-            smelt.lifecycle.on_shutdown(function(ctx)
+            smelt.lifecycle.on_shutdown(function()
                 _G.__shutdown_host_session = smelt.session.id()
-                _G.__shutdown_ctx_session = ctx.session_id
+                _G.__shutdown_resume = tostring(smelt.session.resume_argv())
             end)
             "#,
     )
@@ -1366,9 +1366,9 @@ fn shutdown_hooks_and_state_flush_lend_the_tui_host() {
     assert!(errors.is_empty(), "shutdown errors: {errors:?}");
     assert_eq!(flush_error, None);
     let values: (String, String) = app
-        .eval_lua("return __shutdown_host_session, __shutdown_ctx_session")
+        .eval_lua("return __shutdown_host_session, __shutdown_resume")
         .expect("read shutdown callback results");
-    assert_eq!(values, (expected_session_id.clone(), expected_session_id));
+    assert_eq!(values, (expected_session_id, "nil".to_string()));
 }
 
 #[test]

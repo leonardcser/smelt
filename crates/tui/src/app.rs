@@ -163,16 +163,9 @@ impl std::fmt::Display for LuaBringUpError {
 
 #[derive(Clone, Debug)]
 pub struct SharedSessionState {
-    pub id: String,
-    pub has_messages: bool,
-    pub ephemeral: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct ShutdownContext {
-    pub session_id: String,
-    pub has_messages: bool,
-    pub ephemeral: bool,
+    /// The command that reopens the session, `None` while there is
+    /// nothing to resume.
+    pub resume_argv: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -1458,10 +1451,6 @@ impl TuiApp {
 
     pub(crate) fn current_artifact_dir(&self) -> std::path::PathBuf {
         self.conversation.current_artifact_dir()
-    }
-
-    pub fn shutdown_context(&self) -> ShutdownContext {
-        self.conversation.shutdown_context()
     }
 
     pub(crate) fn publish_shared_session_state(&self) {

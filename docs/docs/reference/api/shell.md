@@ -1,6 +1,6 @@
 ---
 title: "smelt.shell: Lua API reference"
-description: "Shell command splitting and interactive/background-operator validators. Lua API reference for smelt.shell in smelt, the Lua-scriptable terminal coding agent."
+description: "Shell command quoting, splitting and interactive/background-operator validators. Lua API reference for smelt.shell in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.shell`
@@ -9,7 +9,7 @@ description: "Shell command splitting and interactive/background-operator valida
 
 **Availability:** Everywhere, including headless mode.
 
-Shell command splitting and interactive/background-operator validators.
+Shell command quoting, splitting and interactive/background-operator validators.
 
 ## `smelt.shell.check_background_op`
 
@@ -26,6 +26,14 @@ fun(command: string): string?
 ```
 
 Return a user-facing error message if `command` would invoke an interactive program (editor, REPL, pager, `git -i`, etc.), or `nil` if it is safe to run non-interactively.
+
+## `smelt.shell.join`
+
+```lua
+fun(argv: string[]): string
+```
+
+Quote `argv`, such as `{ "git", "commit", "-m", "a b" }`, into one POSIX shell command line that runs it. Raises when an argument contains a NUL byte.
 
 ## `smelt.shell.split`
 

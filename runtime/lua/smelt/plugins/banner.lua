@@ -543,8 +543,9 @@ smelt.lifecycle.on_ready(function(ctx)
 	end
 end)
 
-smelt.lifecycle.on_shutdown(function(ctx)
-	if not ctx.has_messages or ctx.ephemeral then
+smelt.lifecycle.on_shutdown(function()
+	local resume = smelt.session.resume_argv()
+	if not resume then
 		return
 	end
 	local rows = banner.LOGO_MARK_PIXELS
@@ -553,5 +554,5 @@ smelt.lifecycle.on_shutdown(function(ctx)
 	print(banner.ansi_render(rows))
 	print(string.rep(" ", pad) .. "\27[2m" .. version_text .. "\27[0m")
 	print("")
-	io.write(string.format("\27[2mresume with:\nsmelt --resume %s\27[0m\n\n", ctx.session_id))
+	io.write(string.format("\27[2mresume with:\n%s\27[0m\n\n", smelt.shell.join(resume)))
 end)

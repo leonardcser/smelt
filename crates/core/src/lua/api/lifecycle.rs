@@ -15,8 +15,8 @@
 //!     resources and callbacks.
 //!   - `"shutdown"` - after the TUI tears down, before the process exits.
 //!     Stdout is back in cooked mode so `print` lands in the user's
-//!     terminal scrollback. Ctx: `{ session_id: string, has_messages: bool,
-//!     ephemeral: bool }`. Once per graceful process exit.
+//!     terminal scrollback. No ctx; the `smelt.session` API still reads
+//!     the session. Once per graceful process exit.
 //!
 //! Storage is the shared `HookRegistry` with `drain_for` semantics, so
 //! adding a new event later is purely a host-side change
@@ -44,7 +44,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "on",
-            "Queue `fn(ctx)` for the lifecycle event named `event`. Multiple hooks per event fire in registration order. Emitted events: `\"ready\"` (after launch and after each `/reload`; `ctx = { kind = \"launch\" | \"reload\" }`) and `\"shutdown\"` (after the TUI tears down, before process exit; `ctx = { session_id, has_messages, ephemeral }`). Returns a `Reg` whose `:remove()` unregisters the hook before it fires; calling `:remove()` after the hook has already fired is a no-op returning `false`.",
+            "Queue `fn(ctx)` for the lifecycle event named `event`. Multiple hooks per event fire in registration order. Emitted events: `\"ready\"` (after launch and after each `/reload`; `ctx = { kind = \"launch\" | \"reload\" }`) and `\"shutdown\"` (after the TUI tears down, before process exit; no ctx). Returns a `Reg` whose `:remove()` unregisters the hook before it fires; calling `:remove()` after the hook has already fired is a no-op returning `false`.",
             &["event", "fn"],
             move |lua, (event, func): (mlua::LuaString, mlua::Function)| -> LuaResult<LuaReg> {
                 let event = event.to_string_lossy().to_string();
@@ -69,7 +69,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "on_shutdown",
-            "Shorthand for `lifecycle.on(\"shutdown\", fn)`. The host calls `fn(ctx)` once after the TUI tears down, before the process exits. Stdout is cooked at that point so `print` writes land in the user's terminal scrollback. `ctx = { session_id: string, has_messages: boolean, ephemeral: boolean }`. Hooks fire on graceful exit paths, including handled interrupt and termination signals. Returns a `Reg` whose `:remove()` unregisters the hook before `shutdown` fires.",
+            "Shorthand for `lifecycle.on(\"shutdown\", fn)`. The host calls `fn()` once after the TUI tears down, before the process exits. Stdout is cooked at that point so `print` writes land in the user's terminal scrollback, and `smelt.session` still reads the session, e.g. `smelt.session.resume_argv()`. Hooks run synchronously and cannot yield. Hooks fire on graceful exit paths, including handled interrupt and termination signals. Returns a `Reg` whose `:remove()` unregisters the hook before `shutdown` fires.",
             &["fn"],
             move |lua, func: mlua::Function| -> LuaResult<LuaReg> {
                 let id = s.hooks.lifecycle.register(lua, func, "shutdown")?;

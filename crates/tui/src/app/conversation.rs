@@ -94,6 +94,9 @@ pub(crate) struct ConversationRuntime {
     pending_transcript_history_rebuild_from: Option<usize>,
     resume_preview_cache: ResumePreviewCache,
     shared_session: Arc<Mutex<Option<SharedSessionState>>>,
+    /// The program a resume command runs, resolved at startup: an in-place
+    /// upgrade later renames the running binary.
+    resume_program: String,
     turn: TurnLifecycle,
     pub(super) submissions: super::agent::TurnSubmissions,
     persistence: Option<crate::persist::SessionPersistence>,
@@ -138,6 +141,7 @@ impl ConversationRuntime {
             pending_transcript_history_rebuild_from: None,
             resume_preview_cache,
             shared_session,
+            resume_program: resume_program(),
             turn,
             submissions: Default::default(),
             persistence: None,
@@ -2475,20 +2479,24 @@ impl ConversationRuntime {
             || self.document.live_session.is_some()
     }
 
-    pub(crate) fn shutdown_context(&self) -> super::ShutdownContext {
-        super::ShutdownContext {
-            session_id: self.session.id.clone(),
-            has_messages: self.has_resume_hint_messages(),
-            ephemeral: self.is_ephemeral(),
+    /// The command that reopens this session, or `None` while there is
+    /// nothing to resume. Resuming restores the session's model, mode and
+    /// reasoning effort, so the command needs no other flags.
+    pub(crate) fn resume_argv(&self) -> Option<Vec<String>> {
+        if self.is_ephemeral() || !self.has_resume_hint_messages() {
+            return None;
         }
+        Some(vec![
+            self.resume_program.clone(),
+            "--resume".to_string(),
+            self.session.id.clone(),
+        ])
     }
 
     pub(crate) fn publish_shared_state(&self) {
         if let Ok(mut guard) = self.shared_session.lock() {
             *guard = Some(SharedSessionState {
-                id: self.session.id.clone(),
-                has_messages: self.has_resume_hint_messages(),
-                ephemeral: self.is_ephemeral(),
+                resume_argv: self.resume_argv(),
             });
         }
     }
@@ -2970,6 +2978,27 @@ impl ConversationRuntime {
     fn release_stopped_writer(&mut self) {
         self.persistence = None;
         self.document.fail_all_in_flight();
+    }
+}
+
+/// `smelt` when that name on `PATH` runs this binary, else the binary's path.
+fn resume_program() -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return "smelt".to_string();
+    };
+    let canonical = |path: &std::path::Path| std::fs::canonicalize(path).ok();
+    let exe_canonical = canonical(&exe);
+    let name = format!("smelt{}", std::env::consts::EXE_SUFFIX);
+    let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(&name))
+            .find(|candidate| candidate.is_file())
+            .is_some_and(|found| exe_canonical.is_some() && canonical(&found) == exe_canonical)
+    });
+    if on_path {
+        "smelt".to_string()
+    } else {
+        exe.to_string_lossy().into_owned()
     }
 }
 

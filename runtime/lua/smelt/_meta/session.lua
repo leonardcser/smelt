@@ -121,6 +121,11 @@ session.render_preview_into = nil
 ---@type fun(): nil
 session.reset = nil
 
+--- Return the command that reopens this session, such as `{ "smelt", "--resume", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.
+---@see smelt.shell.join
+---@type fun(): string[]?
+session.resume_argv = nil
+
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.
 ---@type fun(): boolean

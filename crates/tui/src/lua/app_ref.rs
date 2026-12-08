@@ -1699,6 +1699,10 @@ impl SessionLuaHost<'_> {
         self.app.conversation.session().created_at_ms
     }
 
+    pub(crate) fn session_resume_argv(&self) -> Option<Vec<String>> {
+        self.app.conversation.resume_argv()
+    }
+
     pub(crate) fn session_info(&mut self) -> Result<SessionInfoSnapshot, String> {
         let has_live_session = self.app.conversation.has_live_session();
         let turn_count = self.app.conversation.history_navigation().user_turn_count();
