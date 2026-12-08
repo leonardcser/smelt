@@ -1663,6 +1663,7 @@ impl TuiApp {
             self.bump_epoch("history_epoch");
         }
         let count = self.session_history_len();
+        self.sync_job_position(count);
         self.core.signals.emit_dyn(
             "history",
             std::rc::Rc::new(smelt_core::signals::HistoryDelta {
@@ -1670,6 +1671,12 @@ impl TuiApp {
                 count,
             }),
         );
+    }
+
+    /// Jobs record the history length when they start, so a rewind can stop
+    /// those of the removed turns.
+    fn sync_job_position(&self, history_len: usize) {
+        self.core.jobs.set_position(history_len);
     }
 
     pub(crate) fn session_is_read_only(&self) -> bool {
@@ -1832,6 +1839,21 @@ impl TuiApp {
             identity,
         );
         self.apply_rewindable_session_state(turn_meta);
+    }
+
+    /// Stops the background jobs the removed turns wait for, such as a test
+    /// run, since no turn is left to take their result. Jobs that do not
+    /// notify, such as servers, keep running.
+    fn stop_rewound_background_jobs(&mut self, hist_idx: usize) {
+        let stopped = self.core.jobs.dismiss_awaited_after(hist_idx);
+        self.notify_rewind_stopped(stopped);
+    }
+
+    pub(super) fn notify_rewind_stopped(&mut self, stopped: usize) {
+        if stopped > 0 {
+            let tasks = if stopped == 1 { "task" } else { "tasks" };
+            self.notify(format!("rewind stopped {stopped} background {tasks}"));
+        }
     }
 
     fn prune_rewindable_session_state(&mut self, hist_idx: usize) {
@@ -3008,6 +3030,7 @@ impl TuiApp {
             .as_ref()
             .is_some_and(|checkpoint| checkpoint.first_live_index == history_idx);
         self.rewind_session_history_to(history_idx, user_turn_count, keep_checkpoint_at_boundary);
+        self.stop_rewound_background_jobs(history_idx);
         match transcript {
             TranscriptRewindTarget::LoadedRecord(record) => {
                 self.truncate_transcript_records(record)
@@ -3028,6 +3051,7 @@ impl TuiApp {
 
     pub(crate) fn rewind_to_start(&mut self) {
         self.rewind_session_history_to(0, 0, false);
+        self.stop_rewound_background_jobs(0);
         self.task_label = None;
         self.working.clear();
         self.clear_transcript();
@@ -5212,6 +5236,70 @@ mod checkpoint_tests {
             .eval_lua("return _G.__fork_task_completed__")
             .expect("read cancelled task state");
         assert!(!completed, "pre-fork Lua task crossed the session boundary");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn rewind_stops_awaited_jobs_of_removed_turns_and_keeps_servers() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        let mut session = app.new_session();
+        session.history = vec![user("one"), assistant("a1"), user("two"), assistant("a2")];
+        app.load_session(session);
+        app.restore_screen();
+        let spawn = |app: &crate::app::test_harness::TestApp, notify: bool| {
+            let jobs = app.tui.core.jobs.clone();
+            let cwd = app.tui.core.env.cwd().to_path_buf();
+            async move {
+                jobs.spawn_background_with_notification(
+                    "sleep 30",
+                    &smelt_core::process::ShellSpec::default(),
+                    &cwd,
+                    std::time::Instant::now(),
+                    notify,
+                )
+                .await
+                .expect("spawn background job")
+            }
+        };
+        spawn(&app, true).await;
+        let server = spawn(&app, false).await;
+
+        app.rewind_to_history(2).expect("rewind to second turn");
+
+        let running: Vec<String> = app.tui.core.jobs.list().into_iter().map(|j| j.id).collect();
+        assert_eq!(running, vec![server]);
+        assert_eq!(
+            app.tui.overlays.notification().map(|n| n.summary.as_str()),
+            Some("rewind stopped 1 background task")
+        );
+        app.tui.stop_shell_jobs();
+    }
+
+    #[test]
+    fn rewind_reports_native_background_work_it_stops() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        let mut session = app.new_session();
+        session.history = vec![user("one"), assistant("a1"), user("two"), assistant("a2")];
+        app.load_session(session);
+        app.restore_screen();
+        app.tui.core.native_session = Some(app.session_id());
+        app.tui
+            .core
+            .set_native_processes(vec![protocol::NativeProcess {
+                id: "claude-code:task".into(),
+                command: "npm run dev".into(),
+                started_at_ms: 0,
+                background: true,
+                agent_id: None,
+                call_id: Some("bash-1".into()),
+                output: String::new(),
+            }]);
+
+        app.rewind_to_history_index(Some(2), false);
+
+        assert_eq!(
+            app.tui.overlays.notification().map(|n| n.summary.as_str()),
+            Some("rewind stopped 1 background task")
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

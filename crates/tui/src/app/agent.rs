@@ -1878,7 +1878,9 @@ impl TuiApp {
     }
 
     pub(crate) fn handle_job_completed(&mut self, completion: smelt_core::process::JobCompletion) {
-        self.core.jobs.acknowledge_completion(&completion.id);
+        if !self.core.jobs.acknowledge_completion(&completion.id) {
+            return;
+        }
         let id = display_safe_process_id(&completion.id);
         let event = protocol::DeliveryEvent::process_ended(
             id,

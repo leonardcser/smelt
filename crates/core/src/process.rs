@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
@@ -901,6 +901,9 @@ enum NotificationState {
     Delivered,
     Suppressed,
     Sent,
+    /// Nobody waits for the completion anymore, though it may still be on
+    /// its way.
+    Dismissed,
 }
 
 enum JobVisibility {
@@ -931,6 +934,9 @@ struct Job {
     visibility: JobVisibility,
     command: String,
     started_at: Instant,
+    /// The session position when the job started. See
+    /// [`JobSupervisor::set_position`].
+    position: usize,
     finished_rx: watch::Receiver<Option<JobOutput>>,
     containment: Containment,
 }
@@ -968,6 +974,7 @@ struct JobSupervisorInner {
     jobs: Mutex<HashMap<String, Job>>,
     completion_tx: Mutex<Option<mpsc::UnboundedSender<JobCompletion>>>,
     pending_completions: Mutex<HashSet<String>>,
+    position: AtomicUsize,
     running_slots: Arc<tokio::sync::Semaphore>,
     options: SupervisorOptions,
     #[cfg(target_os = "linux")]
@@ -1037,6 +1044,17 @@ impl Job {
             JobLifecycle::Running { .. } => None,
             JobLifecycle::Finished { termination, .. } => Some(termination),
         }
+    }
+
+    /// Whether a background job will notify, or has notified, its owner of
+    /// its completion.
+    fn awaited(&self) -> bool {
+        matches!(
+            self.visibility,
+            JobVisibility::Background {
+                notification: NotificationState::Pending | NotificationState::Sent
+            }
+        )
     }
 
     fn request_stop(&mut self, disposition: StopDisposition) -> JobStopRequest {
@@ -1249,6 +1267,7 @@ impl JobSupervisor {
             jobs: Mutex::new(HashMap::new()),
             completion_tx: Mutex::new(None),
             pending_completions: Mutex::new(HashSet::new()),
+            position: AtomicUsize::new(0),
             running_slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING_JOBS)),
             options,
             #[cfg(target_os = "linux")]
@@ -1336,8 +1355,58 @@ impl JobSupervisor {
         pending_job || !self.0.pending_completions.lock().unwrap().is_empty()
     }
 
-    pub fn acknowledge_completion(&self, id: &str) {
+    /// Marks the completion of job `id` handled. Returns whether its owner
+    /// still wants it: `false` for a job [`Self::dismiss_awaited_after`]
+    /// dismissed.
+    pub fn acknowledge_completion(&self, id: &str) -> bool {
+        let dismissed = self.0.jobs.lock().unwrap().get(id).is_some_and(|job| {
+            matches!(
+                job.visibility,
+                JobVisibility::Background {
+                    notification: NotificationState::Dismissed
+                }
+            )
+        });
         acknowledge_job_completion(&self.0, id);
+        !dismissed
+    }
+
+    /// Sets the session position that jobs started from now on record, such
+    /// as the length of the conversation history.
+    pub fn set_position(&self, position: usize) {
+        self.0.position.store(position, Ordering::Relaxed);
+    }
+
+    /// Stops the background jobs started after session position `position`
+    /// that would notify on completion, and drops their completions. Jobs
+    /// that do not notify, such as servers, keep running. Returns how many
+    /// jobs still ran.
+    pub fn dismiss_awaited_after(&self, position: usize) -> usize {
+        let requests = {
+            let mut jobs = self.0.jobs.lock().unwrap();
+            let mut pending = self.0.pending_completions.lock().unwrap();
+            let mut requests = Vec::new();
+            for (id, job) in jobs.iter_mut() {
+                if job.position <= position || !job.awaited() {
+                    continue;
+                }
+                pending.remove(id);
+                if job.is_finished() {
+                    job.visibility = JobVisibility::Background {
+                        notification: NotificationState::Dismissed,
+                    };
+                } else {
+                    requests.push(job.request_stop(StopDisposition::RemoveOnFinish));
+                }
+            }
+            requests
+        };
+        let running = requests.len();
+        for mut request in requests {
+            request.signal();
+            request.containment.terminate_detached();
+        }
+        running
     }
 
     async fn start_foreground(
@@ -1448,6 +1517,7 @@ impl JobSupervisor {
             visibility,
             command: limit_text_tail_with_max_bytes(command, DEFAULT_MAX_BYTES),
             started_at,
+            position: self.0.position.load(Ordering::Relaxed),
             finished_rx,
             containment: containment.clone(),
         };
@@ -2231,6 +2301,7 @@ mod tests {
             },
             command: "cmd".into(),
             started_at,
+            position: 0,
             finished_rx: finished_rx(),
             containment: {
                 #[cfg(windows)]
@@ -2779,6 +2850,46 @@ mod tests {
             wait_for_snapshot(&supervisor, &id, |snapshot| snapshot.text.contains("start")).await;
         assert!(snapshot.running);
         let _ = supervisor.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn dismiss_stops_only_awaited_jobs_started_after_position() {
+        let supervisor = JobSupervisor::process_group_only();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        supervisor.set_completion_sender(tx);
+        let spawn = |command: &'static str, notify: bool| {
+            let supervisor = supervisor.clone();
+            async move {
+                supervisor
+                    .spawn_background_with_notification(
+                        command,
+                        &ShellSpec::default(),
+                        &test_cwd(),
+                        Instant::now(),
+                        notify,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        supervisor.set_position(1);
+        let earlier = spawn("sleep 30", true).await;
+        supervisor.set_position(3);
+        let awaited = spawn("sleep 30", true).await;
+        let server = spawn("sleep 30", false).await;
+        let finished = spawn("true", true).await;
+        let completion = rx.recv().await.expect("finished job completion");
+        assert_eq!(completion.id, finished);
+
+        assert_eq!(supervisor.dismiss_awaited_after(2), 1);
+
+        let running: Vec<String> = supervisor.list().into_iter().map(|job| job.id).collect();
+        assert!(running.contains(&earlier));
+        assert!(running.contains(&server));
+        assert!(!running.contains(&awaited));
+        assert!(!supervisor.acknowledge_completion(&finished));
+        assert!(supervisor.acknowledge_completion(&earlier));
+        supervisor.clear();
     }
 
     #[tokio::test]

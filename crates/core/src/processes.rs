@@ -70,14 +70,20 @@ impl Core {
     /// Whether the native session runs work of its own, such as a monitor or
     /// a background agent.
     pub fn native_session_has_background_work(&self) -> bool {
+        self.native_background_work_count() > 0
+    }
+
+    /// How many shell commands and agents the native session runs.
+    pub fn native_background_work_count(&self) -> usize {
         let Some(session) = self.native_session.as_deref() else {
-            return false;
+            return 0;
         };
-        !self.native_processes.is_empty()
-            || self
+        self.native_processes.len()
+            + self
                 .agents
                 .runs(session)
-                .any(|agent| !agent.info.status.is_terminal())
+                .filter(|agent| !agent.info.status.is_terminal())
+                .count()
     }
 
     /// Whether finished work will still wake the agent: a notifying

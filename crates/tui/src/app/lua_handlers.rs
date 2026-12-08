@@ -983,7 +983,10 @@ impl TuiApp {
                 .finish(smelt_core::working::TurnOutcome::Cancelled);
             self.cancel_pending_turn_submission();
         }
+        // A rewind restarts the native agent, which stops its background work.
+        let native_stopped = self.core.native_background_work_count();
         self.cancel_native_session();
+        self.notify_rewind_stopped(native_stopped);
         if let Some(history_idx) = history_idx {
             self.request_rewind(history_idx, restore_vim_insert);
         } else {

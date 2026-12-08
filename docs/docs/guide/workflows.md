@@ -258,6 +258,9 @@ When a conversation takes a wrong turn, press `Esc Esc` while idle (or run
 back to just before it, with that message back in the prompt to edit and send
 again. Text you had in the prompt stays, below the message.
 
+Rewind stops the background tasks the removed turns wait for and keeps servers
+running. With Claude Code, it stops all of them.
+
 <figure class="term" data-replay="../../assets/replays/rewind.json" aria-label="Pressing Esc Esc, picking an earlier turn and getting its message back in the prompt" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 Other session tools:
