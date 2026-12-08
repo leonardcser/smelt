@@ -79,10 +79,12 @@ impl Gutters {
 
 mod document_motion;
 mod document_view;
+mod pointer;
 pub use document_view::{
     BlockMotion, DocumentCommand, DocumentCopy, DocumentKeyResult, DocumentTextObject,
     DocumentViewExecutor, DocumentViewState, RowYankFlash, ScrollTo,
 };
+pub use pointer::PointerView;
 
 /// Per-frame paint context for `Window::render`.
 #[derive(Clone)]
@@ -214,7 +216,6 @@ pub enum CursorScreenRowSelection {
 pub struct DocumentViewScreenRowRestore {
     pub cursor: Option<u16>,
     pub cursor_selection: CursorScreenRowSelection,
-    pub drag_endpoint: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1753,10 +1754,10 @@ impl Window {
         }
     }
 
-    /// Reposition document-view endpoints so they sit at their requested screen
-    /// rows in the current layout. Cursor restoration can either skip or update
-    /// an active selection; drag-endpoint restoration is explicit because it is
-    /// only valid for document-view drags.
+    /// Reposition the document-view cursor so it sits at its requested screen
+    /// row in the current layout. Cursor restoration can either skip or update
+    /// an active selection. A pointer drag keeps its own end under the
+    /// pointer, see [`Self::follow_pointer_drag`].
     pub fn restore_document_view_screen_rows(
         &mut self,
         buf: &Buffer,
@@ -1764,9 +1765,6 @@ impl Window {
     ) {
         if let Some(screen_row) = restore.cursor {
             self.restore_cursor_screen_row_inner(buf, screen_row, restore.cursor_selection);
-        }
-        if let Some(screen_row) = restore.drag_endpoint {
-            self.restore_document_drag_endpoint_screen_row_inner(buf, screen_row);
         }
     }
 
@@ -1781,7 +1779,6 @@ impl Window {
             DocumentViewScreenRowRestore {
                 cursor: Some(screen_row),
                 cursor_selection: CursorScreenRowSelection::SkipActiveSelection,
-                drag_endpoint: None,
             },
         );
     }
@@ -1792,8 +1789,9 @@ impl Window {
         screen_row: u16,
         selection: CursorScreenRowSelection,
     ) {
-        if self.selection_active()
-            && matches!(selection, CursorScreenRowSelection::SkipActiveSelection)
+        if self.drag_active()
+            || (self.selection_active()
+                && matches!(selection, CursorScreenRowSelection::SkipActiveSelection))
         {
             return;
         }
@@ -1815,9 +1813,6 @@ impl Window {
                 target_abs_row,
             );
             state.cursor = cursor;
-            if state.drag_endpoint.is_some() {
-                state.drag_endpoint = Some(cursor);
-            }
             self.project_row_cursor_to_local(state, buf);
             *self.document_view_state_mut() = state;
             return;
@@ -1830,30 +1825,6 @@ impl Window {
         text.cpos = cpos;
         text.cursor_row = row;
         text.cursor_col = col;
-    }
-
-    fn restore_document_drag_endpoint_screen_row_inner(&mut self, buf: &Buffer, screen_row: u16) {
-        if !self.document_view_state_ref().active {
-            return;
-        }
-        if self.document_view_state_ref().drag_endpoint.is_none() {
-            return;
-        }
-        let total = self.visual_row_total(buf);
-        if total == 0 {
-            return;
-        }
-        let target_abs_row = self
-            .scroll_top
-            .saturating_add(screen_row as RowIndex)
-            .min(self.scroll_row_total(buf).saturating_sub(1));
-        let mut state = *self.document_view_state_ref();
-        let mut cursor = state.cursor;
-        self.move_row_cursor_to_row_preserving_cell(&mut state, buf, &mut cursor, target_abs_row);
-        state.cursor = cursor;
-        state.drag_endpoint = Some(cursor);
-        self.project_row_cursor_to_local(state, buf);
-        *self.document_view_state_mut() = state;
     }
 
     /// `true` when `self.layout` was built against `buf`'s current
@@ -1918,7 +1889,7 @@ impl Window {
     pub fn selection_active(&self) -> bool {
         let row_selection = self.document_view_state_ref().active
             && (self.document_view_state_ref().selection_anchor.is_some()
-                || self.document_view_state_ref().drag_endpoint.is_some());
+                || self.document_view_state_ref().pointer_drag_active());
         self.selection_anchor().is_some()
             || row_selection
             || (self.vim_enabled()
@@ -2522,9 +2493,7 @@ impl Window {
         text.pending_press = None;
         text.pending_press_includes_cell = false;
         text.selection_anchor_includes_cell = false;
-        if text.document_view.active {
-            text.document_view.drag_endpoint = None;
-        }
+        text.document_view.cancel_pointer_drag();
     }
 
     /// Finish a staged single-click because keyboard input is taking over.
@@ -2727,9 +2696,10 @@ impl Window {
         smelt_buffer::coords::byte_range_to_row_ranges(buf, s, e)
     }
 
-    /// Select the WORD (whitespace-delimited, punctuation included) at `cpos`.
-    /// `transparent` positions (soft-wrap joins) are treated as word chars.
-    fn select_big_word_at_transparent(
+    /// Select the word a double-click picks at `cpos`, see
+    /// [`super::text::pointer_word_range_at`]. `transparent` positions
+    /// (soft-wrap joins) are treated as word chars.
+    fn select_pointer_word_at(
         &mut self,
         cpos: usize,
         transparent: &[usize],
@@ -2737,7 +2707,7 @@ impl Window {
         viewport_rows: u16,
     ) -> Option<(usize, usize)> {
         let text = buf.text();
-        let (start, end) = super::text::big_word_range_at_transparent(&text, cpos, transparent)?;
+        let (start, end) = super::text::pointer_word_range_at(&text, cpos, transparent)?;
         self.finish_range_select(start, end, buf, viewport_rows);
         Some((start, end))
     }
@@ -2988,10 +2958,7 @@ impl Window {
     /// the local row from `effective_cursor_row`, which is already absolute.
     pub fn drag_endpoint_absolute_row(&self, buf: &Buffer) -> RowIndex {
         if self.document_view_state_ref().active {
-            self.document_view_state_ref()
-                .drag_endpoint
-                .map(|ep| ep.row)
-                .unwrap_or(self.document_view_state_ref().cursor.row)
+            self.document_view_state_ref().cursor.row
         } else {
             self.effective_cursor_row(buf)
         }
@@ -3192,12 +3159,9 @@ impl Window {
                 if let Some((s, e)) = self.select_cell_at(click_byte, buf, viewport_rows) {
                     self.text_state_mut().drag_anchor_word = Some((s, e));
                     self.text_state_mut().drag_anchor_line = None;
-                } else if let Some((s, e)) = self.select_big_word_at_transparent(
-                    click_byte,
-                    ctx.soft_breaks,
-                    buf,
-                    viewport_rows,
-                ) {
+                } else if let Some((s, e)) =
+                    self.select_pointer_word_at(click_byte, ctx.soft_breaks, buf, viewport_rows)
+                {
                     self.text_state_mut().drag_anchor_word = Some((s, e));
                     self.text_state_mut().drag_anchor_line = None;
                 }
@@ -3552,10 +3516,9 @@ impl Window {
     }
 
     /// One step of edge-drag autoscroll. Pans `scroll_top` by `delta` rows and
-    /// moves `drag_endpoint` to sit on the new leading edge of the viewport at
-    /// the drag's current visual column, so the selection grows by one row per
-    /// tick and the endpoint stays parked at the trigger edge for the next
-    /// poll. `cpos` is untouched - mouse-up commits the final endpoint.
+    /// moves the drag end to the text under the pointer, so the selection
+    /// grows by one row per tick while the pointer stays at the trigger edge.
+    /// `cpos` is untouched - mouse-up commits the final endpoint.
     /// Returns `true` when the viewport actually moved.
     pub fn drag_autoscroll_step(&mut self, buf: &Buffer, viewport_rows: u16, delta: isize) -> bool {
         if delta == 0 || viewport_rows == 0 {
@@ -3572,35 +3535,9 @@ impl Window {
             return false;
         }
 
-        // Row-document path: update the document cursor and drag endpoint.
         if self.document_view_state_ref().active {
-            let mut state = *self.document_view_state_ref();
-            let col = state.preferred_cell_col.unwrap_or_else(|| {
-                self.row_position_cell(state, buf, state.drag_endpoint.unwrap_or(state.cursor))
-                    .unwrap_or(0)
-            });
-            state.preferred_cell_col = Some(col);
             self.set_scroll(new_scroll, buf);
-            let edge_vrow = if delta < 0 {
-                new_scroll
-            } else {
-                new_scroll
-                    .saturating_add(viewport_rows.saturating_sub(1) as RowIndex)
-                    .min(total.saturating_sub(1))
-            };
-            state.cursor.row = edge_vrow;
-            state.drag_endpoint = Some(DocPosition {
-                row: edge_vrow,
-                byte_col: state.cursor.byte_col,
-            });
-            if let Some(byte_col) = self.row_byte_col_at_cell(state, buf, edge_vrow, col) {
-                state.cursor.byte_col = byte_col;
-                if let Some(ref mut de) = state.drag_endpoint {
-                    de.byte_col = byte_col;
-                }
-            }
-            *self.document_view_state_mut() = state;
-            self.project_row_cursor_to_local(state, buf);
+            self.follow_pointer_drag(buf);
             return true;
         }
 
@@ -4507,23 +4444,24 @@ mod tests {
             materialized_rows: 5,
         });
         win.set_scroll(10, &buf);
-        {
-            let state = win.document_view_state_mut();
-            state.cursor = DocPosition {
-                row: 14,
-                byte_col: 1,
-            };
-            state.drag_endpoint = Some(state.cursor);
-            state.selection_anchor = Some(DocPosition {
-                row: 10,
-                byte_col: 0,
-            });
-            state.preferred_cell_col = Some(4);
-        }
+        win.viewport = Some(viewport(80, 5));
+        row_pointer(
+            &mut win,
+            &buf,
+            MouseEventKind::Down(MouseButton::Left),
+            0,
+            0,
+        );
+        row_pointer(
+            &mut win,
+            &buf,
+            MouseEventKind::Drag(MouseButton::Left),
+            4,
+            4,
+        );
 
         assert!(win.drag_autoscroll_step(&buf, 5, 1));
         assert_eq!(win.document_view_state_ref().cursor.row, 15);
-        assert_eq!(win.document_view_state_ref().cursor.byte_col, 1);
 
         buf.set_all_lines(vec![
             "row 11".into(),
@@ -4551,12 +4489,36 @@ mod tests {
             }
         );
         assert_eq!(
-            state.drag_endpoint,
+            state.selection_anchor,
             Some(DocPosition {
-                row: 15,
-                byte_col: expected
+                row: 10,
+                byte_col: 0
             })
         );
+    }
+
+    /// Sends a primary-button event at (`column`, `row`) to the row document
+    /// in `win`, through its viewport.
+    fn row_pointer(win: &mut Window, buf: &Buffer, kind: MouseEventKind, column: u16, row: u16) {
+        let event = MouseEvent {
+            kind,
+            row,
+            column,
+            modifiers: crossterm::event::KeyModifiers::empty(),
+        };
+        win.handle_row_mouse(buf, event, 1, std::time::Instant::now());
+    }
+
+    /// Shows the row document of `w` in `ctx.viewport` and sends it `event`.
+    fn row_mouse(
+        w: &mut Window,
+        buf: &Buffer,
+        event: MouseEvent,
+        ctx: MouseCtx,
+        now: std::time::Instant,
+    ) -> (Status, Option<DocRange>) {
+        w.viewport = Some(ctx.viewport);
+        w.handle_row_mouse(buf, event, ctx.click_count, now)
     }
 
     #[test]
@@ -4577,31 +4539,39 @@ mod tests {
             materialized_rows: 5,
         });
         win.set_scroll(10, &buf);
-        {
-            let state = win.document_view_state_mut();
-            state.cursor = DocPosition {
-                row: 14,
-                byte_col: 1,
-            };
-            state.drag_endpoint = Some(state.cursor);
-            state.selection_anchor = Some(DocPosition {
-                row: 20,
-                byte_col: 0,
-            });
-            state.preferred_cell_col = Some(4);
-        }
-
-        win.restore_cursor_screen_row(&buf, 0);
-
-        let state = win.document_view_state_ref();
+        win.viewport = Some(viewport(80, 5));
+        row_pointer(
+            &mut win,
+            &buf,
+            MouseEventKind::Down(MouseButton::Left),
+            1,
+            4,
+        );
+        row_pointer(
+            &mut win,
+            &buf,
+            MouseEventKind::Drag(MouseButton::Left),
+            4,
+            2,
+        );
+        let dragged = *win.document_view_state_ref();
         assert_eq!(
-            state.cursor,
+            dragged.cursor,
             DocPosition {
-                row: 14,
-                byte_col: 1
+                row: 12,
+                byte_col: text::cell_to_byte("αβγδε", 4)
             }
         );
-        assert_eq!(state.drag_endpoint, Some(state.cursor));
+
+        win.restore_document_view_screen_rows(
+            &buf,
+            DocumentViewScreenRowRestore {
+                cursor: Some(0),
+                cursor_selection: CursorScreenRowSelection::RestoreActiveSelection,
+            },
+        );
+
+        assert_eq!(*win.document_view_state_ref(), dragged);
     }
 
     #[test]
@@ -4622,10 +4592,6 @@ mod tests {
                 row: 24,
                 byte_col: 0,
             };
-            state.drag_endpoint = Some(DocPosition {
-                row: 10,
-                byte_col: 0,
-            });
             state.selection_anchor = Some(DocPosition {
                 row: 24,
                 byte_col: 0,
@@ -4642,13 +4608,6 @@ mod tests {
                 row: 24,
                 byte_col: 0
             }
-        );
-        assert_eq!(
-            state.drag_endpoint,
-            Some(DocPosition {
-                row: 10,
-                byte_col: 0
-            })
         );
     }
 
@@ -4938,7 +4897,6 @@ mod tests {
                 row: 9,
                 byte_col: 0,
             };
-            state.drag_endpoint = Some(state.cursor);
             state.selection_anchor = Some(DocPosition {
                 row: 20,
                 byte_col: 0,
@@ -5702,7 +5660,8 @@ mod tests {
 
         let now = Instant::now();
 
-        let (status, range) = w.handle_row_mouse(
+        let (status, range) = row_mouse(
+            &mut w,
             &buf,
             click_event(MouseEventKind::Down(MouseButton::Left), 0, 0),
             ctx,
@@ -5710,14 +5669,16 @@ mod tests {
         );
         assert_eq!(status, Status::Capture);
         assert!(range.is_none());
-        let (_, range) = w.handle_row_mouse(
+        let (_, range) = row_mouse(
+            &mut w,
             &buf,
             click_event(MouseEventKind::Drag(MouseButton::Left), 3, 4),
             ctx,
             now,
         );
         assert!(range.is_none());
-        let (_, range) = w.handle_row_mouse(
+        let (_, range) = row_mouse(
+            &mut w,
             &buf,
             click_event(MouseEventKind::Up(MouseButton::Left), 3, 4),
             ctx,
@@ -5758,7 +5719,8 @@ mod tests {
         };
         let now = Instant::now();
 
-        w.handle_row_mouse(
+        row_mouse(
+            &mut w,
             &buf,
             click_event(MouseEventKind::Down(MouseButton::Left), 4, 0),
             ctx,
@@ -5902,10 +5864,7 @@ mod tests {
 
         assert_eq!(range, Some((0, 7)));
         let (start, end) = range.expect("selection range");
-        assert_eq!(
-            smelt_buffer::coords::copy_byte_range(&buf, start, end),
-            "abc"
-        );
+        assert_eq!(smelt_buffer::copy::copy_byte_range(&buf, start, end), "abc");
     }
 
     #[test]
@@ -6468,7 +6427,7 @@ mod tests {
             column: 3, // on "line 0", column 3 is the 'e'
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        let (status, range) = w.handle_row_mouse(&buf, event, mouse_ctx, now);
+        let (status, range) = row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(status, Status::Capture);
         assert!(range.is_none());
 
@@ -6519,7 +6478,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        let (status, range) = w.handle_row_mouse(&buf, event, mouse_ctx, now);
+        let (status, range) = row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(status, Status::Capture);
         assert!(range.is_none());
 
@@ -6579,7 +6538,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        let (status, range) = w.handle_row_mouse(&buf, event, mouse_ctx, now);
+        let (status, range) = row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(status, Status::Capture);
         assert!(range.is_none());
 
@@ -6634,7 +6593,8 @@ mod tests {
             viewport,
             click_count: 1,
         };
-        w.handle_row_mouse(&buf, event, mouse_ctx, now);
+        w.viewport = Some(viewport);
+        row_mouse(&mut w, &buf, event, mouse_ctx, now);
         assert_eq!(w.document_view_state_ref().cursor.row, 9);
 
         // Auto-scroll down by one row.
@@ -6646,13 +6606,6 @@ mod tests {
             state.cursor.row, 10,
             "row-text cursor should follow scroll to row 10"
         );
-        assert_eq!(
-            state.drag_endpoint,
-            Some(DocPosition {
-                row: 10,
-                byte_col: state.cursor.byte_col
-            })
-        );
 
         // Auto-scroll up by one row.
         let stepped = w.drag_autoscroll_step(&buf, 10, -1);
@@ -6660,9 +6613,10 @@ mod tests {
         assert_eq!(w.scroll_top, 0);
         let state = w.document_view_state_ref();
         assert_eq!(
-            state.cursor.row, 0,
-            "row-text cursor should follow scroll to row 0"
+            state.cursor.row, 9,
+            "row-text cursor should stay on the text under the pointer"
         );
+        assert_eq!(state.selection_anchor, None);
     }
 
     #[test]
@@ -6687,7 +6641,9 @@ mod tests {
             column: 6,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        w.handle_row_mouse(
+        w.viewport = Some(viewport);
+        row_mouse(
+            &mut w,
             &buf,
             event,
             MouseCtx {
@@ -6701,7 +6657,6 @@ mod tests {
 
         assert!(w.drag_autoscroll_step(&buf, 10, 1));
         assert_eq!(w.document_view_state_ref().cursor.row, 10);
-        assert_eq!(w.document_view_state_ref().drag_endpoint.unwrap().row, 10);
 
         let rows = (1..=10)
             .map(|i| {
@@ -6718,9 +6673,7 @@ mod tests {
 
         let state = w.document_view_state_ref();
         assert_eq!(state.cursor.row, 10);
-        assert_eq!(state.drag_endpoint.unwrap().row, 10);
         assert_eq!(state.cursor.byte_col, "ééézzz".len());
-        assert_eq!(state.drag_endpoint.unwrap().byte_col, "ééézzz".len());
     }
 
     #[test]
@@ -6754,7 +6707,8 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        w.handle_row_mouse(&buf, down, mouse_ctx(viewport), now);
+        w.viewport = Some(viewport);
+        row_mouse(&mut w, &buf, down, mouse_ctx(viewport), now);
         assert_eq!(w.document_view_state_ref().cursor.row, 55);
 
         // Drag up to the top edge (terminal row 0 => abs 50).
@@ -6764,7 +6718,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        w.handle_row_mouse(&buf, drag_top, mouse_ctx(viewport), now);
+        row_mouse(&mut w, &buf, drag_top, mouse_ctx(viewport), now);
         assert_eq!(w.document_view_state_ref().cursor.row, 50);
 
         // Simulate a few autoscroll ticks upward.
@@ -6782,16 +6736,11 @@ mod tests {
                 "cursor should park at the new top edge after autoscroll to {}",
                 expected_scroll
             );
-            assert_eq!(
-                state.drag_endpoint.map(|e| e.row),
-                Some(expected_scroll),
-                "drag endpoint should park at the new top edge"
-            );
 
             // A fresh drag event at the same terminal row 0 must resolve to the
             // new absolute top row, not drift downward.
             viewport.scroll_top = w.scroll_top;
-            w.handle_row_mouse(&buf, drag_top, mouse_ctx(viewport), now);
+            row_mouse(&mut w, &buf, drag_top, mouse_ctx(viewport), now);
             let state = w.document_view_state_ref();
             assert_eq!(
                 state.cursor.row, expected_scroll,
@@ -6831,7 +6780,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        w.handle_row_mouse(&buf, event, mouse_ctx, now);
+        row_mouse(&mut w, &buf, event, mouse_ctx, now);
         // scroll_top must NOT be clobbered by the mouse handler.
         assert_eq!(w.scroll_top, 5, "scroll_top should remain 5 after click");
         let state = w.document_view_state_ref();
@@ -6868,7 +6817,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        w.handle_row_mouse(&buf, event, mouse_ctx, now);
+        row_mouse(&mut w, &buf, event, mouse_ctx, now);
         // scroll_top must NOT be modified by the drag handler.
         assert_eq!(
             w.scroll_top, 5,
@@ -6906,7 +6855,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        w.handle_row_mouse(&buf, down, mouse_ctx, now);
+        row_mouse(&mut w, &buf, down, mouse_ctx, now);
 
         let up = MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
@@ -6914,7 +6863,7 @@ mod tests {
             column: 3,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
-        let (_, copy) = w.handle_row_mouse(&buf, up, mouse_ctx, now);
+        let (_, copy) = row_mouse(&mut w, &buf, up, mouse_ctx, now);
         let range = copy.expect("double-click should yield a range");
         // double-click selects the word under cursor: "line" → bytes 0..4
         assert_eq!(range.start.row, 0);

@@ -266,30 +266,20 @@ impl TuiApp {
         win: WinId,
         event: crossterm::event::MouseEvent,
     ) -> Option<DocPosition> {
-        let (viewport, scroll_top, scroll_left, gutter_pad_left, buf, active) = {
+        let (view, buf, active) = {
             let win_ref = self.ui.win(win)?;
             (
-                win_ref.viewport?,
-                win_ref.scroll_top(),
-                win_ref.scroll_left,
-                win_ref.config.gutters.pad_left,
+                win_ref.pointer_view()?,
                 win_ref.buf,
                 win_ref.has_materialized_rows(),
             )
         };
         if active {
             let (win_ref, buf_ref) = self.ui.win_and_buf_mut(win, buf);
-            return win_ref?.viewer_doc_pos_at_mouse(buf_ref?, event, viewport);
+            return win_ref?.viewer_doc_pos_at_mouse(buf_ref?, event);
         }
         self.with_display_document_for_win(win, |document| {
-            DocumentViewExecutor::position_at_mouse(
-                document,
-                event,
-                viewport,
-                gutter_pad_left,
-                scroll_top,
-                scroll_left,
-            )
+            DocumentViewExecutor::position_at_mouse(document, event, view)
         })
         .flatten()
     }
@@ -301,22 +291,12 @@ impl TuiApp {
         click_count: u8,
         now: std::time::Instant,
     ) -> (Status, Option<CopyOutput>) {
-        let (
-            buf,
-            state,
-            vim_mode,
-            viewport,
-            scroll_top,
-            scroll_left,
-            gutter_pad_left,
-            vim_enabled,
-            cursor,
-        ) = {
+        let (buf, state, vim_mode, view, vim_enabled, cursor) = {
             let Some(win_ref) = self.ui.win(win) else {
                 return (Status::Ignored, None);
             };
             let buf = win_ref.buf;
-            let Some(viewport) = win_ref.viewport else {
+            let Some(view) = win_ref.pointer_view() else {
                 return (Status::Ignored, None);
             };
             let Some(cursor) = self
@@ -330,14 +310,13 @@ impl TuiApp {
                 buf,
                 win_ref.document_view_state(),
                 win_ref.vim_mode(),
-                viewport,
-                win_ref.scroll_top(),
-                win_ref.scroll_left,
-                win_ref.config.gutters.pad_left,
+                view,
                 win_ref.vim_enabled(),
                 cursor,
             )
         };
+        let viewport = view.viewport;
+        let scroll_top = view.scroll_top;
 
         let trace_transcript_mouse = win == crate::app::TRANSCRIPT_WIN
             && self.conversation.transcript().scroll_trace_enabled();
@@ -368,7 +347,7 @@ impl TuiApp {
                     "document_state_cursor_before": trace_doc_position_json(state.cursor),
                     "document_state_cursor_anchor_before": format!("{:?}", cursor_anchor),
                     "selection_anchor_before": state.selection_anchor.map(trace_doc_position_json),
-                    "drag_endpoint_before": state.drag_endpoint.map(trace_doc_position_json),
+                    "pointer_drag_before": state.pointer_drag_active(),
                     "materialized_before": trace_materialized_rows_json(state.materialized),
                 }),
             );
@@ -410,15 +389,7 @@ impl TuiApp {
                 let (Some(win_ref), Some(buf_ref)) = (win_ref, buf_ref) else {
                     return (Status::Ignored, None);
                 };
-                let Some((status, range)) = win_ref.handle_materialized_viewer_mouse(
-                    buf_ref,
-                    event,
-                    viewport,
-                    click_count,
-                    now,
-                ) else {
-                    return (Status::Ignored, None);
-                };
+                let (status, range) = win_ref.handle_row_mouse(buf_ref, event, click_count, now);
                 (
                     status,
                     range,
@@ -448,10 +419,7 @@ impl TuiApp {
                         &mut state,
                         document,
                         event,
-                        viewport,
-                        gutter_pad_left,
-                        scroll_top,
-                        scroll_left,
+                        view,
                         click_count,
                         vim_enabled,
                         &mut vim_mode,
@@ -495,7 +463,7 @@ impl TuiApp {
                     "document_state_cursor_after": trace_doc_position_json(state_after.cursor),
                     "document_state_cursor_anchor_after": format!("{:?}", state_cursor_anchor),
                     "selection_anchor_after": state_after.selection_anchor.map(trace_doc_position_json),
-                    "drag_endpoint_after": state_after.drag_endpoint.map(trace_doc_position_json),
+                    "pointer_drag_after": state_after.pointer_drag_active(),
                     "materialized_after": trace_materialized_rows_json(state_after.materialized),
                     "copy_returned": copy.is_some(),
                 }),
@@ -576,7 +544,7 @@ impl TuiApp {
                     | DocumentCommand::ScrollRows(_)
             );
         let selection_active_before =
-            state.selection_anchor.is_some() || state.drag_endpoint.is_some();
+            state.selection_anchor.is_some() || state.pointer_drag_active();
         let defer_local_transcript_scroll = local_transcript_command;
         let window_scroll_before = scroll_top;
         if defer_local_transcript_scroll {
@@ -627,7 +595,6 @@ impl TuiApp {
         if defer_transcript_tail {
             let restore = TranscriptProjectionRestore {
                 cursor_screen_row: Some(viewport_rows.saturating_sub(1)),
-                drag_endpoint_screen_row: None,
                 cursor_document_position: None,
             };
             self.record_transcript_scroll_intent_from_document_command(
@@ -678,7 +645,6 @@ impl TuiApp {
                 }
                 let restore = TranscriptProjectionRestore {
                     cursor_screen_row: Some(local_scroll.cursor_screen_row),
-                    drag_endpoint_screen_row: None,
                     cursor_document_position: None,
                 };
                 self.record_transcript_scroll_intent_from_document_command(
@@ -787,7 +753,6 @@ impl TuiApp {
                             scroll_top,
                             viewport_rows,
                         )),
-                        drag_endpoint_screen_row: None,
                         cursor_document_position: None,
                     }
                 } else {

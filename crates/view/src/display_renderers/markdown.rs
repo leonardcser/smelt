@@ -2741,10 +2741,10 @@ mod tests {
         );
         let first_row = buf.get_line(0).unwrap();
         assert_ne!(first_row, source);
-        assert_eq!(smelt_buffer::coords::copy_byte_range(&buf, 0, 1), source);
+        assert_eq!(smelt_buffer::copy::copy_byte_range(&buf, 0, 1), source);
         let later_row = first_row.len() + 1;
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(
+            smelt_buffer::copy::copy_byte_range(
                 &buf,
                 later_row,
                 later_row + buf.get_line(1).unwrap().len()
@@ -2752,7 +2752,7 @@ mod tests {
             source
         );
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(
+            smelt_buffer::copy::copy_byte_range(
                 &buf,
                 0,
                 buf.lines().iter().map(|line| line.len() + 1).sum::<usize>(),
@@ -2777,7 +2777,7 @@ mod tests {
         let rendered = buf.lines().join("\n");
         let start = rendered.find("before").unwrap();
         let end = rendered.find("after").unwrap() + "after".len();
-        let copied = smelt_buffer::coords::copy_byte_range(&buf, start, end);
+        let copied = smelt_buffer::copy::copy_byte_range(&buf, start, end);
         assert_eq!(copied.matches(source).count(), 1, "{copied:?}");
         assert!(copied.starts_with("before"), "{copied:?}");
         assert!(copied.ends_with("after"), "{copied:?}");
@@ -2821,7 +2821,7 @@ mod tests {
         let text = projected.lines().join("\n");
         let start = text.find("before").unwrap() + 2;
         let end = text.find("after").unwrap() + 3;
-        let copy = smelt_buffer::coords::copy_byte_range(&projected, start, end);
+        let copy = smelt_buffer::copy::copy_byte_range(&projected, start, end);
         assert!(copy.starts_with("fore"), "{copy:?}");
         assert_eq!(copy.matches(source).count(), 1, "{copy:?}");
         assert!(copy.ends_with("aft"), "{copy:?}");
@@ -3087,7 +3087,7 @@ mod tests {
             out.newline();
         });
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(&buf, 0, buf.text().len()),
+            smelt_buffer::copy::copy_byte_range(&buf, 0, buf.text().len()),
             source
         );
         let marker = buf.get_line(0).unwrap().find('\u{10eeee}').unwrap();
@@ -3097,7 +3097,7 @@ mod tests {
             .1
             .len();
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(&buf, marker, marker + first_cell_bytes),
+            smelt_buffer::copy::copy_byte_range(&buf, marker, marker + first_cell_bytes),
             "$x=1$"
         );
         let wrapped = wrap_inline_spans(&spans, 12);
@@ -3194,7 +3194,7 @@ mod tests {
                         .1
                         .len();
                 assert_eq!(
-                    smelt_buffer::coords::copy_byte_range(&buf, marker, next),
+                    smelt_buffer::copy::copy_byte_range(&buf, marker, next),
                     "$x=1$"
                 );
                 let (clipped, _) = smelt_transcript::content::builder::render_into_fresh(
@@ -3220,7 +3220,7 @@ mod tests {
                         .1
                         .len();
                 assert_eq!(
-                    smelt_buffer::coords::copy_byte_range(&clipped, marker, end),
+                    smelt_buffer::copy::copy_byte_range(&clipped, marker, end),
                     "$x=1$"
                 );
             }

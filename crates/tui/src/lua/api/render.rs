@@ -256,7 +256,7 @@ mod tests {
 
         assert!(buf.line_count() > 2);
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(&buf, 0, buf.text().len()),
+            smelt_buffer::copy::copy_byte_range(&buf, 0, buf.text().len()),
             source
         );
     }

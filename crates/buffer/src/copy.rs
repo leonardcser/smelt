@@ -1,0 +1,767 @@
+//! Selection copy: the text a selected run of display rows copies as.
+//!
+//! Rows group in two levels, each told by [`LineDecoration`]:
+//!
+//! - A *line* is a row and the rows joined to it, `soft_wrapped` or
+//!   `copy_continuation`: the rows of a wrapped paragraph, of a table, of an
+//!   image. Its first row's
+//!   `source_text` stands for the whole line once every row of it is covered.
+//!   A line covered in part copies the cells it covers instead.
+//! - A *block* is a run of lines with `external_source_text`: a fenced code
+//!   block. A selection that covers all of it and reaches past it copies the
+//!   external text, the fenced markdown, so code keeps its fence only when it
+//!   is copied whole along with what surrounds it.
+//!
+//! Lines are joined by newlines. Inside a line covered in part, a row joins
+//! the one above it with a newline unless it is `soft_wrapped`.
+
+use crate::buffer::{Buffer, LineDecoration, Span};
+use crate::{cell_width, text};
+
+/// One display row a selection reaches, and the cells it covers there.
+pub struct CopyRow<'a> {
+    pub text: &'a str,
+    pub highlights: &'a [Span],
+    pub decoration: &'a LineDecoration,
+}
+
+/// Builds the copy of a selection fed to it one row at a time, top to bottom.
+/// Rows may come from several passes, so a selection longer than one loaded
+/// window can be copied window by window.
+#[derive(Default)]
+pub struct CopyRangeAccumulator {
+    out: String,
+    /// Lines written to `out`, so the next one knows to open with a newline.
+    lines_written: usize,
+    /// Rows pushed so far, including rows dropped from the copy.
+    rows_pushed: usize,
+    /// The line collecting rows.
+    line: Option<CopyLine>,
+    /// The fenced block collecting lines.
+    block: Vec<CopyLine>,
+}
+
+impl CopyRangeAccumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `copy_row`, selected from cell `cell_start` up to `cell_end`.
+    pub fn push_row(&mut self, copy_row: CopyRow<'_>, cell_start: usize, cell_end: usize) {
+        let row = CoveredRow::new(copy_row, cell_start, cell_end);
+        let index = self.rows_pushed;
+        self.rows_pushed += 1;
+        if row.decorative() {
+            self.finish_line();
+            self.flush_block(true);
+            return;
+        }
+        match self.line.as_mut() {
+            Some(line) if row.continues_line() => line.rows.push(row),
+            _ => {
+                self.finish_line();
+                self.line = Some(CopyLine {
+                    first_row: index,
+                    rows: vec![row],
+                });
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> String {
+        self.finish_line();
+        self.flush_block(false);
+        self.out
+    }
+
+    fn finish_line(&mut self) {
+        let Some(line) = self.line.take() else {
+            return;
+        };
+        if line.external_source().is_some() {
+            self.block.push(line);
+            return;
+        }
+        self.flush_block(true);
+        let text = line.text();
+        self.write_line(&text);
+    }
+
+    /// Writes the collected block. `followed` is whether the selection goes
+    /// on past it.
+    fn flush_block(&mut self, followed: bool) {
+        if self.block.is_empty() {
+            return;
+        }
+        let block = std::mem::take(&mut self.block);
+        let reaches_past = followed || block[0].first_row > 0;
+        let whole = block.iter().all(CopyLine::covered);
+        for line in &block {
+            let text = match line.external_source() {
+                Some(external) if reaches_past && whole => external.to_owned(),
+                _ => line.text(),
+            };
+            self.write_line(&text);
+        }
+    }
+
+    fn write_line(&mut self, text: &str) {
+        if self.lines_written > 0 {
+            self.out.push('\n');
+        }
+        self.out.push_str(text);
+        self.lines_written += 1;
+    }
+}
+
+/// A row and the rows joined to it.
+struct CopyLine {
+    /// How many rows the selection reached before this line.
+    first_row: usize,
+    rows: Vec<CoveredRow>,
+}
+
+impl CopyLine {
+    fn first(&self) -> &CoveredRow {
+        &self.rows[0]
+    }
+
+    fn external_source(&self) -> Option<&str> {
+        self.first().decoration.external_source_text.as_deref()
+    }
+
+    /// Whether the selection covers every selectable cell of the line.
+    fn covered(&self) -> bool {
+        self.rows.iter().all(CoveredRow::covered)
+    }
+
+    fn text(&self) -> String {
+        let first = self.first();
+        if let Some(source) = &first.decoration.atomic_source_text {
+            return if self.rows.iter().any(CoveredRow::selects_any) {
+                source.to_string()
+            } else {
+                String::new()
+            };
+        }
+        if let Some(source) = first
+            .decoration
+            .source_text
+            .as_ref()
+            .filter(|_| self.covered())
+        {
+            return source.clone();
+        }
+        let mut out = String::new();
+        let mut rows = self
+            .rows
+            .iter()
+            .filter(|row| !(row.decoration.cell_selectable && row.chrome_only()))
+            .peekable();
+        while let Some(row) = rows.next() {
+            row.write_cells(&mut out);
+            if rows
+                .peek()
+                .is_some_and(|next| !next.decoration.soft_wrapped)
+            {
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// A display row and the cells a selection covers on it.
+struct CoveredRow {
+    text: String,
+    highlights: Vec<Span>,
+    decoration: LineDecoration,
+    /// Cell ranges of the row that are not selectable.
+    unselectable: Vec<(usize, usize)>,
+    width: usize,
+    cell_start: usize,
+    cell_end: usize,
+}
+
+impl CoveredRow {
+    fn new(row: CopyRow<'_>, cell_start: usize, cell_end: usize) -> Self {
+        let width = text::byte_to_cell(row.text, row.text.len());
+        Self {
+            text: row.text.to_owned(),
+            highlights: row.highlights.to_vec(),
+            decoration: row.decoration.clone(),
+            unselectable: collect_unselectable(row.highlights, width),
+            width,
+            cell_start,
+            cell_end: cell_end.min(width),
+        }
+    }
+
+    fn selectable(&self, cell: usize) -> bool {
+        cell < self.width
+            && !self
+                .unselectable
+                .iter()
+                .any(|&(start, end)| start <= cell && cell < end)
+    }
+
+    /// Whether the row belongs to the line above it: a wrapped row, or one
+    /// the renderer joined to it for copy.
+    fn continues_line(&self) -> bool {
+        self.decoration.copy_continuation || self.decoration.soft_wrapped
+    }
+
+    /// A decorative row that has nothing to copy: dropped with its newline.
+    fn decorative(&self) -> bool {
+        self.decoration.copy_excluded
+            && self.decoration.source_text.is_none()
+            && self.decoration.external_source_text.is_none()
+            && self.chrome_only()
+    }
+
+    /// Whether every cell of the row is chrome. An empty row is not.
+    fn chrome_only(&self) -> bool {
+        self.width > 0 && !(0..self.width).any(|cell| self.selectable(cell))
+    }
+
+    /// Whether the selection covers every selectable cell of the row.
+    fn covered(&self) -> bool {
+        (0..self.width)
+            .filter(|&cell| self.selectable(cell))
+            .all(|cell| self.cell_start <= cell && cell < self.cell_end)
+    }
+
+    fn selects_any(&self) -> bool {
+        (self.cell_start..self.cell_end).any(|cell| self.selectable(cell))
+    }
+
+    /// The selectable cells the selection covers. A row delimited by chrome,
+    /// such as a table row, copies its cells apart, one tab between each.
+    fn write_cells(&self, out: &mut String) {
+        if !self.decoration.cell_selectable {
+            write_cell_range(
+                &self.text,
+                &self.highlights,
+                self.cell_start,
+                self.cell_end,
+                out,
+            );
+            return;
+        }
+        let mut cells = Vec::new();
+        let mut cell = self.cell_start;
+        while cell < self.cell_end {
+            if !self.selectable(cell) {
+                cell += 1;
+                continue;
+            }
+            let start = cell;
+            while cell < self.cell_end && self.selectable(cell) {
+                cell += 1;
+            }
+            let mut text = String::new();
+            write_cell_range(&self.text, &self.highlights, start, cell, &mut text);
+            let text = text::trim_whitespace(&text);
+            if !text.is_empty() {
+                cells.push(text.to_owned());
+            }
+        }
+        out.push_str(&cells.join("\t"));
+    }
+}
+
+/// The copy of `[start, end)` in `buf`, see the module docs.
+pub fn copy_byte_range(buf: &Buffer, start: usize, end: usize) -> String {
+    if start >= end {
+        return String::new();
+    }
+    let lines = buf.lines();
+    let (start_row, start_cell) = byte_to_row_cell(lines, start);
+    let (end_row, end_cell) = byte_to_row_cell(lines, end);
+    let end_row = end_row.min(lines.len().saturating_sub(1));
+
+    let mut out = CopyRangeAccumulator::new();
+    for (row, line) in lines.iter().enumerate().take(end_row + 1).skip(start_row) {
+        let width = text::byte_to_cell(line, line.len());
+        let cell_start = if row == start_row { start_cell } else { 0 };
+        let cell_end = if row == end_row {
+            end_cell.min(width)
+        } else {
+            width
+        };
+        let highlights = buf.highlights_at(row);
+        out.push_row(
+            CopyRow {
+                text: line,
+                highlights: &highlights,
+                decoration: buf.decoration_at(row),
+            },
+            cell_start,
+            cell_end,
+        );
+    }
+    out.finish()
+}
+
+fn byte_to_row_cell(lines: &[String], byte: usize) -> (usize, usize) {
+    let mut acc = 0usize;
+    for (row, line) in lines.iter().enumerate() {
+        let row_end = acc + line.len();
+        if byte <= row_end {
+            let col_byte = byte.saturating_sub(acc).min(line.len());
+            return (row, text::byte_to_cell(line, col_byte));
+        }
+        acc = row_end + 1;
+    }
+    let last_row = lines.len().saturating_sub(1);
+    let last_cell = lines
+        .last()
+        .map(|line| text::byte_to_cell(line, line.len()))
+        .unwrap_or(0);
+    (last_row, last_cell)
+}
+
+pub(crate) fn collect_unselectable(highlights: &[Span], line_width: usize) -> Vec<(usize, usize)> {
+    highlights
+        .iter()
+        .filter(|span| !span.meta.selectable)
+        .filter_map(|span| {
+            let start = (span.col_start as usize).min(line_width);
+            let end = (span.col_end as usize).min(line_width);
+            (end > start).then_some((start, end))
+        })
+        .collect()
+}
+
+/// The selectable graphemes of `line` in cells `[start, end)`, with each
+/// `copy_as` span written once as its substitute.
+fn write_cell_range(line: &str, highlights: &[Span], start: usize, end: usize, out: &mut String) {
+    let mut emitted_copy_as: Vec<usize> = Vec::new();
+    let mut col = 0usize;
+    for grapheme in cell_width::graphemes(line) {
+        let width = cell_width::text_width(grapheme);
+        let grapheme_end = col.saturating_add(width);
+        if grapheme_end <= start || col >= end {
+            col = grapheme_end;
+            continue;
+        }
+        let mut selectable = true;
+        let mut copy_as_hit: Option<(usize, &str)> = None;
+        for (idx, span) in highlights.iter().enumerate() {
+            let s = span.col_start as usize;
+            let e = span.col_end as usize;
+            if grapheme_end <= s || col >= e {
+                continue;
+            }
+            if !span.meta.selectable {
+                selectable = false;
+                break;
+            }
+            if let Some(s_str) = span.meta.copy_as.as_deref() {
+                copy_as_hit = Some((idx, s_str));
+            }
+        }
+        if selectable {
+            match copy_as_hit {
+                Some((idx, s)) if !emitted_copy_as.contains(&idx) => {
+                    out.push_str(s);
+                    emitted_copy_as.push(idx);
+                }
+                Some(_) => {}
+                None => out.push_str(grapheme),
+            }
+        }
+        col = grapheme_end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::{BufId, SpanMeta};
+
+    fn unselectable_meta() -> SpanMeta {
+        SpanMeta::unselectable()
+    }
+
+    fn copy_as_meta(s: &str) -> SpanMeta {
+        SpanMeta::copy_as(s)
+    }
+
+    fn hl_for_test() -> crate::theme::HlGroup {
+        crate::theme::intern("Normal")
+    }
+
+    #[test]
+    fn copy_byte_range_basic_text() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["hello".into(), "world".into()]);
+        assert_eq!(copy_byte_range(&buf, 0, 5), "hello");
+        assert_eq!(copy_byte_range(&buf, 0, 11), "hello\nworld");
+        assert_eq!(copy_byte_range(&buf, 6, 11), "world");
+    }
+
+    #[test]
+    fn copy_skips_non_selectable_chrome() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["│ hi".into()]);
+        buf.add_highlight_group_with_meta(0, 0, 2, hl_for_test(), unselectable_meta());
+        let line_bytes = "│ hi".len();
+        assert_eq!(copy_byte_range(&buf, 0, line_bytes), "hi");
+    }
+
+    #[test]
+    fn copy_excludes_decorative_rows_without_removing_content_blank_lines() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        let text = "header\nfirst\n\nchrome\nsecond\nfooter";
+        buf.set_all_lines(text.lines().map(str::to_owned).collect());
+        for row in [0, 3, 5] {
+            buf.add_highlight_group_with_meta(row, 0, 6, hl_for_test(), unselectable_meta());
+            buf.set_decoration(
+                row,
+                LineDecoration {
+                    copy_excluded: true,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(copy_byte_range(&buf, 0, text.len()), "first\n\nsecond");
+        assert_eq!(copy_byte_range(&buf, 1, 6), "");
+    }
+
+    #[test]
+    fn composed_copyable_content_overrides_decorative_row_exclusion() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["icon body".into()]);
+        buf.set_decoration(
+            0,
+            LineDecoration {
+                copy_excluded: true,
+                ..Default::default()
+            },
+        );
+        buf.add_highlight_group_with_meta(0, 0, 5, hl_for_test(), unselectable_meta());
+        assert_eq!(copy_byte_range(&buf, 0, 9), "body");
+        assert_eq!(copy_byte_range(&buf, 0, 4), "");
+
+        buf.add_highlight_group_with_meta(0, 5, 9, hl_for_test(), unselectable_meta());
+        buf.set_decoration(
+            0,
+            LineDecoration {
+                copy_excluded: true,
+                source_text: Some("canonical body".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(copy_byte_range(&buf, 0, 9), "canonical body");
+    }
+
+    #[test]
+    fn decorative_rows_separate_external_source_groups() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        let text = "first\nchrome\nsecond";
+        buf.set_all_lines(text.lines().map(str::to_owned).collect());
+        for (row, source) in [(0, "first"), (2, "second")] {
+            buf.set_decoration(
+                row,
+                LineDecoration {
+                    source_text: Some(source.into()),
+                    external_source_text: Some(format!("```\n{source}\n```")),
+                    ..Default::default()
+                },
+            );
+        }
+        buf.add_highlight_group_with_meta(1, 0, 6, hl_for_test(), unselectable_meta());
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                copy_excluded: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            copy_byte_range(&buf, 0, text.len()),
+            "```\nfirst\n```\n```\nsecond\n```"
+        );
+    }
+
+    #[test]
+    fn copy_applies_copy_as_substitution_once_per_span() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["+ add".into()]);
+        buf.add_highlight_group_with_meta(0, 0, 2, hl_for_test(), copy_as_meta(""));
+        assert_eq!(copy_byte_range(&buf, 0, "+ add".len()), "add");
+    }
+
+    #[test]
+    fn copy_uses_inner_source_text_when_selection_stays_inside_external_group() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["echo hi".into(), "echo bye".into()]);
+        buf.set_decoration(
+            0,
+            LineDecoration {
+                source_text: Some("echo hi".into()),
+                external_source_text: Some("```sh\necho hi".into()),
+                ..Default::default()
+            },
+        );
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                source_text: Some("echo bye".into()),
+                external_source_text: Some("echo bye\n```".into()),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            copy_byte_range(&buf, 0, "echo hi\necho bye".len()),
+            "echo hi\necho bye"
+        );
+    }
+
+    #[test]
+    fn copy_uses_external_source_text_when_selection_spans_external_group() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["before".into(), "echo hi".into(), "echo bye".into()]);
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                source_text: Some("echo hi".into()),
+                external_source_text: Some("```sh\necho hi".into()),
+                ..Default::default()
+            },
+        );
+        buf.set_decoration(
+            2,
+            LineDecoration {
+                source_text: Some("echo bye".into()),
+                external_source_text: Some("echo bye\n```".into()),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            copy_byte_range(&buf, 0, "before\necho hi\necho bye".len()),
+            "before\n```sh\necho hi\necho bye\n```"
+        );
+    }
+
+    #[test]
+    fn copy_uses_source_text_when_full_row_selected() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["Title".into()]);
+        buf.set_decoration(
+            0,
+            LineDecoration {
+                source_text: Some("# Title".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(copy_byte_range(&buf, 0, 5), "# Title");
+        assert_eq!(copy_byte_range(&buf, 1, 4), "itl");
+    }
+
+    #[test]
+    fn copy_coalesces_copy_continuation_rows_via_source_text() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["hello".into(), "world".into()]);
+        buf.set_decoration(
+            0,
+            LineDecoration {
+                source_text: Some("hello world".into()),
+                ..Default::default()
+            },
+        );
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                copy_continuation: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(copy_byte_range(&buf, 0, 11), "hello world");
+    }
+
+    #[test]
+    fn copy_continuation_rows_keep_their_own_lines_without_source_text() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["abc".into(), "def".into()]);
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                copy_continuation: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(copy_byte_range(&buf, 0, 7), "abc\ndef");
+    }
+
+    #[test]
+    fn copy_soft_wrap_without_source_text_emits_all_rows() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["abc".into(), "def".into()]);
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                soft_wrapped: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(copy_byte_range(&buf, 0, 7), "abcdef");
+    }
+
+    #[test]
+    fn streaming_copy_preserves_external_source_group_across_pushes() {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["before".into(), "echo hi".into(), "echo bye".into()]);
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                source_text: Some("echo hi".into()),
+                external_source_text: Some("```sh\necho hi".into()),
+                ..Default::default()
+            },
+        );
+        buf.set_decoration(
+            2,
+            LineDecoration {
+                source_text: Some("echo bye".into()),
+                external_source_text: Some("echo bye\n```".into()),
+                ..Default::default()
+            },
+        );
+
+        let mut out = CopyRangeAccumulator::new();
+        for row in 0..3 {
+            let line = buf.get_line(row).expect("line");
+            let highlights = buf.highlights_at(row);
+            out.push_row(
+                CopyRow {
+                    text: line,
+                    highlights: &highlights,
+                    decoration: buf.decoration_at(row),
+                },
+                0,
+                text::byte_to_cell(line, line.len()),
+            );
+        }
+
+        assert_eq!(
+            out.finish(),
+            copy_byte_range(&buf, 0, "before\necho hi\necho bye".len())
+        );
+    }
+
+    /// A wrapped paragraph: its source on the first row, the next row joined
+    /// to it.
+    fn wrapped_paragraph() -> Buffer {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["alpha beta ".into(), "gamma".into()]);
+        buf.set_decoration(
+            0,
+            LineDecoration {
+                source_text: Some("alpha **beta** gamma".into()),
+                ..Default::default()
+            },
+        );
+        buf.set_decoration(
+            1,
+            LineDecoration {
+                soft_wrapped: true,
+                copy_continuation: true,
+                ..Default::default()
+            },
+        );
+        buf
+    }
+
+    #[test]
+    fn wrapped_line_copies_source_only_when_covered_whole() {
+        let buf = wrapped_paragraph();
+        let whole = "alpha beta \ngamma".len();
+        assert_eq!(copy_byte_range(&buf, 0, whole), "alpha **beta** gamma");
+        assert_eq!(copy_byte_range(&buf, 0, whole - 2), "alpha beta gam");
+    }
+
+    /// A table: chrome borders and padding, cells delimited by chrome, the
+    /// markdown source on the first row.
+    fn table() -> Buffer {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        let rows = [
+            "┏━━━━━┳━━━━━┓",
+            "┃ a b ┃ c   ┃",
+            "┃ d   ┃ e f ┃",
+            "┗━━━━━┻━━━━━┛",
+        ];
+        buf.set_all_lines(rows.iter().map(|row| row.to_string()).collect());
+        for row in [0, 3] {
+            buf.add_highlight_group_with_meta(row, 0, 13, hl_for_test(), unselectable_meta());
+        }
+        for row in [1, 2] {
+            for (start, end) in [(0, 2), (5, 8), (9, 13)] {
+                buf.add_highlight_group_with_meta(
+                    row,
+                    start,
+                    end,
+                    hl_for_test(),
+                    unselectable_meta(),
+                );
+            }
+        }
+        for row in 0..4 {
+            buf.set_decoration(
+                row,
+                LineDecoration {
+                    cell_selectable: true,
+                    copy_continuation: row > 0,
+                    source_text: (row == 0).then(|| "| a b | c |\n| d | e f |".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        buf
+    }
+
+    #[test]
+    fn table_copies_source_whole_and_tab_separated_cells_in_part() {
+        let buf = table();
+        let text = buf.text();
+        assert_eq!(
+            copy_byte_range(&buf, 0, text.len()),
+            "| a b | c |\n| d | e f |"
+        );
+        let from = text.find("a b").unwrap();
+        let to = text.find("e f").unwrap() + 1;
+        assert_eq!(copy_byte_range(&buf, from, to), "a b\tc\nd\te");
+    }
+
+    /// Prose, then a two-line fenced code block.
+    fn prose_and_code() -> Buffer {
+        let mut buf = Buffer::new(BufId(1), Default::default());
+        buf.set_all_lines(vec!["before".into(), "echo hi".into(), "echo bye".into()]);
+        for (row, source, external) in [
+            (1, "echo hi", "```sh\necho hi"),
+            (2, "echo bye", "echo bye\n```"),
+        ] {
+            buf.set_decoration(
+                row,
+                LineDecoration {
+                    source_text: Some(source.into()),
+                    external_source_text: Some(external.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        buf
+    }
+
+    #[test]
+    fn code_keeps_its_fence_only_when_copied_whole() {
+        let buf = prose_and_code();
+        assert_eq!(
+            copy_byte_range(&buf, 2, "before\necho hi\necho b".len()),
+            "fore\necho hi\necho b"
+        );
+    }
+}

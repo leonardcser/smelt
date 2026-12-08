@@ -388,11 +388,10 @@ impl<'a> LineBuilder<'a> {
         self.cur_decoration.copy_continuation = true;
     }
 
-    /// Mark the current line as a copy continuation: it coalesces with the
-    /// previous line during `copy_byte_range` (no newline, skipped if
-    /// `source_text` was already emitted). Use this for table rows after the
-    /// first so copy emits the raw markdown while each row remains a hard
-    /// selection boundary.
+    /// Mark the current line as a copy continuation: it joins the previous
+    /// line's copy group, whose `source_text` stands for the whole group once
+    /// all of it is selected. Use this for table rows after the first so copy
+    /// emits the raw markdown while each row remains a hard selection boundary.
     pub fn mark_copy_continuation(&mut self) {
         self.cur_decoration.copy_continuation = true;
     }

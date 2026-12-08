@@ -165,9 +165,8 @@ impl TuiApp {
 
     pub(super) fn capture_transcript_view_anchors(&mut self, width: u16) -> TranscriptViewAnchors {
         let scroll = self.window_scroll_snapshot(crate::app::TRANSCRIPT_WIN);
-        let (following_tail, pinned_to_tail, scroll_top, cursor, selection_anchor, drag_endpoint) = {
+        let (following_tail, pinned_to_tail, scroll_top, marks) = {
             let win = self.transcript_win();
-            let state = win.document_view_state();
             let following_tail = scroll.as_ref().is_some_and(|scroll| scroll.follow);
             (
                 following_tail,
@@ -175,9 +174,7 @@ impl TuiApp {
                     .as_ref()
                     .is_some_and(|scroll| scroll.is_pinned_to_tail(win)),
                 win.scroll_top(),
-                state.cursor,
-                state.selection_anchor,
-                state.drag_endpoint,
+                win.document_view_state().marks(),
             )
         };
         let search_current = self
@@ -208,19 +205,10 @@ impl TuiApp {
                     },
                 )
             }),
-            cursor_screen_row: cursor.row.checked_sub(scroll_top),
-            cursor: Some(
-                self.conversation
-                    .mark_transcript_position(&self.lua, width, cursor),
-            ),
-            selection_anchor: selection_anchor.map(|position| {
-                self.conversation
-                    .mark_transcript_position(&self.lua, width, position)
-            }),
-            drag_endpoint: drag_endpoint.map(|position| {
-                self.conversation
-                    .mark_transcript_position(&self.lua, width, position)
-            }),
+            cursor_screen_row: marks.cursor.row.checked_sub(scroll_top),
+            marks: self
+                .conversation
+                .mark_transcript_view(&self.lua, width, marks),
             search_current,
         }
     }
@@ -231,17 +219,12 @@ impl TuiApp {
         anchors: TranscriptViewAnchors,
     ) {
         let theme = self.ui.theme().clone();
-        let cursor = anchors.cursor.map(|anchor| {
+        let marks =
             self.conversation
-                .transcript_position_of_mark(&self.lua, width, anchor)
-        });
-        let scroll_top = cursor
-            .as_ref()
-            .and_then(|cursor| {
-                anchors
-                    .cursor_screen_row
-                    .map(|screen_row| cursor.row.saturating_sub(screen_row))
-            })
+                .transcript_view_marks_position(&self.lua, width, anchors.marks);
+        let scroll_top = anchors
+            .cursor_screen_row
+            .map(|screen_row| marks.cursor.row.saturating_sub(screen_row))
             .or_else(|| {
                 anchors.scroll_top.map(|anchor| {
                     self.conversation
@@ -249,30 +232,18 @@ impl TuiApp {
                         .row
                 })
             });
-        let selection_anchor = anchors.selection_anchor.map(|anchor| {
-            self.conversation
-                .transcript_position_of_mark(&self.lua, width, anchor)
-        });
-        let drag_endpoint = anchors.drag_endpoint.map(|anchor| {
-            self.conversation
-                .transcript_position_of_mark(&self.lua, width, anchor)
-        });
         let search_current = anchors.search_current.map(|anchor| {
             self.conversation
                 .resolve_transcript_search_range_anchor(&self.lua, width, &theme, anchor)
         });
 
         if let Some(win) = self.ui.win_mut(self.well_known.transcript) {
-            let restored_scroll_top = selection_anchor
-                .as_ref()
+            let restored_scroll_top = marks
+                .selection_anchor
                 .map(|position| position.row)
                 .or(scroll_top);
             let mut state = win.document_view_state();
-            if let Some(cursor) = cursor {
-                state.cursor = cursor;
-            }
-            state.selection_anchor = selection_anchor;
-            state.drag_endpoint = drag_endpoint;
+            state.set_marks(marks);
             win.set_document_view_state(state);
             if anchors.following_tail || anchors.pinned_to_tail {
                 win.follow_tail();

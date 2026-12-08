@@ -5907,9 +5907,10 @@ fn start_transcript_edge_drag(app: &mut TestApp, edge: TranscriptDragEdge) {
         .expect("transcript viewport");
     let col = vp.rect.x.saturating_add(vp.gutter_width).saturating_add(1);
     let down_row = vp.rect.y.saturating_add(vp.rect.height / 2);
+    // Just past the viewport, or on its edge row at the terminal edge.
     let edge_row = match edge {
-        TranscriptDragEdge::Top => vp.rect.y,
-        TranscriptDragEdge::Bottom => vp.rect.bottom().saturating_sub(1),
+        TranscriptDragEdge::Top => vp.rect.y.saturating_sub(1),
+        TranscriptDragEdge::Bottom => vp.rect.bottom(),
     };
     app.feed_one(SourceEvent::Term(Event::Mouse(
         crossterm::event::MouseEvent {
@@ -7031,7 +7032,6 @@ fn transcript_cursor_down_inside_viewport_moves_one_row_without_scrolling() {
         .expect("transcript cursor position");
     let mut state = app.transcript_window().document_view_state();
     state.cursor = pos;
-    state.drag_endpoint = None;
     state.selection_anchor = None;
     app.set_transcript_document_view(state);
     app.render_silent();
@@ -7094,7 +7094,6 @@ fn transcript_cursor_down_at_lower_edge_moves_one_visible_row_per_step() {
         .expect("transcript cursor position");
     let mut state = app.transcript_window().document_view_state();
     state.cursor = pos;
-    state.drag_endpoint = None;
     state.selection_anchor = None;
     app.set_transcript_document_view(state);
     app.render_silent();
@@ -7177,7 +7176,6 @@ fn transcript_cursor_down_scroll_crosses_sparse_windows_without_locking() {
         .expect("transcript cursor position");
     let mut state = app.transcript_window().document_view_state();
     state.cursor = pos;
-    state.drag_endpoint = None;
     state.selection_anchor = None;
     app.set_transcript_document_view(state);
     app.render_silent();
@@ -7754,9 +7752,8 @@ fn transcript_drag_autoscroll_preserves_user_delta_intent() {
         "transcript drag autoscroll must not mutate Window::scroll_top before projection: {frame:?}"
     );
     assert_eq!(
-        state.drag_endpoint.map(|pos| pos.row),
-        Some(frame.resolved_scroll_top),
-        "top-edge drag endpoint should advance to the projected leading row"
+        state.cursor.row, frame.resolved_scroll_top,
+        "top-edge drag selection end should follow the pointer to the projected leading row"
     );
 }
 

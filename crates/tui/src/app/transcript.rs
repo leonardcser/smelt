@@ -16,7 +16,7 @@ use crate::smelt_edit::{
 };
 use smelt_transcript::content::file_icons::FileIconOptions;
 use smelt_transcript::content::highlight::InlineOptions;
-use smelt_view::transcript_buf::TranscriptRowAnchor;
+use smelt_view::transcript_buf::{BlockTextOffset, TranscriptRowAnchor};
 
 use smelt_core::lua::runtime::LuaRuntime;
 use smelt_transcript::content::transcript::Transcript;
@@ -220,7 +220,7 @@ struct TranscriptRecordState {
     store_address: Option<TranscriptStoreAddress>,
     loads: TranscriptWindowQueue,
     /// The view's marks, by content.
-    marks: KeptMarks,
+    marks: ViewMarks,
     /// The range of the last window load, when it failed. It is not asked
     /// for again until a retry; other ranges still load.
     failed_load: Option<Range<smelt_store::TranscriptRecordOffset>>,
@@ -233,13 +233,57 @@ struct TranscriptRecordState {
     window_load_duration_us: u64,
 }
 
-/// The view's marks, each kept on its content.
-#[derive(Clone, Copy, Default)]
-struct KeptMarks {
-    selection_anchor: Option<PositionMark>,
-    drag_endpoint: Option<PositionMark>,
-    unit_start: Option<PositionMark>,
-    unit_end: Option<PositionMark>,
+/// The view's marks: the cursor, the selection start, the press of a drag,
+/// and the two ends of the word or line the drag selected.
+#[derive(Clone, Copy)]
+pub(super) struct Marks<T>([Option<T>; 5]);
+
+/// The view's marks, each with its content.
+pub(super) type ViewMarks = Marks<PositionMark>;
+
+impl<T> Default for Marks<T> {
+    fn default() -> Self {
+        Self([None, None, None, None, None])
+    }
+}
+
+impl<T> Marks<T> {
+    fn selection_anchor(&self) -> Option<&T> {
+        self.0[1].as_ref()
+    }
+
+    fn clear_cursor(&mut self) {
+        self.0[0] = None;
+    }
+
+    fn map<U>(self, mut f: impl FnMut(T) -> U) -> Marks<U> {
+        Marks(self.0.map(|mark| mark.map(&mut f)))
+    }
+}
+
+impl Marks<crate::smelt_edit::DocPosition> {
+    fn of(marks: crate::smelt_edit::DocMarks) -> Self {
+        Self([
+            Some(marks.cursor),
+            marks.selection_anchor,
+            marks.press,
+            marks.unit_range.map(|range| range.start),
+            marks.unit_range.map(|range| range.end),
+        ])
+    }
+
+    /// The marks, with `cursor` where they hold none.
+    fn into_doc(self, cursor: crate::smelt_edit::DocPosition) -> crate::smelt_edit::DocMarks {
+        let [own_cursor, selection_anchor, press, unit_start, unit_end] = self.0;
+        crate::smelt_edit::DocMarks {
+            cursor: own_cursor.unwrap_or(cursor),
+            selection_anchor,
+            press,
+            unit_range: unit_start
+                .zip(unit_end)
+                .map(|(start, end)| crate::smelt_edit::DocRange { start, end }),
+        }
+    }
 }
 
 /// The record a window is chosen to hold, and whether the active window may
@@ -488,7 +532,6 @@ fn transcript_screen_row_or_edge(row: RowIndex, scroll_top: RowIndex, viewport_r
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TranscriptProjectionRestore {
     pub(crate) cursor_screen_row: Option<u16>,
-    pub(crate) drag_endpoint_screen_row: Option<u16>,
     pub(crate) cursor_document_position: Option<DocPosition>,
 }
 
@@ -496,9 +539,6 @@ impl TranscriptProjectionRestore {
     pub(crate) fn merge(&mut self, other: Self) {
         if other.cursor_screen_row.is_some() {
             self.cursor_screen_row = other.cursor_screen_row;
-        }
-        if other.drag_endpoint_screen_row.is_some() {
-            self.drag_endpoint_screen_row = other.drag_endpoint_screen_row;
         }
         if other.cursor_document_position.is_some() {
             self.cursor_document_position = other.cursor_document_position;
@@ -3628,43 +3668,27 @@ impl TranscriptDocument {
         width: u16,
         marks: crate::smelt_edit::DocMarks,
     ) -> crate::smelt_edit::DocMarks {
-        let kept = self.records.marks;
-        let (selection_anchor, selection_kept) =
-            self.follow_mark(lua, width, marks.selection_anchor, kept.selection_anchor);
-        let (drag_endpoint, drag_kept) =
-            self.follow_mark(lua, width, marks.drag_endpoint, kept.drag_endpoint);
-        let (unit_start, unit_start_kept) = self.follow_mark(
-            lua,
-            width,
-            marks.unit_range.map(|range| range.start),
-            kept.unit_start,
-        );
-        let (unit_end, unit_end_kept) = self.follow_mark(
-            lua,
-            width,
-            marks.unit_range.map(|range| range.end),
-            kept.unit_end,
-        );
-        self.records.marks = KeptMarks {
-            selection_anchor: selection_kept,
-            drag_endpoint: drag_kept,
-            unit_start: unit_start_kept,
-            unit_end: unit_end_kept,
-        };
-        crate::smelt_edit::DocMarks {
-            selection_anchor,
-            drag_endpoint,
-            unit_range: unit_start
-                .zip(unit_end)
-                .map(|(start, end)| crate::smelt_edit::DocRange { start, end }),
+        if self.begin_width_change(width) {
+            return marks;
         }
+        let mut shown = Marks::of(marks);
+        // The cursor is kept while it ends a selection; else it keeps its
+        // screen row.
+        if marks.selection_anchor.is_none() {
+            shown.clear_cursor();
+        }
+        let kept = self.records.marks;
+        let followed: [_; 5] =
+            std::array::from_fn(|i| self.follow_mark(lua, width, shown.0[i], kept.0[i]));
+        self.records.marks = Marks(followed.map(|(_, kept)| kept));
+        Marks(followed.map(|(position, _)| position)).into_doc(marks.cursor)
     }
 
     /// The record windows stretch to cover: where the selection started.
     fn kept_record(&self) -> Option<usize> {
         self.records
             .marks
-            .selection_anchor
+            .selection_anchor()
             .and_then(|start| start.at)
             .map(|start| start.record)
     }
@@ -3870,10 +3894,59 @@ impl TranscriptDocument {
             .map(Into::into)
     }
 
+    /// Starts a projection at `width`. Once the width changed since the last
+    /// one, takes the text positions of the marks and the viewport anchor
+    /// from the layout at the previous width, before anything measures
+    /// `width`. Returns whether the width changed: the marks then wait for
+    /// the projection at `width` to place them.
+    fn begin_width_change(&mut self, width: u16) -> bool {
+        let Some((previous, _)) = self
+            .viewport
+            .size
+            .filter(|(previous, _)| *previous != width)
+        else {
+            return false;
+        };
+        let mut marks = self.records.marks;
+        for at in marks
+            .0
+            .iter_mut()
+            .flatten()
+            .filter_map(|mark| mark.at.as_mut())
+        {
+            if at.text_offset.is_none() {
+                at.text_offset = self.block_text_offset_of(previous, *at);
+            }
+        }
+        self.records.marks = marks;
+        if let Some(TranscriptResolvedViewportAnchor {
+            top: TranscriptScrollAnchor::Content(anchor),
+            ..
+        }) = self.viewport.state.resolved_anchor.as_mut()
+        {
+            if anchor.display_offset.is_none() {
+                let block_id = self
+                    .content
+                    .transcript
+                    .history
+                    .block_at_record(anchor.record_index)
+                    .unwrap_or(anchor.block_id);
+                anchor.display_offset = self.content.projection.block_display_offset(
+                    &self.content.transcript.history,
+                    previous,
+                    block_id,
+                    anchor.block_row_offset,
+                );
+            }
+        }
+        true
+    }
+
     /// Moves the viewport's content anchor to the row that holds its text at
-    /// `width`. The anchor keeps its text position, so consecutive reflows
-    /// never re-derive it from a wrapped row start.
-    fn reflow_viewport_anchor(&mut self, lua: &LuaRuntime, width: u16, previous_width: u16) {
+    /// `width`, by the text position [`Self::begin_width_change`] took. The
+    /// anchor keeps it, so consecutive reflows never re-derive it from a
+    /// wrapped row start.
+    fn reflow_viewport_anchor(&mut self, lua: &LuaRuntime, width: u16) {
         let Some(TranscriptResolvedViewportAnchor {
             top: TranscriptScrollAnchor::Content(mut anchor),
             ..
@@ -3882,14 +3955,6 @@ impl TranscriptDocument {
             return;
         };
         let block_id = self.current_block_id_for_content_anchor(anchor);
-        anchor.display_offset = anchor.display_offset.or_else(|| {
-            self.content.projection.block_display_offset(
-                &self.content.transcript.history,
-                previous_width,
-                block_id,
-                anchor.block_row_offset,
-            )
-        });
         if let Some(row) = anchor.display_offset.and_then(|display_offset| {
             self.content.projection.block_row_for_display_offset(
                 lua,
@@ -4954,6 +5019,7 @@ impl TranscriptDocument {
         {
             self.viewport.projection_count = self.viewport.projection_count.saturating_add(1);
         }
+        self.begin_width_change(width);
         self.fit_memory_budget_to_viewport(width, viewport_rows);
         self.sync_row_hints(width);
         let previous_top_anchor = self.viewport.state.resolved_anchor.map(|anchor| anchor.top);
@@ -4964,8 +5030,8 @@ impl TranscriptDocument {
             .unwrap_or_else(|| Self::trace_record_range(self.active_range()));
         let pending_intent = self.take_viewport_intent(input);
         let mut intent = pending_intent.intent;
-        if let TranscriptScrollIntent::ResizeReflow { previous_width } = &intent {
-            self.reflow_viewport_anchor(lua, width, *previous_width);
+        if matches!(intent, TranscriptScrollIntent::ResizeReflow { .. }) {
+            self.reflow_viewport_anchor(lua, width);
         }
         if let TranscriptScrollIntent::RevealFirstRecord {
             screen_padding_top,
@@ -5692,10 +5758,91 @@ impl TranscriptDocument {
         let Some(at) = mark.at else {
             return mark.shown;
         };
+        if let Some(position) = self.reflowed_position(lua, width, at) {
+            return position;
+        }
         crate::smelt_edit::DocPosition {
             row: self.content_row(lua, width, at),
-            byte_col: mark.shown.byte_col,
+            byte_col: at.byte_col,
         }
+    }
+
+    /// `marks` with the content at each, to find them again once rows move.
+    pub(super) fn mark_view(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        marks: crate::smelt_edit::DocMarks,
+    ) -> ViewMarks {
+        Marks::of(marks).map(|position| self.mark_position(lua, width, position))
+    }
+
+    /// Where the content of `marks` is now.
+    pub(super) fn position_of_view_marks(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        marks: ViewMarks,
+    ) -> crate::smelt_edit::DocMarks {
+        marks
+            .map(|mark| self.position_of_mark(lua, width, mark))
+            .into_doc(crate::smelt_edit::DocPosition::default())
+    }
+
+    /// The text offset of `position` in its block at `width`, the width of
+    /// the active layout.
+    fn block_text_offset_of(
+        &self,
+        width: u16,
+        position: ContentPosition,
+    ) -> Option<BlockTextOffset> {
+        let anchor = position.anchor?;
+        let block_id = anchor.row_anchor.id.as_block_id()?;
+        let history = &self.content.transcript.history;
+        let text = self
+            .content
+            .projection
+            .block_text_position_for_anchor(history, anchor.row_anchor)?;
+        if text.rows_above_text > 0 {
+            return None;
+        }
+        self.content.projection.block_text_offset(
+            history,
+            width,
+            block_id,
+            crate::smelt_edit::DocPosition {
+                row: text.row,
+                byte_col: position.byte_col,
+            },
+        )
+    }
+
+    /// Where `position` is at `width` by its text offset, while its record
+    /// is loaded.
+    fn reflowed_position(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        position: ContentPosition,
+    ) -> Option<crate::smelt_edit::DocPosition> {
+        let offset = position.text_offset?;
+        let block_id = position.anchor?.row_anchor.id.as_block_id()?;
+        let loaded = self
+            .active_range()
+            .is_none_or(|active| (active.start.get()..active.end.get()).contains(&position.record));
+        if !loaded {
+            return None;
+        }
+        let history = &mut self.content.transcript.history;
+        let projection = &mut self.content.projection;
+        let text =
+            projection.block_position_for_text_offset(lua, history, width, block_id, offset)?;
+        let anchor = projection.row_anchor_for_block(lua, history, width, block_id, text.row)?;
+        let row = projection.row_for_anchor(lua, history, width, anchor)?;
+        Some(crate::smelt_edit::DocPosition {
+            row: row.saturating_add(self.row_offset(width)),
+            byte_col: text.byte_col,
+        })
     }
 
     pub(super) fn search_range_anchor(
@@ -5894,9 +6041,8 @@ impl TranscriptDocument {
         end: ContentPosition,
     ) -> Option<String> {
         let total = self.total_count()?;
-        let mut copied = smelt_buffer::coords::CopyRangeAccumulator::new(0, RowIndex::MAX);
+        let mut copied = smelt_buffer::copy::CopyRangeAccumulator::new();
         let mut from = start;
-        let mut row_base: RowIndex = 0;
         loop {
             if !self.show_records_from(from.record) {
                 return None;
@@ -5945,13 +6091,11 @@ impl TranscriptDocument {
                 width,
                 theme,
                 local,
-                row_base,
                 &mut copied,
             );
             let Some(next) = next else {
                 return Some(copied.finish());
             };
-            row_base = row_base.saturating_add(last.row.saturating_sub(first) + 1);
             from = ContentPosition::record_start(next);
         }
     }
@@ -5976,6 +6120,7 @@ impl TranscriptDocument {
             anchor,
             row_in_record,
             byte_col: position.byte_col,
+            text_offset: None,
         })
     }
 
@@ -5995,7 +6140,9 @@ impl TranscriptDocument {
             .saturating_add(position.row_in_record)
     }
 
-    /// The loaded row of `position`, once its record is in the window.
+    /// The loaded row of `position`, once its record is in the window. A
+    /// block node is measured exactly first: a height estimate would clamp
+    /// rows inside it.
     fn loaded_row_of(
         &mut self,
         lua: &LuaRuntime,
@@ -6003,8 +6150,22 @@ impl TranscriptDocument {
         end: ContentPosition,
     ) -> Option<RowIndex> {
         if let Some(anchor) = end.anchor {
-            if let Some(row) = self.row_for_node_anchor_with_offset(lua, width, anchor, 0) {
-                return Some(row);
+            let history = &mut self.content.transcript.history;
+            let projection = &mut self.content.projection;
+            let row = match anchor.row_anchor.id.as_block_id() {
+                Some(block_id) => projection
+                    .row_anchor_for_block_node_row_exact(
+                        lua,
+                        history,
+                        width,
+                        block_id,
+                        anchor.row_anchor.row_offset,
+                    )
+                    .and_then(|exact| projection.row_for_anchor(lua, history, width, exact)),
+                None => self.row_for_node_anchor_with_offset(lua, width, anchor, 0),
+            };
+            if row.is_some() {
+                return row;
             }
         }
         let history = &mut self.content.transcript.history;
@@ -8033,12 +8194,6 @@ mod document_tests {
         delta: isize,
     ) -> crate::smelt_edit::MaterializedRows {
         let cursor_screen_row = win.cursor_screen_row(ctx.viewport_rows);
-        let drag_endpoint_screen_row = win
-            .document_view_state()
-            .drag_endpoint
-            .and_then(|endpoint| endpoint.row.checked_sub(win.scroll_top()))
-            .filter(|row| *row < RowIndex::from(ctx.viewport_rows))
-            .map(|row| row as u16);
         document.set_pending_scroll_intent(TranscriptScrollIntent::UserDelta { rows: delta });
         let plan = plan_viewport_after_loads(
             document,
@@ -8061,17 +8216,6 @@ mod document_tests {
         win.refresh_document_view_position_from_buffer(buf);
         if let Some(screen_row) = cursor_screen_row {
             win.restore_cursor_screen_row(buf, screen_row);
-        }
-        if let Some(screen_row) = drag_endpoint_screen_row {
-            win.restore_document_view_screen_rows(
-                buf,
-                crate::smelt_edit::DocumentViewScreenRowRestore {
-                    cursor: None,
-                    cursor_selection:
-                        crate::smelt_edit::CursorScreenRowSelection::SkipActiveSelection,
-                    drag_endpoint: Some(screen_row),
-                },
-            );
         }
         rows
     }
@@ -8254,19 +8398,32 @@ mod document_tests {
             viewport_rows,
         };
         let mut rows = project_frame_into_window(&mut document, &mut win, &mut buf, ctx(), true);
-        let top = win.scroll_top();
-        let mut state = win.document_view_state();
-        state.cursor = crate::smelt_edit::DocPosition {
-            row: top,
-            byte_col: 0,
-        };
-        state.drag_endpoint = Some(state.cursor);
-        state.selection_anchor = Some(crate::smelt_edit::DocPosition {
-            row: top.saturating_add(RowIndex::from(viewport_rows.saturating_sub(1))),
-            byte_col: 0,
-        });
-        state.preferred_cell_col = Some(0);
-        win.set_document_view_state(state);
+        let viewport = crate::smelt_edit::WindowViewport::new(
+            smelt_term::Rect::new(0, 0, width, viewport_rows),
+            width,
+            rows.total_rows,
+            win.scroll_top(),
+            None,
+        );
+        win.viewport = Some(viewport);
+        for (kind, row) in [
+            (
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                viewport_rows - 1,
+            ),
+            (
+                crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left),
+                0,
+            ),
+        ] {
+            let event = crossterm::event::MouseEvent {
+                kind,
+                row,
+                column: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            };
+            win.handle_row_mouse(&buf, event, 1, std::time::Instant::now());
+        }
 
         for step in 0..200 {
             if win.scroll_top() == 0 {
@@ -8302,9 +8459,9 @@ mod document_tests {
                 document.active_range(),
             );
             assert_eq!(
-                state.drag_endpoint.map(|pos| pos.row),
-                Some(win.scroll_top()),
-                "drag step {step} endpoint did not stay parked at the top edge"
+                state.cursor.row,
+                win.scroll_top(),
+                "drag step {step} selection end left the row under the pointer"
             );
         }
     }
@@ -9284,6 +9441,9 @@ struct ContentPosition {
     anchor: Option<TranscriptNodeAnchor>,
     row_in_record: RowIndex,
     byte_col: usize,
+    /// The position in the text of its block, taken when the width changed:
+    /// rows and byte columns of the old width no longer hold it.
+    text_offset: Option<BlockTextOffset>,
 }
 
 impl ContentPosition {
@@ -9293,6 +9453,7 @@ impl ContentPosition {
             anchor: None,
             row_in_record: 0,
             byte_col: 0,
+            text_offset: None,
         }
     }
 }
@@ -9329,9 +9490,7 @@ struct TranscriptViewAnchors {
     pinned_to_tail: bool,
     scroll_top: Option<PositionMark>,
     cursor_screen_row: Option<crate::smelt_edit::RowIndex>,
-    cursor: Option<PositionMark>,
-    selection_anchor: Option<PositionMark>,
-    drag_endpoint: Option<PositionMark>,
+    marks: ViewMarks,
     search_current: Option<TranscriptSearchRangeAnchor>,
 }
 
@@ -10065,13 +10224,17 @@ mod tests {
         ));
         let before = target_row(&mut document);
         let shown = crate::smelt_edit::DocMarks {
+            cursor: DocPosition {
+                row: before + 1,
+                byte_col: "drag".len(),
+            },
             selection_anchor: Some(DocPosition {
                 row: before,
                 byte_col: 0,
             }),
-            drag_endpoint: Some(DocPosition {
-                row: before + 1,
-                byte_col: "drag".len(),
+            press: Some(DocPosition {
+                row: before,
+                byte_col: "sel".len(),
             }),
             unit_range: Some(crate::smelt_edit::DocRange {
                 start: DocPosition {
@@ -10102,13 +10265,17 @@ mod tests {
         assert_eq!(
             document.keep_marks(&lua, width, shown),
             crate::smelt_edit::DocMarks {
+                cursor: DocPosition {
+                    row: after + 1,
+                    byte_col: "drag".len(),
+                },
                 selection_anchor: Some(DocPosition {
                     row: after,
                     byte_col: 0,
                 }),
-                drag_endpoint: Some(DocPosition {
-                    row: after + 1,
-                    byte_col: "drag".len(),
+                press: Some(DocPosition {
+                    row: after,
+                    byte_col: "sel".len(),
                 }),
                 unit_range: Some(crate::smelt_edit::DocRange {
                     start: DocPosition {
@@ -10175,11 +10342,7 @@ mod tests {
             };
             state.selection_anchor = Some(DocPosition {
                 row: target_start,
-                byte_col: 0,
-            });
-            state.drag_endpoint = Some(DocPosition {
-                row: target_start.saturating_add(1),
-                byte_col: "anchor cursor".len(),
+                byte_col: "anchor ".len(),
             });
             win.set_document_view_state(state);
         }
@@ -10195,10 +10358,19 @@ mod tests {
         let state = win.document_view_state();
 
         assert!(new_target_start < target_start);
-        assert_eq!(state.cursor.byte_col, "anchor ".len());
         assert_eq!(
-            state.drag_endpoint.map(|position| position.byte_col),
-            Some("anchor cursor".len())
+            state.cursor,
+            DocPosition {
+                row: new_target_start.saturating_add(1),
+                byte_col: "anchor ".len(),
+            }
+        );
+        assert_eq!(
+            state.selection_anchor,
+            Some(DocPosition {
+                row: new_target_start,
+                byte_col: "anchor ".len(),
+            })
         );
         let after_match = app
             .overlays

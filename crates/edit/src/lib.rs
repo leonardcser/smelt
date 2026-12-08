@@ -99,9 +99,10 @@ pub use window::{
     clamp_scroll, materialized_row_range, scroll_to_show, tail_scroll_top, BlockMotion,
     CursorScreenRowSelection, CursorShape, DocumentCommand, DocumentCopy, DocumentKeyResult,
     DocumentTextObject, DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState,
-    DrawContext, EventCtx, Gutters, MouseCtx, PadPrefix, RowHighlight, RowHighlightMode,
-    RowHighlightRows, RowHighlightWidth, RowYankFlash, ScrollPolicy, ScrollTo, ScrollbarState,
-    SplitConfig, VerticalScroll, ViewportMetrics, Window, WindowSurface, WindowViewport,
+    DrawContext, EventCtx, Gutters, MouseCtx, PadPrefix, PointerView, RowHighlight,
+    RowHighlightMode, RowHighlightRows, RowHighlightWidth, RowYankFlash, ScrollPolicy, ScrollTo,
+    ScrollbarState, SplitConfig, VerticalScroll, ViewportMetrics, Window, WindowSurface,
+    WindowViewport,
 };
 
 /// Byte offsets of hard `\n` line breaks in `text`.
@@ -462,8 +463,8 @@ pub struct Ui {
     /// Gesture target that bypasses hit-testing for the duration of a drag.
     /// Auto-clears when the owning split or overlay disappears.
     capture: Option<HitTarget>,
-    /// `(time, row, col, count)` - tracks successive Down events for click-count.
-    last_click: Option<(std::time::Instant, u16, u16, u8)>,
+    /// The last Down, which the next one on the same text continues.
+    last_click: Option<ClickRecord>,
     /// Global cursor shape; only the focused window honours it.
     cursor_shape: CursorShape,
     /// Screen `(row, col)` of the caret in a split window as of the last
@@ -550,6 +551,17 @@ struct LuaGenerationNames {
     bufs: std::collections::HashSet<String>,
     wins: std::collections::HashSet<String>,
     overlays: std::collections::HashSet<String>,
+}
+
+/// A primary-button Down, for counting multi-clicks.
+#[derive(Clone, Copy, Debug)]
+struct ClickRecord {
+    at: std::time::Instant,
+    /// `(column, row)`.
+    cell: (u16, u16),
+    /// The window under the click and how it was scrolled.
+    view: Option<(WinId, RowIndex, u16)>,
+    count: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -786,21 +798,39 @@ impl Ui {
         self.scroll_groups = groups;
     }
 
-    /// Returns 1/2/3 for successive Downs on the same cell within 400ms; wraps at 4.
-    fn record_click(&mut self, x: u16, y: u16, now: std::time::Instant) -> u8 {
-        use std::time::Duration;
+    /// Ends the click chain, so the next Down counts as a single click.
+    /// Keyboard input ends a gesture.
+    pub fn break_click_chain(&mut self) {
+        self.last_click = None;
+    }
+
+    /// Returns 1/2/3 for successive Downs on the same text within 400ms;
+    /// wraps at 4. The same text is the same cell of `target`, scrolled the
+    /// same: a scroll between two clicks puts other text under the cell.
+    fn record_click(&mut self, x: u16, y: u16, target: HitTarget, now: std::time::Instant) -> u8 {
+        let click = ClickRecord {
+            at: now,
+            cell: (x, y),
+            view: match target {
+                HitTarget::Window(win) => self
+                    .wins
+                    .get(&win)
+                    .map(|w| (win, w.scroll_top(), w.scroll_left)),
+                _ => None,
+            },
+            count: 1,
+        };
         let count = match self.last_click {
-            Some((t, r, c, n))
-                if now.duration_since(t) < Duration::from_millis(400)
-                    && r == y
-                    && c == x
-                    && n < 3 =>
+            Some(last)
+                if now.duration_since(last.at) < std::time::Duration::from_millis(400)
+                    && (last.cell, last.view) == (click.cell, click.view)
+                    && last.count < 3 =>
             {
-                n + 1
+                last.count + 1
             }
             _ => 1,
         };
-        self.last_click = Some((now, y, x, count));
+        self.last_click = Some(ClickRecord { count, ..click });
         count
     }
 
@@ -826,14 +856,18 @@ impl Ui {
         if viewport.rect.height == 0 {
             return None;
         }
+        // The pointer scrolls once it leaves the viewport. A viewport on a
+        // terminal edge also scrolls from its edge row: the pointer cannot
+        // leave it there.
         let top = viewport.rect.y;
         let bottom = viewport
             .rect
             .y
             .saturating_add(viewport.rect.height.saturating_sub(1));
-        if row <= top {
+        let last_terminal_row = self.surface.terminal_size().1.saturating_sub(1);
+        if row < top || (row == top && top == 0) {
             Some(DragAutoscrollEdge::Top)
-        } else if row >= bottom {
+        } else if row > bottom || (row == bottom && bottom >= last_terminal_row) {
             Some(DragAutoscrollEdge::Bottom)
         } else {
             None
@@ -861,7 +895,7 @@ impl Ui {
                 };
                 self.set_capture(target);
                 self.update_drag_autoscroll_pointer(target, me.row);
-                let count = self.record_click(me.column, me.row, now);
+                let count = self.record_click(me.column, me.row, target, now);
                 Some((target, count))
             }
             MouseEventKind::Drag(MouseButton::Left) => match self.capture {
@@ -2629,7 +2663,8 @@ impl Ui {
     }
 
     /// Finish pointer state before keyboard routing. A pending caret click is
-    /// committed to `cpos`; all transient mouse capture/drag state is cleared.
+    /// committed to `cpos`; all other transient mouse capture/drag state is
+    /// cleared, and a row-document drag drops the selection it made.
     pub fn finish_pointer_interaction_for_keyboard(&mut self) {
         let captured = self.drag_capture_window();
         if let Some(win_id) = captured {
@@ -2641,8 +2676,11 @@ impl Ui {
             }
         }
         self.clear_capture();
+        self.break_click_chain();
         for (win_id, win) in self.wins.iter_mut() {
-            if Some(*win_id) != captured {
+            if Some(*win_id) == captured {
+                win.document_view_state_mut().cancel_pointer_drag();
+            } else {
                 win.clear_mouse_state();
             }
         }
@@ -7427,13 +7465,37 @@ mod tests {
         let mut ui = make_ui();
         let t0 = std::time::Instant::now();
         // Same cell, no time gap → climbs to 3, then wraps.
-        assert_eq!(ui.record_click(7, 5, t0), 1);
-        assert_eq!(ui.record_click(7, 5, t0), 2);
-        assert_eq!(ui.record_click(7, 5, t0), 3);
-        assert_eq!(ui.record_click(7, 5, t0), 1);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), t0), 1);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), t0), 2);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), t0), 3);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), t0), 1);
         // Different cell resets the count.
-        assert_eq!(ui.record_click(7, 5, t0), 2);
-        assert_eq!(ui.record_click(7, 8, t0), 1);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), t0), 2);
+        assert_eq!(ui.record_click(7, 8, HitTarget::Window(WinId(0)), t0), 1);
+    }
+
+    #[test]
+    fn wheel_scroll_and_keyboard_input_break_the_click_chain() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let mut ui = make_ui();
+        let _win = make_scrollbar_split(&mut ui);
+        let t0 = std::time::Instant::now();
+        let click = |ui: &mut Ui| {
+            let down = raw_mouse_event(MouseEventKind::Down(MouseButton::Left), 5, 3);
+            let count = ui.resolve_split_mouse(down, t0).map(|(_, count)| count);
+            let up = raw_mouse_event(MouseEventKind::Up(MouseButton::Left), 5, 3);
+            ui.resolve_split_mouse(up, t0);
+            count
+        };
+
+        assert_eq!(click(&mut ui), Some(1));
+        let scroll = mouse_event(MouseEventKind::ScrollDown, 5, 3);
+        ui.dispatch_event(scroll, &mut |_, _, _| {});
+        assert_eq!(click(&mut ui), Some(1));
+
+        ui.finish_pointer_interaction_for_keyboard();
+        assert_eq!(click(&mut ui), Some(1));
+        assert_eq!(click(&mut ui), Some(2));
     }
 
     /// Two clicks on the same cell more than 400ms apart count as fresh
@@ -7443,12 +7505,15 @@ mod tests {
     fn record_click_resets_after_400ms_gap() {
         let mut ui = make_ui();
         let t0 = std::time::Instant::now();
-        assert_eq!(ui.record_click(7, 5, t0), 1);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), t0), 1);
         let later = t0 + std::time::Duration::from_millis(401);
-        assert_eq!(ui.record_click(7, 5, later), 1);
+        assert_eq!(ui.record_click(7, 5, HitTarget::Window(WinId(0)), later), 1);
         // A follow-up within 400ms of `later` still pairs with it.
         let still_near = later + std::time::Duration::from_millis(100);
-        assert_eq!(ui.record_click(7, 5, still_near), 2);
+        assert_eq!(
+            ui.record_click(7, 5, HitTarget::Window(WinId(0)), still_near),
+            2
+        );
     }
 
     /// Set up a single splits leaf at `(0, 0, 20, 10)` with a painted
@@ -7718,6 +7783,29 @@ mod tests {
         ui.update_drag_autoscroll_pointer(HitTarget::Window(win), row);
     }
 
+    /// Sends a primary-button event at (`column`, `row`) to the row document
+    /// in `win` and parks the autoscroll pointer there.
+    fn row_document_pointer(
+        ui: &mut Ui,
+        win: WinId,
+        kind: crossterm::event::MouseEventKind,
+        column: u16,
+        row: u16,
+    ) {
+        let buf_id = ui.win(win).unwrap().buf;
+        let event = crossterm::event::MouseEvent {
+            kind,
+            row,
+            column,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let (w, b) = ui.win_and_buf_mut(win, buf_id);
+        w.unwrap()
+            .handle_row_mouse(b.unwrap(), event, 1, std::time::Instant::now());
+        ui.set_capture(HitTarget::Window(win));
+        park_drag_pointer_at(ui, win, row);
+    }
+
     #[test]
     fn drag_autoscroll_returns_none_without_window_capture() {
         let ui = make_ui();
@@ -7750,10 +7838,32 @@ mod tests {
         let mut ui = make_ui();
         let win = make_scrollbar_split(&mut ui);
         ui.set_capture(HitTarget::Window(win));
-        // Viewport height is 10; row 9 is the last visible row.
+        // Viewport height is 10; row 10 is the first row below it.
         park_drag_endpoint_at(&mut ui, win, 5);
-        park_drag_pointer_at(&mut ui, win, 9);
+        park_drag_pointer_at(&mut ui, win, 10);
         assert!(ui.drag_autoscroll_interval().is_some());
+        assert!(ui.tick_drag_autoscroll());
+        assert_eq!(ui.win(win).unwrap().scroll_top(), 1);
+    }
+
+    #[test]
+    fn drag_autoscroll_lets_the_pointer_select_the_last_visible_row() {
+        let mut ui = make_ui();
+        let win = make_scrollbar_split(&mut ui);
+        ui.set_capture(HitTarget::Window(win));
+        park_drag_endpoint_at(&mut ui, win, 9);
+        park_drag_pointer_at(&mut ui, win, 9);
+        assert!(ui.drag_autoscroll_interval().is_none());
+    }
+
+    #[test]
+    fn drag_autoscroll_fires_on_the_last_terminal_row() {
+        let mut ui = Ui::new();
+        ui.set_terminal_size(80, 10);
+        let win = make_scrollbar_split(&mut ui);
+        ui.set_capture(HitTarget::Window(win));
+        park_drag_endpoint_at(&mut ui, win, 9);
+        park_drag_pointer_at(&mut ui, win, 9);
         assert!(ui.tick_drag_autoscroll());
         assert_eq!(ui.win(win).unwrap().scroll_top(), 1);
     }
@@ -7775,7 +7885,7 @@ mod tests {
         let win = make_scrollbar_split(&mut ui);
         ui.set_capture(HitTarget::Window(win));
         park_drag_endpoint_at(&mut ui, win, 9);
-        park_drag_pointer_at(&mut ui, win, 9);
+        park_drag_pointer_at(&mut ui, win, 10);
         assert!(ui.tick_drag_autoscroll());
         ui.clear_capture();
         assert!(ui.drag_autoscroll_interval().is_none());
@@ -7826,32 +7936,25 @@ mod tests {
             .unwrap()
             .set_materialized_rows(0, 20, 21);
 
-        ui.set_capture(HitTarget::Window(win));
-        // Park row-document drag endpoint at bottom edge (row 9).
-        {
-            let state = ui.wins.get_mut(&win).unwrap().document_view_state_mut();
-            state.cursor = DocPosition {
-                row: 9,
-                byte_col: 0,
-            };
-            state.drag_endpoint = Some(DocPosition {
-                row: 9,
-                byte_col: 0,
-            });
-        }
-        park_drag_pointer_at(&mut ui, win, 9);
-        // Sync local cursor to match the row state (row 9 is local 9 when row_base=0).
-        ui.wins.get_mut(&win).unwrap().text_state_mut().cursor_row = 9;
+        use crossterm::event::{MouseButton, MouseEventKind};
+        row_document_pointer(&mut ui, win, MouseEventKind::Down(MouseButton::Left), 0, 5);
+        row_document_pointer(&mut ui, win, MouseEventKind::Drag(MouseButton::Left), 0, 10);
 
         assert!(ui.drag_autoscroll_interval().is_some());
         assert!(ui.tick_drag_autoscroll());
         assert_eq!(ui.win(win).unwrap().scroll_top(), 1);
         let state = *ui.win(win).unwrap().document_view_state_ref();
-        assert_eq!(state.cursor.row, 10);
         assert_eq!(
-            state.drag_endpoint,
-            Some(DocPosition {
+            state.cursor,
+            DocPosition {
                 row: 10,
+                byte_col: 0
+            }
+        );
+        assert_eq!(
+            state.selection_anchor,
+            Some(DocPosition {
+                row: 5,
                 byte_col: 0
             })
         );
@@ -7889,20 +7992,9 @@ mod tests {
             .unwrap()
             .set_materialized_rows(50, 20, 100);
         ui.win_mut(win).unwrap().pin_scroll(55);
-        {
-            let state = ui.wins.get_mut(&win).unwrap().document_view_state_mut();
-            state.cursor = DocPosition {
-                row: 56,
-                byte_col: 0,
-            };
-            state.drag_endpoint = Some(DocPosition {
-                row: 56,
-                byte_col: 0,
-            });
-            state.preferred_cell_col = Some(0);
-        }
-        ui.set_capture(HitTarget::Window(win));
-        park_drag_pointer_at(&mut ui, win, 0);
+        use crossterm::event::{MouseButton, MouseEventKind};
+        row_document_pointer(&mut ui, win, MouseEventKind::Down(MouseButton::Left), 0, 1);
+        row_document_pointer(&mut ui, win, MouseEventKind::Drag(MouseButton::Left), 0, 0);
 
         assert!(ui.tick_drag_autoscroll());
         assert_eq!(ui.win(win).unwrap().scroll_top(), 54);
@@ -7916,7 +8008,7 @@ mod tests {
         assert_eq!(ui.win(win).unwrap().scroll_top(), 53);
         let state = ui.win(win).unwrap().document_view_state();
         assert_eq!(state.cursor.row, 53);
-        assert_eq!(state.drag_endpoint.unwrap().row, 53);
+        assert_eq!(state.selection_anchor.map(|anchor| anchor.row), Some(56));
     }
 
     #[test]

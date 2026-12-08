@@ -1,6 +1,7 @@
 use super::document_motion::{
     clamp_to_row_text, find_row, over_rows, resolve_rows, Edges, RowEnv, ScanBound, SCAN_LIMIT_ROWS,
 };
+use super::pointer::{PointerDrag, PointerView};
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
@@ -186,7 +187,7 @@ impl DisplayDocument for MaterializedBufferDocument<'_> {
                 let decoration = self.buf.decoration_at(local);
                 if row == start {
                     display_row
-                } else if decoration.soft_wrapped || decoration.copy_continuation {
+                } else if decoration.soft_wrapped {
                     display_row.with_break_before(RowBreak::Soft)
                 } else {
                     display_row.with_break_before(RowBreak::Hard)
@@ -227,7 +228,6 @@ pub struct DocumentViewState {
     /// terminal cells so multibyte chrome/text does not drift.
     pub preferred_cell_col: Option<usize>,
     pub selection_anchor: Option<DocPosition>,
-    pub drag_endpoint: Option<DocPosition>,
     pub yank_flash: Option<RowYankFlash>,
     /// Whether the active character-wise selection should include the cursor
     /// cell under the block (true for mouse drags and Visual mode, false for
@@ -235,42 +235,38 @@ pub struct DocumentViewState {
     pub selection_includes_cursor_cell: bool,
     /// Last Visual selection, restored by `gv`.
     pub(crate) last_visual: Option<RowVisual>,
-    /// The word or line a double or triple click selected. A drag from that
-    /// press grows the selection by the same unit and never shrinks it.
-    pub(crate) unit_selection: Option<UnitSelection>,
-}
-
-/// The unit a multi-click mouse press selects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SelectionUnit {
-    /// Double click: the whitespace-delimited word, or the atomic object.
-    Word,
-    /// Triple click: the soft-wrapped line.
-    Line,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UnitSelection {
-    unit: SelectionUnit,
-    range: DocRange,
+    /// The pointer press in progress, see [`super::pointer`].
+    pub(crate) pointer_drag: Option<PointerDrag>,
 }
 
 impl DocumentViewState {
     pub fn marks(&self) -> DocMarks {
         DocMarks {
+            cursor: self.cursor,
             selection_anchor: self.selection_anchor,
-            drag_endpoint: self.drag_endpoint,
-            unit_range: self.unit_selection.map(|selection| selection.range),
+            press: self.pointer_drag.map(|drag| drag.press),
+            unit_range: self
+                .pointer_drag
+                .and_then(|drag| drag.unit)
+                .map(|unit| unit.range),
         }
     }
 
     pub fn set_marks(&mut self, marks: DocMarks) {
+        if marks.cursor != self.cursor {
+            // The cell column the cursor wanted belongs to its old row.
+            self.preferred_cell_col = None;
+        }
+        self.cursor = marks.cursor;
         self.selection_anchor = marks.selection_anchor;
-        self.drag_endpoint = marks.drag_endpoint;
-        self.unit_selection = self
-            .unit_selection
-            .zip(marks.unit_range)
-            .map(|(selection, range)| UnitSelection { range, ..selection });
+        if let Some(drag) = self.pointer_drag.as_mut() {
+            if let Some(press) = marks.press {
+                drag.press = press;
+            }
+            if let (Some(unit), Some(range)) = (drag.unit.as_mut(), marks.unit_range) {
+                unit.range = range;
+            }
+        }
     }
 }
 
@@ -366,7 +362,11 @@ impl Window {
             return false;
         }
         let before = *self.document_view_state_ref();
-        self.refresh_row_cursor_columns(buf);
+        if before.pointer_drag.is_some() {
+            self.follow_pointer_drag(buf);
+        } else {
+            self.refresh_row_cursor_columns(buf);
+        }
         let projected = self.resync_row_display_coords(buf);
         self.clamp_anchors(buf.text_len(), |pos| {
             crate::text::snap_grapheme_in_lines(buf.lines(), pos)
@@ -378,11 +378,6 @@ impl Window {
         let mut state = *self.document_view_state_ref();
         let cell = state
             .preferred_cell_col
-            .or_else(|| {
-                state
-                    .drag_endpoint
-                    .and_then(|pos| self.row_position_cell(state, buf, pos))
-            })
             .or_else(|| self.row_position_cell(state, buf, state.cursor));
         let Some(cell) = cell else {
             return;
@@ -391,16 +386,36 @@ impl Window {
         if let Some(byte_col) = self.row_byte_col_at_cell(state, buf, state.cursor.row, cell) {
             state.cursor.byte_col = byte_col;
         }
-        if let Some(mut endpoint) = state.drag_endpoint {
-            if let Some(byte_col) = self.row_byte_col_at_cell(state, buf, endpoint.row, cell) {
-                endpoint.byte_col = byte_col;
-                if endpoint.row == state.cursor.row {
-                    state.cursor.byte_col = byte_col;
-                }
-                state.drag_endpoint = Some(endpoint);
-            }
-        }
         *self.document_view_state_mut() = state;
+    }
+
+    /// How a pointer cell maps onto this window's document now.
+    pub fn pointer_view(&self) -> Option<PointerView> {
+        Some(PointerView {
+            viewport: self.viewport?,
+            gutter_pad_left: self.config.gutters.pad_left,
+            scroll_top: self.scroll_top,
+            scroll_left: self.scroll_left,
+        })
+    }
+
+    /// Moves the end of a pointer drag's selection to the text under the
+    /// pointer, once the view scrolled or its rows changed.
+    pub fn follow_pointer_drag(&mut self, buf: &Buffer) {
+        let mut state = *self.document_view_state_ref();
+        if !state.active || state.pointer_drag.is_none() {
+            return;
+        }
+        let Some(view) = self.pointer_view() else {
+            return;
+        };
+        let mut document = MaterializedBufferDocument {
+            buf,
+            materialized: state.materialized,
+        };
+        state.follow_pointer(&mut document, view);
+        *self.document_view_state_mut() = state;
+        self.project_row_cursor_to_local(state, buf);
     }
 
     pub fn scroll_row_total(&self, buf: &Buffer) -> RowIndex {
@@ -487,8 +502,9 @@ impl Window {
         &mut self,
         buf: &Buffer,
         event: MouseEvent,
-        viewport: WindowViewport,
     ) -> Option<DocPosition> {
+        let view = self.pointer_view()?;
+        let viewport = view.viewport;
         let rel_row = match viewport.hit(event.column, event.row) {
             Some(ViewportHit::Content { row, .. }) => row,
             _ => return None,
@@ -502,7 +518,12 @@ impl Window {
             return None;
         }
         if self.document_view_state_ref().active {
-            return Some(self.row_doc_pos_at_mouse(buf, event, viewport));
+            let state = *self.document_view_state_ref();
+            let mut document = MaterializedBufferDocument {
+                buf,
+                materialized: state.materialized,
+            };
+            return Some(view.position_at(&mut document, total_rows, event));
         }
         let hit = self.text_hit_at_mouse(buf, event, viewport);
         if matches!(hit.kind, TextHitKind::Outside) {
@@ -518,7 +539,7 @@ impl Window {
     pub fn drag_active(&self) -> bool {
         self.text_state().drag_endpoint.is_some()
             || (self.document_view_state_ref().active
-                && self.document_view_state_ref().drag_endpoint.is_some())
+                && self.document_view_state_ref().pointer_drag.is_some())
     }
 
     pub fn row_selection_anchor_active(&self) -> bool {
@@ -803,18 +824,12 @@ impl Window {
         click_count: u8,
         now: Instant,
     ) -> (Status, Option<DocRange>) {
-        let Some(viewport) = self.viewport else {
+        let Some(view) = self.pointer_view() else {
             return (Status::Ignored, None);
         };
-        let viewport_rows = viewport.rect.height;
+        let viewport_rows = view.viewport.rect.height;
         let result = if self.document_view_state_ref().active {
-            let mouse_ctx = MouseCtx {
-                soft_breaks: &[],
-                hard_breaks: &[],
-                viewport,
-                click_count,
-            };
-            self.handle_row_mouse(buf, event, mouse_ctx, now)
+            self.handle_row_mouse(buf, event, click_count, now)
         } else {
             let Some(cursor) = self.viewer_doc_cursor(buf) else {
                 return (Status::Ignored, None);
@@ -837,10 +852,7 @@ impl Window {
                 &mut state,
                 document,
                 event,
-                viewport,
-                self.config.gutters.pad_left,
-                self.scroll_top,
-                self.scroll_left,
+                view,
                 click_count,
                 self.vim_enabled(),
                 &mut vim_mode,
@@ -856,33 +868,18 @@ impl Window {
         result
     }
 
-    pub fn handle_materialized_viewer_mouse(
-        &mut self,
-        buf: &Buffer,
-        event: MouseEvent,
-        viewport: WindowViewport,
-        click_count: u8,
-        now: Instant,
-    ) -> Option<(Status, Option<DocRange>)> {
-        if !self.document_view_state_ref().active {
-            return None;
-        }
-        let mouse_ctx = MouseCtx {
-            soft_breaks: &[],
-            hard_breaks: &[],
-            viewport,
-            click_count,
-        };
-        Some(self.handle_row_mouse(buf, event, mouse_ctx, now))
-    }
-
+    /// Handles `event` on the materialized row document, through the
+    /// window's viewport.
     pub fn handle_row_mouse(
         &mut self,
         buf: &Buffer,
         event: MouseEvent,
-        ctx: MouseCtx,
+        click_count: u8,
         now: Instant,
     ) -> (Status, Option<DocRange>) {
+        let Some(view) = self.pointer_view() else {
+            return (Status::Ignored, None);
+        };
         if !self.document_view_state_ref().active {
             return (Status::Ignored, None);
         }
@@ -894,11 +891,8 @@ impl Window {
             &mut state,
             &mut document,
             event,
-            ctx.viewport,
-            self.config.gutters.pad_left,
-            self.scroll_top,
-            self.scroll_left,
-            ctx.click_count,
+            view,
+            click_count,
             self.vim_enabled(),
             &mut vim_mode,
             now,
@@ -908,47 +902,6 @@ impl Window {
             self.set_vim_mode(vim_mode);
         }
         (status, range)
-    }
-
-    fn row_doc_pos_at_mouse(
-        &mut self,
-        buf: &Buffer,
-        event: MouseEvent,
-        viewport: WindowViewport,
-    ) -> DocPosition {
-        if !self.document_view_state_ref().active {
-            return DocPosition::default();
-        }
-        let state = *self.document_view_state_ref();
-        let height = viewport.rect.height.max(1);
-        // Use the authoritative scroll_top on self, not the stale viewport copy
-        // (viewport is set during render prep; autoscroll may have changed
-        // scroll_top since then).
-        let scroll_top = self.scroll_top;
-        let rel_row = event
-            .row
-            .saturating_sub(viewport.rect.y)
-            .min(height.saturating_sub(1));
-        let rel_col = event
-            .column
-            .saturating_sub(viewport.rect.x)
-            .saturating_sub(viewport.gutter_width)
-            .saturating_sub(self.config.gutters.pad_left)
-            .min(viewport.content_width.saturating_sub(1));
-        let row = scroll_top
-            .saturating_add(rel_row as RowIndex)
-            .min(state.materialized.total_rows.saturating_sub(1));
-        let local = state
-            .materialized
-            .local_row(row)
-            .min(self.visual_row_total(buf).saturating_sub(1));
-        let cpos = self.cpos_at_visual(
-            buf,
-            row_to_usize(local),
-            rel_col as usize + self.scroll_left as usize,
-        );
-        let (_, byte_col) = buf.display_byte_pos(cpos);
-        DocPosition { row, byte_col }
     }
 
     /// The command a viewer should run for `command`: jumps leave the cursor
@@ -1556,7 +1509,7 @@ impl DocumentViewExecutor {
             | DocumentCommand::SetMark(_) => {}
             DocumentCommand::ClearSelection => {
                 state.selection_anchor = None;
-                state.drag_endpoint = None;
+                state.pointer_drag = None;
                 state.yank_flash = None;
             }
         }
@@ -1592,41 +1545,27 @@ impl DocumentViewExecutor {
         copy
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The document position under `event`.
     pub fn position_at_mouse<D: DisplayDocument + ?Sized>(
         document: &mut D,
         event: MouseEvent,
-        viewport: WindowViewport,
-        gutter_pad_left: u16,
-        scroll_top: RowIndex,
-        scroll_left: u16,
+        view: PointerView,
     ) -> Option<DocPosition> {
         let total_rows = document.snapshot().total_rows;
-        if viewport.rect.height == 0 || total_rows == 0 {
+        if view.viewport.rect.height == 0 || total_rows == 0 {
             return None;
         }
-        Some(document_position_at_mouse(
-            document,
-            event,
-            viewport,
-            gutter_pad_left,
-            scroll_top,
-            scroll_left,
-            total_rows,
-        ))
+        Some(view.position_at(document, total_rows, event))
     }
 
+    /// Handles `event`. The marks follow their content while the event
+    /// measures rows.
     #[allow(clippy::too_many_arguments)]
-    /// Handles `event`. The selection start follows its content while the
-    /// event measures rows.
     pub fn handle_mouse<D: DisplayDocument + ?Sized>(
         state: &mut DocumentViewState,
         document: &mut D,
         event: MouseEvent,
-        viewport: WindowViewport,
-        gutter_pad_left: u16,
-        scroll_top: RowIndex,
-        scroll_left: u16,
+        view: PointerView,
         click_count: u8,
         vim_enabled: bool,
         vim_mode: &mut VimMode,
@@ -1637,10 +1576,7 @@ impl DocumentViewExecutor {
             state,
             document,
             event,
-            viewport,
-            gutter_pad_left,
-            scroll_top,
-            scroll_left,
+            view,
             click_count,
             vim_enabled,
             vim_mode,
@@ -1655,10 +1591,7 @@ impl DocumentViewExecutor {
         state: &mut DocumentViewState,
         document: &mut D,
         event: MouseEvent,
-        viewport: WindowViewport,
-        gutter_pad_left: u16,
-        scroll_top: RowIndex,
-        scroll_left: u16,
+        view: PointerView,
         click_count: u8,
         vim_enabled: bool,
         vim_mode: &mut VimMode,
@@ -1669,129 +1602,32 @@ impl DocumentViewExecutor {
         }
         let total_rows = document.snapshot().total_rows;
         state.materialized.adopt_document_total(total_rows);
-        if viewport.rect.height == 0 || total_rows == 0 {
+        if view.viewport.rect.height == 0 || total_rows == 0 {
             return (Status::Consumed, None);
         }
-
-        let raw_pos = document_position_at_mouse(
-            document,
-            event,
-            viewport,
-            gutter_pad_left,
-            scroll_top,
-            scroll_left,
-            total_rows,
-        );
-        let pos = if let Some((start, end)) = atomic_object_bounds(document, total_rows, raw_pos) {
-            match event.kind {
-                MouseEventKind::Drag(MouseButton::Left) => {
-                    let anchor = state
-                        .selection_anchor
-                        .or(state.drag_endpoint)
-                        .unwrap_or(state.cursor);
-                    if (raw_pos.row, raw_pos.byte_col) >= (anchor.row, anchor.byte_col) {
-                        end
-                    } else {
-                        start
-                    }
-                }
-                _ => {
-                    let cell = document_position_cell(document, raw_pos).unwrap_or(0);
-                    let first = document_position_cell(document, start).unwrap_or(0);
-                    let last = document_position_cell(document, end).unwrap_or(0);
-                    if raw_pos.row == start.row && cell <= first {
-                        start
-                    } else if raw_pos.row == end.row && cell >= last {
-                        end
-                    } else if raw_pos.row - start.row < end.row - raw_pos.row
-                        || (raw_pos.row - start.row == end.row - raw_pos.row
-                            && cell < (first + last) / 2)
-                    {
-                        start
-                    } else {
-                        end
-                    }
-                }
-            }
-        } else {
-            raw_pos
-        };
-
         let handled = match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                state.cursor = pos;
-                state.drag_endpoint = Some(pos);
-                state.selection_anchor = None;
-                state.yank_flash = None;
-                state.selection_includes_cursor_cell = false;
-                let unit = match click_count {
-                    2 => Some(SelectionUnit::Word),
-                    3 => Some(SelectionUnit::Line),
-                    _ => None,
-                };
-                state.unit_selection = unit.and_then(|unit| {
-                    let range = unit_range_at(document, total_rows, unit, raw_pos)?;
-                    state.selection_anchor = Some(range.start);
-                    state.cursor = range.end;
-                    Some(UnitSelection { unit, range })
-                });
-                if vim_enabled && matches!(*vim_mode, VimMode::Visual | VimMode::VisualLine) {
-                    *vim_mode = VimMode::Normal;
-                }
+                state.press_pointer(document, view, event, click_count);
                 (Status::Capture, None)
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(selection) = state.unit_selection {
-                    let (anchor, cursor) =
-                        extend_unit_selection(document, total_rows, selection, raw_pos, pos);
-                    state.selection_anchor = Some(anchor);
-                    state.cursor = cursor;
-                    state.selection_includes_cursor_cell = false;
-                } else {
-                    if state.selection_anchor.is_none() {
-                        state.selection_anchor = state.drag_endpoint.or(Some(state.cursor));
-                        state.selection_includes_cursor_cell = true;
-                    }
-                    state.cursor = pos;
-                }
-                state.drag_endpoint = Some(pos);
-                state.yank_flash = None;
+                state.drag_pointer(document, view, event);
                 (Status::Consumed, None)
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let copy = state
-                    .selection_anchor
-                    .map(|anchor| {
-                        order_document_range_including_cursor_cell(
-                            document,
-                            anchor,
-                            state.cursor,
-                            state.selection_includes_cursor_cell,
-                        )
-                    })
-                    .filter(|range| {
-                        (range.start.row, range.start.byte_col)
-                            < (range.end.row, range.end.byte_col)
-                    });
-                if state.selection_anchor.is_none() {
-                    state.cursor = pos;
-                }
-                state.drag_endpoint = None;
-                state.selection_anchor = None;
-                state.selection_includes_cursor_cell = false;
-                state.unit_selection = None;
+                let copy = state.release_pointer(document, view, event);
                 state.yank_flash = copy.map(|range| RowYankFlash {
                     range,
                     until: now + YANK_FLASH_DURATION,
                 });
-                if vim_enabled && matches!(*vim_mode, VimMode::Visual | VimMode::VisualLine) {
-                    *vim_mode = VimMode::Normal;
-                }
                 (Status::Consumed, copy)
             }
             _ => return (Status::Ignored, None),
         };
-        // Vertical motion and drag-endpoint restores start from this column.
+        if vim_enabled && matches!(*vim_mode, VimMode::Visual | VimMode::VisualLine) {
+            *vim_mode = VimMode::Normal;
+        }
+        // Vertical motion starts from this column.
         if let Some(cell) = document_position_cell(document, state.cursor) {
             state.preferred_cell_col = Some(cell);
         }
@@ -1799,36 +1635,7 @@ impl DocumentViewExecutor {
     }
 }
 
-fn document_position_at_mouse<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    event: MouseEvent,
-    viewport: WindowViewport,
-    gutter_pad_left: u16,
-    scroll_top: RowIndex,
-    scroll_left: u16,
-    total_rows: RowIndex,
-) -> DocPosition {
-    let height = viewport.rect.height.max(1);
-    let rel_row = event
-        .row
-        .saturating_sub(viewport.rect.y)
-        .min(height.saturating_sub(1));
-    let rel_col = event
-        .column
-        .saturating_sub(viewport.rect.x)
-        .saturating_sub(viewport.gutter_width)
-        .saturating_sub(gutter_pad_left)
-        .min(viewport.content_width.saturating_sub(1));
-    let row = scroll_top
-        .saturating_add(rel_row as RowIndex)
-        .min(total_rows.saturating_sub(1));
-    let byte_col =
-        document_byte_col_at_cell(document, row, rel_col as usize + scroll_left as usize)
-            .unwrap_or(0);
-    DocPosition { row, byte_col }
-}
-
-fn atomic_object_bounds<D: DisplayDocument + ?Sized>(
+pub(super) fn atomic_object_bounds<D: DisplayDocument + ?Sized>(
     document: &mut D,
     total_rows: RowIndex,
     position: DocPosition,
@@ -1868,110 +1675,6 @@ fn atomic_object_bounds<D: DisplayDocument + ?Sized>(
     ))
 }
 
-/// The `unit` around `position`: the atomic object or whitespace-delimited
-/// word there, or its soft-wrapped line. `None` on whitespace.
-fn unit_range_at<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    total_rows: RowIndex,
-    unit: SelectionUnit,
-    position: DocPosition,
-) -> Option<DocRange> {
-    match unit {
-        SelectionUnit::Word => {
-            if let Some((start, end)) = atomic_object_bounds(document, total_rows, position) {
-                return Some(DocRange { start, end });
-            }
-            let row = document_row_string(document, position.row)?;
-            let col = text::snap_grapheme(&row, position.byte_col.min(row.len()));
-            let (start, end) = text::big_word_range_at_transparent(&row, col, &[])?;
-            Some(DocRange {
-                start: DocPosition {
-                    row: position.row,
-                    byte_col: start,
-                },
-                end: DocPosition {
-                    row: position.row,
-                    byte_col: end,
-                },
-            })
-        }
-        SelectionUnit::Line => {
-            let (first, last) = document_copy_group_range(document, total_rows, position.row)?;
-            Some(DocRange {
-                start: DocPosition {
-                    row: first,
-                    byte_col: 0,
-                },
-                end: DocPosition {
-                    row: last,
-                    byte_col: document_row_string(document, last).map_or(0, |row| row.len()),
-                },
-            })
-        }
-    }
-}
-
-/// The anchor and cursor of `selection` dragged to `raw_pos`: the clicked
-/// unit, grown to the whole unit under the pointer once it leaves it.
-fn extend_unit_selection<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    total_rows: RowIndex,
-    selection: UnitSelection,
-    raw_pos: DocPosition,
-    pos: DocPosition,
-) -> (DocPosition, DocPosition) {
-    let DocRange { start, end } = selection.range;
-    let at = |p: &DocPosition| (p.row, p.byte_col);
-    if at(&raw_pos) < at(&start) {
-        let cursor = unit_range_at(document, total_rows, selection.unit, raw_pos)
-            .map_or(pos, |range| range.start);
-        (end, std::cmp::min_by_key(cursor, start, at))
-    } else if at(&raw_pos) >= at(&end) {
-        let cursor = unit_range_at(document, total_rows, selection.unit, raw_pos)
-            .map_or(pos, |range| range.end);
-        (start, std::cmp::max_by_key(cursor, end, at))
-    } else {
-        (start, end)
-    }
-}
-
-fn document_copy_group_range<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    total_rows: RowIndex,
-    row: RowIndex,
-) -> Option<(RowIndex, RowIndex)> {
-    if total_rows == 0 || row >= total_rows {
-        return None;
-    }
-    let mut first = row;
-    while first > 0 && document_row_break_before(document, first) == Some(RowBreak::Soft) {
-        first -= 1;
-    }
-
-    let mut last = row;
-    while last.saturating_add(1) < total_rows
-        && document_row_break_before(document, last.saturating_add(1)) == Some(RowBreak::Soft)
-    {
-        last = last.saturating_add(1);
-    }
-
-    Some((first, last))
-}
-
-fn document_row_break_before<D: DisplayDocument + ?Sized>(
-    document: &mut D,
-    row: RowIndex,
-) -> Option<RowBreak> {
-    if row == 0 {
-        return None;
-    }
-    document
-        .materialize(row.saturating_sub(1)..row.saturating_add(1))
-        .rows
-        .into_iter()
-        .nth(1)
-        .and_then(|row| row.break_before)
-}
 fn move_document_cursor_to_row_preserving_cell<D: DisplayDocument + ?Sized>(
     document: &mut D,
     state: &mut DocumentViewState,
@@ -2095,7 +1798,7 @@ fn buffer_operator_range(
     }
 }
 
-fn order_document_range_including_cursor_cell<D: DisplayDocument + ?Sized>(
+pub(super) fn order_document_range_including_cursor_cell<D: DisplayDocument + ?Sized>(
     document: &mut D,
     a: DocPosition,
     b: DocPosition,
@@ -2502,6 +2205,15 @@ mod tests {
         }
     }
 
+    fn pointer_view(viewport: WindowViewport, scroll_top: RowIndex) -> PointerView {
+        PointerView {
+            viewport,
+            gutter_pad_left: 0,
+            scroll_top,
+            scroll_left: 0,
+        }
+    }
+
     fn test_viewport(rows: u16) -> WindowViewport {
         WindowViewport::new(
             smelt_term::Rect::new(0, 0, 80, rows),
@@ -2530,10 +2242,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 1),
-            test_viewport(4),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(4), 0),
             2,
             true,
             &mut mode,
@@ -2553,10 +2262,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 1),
-            test_viewport(4),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(4), 0),
             2,
             true,
             &mut mode,
@@ -2580,10 +2286,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 2),
-            test_viewport(4),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(4), 0),
             3,
             true,
             &mut mode,
@@ -2594,10 +2297,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 2),
-            test_viewport(4),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(4), 0),
             3,
             true,
             &mut mode,
@@ -2704,10 +2404,7 @@ mod tests {
                 state,
                 &mut doc,
                 mouse_event(kind, col, row),
-                test_viewport(4),
-                0,
-                0,
-                0,
+                pointer_view(test_viewport(4), 0),
                 1,
                 false,
                 &mut mode,
@@ -2762,10 +2459,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 3, 1),
-            test_viewport(4),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(4), 0),
             2,
             false,
             &mut mode,
@@ -2875,10 +2569,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 8, 0),
-            test_viewport(1),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(1), 0),
             2,
             false,
             &mut VimMode::Normal,
@@ -2934,10 +2625,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 0),
-            test_viewport(1),
-            0,
-            0,
-            0,
+            pointer_view(test_viewport(1), 0),
             2,
             false,
             &mut VimMode::Normal,

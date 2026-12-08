@@ -267,7 +267,7 @@ fn sync_retained_transcript_window(
 /// Keeps the view's marks on their content: they follow rows that get
 /// measured. Run it before the projection, so windows keep the selection
 /// start's record, and after it, so the marks match the rows the projection
-/// measured.
+/// measured. After a width change, the projection places them by their text.
 fn keep_transcript_marks(
     transcript: &mut crate::app::transcript::TranscriptDocument,
     lua: &smelt_core::lua::runtime::LuaRuntime,
@@ -459,7 +459,6 @@ pub(super) fn prepare_transcript_window(
         let mut restore = crate::smelt_edit::DocumentViewScreenRowRestore {
             cursor: pending_restore.cursor_screen_row,
             cursor_selection: crate::smelt_edit::CursorScreenRowSelection::RestoreActiveSelection,
-            drag_endpoint: pending_restore.drag_endpoint_screen_row,
         };
         if suppress_cursor_screen_row_restore {
             restore.cursor = None;
@@ -476,6 +475,7 @@ pub(super) fn prepare_transcript_window(
             state.cursor = cursor;
             win.set_document_view_state(state);
         }
+        win.follow_pointer_drag(buf);
         let cursor_search_range = if allow_cursor_search_range {
             search_projection.anchor.as_ref().and_then(|anchor| {
                 let cursor = win.row_cursor()?;

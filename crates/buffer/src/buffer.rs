@@ -309,12 +309,11 @@ pub struct LineDecoration {
     /// Rows of a fenced code block, including the continuation rows of wrapped
     /// lines. Vim's `ic` and `ac` select the contiguous run of these rows.
     pub code_block: bool,
-    /// When `true`, `copy_byte_range` treats this row as part of the previous
-    /// row's copy group: it skips the newline and, if `source_text` was already
-    /// emitted from the group's first row, skips this row entirely. This is
-    /// orthogonal to `soft_wrapped` - table rows use `copy_continuation` without
-    /// `soft_wrapped` so each display row is a hard selection boundary while
-    /// still coalescing into a single `source_text` on copy.
+    /// When `true`, copy treats this row as part of the previous row's copy
+    /// group: the `source_text` on the group's first row stands for the whole
+    /// group once all of it is selected. Unlike `soft_wrapped`, the row keeps
+    /// its own line when the group is copied in part, so table rows stay rows.
+    /// See [`crate::copy`].
     pub copy_continuation: bool,
     /// Omit this decorative row and its separator if the composed row has no
     /// selectable cells or source text. Copyable content from siblings wins.

@@ -338,6 +338,26 @@ impl ConversationRuntime {
         self.document.transcript.mark_position(lua, width, position)
     }
 
+    pub(super) fn mark_transcript_view(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        width: u16,
+        marks: crate::smelt_edit::DocMarks,
+    ) -> super::transcript::ViewMarks {
+        self.document.transcript.mark_view(lua, width, marks)
+    }
+
+    pub(super) fn transcript_view_marks_position(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        width: u16,
+        marks: super::transcript::ViewMarks,
+    ) -> crate::smelt_edit::DocMarks {
+        self.document
+            .transcript
+            .position_of_view_marks(lua, width, marks)
+    }
+
     pub(super) fn transcript_position_of_mark(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,

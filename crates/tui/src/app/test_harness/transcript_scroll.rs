@@ -593,9 +593,10 @@ impl TestApp {
             .expect("transcript viewport");
         let col = vp.rect.x.saturating_add(vp.gutter_width).saturating_add(1);
         let down_row = vp.rect.y.saturating_add(vp.rect.height / 2);
+        // Just past the viewport, or on its edge row at the terminal edge.
         let edge_row = match edge {
-            TranscriptScrollProbeEdge::Top => vp.rect.y,
-            TranscriptScrollProbeEdge::Bottom => vp.rect.bottom().saturating_sub(1),
+            TranscriptScrollProbeEdge::Top => vp.rect.y.saturating_sub(1),
+            TranscriptScrollProbeEdge::Bottom => vp.rect.bottom(),
         };
         self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
             MouseEvent {
@@ -729,6 +730,7 @@ impl TestApp {
             .unwrap_or(1)
             .max(1);
         let record_index = record_index % total;
+        self.tui.ui.finish_pointer_interaction_for_keyboard();
         self.tui.submit_search(
             crate::app::TRANSCRIPT_WIN,
             SearchDirection::Forward,
@@ -744,6 +746,8 @@ impl TestApp {
     }
 
     pub fn transcript_scroll_probe_search_common_text(&mut self) {
+        // A search is typed: keyboard input ends the pointer gesture first.
+        self.tui.ui.finish_pointer_interaction_for_keyboard();
         self.tui.submit_search(
             crate::app::TRANSCRIPT_WIN,
             SearchDirection::Forward,

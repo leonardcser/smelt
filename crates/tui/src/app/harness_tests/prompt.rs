@@ -1455,7 +1455,7 @@ fn pin_transcript_bottom_with_click(app: &mut TestApp) {
     );
     assert!(
         clicked.document_view.selection_anchor.is_none()
-            && clicked.document_view.drag_endpoint.is_none(),
+            && !clicked.document_view.pointer_drag_active(),
         "a click without a drag must not leave a selection active"
     );
     let viewport = clicked.viewport.expect("clicked transcript viewport");

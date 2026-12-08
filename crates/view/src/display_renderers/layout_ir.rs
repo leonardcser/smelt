@@ -4431,7 +4431,7 @@ mod tests {
     fn copy_rendered_text(layout: &LayoutIr, width: u16) -> String {
         let buf = render_buffer(layout, width);
         let text = buf.text();
-        smelt_buffer::coords::copy_byte_range(&buf, 0, text.len())
+        smelt_buffer::copy::copy_byte_range(&buf, 0, text.len())
     }
 
     fn retained_text_layout(content: impl Into<String>) -> LayoutIr {
@@ -4497,7 +4497,7 @@ mod tests {
         assert!(buf.decoration_at(2).soft_wrapped);
         let text = buf.text();
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(&buf, 0, text.len()),
+            smelt_buffer::copy::copy_byte_range(&buf, 0, text.len()),
             "\nabcdef\n"
         );
     }
@@ -5840,7 +5840,7 @@ mod tests {
         assert_eq!(buffer.lines(), &["R cd", "R ef"]);
         assert!(buffer.decoration_at(0).soft_wrapped);
         assert_eq!(
-            smelt_buffer::coords::copy_byte_range(&buffer, 0, text.len()),
+            smelt_buffer::copy::copy_byte_range(&buffer, 0, text.len()),
             "cdef"
         );
     }

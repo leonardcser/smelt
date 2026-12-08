@@ -9,7 +9,7 @@ use crate::transcript_scene::{
 #[cfg(test)]
 use smelt_buffer::buffer::{LineDecoration, Span};
 use smelt_buffer::buffer::{RenderedBufferRebuild, RenderedRowMetadata};
-use smelt_buffer::coords::{copy_byte_range, CopyRangeAccumulator, CopyRow};
+use smelt_buffer::copy::{copy_byte_range, CopyRangeAccumulator, CopyRow};
 use smelt_edit::Theme;
 use smelt_edit::{
     add_signed_row, clamp_scroll, row_to_usize, BufCreateOpts, BufId, Buffer, CopyOutput,
@@ -1065,6 +1065,113 @@ pub struct TranscriptNodeRow {
 pub struct TranscriptRowAnchor {
     pub id: RenderNodeId,
     pub row_offset: RowIndex,
+}
+
+/// A position in the text of a block that holds across widths: the
+/// visible characters before it, then either the visible character it sits
+/// on or the spaces it sits after. Wrapping moves and drops spaces and
+/// chrome, never visible characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockTextOffset {
+    /// Visible (non-whitespace) selectable characters before the position.
+    pub visible: usize,
+    /// Where the position sits past those characters.
+    pub at: TextOffsetBias,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextOffsetBias {
+    /// On the next visible character, on the same row.
+    OnVisible,
+    /// After this many spaces that follow the last visible character on its
+    /// row.
+    AfterSpaces(usize),
+}
+
+/// A selectable character of a block, at its row and byte column.
+#[derive(Clone, Copy)]
+struct BlockTextChar {
+    row: RowIndex,
+    byte_col: usize,
+    len: usize,
+    visible: bool,
+}
+
+/// The selectable characters of the first `rows` rows of `buf`, in order.
+fn block_text_chars(buf: &Buffer, rows: usize) -> Vec<BlockTextChar> {
+    let mut chars = Vec::new();
+    for row in 0..rows {
+        let (line, ranges) = selectable_byte_ranges(buf, row);
+        for range in ranges {
+            let start = range.start;
+            for (offset, ch) in smelt_buffer::text::slice(line, range).char_indices() {
+                chars.push(BlockTextChar {
+                    row: row as RowIndex,
+                    byte_col: start + offset,
+                    len: ch.len_utf8(),
+                    visible: !ch.is_whitespace(),
+                });
+            }
+        }
+    }
+    chars
+}
+
+fn block_text_offset_in(
+    chars: &[BlockTextChar],
+    position: smelt_edit::DocPosition,
+) -> BlockTextOffset {
+    let next =
+        chars.partition_point(|ch| (ch.row, ch.byte_col) < (position.row, position.byte_col));
+    let before = &chars[..next];
+    let visible = before.iter().filter(|ch| ch.visible).count();
+    let on_visible = chars
+        .get(next)
+        .is_some_and(|ch| ch.visible && ch.row == position.row);
+    let at = if on_visible {
+        TextOffsetBias::OnVisible
+    } else {
+        TextOffsetBias::AfterSpaces(before.iter().rev().take_while(|ch| !ch.visible).count())
+    };
+    BlockTextOffset { visible, at }
+}
+
+fn block_position_for_text_offset_in(
+    chars: &[BlockTextChar],
+    offset: BlockTextOffset,
+) -> smelt_edit::DocPosition {
+    let start = |ch: &BlockTextChar| smelt_edit::DocPosition {
+        row: ch.row,
+        byte_col: ch.byte_col,
+    };
+    let end = |ch: &BlockTextChar| smelt_edit::DocPosition {
+        row: ch.row,
+        byte_col: ch.byte_col + ch.len,
+    };
+    let mut visible = chars.iter().enumerate().filter(|(_, ch)| ch.visible);
+    match offset.at {
+        TextOffsetBias::OnVisible => visible
+            .nth(offset.visible)
+            .map(|(_, ch)| start(ch))
+            .or_else(|| chars.last().map(end))
+            .unwrap_or_default(),
+        TextOffsetBias::AfterSpaces(spaces) => {
+            let (from, position) = match offset.visible.checked_sub(1) {
+                None => (0, chars.first().map(start).unwrap_or_default()),
+                Some(last) => match visible.nth(last) {
+                    Some((index, ch)) => (index + 1, end(ch)),
+                    None => return chars.last().map(end).unwrap_or_default(),
+                },
+            };
+            let row = position.row;
+            chars[from..]
+                .iter()
+                .take_while(|ch| !ch.visible && ch.row == row)
+                .take(spaces)
+                .last()
+                .map_or(position, end)
+        }
+    }
 }
 
 /// A row of a block node, by its block: `row` rows into the block's text,
@@ -2926,6 +3033,40 @@ impl TranscriptProjection {
         ))
     }
 
+    /// The text offset of `position`, a row of the text of `block_id` and a
+    /// byte column, while the active layout is still at `width`.
+    pub fn block_text_offset(
+        &self,
+        history: &BlockHistory,
+        width: u16,
+        block_id: BlockId,
+        position: smelt_edit::DocPosition,
+    ) -> Option<BlockTextOffset> {
+        if self.active_width != width {
+            return None;
+        }
+        let (block_buf, rendered_rows) = self.render_block_text(history, block_id)?;
+        Some(block_text_offset_in(
+            &block_text_chars(&block_buf, rendered_rows),
+            position,
+        ))
+    }
+
+    /// The row of the text of `block_id` at `width`, and the byte column,
+    /// that hold text offset `offset`.
+    pub fn block_position_for_text_offset(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        history: &mut BlockHistory,
+        width: u16,
+        block_id: BlockId,
+        offset: BlockTextOffset,
+    ) -> Option<smelt_edit::DocPosition> {
+        self.with_exact_block_text(lua, history, width, block_id, |buf, rows| {
+            block_position_for_text_offset_in(&block_text_chars(buf, rows), offset)
+        })
+    }
+
     /// Row inside `block_id` at `width` that holds the text at `display_offset`.
     pub fn block_row_for_display_offset(
         &mut self,
@@ -4066,22 +4207,13 @@ impl TranscriptProjection {
         theme: &Theme,
         range: DocRange,
     ) -> CopyOutput {
-        let mut copied = CopyRangeAccumulator::new(range.start.row, range.end.row);
-        self.copy_rows_into(
-            lua,
-            history,
-            width,
-            theme,
-            range,
-            range.start.row,
-            &mut copied,
-        );
+        let mut copied = CopyRangeAccumulator::new();
+        self.copy_rows_into(lua, history, width, theme, range, &mut copied);
         CopyOutput::same(copied.finish())
     }
 
-    /// Copies the loaded rows of `range` into `copied`, numbering them from
-    /// `row_base` at `range.start.row`, so one copy can span several loads.
-    #[allow(clippy::too_many_arguments)]
+    /// Copies the loaded rows of `range` into `copied`, so one copy can span
+    /// several loads.
     pub fn copy_rows_into(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
@@ -4089,7 +4221,6 @@ impl TranscriptProjection {
         width: u16,
         theme: &Theme,
         range: DocRange,
-        row_base: RowIndex,
         copied: &mut CopyRangeAccumulator,
     ) {
         let _perf = smelt_perf::perf::begin("transcript:copy_range");
@@ -4157,7 +4288,7 @@ impl TranscriptProjection {
                 Vec::new(),
                 Vec::new(),
             );
-            append_copy_chunk(copied, materialized, range, end_row, row_base);
+            append_copy_chunk(copied, materialized, range, end_row);
             start = end;
         }
     }
@@ -4187,7 +4318,6 @@ fn append_copy_chunk(
     materialized: MaterializedTranscriptRange,
     range: DocRange,
     end_row: RowIndex,
-    copy_row_base: RowIndex,
 ) {
     let row_count = materialized.rebuild.lines.len();
     if row_count == 0 {
@@ -4241,7 +4371,6 @@ fn append_copy_chunk(
             continue;
         };
         copied.push_row(
-            abs_row - range.start.row + copy_row_base,
             CopyRow {
                 text,
                 highlights: highlight_row,
@@ -4326,7 +4455,7 @@ pub mod tests {
             let text = format!("a{grapheme}b");
             let inside = 1 + grapheme.chars().next().unwrap().len_utf8();
 
-            let mut head = CopyRangeAccumulator::new(0, 0);
+            let mut head = CopyRangeAccumulator::new();
             append_copy_chunk(
                 &mut head,
                 materialized(text.clone()),
@@ -4341,11 +4470,10 @@ pub mod tests {
                     },
                 },
                 0,
-                0,
             );
             assert_eq!(head.finish(), "a", "{grapheme:?}");
 
-            let mut tail = CopyRangeAccumulator::new(0, 0);
+            let mut tail = CopyRangeAccumulator::new();
             append_copy_chunk(
                 &mut tail,
                 materialized(text.clone()),
@@ -4359,7 +4487,6 @@ pub mod tests {
                         byte_col: text.len(),
                     },
                 },
-                0,
                 0,
             );
             assert_eq!(tail.finish(), format!("{grapheme}b"));
@@ -4459,6 +4586,39 @@ pub mod tests {
         assert_eq!(projection.measurements.active.prefix_dirty_from, Some(1));
         assert!(projection.measurements.entries.is_empty());
         assert_eq!(projection.measurements.retained_bytes, 0);
+    }
+
+    fn text_rows(rows: &[&str]) -> Buffer {
+        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
+        buf.set_all_lines(rows.iter().map(|row| (*row).to_string()).collect());
+        buf
+    }
+
+    /// `position` in `from`, placed again by its text in `to`.
+    fn rewrapped(from: &[&str], to: &[&str], row: RowIndex, byte_col: usize) -> (RowIndex, usize) {
+        let from = text_rows(from);
+        let to = text_rows(to);
+        let offset = block_text_offset_in(
+            &block_text_chars(&from, from.line_count()),
+            smelt_edit::DocPosition { row, byte_col },
+        );
+        let position =
+            block_position_for_text_offset_in(&block_text_chars(&to, to.line_count()), offset);
+        (position.row, position.byte_col)
+    }
+
+    #[test]
+    fn text_offsets_keep_positions_on_their_text_across_a_rewrap() {
+        let narrow = ["alpha beta ", "gamma delta"];
+        let wide = ["alpha beta gamma delta"];
+        // On a word: the same character.
+        assert_eq!(rewrapped(&narrow, &wide, 1, 0), (0, 11));
+        assert_eq!(rewrapped(&wide, &narrow, 0, 13), (1, 2));
+        // After a word, before the space that wraps away.
+        assert_eq!(rewrapped(&wide, &narrow, 0, 10), (0, 10));
+        // At the end of the text.
+        assert_eq!(rewrapped(&narrow, &wide, 1, 11), (0, 22));
+        assert_eq!(rewrapped(&wide, &narrow, 0, 0), (0, 0));
     }
 
     #[test]
@@ -8217,8 +8377,8 @@ pub mod tests {
             if i == data_row {
                 let row_end = acc + line.len();
                 let copied = copy_byte_range(&buf, acc, row_end);
-                // Should emit selectable cells only, no borders or padding.
-                assert_eq!(copied, "12");
+                // Selectable cells only, tab separated, no borders or padding.
+                assert_eq!(copied, "1\t2");
                 break;
             }
             acc += line.len() + 1;

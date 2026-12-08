@@ -134,66 +134,37 @@ impl TuiApp {
             intent: TranscriptScrollIntent::UserDelta { rows: delta },
             window_scroll_before: self.transcript_scroll_top(),
         };
-        let Some(restore) = self.advance_transcript_drag_autoscroll_endpoint(delta) else {
+        if !self.transcript_drag_can_autoscroll(delta) {
             return false;
-        };
+        }
         self.record_transcript_scroll_intent_for_projection(
             candidate.label,
             candidate.intent,
             candidate.window_scroll_before,
-            restore,
+            TranscriptProjectionRestore::default(),
             None,
             None,
         );
         true
     }
 
-    fn advance_transcript_drag_autoscroll_endpoint(
-        &mut self,
-        delta: isize,
-    ) -> Option<TranscriptProjectionRestore> {
-        let (viewport_rows, scroll_top, total_rows, mut state) = {
-            let win = self.ui.win(crate::app::TRANSCRIPT_WIN)?;
-            let viewport = win.viewport?;
-            let state = win.document_view_state();
-            if !state.active {
-                return None;
-            }
-            (
-                viewport.rect.height,
-                win.scroll_top(),
-                state.materialized.total_rows,
-                state,
-            )
+    /// Whether the transcript can scroll `delta` rows under a drag. The
+    /// selection end follows the pointer once the projection scrolled.
+    fn transcript_drag_can_autoscroll(&self, delta: isize) -> bool {
+        let Some(win) = self.ui.win(crate::app::TRANSCRIPT_WIN) else {
+            return false;
         };
-        if viewport_rows == 0 || total_rows == 0 || delta == 0 {
-            return None;
-        }
-        let max_scroll = total_rows.saturating_sub(RowIndex::from(viewport_rows.max(1)));
-        if (delta < 0 && scroll_top == 0) || (delta > 0 && scroll_top >= max_scroll) {
-            return None;
-        }
-
-        if state.selection_anchor.is_none() {
-            state.selection_anchor = state.drag_endpoint.or(Some(state.cursor));
-            state.selection_includes_cursor_cell = true;
-        }
-        if state.drag_endpoint.is_none() {
-            state.drag_endpoint = Some(state.cursor);
-        }
-        if let Some(win) = self.ui.win_mut(crate::app::TRANSCRIPT_WIN) {
-            win.set_document_view_state(state);
-        }
-        let edge_row = if delta < 0 {
-            0
-        } else {
-            viewport_rows.saturating_sub(1)
+        let Some(viewport) = win.viewport else {
+            return false;
         };
-        Some(TranscriptProjectionRestore {
-            cursor_screen_row: None,
-            drag_endpoint_screen_row: Some(edge_row),
-            cursor_document_position: None,
-        })
+        let state = win.document_view_state();
+        let total_rows = state.materialized.total_rows;
+        if !state.active || viewport.rect.height == 0 || total_rows == 0 || delta == 0 {
+            return false;
+        }
+        let max_scroll = win.max_scroll_top(total_rows, viewport.rect.height);
+        let scroll_top = win.scroll_top();
+        (delta < 0 && scroll_top > 0) || (delta > 0 && scroll_top < max_scroll)
     }
 
     pub(crate) fn transcript_scroll_top(&self) -> RowIndex {
@@ -888,7 +859,7 @@ impl TuiApp {
         let Some(buf) = self.ui.buf(buf_id) else {
             return (status, None);
         };
-        let text = smelt_buffer::coords::copy_byte_range(buf, range.0, range.1);
+        let text = smelt_buffer::copy::copy_byte_range(buf, range.0, range.1);
         let now = self.core.clock.instant_now();
         if let Some(win) = self.ui.win_mut(win) {
             win.set_byte_yank_flash(range.0..range.1, now);
@@ -939,7 +910,7 @@ impl TuiApp {
             let pos = {
                 let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
                 win.expect("transcript window")
-                    .viewer_doc_pos_at_mouse(buf?, me, viewport)
+                    .viewer_doc_pos_at_mouse(buf?, me)
             }?;
             let action = self.document_action_at(win_id, pos);
             if let Some(action) = action {
@@ -951,16 +922,10 @@ impl TuiApp {
         if self.transcript_win().has_materialized_rows() {
             let now = self.core.clock.instant_now();
             let range = {
-                let mouse_ctx = crate::smelt_edit::MouseCtx {
-                    soft_breaks: &soft,
-                    hard_breaks: &hard,
-                    viewport,
-                    click_count,
-                };
                 let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
-                let (_, range) = win
-                    .expect("transcript window")
-                    .handle_row_mouse(buf?, me, mouse_ctx, now);
+                let (_, range) =
+                    win.expect("transcript window")
+                        .handle_row_mouse(buf?, me, click_count, now);
                 range?
             };
             let out = self.copy_document_rows(win_id, range)?;

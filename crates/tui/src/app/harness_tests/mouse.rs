@@ -795,3 +795,157 @@ fn prompt_drag_selection_release_paints_flash() {
     app.feed_one(mouse(MouseEventKind::Up(MouseButton::Left), start + 5));
     assert_flash_paints_then_expires(&mut app, "prompt mouse release");
 }
+
+fn send_pointer(
+    app: &mut TestApp,
+    kind: crossterm::event::MouseEventKind,
+    (row, column): (u16, u16),
+) {
+    app.feed_one(SourceEvent::Term(Event::Mouse(
+        crossterm::event::MouseEvent {
+            kind,
+            row,
+            column,
+            modifiers: KeyModifiers::empty(),
+        },
+    )));
+    app.render_silent();
+}
+
+const NATO: &str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
+
+#[test]
+fn transcript_visual_selection_keeps_its_text_across_a_width_change() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(60, 20);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: NATO.into(),
+    });
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, VimMode::Normal);
+    let kilo = transcript_cell_of(&app, "kilo", 0);
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), kilo);
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), kilo);
+    app.type_char('v');
+    for _ in 0..5 {
+        app.type_char('e');
+    }
+
+    app.set_terminal_size(34, 20);
+    app.render_silent();
+    app.type_char('y');
+
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        "kilo lima mike november oscar"
+    );
+}
+
+#[test]
+fn transcript_wheel_during_drag_moves_selection_end_to_text_under_pointer() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let mut app = row_document_transcript_app(100, false);
+    let text_under = |app: &TestApp, (row, _): (u16, u16)| {
+        let win = app.transcript_window();
+        let buf = app.ui_probe().buf(win.buf).expect("transcript buffer");
+        let vp = win.viewport.expect("transcript viewport");
+        let local = win.local_visual_row(win.scroll_top()) as usize + usize::from(row - vp.rect.y);
+        buf.get_line(local).unwrap_or_default().trim().to_string()
+    };
+    let press = transcript_cell_of(&app, "row 098", 0);
+    // A gap row between blocks: the wheel brings a block row under it.
+    let pointer = (press.0 - 3, press.1);
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), press);
+    send_pointer(&mut app, MouseEventKind::Drag(MouseButton::Left), pointer);
+    assert_eq!(text_under(&app, pointer), "");
+
+    send_pointer(&mut app, MouseEventKind::ScrollUp, pointer);
+    let under_pointer = text_under(&app, pointer);
+    assert!(under_pointer.starts_with("row 09"), "{under_pointer:?}");
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), pointer);
+
+    let copied = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .to_string();
+    assert!(
+        copied.starts_with(&under_pointer) && !copied.contains("row 098"),
+        "selection should run from {under_pointer:?} to the press, copied {copied:?}"
+    );
+}
+
+#[test]
+fn transcript_focus_loss_mid_drag_drops_the_selection() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let mut app = running_tool_output_app();
+    let before = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .to_string();
+    let from = transcript_cell_of(&app, "several", 0);
+    let to = transcript_cell_of(&app, "words", 2);
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), from);
+    send_pointer(&mut app, MouseEventKind::Drag(MouseButton::Left), to);
+    assert!(app
+        .transcript_window()
+        .document_view
+        .selection_anchor
+        .is_some());
+
+    app.feed_one(SourceEvent::Term(Event::FocusLost));
+    app.render_silent();
+    assert!(app
+        .transcript_window()
+        .document_view
+        .selection_anchor
+        .is_none());
+
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), to);
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        before
+    );
+    assert!(app
+        .transcript_window()
+        .document_view
+        .selection_anchor
+        .is_none());
+}
+
+#[test]
+fn transcript_click_wheel_click_is_two_single_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let mut app = row_document_transcript_app(100, true);
+    let before = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .to_string();
+    let cell = transcript_cell_of(&app, "row 095", 4);
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), cell);
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
+    // Two notches keep a block row, not a gap row, under the pointer.
+    send_pointer(&mut app, MouseEventKind::ScrollUp, cell);
+    send_pointer(&mut app, MouseEventKind::ScrollUp, cell);
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), cell);
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
+
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        before
+    );
+}

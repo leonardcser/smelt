@@ -3,8 +3,8 @@
 pub use smelt_buffer::text::{
     byte_of_char, byte_to_cell, ceil_grapheme, cell_to_byte, char_pos, contained_grapheme_range,
     covering_grapheme_range, next_char_boundary, next_grapheme_boundary, prev_char_boundary,
-    prev_grapheme_boundary, slice_snapped_graphemes, snap, snap_grapheme, snap_grapheme_in_lines,
-    snapped_grapheme_range,
+    prev_grapheme_boundary, slice, slice_snapped_graphemes, snap, snap_grapheme,
+    snap_grapheme_in_lines, snapped_grapheme_range,
 };
 pub use smelt_buffer::wrap::wrap_line;
 
@@ -207,6 +207,83 @@ pub fn big_word_range_at_transparent(
     token_range_at_transparent(buf, pos, transparent, |c| !c.is_whitespace())
 }
 
+/// The word a pointer double-click selects at `pos`: the WORD there,
+/// without the quotes, brackets and sentence punctuation that enclose or end
+/// it in prose, so `"/tmp/a.rs";` selects `/tmp/a.rs` and `end.` selects
+/// `end`. A pointer on that punctuation itself gets the whole WORD.
+pub fn pointer_word_range_at(
+    buf: &str,
+    pos: usize,
+    transparent: &[usize],
+) -> Option<(usize, usize)> {
+    let (start, end) = big_word_range_at_transparent(buf, pos, transparent)?;
+    let (from, to) = trim_word_punctuation(slice(buf, start..end));
+    let trimmed = (start + from, start + to);
+    let pos = snap_grapheme(buf, pos);
+    Some(if trimmed.0 <= pos && pos < trimmed.1 {
+        trimmed
+    } else {
+        (start, end)
+    })
+}
+
+/// The part of `word` left after taking off, one at a time, trailing
+/// sentence punctuation, an unpaired leading opener or trailing closer, and
+/// a pair enclosing all of it. Never empty for a non-empty word.
+fn trim_word_punctuation(word: &str) -> (usize, usize) {
+    const PAIRS: [(char, char); 7] = [
+        ('(', ')'),
+        ('[', ']'),
+        ('{', '}'),
+        ('<', '>'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ];
+    let unpaired = |text: &str, open: char, close: char| {
+        if open == close {
+            text.matches(open).count() % 2 == 1
+        } else {
+            text.matches(open).count() != text.matches(close).count()
+        }
+    };
+    let (mut from, mut to) = (0, word.len());
+    loop {
+        let text = slice(word, from..to);
+        let (Some(first), Some(last)) = (text.chars().next(), text.chars().next_back()) else {
+            break;
+        };
+        let (next_from, next_to) = if ".,;:!?".contains(last)
+            || PAIRS
+                .iter()
+                .any(|&(open, close)| last == close && unpaired(text, open, close))
+        {
+            (from, to - last.len_utf8())
+        } else if PAIRS
+            .iter()
+            .any(|&(open, close)| first == open && unpaired(text, open, close))
+        {
+            (from + first.len_utf8(), to)
+        } else if text.len() > first.len_utf8()
+            && PAIRS.contains(&(first, last))
+            && !unpaired(
+                slice(text, first.len_utf8()..text.len() - last.len_utf8()),
+                first,
+                last,
+            )
+        {
+            (from + first.len_utf8(), to - last.len_utf8())
+        } else {
+            break;
+        };
+        if next_from >= next_to {
+            break;
+        }
+        (from, to) = (next_from, next_to);
+    }
+    (from, to)
+}
+
 fn token_range_at_transparent<F>(
     buf: &str,
     pos: usize,
@@ -400,5 +477,33 @@ mod tests {
         let hard = [1usize, 2];
         assert_eq!(line_range_at(b, 1, &hard), None);
         assert_eq!(line_range_at(b, 2, &hard), None);
+    }
+
+    #[test]
+    fn pointer_word_drops_the_punctuation_prose_wraps_it_in() {
+        let word = |text: &str, at: &str| {
+            let pos = text.find(at).unwrap();
+            let (start, end) = pointer_word_range_at(text, pos, &[]).unwrap();
+            text[start..end].to_string()
+        };
+        assert_eq!(word(r#"let p = "/tmp/a.rs";"#, "tmp"), "/tmp/a.rs");
+        assert_eq!(word("call(path);", "path"), "call(path)");
+        assert_eq!(word("println!(path);", "pa"), "println!(path)");
+        assert_eq!(word("see (the docs).", "docs"), "docs");
+        assert_eq!(word("ends here.", "here"), "here");
+        assert_eq!(
+            word("open <https://x.dev/a?b=c>,", "https"),
+            "https://x.dev/a?b=c"
+        );
+        assert_eq!(word("don't stop", "don"), "don't");
+        assert_eq!(word("file.rs:12: error", "file"), "file.rs:12");
+    }
+
+    #[test]
+    fn pointer_word_on_its_punctuation_takes_the_whole_word() {
+        let text = "x = \"quoted\";";
+        let pos = text.find(';').unwrap();
+        assert_eq!(pointer_word_range_at(text, pos, &[]), Some((4, text.len())));
+        assert_eq!(pointer_word_range_at("...", 1, &[]), Some((0, 3)));
     }
 }

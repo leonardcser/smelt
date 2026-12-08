@@ -33,12 +33,13 @@ pub struct DocPosition {
 }
 
 /// The positions a view sets on content and a document keeps there while
-/// rows move under it: where a visual selection started, where a drag last
-/// reached, and the word or line a multi-click selected.
+/// rows move under it: the cursor, where a selection started, where a
+/// pointer press landed, and the word or line a multi-click selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocMarks {
+    pub cursor: DocPosition,
     pub selection_anchor: Option<DocPosition>,
-    pub drag_endpoint: Option<DocPosition>,
+    pub press: Option<DocPosition>,
     pub unit_range: Option<DocRange>,
 }
 
