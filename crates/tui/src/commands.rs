@@ -523,11 +523,6 @@ impl TuiApp {
         if record && self.block_read_only_mutation("change read-only session settings") {
             return;
         }
-        let old = self
-            .core
-            .config
-            .active_model()
-            .map(|model| model.key.clone());
         let old_reasoning = self.core.config.reasoning_effort.clone();
         self.core.config.revision = self.core.config.revision.wrapping_add(1);
         self.core.config.set_model_selection(
@@ -577,11 +572,7 @@ impl TuiApp {
         self.core.engine.send(UiCommand::SetFastMode {
             enabled: self.fast_mode_active(),
         });
-        if old.as_deref() != Some(resolved.key.as_str()) {
-            self.core
-                .signals
-                .set_dyn("model", std::rc::Rc::new(Some(resolved.key.clone())));
-        }
+        self.publish_selection_signals();
         let identity = self.active_context_token_identity();
         if record {
             self.conversation.clear_token_baseline(identity);
@@ -790,9 +781,7 @@ impl TuiApp {
             self.warn_if_recent_write_failed("mode", result);
         }
         // Publish new mode before Lua/tool snapshots for future requests.
-        self.core
-            .signals
-            .set_dyn("agent_mode", std::rc::Rc::new(mode.as_str().to_string()));
+        self.publish_selection_signals();
         self.drain_signals_pending();
         match note_policy {
             ModeNotePolicy::Append => self.sync_mode_to_engine(old),
@@ -824,10 +813,7 @@ impl TuiApp {
     }
 
     fn publish_reasoning_effort_change(&mut self, previous: ReasoningEffort) {
-        let effort = self.core.config.reasoning_effort.label().to_string();
-        self.core
-            .signals
-            .set_dyn("reasoning", std::rc::Rc::new(effort));
+        self.publish_selection_signals();
         if !self.conversation.is_active() {
             self.sync_reasoning_effort_applied();
         }

@@ -429,7 +429,7 @@ impl TestApp {
             },
             &self.tui.core.startup_overrides,
         );
-        self.publish_active_model_for_harness();
+        self.tui.publish_selection_signals();
     }
 
     pub(crate) fn set_model_selection_for_harness(
@@ -440,7 +440,7 @@ impl TestApp {
             .core
             .config
             .set_model_selection(selection, &self.tui.core.startup_overrides);
-        self.publish_active_model_for_harness();
+        self.tui.publish_selection_signals();
     }
 
     pub(crate) fn replace_active_model_for_harness(&mut self, model: smelt_core::ActiveModel) {
@@ -450,18 +450,7 @@ impl TestApp {
             .core
             .config
             .set_model_selection(selection, &self.tui.core.startup_overrides);
-        self.publish_active_model_for_harness();
-    }
-
-    /// Publish the `model` signal for the active model, as model switches do.
-    fn publish_active_model_for_harness(&mut self) {
-        let key = self
-            .tui
-            .core
-            .config
-            .active_model()
-            .map(|model| model.key.clone());
-        self.tui.core.signals.publish_if_changed("model", key);
+        self.tui.publish_selection_signals();
     }
 
     pub(crate) fn set_request_audit_for_harness(&mut self, mode: protocol::RequestAuditMode) {

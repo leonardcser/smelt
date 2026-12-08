@@ -2363,6 +2363,7 @@ impl TuiApp {
         let fast_mode = self.fast_mode_active();
         let prompt_queue_revision = self.prompt.queue_revision();
         self.core.signals.publish_if_changed("fast_mode", fast_mode);
+        self.publish_selection_signals();
         self.core
             .signals
             .publish_if_changed("prompt_queue_revision", prompt_queue_revision);
@@ -2628,6 +2629,23 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("work_busy", self.busy_stack.entries_snapshot());
+    }
+
+    /// Publish the `model`, `agent_mode` and `reasoning` signals from config.
+    /// Call it right after changing any of them, so Lua and tool snapshots
+    /// see the new value before the next frame.
+    pub(crate) fn publish_selection_signals(&mut self) {
+        let model = self
+            .core
+            .config
+            .active_model()
+            .map(|model| model.key.clone());
+        let mode = self.core.config.mode.as_str().to_string();
+        let reasoning = self.core.config.reasoning_effort.label().to_string();
+        let signals = &mut self.core.signals;
+        signals.publish_if_changed("model", model);
+        signals.publish_if_changed("agent_mode", mode);
+        signals.publish_if_changed("reasoning", reasoning);
     }
 
     /// The public status from the user's side: `blocked` while the agent

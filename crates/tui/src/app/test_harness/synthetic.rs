@@ -664,11 +664,8 @@ impl TestApp {
 
     /// Change the active agent mode.
     pub fn set_agent_mode(&mut self, mode: AgentMode) {
-        self.tui
-            .core
-            .signals
-            .publish_if_changed("agent_mode", mode.as_str().to_string());
         self.tui.core.config.mode = mode;
+        self.tui.publish_selection_signals();
     }
 
     /// Push an `assistant` text block onto the transcript history so

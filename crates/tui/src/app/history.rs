@@ -1769,9 +1769,7 @@ impl TuiApp {
                 self.core
                     .config
                     .set_model_selection(selection, &self.core.startup_overrides);
-                self.core
-                    .signals
-                    .set_dyn("model", std::rc::Rc::new(Option::<String>::None));
+                self.publish_selection_signals();
             }
             if context_changed {
                 self.core.config.context_window = None;

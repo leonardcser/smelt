@@ -814,36 +814,14 @@ impl TuiApp {
 
     fn commit_lua_runtime_config(&mut self, mut next: smelt_core::RuntimeState) {
         let old_settings = self.core.config.settings.clone();
-        let old_mode = self.core.config.mode.clone();
-        let old_reasoning = self.core.config.reasoning_effort.clone();
         let old_model = self.core.config.active_model().cloned();
         let changed = next != self.core.config;
         if changed {
             next.revision = self.core.config.revision.wrapping_add(1);
             self.core.config = next;
             self.apply_settings_effects(&old_settings);
-            if self.core.config.mode != old_mode {
-                self.core.signals.set_dyn(
-                    "agent_mode",
-                    std::rc::Rc::new(self.core.config.mode.as_str().to_string()),
-                );
-            }
-            if self.core.config.reasoning_effort != old_reasoning {
-                self.core.signals.set_dyn(
-                    "reasoning",
-                    std::rc::Rc::new(self.core.config.reasoning_effort.label().to_string()),
-                );
-            }
+            self.publish_selection_signals();
             if self.core.config.active_model() != old_model.as_ref() {
-                self.core.signals.set_dyn(
-                    "model",
-                    std::rc::Rc::new(
-                        self.core
-                            .config
-                            .active_model()
-                            .map(|model| model.key.clone()),
-                    ),
-                );
                 self.warn_if_api_base_normalized();
             }
         }
