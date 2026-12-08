@@ -176,7 +176,16 @@ const LUA_PUMP_TIME: std::time::Duration = std::time::Duration::from_millis(8);
 
 struct LuaWorkQuota {
     remaining: usize,
-    deadline: std::time::Instant,
+    deadline: Option<std::time::Instant>,
+}
+
+impl LuaWorkQuota {
+    fn available(&self) -> bool {
+        self.remaining > 0
+            && self
+                .deadline
+                .is_none_or(|deadline| std::time::Instant::now() < deadline)
+    }
 }
 
 /// Nested drivers share one quota; only the root driver resets it on return.
@@ -253,6 +262,9 @@ pub struct LuaShared {
     pub next_external_id: AtomicU64,
     pub tasks: Mutex<LuaTaskRuntime>,
     work_quota: Mutex<Option<LuaWorkQuota>>,
+    /// Session-long wall-clock limit of one pump; `None` bounds it by work
+    /// count alone.
+    pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     /// Resume-events for Lua coroutines; pumped on wakeup/tick.
     pub task_inbox: Mutex<VecDeque<TaskEvent>>,
     /// Cross-thread inbox: tokio tasks push `(external_id, json)`; main loop drains to `task_inbox`.
@@ -398,6 +410,7 @@ pub struct LuaHostServices {
     pub next_buf_id: Arc<AtomicU64>,
     pub next_callback_id: Arc<AtomicU64>,
     clock: Arc<Mutex<Arc<dyn engine::clock::Clock>>>,
+    pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     lua_handle_ledger: Arc<LuaHandleLedger>,
     frontend: crate::FrontendKind,
 }
@@ -410,6 +423,7 @@ impl Default for LuaHostServices {
             next_buf_id: Arc::new(AtomicU64::new(LUA_BUF_ID_BASE)),
             next_callback_id: Arc::new(AtomicU64::new(1)),
             clock: Arc::new(Mutex::new(Arc::new(engine::clock::RealClock))),
+            pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
             frontend: crate::FrontendKind::Tui,
         }
@@ -454,6 +468,7 @@ impl Default for LuaShared {
             next_external_id: AtomicU64::new(1),
             tasks: Mutex::new(LuaTaskRuntime::new()),
             work_quota: Mutex::new(None),
+            pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             task_inbox: Mutex::new(VecDeque::new()),
             json_inbox: Arc::new(Mutex::new(VecDeque::new())),
             blocking_in_flight: Arc::new(AtomicUsize::new(0)),
@@ -536,7 +551,20 @@ impl LuaShared {
         self.frame_requested.swap(false, Ordering::AcqRel)
     }
 
+    /// Set the wall-clock limit of one pump. `None` bounds a pump by work count
+    /// alone, so how much one pump runs does not depend on machine load.
+    pub fn set_pump_time(&self, time: Option<std::time::Duration>) {
+        *self
+            .pump_time
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = time;
+    }
+
     pub fn begin_work(self: &Arc<Self>) -> LuaWorkGuard {
+        let pump_time = *self
+            .pump_time
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut quota = self
             .work_quota
             .lock()
@@ -545,7 +573,7 @@ impl LuaShared {
         if root {
             *quota = Some(LuaWorkQuota {
                 remaining: MAX_LUA_WORK_PER_PUMP,
-                deadline: std::time::Instant::now() + LUA_PUMP_TIME,
+                deadline: pump_time.map(|time| std::time::Instant::now() + time),
             });
         }
         LuaWorkGuard {
@@ -559,7 +587,7 @@ impl LuaShared {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
-            .is_some_and(|quota| quota.remaining > 0 && std::time::Instant::now() < quota.deadline)
+            .is_some_and(LuaWorkQuota::available)
     }
 
     pub fn claim_work(&self) -> bool {
@@ -567,12 +595,9 @@ impl LuaShared {
             .work_quota
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let Some(quota) = quota.as_mut() else {
+        let Some(quota) = quota.as_mut().filter(|quota| quota.available()) else {
             return false;
         };
-        if quota.remaining == 0 || std::time::Instant::now() >= quota.deadline {
-            return false;
-        }
         quota.remaining -= 1;
         true
     }
@@ -584,6 +609,7 @@ impl LuaShared {
             next_buf_id: host.next_buf_id,
             next_id: host.next_callback_id,
             clock: host.clock,
+            pump_time: host.pump_time,
             lua_handle_ledger: host.lua_handle_ledger,
             frontend: host.frontend,
             ..Self::default()
@@ -597,6 +623,7 @@ impl LuaShared {
             next_buf_id: Arc::clone(&self.next_buf_id),
             next_callback_id: Arc::clone(&self.next_id),
             clock: Arc::clone(&self.clock),
+            pump_time: Arc::clone(&self.pump_time),
             lua_handle_ledger: Arc::clone(&self.lua_handle_ledger),
             frontend: self.frontend,
         }

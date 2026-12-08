@@ -501,6 +501,9 @@ impl TestAppBuilder {
             self.lua_runtime_override,
             Some(cwd.clone()),
         );
+        // Bound each Lua pump by work count alone, so how far one pump gets
+        // does not depend on machine load.
+        lua.core_shared().set_pump_time(None);
         if let Some(path) = self.init_lua {
             lua.set_init_lua_path(path);
         }
