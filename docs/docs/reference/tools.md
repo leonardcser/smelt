@@ -233,7 +233,7 @@ The default base is `main`, then `master`, then `HEAD`; the configured
 
 Managed worktree agents do not push, open pull requests, merge, or remove the
 worktree unless you explicitly ask. See
-[Managed worktrees](../guide/workflows.md#work-on-many-tasks-in-parallel).
+[Managed worktrees](../guide/parallel.md#work-in-worktrees).
 
 ### `smelt_reload`
 
@@ -361,7 +361,7 @@ stop, or remove it. It takes no parameters and is safe to call when no goal is
 set. Clearing hides the goal bar and stops future goal-driven auto-continuation
 without marking the objective complete or interrupting the current turn.
 
-## Mode-Specific
+## Mode-specific
 
 Tools that only appear in certain modes.
 

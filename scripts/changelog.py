@@ -110,7 +110,7 @@ def draft(version: str, rev: str | None, date: str) -> None:
             kind, scope, _, text = match.groups()
             entries[SECTIONS[kind]].append(f"- {scope + ': ' if scope else ''}{text}")
     sections = "\n\n".join(
-        f"### {name}\n\n" + "\n".join(items) for name, items in entries.items() if items
+        f"## {name}\n\n" + "\n".join(items) for name, items in entries.items() if items
     )
     target.write_text(
         f"---\ndate: {date}\nsummary: {PLACEHOLDER}\n---\n\n"

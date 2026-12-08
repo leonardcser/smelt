@@ -55,6 +55,41 @@
     return n < 16 ? (light ? LIGHT16 : BASE16)[n] : rgb(xtermRgb(n));
   }
 
+  // A CSS color as [r, g, b]: #rgb, #rrggbb or rgb().
+  function parseColor(css) {
+    if (css[0] !== "#") return css.match(/\d+/g).slice(0, 3).map(Number);
+    var hex = css.length === 4 ? css.replace(/[0-9a-f]/gi, "$&$&").slice(1) : css.slice(1);
+    return [0, 2, 4].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); });
+  }
+
+  function luminance(c) {
+    var l = c.map(function (v) {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+  }
+
+  // Text in the color it was recorded in, unless that is too faint to read on its background:
+  // then darkened (on a light surface) or lightened (on a dark one) in the same hue until it
+  // reads at 4.5:1, so dim and muted text stay quieter than the rest but stay legible.
+  var readableCache = {};
+  function readable(fg, bg, dim) {
+    var key = fg + " " + bg + " " + dim;
+    if (readableCache[key]) return readableCache[key];
+    var f = parseColor(fg), b = parseColor(bg);
+    if (dim) f = f.map(function (v, i) { return (v + b[i]) / 2; });
+    var lb = luminance(b);
+    var toward = lb >= 0.4 ? 0 : 255;
+    var out = f;
+    for (var t = 0; t <= 1; t += 0.02) {
+      out = f.map(function (v) { return Math.round(v + (toward - v) * t); });
+      var lf = luminance(out);
+      if ((Math.max(lf, lb) + 0.05) / (Math.min(lf, lb) + 0.05) >= 4.5) break;
+    }
+    return (readableCache[key] = rgb(out));
+  }
+
   // Applies one SGR sequence to the pen. Recordings use only reset, bold, dim,
   // italic, reverse, and default, 256-color or truecolor foreground and background.
   // `flipped` mirrors the lightness of a dark recording shown in the light scheme.
@@ -230,17 +265,18 @@
     );
   }
 
-  function styleOf(pen) {
+  // `ink` is the terminal's own text and background colors.
+  function styleOf(pen, ink) {
     var fg = pen.fg || FG;
     var bg = pen.bg || BG;
-    var css = "color:" + (pen.dim ? "color-mix(in srgb," + fg + " 50%," + bg + ")" : fg) + ";";
+    var css = "color:" + readable(fg === FG ? ink.fg : fg === BG ? ink.bg : fg, bg === FG ? ink.fg : bg === BG ? ink.bg : bg, pen.dim) + ";";
     if (pen.bg) css += "background:" + pen.bg + ";";
     if (pen.bold) css += "font-weight:700;";
     if (pen.italic) css += "font-style:italic;";
     return css;
   }
 
-  function renderLine(line, light, flipped, images) {
+  function renderLine(line, light, flipped, images, ink) {
     var row = document.createElement("div");
     var pen = { fg: null, bg: null, fill: null, fgs: null, bgs: null, bold: false, dim: false, italic: false, reverse: false };
     var run = "";
@@ -309,7 +345,7 @@
         }
         flushPlace();
         bgCells++;
-        var css = styleOf(pen);
+        var css = styleOf(pen, ink);
         if (cp === 0x2500 && !pen.bg) {
           var fg0 = pen.dim ? "color-mix(in srgb," + (pen.fg || FG) + " 50%," + BG + ")" : pen.fg || FG;
           if (rule && (css !== ruleStyle || fg0 !== ruleFg)) flushRule();
@@ -402,6 +438,13 @@
         self.rows = data.rows;
         self.frames = data.frames;
         self.scheme = data.scheme;
+        // Room for keycaps below the window, only for a recording that presses keys.
+        self.el.classList.toggle(
+          "term--keys",
+          data.frames.some(function (f) {
+            return f.k && f.k.length;
+          }),
+        );
         self.images = {};
         Object.keys(data.img || {}).forEach(function (id) {
           var image = data.img[id];
@@ -449,19 +492,21 @@
     return width;
   };
 
-  // Each cell is exactly the figure's width over the columns. Hinting makes a
-  // font's advance drift from its size, so letter spacing takes up the
+  // Each cell is exactly the figure's width over the columns, and a row is a
+  // whole number of pixels about 13/6 cells tall, the same in any font, so the
+  // stylesheet can reserve the height before the recording loads. Hinting
+  // makes a font's advance drift from its size, so letter spacing takes up the
   // difference and text runs land on the same grid as everything else.
   Replay.prototype.fit = function () {
     if (!this.cols) return;
     var pad = getComputedStyle(this.el);
-    var width = this.el.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+    var width = this.el.getBoundingClientRect().width - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     // A figure hidden by the other color scheme has no width to fit yet.
     if (!(width > 0)) return;
     var cell = width / this.cols;
     var size = (100 * width) / this.advance(100);
     var spacing = cell - this.advance(size) / this.cols;
-    var row = Math.round(size * 1.3);
+    var row = Math.round((cell * 13) / 6);
     var s = this.screen.style;
     s.fontSize = size + "px";
     s.letterSpacing = spacing + "px";
@@ -502,12 +547,14 @@
   // Draws frame `n`. Lines are stored as diffs, so a jump redraws from the start.
   Replay.prototype.show = function (n, jump) {
     var rows = this.screen.children;
-    var light = getComputedStyle(this.el).getPropertyValue("--term-scheme").trim() === "light";
+    var style = getComputedStyle(this.el);
+    var light = style.getPropertyValue("--term-scheme").trim() === "light";
     // A recording made on a light terminal already has light colors.
     var flipped = light && this.scheme !== "light";
+    var ink = { fg: style.getPropertyValue("--term-fg").trim(), bg: style.getPropertyValue("--term-bg").trim() };
     var images = this.images;
     var render = function (line) {
-      return renderLine(line, light, flipped, images);
+      return renderLine(line, light, flipped, images, ink);
     };
     if (jump) {
       var lines = [];

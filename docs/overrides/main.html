@@ -53,16 +53,16 @@
       scheme would only be fetched on the first switch. -#}
   <link rel="prefetch" as="image" href="{{ 'logo-light.svg' | url }}">
   <link rel="prefetch" as="image" href="{{ 'logo-dark.svg' | url }}">
+  {#- The text and code fonts every page shows, fetched alongside the stylesheets. -#}
+  <link rel="preload" as="font" type="font/woff2" href="{{ 'assets/fonts/geist.woff2' | url }}" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="{{ 'assets/fonts/jetbrains-mono.woff2' | url }}" crossorigin>
 {% endblock %}
 
-{#- Only the homepage places section links inside the header row. -#}
+{#- The section links sit inside the header row, not in a row of their own. -#}
 {% block header %}
-  {% if page.canonical_url == config.site_url %}
-    {% set bar %}{% include "partials/header.html" %}{% endset %}
-    {% set tabs %}{% include "partials/tabs.html" %}{% endset %}
-    {% set tabs = tabs | replace(' data-md-component="tabs"', "") | replace(" md-tabs__item--active", "") %}
-    {{ bar | replace('<div class="md-header__title"', tabs ~ '<div class="md-header__title"') }}
-  {% else %}
-    {{ super() }}
-  {% endif %}
+  {% set bar %}{% include "partials/header.html" %}{% endset %}
+  {% set tabs %}{% include "partials/tabs.html" %}{% endset %}
+  {% set tabs = tabs | replace(' data-md-component="tabs"', "") %}
+  {{ bar | replace('<div class="md-header__title"', tabs ~ '<div class="md-header__title"') }}
 {% endblock %}
+{% block tabs %}{% endblock %}

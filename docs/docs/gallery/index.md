@@ -3,14 +3,15 @@ hide:
   - navigation
   - toc
 title: "Plugin gallery"
-description: "A gallery of smelt Lua plugins: themes, transcript skins, bars, layouts, screen effects, overlays and games. Pick one to see it running."
+description: "A gallery of smelt Lua plugins: themes, statuslines, layouts, tools, screen effects and games. Pick one to see it running and read its source."
 ---
 
 # Plugin gallery
 
-Every plugin here is a plain Lua file, each recorded running in smelt. Pick one
-for what it does and a recording of it. To write your own, start with
-[Write smelt plugins in Lua](../extend/index.md).
+Every plugin here is one Lua file, recorded running in smelt. Hover a card to
+play it, or open it to read the source. Save a file to
+`~/.config/smelt/plugins/` to try it. To write your own, see
+[Extend](../extend/index.md).
 
 <div id="gallery" markdown="0" data-items="../assets/gallery.json" data-base="../assets/replays/gallery/"></div>
 

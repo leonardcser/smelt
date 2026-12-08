@@ -15,44 +15,20 @@
    "blurb": "Restyle the whole interface: colors, mood, era."
   },
   {
-   "name": "Transcripts",
-   "blurb": "The conversation drawn as something else: a messenger, a timeline, panels."
+   "name": "Interface",
+   "blurb": "Statuslines, prompts, notifications, the transcript drawn another way, and whole layouts."
   },
   {
-   "name": "Bars",
-   "blurb": "Statuslines, header lines, the prompt and its indicators, and notifications."
+   "name": "Tools and hooks",
+   "blurb": "New tools for the agent, code that runs when smelt acts, and keys that make it quicker to drive."
   },
   {
-   "name": "Layouts",
-   "blurb": "Rearrange the screen: sidebars, panes and whole desktops."
+   "name": "Effects",
+   "blurb": "Screen effects you call up with a slash command, or that smelt sets off itself."
   },
   {
-   "name": "Workflow",
-   "blurb": "Keys and indicators that make smelt quicker to drive."
-  },
-  {
-   "name": "Tools",
-   "blurb": "New tools the agent can call, each drawn its own way in the transcript."
-  },
-  {
-   "name": "Hooks",
-   "blurb": "Code that runs when smelt acts: before a command runs, after a file changes."
-  },
-  {
-   "name": "Commands",
-   "blurb": "Effects you call up with a slash command, and that go away on their own or with a key."
-  },
-  {
-   "name": "Events",
-   "blurb": "Effects smelt sets off itself: a failed tool, a long turn finished, a cleared screen, you stepping away."
-  },
-  {
-   "name": "While it works",
-   "blurb": "Effects that come alive while the model streams and settle when the turn is done."
-  },
-  {
-   "name": "Mouse and keys",
-   "blurb": "Effects that follow the mouse and the keyboard."
+   "name": "Live effects",
+   "blurb": "Effects that follow the stream, the mouse and the keyboard."
   },
   {
    "name": "Games",
@@ -68,6 +44,7 @@
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/light.lua",
+   "code": "-- Light, and bright.\nlocal spec = smelt.theme.spec(\"Catppuccin Latte\")\nspec.groups.Normal = {\n  fg = { 76, 79, 105 },\n  bg = { 239, 241, 245 },\n}\nsmelt.theme.apply(spec)\n",
    "bundled": false
   },
   {
@@ -78,6 +55,7 @@
    "detail": "Every color in the theme becomes a shade of phosphor, by how bright it is; green to start with.",
    "command": "/mono",
    "source": "docs/shots/gallery/mono.lua",
+   "code": "-- /mono <green|amber>: a monochrome screen. Every color in the theme becomes a shade of phosphor,\n-- by how bright it is; green to start with.\nlocal TINTS = {\n  green = { dark = { 4, 16, 8 }, lit = { 80, 255, 120 } },\n  amber = { dark = { 20, 10, 2 }, lit = { 255, 176, 40 } },\n}\nlocal function apply(name)\n  local tint = TINTS[name]\n  local function shade(c, low)\n    if type(c) ~= \"table\" then return c end\n    local l = low + (1 - low) * (0.3 * c[1] + 0.59 * c[2] + 0.11 * c[3]) / 255\n    return {\n      tint.dark[1] + (tint.lit[1] - tint.dark[1]) * l,\n      tint.dark[2] + (tint.lit[2] - tint.dark[2]) * l,\n      tint.dark[3] + (tint.lit[3] - tint.dark[3]) * l,\n    }\n  end\n  local spec = smelt.theme.spec(\"Monokai Extended\")\n  for _, s in pairs(spec.groups) do\n    if type(s) == \"table\" then\n      s.fg, s.bg = s.fg and shade(s.fg, 0.35), s.bg and shade(s.bg, 0)\n    end\n  end\n  spec.groups.Normal = { fg = tint.lit, bg = tint.dark }\n  smelt.theme.apply(spec)\nend\napply(\"green\")\n\nsmelt.cmd.register(\"mono\", function(arg)\n  arg = (arg or \"\"):match(\"%S+\") or \"\"\n  if not TINTS[arg] then return smelt.notify.error(\"usage: /mono green|amber\") end\n  apply(arg)\nend, { desc = \"turn the screen green or amber\", args = { \"green\", \"amber\" } })\n",
    "bundled": false
   },
   {
@@ -88,6 +66,7 @@
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/vaporwave.lua",
+   "code": "-- Vaporwave: dark to purple, mid to pink,\n-- bright to cyan.\nlocal spec = smelt.theme.spec(\"Dracula\")\nlocal RAMP = { { 34, 12, 62 }, { 255, 64, 170 },\n  { 120, 245, 255 } }\nlocal function wave(c)\n  if type(c) ~= \"table\" then return c end\n  local l = (c[1] + c[2] + c[3]) / 383\n  local i = math.min(math.floor(l), 1)\n  local a, b, k = RAMP[i + 1], RAMP[i + 2], l - i\n  return { a[1] + (b[1] - a[1]) * k,\n    a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k }\nend\nfor _, s in pairs(spec.groups) do\n  if type(s) == \"table\" then\n    s.fg = s.fg and wave(s.fg)\n    s.bg = s.bg and wave(s.bg)\n  end\nend\nspec.groups.Normal = {\n  fg = { 255, 200, 240 },\n  bg = RAMP[1],\n}\nsmelt.theme.apply(spec)\n",
    "bundled": false
   },
   {
@@ -98,6 +77,7 @@
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/huedrift.lua",
+   "code": "-- The theme's colors drift slowly round the color wheel, and jump ahead on every turn.\nlocal hue = 0\nlocal function apply()\n  local c, s = math.cos(math.rad(hue)), math.sin(math.rad(hue))\n  local m = {\n    0.299 + 0.701 * c + 0.168 * s, 0.587 - 0.587 * c + 0.330 * s, 0.114 - 0.114 * c - 0.497 * s,\n    0.299 - 0.299 * c - 0.328 * s, 0.587 + 0.413 * c + 0.035 * s, 0.114 - 0.114 * c + 0.292 * s,\n    0.299 - 0.300 * c + 1.250 * s, 0.587 - 0.588 * c - 1.050 * s, 0.114 + 0.886 * c - 0.203 * s,\n  }\n  local function rotate(rgb)\n    local out = {}\n    for i = 0, 2 do\n      out[i + 1] = m[i * 3 + 1] * rgb[1] + m[i * 3 + 2] * rgb[2] + m[i * 3 + 3] * rgb[3]\n    end\n    return out\n  end\n  local spec = smelt.theme.spec(\"Dracula\")\n  spec.name = \"drift\"\n  for _, s in pairs(spec.groups) do\n    if type(s) == \"table\" then\n      if type(s.fg) == \"table\" then s.fg = rotate(s.fg) end\n      if type(s.bg) == \"table\" then s.bg = rotate(s.bg) end\n    end\n  end\n  spec.groups.Normal = { fg = spec.groups.Normal.fg, bg = rotate({ 40, 42, 54 }) }\n  smelt.theme.apply(spec)\nend\nsmelt.events.on(\"turn_end\", function() hue = hue + 60 end)\nsmelt.timer.every(120, function()\n  hue = (hue + 2) % 360\n  apply()\nend)\n",
    "bundled": false
   },
   {
@@ -108,6 +88,7 @@
    "detail": "`/nightshift` steps between following the clock, always on, and off.",
    "command": "/nightshift",
    "source": "docs/shots/gallery/nightshift.lua",
+   "code": "-- Night shift: the screen warms after dark, the way a night light does, and cools back by morning.\n-- `/nightshift` steps between following the clock, always on, and off.\nlocal MODES = { \"auto\", \"on\", \"off\" }\nlocal mode = \"auto\"\nlocal paint\n\n--- How warm the screen is at `hour` (0-24): none by day, ramping in 19-22h and out 6-8h.\nlocal function by_clock(hour)\n  if hour >= 22 or hour < 6 then return 1 end\n  if hour >= 19 then return (hour - 19) / 3 end\n  if hour < 8 then return 1 - (hour - 6) / 2 end\n  return 0\nend\n\nlocal function strength()\n  if mode == \"on\" then return 1 end\n  if mode == \"off\" then return 0 end\n  local t = os.date(\"*t\")\n  return by_clock(t.hour + t.min / 60)\nend\n\npaint = smelt.paint.frame(function(s)\n  local k = strength()\n  if k == 0 then return end\n  local g, b = 1 - 0.2 * k, 1 - 0.55 * k\n  -- The terminal's own colors too: they are most of the text and the background.\n  s:recolor(function(r, gg, bb) return r, gg * g, bb * b end, { defaults = true })\nend, { name = \"nightshift\", order = 900 })\n\n-- The clock moves the strength between frames.\nsmelt.timer.every(60000, function() paint:invalidate() end)\n\nsmelt.cmd.register(\"nightshift\", function(arg)\n  if arg and arg ~= \"\" then\n    mode = arg:lower()\n  else\n    for i, m in ipairs(MODES) do\n      if m == mode then mode = MODES[i % #MODES + 1] break end\n    end\n  end\n  paint:invalidate()\n  smelt.notify.info(\"night shift: \" .. mode)\nend, { desc = \"warm the screen at night\", args = MODES })\n",
    "bundled": false
   },
   {
@@ -118,6 +99,7 @@
    "detail": "",
    "command": "/colorblind",
    "source": "docs/shots/gallery/colorblind.lua",
+   "code": "-- Color vision: `/colorblind <protan|deutan|tritan|mono>` shows smelt as someone with that color\n-- vision sees it, to check a theme; `/colorblind fix <protan|deutan|tritan>` shifts the colors they\n-- can't tell apart into ones they can; `/colorblind off` turns it off.\n\n-- Machado, Oliveira and Fernandes (2009), full severity, on linear rgb.\nlocal SEE = {\n  protan = { { 0.152286, 1.052583, -0.204868 }, { 0.114503, 0.786281, 0.099216 }, { -0.003882, -0.048116, 1.051998 } },\n  deutan = { { 0.367322, 0.860646, -0.227968 }, { 0.280085, 0.672501, 0.047413 }, { -0.011820, 0.042940, 0.968881 } },\n  tritan = { { 1.255528, -0.076749, -0.178779 }, { -0.078411, 0.930809, 0.147602 }, { 0.004733, 0.691367, 0.303900 } },\n  mono = { { 0.2126, 0.7152, 0.0722 }, { 0.2126, 0.7152, 0.0722 }, { 0.2126, 0.7152, 0.0722 } },\n}\n\nlocal vision, fix = nil, false\n\nlocal function linear(v)\n  v = v / 255\n  return v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4\nend\n\nlocal function srgb(v)\n  v = math.max(0, math.min(1, v))\n  return 255 * (v <= 0.0031308 and v * 12.92 or 1.055 * v ^ (1 / 2.4) - 0.055)\nend\n\nlocal function seen(m, c)\n  local l = { linear(c[1]), linear(c[2]), linear(c[3]) }\n  local out = {}\n  for i = 1, 3 do\n    out[i] = srgb(m[i][1] * l[1] + m[i][2] * l[2] + m[i][3] * l[3])\n  end\n  return out\nend\n\nlocal function convert(r, g, b)\n  local s = seen(SEE[vision], { r, g, b })\n  if not fix then return s[1], s[2], s[3] end\n  -- Daltonize: what was lost moves onto the channels still seen.\n  local e = { r - s[1], g - s[2], b - s[3] }\n  if vision == \"tritan\" then return r + 0.7 * e[3], g + 0.7 * e[3], b end\n  return r, g + 0.7 * e[1], b + 0.7 * e[1]\nend\n\nlocal paint = smelt.paint.frame(function(s)\n  if vision then s:recolor(convert, { defaults = true }) end\nend, {\n  name = \"colorblind\",\n  -- Last of all, so it sees every other effect the way the eye would.\n  order = 1000,\n})\n\nsmelt.cmd.register(\"colorblind\", function(arg)\n  local words = {}\n  for w in (arg or \"\"):lower():gmatch(\"%S+\") do words[#words + 1] = w end\n  local f = words[1] == \"fix\"\n  local v = words[f and 2 or 1]\n  if v == nil or v == \"off\" then\n    vision = nil\n    paint:invalidate()\n    smelt.notify.info(\"color vision: normal\")\n    return\n  end\n  if not SEE[v] or (f and v == \"mono\") then\n    smelt.notify.error(\"usage: /colorblind [fix] <protan|deutan|tritan|mono> | off\")\n    return\n  end\n  vision, fix = v, f\n  paint:invalidate()\n  smelt.notify.info((f and \"corrected for \" or \"seen with \") .. v)\nend, { desc = \"see or correct for color blindness\", args = { \"protan\", \"deutan\", \"tritan\", \"mono\", \"fix\", \"off\" } })\n",
    "bundled": false
   },
   {
@@ -128,366 +110,469 @@
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/bloom.lua",
+   "code": "-- Bloom: vivid colored text glows, its light spilling softly onto the background around it.\nlocal fx = require(\"smelt.fx\")\n\n-- Mostly sideways: a cell is twice as tall as it is wide, so light spilling up and down reads as blocks.\nlocal KERNEL = {\n  { 0, 0, 0.26 },\n  { -1, 0, 0.18 }, { 1, 0, 0.18 }, { -2, 0, 0.08 }, { 2, 0, 0.08 }, { -3, 0, 0.03 }, { 3, 0, 0.03 },\n  { 0, -1, 0.04 }, { 0, 1, 0.04 },\n}\nlocal STRENGTH, CAP = 0.45, 55\n\nsmelt.paint.frame(function(s)\n  local w = s:width()\n  local glow = {}\n  s:map(function(cell, x, y)\n    if cell.ch == \" \" or cell.ch == \"\" then return nil end\n    local c = fx.rgb(cell.style.fg, \"fg\")\n    local hi, lo = math.max(c[1], c[2], c[3]), math.min(c[1], c[2], c[3])\n    if hi - lo < 80 or hi < 150 then return nil end\n    local k = STRENGTH * (cell.style.bold and 1.3 or 1) * (hi - lo) / 255\n    for _, kern in ipairs(KERNEL) do\n      -- Light spilling past the edge lands nowhere: the second pass never reads it.\n      local i = (y + kern[2]) * w + x + kern[1] + 1\n      local g = glow[i]\n      if not g then\n        g = { 0, 0, 0 }\n        glow[i] = g\n      end\n      local f = k * kern[3]\n      g[1], g[2], g[3] = g[1] + c[1] * f, g[2] + c[2] * f, g[3] + c[3] * f\n    end\n  end)\n  if next(glow) == nil then return end\n  s:map(function(cell, x, y)\n    local g = glow[y * w + x + 1]\n    if not g then return nil end\n    local b = fx.rgb(cell.style.bg, \"bg\")\n    local st = cell.style\n    st.bg = { b[1] + math.min(CAP, g[1]), b[2] + math.min(CAP, g[2]), b[3] + math.min(CAP, g[3]) }\n    return { style = st }\n  end)\nend, { name = \"bloom\" })\n",
    "bundled": false
   },
   {
    "slug": "panels",
    "title": "Panels",
-   "category": "Transcripts",
+   "category": "Interface",
    "summary": "Your messages and every tool call on a panel: a band of background with a row of padding above and below, each kind of tool in a color of its own.",
    "detail": "Answers stay plain text between them.",
    "command": null,
    "source": "docs/shots/gallery/panels.lua",
+   "code": "-- Your messages and every tool call on a panel: a band of background with a row of padding above\n-- and below, each kind of tool in a color of its own. Answers stay plain text between them.\nlocal transcript, L = smelt.transcript, smelt.layout\ntranscript.set_renderer(function(block, ctx)\n  return transcript.render_part(\"tool_header_content\", block, ctx)\nend, { part = \"tool_header\" })\n\nlocal function mix(a, b, k)\n  return { a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k }\nend\nlocal bg = smelt.theme.rgb(\"Normal\", \"bg\")\n\n-- A tint for each kind of tool: shell green, edits amber, reads blue, the rest violet.\nlocal KINDS = {\n  shell = { { 80, 200, 120 }, { \"bash\" } },\n  edit = { { 240, 170, 60 }, { \"edit_file\", \"write_file\" } },\n  read = { { 90, 150, 255 }, { \"read_file\", \"grep\", \"glob\", \"web_fetch\", \"web_search\" } },\n  other = { { 190, 120, 255 }, {} },\n}\nlocal GROUP = {}\nfor kind, spec in pairs(KINDS) do\n  local hl = \"Panel\" .. kind:gsub(\"^%l\", string.upper)\n  smelt.theme.set(hl, { bg = mix(bg, spec[1], 0.16) })\n  for _, tool in ipairs(spec[2]) do GROUP[tool] = hl end\nend\n\ntranscript.extend_renderer(\"panels\", function(next, block, ctx)\n  return L.panel(next(block, ctx), { hl = GROUP[block.name] or \"PanelOther\", padding = 1 })\nend, { part = \"tool\" })\n\ntranscript.extend_renderer(\"panels\", function(next, block, ctx)\n  return L.panel(next(block, ctx), { hl = \"PanelRead\", padding = 1 })\nend, { part = \"group\" })\n",
    "bundled": false
   },
   {
    "slug": "timeline",
    "title": "Timeline",
-   "category": "Transcripts",
+   "category": "Interface",
    "summary": "The transcript as a timeline: a rail down the left, a node on it for each message and tool.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/timeline.lua",
+   "code": "-- The transcript as a timeline: a rail down the left, a node on it for each message and tool.\nlocal transcript, L = smelt.transcript, smelt.layout\n-- The timeline node replaces the tool marker, not its label or timings.\ntranscript.set_renderer(function(block, ctx)\n  return transcript.render_part(\"tool_header_content\", block, ctx)\nend, { part = \"tool_header\" })\ntranscript.set_renderer(function(block, ctx)\n  return L.style(transcript.render_part(\"user_content\", block, ctx), { bold = true })\nend, { part = \"user\" })\nlocal STATUS = { ok = \"SmeltSuccess\", err = \"ErrorMsg\", denied = \"ErrorMsg\", confirm = \"SmeltAccent\" }\ntranscript.extend_renderer(\"timeline\", function(next, block, ctx)\n  local glyph, hl = \"○\", \"SmeltHeading\"\n  if block.kind == \"user\" then\n    glyph, hl = \"●\", \"SmeltAccent\"\n  elseif block.kind == \"tool\" then\n    glyph, hl = \"◆\", STATUS[block.status] or \"SmeltToolPending\"\n  elseif block.kind == \"group\" then\n    glyph, hl = \"◆\", \"SmeltSuccess\"\n  end\n  return L.row_prefix(next(block, ctx), {\n    first = { { text = \" \" .. glyph .. \" \", hl = hl, bold = true, selectable = false } },\n    rest = { { text = \" │ \", hl = \"Comment\", selectable = false } },\n  })\nend)\n",
    "bundled": false
   },
   {
    "slug": "bubbles",
    "title": "Bubbles",
-   "category": "Transcripts",
+   "category": "Interface",
    "summary": "The transcript as a messenger: your messages in blue bubbles on the right, smelt's answers in gray ones on the left, each as wide as its text.",
    "detail": "Everything else, tool calls included, shows as it always does.",
    "command": null,
    "source": "docs/shots/gallery/bubbles.lua",
+   "code": "-- The transcript as a messenger: your messages in blue bubbles on the right, smelt's answers in\n-- gray ones on the left, each as wide as its text. Everything else, tool calls included, shows as\n-- it always does.\nlocal transcript, L = smelt.transcript, smelt.layout\nlocal function mix(a, b, k)\n  return { a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k }\nend\nlocal bg, fg = smelt.theme.rgb(\"Normal\", \"bg\"), smelt.theme.rgb(\"Normal\", \"fg\")\nsmelt.theme.set(\"BubbleYou\", { fg = \"#ffffff\", bg = \"#2f72e8\" })\nsmelt.theme.set(\"BubbleSmelt\", { fg = fg, bg = mix(bg, fg, 0.13) })\n\n-- A bubble fits its text and leaves a margin on the far side, so long ones wrap short of the edge.\nlocal function bubble(body, hl, right)\n  local b = { L.panel(body, { hl = hl, padding = 1 }), fit = true, copy_owner = true }\n  local margin, gap = { L.empty(), cols = 8 }, { L.empty(), weight = 1 }\n  return L.hbox(right and { margin, gap, b } or { b, gap, margin })\nend\n\ntranscript.set_renderer(function(block, ctx)\n  local content = transcript.render_part(\"user_content\", block, ctx)\n  return bubble(L.style(content, { hl = \"BubbleYou\" }), \"BubbleYou\", true)\nend, { part = \"user\" })\n\ntranscript.extend_renderer(\"bubbles\", function(next, block, ctx)\n  return bubble(next(block, ctx), \"BubbleSmelt\", false)\nend, { part = \"assistant\" })\n",
    "bundled": false
   },
   {
    "slug": "lualine",
    "title": "Lualine",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "A lualine-style statusline with the mode, working directory, branch and changed-file counts.",
    "detail": "",
    "command": null,
    "source": "docs/shots/plugins/lualine.lua",
+   "code": "-- ~/.config/smelt/plugins/lualine.lua\nlocal A, B, C = { 232, 100, 26 }, { 58, 47, 39 }, { 30, 26, 21 }\nlocal FG, DARK = { 232, 223, 214 }, { 23, 20, 15 }\nlocal DIFF = {\n  { \"added\", \" \", { 143, 191, 106 } },\n  { \"modified\", \" \", { 230, 180, 80 } },\n  { \"removed\", \" \", { 239, 107, 91 } },\n}\nlocal branch, counts = \"\", {}\n\n-- Read the branch and count changed files after every tool the agent runs.\nlocal function refresh()\n  smelt.spawn(function()\n    local snap = smelt.git.diff()\n    branch, counts = snap and snap.branch or \"\", { added = 0, modified = 0, removed = 0 }\n    for _, f in ipairs(snap and snap.diff:files() or {}) do\n      local kind = (f.status == \"?\" or f.status == \"A\") and \"added\"\n        or f.status == \"D\" and \"removed\" or \"modified\"\n      counts[kind] = counts[kind] + 1\n    end\n    smelt.statusline:invalidate()\n  end)\nend\nsmelt.events.on(\"tool_end\", refresh)\nrefresh()\n\nlocal function text(items, s, bg, fg, bold)\n  table.insert(items, { text = s, style = { bg = bg, fg = fg, bold = bold } })\nend\n\nsmelt.statusline:clear()\nsmelt.statusline:add(\"line\", function()\n  local items = {}\n  local cwd = smelt.path.basename(smelt.os.cwd())\n  text(items, \" \" .. (smelt.signal.get(\"agent_mode\") or \"\") .. \" \", A, DARK, true)\n  text(items, \"\", B, A)\n  text(items, \"  \" .. cwd .. \" \", B, FG)\n  text(items, \"\", C, B)\n  text(items, \"  \" .. branch .. \" \", C, FG)\n  for _, d in ipairs(DIFF) do\n    local n = counts[d[1]] or 0\n    if n > 0 then text(items, d[2] .. n .. \" \", C, d[3]) end\n  end\n  return items\nend)\n",
    "bundled": false
   },
   {
    "slug": "glitch-spinner",
    "title": "Glitch spinner",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "A working indicator whose status words decode in from noise, flicker, then corrupt into the next.",
    "detail": "",
    "command": null,
    "source": "docs/shots/plugins/glitch.lua",
+   "code": "-- ~/.config/smelt/plugins/glitch.lua\nlocal fallback = smelt.prompt.top:builtin(\"indicator\")\n\n-- A glitching status word: each word decodes in from noise, holds with the odd\n-- flicker, then corrupts away into the next one. It stays white, with a pink and\n-- cyan fringe on the noise. When the turn is done the word \"done\" decodes in one\n-- last time and holds still, with no dot.\nlocal DONE = \"done\"\nlocal WORDS = { \"parsing\", \"linking\", \"patching\", \"resolving\", \"compiling\" }\nlocal WIDTH = 9\nlocal CYCLE_MS = 2600\nlocal DECODE_MS = 520\nlocal CORRUPT_MS = 440\nlocal FRAME_MS = 70\nlocal NOISE = { \"░\", \"▒\", \"▓\", \"█\", \"#\", \"%\", \"&\", \"@\", \"$\", \"/\", \"<\", \">\", \"=\", \"+\", \"*\", \"?\" }\n\nlocal function palette()\n  if smelt.theme.is_light() then\n    return {\n      text = { 40, 40, 45 },\n      dark = 60,\n      bright = 150,\n      magenta = { 200, 30, 120 },\n      cyan = { 0, 140, 170 },\n    }\n  end\n  return {\n    text = { 240, 240, 245 },\n    dark = 170,\n    bright = 255,\n    magenta = { 240, 70, 165 },\n    cyan = { 40, 215, 235 },\n  }\nend\n\n-- Repeatable noise in 0..1, so a frame looks the same however often it repaints.\nlocal function noise(a, b)\n  local x = math.sin(a * 12.9898 + b * 78.233) * 43758.5453\n  return x - math.floor(x)\nend\n\nlocal function working()\n  local state = smelt.signal.get(\"work_state\")\n  return state == \"working\" or state == \"retrying\" or state == \"busy\"\nend\n\n-- Noise is mostly a random gray; now and then it fringes pink or cyan.\nlocal function static(colors, a, b)\n  local pick = noise(a * 3, b + 13)\n  if pick < 0.12 then return colors.magenta end\n  if pick < 0.24 then return colors.cyan end\n  local level = math.floor(colors.dark + (colors.bright - colors.dark) * noise(a, b + 17))\n  return { level, level, level }\nend\n\n-- One frame of `word`: each letter is noise until it decodes in. While `live`,\n-- the word also flickers, tears, and corrupts away at the end of the cycle.\nlocal function render(colors, word, width, phase, round, live)\n  local frame = math.floor(smelt.time.now_ms() / FRAME_MS)\n\n  -- Now and then the whole word tears into a magenta and cyan split.\n  local torn = live and phase > DECODE_MS and noise(frame, round + 3) > 0.96\n  -- A single letter flickers while the word holds.\n  local flicker = live and phase > DECODE_MS and noise(frame, round + 7) > 0.9\n    and math.floor(noise(frame, round + 11) * #word) + 1\n\n  local runs = {}\n  for i = 1, width do\n    local letter = word:sub(i, i)\n    local color = colors.text\n    local garbled = false\n    if phase < DECODE_MS * 0.9 * (i / #word) then\n      garbled = true\n    elseif live and phase > CYCLE_MS - CORRUPT_MS then\n      garbled = noise(i, round) < (phase - (CYCLE_MS - CORRUPT_MS)) / CORRUPT_MS\n    elseif flicker == i then\n      garbled = true\n    end\n    if letter == \"\" then\n      letter = \" \"\n    elseif garbled then\n      letter = NOISE[math.floor(noise(i + frame, round) * #NOISE) + 1]\n      color = static(colors, i, frame)\n    elseif torn then\n      color = noise(i, round) < 0.5 and colors.magenta or colors.cyan\n    end\n    runs[#runs + 1] = { text = letter, style = { fg = color, bold = true } }\n  end\n  return { { runs = runs, priority = 1 } }\nend\n\nlocal done_at\nsmelt.signal.subscribe(\"work_state\", function(state)\n  done_at = state == \"done\" and smelt.time.now_ms() or nil\nend)\n\n-- Each frame asks for the next one, until \"done\" has decoded.\nlocal function indicator(ctx)\n  if smelt.signal.get(\"work_state\") == \"done\" and not smelt.signal.get(\"auto_continue_status\") then\n    local phase = done_at and smelt.time.now_ms() - done_at or DECODE_MS\n    if phase < DECODE_MS then ctx.invalidate_after(FRAME_MS) end\n    return render(palette(), DONE, #DONE, phase, 0, false)\n  end\n  if not working() then return fallback.render(ctx) end\n  ctx.invalidate_after(FRAME_MS)\n  local now = smelt.time.now_ms()\n  local round = math.floor(now / CYCLE_MS)\n  return render(palette(), WORDS[round % #WORDS + 1], WIDTH, now % CYCLE_MS, round, true)\nend\nsmelt.prompt.top:add(\"indicator\", { render = indicator, signals = fallback.signals })\n",
    "bundled": false
   },
   {
    "slug": "pills",
    "title": "Pills",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "A statusline of rounded pills: the mode, the project, the model and the time.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/pills.lua",
+   "code": "-- A statusline of rounded pills: the mode, the project, the model and the time.\nlocal BAR = { 30, 30, 46 }\nlocal COLORS = { { 245, 194, 231 }, { 137, 180, 250 }, { 166, 227, 161 }, { 249, 226, 175 } }\nlocal function pill(text, color, right)\n  return { runs = {\n    { text = \"\\u{e0b6}\", style = { fg = color } },\n    { text = \" \" .. text .. \" \", style = { fg = BAR, bg = color, bold = true } },\n    { text = \"\\u{e0b4}\", style = { fg = color } },\n  }, align_right = right }\nend\nsmelt.statusline:clear()\nsmelt.statusline:add(\"pills\", function()\n  return {\n    pill(smelt.signal.get(\"agent_mode\") or \"read\", COLORS[1]),\n    pill(smelt.path.basename(smelt.os.cwd()), COLORS[2]),\n    pill(((smelt.signal.get(\"model\") or \"\"):gsub(\"^.*/\", \"\")), COLORS[3]),\n    pill(os.date(\"%H:%M\"), COLORS[4], true),\n  }\nend)\nsmelt.timer.every(1000, function() smelt.statusline:invalidate() end)\n",
    "bundled": false
   },
   {
    "slug": "airline",
    "title": "Airline",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "A vim-airline statusline: powerline segments whose mode block changes color with what smelt is doing (blue at rest, orange at work, green when done), the project and branch beside it, and the model, context and time on the right.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/airline.lua",
+   "code": "-- A vim-airline statusline: powerline segments whose mode block changes color with what smelt is\n-- doing (blue at rest, orange at work, green when done), the project and branch beside it, and the\n-- model, context and time on the right.\nlocal STATE = {\n  working = { \"WORKING\", { 250, 150, 70 } },\n  busy = { \"WORKING\", { 250, 150, 70 } },\n  done = { \"DONE\", { 140, 210, 110 } },\n}\nlocal REST = { \"READY\", { 110, 160, 250 } }\nlocal MID, LOW, FG, DARK = { 70, 72, 90 }, { 40, 41, 52 }, { 220, 222, 235 }, { 22, 22, 30 }\nlocal branch = \"\"\nlocal function refresh()\n  smelt.spawn(function()\n    local snap = smelt.git.diff()\n    branch = snap and snap.branch or \"\"\n    smelt.statusline:invalidate()\n  end)\nend\nrefresh()\n\n-- Segments left to right, each a color and its text; an arrow leads from one into the next.\nlocal function segments(list, right)\n  local runs = {}\n  for i, seg in ipairs(list) do\n    local nxt = list[i + 1]\n    if right then\n      runs[#runs + 1] = { text = \"\\u{e0b2}\", style = { fg = seg[1], bg = (list[i - 1] or { nil })[1] } }\n    end\n    runs[#runs + 1] = { text = \" \" .. seg[2] .. \" \", style = { fg = seg[3] or FG, bg = seg[1], bold = seg[4] } }\n    if not right then\n      runs[#runs + 1] = { text = \"\\u{e0b0}\", style = { fg = seg[1], bg = nxt and nxt[1] } }\n    end\n  end\n  return { runs = runs, align_right = right }\nend\n\nsmelt.statusline:clear()\nsmelt.statusline:configure({ bg = \"Normal\" })\nsmelt.statusline:add(\"airline\", function()\n  local mode = STATE[smelt.signal.get(\"work_state\")] or REST\n  local used, window = smelt.session.context_tokens() or 0, (smelt.session.status().context or {}).window or 1\n  local model = (smelt.signal.get(\"model\") or \"\"):gsub(\"^.*/\", \"\")\n  return {\n    segments({\n      { mode[2], mode[1], DARK, true },\n      { MID, \" \" .. (branch ~= \"\" and branch or \"main\") },\n      { LOW, smelt.path.basename(smelt.os.cwd()) },\n    }),\n    segments({\n      { LOW, model },\n      { MID, string.format(\"%d%%\", math.floor(used / window * 100)) },\n      { mode[2], os.date(\"%H:%M\"), DARK, true },\n    }, true),\n  }\nend)\nsmelt.signal.subscribe({ \"work_state\", \"model\", \"tokens_used\" }, function() smelt.statusline:invalidate() end)\nsmelt.events.on(\"tool_end\", refresh)\n",
    "bundled": false
   },
   {
    "slug": "marquee",
    "title": "Marquee",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "The headerline as a marquee: the project, the time and a word from smelt scrolling past.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/marquee.lua",
+   "code": "-- The headerline as a marquee: the project, the time and a word from smelt scrolling past.\nlocal t = 0\nsmelt.headerline:add(\"marquee\", function(ctx)\n  local width = ctx.width\n  local msg = \"   ◆ now showing: acme-app   ◆ \" .. os.date(\"%H:%M\") .. \"   ◆ smelt, yours to change   \"\n  local chars = {}\n  for _, c in utf8.codes(msg) do chars[#chars + 1] = utf8.char(c) end\n  local out = {}\n  for i = 1, width do out[i] = chars[(t + i - 1) % #chars + 1] end\n  local text = table.concat(out)\n  return { text = text, truncatable = true, style = { fg = { 255, 210, 90 }, bg = { 60, 20, 70 }, bold = true } }\nend)\nsmelt.timer.every(90, function()\n  t = t + 1\n  smelt.headerline:invalidate()\nend)\n",
    "bundled": false
   },
   {
    "slug": "filled-prompt",
    "title": "Filled prompt",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "The prompt's three rows on one band of background, in the color of your sent messages, instead of two rules around it.",
    "detail": "No spinner: just the model and tokens on the right.",
    "command": null,
    "source": "docs/shots/gallery/filled-prompt.lua",
+   "code": "-- The prompt's three rows on one band of background, in the color of your sent messages, instead\n-- of two rules around it. No spinner: just the model and tokens on the right.\nlocal prompt = smelt.prompt\nfor _, win in ipairs({ prompt.top.win, prompt.win, prompt.bottom.win }) do\n  win:configure({ style = \"SmeltUserBg\", pad_left = 1, pad_right = 1 })\nend\nfor _, bar in ipairs({ prompt.top, prompt.bottom }) do\n  bar:configure({ layout = \"strip\" })\nend\nfor _, name in ipairs({ \"pause\", \"indicator\", \"elapsed\", \"retry\" }) do prompt.top:remove(name) end\n",
    "bundled": false
   },
   {
    "slug": "shell-prompt",
    "title": "Shell prompt",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "A shell's prompt: one row with a `❯` that turns yellow while smelt works and green when it is done, no rules around it.",
    "detail": "What the rules showed moves into the statusline.",
    "command": null,
    "source": "docs/shots/gallery/shell-prompt.lua",
+   "code": "-- A shell's prompt: one row with a `❯` that turns yellow while smelt works and green when it is\n-- done, no rules around it. What the rules showed moves into the statusline.\nlocal prompt = smelt.prompt\nprompt.top:configure({ visible = false })\nprompt.bottom:configure({ visible = false })\n\nlocal COLORS = { working = { 240, 200, 80 }, busy = { 240, 200, 80 }, done = { 120, 220, 140 } }\nlocal function caret()\n  local color = COLORS[smelt.signal.get(\"work_state\")] or { 130, 150, 255 }\n  prompt.win:configure({ pad_left = 2, prefix = { first = \"❯ \", style = { fg = color, bold = true } } })\nend\ncaret()\nsmelt.signal.subscribe(\"work_state\", caret)\n\nlocal indicator = prompt.top:builtin(\"indicator\")\nsmelt.statusline:remove(\"cursor\")\nsmelt.statusline:add(\"indicator\", {\n  render = function(ctx)\n    local items = indicator.render(ctx) or {}\n    for _, item in ipairs(items) do item.align_right = true end\n    return items\n  end,\n  signals = indicator.signals,\n})\nsmelt.statusline:add(\"model\", prompt.top:builtin(\"model\"))\n",
    "bundled": false
   },
   {
    "slug": "toasts",
    "title": "Toasts",
-   "category": "Bars",
+   "category": "Interface",
    "summary": "Notifications of its own: one quiet line at the top right for every tool smelt runs and when a turn ends.",
    "detail": "It slides in, gets a tick when the tool is done, and slides away a few seconds later.",
    "command": null,
    "source": "docs/shots/gallery/toasts.lua",
+   "code": "-- Notifications of its own: one quiet line at the top right for every tool smelt runs and when a\n-- turn ends. It slides in, gets a tick when the tool is done, and slides away a few seconds later.\nlocal LIFE, SLIDE = 3500, 200\nlocal CARD, TEXT, DIM = { 34, 35, 44 }, { 225, 225, 232 }, { 130, 130, 148 }\nlocal toasts, running, paint = {}, {}, nil\n\nlocal function push(t)\n  t.born = smelt.time.monotonic_ms()\n  toasts[#toasts + 1] = t\n  paint:invalidate()\n  return t\nend\n\nsmelt.events.on(\"tool_start\", function(e)\n  local args = e.args or {}\n  local what = args.path or args.file_path or args.command or args.pattern or \"\"\n  what = what:gsub(\"^\" .. smelt.os.cwd():gsub(\"%p\", \"%%%0\") .. \"/\", \"\")\n  running[e.tool] = push({ title = e.tool, detail = what, mark = \"·\" })\nend)\nsmelt.events.on(\"tool_end\", function(e)\n  local t = running[e.tool]\n  if not t then return end\n  running[e.tool] = nil\n  t.mark, t.born = e.is_error and \"✗\" or \"✓\", smelt.time.monotonic_ms()\n  paint:invalidate()\nend)\nsmelt.events.on(\"turn_end\", function()\n  push({ title = \"done\", detail = \"your turn\", mark = \"●\" })\nend)\n\n-- How far a toast has slid in, from 0 to 1, easing at both ends of its life.\nlocal function shown(age)\n  local k = math.max(0, math.min(age / SLIDE, 1, (LIFE - age) / SLIDE))\n  return 1 - (1 - k) ^ 3\nend\n\nlocal MARKS = { [\"✓\"] = { 120, 210, 140 }, [\"✗\"] = { 240, 100, 100 }, [\"●\"] = { 130, 150, 255 } }\n\npaint = smelt.paint.frame(function(s)\n  local now, live = smelt.time.monotonic_ms(), {}\n  for _, t in ipairs(toasts) do\n    if now - t.born < LIFE then live[#live + 1] = t end\n  end\n  toasts = live\n  local y = 1\n  for i = #toasts, math.max(1, #toasts - 4), -1 do\n    local t = toasts[i]\n    local text = \" \" .. t.mark .. \" \" .. t.title .. \"  \" .. smelt.text.truncate_cells(t.detail, 22) .. \" \"\n    local w = smelt.text.width(text)\n    local x = s:width() - 1 - math.floor((w + 1) * shown(now - t.born))\n    local col = s:put_str(x, y, \" \" .. t.mark .. \" \", { fg = MARKS[t.mark] or DIM, bg = CARD, bold = true })\n    col = s:put_str(col, y, t.title, { fg = TEXT, bg = CARD })\n    s:put_str(col, y, \"  \" .. smelt.text.truncate_cells(t.detail, 22) .. \" \", { fg = DIM, bg = CARD })\n    y = y + 2\n  end\n  if #toasts > 0 then paint:invalidate_after(16) end\nend, { name = \"toasts\", order = 50 })\n",
    "bundled": false
   },
   {
    "slug": "c64",
    "title": "Commodore 64",
-   "category": "Layouts",
+   "category": "Interface",
    "summary": "A Commodore 64: light blue on blue inside a light blue border, BASIC up top, READY.",
    "detail": "below.",
    "command": null,
    "source": "docs/shots/gallery/c64.lua",
+   "code": "-- A Commodore 64: light blue on blue inside a light blue border, BASIC up top, READY. below.\nlocal BLUE, LIGHT = { 64, 49, 141 }, { 134, 122, 222 }\nlocal spec = smelt.theme.spec(\"base16\")\nfor _, s in pairs(spec.groups) do\n  if type(s) == \"table\" then\n    if s.fg then s.fg = LIGHT end\n    if s.bg then s.bg = { 82, 68, 170 } end\n  end\nend\nspec.groups.Normal = { fg = LIGHT, bg = BLUE }\nspec.groups.SmeltStatusBg = { bg = BLUE }\nsmelt.theme.apply(spec)\n\nlocal ui, compose = smelt.ui.layout, require(\"smelt.layout\").compose\nlocal function edge() return smelt.paint.register(function(s) s:fill(0, 0, s:width(), s:height(), \" \", { bg = LIGHT }) end) end\nlocal top, left, right, bottom = edge(), edge(), edge(), edge()\nui.set(function(state)\n  local inner = setmetatable({ term_w = state.term_w - 6, term_h = state.term_h - 2 }, { __index = state })\n  return ui.vbox({\n    { ui.leaf(top), height = 1 },\n    { ui.hbox({ { ui.leaf(left), width = 3 }, { compose(inner), width = \"fill\" }, { ui.leaf(right), width = 3 } }), height = \"fill\" },\n    { ui.leaf(bottom), height = 1 },\n  })\nend)\n\nsmelt.headerline:add(\"c64\", function(ctx)\n  local title = \"**** SMELT 64 BASIC V2 ****\"\n  return { text = (\" \"):rep(math.max(0, (ctx.width - #title) // 2)) .. title }\nend)\nlocal on = true\nsmelt.statusline:clear()\nsmelt.statusline:add(\"ready\", function()\n  return {\n    { text = \"READY. \" .. (on and \"█\" or \" \"), style = { fg = LIGHT } },\n    { text = (smelt.signal.get(\"agent_mode\") or \"read\") .. \" \", style = { fg = LIGHT }, align_right = true },\n  }\nend)\nsmelt.timer.every(500, function()\n  on = not on\n  smelt.statusline:invalidate()\nend)\n",
    "bundled": false
   },
   {
    "slug": "win95",
    "title": "Windows 95",
-   "category": "Layouts",
+   "category": "Interface",
    "summary": "Windows 95: grey everywhere, a blue title bar with a working close button, and a taskbar with Start.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/win95.lua",
+   "code": "-- Windows 95: grey everywhere, a blue title bar with a working close button, and a taskbar with Start.\nlocal SILVER, NAVY, WHITE, BLACK = { 192, 192, 192 }, { 0, 0, 128 }, { 255, 255, 255 }, { 0, 0, 0 }\nlocal spec = smelt.theme.spec(\"github\")\nspec.groups.Normal = { fg = BLACK, bg = SILVER }\nspec.groups.SmeltUserBg = { bg = WHITE }\nspec.groups.SmeltCodeBlockBg = { bg = WHITE }\nspec.groups.SmeltStatusBg = { bg = SILVER }\nsmelt.theme.apply(spec)\n\nsmelt.headerline:set_view(function()\n  local layout = smelt.ui.layout\n  local function region(text, style)\n    local buf = smelt.buf.new()\n    buf:lines({ text })\n    return smelt.win.new(buf, { surface = \"inert\", scrollbar = false, wrap = false, style = style })\n  end\n  local title = region(\" ▣ \" .. smelt.path.basename(smelt.os.cwd()) .. \" - smelt\", { fg = WHITE, bg = NAVY, bold = true })\n  local buttons = region(\"[_][□]\", { fg = BLACK, bg = SILVER, bold = true })\n  local close = region(\"[×]\", { fg = BLACK, bg = SILVER, bold = true })\n  close:on(\"press\", function(event)\n    if event.button == \"left\" then smelt.quit() end\n  end)\n  return layout.hbox({\n    { layout.leaf(title), width = \"fill\" },\n    { layout.leaf(buttons), width = \"fit\" },\n    { layout.leaf(close), width = \"fit\" },\n  })\nend)\nsmelt.statusline:clear()\nsmelt.statusline:add(\"taskbar\", function()\n  return {\n    { text = \" ⊞ Start \", style = { fg = BLACK, bg = { 223, 223, 223 }, bold = true } },\n    { text = \" ▣ smelt \", style = { fg = BLACK, bg = { 210, 210, 210 } } },\n    { text = \" \" .. (smelt.signal.get(\"agent_mode\") or \"read\") .. \" \", style = { fg = BLACK, bg = { 223, 223, 223 } }, align_right = true },\n    { text = \" \" .. os.date(\"%H:%M\") .. \" \", style = { fg = BLACK, bg = { 223, 223, 223 } }, align_right = true },\n  }\nend)\nsmelt.timer.every(1000, function() smelt.statusline:invalidate() end)\n",
+   "bundled": false
+  },
+  {
+   "slug": "crates",
+   "title": "Crate lookup",
+   "category": "Tools and hooks",
+   "summary": "A new tool for the agent: the latest version, downloads and description of a crate, from crates.io.",
+   "detail": "",
+   "command": null,
+   "source": "docs/shots/plugins/crates.lua",
+   "code": "-- ~/.config/smelt/plugins/crates.lua\nsmelt.tools.register({\n  name = \"crate_info\",\n  description = \"Latest version and downloads of a crate on crates.io.\",\n  parameters = {\n    type = \"object\",\n    properties = { name = { type = \"string\" } },\n    required = { \"name\" },\n  },\n  execute = function(args)\n    local url = \"https://crates.io/api/v1/crates/\" .. args.name\n    local headers = { [\"user-agent\"] = \"smelt\" }\n    local res, err = smelt.http.get(url, { headers = headers })\n    if not res or res.status ~= 200 then\n      return { content = err or \"crate not found\", is_error = true }\n    end\n    local c = smelt.json.decode(res.body).crate\n    return (\"%s %s, %d downloads: %s\"):format(\n      c.name, c.max_stable_version, c.downloads, c.description)\n  end,\n})\n",
+   "bundled": false
+  },
+  {
+   "slug": "todo",
+   "title": "Plan",
+   "category": "Tools and hooks",
+   "summary": "A plan the agent keeps: a `todo` tool it calls with its steps, drawn in the transcript as a checklist that ticks off as it works, with the step in progress lit up.",
+   "detail": "",
+   "command": null,
+   "source": "docs/shots/gallery/todo.lua",
+   "code": "-- A plan the agent keeps: a `todo` tool it calls with its steps, drawn in the transcript as a\n-- checklist that ticks off as it works, with the step in progress lit up.\nlocal L = smelt.layout\nlocal MARKS = {\n  done = { \"✔\", \"TodoDone\" },\n  active = { \"▶\", \"TodoActive\" },\n  todo = { \"○\", \"TodoWaiting\" },\n}\nsmelt.theme.set(\"TodoDone\", { fg = { 120, 210, 140 } })\nsmelt.theme.set(\"TodoActive\", { fg = { 250, 190, 90 }, bold = true })\nsmelt.theme.set(\"TodoWaiting\", { fg = { 130, 130, 148 } })\n\nsmelt.tools.register({\n  name = \"todo\",\n  description = \"Show the user your plan as a checklist. Call it again with new statuses as you go.\",\n  parameters = {\n    type = \"object\",\n    properties = {\n      items = {\n        type = \"array\",\n        items = {\n          type = \"object\",\n          properties = {\n            text = { type = \"string\" },\n            status = { type = \"string\", enum = { \"todo\", \"active\", \"done\" } },\n          },\n          required = { \"text\", \"status\" },\n        },\n      },\n    },\n    required = { \"items\" },\n  },\n  summary = function(args)\n    local done = 0\n    for _, item in ipairs(args.items or {}) do\n      if item.status == \"done\" then done = done + 1 end\n    end\n    return string.format(\"%d of %d done\", done, #(args.items or {}))\n  end,\n  execute = function() return \"ok\" end,\n})\n\nsmelt.transcript.register_tool(\"todo\", {\n  body = function(tool)\n    local rows = {}\n    for _, item in ipairs(tool.args.items or {}) do\n      local mark = MARKS[item.status] or MARKS.todo\n      rows[#rows + 1] = L.line({\n        { text = \"  \" .. mark[1] .. \" \", hl = mark[2], bold = true, selectable = false },\n        {\n          text = item.text,\n          hl = item.status == \"todo\" and \"TodoWaiting\" or nil,\n          dim = item.status == \"done\",\n          bold = item.status == \"active\",\n        },\n      })\n    end\n    return L.vbox(rows)\n  end,\n})\n",
+   "bundled": false
+  },
+  {
+   "slug": "chart",
+   "title": "Chart",
+   "category": "Tools and hooks",
+   "summary": "A `chart` tool: the agent passes labeled numbers and the transcript draws them as a bar chart, each bar in its own color, measured to an eighth of a cell.",
+   "detail": "",
+   "command": null,
+   "source": "docs/shots/gallery/chart.lua",
+   "code": "-- A `chart` tool: the agent passes labeled numbers and the transcript draws them as a bar chart,\n-- each bar in its own color, measured to an eighth of a cell.\nlocal L = smelt.layout\nlocal EIGHTHS = { \"\", \"▏\", \"▎\", \"▍\", \"▌\", \"▋\", \"▊\", \"▉\" }\nlocal COLORS = {}\nfor i, c in ipairs({ { 110, 160, 250 }, { 250, 150, 70 }, { 140, 210, 110 }, { 200, 130, 250 }, { 240, 110, 130 } }) do\n  COLORS[i] = \"ChartBar\" .. i\n  smelt.theme.set(COLORS[i], { fg = c })\nend\nlocal WIDTH = 30\n\nsmelt.tools.register({\n  name = \"chart\",\n  description = \"Show the user numbers as a bar chart.\",\n  parameters = {\n    type = \"object\",\n    properties = {\n      title = { type = \"string\" },\n      bars = {\n        type = \"array\",\n        items = {\n          type = \"object\",\n          properties = { label = { type = \"string\" }, value = { type = \"number\" } },\n          required = { \"label\", \"value\" },\n        },\n      },\n    },\n    required = { \"bars\" },\n  },\n  summary = function(args) return args.title or \"chart\" end,\n  execute = function() return \"shown\" end,\n})\n\nsmelt.transcript.register_tool(\"chart\", {\n  body = function(tool)\n    local bars, top, pad = tool.args.bars or {}, 0, 0\n    for _, bar in ipairs(bars) do\n      top = math.max(top, bar.value or 0)\n      pad = math.max(pad, smelt.text.width(bar.label or \"\"))\n    end\n    local rows = {}\n    for i, bar in ipairs(bars) do\n      local eighths = top > 0 and math.floor((bar.value or 0) / top * WIDTH * 8 + 0.5) or 0\n      local fill = (\"█\"):rep(eighths // 8) .. EIGHTHS[eighths % 8 + 1]\n      rows[#rows + 1] = L.line({\n        { text = \"  \" .. smelt.text.fit(bar.label or \"\", pad) .. \"  \", hl = \"Comment\" },\n        { text = fill, hl = COLORS[(i - 1) % #COLORS + 1] },\n        { text = \" \" .. tostring(bar.value), bold = true },\n      })\n    end\n    return L.vbox(rows)\n  end,\n})\n",
+   "bundled": false
+  },
+  {
+   "slug": "autoformat",
+   "title": "Auto-format",
+   "category": "Tools and hooks",
+   "summary": "Formats every file the agent edits, the moment the edit lands: a hook on finished tool calls runs the project's formatter on the file and says so.",
+   "detail": "",
+   "command": null,
+   "source": "docs/shots/gallery/autoformat.lua",
+   "code": "-- Formats every file the agent edits, the moment the edit lands: a hook on finished tool calls runs\n-- the project's formatter on the file and says so.\nlocal FORMATTERS = {\n  rs = { \"rustfmt\", { \"--edition\", \"2021\" } },\n  py = { \"ruff\", { \"format\" } },\n  go = { \"gofmt\", { \"-w\" } },\n  ts = { \"prettier\", { \"--write\" } },\n  lua = { \"stylua\", {} },\n}\nlocal pending = {}\n\nsmelt.events.on(\"tool_start\", function(e)\n  if e.tool == \"edit_file\" or e.tool == \"write_file\" then\n    pending[#pending + 1] = e.args and (e.args.file_path or e.args.path)\n  end\nend)\n\nsmelt.events.on(\"tool_end\", function(e)\n  if e.tool ~= \"edit_file\" and e.tool ~= \"write_file\" then return end\n  local path = table.remove(pending, 1)\n  local fmt = path and FORMATTERS[path:match(\"%.(%w+)$\") or \"\"]\n  if not fmt or e.is_error then return end\n  smelt.spawn(function()\n    local args = { table.unpack(fmt[2]) }\n    args[#args + 1] = path\n    local res = smelt.process.run(fmt[1], args)\n    local name = smelt.path.display(path)\n    if res and res.exit_code == 0 then\n      smelt.notify.info(fmt[1] .. \" formatted \" .. name)\n    else\n      smelt.notify.warn(fmt[1] .. \" could not format \" .. name)\n    end\n  end)\nend)\n",
+   "bundled": false
+  },
+  {
+   "slug": "whichkey",
+   "title": "Which-key",
+   "category": "Tools and hooks",
+   "summary": "Ctrl+space in the prompt opens a popup of what the next key does; press one to run it, or Esc to close.",
+   "detail": "The keys are a table you can fill with your own.",
+   "command": null,
+   "source": "docs/shots/gallery/whichkey.lua",
+   "code": "-- Which-key: ctrl+space in the prompt opens a popup of what the next key does; press one to run it,\n-- or Esc to close. The keys are a table you can fill with your own.\nlocal KEYS = {\n  { \"n\", \"new session\", \"new\" },\n  { \"c\", \"compact the conversation\", \"compact\" },\n  { \"m\", \"switch model\", \"model\" },\n  { \"t\", \"pick a theme\", \"theme\" },\n  { \"r\", \"resume a session\", \"resume\" },\n  { \"h\", \"help\", \"help\" },\n}\nlocal ui\n\nlocal function close()\n  if not ui then return end\n  ui.paint:remove()\n  ui.win:close()\n  ui = nil\nend\n\nlocal function draw(s)\n  for i, k in ipairs(KEYS) do\n    local y = i - 1\n    s:put_str(0, y, \" \" .. k[1] .. \" \", { fg = { 20, 20, 28 }, bg = { 130, 150, 255 }, bold = true })\n    s:put_str(4, y, \"→\", { fg = { 110, 110, 125 } })\n    s:put_str(6, y, k[2], { fg = { 220, 220, 230 } })\n  end\nend\n\nlocal function open()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(draw)\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"whichkey\", title = \" ctrl+space \", anchor = \"screen_at\", corner = \"se\", row = 4, col = 2,\n    width = 34, height = #KEYS + 2, modal = false,\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { 32, #KEYS } }), height = \"fit\" },\n    }),\n  })\n  for _, key in ipairs({ \"<Esc>\", \"q\", \"<C-c>\" }) do ui.win:key(key, close) end\n  for _, k in ipairs(KEYS) do\n    ui.win:key(k[1], function()\n      close()\n      smelt.cmd.run(k[3])\n    end)\n  end\n  ui.win:focus()\nend\n\nsmelt.prompt.win:key(\"<C-Space>\", function()\n  if ui then close() else open() end\nend)\n",
+   "bundled": false
+  },
+  {
+   "slug": "queue-chips",
+   "title": "Queue chips",
+   "category": "Tools and hooks",
+   "summary": "Messages you send while smelt is working wait above the prompt as numbered chips, in the order they will go, instead of rows of gray text.",
+   "detail": "",
+   "command": null,
+   "source": "docs/shots/gallery/queue-chips.lua",
+   "code": "-- Messages you send while smelt is working wait above the prompt as numbered chips, in the order\n-- they will go, instead of rows of gray text.\nlocal COLORS = { { 130, 150, 255 }, { 250, 160, 90 }, { 140, 210, 110 }, { 200, 130, 250 } }\nlocal queue = smelt.prompt.queue\n\nqueue:add(\"queued\", function(ctx)\n  local queued = smelt.prompt.queued_rows()\n  if #queued == 0 then return nil end\n  local runs, room = {}, ctx.width\n  for i, row in ipairs(queued) do\n    local color = COLORS[(i - 1) % #COLORS + 1]\n    local text = (row.text or \"\"):gsub(\"%s+\", \" \")\n    text = smelt.text.truncate_cells(text, math.min(28, room - 8))\n    local chip = {\n      { text = \" \" .. i .. \" \", style = { fg = { 18, 18, 26 }, bg = color, bold = true } },\n      { text = \" \" .. text .. \" \", style = { fg = color, bg = { 36, 37, 48 } } },\n      { text = \" \", style = {} },\n    }\n    local w = smelt.text.width(text) + 6\n    if w > room then break end\n    room = room - w\n    for _, r in ipairs(chip) do runs[#runs + 1] = r end\n  end\n  return { runs = runs, row = 1 }\nend)\n",
    "bundled": false
   },
   {
    "slug": "weather",
    "title": "Weather",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "/weather <rain|snow|autumn|spring|off>: weather over the conversation that knows where the text is.",
    "detail": "Rain splashes on words, snow piles up on them, leaves and petals land on them for a while. It eases in, and when you turn it off it eases out and what lies on the text melts away.",
    "command": "/weather",
    "source": "docs/shots/gallery/weather.lua",
+   "code": "-- /weather <rain|snow|autumn|spring|off>: weather over the conversation that knows where the text\n-- is. Rain splashes on words, snow piles up on them, leaves and petals land on them for a while.\n-- It eases in, and when you turn it off it eases out and what lies on the text melts away.\nlocal fx = require(\"smelt.fx\")\n\nlocal KINDS = {\n  rain = {\n    rate = 1.6, speed = { 22, 30 }, sway = 0, glyphs = { \"│\", \"╎\" },\n    colors = { { 110, 150, 240 }, { 80, 115, 200 } }, land = \"splash\", stick = 0.15,\n  },\n  snow = {\n    rate = 1 / 1.8, speed = { 3, 6 }, sway = 0.6, glyphs = { \"·\", \"*\" },\n    colors = { { 190, 200, 230 }, { 240, 245, 255 } }, land = \"pile\", stick = 0.06,\n  },\n  autumn = {\n    rate = 1 / 7, speed = { 1.6, 3 }, sway = 1.8, glyphs = { \"❦\", \"❧\" },\n    colors = { { 214, 110, 40 }, { 190, 70, 40 }, { 226, 160, 60 }, { 160, 100, 50 } }, land = \"rest\", stick = 0.05,\n  },\n  spring = {\n    rate = 1 / 6, speed = { 1.2, 2.4 }, sway = 1.4, glyphs = { \"✿\", \"❀\", \"·\" },\n    colors = { { 255, 130, 180 }, { 250, 100, 160 }, { 255, 150, 205 } }, land = \"rest\", stick = 0.05,\n  },\n}\nlocal SNOW = { 240, 245, 255 }\nlocal PILE = { \"▁\", \"▂\", \"▃\" }\n-- A light dusting is faint; deeper snow is brighter.\nlocal DEPTH = { 0.45, 0.75, 1 }\n-- Seconds a leaf or petal rests on a word, and a splash shows. Each kind's `stick` is the chance it\n-- lands on a word it meets; otherwise it falls on behind the text.\nlocal REST, SPLASH = 7, 0.15\n\n-- The weather falling, how strong it is (eases toward `target`), what fell, what lies on the text\n-- by block id and \"row:x\" of the glyph under it, and splashes in screen cells.\nlocal kind, level, target, seed = nil, 0, 0, false\nlocal drops, lying, splashes, last, paint = {}, {}, {}, nil, nil\n\nlocal function pick(list) return list[math.random(#list)] end\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local dt = math.min(0.1, last and now - last or 0)\n  last = now\n  if not kind then return end\n  level = level + (target - level) * math.min(1, dt * 1.2)\n  if target == 0 and level < 0.02 and #drops == 0 and next(lying) == nil and #splashes == 0 then\n    kind, level = nil, 0\n    return\n  end\n  paint:invalidate_after(kind.land == \"splash\" and 33 or 66)\n  local view = smelt.transcript.win:rect()\n  if not view then return end\n\n  local at, by_id = {}, {}\n  for _, b in ipairs(fx.blocks()) do\n    by_id[b.block_id] = b\n    for y = b.rect.y, b.rect.y + b.rect.height - 1 do at[y] = b end\n  end\n  --- The block whose text is at `(x, y)`, and the glyph's row in it, or nil off the text.\n  local function text(x, y)\n    local b = at[y]\n    if not b or x < b.rect.x or x >= b.rect.x + b.rect.width then return nil end\n    local c = s:get(x, y)\n    if c.ch == \" \" or c.ch == \"\" then return nil end\n    return b, b.top + y - b.rect.y\n  end\n  local function empty(x, y)\n    local c = fx.inside(view, x, y) and s:get(x, y)\n    return c and c.ch == \" \"\n  end\n  --- Where something lying at `key` in block `b` shows on screen, or nil once scrolled off.\n  local function spot(b, key)\n    local row, x = key:match(\"(%d+):(%d+)\")\n    local y = b.rect.y + tonumber(row) - b.top\n    if y < b.rect.y or y >= b.rect.y + b.rect.height then return nil end\n    return tonumber(x), y\n  end\n\n  -- What lies on a glyph that went, or that something now covers, falls again; leaves and petals\n  -- blow off after a while, and once the weather stops snow melts a layer at a time.\n  for id, pile in pairs(lying) do\n    local b = by_id[id]\n    if not b then pile = {} end\n    for key, l in pairs(pile) do\n      local x, y = spot(b, key)\n      if x and (not text(x, y) or not empty(x, y - 1)) then\n        pile[key] = nil\n        drops[#drops + 1] = { x = x + 0.5, y = y - 1, v = kind.speed[1], p = math.random() * 6, g = l.g, c = l.c }\n      elseif l.until_s and now > l.until_s then\n        pile[key] = nil\n      elseif target == 0 and math.random() < dt * 0.8 then\n        l.n = l.n - 1\n        if l.n <= 0 then pile[key] = nil end\n      end\n    end\n    if next(pile) == nil then lying[id] = nil end\n  end\n\n  -- Weather that starts is already falling all the way down, at the rate it will keep.\n  local fresh = {}\n  if seed then\n    seed = false\n    local fall = view.height / ((kind.speed[1] + kind.speed[2]) / 2)\n    for _ = 1, math.floor(view.width * kind.rate * fall) do fresh[#fresh + 1] = view.y + math.random() * view.height end\n  end\n  local spawn = target > 0 and math.floor(view.width * kind.rate * level * dt + math.random()) or 0\n  for _ = 1, spawn do fresh[#fresh + 1] = view.y end\n  for _, y0 in ipairs(fresh) do\n    drops[#drops + 1] = {\n      x = view.x + math.random() * view.width, y = y0,\n      v = kind.speed[1] + math.random() * (kind.speed[2] - kind.speed[1]),\n      p = math.random() * 6, g = pick(kind.glyphs), c = pick(kind.colors),\n    }\n  end\n\n  --- Land on the glyph at `(x, y)`; false when there is no room there.\n  local function land(x, y, d)\n    local b, row = text(x, y)\n    if not b or not empty(x, y - 1) then return false end\n    local pile = lying[b.block_id] or {}\n    lying[b.block_id] = pile\n    local key = row .. \":\" .. x\n    local l = pile[key]\n    if kind.land == \"pile\" then\n      if l and l.n >= #PILE then return false end\n      pile[key] = { n = (l and l.n or 0) + 1, g = d.g, c = d.c }\n    else\n      if l then return false end\n      pile[key] = { n = 1, g = d.g, c = d.c, until_s = now + REST * (0.6 + math.random() * 0.8) }\n    end\n    return true\n  end\n\n  local kept = {}\n  for _, d in ipairs(drops) do\n    d.y = d.y + d.v * dt\n    d.x = d.x + math.sin(now * 1.7 + d.p) * kind.sway * dt\n    local x, y = math.floor(d.x), math.floor(d.y)\n    if y + 1 >= view.y + view.height or x < view.x or x >= view.x + view.width then\n      -- Gone at the bottom and off the sides.\n    elseif empty(x, y) and text(x, y + 1) and math.random() < kind.stick then\n      if kind.land == \"splash\" then\n        splashes[#splashes + 1] = { x = x, y = y, until_s = now + SPLASH }\n      elseif not land(x, y + 1, d) and not land(x - 1, y + 1, d) and not land(x + 1, y + 1, d) then\n        kept[#kept + 1] = d\n      end\n    else\n      kept[#kept + 1] = d\n    end\n  end\n  drops = kept\n\n  for id, pile in pairs(lying) do\n    local b = by_id[id]\n    for key, l in pairs(pile) do\n      local x, y = spot(b, key)\n      if x and empty(x, y - 1) then\n        if kind.land == \"pile\" then\n          local bg = fx.rgb(s:get(x, y - 1).style.bg, \"bg\")\n          s:set(x, y - 1, PILE[l.n], { fg = fx.mix(bg, SNOW, DEPTH[l.n]) })\n        else\n          s:set(x, y - 1, l.g, { fg = l.c })\n        end\n      end\n    end\n  end\n  local live = {}\n  for _, sp in ipairs(splashes) do\n    if now < sp.until_s then\n      live[#live + 1] = sp\n      if empty(sp.x, sp.y) then s:set(sp.x, sp.y, \"˙\", { fg = KINDS.rain.colors[1] }) end\n    end\n  end\n  splashes = live\n  for _, d in ipairs(drops) do\n    local x, y = math.floor(d.x), math.floor(d.y)\n    if empty(x, y) then s:set(x, y, d.g, { fg = d.c }) end\n  end\nend, { name = \"weather\" })\n\nsmelt.cmd.register(\"weather\", function(arg)\n  local name = (arg or \"\"):match(\"%S+\") or \"\"\n  local next_kind = KINDS[name]\n  if next_kind and next_kind ~= kind then\n    drops, lying, splashes = {}, {}, {}\n    kind, level, seed = next_kind, 0, true\n  end\n  target = next_kind and 1 or 0\n  paint:invalidate()\nend, {\n  desc = \"rain, snow, autumn leaves or spring petals over the conversation\",\n  args = { \"rain\", \"snow\", \"autumn\", \"spring\", \"off\" },\n})\n",
    "bundled": false
   },
   {
    "slug": "matrix",
    "title": "Matrix",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "The matrix rains down the screen for a few seconds, then the last columns drain away.",
    "detail": "",
    "command": "/matrix",
    "source": "docs/shots/gallery/matrix.lua",
+   "code": "-- /matrix: the matrix rains down the screen for a few seconds, then the last columns drain away.\nlocal BURST, STEP = 6, 0.07\nlocal GLYPHS = { \"λ\", \"Σ\", \"Ξ\", \"Ж\", \"Я\", \"ψ\", \"Ω\", \"Ф\", \"0\", \"1\", \"7\", \"#\", \"$\", \"%\", \"&\", \"*\", \"+\", \"=\", \"<\", \">\" }\n-- Falling columns by screen column, until when new ones start, and the clock the rain last stepped at.\nlocal cols, until_s, stepped, paint = {}, 0, 0, nil\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local w, h = s:width(), s:height()\n  local raining = now < until_s\n  if now - stepped >= STEP then\n    stepped = now\n    for x = 0, w - 1, 2 do\n      local c = cols[x]\n      if c then\n        c.y = c.y + 1\n        if c.y - c.len > h then cols[x] = nil end\n      elseif raining and math.random() < 0.08 then\n        cols[x] = { y = 0, len = math.random(5, 16) }\n      end\n    end\n  end\n  for x, c in pairs(cols) do\n    for k = 0, c.len do\n      local y = c.y - k\n      if y >= 0 and y < h then\n        local g = k == 0 and 255 or math.floor(200 * (1 - k / c.len))\n        local glyph = GLYPHS[(x * 7 + y * 3 + c.len) % #GLYPHS + 1]\n        s:set(x, y, glyph, { fg = { k == 0 and 220 or 0, g, k == 0 and 220 or 60 } })\n      end\n    end\n  end\n  if raining or next(cols) then paint:invalidate_after(33) end\nend, { name = \"matrix\", order = 900 })\n\nsmelt.cmd.register(\"matrix\", function()\n  until_s = smelt.time.monotonic_ms() / 1000 + BURST\n  paint:invalidate()\nend, { desc = \"the matrix, for a few seconds\" })\n",
    "bundled": false
   },
   {
    "slug": "bounce",
    "title": "DVD",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "A small DVD logo bounces over the conversation like an idle player, changing color at every wall, until you run it again.",
    "detail": "",
    "command": "/dvd",
    "source": "docs/shots/gallery/bounce.lua",
+   "code": "-- /dvd: a small DVD logo bounces over the conversation like an idle player, changing color at every\n-- wall, until you run it again.\nlocal LOGO = {\n  \"█▀▄ █ █ █▀▄\",\n  \"█▄▀ ▀▄▀ █▄▀\",\n}\nlocal LW, LH, STEP = 11, 3, 0.1\nlocal COLORS = { { 255, 110, 90 }, { 90, 200, 255 }, { 170, 120, 255 }, { 120, 230, 130 }, { 255, 210, 80 }, { 255, 120, 220 } }\nlocal on, x, y, dx, dy, c, stepped, paint = false, 3, 2, 1, 1, 1, 0, nil\n\npaint = smelt.paint.frame(function(s, ctx)\n  if not on then return end\n  local w, h = s:width(), s:height()\n  local now = ctx.now_ms / 1000\n  if now - stepped >= STEP then\n    stepped = now\n    x, y = x + dx, y + dy\n    if x <= 0 or x >= w - LW then dx, c = -dx, c % #COLORS + 1 end\n    if y <= 0 or y >= h - LH then dy, c = -dy, c % #COLORS + 1 end\n    x, y = math.max(0, math.min(w - LW, x)), math.max(0, math.min(h - LH, y))\n  end\n  local color = COLORS[c]\n  for row, line in ipairs(LOGO) do\n    local col = 0\n    for ch in line:gmatch(utf8.charpattern) do\n      if ch ~= \" \" then s:set(x + col, y + row - 1, ch, { fg = color }) end\n      col = col + 1\n    end\n  end\n  -- The disc under the letters, with VIDEO cut out of it.\n  s:put_str(x + 1, y + 2, \"◖\", { fg = color })\n  s:put_str(x + 2, y + 2, \" VIDEO \", { fg = { 10, 10, 14 }, bg = color, bold = true })\n  s:put_str(x + 9, y + 2, \"◗\", { fg = color })\n  paint:invalidate_after(math.floor(STEP * 1000))\nend, { name = \"dvd\", order = 900 })\n\nsmelt.cmd.register(\"dvd\", function()\n  on = not on\n  paint:invalidate()\nend, { desc = \"a DVD logo bouncing over the conversation\" })\n",
    "bundled": false
   },
   {
    "slug": "rainbow",
    "title": "Rainbow",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "A rainbow drifts across all the text on screen until you run it again.",
    "detail": "",
    "command": "/rainbow",
    "source": "docs/shots/gallery/rainbow.lua",
+   "code": "-- /rainbow: a rainbow drifts across all the text on screen until you run it again.\nlocal on = false\nlocal paint\n\nlocal function rainbow(i)\n  return {\n    math.sin(i) * 110 + 145,\n    math.sin(i + 2.094) * 110 + 145,\n    math.sin(i + 4.189) * 110 + 145,\n  }\nend\n\npaint = smelt.paint.frame(function(s, ctx)\n  if not on then return end\n  local t = ctx.now_ms / 1000\n  s:map(function(cell, x, y)\n    if cell.ch == \" \" or cell.ch == \"\" then return nil end\n    local st = cell.style\n    st.fg = rainbow(x * 0.09 + y * 0.18 - t * 1.2)\n    return { style = st }\n  end)\n  paint:invalidate_after(50)\nend, { name = \"rainbow\" })\n\nsmelt.cmd.register(\"rainbow\", function()\n  on = not on\n  paint:invalidate()\nend, { desc = \"rainbow text\" })\n",
    "bundled": false
   },
   {
    "slug": "flashlight",
    "title": "Flashlight",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "Lights out.",
    "detail": "The whole screen goes dark but for a flickering beam that follows the mouse, until you run it again.",
    "command": "/flashlight",
    "source": "docs/shots/gallery/flashlight.lua",
+   "code": "-- /flashlight: lights out. The whole screen goes dark but for a flickering beam that follows the\n-- mouse, until you run it again.\nlocal RADIUS, DARK, WARM = 15, { 4, 2, 8 }, { 1, 0.93, 0.75 }\n\n--- `c` (any color) lit by `k`, from the dark at 0 to its own warm-tinted color at 1.\nlocal function lit(c, layer, k)\n  local v = smelt.theme.rgb(c, layer)\n  return {\n    DARK[1] + (v[1] * WARM[1] - DARK[1]) * k,\n    DARK[2] + (v[2] * WARM[2] - DARK[2]) * k,\n    DARK[3] + (v[3] * WARM[3] - DARK[3]) * k,\n  }\nend\n\nlocal on, paint = false, nil\npaint = smelt.paint.frame(function(s, ctx)\n  if not on then return end\n  local p = ctx.pointer or ctx.cursor or { x = s:width() // 2, y = s:height() // 2 }\n  local t = ctx.now_ms / 1000\n  local flicker = 0.9 + 0.1 * math.sin(t * 31) * math.sin(t * 7.3)\n  if math.sin(t * 2.1) * math.sin(t * 5.7) > 0.93 then flicker = 0.35 end\n  s:map(function(cell, x, y)\n    -- Cells are about twice as tall as they are wide, so the beam is round on screen.\n    local dx, dy = (x - p.x) / 2, y - p.y\n    local d = math.sqrt(dx * dx + dy * dy) / RADIUS * 2\n    local k = math.min(1, math.max(0, (1 - d) * 1.8)) * flicker\n    local style = cell.style\n    style.fg = lit(style.fg, \"fg\", k)\n    style.bg = lit(style.bg, \"bg\", k)\n    return { style = style }\n  end)\n  paint:invalidate_after(33)\nend, { name = \"halloween.flashlight\", pointer = true, order = 950 })\n\nsmelt.cmd.register(\"flashlight\", function()\n  on = not on\n  paint:invalidate()\nend, { desc = \"lights out but for a flashlight\" })\n",
    "bundled": false
   },
   {
    "slug": "donut",
    "title": "Donut",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "Andy Sloane's donut.c, spinning over everything on screen.",
    "detail": "The session keeps working under it; /donut again stops it.  A straight port: a circle of radius 1 swept at radius 2 around the y axis, 5 units from the eye, turned by A about the x axis and B about the z axis, lit from behind the viewer and above. Only the scale follows the screen, and the turn follows the clock, so a late frame still lands where it should.",
    "command": "/donut",
    "source": "runtime/lua/smelt/plugins/donut.lua",
+   "code": "-- /donut - Andy Sloane's donut.c, spinning over everything on screen. The\n-- session keeps working under it; /donut again stops it.\n--\n-- A straight port: a circle of radius 1 swept at radius 2 around the y axis,\n-- 5 units from the eye, turned by A about the x axis and B about the z axis,\n-- lit from behind the viewer and above. Only the scale follows the screen, and\n-- the turn follows the clock, so a late frame still lands where it should.\n\nlocal FPS = 60\n-- donut.c's turn: 0.07 about x and 0.035 about z every 30 ms frame.\nlocal A_PER_MS, B_PER_MS = 0.07 / 30, 0.035 / 30\n-- donut.c's luminance ramp, each step in an ember from the unlit side to\n-- white-hot.\nlocal GLYPHS = \".,-~:;=!*#$@\"\nlocal RAMP = {\n  { 46, 16, 8 }, { 72, 24, 10 }, { 104, 34, 12 }, { 138, 46, 14 }, { 170, 60, 16 }, { 200, 78, 20 },\n  { 226, 98, 26 }, { 244, 122, 40 }, { 252, 150, 66 }, { 255, 180, 104 }, { 255, 208, 150 }, { 255, 232, 200 },\n}\nlocal STEPS = {}\nfor i, rgb in ipairs(RAMP) do STEPS[i] = { glyph = GLYPHS:sub(i, i), style = { fg = rgb } } end\n\nlocal floor, sin, cos = math.floor, math.sin, math.cos\n\nlocal handle, start\n\n-- The sines and cosines of `n` angles evenly round the circle.\nlocal function circle(n)\n  local s, c = {}, {}\n  for k = 1, n do\n    local angle = (k - 1) * 2 * math.pi / n\n    s[k], c[k] = sin(angle), cos(angle)\n  end\n  return s, c\nend\n\n-- The sample angles at vertical scale `ky`: donut.c's steps (0.07 round the\n-- tube, 0.02 round the ring) at its scale of 15. A bigger donut needs fewer\n-- samples per cell for the same shading, so the count grows with the square\n-- root of the scale, which still beats donut.c's accuracy at every size.\nlocal samples = {}\nlocal function angles(ky)\n  local key = floor(ky)\n  if not samples[key] then\n    local grow = math.sqrt(math.max(1, ky / 15))\n    local tube_sin, tube_cos = circle(math.ceil(90 * grow))\n    local ring_sin, ring_cos = circle(math.ceil(314 * grow))\n    samples[key] = { tube_sin, tube_cos, ring_sin, ring_cos }\n  end\n  return table.unpack(samples[key])\nend\n\n-- Buffers kept from frame to frame, so drawing allocates nothing. A cell is in\n-- the current frame while its stamp is the frame's generation; `cells` lists\n-- those cells, `depth` and `step` hold their nearest sample and its shade, and\n-- the `ring_*` arrays hold this frame's terms for each ring angle.\nlocal frame = {\n  gen = 0, count = 0, cols = 0,\n  stamp = {}, cells = {}, depth = {}, step = {},\n  ring_ce = {}, ring_cg = {}, ring_x = {}, ring_y = {}, ring_n = {},\n}\n\n-- Draw the torus turned by `A` and `B` into `frame`. The math is donut.c's,\n-- with each term computed as soon as everything it depends on is known; the\n-- letters are donut.c's names. Cells are twice as tall as they are wide, so y\n-- scales by half.\nlocal function render(cols, rows, A, B)\n  local gen = frame.gen + 1\n  local stamp, cells, depth, step = frame.stamp, frame.cells, frame.depth, frame.step\n  local count = 0\n  local e, g, m, n = sin(A), cos(A), cos(B), sin(B)\n  -- donut.c draws 80x22 at 30 across and 15 down.\n  local ky = math.min(cols / 2, rows) * 15 / 22\n  local kx = 2 * ky\n  local cx, cy = cols / 2, rows / 2\n  local kxn, kym = kx * n, ky * m\n  local fs, ds, cs, ls = angles(ky)\n\n  local ring_ce, ring_cg, ring_x, ring_y, ring_n = frame.ring_ce, frame.ring_cg, frame.ring_x, frame.ring_y, frame.ring_n\n  for k = 1, #cs do\n    local c, l = cs[k], ls[k]\n    ring_ce[k], ring_cg[k] = c * e, c * g\n    ring_x[k], ring_y[k] = kx * l * m, ky * l * n\n    -- N = 8 * ((f*e - c*d*g)*m - c*d*e - f*g - l*d*n), split into its tube\n    -- part and d times this ring part.\n    ring_n[k] = 8 * (c * g * m + c * e + l * n)\n  end\n\n  for j = 1, #fs do\n    local f, d = fs[j], ds[j]\n    local h = d + 2\n    local fe, fg5 = f * e, f * g + 5\n    local tube_n = 8 * (fe * m - f * g)\n    -- The surface faces away from the eye where its normal does:\n    -- 1 + 2*d + 5*(c*d*e + f*g) > 0. Those samples always lose the depth test.\n    local away, away_c = 1 + 2 * d + 5 * f * g, 5 * d * e\n    for k = 1, #cs do\n      if away + away_c * cs[k] > 0 then goto next end\n      -- D = 1 / (c*h*e + f*g + 5), t = c*h*g - f*e.\n      local D = 1 / (ring_ce[k] * h + fg5)\n      local t = ring_cg[k] * h - fe\n      -- x = kx*D*(l*h*m - t*n), y = ky*D*(l*h*n + t*m), from the center.\n      local x = floor(cx + D * (ring_x[k] * h - t * kxn))\n      local y = floor(cy + D * (ring_y[k] * h + t * kym))\n      if x >= 0 and x < cols and y >= 0 and y < rows then\n        local o = y * cols + x\n        local fresh = stamp[o] ~= gen\n        if fresh or D > depth[o] then\n          if fresh then\n            stamp[o] = gen\n            count = count + 1\n            cells[count] = o\n          end\n          depth[o] = D\n          local N = tube_n - d * ring_n[k]\n          step[o] = N > 0 and math.min(#STEPS, floor(N) + 1) or 1\n        end\n      end\n      ::next::\n    end\n  end\n  frame.gen, frame.count, frame.cols = gen, count, cols\nend\n\n-- A frame paint draws over the finished screen: only the torus covers what is\n-- under it, and keys and the mouse still reach the session.\nlocal function paint(slice, ctx)\n  start = start or ctx.now_ms\n  local cols, rows = slice:width(), slice:height()\n  local ms = ctx.now_ms - start\n  render(cols, rows, ms * A_PER_MS, ms * B_PER_MS)\n  local cells, step = frame.cells, frame.step\n  for i = 1, frame.count do\n    local o = cells[i]\n    local s = STEPS[step[o]]\n    slice:set(o % cols, o // cols, s.glyph, s.style)\n  end\n  handle:invalidate_after(1000 // FPS)\nend\n\nsmelt.cmd.register(\"donut\", function()\n  if handle then\n    handle:remove()\n    handle, start = nil, nil\n  else\n    handle = smelt.paint.frame(paint, { name = \"smelt.donut\" })\n  end\nend, { desc = \"spin a donut over everything\" })\n",
    "bundled": false
   },
   {
    "slug": "barrelroll",
    "title": "Barrel roll",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "`/barrelroll` spins the whole screen one full turn, pulling back as it goes so it spins clear of the edges.",
    "detail": "Letters stay upright; lines, corners and half blocks turn with it.",
    "command": "/barrelroll",
    "source": "runtime/lua/smelt/plugins/barrelroll.lua",
+   "code": "-- Barrel roll: `/barrelroll` spins the whole screen one full turn, pulling back as it goes so it\n-- spins clear of the edges. Letters stay upright; lines, corners and half blocks turn with it.\nlocal fx = require(\"smelt.fx\")\n\nlocal SPIN = 1.4\nlocal start, paint = nil, nil\n\n--- Where the spin is now: the angle, and the factor it pulls back by.\nlocal function pose()\n  local p = math.min(1, (fx.now() - start) / SPIN)\n  return 2 * math.pi * fx.ease(p), 1 - 0.4 * math.sin(math.pi * p), p\nend\n\n--- The cell of a `w` by `h` screen that shows at `(x, y)` turned by `a` and pulled back by `zoom`.\n--- Rows are twice as tall as columns are wide, so the turn happens in square units.\nlocal function source(x, y, w, h, a, zoom)\n  local cx, cy = (w - 1) / 2, (h - 1) / 2\n  local cos, sin = math.cos(a) / zoom, math.sin(a) / zoom\n  local px, py = x - cx, (y - cy) * 2\n  return math.floor(cx + px * cos + py * sin + 0.5), math.floor(cy + (py * cos - px * sin) / 2 + 0.5)\nend\n\nlocal function frame(s)\n  if not start then return end\n  local a, zoom, p = pose()\n  local snap, w, h = s:snapshot(), s:width(), s:height()\n  -- The glyph turn nearest the angle: none, a quarter clockwise, a half, a quarter back.\n  local glyphs = ({ [1] = fx.QUARTER, [2] = fx.TURN, [3] = fx.QUARTER_BACK })[math.floor(a / (math.pi / 2) + 0.5) % 4]\n  local blank = { bg = fx.void() }\n  for y = 0, h - 1 do\n    for x = 0, w - 1 do\n      local sx, sy = source(x, y, w, h, a, zoom)\n      local c = snap:get(sx, sy)\n      if not c then\n        s:set(x, y, \" \", blank)\n      else\n        -- A wide glyph can't land on two cells at once mid-turn, so it shows as a dot.\n        local ch = c.width == 2 and \"•\" or c.width == 0 and \" \" or c.ch\n        s:set(x, y, glyphs and glyphs[ch] or ch, c.style)\n      end\n    end\n  end\n  if p >= 1 then\n    start = nil\n    paint:invalidate()\n  else\n    paint:invalidate_after(16)\n  end\nend\n\n--- The paint is made on the first roll, since it needs the running app.\nlocal function ensure_paint()\n  paint = paint or smelt.paint.frame(frame, {\n    name = \"barrelroll\",\n    order = 100,\n    map_pointer = function(x, y, w, h)\n      if not start then return nil end\n      local a, zoom = pose()\n      return source(x, y, w, h, a, zoom)\n    end,\n  })\nend\n\nsmelt.cmd.register(\"barrelroll\", function()\n  if start then return end\n  ensure_paint()\n  start = fx.now()\n  paint:invalidate()\nend, { desc = \"spin the screen one full turn\" })\n",
    "bundled": true
   },
   {
    "slug": "flip",
    "title": "Flip",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "`/flip` turns the whole screen over like a card, around its middle row, and smelt keeps working upside down until the next `/flip`: typing, clicks and scrolling land where they show.",
    "detail": "On April 1 it turns over by itself at startup.",
    "command": "/flip",
    "source": "docs/shots/gallery/flip.lua",
+   "code": "-- Flip: `/flip` turns the whole screen over like a card, around its middle row, and smelt keeps\n-- working upside down until the next `/flip`: typing, clicks and scrolling land where they show. On\n-- April 1 it turns over by itself at startup.\nlocal fx = require(\"smelt.fx\")\n\nlocal TURN = 0.9\nlocal flipped, anim, paint = false, nil, nil\n\n--- `style` with its colors darkened toward `void` by `k` (1 keeps them). The terminal's own\n--- background stays its own.\nlocal function shade(style, k, void)\n  if k < 1 then\n    style.fg = fx.mix(void, fx.rgb(style.fg, \"fg\"), k)\n    if style.bg then style.bg = fx.mix(void, fx.rgb(style.bg, \"bg\"), k) end\n  end\n  return style\nend\n\npaint = smelt.paint.frame(function(s, ctx)\n  if not flipped and not anim then return end\n  local snap, w, h = s:snapshot(), s:width(), s:height()\n  local p = anim and math.min(1, (fx.now() - anim.start) / TURN) or 1\n  -- How far over the card is: 0 face up, pi face down.\n  local a = anim and math.pi * (anim.over and fx.ease(p) or 1 - fx.ease(p)) or math.pi\n  local down, scale = a > math.pi / 2, math.abs(math.cos(a))\n  local void = fx.void()\n  local mid = (h - 1) / 2\n  -- Edge on, the card is darkest; the rows nearest you a little brighter than the far ones.\n  local light = 0.3 + 0.7 * scale\n  for y = 0, h - 1 do\n    local from = math.floor(mid + (y - mid) / math.max(scale, 1e-3) + 0.5)\n    if from < 0 or from >= h then\n      s:fill(0, y, w, 1, \" \", { bg = void })\n    else\n      local tilt = (y - mid) / h * math.sin(a) * (down and -1 or 1)\n      local k = anim and math.max(0.15, math.min(1, light + 0.35 * tilt)) or 1\n      local src = down and h - 1 - from or from\n      for x = 0, w - 1 do\n        local c = snap:get(x, src)\n        if c.width > 0 then\n          -- Face down, each row reads right to left, and a wide glyph keeps its two cells in order.\n          local at = down and w - x - c.width or x\n          s:set(at, y, down and fx.TURN[c.ch] or c.ch, shade(c.style, k, void))\n        end\n      end\n    end\n  end\n  if not anim and ctx.cursor then s:set_cursor(w - 1 - ctx.cursor.x, h - 1 - ctx.cursor.y) end\n  if p >= 1 and anim then\n    flipped, anim = anim.over, nil\n    paint:invalidate()\n  elseif anim then\n    paint:invalidate_after(16)\n  end\nend, {\n  name = \"flip\",\n  -- Over the other effects, so they turn over with the screen.\n  order = 100,\n  map_pointer = function(x, y, w, h)\n    if flipped and not anim then return w - 1 - x, h - 1 - y end\n  end,\n})\n\nlocal function turn_over()\n  if anim then return end\n  anim = { over = not flipped, start = fx.now() }\n  paint:invalidate()\nend\n\nsmelt.cmd.register(\"flip\", turn_over, { desc = \"turn the screen upside down, or back\" })\n\nif os.date(\"%m-%d\") == \"04-01\" then smelt.timer.after(1200, turn_over) end\n",
    "bundled": false
   },
   {
    "slug": "bigclock",
    "title": "Big clock",
-   "category": "Commands",
+   "category": "Effects",
    "summary": "A big clock in the middle of the screen.",
    "detail": "q or Esc puts it away.",
    "command": "/bigclock",
    "source": "docs/shots/gallery/bigclock.lua",
+   "code": "-- /bigclock: a big clock in the middle of the screen. q or Esc puts it away.\nlocal FONT = {\n  [\"0\"] = { \"███\", \"█ █\", \"█ █\", \"█ █\", \"███\" }, [\"1\"] = { \" █ \", \"██ \", \" █ \", \" █ \", \"███\" },\n  [\"2\"] = { \"███\", \"  █\", \"███\", \"█  \", \"███\" }, [\"3\"] = { \"███\", \"  █\", \"███\", \"  █\", \"███\" },\n  [\"4\"] = { \"█ █\", \"█ █\", \"███\", \"  █\", \"  █\" }, [\"5\"] = { \"███\", \"█  \", \"███\", \"  █\", \"███\" },\n  [\"6\"] = { \"███\", \"█  \", \"███\", \"█ █\", \"███\" }, [\"7\"] = { \"███\", \"  █\", \"  █\", \"  █\", \"  █\" },\n  [\"8\"] = { \"███\", \"█ █\", \"███\", \"█ █\", \"███\" }, [\"9\"] = { \"███\", \"█ █\", \"███\", \"  █\", \"███\" },\n  [\":\"] = { \" \", \"▪\", \" \", \"▪\", \" \" },\n}\nlocal ui\n\nlocal function close()\n  if not ui then return end\n  ui.paint:remove()\n  ui.win:close()\n  ui = nil\nend\n\nlocal function open()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(function(s)\n    local x = 0\n    for ch in os.date(\"%H:%M:%S\"):gmatch(\".\") do\n      for row, line in ipairs(FONT[ch]) do s:put_str(x, row - 1, line, { fg = { 255, 140, 66 } }) end\n      x = x + utf8.len(FONT[ch][1]) + 1\n    end\n    ui.paint:invalidate_after(1000)\n  end)\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"bigclock\", anchor = \"center\", width = 27, height = 5, border = \"none\", modal = false,\n    -- The empty window holds focus so its keys fire; the clock is a paint.\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { 27, 5 } }), height = \"fit\" },\n    }),\n  })\n  for _, key in ipairs({ \"q\", \"<Esc>\", \"<C-c>\" }) do ui.win:key(key, close) end\n  ui.win:focus()\nend\n\nsmelt.cmd.register(\"bigclock\", function()\n  if ui then close() else open() end\nend, { desc = \"show a big clock\" })\n",
    "bundled": false
   },
   {
    "slug": "screensaver",
    "title": "Screensaver",
-   "category": "Events",
+   "category": "Effects",
    "summary": "A harmonograph screensaver: two damped pendulums draw a curve in fine braille lines, its color drifting through the spectrum as it goes, then a new figure starts.",
    "detail": "It comes on after two minutes without input, or with /screensaver, and any key puts it away. One quiet line says what the agent is doing, and how long the turn took once it is done.",
    "command": "/screensaver",
    "source": "docs/shots/gallery/screensaver.lua",
+   "code": "-- A harmonograph screensaver: two damped pendulums draw a curve in fine braille lines, its color\n-- drifting through the spectrum as it goes, then a new figure starts. It comes on after two minutes\n-- without input, or with /screensaver, and any key puts it away. One quiet line says what the agent\n-- is doing, and how long the turn took once it is done.\nlocal fx = require(\"smelt.fx\")\nlocal IDLE_MS = 2 * 60 * 1000\n-- Seconds a figure takes to draw, and how long it stays before the next.\nlocal DRAW, HOLD = 9, 2.5\nlocal BG, DIM = { 10, 10, 16 }, { 120, 120, 140 }\n-- Braille dot bits by column and row inside a cell.\nlocal BITS = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } }\n\n--- A color at hue `h` (turns), bright and saturated.\nlocal function hue(h)\n  local function channel(n)\n    local k = (n + h * 6) % 6\n    return 70 + 185 * (1 - math.max(0, math.min(k, 4 - k, 1)))\n  end\n  return { channel(5), channel(3), channel(1) }\nend\n\n-- The figure being drawn: its pendulums, when it started, how far it got, and the dots so far by\n-- cell, each with its color.\nlocal fig, cells = nil, {}\n\n--- A new figure: four pendulums near small whole frequencies, detuned a little so the curve\n--- precesses; the two across never match the two down, or the figure is a line.\nlocal function figure(now)\n  local function pendulum(f)\n    return { f = f + (math.random() - 0.5) * 0.03, p = math.random() * math.pi * 2, d = 0.008 + math.random() * 0.008 }\n  end\n  local a, b = math.random(1, 4), math.random(1, 4)\n  local c = a == b and a % 4 + 1 or math.random(1, 4)\n  fig = {\n    x = { pendulum(a), pendulum(b) }, y = { pendulum(c), pendulum(b) },\n    at = now, t = 0, h = math.random(),\n  }\n  cells = {}\nend\n\nlocal function swing(ps, t)\n  local v = 0\n  for _, p in ipairs(ps) do v = v + math.sin(p.f * t + p.p) * math.exp(-p.d * t) end\n  return v / #ps\nend\n\n-- When the turn started, how long it took once it finished behind the screensaver, and the last input.\nlocal started, done_in, close, last_input, paint = nil, nil, nil, smelt.time.monotonic_ms(), nil\n\nlocal function clock(secs) return string.format(\"%d:%02d\", secs // 60, secs % 60) end\n\nlocal function status()\n  if started then return \"● working  \" .. clock((smelt.time.monotonic_ms() - started) // 1000), { 255, 170, 70 } end\n  if done_in then return \"✓ done in \" .. clock(done_in), { 150, 220, 120 } end\n  return os.date(\"%H:%M\"), DIM\nend\n\npaint = smelt.paint.register(function(s)\n  local w, h = s:width(), s:height()\n  local now = smelt.time.monotonic_ms() / 1000\n  if not fig or now - fig.at > DRAW + HOLD then figure(now) end\n  -- Dots are two across and four down a cell, so the figure is square on screen.\n  local dw, dh = w * 2, h * 4\n  local size = math.min(dw, dh - 8) * 0.47\n  local target = math.min(1, (now - fig.at) / DRAW) * 160\n  while fig.t < target do\n    fig.t = fig.t + 0.02\n    local px = math.floor(dw / 2 + swing(fig.x, fig.t) * size)\n    local py = math.floor((dh - 8) / 2 + swing(fig.y, fig.t) * size)\n    local cx, cy = px // 2, py // 4\n    if cx >= 0 and cx < w and cy >= 0 and cy < h - 2 then\n      local key = cy * w + cx\n      local c = cells[key] or { 0 }\n      c[1] = c[1] | BITS[px % 2 + 1][py % 4 + 1]\n      c[2] = hue(fig.h + fig.t / 160)\n      cells[key] = c\n    end\n  end\n  s:fill(0, 0, w, h, \" \", { bg = BG })\n  for key, c in pairs(cells) do\n    s:set(key % w, key // w, utf8.char(0x2800 + c[1]), { fg = c[2], bg = BG })\n  end\n  local text, color = status()\n  s:put_str((w - smelt.text.width(text)) // 2, h - 1, text, { fg = color, bg = BG })\n  paint:invalidate_after(50)\nend)\n\nlocal function open()\n  if close then return end\n  done_in, fig = nil, nil\n  close = fx.cover(paint, function()\n    close = nil\n    last_input = smelt.time.monotonic_ms()\n  end)\nend\n\nlocal function touched() last_input = smelt.time.monotonic_ms() end\nsmelt.prompt.win:on(\"text_changed\", touched)\nsmelt.events.on(\"input_submit\", touched)\nsmelt.events.on(\"cmd_pre\", touched)\nsmelt.events.on(\"turn_start\", function() started = smelt.time.monotonic_ms() end)\nsmelt.events.on(\"turn_end\", function()\n  if close and started then done_in = (smelt.time.monotonic_ms() - started) // 1000 end\n  started = nil\nend)\nsmelt.timer.every(5000, function()\n  if smelt.time.monotonic_ms() - last_input > IDLE_MS then open() end\nend)\nsmelt.cmd.register(\"screensaver\", open, { desc = \"a harmonograph until you press a key\" })\n",
    "bundled": false
   },
   {
    "slug": "confetti",
    "title": "Confetti",
-   "category": "Events",
+   "category": "Effects",
    "summary": "A confetti popper: two blasts from the bottom corners shoot up, slow in the air, then flutter down.",
    "detail": "`/confetti` pops one, and so does a turn that kept you waiting more than 20 seconds.",
    "command": "/confetti",
    "source": "docs/shots/gallery/confetti.lua",
+   "code": "-- A confetti popper: two blasts from the bottom corners shoot up, slow in the air, then flutter down.\n-- `/confetti` pops one, and so does a turn that kept you waiting more than 20 seconds.\nlocal LONG_MS = 20000\nlocal COLORS = { { 255, 90, 120 }, { 255, 200, 60 }, { 90, 200, 255 }, { 140, 230, 120 }, { 190, 130, 255 } }\n-- Each bit tumbles between a face and an edge as it falls.\nlocal SPIN = { { \"■\", \"▬\" }, { \"◆\", \"◇\" }, { \"●\", \"•\" }, { \"▲\", \"▴\" } }\nlocal bits, last, pending, started, paint = {}, nil, false, nil, nil\n\n--- One blast of `n` bits from `(x, y)`, aimed up and inward along `dir`.\nlocal function blast(x, y, dir, n)\n  for _ = 1, n do\n    local speed = 70 + math.random() * 70\n    local angle = math.rad(50 + math.random() * 35)\n    bits[#bits + 1] = {\n      x = x, y = y,\n      -- Cells are about twice as tall as wide, so the climb is halved to look round.\n      vx = dir * math.cos(angle) * speed, vy = -math.sin(angle) * speed / 2,\n      p = math.random() * 6, spin = 4 + math.random() * 6,\n      s = SPIN[math.random(#SPIN)], c = COLORS[math.random(#COLORS)],\n    }\n  end\nend\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local dt = math.min(0.05, last and now - last or 0)\n  last = now\n  local w, h = s:width(), s:height()\n  if pending then\n    pending = false\n    blast(1, h - 2, 1, 70)\n    blast(w - 2, h - 2, -1, 70)\n  end\n  local kept = {}\n  for _, b in ipairs(bits) do\n    -- Air slows the blast hard; then gravity, and a flutter once the bit is drifting down.\n    local drag = math.exp(-1.6 * dt)\n    b.vx, b.vy = b.vx * drag, (b.vy + 14 * dt) * drag\n    local fall = 2.5 + (b.p % 1.5)\n    if b.vy > fall then b.vy = fall end\n    local flutter = b.vy > 0 and math.sin(now * 3 + b.p) * 2.5 or 0\n    b.x, b.y = b.x + (b.vx + flutter) * dt, b.y + b.vy * dt\n    local x, y = math.floor(b.x), math.floor(b.y)\n    if y < h and x >= -2 and x < w + 2 then\n      kept[#kept + 1] = b\n      if x >= 0 and x < w and y >= 0 then\n        local face = math.sin(now * b.spin + b.p) > -0.3\n        s:set(x, y, b.s[face and 1 or 2], { fg = b.c })\n      end\n    end\n  end\n  bits = kept\n  if #bits > 0 then paint:invalidate_after(16) end\nend, { name = \"confetti\", order = 900 })\n\nlocal function pop()\n  pending = true\n  paint:invalidate()\nend\nsmelt.events.on(\"turn_start\", function() started = smelt.time.monotonic_ms() end)\nsmelt.events.on(\"turn_end\", function()\n  if started and smelt.time.monotonic_ms() - started > LONG_MS then pop() end\n  started = nil\nend)\nsmelt.cmd.register(\"confetti\", pop, { desc = \"pop a confetti popper\" })\n",
    "bundled": false
   },
   {
    "slug": "lightning",
    "title": "Lightning",
-   "category": "Events",
+   "category": "Effects",
    "summary": "Lightning when something breaks: a tool that fails or a turn that errors sends a bolt forking down the screen.",
    "detail": "It glows white-hot, cools to violet and is gone, so you notice from across the room.",
    "command": "/lightning",
    "source": "docs/shots/gallery/lightning.lua",
+   "code": "-- Lightning when something breaks: a tool that fails or a turn that errors sends a bolt forking down\n-- the screen. It glows white-hot, cools to violet and is gone, so you notice from across the room.\nlocal LIFE = 1.1\nlocal bolts, paint = {}, nil\n\n--- A bolt from the top to `h` rows down near column `x`, forking once on the way.\nlocal function fork(x, top, h, out)\n  for y = top, h - 1 do\n    local step = math.random(-1, 1)\n    out[#out + 1] = { x, y, step < 0 and \"╱\" or step > 0 and \"╲\" or \"│\" }\n    x = x - step\n    if y > top + 3 and math.random() < 0.04 and not out.forked then\n      out.forked = true\n      local branch = { forked = true }\n      fork(x, y + 1, math.min(h, y + math.random(4, 9)), branch)\n      for _, p in ipairs(branch) do out[#out + 1] = p end\n    end\n  end\n  return out\nend\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local live = {}\n  for _, b in ipairs(bolts) do\n    b.pts = b.pts or fork(math.random(8, math.max(9, s:width() - 8)), 0, s:height() - 3, {})\n    b.at = b.at or now\n    local k = (now - b.at) / LIFE\n    if k < 1 then\n      live[#live + 1] = b\n      local heat = (1 - k) ^ 2\n      local color = { 170 + 85 * heat, 150 + 105 * heat, 255 }\n      -- The bolt grows down from the sky in its first moment.\n      local reach = math.min(1, k * 8) * #b.pts\n      for i = 1, reach do\n        local p = b.pts[i]\n        if p[1] >= 0 and p[1] < s:width() then s:set(p[1], p[2], p[3], { fg = color, bold = heat > 0.5 }) end\n      end\n    end\n  end\n  bolts = live\n  if #bolts > 0 then paint:invalidate_after(33) end\nend, { name = \"lightning\", order = 900 })\n\nlocal function strike()\n  bolts[#bolts + 1] = {}\n  paint:invalidate()\nend\nsmelt.events.on(\"tool_end\", function(e)\n  if e.is_error then strike() end\nend)\nsmelt.events.on(\"turn_error\", strike)\nsmelt.cmd.register(\"lightning\", strike, { desc = \"strike once\" })\n",
    "bundled": false
   },
   {
    "slug": "gravity",
    "title": "Gravity",
-   "category": "Events",
+   "category": "Effects",
    "summary": "`/clear` and `/new` let go of the conversation, and its letters fall off the screen.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/gravity.lua",
+   "code": "-- Gravity: `/clear` and `/new` let go of the conversation, and its letters fall off the screen.\nlocal fx = require(\"smelt.fx\")\n\nlocal G = 90\n-- `armed` waits for the conversation to go; `falling` holds its letters once it has.\nlocal armed, falling, paint = nil, nil, nil\n\n--- The letters inside `view` on `snap`, the lowest rows letting go first and each a little on its own.\nlocal function letters(snap, view)\n  local out, bottom = {}, view.y + view.height\n  for y = view.y, bottom - 1 do\n    for x = view.x, view.x + view.width - 1 do\n      local c = snap:get(x, y)\n      if c and c.width == 1 and c.ch ~= \" \" then\n        out[#out + 1] = {\n          x = x, y = y, ch = c.ch, style = c.style,\n          delay = (bottom - y) / view.height * 0.35 + math.random() * 0.12,\n          vx = (math.random() - 0.5) * 6,\n        }\n      end\n    end\n  end\n  return out\nend\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  if armed then\n    local gone = true\n    for _, b in ipairs(fx.blocks()) do\n      if armed.ids[b.block_id] then gone = false end\n    end\n    if gone and ctx.prev then\n      falling = { view = armed.view, start = now, letters = letters(ctx.prev, armed.view) }\n      armed = nil\n    elseif now - armed.at > 1 then\n      armed = nil\n    end\n  end\n  if not falling then return end\n  local t, r, alive = now - falling.start, falling.view, false\n  for _, p in ipairs(falling.letters) do\n    local dt = math.max(0, t - p.delay)\n    local x = math.floor(p.x + p.vx * dt + 0.5)\n    local y = math.floor(p.y + 0.5 * G * dt * dt + 0.5)\n    if y < r.y + r.height then\n      alive = true\n      if x >= r.x and x < r.x + r.width then s:set(x, y, p.ch, p.style) end\n    end\n  end\n  if alive then\n    paint:invalidate_after(16)\n  else\n    falling = nil\n    paint:invalidate()\n  end\nend, { name = \"gravity\", history = true })\n\nsmelt.events.on(\"cmd_pre\", function(name)\n  if name ~= \"clear\" and name ~= \"new\" then return end\n  local ids = {}\n  for _, b in ipairs(fx.blocks()) do ids[b.block_id] = true end\n  if next(ids) == nil then return end\n  armed = { ids = ids, view = smelt.transcript.win:rect(), at = fx.now() }\n  paint:invalidate()\nend)\n",
    "bundled": false
   },
   {
    "slug": "dissolve",
    "title": "Dissolve",
-   "category": "Events",
+   "category": "Effects",
    "summary": "When most of the screen changes at once (a theme, `/clear`, a resumed session), the old screen breaks up into the new one grain by grain instead of cutting.",
    "detail": "Scrolling doesn't count.",
    "command": null,
    "source": "docs/shots/gallery/dissolve.lua",
+   "code": "-- Dissolve: when most of the screen changes at once (a theme, `/clear`, a resumed session), the old\n-- screen breaks up into the new one grain by grain instead of cutting. Scrolling doesn't count.\nlocal fx = require(\"smelt.fx\")\n\nlocal LIFE = 0.45\nlocal SHARE = 0.3\n-- The screen being dissolved away, and what changed.\nlocal old, paint = nil, nil\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local w, h = s:width(), s:height()\n  if not old and ctx.prev and ctx.prev:width() == w and ctx.prev:height() == h and #ctx.scrolls == 0 then\n    local changed = 0\n    for _, d in ipairs(ctx.damage) do changed = changed + d.width end\n    if changed > SHARE * w * h then old = { snap = ctx.prev, damage = ctx.damage, start = now } end\n  end\n  if not old then return end\n  local t = (now - old.start) / LIFE\n  if t >= 1 then\n    old = nil\n    return\n  end\n  paint:invalidate_after(16)\n  for _, d in ipairs(old.damage) do\n    for x = d.x, d.x + d.width - 1 do\n      local o = old.snap:get(x, d.y)\n      if fx.hash(d.y * w + x) > t and o.width == 1 and s:get(x, d.y).width == 1 then\n        s:set(x, d.y, o.ch, o.style)\n      end\n    end\n  end\nend, { name = \"dissolve\", history = true })\n",
    "bundled": false
   },
   {
    "slug": "away",
    "title": "Away",
-   "category": "Events",
+   "category": "Effects",
    "summary": "When the terminal loses focus, smelt fades to a dim gray, the way a dimmed window shows it is in the background, and its colors come back as soon as you return.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/away.lua",
+   "code": "-- Away: when the terminal loses focus, smelt fades to a dim gray, the way a dimmed window shows it is\n-- in the background, and its colors come back as soon as you return.\nlocal fx = require(\"smelt.fx\")\n\nlocal OUT, BACK = 0.9, 0.25\nlocal DIM = 0.45\n-- How far faded, from 0 to 1, and the clock it was last stepped at.\nlocal level, last, paint = 0, nil, nil\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  -- Idle frames are far apart; a fade steps from the first frame after a change.\n  local dt = math.min(0.05, last and now - last or 0)\n  last = now\n  local want = ctx.focused and 0 or 1\n  if level ~= want then\n    local step = dt / (want > level and OUT or BACK)\n    level = want > level and math.min(want, level + step) or math.max(want, level - step)\n  end\n  if level ~= want then paint:invalidate_after(16) end\n  if level == 0 then return end\n  local k = fx.ease(level)\n  local bg = fx.rgb(nil, \"bg\")\n  s:recolor(function(r, g, b, layer)\n    local gray = 0.2126 * r + 0.7152 * g + 0.0722 * b\n    local c = fx.mix({ r, g, b }, { gray, gray, gray }, k)\n    if layer == \"fg\" then c = fx.mix(c, bg, DIM * k) end\n    return c[1], c[2], c[3]\n  end, { defaults = true })\nend, { name = \"away\", order = 980 })\n",
    "bundled": false
   },
   {
    "slug": "decode",
    "title": "Decode",
-   "category": "While it works",
+   "category": "Live effects",
    "summary": "The text the model writes arrives scrambled and green, and resolves glyph by glyph.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/decode.lua",
+   "code": "-- Decode: the text the model writes arrives scrambled and green, and resolves glyph by glyph.\nlocal fx = require(\"smelt.fx\")\n\nlocal SETTLE = 0.45\nlocal FLASH = 0.25\nlocal GLYPHS = {}\nfor c in (\"01<>[]{}/\\\\|=+*#%$&@?!;:abcdefxyz\"):gmatch(\".\") do GLYPHS[#GLYPHS + 1] = c end\nlocal CODE, DEEP, LIGHT = { 90, 255, 120 }, { 20, 90, 40 }, { 225, 255, 230 }\nlocal fresh = fx.fresh(0.08 + SETTLE + FLASH)\nlocal paint\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local busy = fresh(s, ctx)\n  for _, g in ipairs(busy) do\n    local seed = g.y * 4096 + g.x + g.t\n    local settle = g.t + 0.08 + fx.hash(seed) * SETTLE\n    if now < settle then\n      local fade = (settle - now) / SETTLE\n      local ch = GLYPHS[1 + math.floor(fx.hash(seed + ctx.frame * 7.31) * #GLYPHS)]\n      s:set(g.x, g.y, ch, { fg = fx.mix(CODE, DEEP, fade * 0.6), bold = fade < 0.3 })\n    elseif now < settle + FLASH then\n      local fg = fx.rgb(s:get(g.x, g.y).style.fg, \"fg\")\n      s:patch_style(g.x, g.y, 1, 1, { fg = fx.mix(fg, LIGHT, (settle + FLASH - now) / FLASH) })\n    end\n  end\n  if #busy > 0 then paint:invalidate_after(33) end\nend, { name = \"decode\", history = true })\n",
    "bundled": false
   },
   {
    "slug": "freshink",
    "title": "Fresh ink",
-   "category": "While it works",
+   "category": "Live effects",
    "summary": "The text the model writes lands bright and dries into its own color.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/freshink.lua",
+   "code": "-- Fresh ink: the text the model writes lands bright and dries into its own color.\nlocal fx = require(\"smelt.fx\")\n\nlocal LIFE = 1.2\nlocal INK = { 255, 236, 170 }\nlocal fresh = fx.fresh(LIFE)\nlocal paint\n\npaint = smelt.paint.frame(function(s, ctx)\n  local wet = fresh(s, ctx)\n  for _, g in ipairs(wet) do\n    local k = 1 - (ctx.now_ms / 1000 - g.t) / LIFE\n    local fg = fx.rgb(s:get(g.x, g.y).style.fg, \"fg\")\n    s:patch_style(g.x, g.y, 1, 1, { fg = fx.mix(fg, INK, k * k), bold = k > 0.6 })\n  end\n  if #wet > 0 then paint:invalidate_after(33) end\nend, { name = \"freshink\", history = true })\n",
    "bundled": false
   },
   {
    "slug": "sparkler",
    "title": "Sparkler",
-   "category": "While it works",
+   "category": "Live effects",
    "summary": "Sparks fly from wherever the model is writing, arcing down and cooling as they fall.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/sparkler.lua",
+   "code": "-- Sparkler: sparks fly from wherever the model is writing, arcing down and cooling as they fall.\nlocal fx = require(\"smelt.fx\")\n\nlocal HEAT = { { 255, 250, 210 }, { 255, 215, 120 }, { 255, 160, 60 }, { 230, 90, 30 }, { 150, 40, 20 } }\nlocal GLYPHS = { \"✦\", \"*\", \"+\", \"·\", \".\" }\nlocal LIFE = 0.7\nlocal fresh = fx.fresh(0.15)\nlocal sparks, paint = {}, nil\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  -- The pen: the newest glyph, the lowest and then the rightmost of those written together.\n  local pen\n  for _, g in ipairs(fresh(s, ctx)) do\n    if not pen or g.t > pen.t or (g.t == pen.t and (g.y > pen.y or (g.y == pen.y and g.x > pen.x))) then pen = g end\n  end\n  if pen and now - pen.t < 0.1 then\n    for _ = 1, 3 do\n      sparks[#sparks + 1] = { x = pen.x + 1, y = pen.y, vx = (math.random() - 0.3) * 14, vy = -math.random() * 7, t = now }\n    end\n  end\n  local kept = {}\n  for _, sp in ipairs(sparks) do\n    local age = now - sp.t\n    if age < LIFE then\n      kept[#kept + 1] = sp\n      local x = math.floor(sp.x + sp.vx * age + 0.5)\n      local y = math.floor(sp.y + sp.vy * age + 9 * age * age + 0.5)\n      local i = math.min(#HEAT, 1 + math.floor(age / LIFE * #HEAT))\n      local c = s:get(x, y)\n      if c and c.ch == \" \" then s:set(x, y, GLYPHS[i], { fg = HEAT[i], bold = i <= 2 }) end\n    end\n  end\n  sparks = kept\n  if #sparks > 0 then paint:invalidate_after(33) end\nend, { name = \"sparkler\", history = true })\n",
    "bundled": false
   },
   {
    "slug": "cat",
    "title": "Cat",
-   "category": "While it works",
+   "category": "Live effects",
    "summary": "A cat in the corner that keeps an eye on the agent: it dozes while nothing happens, watches the work with its eyes going back and forth, and is pleased for a moment when the turn is done.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/cat.lua",
+   "code": "-- A cat in the corner that keeps an eye on the agent: it dozes while nothing happens, watches the\n-- work with its eyes going back and forth, and is pleased for a moment when the turn is done.\nlocal buf = smelt.buf.new()\nlocal PLEASED_MS = 4000\nlocal frame, pleased_until = 0, 0\n\nlocal function draw()\n  local now = smelt.time.monotonic_ms()\n  local state = smelt.signal.get(\"work_state\")\n  local face, above\n  if state == \"working\" or state == \"busy\" then\n    face = ({ \"(o.o )\", \"( o.o)\" })[frame % 2 + 1]\n    above = \"      \"\n  elseif now < pleased_until then\n    face, above = \"( ^.^)\", \"   ♪  \"\n  else\n    face = \"( -.-)\"\n    above = ({ \"    z \", \"   z  \", \"  Z   \" })[frame % 3 + 1]\n  end\n  buf:lines({ above, [[ /\\_/\\]], face, \" > ^ <\" })\nend\n\ndraw()\nlocal win = smelt.win.new(buf, { surface = \"inert\", scrollbar = false })\nsmelt.overlay.new({\n  name = \"cat\", anchor = \"screen_at\", corner = \"se\",\n  row = 4, col = 2, modal = false, border = \"none\",\n  layout = smelt.ui.layout.leaf(win, { measure = { 7, 4 } }),\n})\nsmelt.timer.every(900, function()\n  frame = frame + 1\n  draw()\nend)\nsmelt.events.on(\"turn_end\", function()\n  pleased_until = smelt.time.monotonic_ms() + PLEASED_MS\n  draw()\nend)\nsmelt.signal.subscribe(\"work_state\", draw)\n",
    "bundled": false
   },
   {
    "slug": "trail",
    "title": "Trail",
-   "category": "Mouse and keys",
+   "category": "Live effects",
    "summary": "Embers trail the mouse, falling and cooling from yellow through orange to red as they go.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/trail.lua",
+   "code": "-- Embers trail the mouse, falling and cooling from yellow through orange to red as they go.\nlocal HEAT = { { 255, 230, 140 }, { 255, 201, 74 }, { 245, 154, 42 }, { 232, 100, 26 }, { 194, 54, 15 }, { 138, 28, 12 } }\nlocal GLYPHS = { \"✦\", \"*\", \"+\", \"•\", \"·\", \".\" }\nlocal LIFE = 0.9\nlocal sparks, last = {}, nil\n\nlocal paint\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local p = ctx.pointer\n  if p then\n    if last and (last.x ~= p.x or last.y ~= p.y) then\n      local steps = math.max(math.abs(p.x - last.x), math.abs(p.y - last.y))\n      for i = 1, steps do\n        local f = i / steps\n        sparks[#sparks + 1] = {\n          x = last.x + (p.x - last.x) * f,\n          y = last.y + (p.y - last.y) * f,\n          born = now - (1 - f) * 0.05,\n          vx = (math.random() - 0.5) * 6,\n        }\n      end\n    end\n    last = { x = p.x, y = p.y }\n  end\n  local alive = {}\n  for _, sp in ipairs(sparks) do\n    local age = now - sp.born\n    if age < LIFE then\n      alive[#alive + 1] = sp\n      local i = math.min(#HEAT, 1 + math.floor(age / LIFE * #HEAT))\n      local x, y = math.floor(sp.x + sp.vx * age + 0.5), math.floor(sp.y + 5 * age * age + 0.5)\n      s:set(x, y, GLYPHS[i], { fg = HEAT[i], bold = i <= 2 })\n    end\n  end\n  sparks = alive\n  if #sparks > 0 then paint:invalidate_after(33) end\nend, { name = \"trail\", pointer = true })\n",
    "bundled": false
   },
   {
    "slug": "xray",
    "title": "X-ray",
-   "category": "Mouse and keys",
+   "category": "Live effects",
    "summary": "Point at a word and every other place it shows on screen lights up with it, fading out for a moment after the mouse moves on.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/xray.lua",
+   "code": "-- X-ray: point at a word and every other place it shows on screen lights up with it, fading out\n-- for a moment after the mouse moves on.\nlocal fx = require(\"smelt.fx\")\n\nlocal GLOW = { 255, 196, 70 }\nlocal FADE = 0.6\n-- The word last pointed at, where it was, and when the mouse left it.\nlocal lit, paint\n\nlocal function word_char(c)\n  return c ~= nil and c:match(\"^[%w_]$\") ~= nil\nend\n\n--- The `(x, y)` of every whole-word copy of `word` on `screen`.\nlocal function find(screen, word)\n  local w, ch = screen.w, screen.ch\n  local hits = {}\n  for y = 0, screen.h - 1 do\n    local x = 0\n    while x < w do\n      if word_char(ch[y * w + x + 1]) then\n        local e = x\n        while e + 1 < w and word_char(ch[y * w + e + 2]) do e = e + 1 end\n        if e - x + 1 == #word and table.concat(ch, \"\", y * w + x + 1, y * w + e + 1) == word then\n          hits[#hits + 1] = { x, y }\n        end\n        x = e + 1\n      else\n        x = x + 1\n      end\n    end\n  end\n  return hits\nend\n\n--- The word under `p` on `screen` and the column it starts at, or nil.\nlocal function word_at(screen, p)\n  local w, ch = screen.w, screen.ch\n  local at = function(x) return ch[p.y * w + x + 1] end\n  if not word_char(at(p.x)) then return nil end\n  local a, b = p.x, p.x\n  while a > 0 and word_char(at(a - 1)) do a = a - 1 end\n  while b < w - 1 and word_char(at(b + 1)) do b = b + 1 end\n  local word = table.concat(ch, \"\", p.y * w + a + 1, p.y * w + b + 1)\n  if #word < 3 or word:match(\"^%d+$\") then return nil end\n  return word, a\nend\n\npaint = smelt.paint.frame(function(s, ctx)\n  local now = ctx.now_ms / 1000\n  local p = ctx.pointer\n  if not p and not lit then return end\n  local screen = fx.read(s)\n  local word, a = nil, nil\n  if p then word, a = word_at(screen, p) end\n  local hits = word and find(screen, word)\n  if hits and #hits >= 2 then\n    lit = { word = word, x = a, y = p.y }\n  elseif lit then\n    lit.left = lit.left or now\n    -- Found again each frame, so a copy that scrolled keeps its light.\n    hits = find(screen, lit.word)\n  end\n  local k = lit and lit.left and 1 - (now - lit.left) / FADE or 1\n  if not lit or k <= 0 or #hits < 2 then\n    lit = nil\n  else\n    for _, h in ipairs(hits) do\n      local here = not lit.left and h[2] == lit.y and h[1] == lit.x\n      local bg = fx.rgb(s:get(h[1], h[2]).style.bg, \"bg\")\n      s:patch_style(h[1], h[2], #lit.word, 1, {\n        bg = fx.mix(bg, GLOW, (here and 0.55 or 0.3) * k),\n        underline = not here and k > 0.5,\n      })\n    end\n  end\n  if lit and lit.left then paint:invalidate_after(33) end\nend, { name = \"xray\", pointer = true })\n",
    "bundled": false
   },
   {
    "slug": "focus",
    "title": "Focus",
-   "category": "Mouse and keys",
+   "category": "Live effects",
    "summary": "The message or tool under the mouse stays sharp and the rest of the conversation fades back.",
    "detail": "`/focus` turns it off and on.",
    "command": "/focus",
    "source": "docs/shots/gallery/focus.lua",
+   "code": "-- Focus: the message or tool under the mouse stays sharp and the rest of the conversation fades\n-- back. `/focus` turns it off and on.\nlocal fx = require(\"smelt.fx\")\n\nlocal DIM = 0.68\nlocal on = true\n-- How faded each block is, by block id, easing toward its target.\nlocal level = {}\nlocal paint\n\npaint = smelt.paint.frame(function(s, ctx)\n  local blocks = fx.blocks()\n  local p = on and ctx.pointer\n  local view = smelt.transcript.win:rect()\n  -- The block under the mouse, or the nearest one above or below when it points between them.\n  local hover, near = nil, math.huge\n  if p and view and fx.inside(view, p.x, p.y) then\n    for _, b in ipairs(blocks) do\n      local d = math.max(b.rect.y - p.y, p.y - (b.rect.y + b.rect.height - 1), 0)\n      if d < near then hover, near = b.block_id, d end\n    end\n  end\n  local moving, seen = false, {}\n  for _, b in ipairs(blocks) do\n    local want = (hover and b.block_id ~= hover) and DIM or 0\n    local cur = level[b.block_id] or 0\n    if math.abs(want - cur) < 0.02 then cur = want else cur, moving = cur + (want - cur) * 0.35, true end\n    seen[b.block_id] = cur\n    if cur > 0 then\n      local r = b.rect\n      for y = r.y, r.y + r.height - 1 do\n        for x = r.x, r.x + r.width - 1 do\n          local c = s:get(x, y)\n          if c.ch ~= \" \" and c.ch ~= \"\" then\n            local fg, bg = fx.rgb(c.style.fg, \"fg\"), fx.rgb(c.style.bg, \"bg\")\n            s:patch_style(x, y, 1, 1, { fg = fx.mix(fg, bg, cur) })\n          end\n        end\n      end\n    end\n  end\n  level = seen\n  if moving then paint:invalidate_after(33) end\nend, { name = \"focus\", pointer = true })\n\nsmelt.cmd.register(\"focus\", function()\n  on = not on\n  paint:invalidate()\n  smelt.notify.info(on and \"focus on\" or \"focus off\")\nend, { desc = \"fade everything but the message under the mouse\" })\n",
    "bundled": false
   },
   {
    "slug": "sparks",
    "title": "Sparks",
-   "category": "Mouse and keys",
+   "category": "Live effects",
    "summary": "Sparks fly from the prompt as you type.",
    "detail": "",
    "command": null,
    "source": "docs/shots/gallery/sparks.lua",
+   "code": "-- Sparks fly from the prompt as you type.\nlocal bits = {}\nlocal paint = smelt.paint.register(function(s)\n  for _, b in ipairs(bits) do\n    local x, y = math.floor(b[1]), math.floor(b[2])\n    if x >= 0 and x < s:width() and y >= 0 and y < s:height() then\n      local heat = b[5] / 14\n      s:set(x, y, heat > 0.6 and \"✦\" or heat > 0.3 and \"•\" or \"·\", { fg = { 255, math.floor(90 + 160 * heat), math.floor(40 * heat) } })\n    end\n  end\nend)\nsmelt.overlay.new({\n  anchor = \"screen_at\", row = 0, col = 0, width = \"100%\", height = \"100%\",\n  layout = smelt.ui.layout.leaf(paint), border = \"none\", transparent = true, z = 200,\n})\nsmelt.prompt.win:on(\"text_changed\", function()\n  local size = smelt.ui.size()\n  local x = 2 + smelt.text.width(smelt.prompt.text()) % (size.width - 4)\n  for _ = 1, 6 do\n    bits[#bits + 1] = { x, size.height - 3, (math.random() - 0.5) * 1.6, -math.random() * 1.2 - 0.3, 14 }\n  end\nend)\nsmelt.timer.every(40, function()\n  for i = #bits, 1, -1 do\n    local b = bits[i]\n    b[1], b[2], b[4], b[5] = b[1] + b[3], b[2] + b[4], b[4] + 0.12, b[5] - 1\n    if b[5] <= 0 then table.remove(bits, i) end\n  end\nend)\n",
    "bundled": false
   },
   {
@@ -495,9 +580,10 @@
    "title": "Snake",
    "category": "Games",
    "summary": "Snake in a floating window while the agent works. Steer with hjkl or the arrows.",
-   "detail": "hjkl or the arrows steer, space starts over, q, Esc or Ctrl-C closes. The title shows the score and the best one this session.  Two board rows share one terminal row: `▀` paints the top half in its foreground and the bottom half in its background.",
+   "detail": "hjkl or the arrows steer, space starts over, q, Esc or Ctrl-C closes. Rebind them in scope `snake`. The title shows the score and the best one this session.  Two board rows share one terminal row: `▀` paints the top half in its foreground and the bottom half in its background.",
    "command": "/snake",
    "source": "runtime/lua/smelt/plugins/snake.lua",
+   "code": "-- /snake (or F11) - snake in a floating window. hjkl or the arrows steer,\n-- space starts over, q, Esc or Ctrl-C closes. Rebind them in scope `snake`.\n-- The title shows the score and the best one this session.\n--\n-- Two board rows share one terminal row: `▀` paints the top half in its\n-- foreground and the bottom half in its background.\n\nsmelt.keymap.scope(\"snake\", {\n  desc = \"/snake game\",\n  actions = {\n    left    = \"Steer left\",\n    down    = \"Steer down\",\n    up      = \"Steer up\",\n    right   = \"Steer right\",\n    restart = \"Start a new game\",\n    close   = \"Close the game\",\n  },\n  keys = {\n    { \"\", \"h\",       \"left\"    },\n    { \"\", \"j\",       \"down\"    },\n    { \"\", \"k\",       \"up\"      },\n    { \"\", \"l\",       \"right\"   },\n    { \"\", \"<Left>\",  \"left\"    },\n    { \"\", \"<Down>\",  \"down\"    },\n    { \"\", \"<Up>\",    \"up\"      },\n    { \"\", \"<Right>\", \"right\"   },\n    { \"\", \"<Space>\", \"restart\" },\n    { \"\", \"q\",       \"close\"   },\n    { \"\", \"<Esc>\",   \"close\"   },\n    { \"\", \"<C-c>\",   \"close\"   },\n  },\n})\n\nlocal W, H = 32, 32\nlocal TICK_MS = 100\nlocal FOOD = { 240, 80, 60 }\nlocal STEP = { up = { 0, -1 }, down = { 0, 1 }, left = { -1, 0 }, right = { 1, 0 } }\nlocal OPPOSITE = { up = \"down\", down = \"up\", left = \"right\", right = \"left\" }\n\nlocal session = smelt.state.get(\"smelt.snake\")\nlocal game, ui, show\n\nlocal function key(x, y) return y * W + x end\n\n-- A random free cell, or nil once the snake fills the board.\nlocal function place_food(snake)\n  local taken, free = {}, {}\n  for _, p in ipairs(snake) do taken[key(p[1], p[2])] = true end\n  for i = 0, W * H - 1 do\n    if not taken[i] then free[#free + 1] = i end\n  end\n  if #free == 0 then return nil end\n  local i = free[math.random(#free)]\n  return { i % W, i // W }\nend\n\nlocal function new_game()\n  local y = H // 2\n  local snake = { { 7, y }, { 6, y }, { 5, y } } -- head first\n  game = { snake = snake, dir = \"right\", next_dir = \"right\", food = place_food(snake), score = 0, dead = false }\nend\n\nlocal function tick()\n  if game.dead then return end\n  game.dir = game.next_dir\n  local head, d = game.snake[1], STEP[game.dir]\n  local x, y = head[1] + d[1], head[2] + d[2]\n  local hit = x < 0 or y < 0 or x >= W or y >= H\n  -- The tail moves out of the way this tick, so it is not an obstacle.\n  for i = 1, #game.snake - 1 do\n    local p = game.snake[i]\n    if p[1] == x and p[2] == y then hit = true end\n  end\n  if hit then\n    game.dead = true\n    return show()\n  end\n  table.insert(game.snake, 1, { x, y })\n  if game.food and x == game.food[1] and y == game.food[2] then\n    game.score = game.score + 1\n    if game.score > (session.best or 0) then session.best = game.score end\n    game.food = place_food(game.snake)\n    show()\n  else\n    table.remove(game.snake)\n  end\nend\n\n-- The head is bright and the body fades toward the tail.\nlocal function shade(i)\n  local f = 1 - (i - 1) / math.max(#game.snake, 8) * 0.7\n  return { math.floor(120 * f), math.floor(220 * f), math.floor(90 * f) }\nend\n\nlocal function paint(slice)\n  if not game then return end\n  local bg = smelt.theme.get(\"SmeltScrollPillBg\").bg\n  local cells = {}\n  for i, p in ipairs(game.snake) do cells[key(p[1], p[2])] = shade(i) end\n  if game.food then cells[key(game.food[1], game.food[2])] = FOOD end\n  local cols, rows = math.min(W, slice:width()), math.min(H // 2, slice:height())\n  slice:fill(0, 0, cols, rows, \" \", { bg = bg })\n  for row = 0, rows - 1 do\n    for x = 0, cols - 1 do\n      local top, bottom = cells[key(x, row * 2)], cells[key(x, row * 2 + 1)]\n      if top or bottom then slice:set(x, row, \"▀\", { fg = top or bg, bg = bottom or bg }) end\n    end\n  end\nend\n\nlocal function turn(dir)\n  return function()\n    if not game.dead and game.dir ~= OPPOSITE[dir] then game.next_dir = dir end\n  end\nend\n\nlocal function restart()\n  new_game()\n  show()\nend\n\nlocal function close()\n  if not ui then return end\n  ui.timer:remove()\n  ui.paint:remove()\n  ui.win:close()\n  ui, game = nil, nil\nend\n\n-- Re-opening the named overlay refreshes its title with the score.\nshow = function()\n  local title = (\" snake %d · best %d \"):format(game.score, session.best or 0)\n  if game.dead then title = title .. \"· game over \" end\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"smelt.snake\",\n    title = title,\n    border = { all = \"Comment\" },\n    anchor = \"screen_at\", corner = \"ne\", row = 1, col = 0,\n    width = W + 2, height = H // 2 + 2,\n    -- The empty window holds focus so the scope's keys fire; the board is a paint.\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { W, H // 2 } }), height = \"fit\" },\n    }),\n    modal = false,\n    draggable = true,\n    resizable = false,\n    scope = \"snake\",\n    actions = {\n      left = turn(\"left\"), down = turn(\"down\"), up = turn(\"up\"), right = turn(\"right\"),\n      restart = restart, close = close,\n    },\n  })\nend\n\nlocal function open()\n  math.randomseed(os.time())\n  new_game()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(paint, { name = \"smelt.snake.paint\" })\n  show()\n  ui.win:focus()\n  ui.timer = smelt.timer.every(TICK_MS, tick)\nend\n\nlocal function toggle()\n  if ui then close() else open() end\nend\n\nsmelt.cmd.register(\"snake\", toggle, { desc = \"play snake\" })\nsmelt.keymap.set(\"\", \"<F11>\", toggle)\n",
    "bundled": true
   },
   {
@@ -508,6 +594,7 @@
    "detail": "smelt flies it until you press a key; then it is yours: h or ← left, l or → right, space fires. q or Esc closes.",
    "command": "/invaders",
    "source": "docs/shots/gallery/invaders.lua",
+   "code": "-- /invaders: the aliens march and the ship fights back. smelt flies it until you press a key; then\n-- it is yours: h or ← left, l or → right, space fires. q or Esc closes.\nlocal W, H = 30, 12\nlocal COLORS = { { 120, 255, 140 }, { 120, 200, 255 }, { 255, 130, 220 } }\nlocal aliens, ox, oy, dir, ship, shots, t, human, ui\n\nlocal function reset()\n  aliens, ox, oy, dir, ship, shots, t = {}, 2, 1, 1, 15, {}, 0\n  for r = 0, 2 do for c = 0, 5 do aliens[r * 10 + c] = true end end\nend\n\nlocal function draw(s)\n  for key in pairs(aliens) do\n    local r, c = key // 10, key % 10\n    s:put_str(ox + c * 4, oy + r * 2, t % 8 < 4 and \"▚▞\" or \"▞▚\", { fg = COLORS[r + 1] })\n  end\n  for _, p in ipairs(shots) do s:set(p[1], p[2], \"│\", { fg = { 255, 240, 120 } }) end\n  s:put_str(ship - 1, H - 1, \"▄█▄\", { fg = { 230, 230, 240 } })\nend\n\nlocal function fire()\n  if #shots < 3 then shots[#shots + 1] = { ship, H - 2 } end\nend\n\nlocal function tick()\n  t = t + 1\n  if t % 4 == 0 then\n    ox = ox + dir\n    if ox <= 0 or ox >= W - 23 then dir, oy = -dir, oy + 1 end\n  end\n  if not human then\n    local target = next(aliens)\n    if target then ship = ship + ((ox + target % 10 * 4) > ship and 1 or -1) end\n    if t % 5 == 0 then fire() end\n  end\n  for i = #shots, 1, -1 do\n    local p = shots[i]\n    p[2] = p[2] - 1\n    local c, r = (p[1] - ox) // 4, (p[2] - oy) // 2\n    if (p[1] - ox) % 4 < 2 and (p[2] - oy) % 2 == 0 and aliens[r * 10 + c] then\n      aliens[r * 10 + c] = nil\n      table.remove(shots, i)\n    elseif p[2] < 0 then\n      table.remove(shots, i)\n    end\n  end\n  if next(aliens) == nil or oy > 6 then reset() end\nend\n\nlocal function play(fn)\n  return function()\n    human = true\n    fn()\n  end\nend\n\nlocal function move(by)\n  return play(function() ship = math.max(1, math.min(W - 2, ship + by)) end)\nend\n\nlocal function close()\n  if not ui then return end\n  ui.timer:remove()\n  ui.paint:remove()\n  ui.win:close()\n  ui = nil\nend\n\nlocal function open()\n  human = false\n  reset()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(draw)\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"invaders\", title = \" invaders · ←→ space \", anchor = \"screen_at\", corner = \"ne\", row = 1, col = 1,\n    width = W + 2, height = H + 2, modal = false,\n    -- The empty window holds focus so its keys fire; the game is a paint.\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { W, H } }), height = \"fit\" },\n    }),\n  })\n  local keys = { h = move(-1), [\"<Left>\"] = move(-1), l = move(1), [\"<Right>\"] = move(1), [\"<Space>\"] = play(fire) }\n  for _, key in ipairs({ \"q\", \"<Esc>\", \"<C-c>\" }) do keys[key] = close end\n  for key, action in pairs(keys) do ui.win:key(key, action) end\n  ui.win:focus()\n  ui.timer = smelt.timer.every(80, tick)\nend\n\nsmelt.cmd.register(\"invaders\", function()\n  if ui then close() else open() end\nend, { desc = \"play space invaders\" })\n",
    "bundled": false
   },
   {
@@ -518,6 +605,7 @@
    "detail": "smelt plays both paddles until you press a key; then the left one is yours: k or ↑ up, j or ↓ down. q or Esc closes.",
    "command": "/pong",
    "source": "docs/shots/gallery/pong.lua",
+   "code": "-- /pong: you against smelt. smelt plays both paddles until you press a key; then the left one is\n-- yours: k or ↑ up, j or ↓ down. q or Esc closes.\nlocal W, H = 30, 11\nlocal ball, dx, dy, left, right, score, human, ui\n\nlocal function reset()\n  ball, dx, dy, left, right, score, human = { W // 2, H // 2 }, 1, 1, 4, 4, { 0, 0 }, false\nend\n\nlocal function draw(s)\n  for y = 0, H - 1, 2 do s:set(W // 2, y, \"┊\", { fg = { 90, 84, 80 } }) end\n  s:put_str(W // 2 - 3, 0, tostring(score[1]), { bold = true })\n  s:put_str(W // 2 + 2, 0, tostring(score[2]), { bold = true })\n  for i = 0, 2 do\n    s:set(0, left + i, \"█\", { fg = { 120, 200, 255 } })\n    s:set(W - 1, right + i, \"█\", { fg = { 255, 120, 160 } })\n  end\n  s:set(ball[1], ball[2], \"●\", { fg = { 255, 210, 90 } })\nend\n\n-- smelt's paddle follows the ball while it comes its way, and misses now and then.\nlocal function track(p, going)\n  if going and math.random() < 0.8 then p = p + (ball[2] > p + 1 and 1 or ball[2] < p + 1 and -1 or 0) end\n  return math.max(0, math.min(H - 3, p))\nend\n\nlocal function tick()\n  ball[1], ball[2] = ball[1] + dx, ball[2] + dy\n  if ball[2] <= 0 or ball[2] >= H - 1 then dy = -dy end\n  if not human then left = track(left, dx < 0) end\n  right = track(right, dx > 0)\n  if ball[1] == 1 and ball[2] >= left and ball[2] <= left + 2 then dx = 1 end\n  if ball[1] == W - 2 and ball[2] >= right and ball[2] <= right + 2 then dx = -1 end\n  if ball[1] <= 0 or ball[1] >= W - 1 then\n    local side = ball[1] <= 0 and 2 or 1\n    score[side] = score[side] + 1\n    ball, dx = { W // 2, math.random(2, H - 3) }, -dx\n  end\nend\n\nlocal function move(by)\n  return function()\n    human = true\n    left = math.max(0, math.min(H - 3, left + by))\n  end\nend\n\nlocal function close()\n  if not ui then return end\n  ui.timer:remove()\n  ui.paint:remove()\n  ui.win:close()\n  ui = nil\nend\n\nlocal function open()\n  reset()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(draw)\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"pong\", title = \" pong · ↑↓ \", anchor = \"screen_at\", corner = \"ne\", row = 1, col = 1,\n    width = W + 2, height = H + 2, modal = false,\n    -- The empty window holds focus so its keys fire; the game is a paint.\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { W, H } }), height = \"fit\" },\n    }),\n  })\n  local keys = { k = move(-1), [\"<Up>\"] = move(-1), j = move(1), [\"<Down>\"] = move(1) }\n  for _, key in ipairs({ \"q\", \"<Esc>\", \"<C-c>\" }) do keys[key] = close end\n  for key, action in pairs(keys) do ui.win:key(key, action) end\n  ui.win:focus()\n  ui.timer = smelt.timer.every(70, tick)\nend\n\nsmelt.cmd.register(\"pong\", function()\n  if ui then close() else open() end\nend, { desc = \"play pong against smelt\" })\n",
    "bundled": false
   },
   {
@@ -528,6 +616,7 @@
    "detail": "smelt plays until you press a key; then the paddle is yours: h or ← left, l or → right. Three balls a game. q or Esc closes.",
    "command": "/breakout",
    "source": "docs/shots/gallery/breakout.lua",
+   "code": "-- /breakout: bricks, a ball and a paddle. smelt plays until you press a key; then the paddle is\n-- yours: h or ← left, l or → right. Three balls a game. q or Esc closes.\nlocal W, H, PAD = 30, 12, 5\nlocal COLORS = { { 240, 90, 90 }, { 245, 170, 70 }, { 240, 220, 90 }, { 110, 210, 120 } }\nlocal bricks, ball, dx, dy, pad, balls, human, ui\n\nlocal function serve()\n  ball, dx, dy = { pad + PAD // 2, H - 3 }, math.random() < 0.5 and -1 or 1, -1\nend\n\nlocal function reset()\n  bricks, pad, balls = {}, (W - PAD) // 2, 3\n  for row = 1, 4 do for x = 0, W - 1, 3 do bricks[row * 100 + x // 3] = true end end\n  serve()\nend\n\nlocal function draw(s)\n  for key in pairs(bricks) do\n    local row, i = key // 100, key % 100\n    s:fill(i * 3, row, 2, 1, \" \", { bg = COLORS[row] })\n  end\n  s:put_str(pad, H - 1, (\"▀\"):rep(PAD), { fg = { 200, 200, 220 } })\n  s:put_str(W - balls, 0, (\"●\"):rep(balls), { fg = { 120, 116, 112 } })\n  s:set(ball[1], ball[2], \"●\", { fg = { 255, 255, 255 } })\nend\n\nlocal function tick()\n  if not human then pad = math.max(0, math.min(W - PAD, ball[1] - PAD // 2)) end\n  local x, y = ball[1] + dx, ball[2] + dy\n  if x < 0 or x >= W then dx, x = -dx, ball[1] - dx end\n  if y < 0 then dy, y = -dy, ball[2] - dy end\n  if y == H - 1 then\n    if x >= pad - 1 and x <= pad + PAD then\n      -- The paddle's ends send the ball back the way it came.\n      if x < pad + 1 then dx = -1 elseif x >= pad + PAD - 1 then dx = 1 end\n      dy, y = -1, ball[2] - 1\n    else\n      balls = balls - 1\n      if balls == 0 then reset() else serve() end\n      return\n    end\n  end\n  local key = y * 100 + x // 3\n  if bricks[key] then bricks[key], dy, y = nil, -dy, ball[2] end\n  ball = { x, y }\n  if next(bricks) == nil then reset() end\nend\n\nlocal function move(by)\n  return function()\n    human = true\n    pad = math.max(0, math.min(W - PAD, pad + by))\n  end\nend\n\nlocal function close()\n  if not ui then return end\n  ui.timer:remove()\n  ui.paint:remove()\n  ui.win:close()\n  ui = nil\nend\n\nlocal function open()\n  human = false\n  reset()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(draw)\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"breakout\", title = \" breakout · ←→ \", anchor = \"screen_at\", corner = \"ne\", row = 1, col = 1,\n    width = W + 2, height = H + 2, modal = false,\n    -- The empty window holds focus so its keys fire; the game is a paint.\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { W, H } }), height = \"fit\" },\n    }),\n  })\n  local keys = { h = move(-2), [\"<Left>\"] = move(-2), l = move(2), [\"<Right>\"] = move(2) }\n  for _, key in ipairs({ \"q\", \"<Esc>\", \"<C-c>\" }) do keys[key] = close end\n  for key, action in pairs(keys) do ui.win:key(key, action) end\n  ui.win:focus()\n  ui.timer = smelt.timer.every(60, tick)\nend\n\nsmelt.cmd.register(\"breakout\", function()\n  if ui then close() else open() end\nend, { desc = \"play breakout\" })\n",
    "bundled": false
   },
   {
@@ -538,66 +627,7 @@
    "detail": "smelt flaps until you press a key; then it is yours: space, k or ↑ flaps. A pipe or the ground starts it over. q or Esc closes.",
    "command": "/flappy",
    "source": "docs/shots/gallery/flappy.lua",
-   "bundled": false
-  },
-  {
-   "slug": "crates",
-   "title": "Crate lookup",
-   "category": "Tools",
-   "summary": "A new tool for the agent: the latest version, downloads and description of a crate, from crates.io.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/plugins/crates.lua",
-   "bundled": false
-  },
-  {
-   "slug": "todo",
-   "title": "Plan",
-   "category": "Tools",
-   "summary": "A plan the agent keeps: a `todo` tool it calls with its steps, drawn in the transcript as a checklist that ticks off as it works, with the step in progress lit up.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/gallery/todo.lua",
-   "bundled": false
-  },
-  {
-   "slug": "chart",
-   "title": "Chart",
-   "category": "Tools",
-   "summary": "A `chart` tool: the agent passes labeled numbers and the transcript draws them as a bar chart, each bar in its own color, measured to an eighth of a cell.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/gallery/chart.lua",
-   "bundled": false
-  },
-  {
-   "slug": "autoformat",
-   "title": "Auto-format",
-   "category": "Hooks",
-   "summary": "Formats every file the agent edits, the moment the edit lands: a hook on finished tool calls runs the project's formatter on the file and says so.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/gallery/autoformat.lua",
-   "bundled": false
-  },
-  {
-   "slug": "whichkey",
-   "title": "Which-key",
-   "category": "Workflow",
-   "summary": "Ctrl+space in the prompt opens a popup of what the next key does; press one to run it, or Esc to close.",
-   "detail": "The keys are a table you can fill with your own.",
-   "command": null,
-   "source": "docs/shots/gallery/whichkey.lua",
-   "bundled": false
-  },
-  {
-   "slug": "queue-chips",
-   "title": "Queue chips",
-   "category": "Workflow",
-   "summary": "Messages you send while smelt is working wait above the prompt as numbered chips, in the order they will go, instead of rows of gray text.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/gallery/queue-chips.lua",
+   "code": "-- /flappy: a bird through the pipes. smelt flaps until you press a key; then it is yours: space,\n-- k or ↑ flaps. A pipe or the ground starts it over. q or Esc closes.\nlocal W, H, GAP = 32, 13, 4\nlocal bird, vy, pipes, score, t, human, ui\n\nlocal function reset()\n  bird, vy, pipes, score, t = H // 2, 0, {}, 0, 0\nend\n\nlocal function draw(s)\n  for _, p in ipairs(pipes) do\n    for y = 0, H - 1 do\n      if (y < p[2] or y > p[2] + GAP) and p[1] >= 0 then s:put_str(math.floor(p[1]), y, \"██\", { fg = { 110, 200, 80 } }) end\n    end\n  end\n  s:put_str(5, math.floor(bird), t % 4 < 2 and \"▀●\" or \"▄●\", { fg = { 255, 210, 60 }, bold = true })\n  s:put_str(W - 4, 0, string.format(\"%3d\", score), { fg = { 255, 255, 255 }, bold = true })\nend\n\nlocal function flap() vy = -1 end\n\nlocal function tick()\n  t = t + 1\n  if t % 14 == 0 then pipes[#pipes + 1] = { W - 2, math.random(1, H - GAP - 2) } end\n  local ahead\n  for i = #pipes, 1, -1 do\n    local p = pipes[i]\n    p[1] = p[1] - 0.5\n    if p[1] < -2 then\n      table.remove(pipes, i)\n    elseif p[1] + 2 >= 6 and (not ahead or p[1] < ahead[1]) then\n      ahead = p\n    end\n    if math.floor(p[1]) == 3 and math.floor(p[1] + 0.5) == 4 then score = score + 1 end\n  end\n  vy = vy + 0.25\n  -- smelt flaps whenever the bird would sink below the middle of the next gap.\n  if not human and bird + vy > (ahead and ahead[2] + GAP - 1 or H // 2) then flap() end\n  bird = bird + vy\n  local y = math.floor(bird)\n  if y < 0 or y >= H then return reset() end\n  for _, p in ipairs(pipes) do\n    local x = math.floor(p[1])\n    if x <= 6 and x + 1 >= 5 and (y < p[2] or y > p[2] + GAP) then return reset() end\n  end\nend\n\nlocal function play()\n  human = true\n  flap()\nend\n\nlocal function close()\n  if not ui then return end\n  ui.timer:remove()\n  ui.paint:remove()\n  ui.win:close()\n  ui = nil\nend\n\nlocal function open()\n  human = false\n  reset()\n  ui = { win = smelt.win.new(smelt.buf.new(), { surface = \"readonly_text\", hide_cursor = true }) }\n  ui.paint = smelt.paint.register(draw)\n  local layout = smelt.ui.layout\n  smelt.overlay.new({\n    name = \"flappy\", title = \" flappy · space \", anchor = \"screen_at\", corner = \"ne\", row = 1, col = 1,\n    width = W + 2, height = H + 2, modal = false,\n    -- The empty window holds focus so its keys fire; the game is a paint.\n    layout = layout.vbox({\n      { layout.leaf(ui.win), height = 0 },\n      { layout.leaf(ui.paint, { measure = { W, H } }), height = \"fit\" },\n    }),\n  })\n  local keys = { [\"<Space>\"] = play, k = play, [\"<Up>\"] = play }\n  for _, key in ipairs({ \"q\", \"<Esc>\", \"<C-c>\" }) do keys[key] = close end\n  for key, action in pairs(keys) do ui.win:key(key, action) end\n  ui.win:focus()\n  ui.timer = smelt.timer.every(70, tick)\nend\n\nsmelt.cmd.register(\"flappy\", function()\n  if ui then close() else open() end\nend, { desc = \"play flappy bird\" })\n",
    "bundled": false
   }
  ]

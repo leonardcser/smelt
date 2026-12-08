@@ -10,8 +10,8 @@ description: "Over thirty bundled smelt themes, file icons and custom keymaps fo
 Over thirty themes ship with smelt, and each one recolors the interface and the
 syntax highlighting together. Your terminal keeps its own background.
 
-<figure class="term" data-scheme="dark" data-replay="../../assets/replays/themes-dark.json" aria-label="An answer recolored by one bundled dark theme after another" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
-<figure class="term" data-scheme="light" data-replay="../../assets/replays/themes-light.json" aria-label="An answer recolored by one bundled light theme after another" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term" style="--cols: 80; --rows: 24" data-scheme="dark" data-replay="../../assets/replays/themes-dark.json" aria-label="An answer recolored by one bundled dark theme after another" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term" style="--cols: 80; --rows: 24" data-scheme="light" data-replay="../../assets/replays/themes-light.json" aria-label="An answer recolored by one bundled light theme after another" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 Use `/theme <name>` to preview a bundled theme for the session and `/color` to
 change the session's slug color. To keep a theme, set it in `init.lua`:
@@ -95,7 +95,7 @@ file-type icon before every path in the conversation that points at a real file:
 smelt.settings.file_icons = true
 ```
 
-<figure class="term" data-replay="../../assets/replays/prompt.json" aria-label="File icons before paths in an answer" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term" style="--cols: 110; --rows: 11" data-replay="../../assets/replays/prompt.json" aria-label="File icons before paths in an answer" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 Icons are colored like nvim-web-devicons; set `smelt.settings.file_icon_colors = false`
 for plain icons. Without a Nerd Font the icons show as empty boxes, which is why

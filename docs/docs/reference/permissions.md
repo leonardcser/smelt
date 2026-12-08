@@ -6,11 +6,11 @@ description: "How smelt decides what the coding agent may do without asking: acc
 # Permissions
 
 Every tool call needs an **access level**. Each
-[mode](../guide/workflows.md#review-before-it-changes-anything) runs calls up
+[mode](../guide/prompts.md#choose-how-much-the-agent-may-do) runs calls up
 to its own level and asks (or denies) above it. [Path rules](#path-rules) say
 where calls may go.
 
-## Access Levels
+## Access levels
 
 | Access  | Allows                                                        |
 | ------- | ------------------------------------------------------------- |
@@ -42,7 +42,7 @@ smelt.mode.register({
 })
 ```
 
-## Path Rules
+## Path rules
 
 A path rule applies the same way in every mode:
 
@@ -108,7 +108,7 @@ must be accessible in the sandbox, for example in your user runtime directory
 rather than under `~/.ssh`. Git asks the agent to sign without reading the
 private key. Other processes with access to that agent can request signatures too.
 
-## The Permission Prompt
+## The permission prompt
 
 The dialog shows the call, a preview (a diff for edits) and a question. A write
 to a file that does not exist yet says **Create** instead of **Edit**.
@@ -141,7 +141,7 @@ smelt.permissions.allowed({ path = "~/dev/other/a" }, "read") -- true: beneath i
 smelt.permissions.clear()                                     -- forget every approval
 ```
 
-## The Sandbox
+## The sandbox
 
 The commands a tool call starts run in an OS sandbox: bubblewrap (`bwrap`) on
 Linux, Seatbelt on macOS. Every child process inherits it. The sandbox has the
@@ -177,7 +177,7 @@ inside another macOS sandbox), commands run unconfined, so every `bash` call is
     and LSP servers run outside it. For untrusted prompts, models, repos or
     MCP servers, run smelt in a container or VM.
 
-## Customizing the Policy
+## Customizing the policy
 
 Every call goes through `smelt.permissions.check(call)`, with
 `call = { tool, origin, native_tool, args, access, mode, paths }`:
@@ -208,7 +208,7 @@ smelt.permissions.check = function(call)
 end
 ```
 
-## Tool Declarations
+## Tool declarations
 
 Tools registered with `smelt.tools.register` declare:
 
@@ -238,13 +238,13 @@ only read or change the Claude Code session, such as `ToolSearch`, and `full`
 when they act on their own or reach outside the machine, such as `Agent`.
 Unknown native tools are `full`.
 
-## Headless Mode
+## Headless mode
 
 `--headless` cannot ask, so calls that would ask are denied. Use `--mode write`
 for workspace writes in the sandbox, or `--mode yolo` for full autonomy. See
 [Headless Mode](../guide/headless.md#permissions).
 
-## Project Trust
+## Project trust
 
 `.smelt/` (`init.lua`, `plugins/`, `commands/`, `runtime/`) loads only after
 you run `/trust` in the project root. It records a SHA-256 hash of `.smelt/`

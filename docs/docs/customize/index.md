@@ -5,16 +5,42 @@ description: "Configure the smelt coding agent in Lua: your init.lua, project co
 
 # Customize
 
-smelt is configured in Lua. Start with `init.lua`; reach for the other files
+smelt is configured in Lua. Start with `init.lua`, and reach for the other files
 only when you need them.
 
 !!! tip "Just ask the agent"
 
-    smelt ships with a built-in `customize` skill that knows the config files
-    and the whole Lua API. Say what you want, such as "make the accent color
-    orange", "add a /standup command" or "bind Ctrl+S to fork the session", and
-    the agent edits your `init.lua` and reloads it. You approve the edit like any
-    other.
+    The built-in `customize` skill knows the config files and the whole Lua API.
+    Say what you want, such as "make the accent color orange" or "add a
+    /standup command", and the agent edits your `init.lua` and reloads it.
+
+<div class="grid cards" markdown>
+
+-   :lucide-book-open: **[Recipes](recipes.md)**
+
+    Ready setups for a local model, an API key, vim keys and more.
+
+-   :lucide-cpu: **[Providers and models](providers.md)**
+
+    Register providers, choose models and reasoning.
+
+-   :lucide-settings: **[Settings](settings.md)**
+
+    Every setting you can put in `init.lua`.
+
+-   :lucide-palette: **[Themes and keymaps](appearance.md)**
+
+    Bundled themes, your own colors, file icons and keys.
+
+-   :lucide-square-slash: **[Custom commands](commands.md)**
+
+    Slash commands in Markdown or Lua.
+
+-   :lucide-sparkles: **[Skills, MCP and instructions](agent.md)**
+
+    `AGENTS.md`, skills and MCP servers.
+
+</div>
 
 ## Your config
 
@@ -31,12 +57,7 @@ smelt.defaults.set({ mode = "plan" })
 ```
 
 If no config exists on first launch, the setup wizard writes a starter one. Use
-`--config <path>` to load a different file.
-
-Start with [Recipes](recipes.md) for common setups. Use the topic guides for
-[providers and models](providers.md), [settings](settings.md),
-[themes and keymaps](appearance.md), [custom commands](commands.md), or
-[skills, MCP and instructions](agent.md). To write a plugin, see
+`--config <path>` to load a different file. To write a plugin, see
 [Extend](../extend/index.md).
 
 ## Project config

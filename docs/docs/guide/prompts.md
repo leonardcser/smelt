@@ -1,0 +1,114 @@
+---
+title: "Prompts and review"
+description: "Point the smelt coding agent at files with @, attach images, choose how much it may do on its own, and review its changes without leaving the terminal."
+---
+
+# Prompts and review
+
+Give the agent the right context, decide what it may do without asking, and
+check what it changed. Every key is in [Keybindings](../reference/keybindings.md)
+and every command in [Commands](../reference/commands.md).
+
+## Point the agent at code
+
+Type `@` and a path to open a fuzzy file picker. The file's contents go with
+your message:
+
+```
+explain @src/main.rs
+```
+
+Use as many `@` references as you like. A file attached twice is sent once.
+
+Paste a stack trace, a diff or a spec and the prompt grows to fit, then scrolls
+inside its own box. You can edit it all before you send.
+
+For rules the agent should always follow in a project, put them in
+[`AGENTS.md`](../customize/agent.md#instructions-agentsmd).
+
+## Attach images
+
+Paste an image, or the path of an image file, and it lands in the prompt as a
+`[name.png]` label. Use it for screenshots of UI bugs or design mock-ups. Put
+the cursor on the label to see the picture above it. The label edits like a
+single character: `Delete` (or `x` in vim) removes it, and cut and paste moves
+it with its image.
+
+## Choose how much the agent may do
+
+**Modes** set what the agent may do without asking. Press `Shift+Tab` to cycle
+them. The status bar shows the current one.
+
+| Mode      | What it does |
+| --------- | ------------ |
+| **Read**  | Default. Reads run freely, and commands run in a sandbox that may write only temp files. Asks before changing the project. |
+| **Plan**  | Read-only. The agent drafts a plan with `present_plan`. Writes are denied except saved plan drafts. |
+| **Write** | Edits and sandboxed commands inside the workspace run without asking. Anything outside it asks. |
+| **Yolo**  | Everything runs without asking and without a sandbox. |
+
+For bigger changes, start in **Plan**, read the plan, then switch to **Write**.
+Start in a mode with `--mode`, and pick which modes `Shift+Tab` cycles with
+`--mode-cycle`.
+
+When a call needs more than the mode allows, a confirm dialog shows it, with a
+diff for edits. Allow it once, deny it, or allow the tool or path for the rest
+of the session. `Tab` adds a note for the agent.
+
+### Let it work on its own
+
+- **Narrow:** **Write** mode runs edits and commands inside the workspace in the
+  sandbox without asking.
+  [Recipes](../customize/recipes.md#let-the-agent-work-on-its-own) has a ready
+  setup.
+- **Broad:** **Yolo** mode runs everything without asking.
+- **Unattended:** run [headless](headless.md) in scripts and CI. Nothing can
+  ask, so anything that would ask is denied.
+
+The sandbox guards files against mistakes and keeps credentials out of reach
+(see [path rules](../reference/permissions.md#path-rules)). The network stays
+open, so for untrusted prompts, models or MCP servers, run smelt in a container
+or VM. [Permissions](../reference/permissions.md) has the details.
+
+## Review changes
+
+`/diff` shows what changed in the working tree. Stage, commit and push from the
+same viewer, or switch to the branch or the commit history:
+
+<figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../../assets/replays/diff.json" aria-label="Reviewing the working tree changes with /diff" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
+See [Diff viewer](../reference/commands.md#diff-viewer) for every view and key.
+`smelt diff` opens the same viewer without an agent session.
+
+## Find and open files
+
+`/files` searches file names in the workspace, including untracked files that
+are not ignored. `/search` searches file contents and shows each match in a
+preview. Add `--git` (`-g`) to either for Git-tracked files only, and
+`--regex` (`-e`) to read a `/search` query as a regular expression.
+
+`Enter` opens the selection in `$VISUAL`, then `$EDITOR`, then `vi`, at the
+matching line. Quit the editor to return to smelt.
+
+## Images, math and diagrams
+
+The agent can show you an image file, such as a screenshot or a chart. LaTeX
+math in answers renders as images too:
+
+<figure class="term term--keys" style="--cols: 80; --rows: 24" data-replay="../../assets/replays/graphics.json" aria-label="An answer with the gradient descent and Adam update equations rendered as images, then the agent showing a plot of the lamp discount inline" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
+Both need a terminal with Kitty graphics, such as kitty or Ghostty. Elsewhere,
+images show as colored half-blocks and math as Unicode text. Copying an image
+copies its path, and copying an equation copies its LaTeX source. If graphics do
+not show, see
+[Troubleshooting](troubleshooting.md#images-or-math-show-as-blocks-or-text).
+
+A `mermaid` code block in an answer is drawn as a diagram: flowcharts, sequence,
+class, state and ER diagrams, pie charts and mind maps. Diagrams are text, so
+they work in any terminal. A diagram that is still streaming, too wide or of an
+unsupported type stays as source. Copying it copies its Mermaid source.
+
+## Run a shell command yourself
+
+Start a line with `!` to run a shell command without the agent: `!git status`.
+The output appears in the conversation, which is cheaper than asking the agent
+to run it.

@@ -10,7 +10,7 @@ const logo = `data:image/svg+xml;base64,${readFileSync(path.join(root, "../docs/
 const homeTitle =
   "A fast, open-source, Lua-scriptable coding agent for the terminal";
 
-// One cell of the background is one pixel of the logo (20 x 11 pixels, 1 x 1.1 units each).
+// The logo is 20 x 11 pixels of 1 x 1.1 units; these size and place it.
 const CELL_W = 17;
 const CELL_H = 18.7;
 const LOGO = { col: 4, row: 2, cols: 20, rows: 11 };
@@ -33,17 +33,16 @@ export function card(title: string, section: string): string {
 <style>
 @font-face{font-family:Geist;src:url(/geist.woff2);font-weight:400}
 @font-face{font-family:Geist;src:url(/geist-bold.woff2);font-weight:700}
-@font-face{font-family:Mono;src:url(/mono.woff2)}
 *{box-sizing:border-box}
 /* The docs' slate palette and h1 typography. */
 body{margin:0;position:relative;overflow:hidden;width:1200px;height:630px;background:#0b0c0f;color:#fff;font-family:Geist,sans-serif}
-pre{position:absolute;inset:0;margin:0;overflow:hidden;opacity:.38;font:${CELL_W / 0.6}px/${CELL_H}px Mono,monospace;font-variant-ligatures:none;
+.field{--cell:34px;--band:4;--heat:#1d0d09,#2c120b,#43170d,#63200f,#8f2c12,#c2410f;position:absolute;inset:0;width:100%;height:100%;color:rgba(226,228,233,.07);opacity:.6;
   -webkit-mask-image:radial-gradient(ellipse ${LOGO.cols * CELL_W * 0.8}px ${LOGO.rows * CELL_H * 1.6}px at var(--logo-x,${(LOGO.col + LOGO.cols / 2) * CELL_W}px) var(--logo-y,${(LOGO.row + LOGO.rows / 2) * CELL_H}px),transparent 40%,#000);mask-image:radial-gradient(ellipse ${LOGO.cols * CELL_W * 0.8}px ${LOGO.rows * CELL_H * 1.6}px at var(--logo-x,${(LOGO.col + LOGO.cols / 2) * CELL_W}px) var(--logo-y,${(LOGO.row + LOGO.rows / 2) * CELL_H}px),transparent 40%,#000)}
 .logo{display:block;width:${LOGO.cols * CELL_W}px;height:${LOGO.rows * CELL_H}px;margin-bottom:48px}
 main{position:absolute;left:${LOGO.col * CELL_W}px;right:${LOGO.col * CELL_W}px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:20px}
 h1{font-size:76px;line-height:1.1;letter-spacing:-.025em;font-weight:700;margin:0;text-wrap:balance}
 .section{font-size:36px;line-height:1.3;color:rgba(226,228,233,.56)}
-</style><body class="home"><pre class="ascii"></pre><main><img class="logo" src="${logo}" alt="smelt">
+</style><body class="home"><canvas class="field"></canvas><main><img class="logo" src="${logo}" alt="smelt">
 <h1>${escapeHtml(title)}</h1>${subtitle}
 </main></body></html>`;
 }
@@ -53,7 +52,6 @@ async function generate() {
   const fonts: Record<string, string> = {
     "/geist.woff2": "@fontsource/geist/files/geist-latin-400-normal.woff2",
     "/geist-bold.woff2": "@fontsource/geist/files/geist-latin-700-normal.woff2",
-    "/mono.woff2": "jetbrains-mono/fonts/webfonts/JetBrainsMono-Regular.woff2",
   };
   const server = Bun.serve({
     port: 0,
@@ -85,7 +83,6 @@ async function generate() {
     await page.setContent(html);
     await page.evaluate(async () => {
       await document.fonts.load("700 76px Geist");
-      await document.fonts.load("40px Mono");
       await document.fonts.ready;
       if (!document.fonts.check("700 76px Geist"))
         throw new Error("Card fonts did not load");
@@ -125,7 +122,7 @@ async function generate() {
     await page.addScriptTag({
       path: path.join(root, "../docs/javascripts/home.js"),
     });
-    await page.waitForFunction(() => document.querySelector(".ascii span"));
+    await page.waitForFunction(() => document.querySelector(".field[data-drawn]"));
     const file = path.join(out, "card.png");
     await page.screenshot({ path: file });
     console.log(file);

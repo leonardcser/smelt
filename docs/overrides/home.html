@@ -1,7 +1,10 @@
 {% extends "main.html" %} {% block styles %} {{ super() }}
 <style>
-  /* Hide the table of contents and footer on the home page. The primary
-     sidebar is the mobile nav drawer, so only hide it where it is a column. */
+  /* Every docs version renders this page with its own extra.css, so the
+     homepage carries all of its styles here. */
+
+  /* No sidebars or footer. The primary sidebar is the mobile nav drawer, so
+     only hide it where it is a column. */
   .md-sidebar--secondary,
   .md-sidebar[data-md-type="toc"] {
     display: none !important;
@@ -14,709 +17,738 @@
   .md-footer {
     display: none !important;
   }
-
-  :root {
-    --home-header-height: 2.5rem;
-    --home-ember: #ff8c42;
-    --home-muted: #6b5348;
-    --home-line: rgba(58, 47, 39, 0.14);
-    --home-panel: #fbf6f2;
-  }
-  [data-md-color-scheme="slate"] {
-    --home-muted: #c4a894;
-    --home-line: rgba(232, 223, 214, 0.12);
-    --home-panel: #1d1914;
-  }
-
-  .md-main,
-  .md-main__inner,
-  .md-main__inner.md-grid,
-  .md-grid,
-  .md-content,
-  .md-content__inner,
-  .md-content__inner > article {
-    margin: 0 !important;
-    padding: 0 !important;
-    max-width: none;
-    width: 100%;
-  }
-  .md-content__inner,
-  .md-content__inner > article {
-    min-height: auto;
-    height: auto;
-  }
-  .md-content__inner::before,
-  .md-typeset::before {
-    display: none !important;
-    content: none !important;
-  }
   .md-content__button {
     display: none;
   }
+  .md-main__inner.md-grid {
+    max-width: none;
+    margin-top: 0;
+  }
+  .md-content__inner {
+    margin: 0;
+    padding: 0;
+  }
+  .md-content__inner::before {
+    display: none;
+  }
 
+  /* The page is a grid of hairlines: two rails at the edges of the content,
+     which line up with the header's, and rows whose top lines run the full
+     width of the window. Every box is square. */
   .home {
-    font-family: var(--md-code-font-family), monospace;
-    font-size: 0.8rem;
-    overflow: hidden;
-  }
-  .home .hero-subtitle,
-  .home .cell h2,
-  .home .cell .feature h3,
-  .home .cell p {
-    font-family: var(--md-text-font-family), sans-serif;
-  }
-  .home .cell h3 {
-    margin: 2rem 0 0.75rem;
-    font-family: inherit;
-    font-size: 0.72rem;
-    font-weight: 400;
-    color: var(--home-muted);
-  }
-
-  .home code,
-  .home pre,
-  .home kbd {
-    font-family: var(--md-code-font-family), monospace;
-  }
-
-  /* Layers of one still ASCII field, drawn by home.js: around the hero, in
-     the margins beside the sections, and below them. */
-  .ascii {
-    position: absolute;
-    overflow: hidden;
-    font: 14px/1.2 var(--md-code-font-family), monospace;
-    white-space: pre;
-    opacity: 0.38;
-    pointer-events: none;
-    user-select: none;
-  }
-  .hero {
-    position: relative;
-    padding-bottom: clamp(3.5rem, 8vw, 5rem);
-  }
-  .hero-ascii {
-    inset: 0;
-    /* Clear behind the title and install, rising toward the sides. */
-    -webkit-mask-image: radial-gradient(ellipse min(36rem, 60vw) 15rem at 50% 13rem, transparent 40%, #000);
-    mask-image: radial-gradient(ellipse min(36rem, 60vw) 15rem at 50% 13rem, transparent 40%, #000);
-  }
-  .hero-intro,
-  .hero-demo {
-    position: relative;
-  }
-
-  /* Every block shares one column, so their edges line up. */
-  .home {
-    --home-width: 64rem;
+    --home-width: 59.8rem;
+    --home-pad: 1.6rem;
+    --home-line: var(--md-default-fg-color--lightest);
     --term-bg: #000;
   }
-  /* In the light scheme the terminals and code turn light too (replay.js),
-     a shade off white so they stand out from the page. */
+  /* The rows' lines run past the page's own padding to the window's edges. */
+  .md-main:has(.home) {
+    overflow-x: clip;
+  }
+  /* In the light scheme the terminals turn light too (replay.js). */
   [data-md-color-scheme="default"] .home {
     --term-scheme: light;
-    --term-bg: #faf8f6;
+    --term-bg: #fff;
     --term-fg: #3a2f27;
-    --term-line: var(--home-line);
+    --term-line: rgba(0, 0, 0, 0.12);
   }
-  .hero-intro {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    padding: clamp(2rem, 6vh, 3.5rem) 1rem 0;
+  @media (max-width: 44.99em) {
+    .home {
+      --home-pad: 1.1rem;
+    }
   }
-  .hero-logo {
-    width: min(10rem, 40vw);
-    margin: 0 0 1rem;
+  .home__column {
+    box-sizing: border-box;
+    width: calc(100% - 1.6rem);
+    max-width: var(--home-width);
+    margin: 0 auto;
+    border-inline: 0.05rem solid var(--home-line);
   }
-  .hero-logo img {
-    display: block;
-    width: 100%;
-    height: auto;
-    image-rendering: pixelated;
+  /* Until there is room for real margins, the column takes the full width
+     and the window's edges stand in for its rails. */
+  @media (max-width: 77.49em) {
+    .home__column {
+      width: 100%;
+      border-inline: 0;
+    }
   }
-  [data-md-color-scheme="default"] .hero-logo img {
-    content: url("logo-light.svg");
+  .home .row {
+    position: relative;
   }
-  [data-md-color-scheme="slate"] .hero-logo img {
-    content: url("logo-dark.svg");
+  .home .row::before,
+  .home .row--close::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 100vw;
+    translate: -50% 0;
+    border-top: 0.05rem solid var(--home-line);
+    pointer-events: none;
+    z-index: 1;
   }
-  .home .hero-intro h1.hero-subtitle {
-    font-size: clamp(0.95rem, 1.7vw, 1.2rem);
-    line-height: 1.55;
-    max-width: 34rem;
-    margin: 0 0 1.25rem;
-    font-weight: 400;
-    letter-spacing: normal;
-    color: var(--home-muted);
-  }
-  .home .hero-intro h1.hero-subtitle strong {
-    color: var(--md-default-fg-color);
-    font-weight: 600;
+  .home .row--close::after {
+    top: auto;
+    bottom: 0;
   }
 
-  /* One box: the install methods as tabs along its top, the chosen one's
-     command below. It keeps its width as they switch. */
-  .installer {
-    box-sizing: border-box;
-    width: min(100%, 31rem);
-    margin: 0 0 0.9rem;
-    border: 1px solid var(--home-line);
+  /* A row of cells, split by the same hairlines, stacked on a narrow screen. */
+  .md-typeset .cells {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .md-typeset .cells > * {
+    margin: 0;
+    padding: 1.4rem var(--home-pad);
+  }
+  .md-typeset .cells > * + * {
+    border-top: 0.05rem solid var(--home-line);
+  }
+  @media (min-width: 45em) {
+    .md-typeset .cells {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .md-typeset .cells > * + * {
+      border-top: 0;
+      border-left: 0.05rem solid var(--home-line);
+    }
+  }
+
+  /* A section opens with a row of its own: the title and one line about it. */
+  .md-typeset .head {
+    padding: 3.6rem var(--home-pad) 1.4rem;
+  }
+  .md-typeset .head h2 {
+    margin: 0 0 0.3rem;
+    font-size: 1.4rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .md-typeset .head p {
+    margin: 0;
+    color: var(--md-default-fg-color--light);
+  }
+
+  /* A small label over a number or a group. */
+  .md-typeset .home .eyebrow {
+    margin: 0 0 0.4rem;
+    font-size: 0.64rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--md-default-fg-color--light);
+  }
+
+  /* Links that read as the next step: text with an arrow. */
+  .md-typeset .home a.cta {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.35em;
+    font-weight: 600;
+    color: var(--md-default-fg-color);
+    text-decoration: none;
+    background: none;
+  }
+  .md-typeset .home a.cta::after {
+    background-color: var(--md-primary-fg-color);
+    transition: transform 0.15s;
+  }
+  /* The arrow is the theme's own icon, the one on its previous and next
+     links. */
+  .md-typeset .home a.cta::after,
+  .md-typeset .home a.md-button--primary::after {
+    content: "";
+    align-self: center;
+    width: 1em;
+    height: 1em;
+    mask: url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg>') center / contain no-repeat;
+  }
+  .md-typeset .home a.cta:is(:hover, :focus-visible) {
+    color: var(--md-default-fg-color);
+    background: none;
+  }
+  .md-typeset .home a.cta:is(:hover, :focus-visible)::after {
+    transform: translateX(0.2em);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .md-typeset .home a.cta::after {
+      transition: none;
+    }
+  }
+
+  /* Buttons: square like every other box, a fill and an arrow for the main
+     action and an outline for the rest. */
+  .md-typeset .home a.md-button {
+    margin: 0;
+    padding: 0.55em 1.4em;
+    border: 0.05rem solid var(--md-default-fg-color--lighter);
+    border-radius: 0;
+    font-weight: 600;
+    color: var(--md-default-fg-color);
+    background: none;
+    text-decoration: none;
+    transition: none;
+  }
+  .md-typeset .home a.md-button--primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+  }
+  .md-typeset .home a.md-button--primary::after {
+    background-color: currentColor;
+  }
+  .md-typeset .home a.md-button:is(:hover, :focus-visible) {
+    color: var(--md-default-fg-color);
+    background: var(--md-default-fg-color--lightest);
+    opacity: 1;
+  }
+  .md-typeset .home a.md-button--primary {
+    border-color: var(--md-primary-fg-color);
+    color: var(--md-primary-bg-color);
+    background: var(--md-primary-fg-color);
+  }
+  .md-typeset .home a.md-button--primary:is(:hover, :focus-visible) {
+    border-color: var(--md-primary-fg-color--dark);
+    color: var(--md-primary-bg-color);
+    background: var(--md-primary-fg-color--dark);
+  }
+  /* On a dark page the button lightens on hover, which keeps its dark text readable. */
+  [data-md-color-scheme="slate"] .md-typeset .home a.md-button--primary:is(:hover, :focus-visible) {
+    border-color: var(--md-primary-fg-color--light);
+    background: var(--md-primary-fg-color--light);
+  }
+
+  /* A recorded session, with the keys it presses below it. */
+  .md-typeset .home figure.term--keys {
+    padding-bottom: 2.2rem;
+  }
+
+  /* Tabs over a box, like a tabbed code block. */
+  .tabbox {
+    overflow: hidden;
+    border: 0.05rem solid var(--home-line);
     background: var(--md-default-bg-color);
+    text-align: left;
   }
-  .installer__tabs {
+  .tabbox__tabs {
     display: flex;
-    border-bottom: 1px solid var(--home-line);
-    background: var(--home-panel);
+    overflow-x: auto;
+    scrollbar-width: none;
+    box-shadow: 0 -0.05rem var(--home-line) inset;
   }
-  .installer__tabs button {
-    margin-bottom: -1px;
-    border: 1px solid transparent;
-    border-top: 0;
-    padding: 0.35rem 0.75rem;
+  .tabbox__tabs button {
+    flex: none;
+    padding: 0.55rem 0.9rem 0.45rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
     font: inherit;
-    font-family: var(--md-code-font-family), monospace;
-    font-size: 0.7rem;
-    color: var(--home-muted);
+    font-size: 0.64rem;
+    font-weight: 700;
+    color: var(--md-default-fg-color--light);
     background: none;
     cursor: pointer;
   }
-  /* The box's own edge stands in for the first tab's. */
-  .installer__tabs button:first-child {
-    border-left: 0;
-  }
-  .installer__tabs button:hover,
-  .installer__tabs button:focus-visible {
-    color: var(--home-ember);
-  }
-  .installer__tabs button[aria-selected="true"] {
-    border-color: var(--home-line);
-    border-bottom-color: var(--md-default-bg-color);
-    background: var(--md-default-bg-color);
+  .tabbox__tabs button:is(:hover, :focus-visible) {
     color: var(--md-default-fg-color);
+  }
+  .tabbox__tabs button[aria-selected="true"] {
+    border-bottom-color: var(--md-default-fg-color);
+    color: var(--md-default-fg-color);
+  }
+
+  /* Hero: the pitch and the install command beside a live session. */
+  .hero {
+    --cell: 12px;
+    position: relative;
+  }
+  /* The page's grid of cells, drawn by home.js across the full width. In the
+     hero the content covers it, so it shows as a quiet texture in the
+     margins; in the footer it carries a band of embers. */
+  .field {
+    --heat: #fbeee7, #f7dccd, #f2c2a6, #eba27b, #e3814f, #e8641a;
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 100vw;
+    height: 100%;
+    translate: -50% 0;
+    color: var(--md-default-fg-color--lightest);
+    pointer-events: none;
+  }
+  [data-md-color-scheme="slate"] .field {
+    --heat: #1d0d09, #2c120b, #43170d, #63200f, #8f2c12, #c2410f;
+    color: color-mix(in srgb, var(--md-default-fg-color--lightest) 60%, transparent);
+  }
+  /* The page ends on the furnace: embers along the bottom, sparks rising
+     out of them. */
+  .home__foot {
+    --cell: 12px;
+    --band: 4;
+    position: relative;
+    height: calc(var(--cell) * 11);
+  }
+  /* The pitch in one cell and a live session in the other, side by side on a
+     wide screen and stacked on a narrow one. */
+  .hero__grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    background: var(--md-default-bg-color);
+  }
+  .hero__pitch {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 1.6rem var(--home-pad);
+  }
+  .hero__demo {
+    display: flex;
+    justify-content: center;
+    border-top: 0.05rem solid var(--home-line);
+  }
+  /* On a wide screen the session's column is as wide as the session, and the
+     pitch takes the rest. */
+  @media (min-width: 80em) {
+    .hero__grid {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .hero__demo {
+      border-top: 0;
+      border-left: 0.05rem solid var(--home-line);
+    }
+  }
+  .md-typeset .hero h1 {
+    margin: 0 0 0.8rem;
+    font-size: clamp(1.45rem, 5vw, 1.6rem);
+    font-weight: 700;
+    line-height: 1.12;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+    hyphens: manual;
+    color: var(--md-default-fg-color);
+  }
+  .md-typeset .hero__lead {
+    margin: 0 0 1.6rem;
+    font-size: 0.82rem;
+    line-height: 1.6;
+    color: var(--md-default-fg-color--light);
+  }
+
+  /* The install methods share one cell, so the box keeps the height of the
+     longest command whichever is shown. */
+  .installer {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 30rem;
+  }
+  .installer__panels {
+    display: grid;
   }
   .install {
     display: flex;
+    grid-area: 1 / 1;
     align-items: center;
-    gap: 0.75rem;
-    min-height: 3rem;
-    padding: 0.55rem 0.55rem 0.55rem 0.9rem;
-    font-family: var(--md-code-font-family), monospace;
-    font-size: clamp(0.66rem, 1.4vw, 0.8rem);
+    gap: 0.6rem;
+    padding: 0.7rem 0.5rem 0.7rem 0.9rem;
+    background: var(--md-code-bg-color);
   }
   .install[hidden] {
-    display: none;
+    display: flex;
+    visibility: hidden;
   }
   /* A wrapped command hangs under its first character, past the prompt. */
-  .install code {
+  .md-typeset .install code {
     flex: 1;
+    align-self: center;
     padding: 0 0 0 2ch;
     text-indent: -2ch;
-    text-align: left;
+    font-size: 0.68rem;
+    line-height: 1.6;
+    color: var(--md-code-fg-color);
     background: none;
-    color: var(--md-default-fg-color);
   }
   .install code span {
     white-space: nowrap;
   }
   .install code::before {
     content: "$ ";
-    color: var(--home-ember);
+    color: var(--md-default-fg-color--light);
   }
-  .install--link span {
+  .md-typeset .install--link > span {
     flex: 1;
-    text-align: left;
-    font-size: 0.85em;
-    color: var(--home-muted);
+    align-self: center;
+    font-size: 0.68rem;
+    color: var(--md-default-fg-color--light);
   }
-  .md-typeset .install a.copy {
-    text-decoration: none;
-    color: var(--home-muted);
-  }
-  .md-typeset .install a.copy:hover,
-  .md-typeset .install a.copy:focus-visible {
-    color: var(--home-ember);
-    background: var(--home-panel);
-  }
-  .copy {
+  /* The copy button is an icon, like a code block's. */
+  .md-typeset .copy {
+    display: grid;
     flex: none;
-    border: 1px solid var(--home-line);
-    padding: 0.3rem 0.6rem;
-    font: inherit;
-    font-size: 0.85em;
-    color: var(--home-muted);
-    background: var(--home-panel);
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    margin: -0.15rem 0;
+    padding: 0;
+    border: 0;
+    color: var(--md-default-fg-color--light);
+    background: none;
     cursor: pointer;
   }
-  .copy:hover,
-  .copy:focus-visible {
-    color: var(--home-ember);
-    border-color: var(--home-ember);
+  .md-typeset .copy:is(:hover, :focus-visible) {
+    color: var(--md-default-fg-color);
+    background: var(--md-default-fg-color--lightest);
+  }
+  .copy svg {
+    grid-area: 1 / 1;
+    width: 0.8rem;
+    height: 0.8rem;
   }
   .copy .copy__done,
   .copy[data-state="copied"] .copy__idle {
-    display: none;
+    visibility: hidden;
   }
   .copy[data-state="copied"] .copy__done {
-    display: inline;
+    visibility: visible;
+    color: var(--md-primary-fg-color);
   }
 
-  .hero-note {
-    margin: 0;
-    font-family: var(--md-code-font-family), monospace;
-    font-size: 0.68rem;
-    color: var(--home-muted);
-  }
-
-  .hero-demo {
-    width: calc(100% - 2rem);
-    max-width: var(--home-width);
-    margin: clamp(1.75rem, 5vh, 2.75rem) auto 0;
-  }
-
-  .home figure {
-    display: block;
-    width: 100%;
-    max-width: none;
-    margin: 0;
-    text-align: left;
-  }
-  /* Sections below the hero, between rules that run the full width of the
-     page; their content lines up with the demo's edges. */
-  .home .grid {
-    position: relative;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1px;
-    margin: 0;
-    padding-top: 1px;
-    background: var(--home-line);
-  }
-  .home .cell {
-    min-width: 0;
-    padding: clamp(1rem, 2.5vw, 1.75rem) max(1rem, (100% - var(--home-width)) / 2);
-    background: var(--md-default-bg-color);
-  }
-  /* The margins beside the sections, only where there is room for them. */
-  .home .gutter {
-    display: none;
-    z-index: 1;
-    top: 0;
-    bottom: 0;
-    width: calc((100% - var(--home-width)) / 2 - 1px);
-  }
-  .home .gutter--left {
-    left: 0;
-  }
-  .home .gutter--right {
-    right: 0;
-  }
-  /* With margins beside the sections, the page ends on a band of the field
-     below them; without, it ends on the last section. */
-  .home .foot {
-    display: none;
-    position: relative;
-    height: 3rem;
-  }
-  .home .foot .ascii {
-    inset: 0;
-  }
-  /* With room beside the column, rule its sides and inset the content. The
-     rules between sections stop at the column, so the margins stay one open
-     field. */
-  @media (min-width: 1321px) {
-    .home .foot {
-      display: block;
-    }
-    .home .grid {
-      padding-bottom: 1px;
-      /* Centered, so it ends flush with the outer edges of the side rules. */
-      background: linear-gradient(var(--home-line), var(--home-line)) 50% 0 / calc(var(--home-width) + 1px) 100%
-        no-repeat;
-    }
-    .home .gutter {
-      display: block;
-    }
-    .home .cell {
-      --edge: calc((100% - var(--home-width)) / 2);
-      padding-inline: calc(var(--edge) + 1.75rem);
-      background:
-        linear-gradient(var(--home-line), var(--home-line)) var(--edge) 0 / 1px 100% no-repeat,
-        linear-gradient(var(--home-line), var(--home-line)) calc(100% - var(--edge)) 0 / 1px 100% no-repeat,
-        var(--md-default-bg-color);
-    }
-  }
-  .home .cell h2 {
-    margin: 0 0 0.35rem;
-    font-size: 1.05rem;
-    font-weight: 600;
-    line-height: 1.3;
-    color: var(--md-default-fg-color);
-  }
-  .home .cell p {
-    margin: 0 0 1.1rem;
-    font-size: 0.75rem;
-    line-height: 1.6;
-    color: var(--home-muted);
-  }
-  .home .cell code {
-    font-size: 0.9em;
-  }
-  .home .cell a.more {
-    display: inline-block;
-    margin-top: 0.9rem;
-    font-family: var(--md-code-font-family), monospace;
-    font-size: 0.7rem;
-  }
-  /* Smaller features side by side; a wide one takes a row of its own. Each
-     terminal follows its text, so neighbours with equal text line up. */
-  .home .features {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2.5rem 1.5rem;
-  }
-  .home .feature {
+  .hero__actions {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin: 1.4rem 0 0;
   }
-  .home .feature--wide {
-    grid-column: 1 / -1;
+  /* Every session keeps its own size: as many cells as it recorded, each a
+     readable width, and narrower only when the screen is. The grid fits
+     around it. */
+  .md-typeset .home figure.term {
+    --cell-w: 0.36rem;
+    width: calc(var(--cols) * var(--cell-w));
+    max-width: 100%;
+    margin: 0;
   }
-  .home .features--split {
-    align-items: center;
+  .md-typeset .hero__demo figure.term {
+    --cell-w: 0.34rem;
   }
-  .home .features--split p {
-    margin-bottom: 0;
+  .md-typeset .home .term__window {
+    box-shadow: none;
   }
-  @media (max-width: 52em) {
-    .home .features {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  @media (max-width: 52em) {
-    .home .code pre {
-      font-size: 0.58rem;
-    }
-  }
-  .home .cell .feature h3 {
-    margin: 0 0 0.6rem;
+
+  /* What smelt is, in three cells under the hero. */
+  .md-typeset .pillars h3 {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+    margin: 0 0 0.4rem;
     font-size: 0.8rem;
     font-weight: 600;
-    color: var(--md-default-fg-color);
+    letter-spacing: -0.01em;
   }
-  .home .cell a.more + a.more {
-    margin-left: 1.5rem;
+  .md-typeset .pillars h3 .twemoji {
+    color: var(--md-primary-fg-color);
+    margin-top: 0.1em;
   }
-  .home .code {
-    border: 1px solid var(--term-line);
-    background: var(--term-bg) padding-box;
-  }
-  .home .code pre {
+  .md-typeset .pillars p {
     margin: 0;
-    padding: 0.8rem 0.9rem;
-    overflow-x: auto;
-    font-family: var(--md-code-font-family), "Symbols Nerd Font Mono", monospace;
-    font-size: 0.66rem;
+    font-size: 0.7rem;
     line-height: 1.6;
-    color: var(--term-fg);
-    background: none;
+    color: var(--md-default-fg-color--light);
   }
-  .home .code .c {
-    color: #7d7268;
-  }
-  .home .code .k {
-    color: #ef6b5b;
-  }
-  .home .code .s {
-    color: #8fbf6a;
-  }
-  .home .code .f {
-    color: #6aa4e0;
-  }
-  .home .code .n {
-    color: #e6b450;
-  }
-  .home .code .p {
-    color: var(--home-ember);
-  }
-  [data-md-color-scheme="default"] .home .code .c {
-    color: #8a7a6e;
-  }
-  [data-md-color-scheme="default"] .home .code .k {
-    color: #c8372d;
-  }
-  [data-md-color-scheme="default"] .home .code .s {
-    color: #3f7d20;
-  }
-  [data-md-color-scheme="default"] .home .code .f {
-    color: #1f5fae;
-  }
-  [data-md-color-scheme="default"] .home .code .n {
-    color: #a86b00;
-  }
-  .home .charts {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1.5rem 2.5rem;
-  }
-  .home .chart figcaption {
-    margin: 0 0 0.5rem;
-    font-size: 0.68rem;
-    font-style: normal;
+
+  /* The numbers: one headline figure per measurement over every agent's,
+     ranked, each named with its mark. */
+  .md-typeset .stat {
+    margin: 0 0 1rem;
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
     color: var(--md-default-fg-color);
   }
-  .home .chart ol {
+  .md-typeset .stat small {
+    margin-left: 0.15em;
+    font-size: 0.5em;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--md-default-fg-color--light);
+  }
+  .md-typeset .more {
+    padding: 0.9rem var(--home-pad);
+  }
+  .md-typeset .more p {
+    margin: 0;
+    font-size: 0.66rem;
+    color: var(--md-default-fg-color--light);
+  }
+  .md-typeset .more .cta {
+    margin-top: 0.3rem;
+  }
+  .md-typeset ol.chart {
     margin: 0;
     padding: 0;
     list-style: none;
   }
-  .home .chart li {
+  .md-typeset ol.chart li {
     display: grid;
-    grid-template-columns: 7.5rem minmax(0, 1fr) 4.5rem;
+    grid-template-columns: 6rem minmax(0, 1fr) 3rem;
     align-items: center;
     gap: 0.5rem;
-    margin: 0 0 2px !important;
+    height: 1.3rem;
+    margin: 0;
     font-size: 0.64rem;
-    color: var(--home-muted);
+    color: var(--md-default-fg-color--light);
   }
-  /* The bar is the median; the capped line spans the range of runs. */
-  .home .chart li i {
+  .md-typeset .agent {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  /* Each agent's own mark and color, as on Harness Lab. A mark's
+     theme-colored parts take the page's ink. */
+  .md-typeset .agent .twemoji,
+  .md-typeset .agent .twemoji svg {
+    flex: none;
+    width: 0.85rem;
+    height: 0.85rem;
+    max-height: none;
+  }
+  .md-typeset .agent svg .fill-fg {
+    fill: var(--md-default-fg-color);
+  }
+  .md-typeset .agent svg .fill-muted {
+    fill: var(--md-default-fg-color--light);
+  }
+  .md-typeset .agent svg .fill-bg {
+    fill: var(--md-default-bg-color);
+  }
+  ol.chart {
+    --h-claude-code: #d97757;
+    --h-codex: #1f1f1e;
+    --h-fx: #868580;
+    --h-omp: #8b5cf6;
+    --h-opencode: #4f69dd;
+    --h-pi: #d29a2e;
+    --h-smelt: #c4321f;
+  }
+  [data-md-color-scheme="slate"] ol.chart {
+    --h-claude-code: #e3896b;
+    --h-codex: #cfcec8;
+    --h-fx: #8a8984;
+    --h-omp: #a78bfa;
+    --h-opencode: #7189f8;
+    --h-pi: #f1be58;
+    --h-smelt: #ef5f4b;
+  }
+  ol.chart .claude-code {
+    --bar: var(--h-claude-code);
+  }
+  ol.chart .codex {
+    --bar: var(--h-codex);
+  }
+  ol.chart .fx {
+    --bar: var(--h-fx);
+  }
+  ol.chart .omp {
+    --bar: var(--h-omp);
+  }
+  ol.chart .opencode {
+    --bar: var(--h-opencode);
+  }
+  ol.chart .pi {
+    --bar: var(--h-pi);
+  }
+  ol.chart .smelt {
+    --bar: var(--h-smelt);
+  }
+  .md-typeset ol.chart li i {
     position: relative;
-    height: 0.75rem;
+    height: 0.55rem;
     background: linear-gradient(to right, var(--bar) 0 var(--v), transparent 0);
-    --bar: var(--home-line);
   }
-  .home .chart li i[style*="--lo"]::after {
+  .md-typeset ol.chart li i[style*="--lo"]::after {
     content: "";
     position: absolute;
     top: 50%;
     left: var(--lo);
     width: calc(var(--hi) - var(--lo));
-    height: 0.45rem;
+    height: 0.35rem;
     box-sizing: border-box;
     transform: translateY(-50%);
-    border-left: 1px solid var(--home-muted);
-    border-right: 1px solid var(--home-muted);
-    background: linear-gradient(var(--home-muted), var(--home-muted)) center / 100% 1px no-repeat;
+    border-left: 1px solid currentColor;
+    border-right: 1px solid currentColor;
+    background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat;
   }
-  .home .chart li b {
-    color: var(--home-muted);
+  .md-typeset ol.chart li b {
     font-weight: 400;
     text-align: right;
+    font-variant-numeric: tabular-nums;
   }
-  .home .chart li.me i {
-    --bar: var(--home-ember);
-  }
-  .home .chart li.me :is(span, b) {
-    color: var(--home-ember);
+  .md-typeset ol.chart li.me :is(.agent, b) {
     font-weight: 700;
-  }
-  @media (max-width: 52rem) {
-    .home .charts {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .home .chart li {
-      grid-template-columns: 5.5rem minmax(0, 1fr) 4rem;
-    }
+    color: var(--md-default-fg-color);
   }
 
+  /* What smelt does best: a row each, a short pitch in one cell and the
+     session that proves it in the other, sides swapping down the page. */
+  .md-typeset .story {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .md-typeset .story > div {
+    padding: 1.8rem var(--home-pad);
+  }
+  .md-typeset .story > figure.term {
+    justify-self: center;
+    border-top: 0.05rem solid var(--home-line);
+  }
+  .md-typeset .story .highlight :is(pre, code) {
+    border-radius: 0;
+  }
+  @media (min-width: 76.25em) {
+    .md-typeset .story {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .md-typeset .story > figure.term {
+      border-top: 0;
+      border-left: 0.05rem solid var(--home-line);
+    }
+    .md-typeset .story--flip {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .md-typeset .story--flip > :first-child {
+      order: 2;
+    }
+    .md-typeset .story--flip > figure.term {
+      border-left: 0;
+      border-right: 0.05rem solid var(--home-line);
+    }
+  }
+  .md-typeset .story h3 {
+    margin: 0 0 0.5rem;
+    font-size: 1rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .md-typeset .story p {
+    margin: 0 0 0.9rem;
+    font-size: 0.75rem;
+    line-height: 1.65;
+    color: var(--md-default-fg-color--light);
+  }
+  .md-typeset .story p:last-child {
+    margin: 0;
+  }
+
+  /* Works with: each group a column of logos on rows of one height. */
+  .md-typeset .compat > div > p {
+    margin: 0 0 0.5rem;
+    font-size: 0.64rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--md-default-fg-color--light);
+  }
+  .md-typeset .compat > div > ul + p {
+    margin-top: 1rem;
+  }
+  .md-typeset .compat ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .md-typeset .compat ul li {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    height: 1.6rem;
+    margin: 0;
+    font-size: 0.72rem;
+  }
+  .md-typeset .compat li :is(.twemoji, img) {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+  }
+  .md-typeset .compat li .twemoji svg {
+    width: 1rem;
+    max-height: none;
+  }
+  /* Brand colors, where the brand has one. */
+  .md-typeset .compat .claude {
+    color: #d97757;
+  }
+  .md-typeset .compat .windows {
+    color: #0078d4;
+  }
+
+  .md-typeset .head .home__end {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin: 1.8rem 0 0;
+  }
 </style>
 {% endblock %} {% block content %}
 <div class="home">
   <section class="hero">
-    <div class="ascii hero-ascii" aria-hidden="true"></div>
-    <div class="hero-intro">
-      <div class="hero-logo">
-        <img src="logo-dark.svg" alt="smelt" />
-      </div>
-      <h1 class="hero-subtitle">
-        A fast, open-source, <strong>Lua-scriptable</strong> coding agent for the terminal.
-      </h1>
-      <div class="installer">
-        <div class="installer__tabs" role="tablist" aria-label="Install method">
-          <button role="tab" type="button" aria-selected="true" aria-controls="install-shell">shell</button>
-          <button role="tab" type="button" aria-selected="false" aria-controls="install-cargo">cargo</button>
-          <button role="tab" type="button" aria-selected="false" aria-controls="install-binary">binary</button>
-        </div>
-        <div class="install" id="install-shell" role="tabpanel">
-          <code>curl -fsSL https://smeltagent.dev/<wbr />install.sh | sh</code>
-          <button
-            class="copy"
-            type="button"
-            data-copy="curl -fsSL https://smeltagent.dev/install.sh | sh"
-            aria-label="Copy install command"
-          >
-            <span class="copy__idle">copy</span><span class="copy__done">copied</span>
-          </button>
-        </div>
-        <div class="install" id="install-cargo" role="tabpanel" hidden>
-          <code>cargo install --locked --git https://github.com/<wbr />leonardcser/smelt.git <span>smelt-agent</span></code>
-          <button
-            class="copy"
-            type="button"
-            data-copy="cargo install --locked --git https://github.com/leonardcser/smelt.git smelt-agent"
-            aria-label="Copy install command"
-          >
-            <span class="copy__idle">copy</span><span class="copy__done">copied</span>
-          </button>
-        </div>
-        <div class="install install--link" id="install-binary" role="tabpanel" hidden>
-          <span>Linux, macOS and Windows binaries on GitHub</span>
-          <a class="copy" href="https://github.com/leonardcser/smelt/releases/latest">releases</a>
-        </div>
-      </div>
-      <p class="hero-note">
-        <a href="https://github.com/leonardcser/smelt/blob/main/LICENSE">MIT</a> ·
-        <a href="https://github.com/leonardcser/smelt">GitHub</a> ·
-        Linux, macOS and
-        <a href="guide/getting-started/#install">Windows</a> · beta until 1.0
-      </p>
-    </div>
-    <div class="hero-demo">
-      <figure
-        class="term"
-        data-replay="assets/replays/demo.json"
-        aria-label="smelt finding a failing test, fixing it and rerunning the tests"
-      >
-        <pre class="term__screen" aria-hidden="true"></pre>
-      </figure>
-    </div>
-  </section>
-
-  <section class="grid">
-    <div class="ascii gutter gutter--left" aria-hidden="true"></div>
-    <div class="ascii gutter gutter--right" aria-hidden="true"></div>
-    <div class="cell">
-      <h2>Move around the conversation</h2>
-      <p>
-        Leave the prompt and move through the conversation with vim keys: jump between messages, search,
-        select a code block and yank it into the prompt. Turn it on with <code>smelt.settings.vim = true</code>.
-      </p>
-      <figure class="term" data-keys="corner" data-replay="assets/replays/cursor.json" aria-label="The cursor leaving the prompt, jumping between messages, searching, selecting a code block and yanking it into the prompt">
-            <pre class="term__screen" aria-hidden="true"></pre>
-          </figure>
-    </div>
-    <div class="cell">
-      <div class="features">
-        <div class="feature">
-      <h2>Plugins</h2>
-      <p>A plugin is one Lua file. Put it in <code>~/.config/smelt/plugins/</code> and it loads at once. It can draw on any cell of the screen. You can also ask smelt to write one.</p>
-      <figure class="term" data-replay="assets/replays/gallery/barrelroll-wide.json" aria-label="The whole screen doing a barrel roll">
-            <pre class="term__screen" aria-hidden="true"></pre>
-          </figure>
-      <div><a class="more" href="gallery/">Plugin gallery →</a><a class="more" href="extend/">Write a plugin →</a></div>
-        </div>
-        <div class="feature">
-      <h2>Use any model</h2>
-      <p>Sign in with ChatGPT, GitHub Copilot, Kimi Code or Claude Code, or use any OpenAI-compatible server. Switch with <code>/model</code> at any time.</p>
-      <figure class="term" data-replay="assets/replays/models.json" aria-label="The model list, and switching from a local model to codex in the middle of a session">
-            <pre class="term__screen" aria-hidden="true"></pre>
-          </figure>
+    <canvas class="field" aria-hidden="true"></canvas>
+    <div class="home__column hero__grid">
+      <div class="hero__pitch">
+        <h1>A fast, open-source, Lua-scriptable coding agent for the terminal</h1>
+        <p class="hero__lead">
+          Even its built-in features are Lua plugins you can read and change.
+        </p>
+        <div class="installer tabbox">
+          <div class="tabbox__tabs" role="tablist" aria-label="Install method">
+            <button role="tab" type="button" aria-selected="true" aria-controls="install-shell">Shell</button>
+            <button role="tab" type="button" aria-selected="false" aria-controls="install-cargo">Cargo</button>
+            <button role="tab" type="button" aria-selected="false" aria-controls="install-binary">Binary</button>
+          </div>
+          <div class="installer__panels">
+            <div class="install" id="install-shell" role="tabpanel">
+              <code>curl -fsSL https://smeltagent.dev/<wbr />install.sh | sh</code>
+              <button class="copy" type="button" data-copy="curl -fsSL https://smeltagent.dev/install.sh | sh" aria-label="Copy the install command">
+                <svg class="copy__idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>
+                <svg class="copy__done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+              </button>
             </div>
-      </div>
-    </div>
-    <div class="cell">
-      <div class="features">
-        <div class="feature">
-          <h2>Themes</h2>
-          <p>More than thirty themes are included. Write your own in a few lines of Lua.</p>
-          <figure class="term" data-scheme="dark" data-replay="assets/replays/themes-dark.json" aria-label="An answer recolored by one bundled dark theme after another">
-            <pre class="term__screen" aria-hidden="true"></pre>
-          </figure>
-          <figure class="term" data-scheme="light" data-replay="assets/replays/themes-light.json" aria-label="An answer recolored by one bundled light theme after another">
-            <pre class="term__screen" aria-hidden="true"></pre>
-          </figure>
+            <div class="install" id="install-cargo" role="tabpanel" hidden>
+              <code>cargo install --locked --git https://github.com/<wbr />leonardcser/smelt.git <span>smelt-agent</span></code>
+              <button class="copy" type="button" data-copy="cargo install --locked --git https://github.com/leonardcser/smelt.git smelt-agent" aria-label="Copy the install command">
+                <svg class="copy__idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>
+                <svg class="copy__done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+              </button>
+            </div>
+            <div class="install install--link" id="install-binary" role="tabpanel" hidden>
+              <span>Linux, macOS and Windows builds on GitHub</span>
+              <a class="copy" href="https://github.com/leonardcser/smelt/releases/latest" aria-label="Download from GitHub releases">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
+              </a>
+            </div>
+          </div>
         </div>
-        <div class="feature">
-          <h2>Math and images</h2>
-          <p>Equations and images render inline. Terminals without graphics get plain text.</p>
-          <figure class="term" data-replay="assets/replays/graphics.json" aria-label="An answer with the gradient descent and Adam update equations rendered as images, then the agent showing a plot of the lamp discount">
-            <pre class="term__screen" aria-hidden="true"></pre>
-          </figure>
+        <div class="hero__actions">
+          <a class="md-button md-button--primary" href="guide/getting-started/">Get started</a>
+          <a class="md-button" href="gallery/">Plugin gallery</a>
         </div>
       </div>
-    </div>
-    <div class="cell">
-      <h2>Small and fast</h2>
-      <p>Lower is better. Median of 3 runs, measured on 2026-11-08. <a href="https://leonardcser.github.io/harness-resource-bench">Full results</a>.</p>
-      <div class="charts">
-        <figure class="chart">
-          <figcaption>startup time</figcaption>
-          <ol>
-            <li><span>fx</span><i style="--v:0.8%;--lo:0.7%;--hi:0.8%"></i><b>7 ms</b></li>
-            <li class="me"><span>smelt</span><i style="--v:3.9%;--lo:3.9%;--hi:4.1%"></i><b>36 ms</b></li>
-            <li><span>codex</span><i style="--v:8.4%;--lo:8.4%;--hi:9.0%"></i><b>76 ms</b></li>
-            <li><span>claude code</span><i style="--v:29.7%;--lo:29.4%;--hi:30.0%"></i><b>267 ms</b></li>
-            <li><span>pi</span><i style="--v:32.0%;--lo:31.6%;--hi:32.3%"></i><b>288 ms</b></li>
-            <li><span>opencode</span><i style="--v:91.1%;--lo:91.0%;--hi:100.0%"></i><b>820 ms</b></li>
-            <li><span>omp</span><i style="--v:91.4%;--lo:91.3%;--hi:91.5%"></i><b>822 ms</b></li>
-          </ol>
-        </figure>
-        <figure class="chart">
-          <figcaption>CPU on a coding task</figcaption>
-          <ol>
-            <li><span>pi</span><i style="--v:34.6%;--lo:34.5%;--hi:34.6%"></i><b>1.4 s</b></li>
-            <li class="me"><span>smelt</span><i style="--v:41.7%;--lo:41.5%;--hi:41.8%"></i><b>1.6 s</b></li>
-            <li><span>fx</span><i style="--v:47.0%;--lo:46.4%;--hi:47.1%"></i><b>1.9 s</b></li>
-            <li><span>codex</span><i style="--v:65.8%;--lo:65.8%;--hi:66.4%"></i><b>2.6 s</b></li>
-            <li><span>omp</span><i style="--v:72.9%;--lo:72.3%;--hi:74.6%"></i><b>2.9 s</b></li>
-            <li><span>claude code</span><i style="--v:88.4%;--lo:87.8%;--hi:90.0%"></i><b>3.5 s</b></li>
-            <li><span>opencode</span><i style="--v:99.9%;--lo:99.0%;--hi:100.0%"></i><b>3.9 s</b></li>
-          </ol>
-        </figure>
-        <figure class="chart">
-          <figcaption>CPU when idle</figcaption>
-          <ol>
-            <li class="me"><span>smelt</span><i style="--v:0.0%;--lo:0.0%;--hi:0.0%"></i><b>0.5 ms</b></li>
-            <li><span>codex</span><i style="--v:1.5%;--lo:1.4%;--hi:1.5%"></i><b>34 ms</b></li>
-            <li><span>pi</span><i style="--v:3.8%;--lo:3.7%;--hi:5.0%"></i><b>89 ms</b></li>
-            <li><span>claude code</span><i style="--v:21.3%;--lo:21.1%;--hi:21.5%"></i><b>504 ms</b></li>
-            <li><span>omp</span><i style="--v:33.2%;--lo:33.1%;--hi:36.8%"></i><b>785 ms</b></li>
-            <li><span>fx</span><i style="--v:35.9%;--lo:35.8%;--hi:36.0%"></i><b>849 ms</b></li>
-            <li><span>opencode</span><i style="--v:51.5%;--lo:49.7%;--hi:100.0%"></i><b>1.2 s</b></li>
-          </ol>
-        </figure>
-        <figure class="chart">
-          <figcaption>memory after 64 turns</figcaption>
-          <ol>
-            <li class="me"><span>smelt</span><i style="--v:13.7%;--lo:13.6%;--hi:13.8%"></i><b>102 MiB</b></li>
-            <li><span>pi</span><i style="--v:28.5%;--lo:27.2%;--hi:29.7%"></i><b>211 MiB</b></li>
-            <li><span>fx</span><i style="--v:34.1%;--lo:32.5%;--hi:37.9%"></i><b>253 MiB</b></li>
-            <li><span>codex</span><i style="--v:44.3%;--lo:44.0%;--hi:44.4%"></i><b>329 MiB</b></li>
-            <li><span>omp</span><i style="--v:65.0%;--lo:64.0%;--hi:66.5%"></i><b>482 MiB</b></li>
-            <li><span>claude code</span><i style="--v:67.0%;--lo:65.5%;--hi:68.7%"></i><b>497 MiB</b></li>
-            <li><span>opencode</span><i style="--v:96.7%;--lo:93.2%;--hi:100.0%"></i><b>717 MiB</b></li>
-          </ol>
+      <div class="hero__demo">
+        <figure
+          class="term term--keys"
+          style="--cols: 110; --rows: 30"
+          data-replay="assets/replays/demo.json"
+          aria-label="smelt finding a failing test, fixing it and rerunning the tests"
+        >
+          <pre class="term__screen" aria-hidden="true"></pre>
         </figure>
       </div>
-      <a class="more" href="guide/benchmarks/">Benchmarks →</a>
-    </div>
-    <div class="cell">
-      <div class="features features--split">
-        <div class="feature">
-          <h2>Open source</h2>
-          <p>smelt is free software under the <a href="https://github.com/leonardcser/smelt/blob/main/LICENSE">MIT license</a>, built in the open. Fix a bug, write a feature or open an issue.</p>
-          <div><a class="more" href="https://github.com/leonardcser/smelt">GitHub →</a><a class="more" href="https://github.com/leonardcser/smelt/issues">Issues →</a><a class="more" href="https://github.com/leonardcser/smelt/blob/main/CONTRIBUTING.md">Contributing →</a></div>
-        </div>
-        <figure class="code">
-          <pre><span class="p">$</span> git clone https://github.com/leonardcser/smelt
-<span class="p">$</span> cd smelt
-<span class="p">$</span> cargo build --bin smelt   <span class="c"># build from source</span></pre>
-        </figure>
-      </div>
-    </div>
-    <div class="cell">
-      <h2>Try it</h2>
-      <figure class="code">
-        <pre><span class="p">$</span> curl -fsSL https://smeltagent.dev/install.sh | sh
-<span class="p">$</span> smelt auth   <span class="c"># ChatGPT, GitHub Copilot or Kimi Code</span>
-<span class="p">$</span> smelt</pre>
-      </figure>
     </div>
   </section>
-  <div class="foot">
-    <div class="ascii" aria-hidden="true"></div>
-  </div>
+  <div class="home__body home__column">{{ page.content }}</div>
+  <footer class="home__foot">
+    <canvas class="field" aria-hidden="true"></canvas>
+  </footer>
 </div>
 <script src="javascripts/home.js"></script>
 {% endblock %} {% block footer %}{% endblock %}

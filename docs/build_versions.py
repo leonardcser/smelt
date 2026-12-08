@@ -45,17 +45,22 @@ SELECTOR_CSS = "stylesheets/versions.css"
 # Every build takes them from main, so an old version never shows stale numbers.
 SITE_PAGES = {
     "docs/guide/benchmarks.md": "Benchmarks",
-    "docs/guide/design.md": "Design decisions",
+    "docs/guide/design.md": "Why smelt",
 }
 # The landing page and the site pages, relative to `docs/`. They belong to the
 # site, not to any one version, so every build takes them from main, with the
-# replays the landing page embeds.
+# logos and replays the landing page embeds.
 HOME = (
     "overrides/home.html",
     "docs/index.md",
     "docs/javascripts/home.js",
     "docs/assets/social-card.png",
     *SITE_PAGES,
+    *(
+        path.relative_to(DOCS).as_posix()
+        for folder in ("overrides/.icons/agent", "overrides/.icons/brand", "docs/assets/integrations")
+        for path in sorted((DOCS / folder).iterdir())
+    ),
 )
 # Files fetched at the site root by tools that don't run the 404 redirect,
 # like `curl | sh` and LLM crawlers, taken from main.
@@ -78,9 +83,13 @@ def release_tags() -> list[str]:
 
 
 def home_files() -> list[str]:
-    """`HOME` and the replays the landing page embeds."""
-    replays = re.findall(r'data-replay="(assets/replays/[^"]+)"', (DOCS / HOME[0]).read_text())
-    return [*HOME, *(f"docs/{replay}" for replay in replays)]
+    """`HOME` and the replays the landing page plays."""
+    replays = {
+        replay
+        for page in HOME[:2]
+        for replay in re.findall(r'data-replay="(assets/replays/[^"]+)"', (DOCS / page).read_text())
+    }
+    return [*HOME, *(f"docs/{replay}" for replay in sorted(replays))]
 
 
 def add_site_pages(config: str) -> str:
@@ -98,6 +107,26 @@ def add_site_pages(config: str) -> str:
         entry = f'{last[1]}{{ "{title}" = "{nav}" }},\n'
         config = config[: last.start()] + line + entry + config[last.end() :]
     return config
+
+
+def link_missing_pages_to_main(docs: Path) -> None:
+    """Point links on the site pages at main's docs where this version lacks the page."""
+    root = (docs / "docs").resolve()
+    for page in (path for path in HOME if path.endswith(".md")):
+        file = docs / page
+
+        def replace(match: re.Match[str], file: Path = file) -> str:
+            target = (file.parent / match[2]).resolve()
+            if target.is_file():
+                return match[0]
+            url = target.relative_to(root).as_posix().removesuffix("index.md").removesuffix(".md")
+            url = url if not url or url.endswith("/") else url + "/"
+            return f"{match[1]}({URL}main/{url}{match[3] or ''})"
+
+        text = file.read_text()
+        linked = re.sub(r"(\[[^\]]*\])\(([^)#\s:]+\.md)(#[^)\s]*)?\)", replace, text)
+        if linked != text:
+            file.write_text(linked)
 
 
 def normalize_replay_paths(site: Path) -> None:
@@ -132,6 +161,7 @@ def build(source: Path, name: str, strict: bool) -> bool:
     for path in home_files():
         (source / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(DOCS / path, source / path)
+    link_missing_pages_to_main(source)
     config.write_text(text)
     command = ["zensical", "build", "--strict"] if strict else ["zensical", "build"]
     if subprocess.run(command, cwd=source, check=False).returncode != 0:

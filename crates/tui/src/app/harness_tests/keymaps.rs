@@ -133,8 +133,9 @@ fn keybindings_doc() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/docs/reference/keybindings.md")
 }
 
-/// The docs reference of every declared scope: its description, parent and
-/// a table of the keys it adds to its parent, plus actions without keys.
+/// The docs reference of every declared scope, as a collapsed block titled
+/// with its name and description: its parent and a table of the keys it adds
+/// to its parent, plus actions without keys.
 fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
     let mode_name = |mode: &str| match mode {
         "n" => "normal",
@@ -144,19 +145,16 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
     };
     let mut out = String::new();
     for (name, spec) in keymaps.scopes() {
-        out.push_str(&format!("### `{name}`\n\n"));
-        let intro: Vec<String> = spec
-            .description
-            .iter()
-            .map(|desc| format!("{desc}."))
-            .chain(
-                spec.extends
-                    .iter()
-                    .map(|parent| format!("Extends `{parent}`.")),
-            )
-            .collect();
-        if !intro.is_empty() {
-            out.push_str(&format!("{}\n\n", intro.join(" ")));
+        let title = match &spec.description {
+            Some(desc) => format!("`{name}` - {desc}"),
+            None => format!("`{name}`"),
+        };
+        out.push_str(&format!(
+            "??? note \"{}\"\n\n",
+            title.replace('"', "&quot;")
+        ));
+        if let Some(parent) = &spec.extends {
+            out.push_str(&format!("    Extends `{parent}`.\n\n"));
         }
         let inherited: Vec<_> = spec
             .extends
@@ -186,11 +184,11 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
             }
         }
         rows.sort();
-        out.push_str("| Key | Mode | Action | Description |\n");
-        out.push_str("| --- | ---- | ------ | ----------- |\n");
+        out.push_str("    | Key | Mode | Action | Description |\n");
+        out.push_str("    | --- | ---- | ------ | ----------- |\n");
         for (action, key, mode, desc) in rows {
             let key = key.replace('|', "\\|");
-            out.push_str(&format!("| {key} | {mode} | `{action}` | {desc} |\n"));
+            out.push_str(&format!("    | {key} | {mode} | `{action}` | {desc} |\n"));
         }
         out.push('\n');
     }

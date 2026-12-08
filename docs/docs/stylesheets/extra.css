@@ -1,7 +1,47 @@
+/* Geist and JetBrains Mono, latin subsets, served with the site
+   (assets/fonts, SIL Open Font License). */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: fallback;
+  src: url("../assets/fonts/geist.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: fallback;
+  src: url("../assets/fonts/geist-italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: fallback;
+  src: url("../assets/fonts/jetbrains-mono.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: italic;
+  font-weight: 100 800;
+  font-display: fallback;
+  src: url("../assets/fonts/jetbrains-mono-italic.woff2") format("woff2");
+}
+:root {
+  --md-text-font: "Geist";
+  --md-code-font: "JetBrains Mono";
+  /* Lucide, like the theme's other icons, for the few it draws from
+     another set. */
+  --md-tabbed-icon--next: url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>');
+  --md-tabbed-icon--prev: url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>');
+  --md-version-icon: url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
+}
+
 [data-md-color-scheme="default"] {
-  --md-primary-fg-color: #df6a2d;
-  --md-primary-fg-color--light: #ea8b3d;
-  --md-primary-fg-color--dark: #aa3e22;
+  --md-primary-fg-color: #b7511c;
+  --md-primary-fg-color--light: #df6a2d;
+  --md-primary-fg-color--dark: #9a3f15;
   --md-accent-fg-color: #ff8c42;
   --md-accent-fg-color--transparent: #ff8c421a;
 }
@@ -10,23 +50,25 @@
   --md-primary-fg-color: #ff7428;
   --md-primary-fg-color--light: #ff9a3c;
   --md-primary-fg-color--dark: #cf3b1d;
+  /* Text on the bright orange of a primary button is dark, so it reads. */
+  --md-primary-bg-color: var(--md-default-bg-color);
   --md-accent-fg-color: #ff9c3b;
   --md-accent-fg-color--transparent: #ff9c3b1a;
 }
 
-/* Links: underlined, and filled with the accent on hover. Permalinks and
-   links around images keep the theme's behavior. */
-.md-typeset a:not(.headerlink):not(:has(img)) {
+/* Links: underlined, and filled with the accent on hover. Permalinks, buttons,
+   gallery cards and links around images keep the theme's behavior. */
+.md-typeset a:not(.headerlink, .md-button, .gallery__card):not(:has(img)) {
   text-decoration: underline;
   transition: none;
 }
-.md-typeset a:not(.headerlink):not(:has(img)):hover,
-.md-typeset a:not(.headerlink):not(:has(img)):focus-visible {
+.md-typeset a:not(.headerlink, .md-button, .gallery__card):not(:has(img)):hover,
+.md-typeset a:not(.headerlink, .md-button, .gallery__card):not(:has(img)):focus-visible {
   color: #000;
   background: var(--md-accent-fg-color);
 }
-.md-typeset a:not(.headerlink):not(:has(img)):hover code,
-.md-typeset a:not(.headerlink):not(:has(img)):focus-visible code {
+.md-typeset a:not(.headerlink, .md-button, .gallery__card):not(:has(img)):hover code,
+.md-typeset a:not(.headerlink, .md-button, .gallery__card):not(:has(img)):focus-visible code {
   color: inherit;
   background: none;
 }
@@ -80,63 +122,171 @@
   font-size: 0;
 }
 
-/* The homepage shows section links in the header row, minus Home.
-   The drawer stays the narrow-screen navigation. */
+/* The current page and section read as text weight, not a color. */
+.md-nav--primary .md-nav__item .md-nav__link--active {
+  color: var(--md-default-fg-color);
+  font-weight: 600;
+  background: var(--md-default-fg-color--lightest);
+}
+.md-nav__item .md-nav__link--active,
+.md-nav__item .md-nav__link--active code,
+.md-nav--secondary .md-nav__link:is(:hover, :focus) {
+  color: var(--md-default-fg-color);
+}
+
+/* Square corners everywhere, like the cells of a terminal. The theme rounds
+   many of its parts with fixed values, so this overrides them all at once. */
+*,
+::before,
+::after {
+  border-radius: 0 !important;
+}
+
+/* The header: a plain bar on the page color over one hairline, with the
+   section links in its row on a wide screen. The drawer stays the
+   narrow-screen navigation. */
+.md-header,
+.md-header--shadow {
+  background: var(--md-default-bg-color);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 -0.05rem 0 inset var(--md-default-fg-color--lightest);
+}
 .md-header__inner .md-tabs {
   display: none;
 }
-body:has(.home) .md-container > .md-tabs {
-  display: none;
-}
-body:has(.home) .md-header {
-  box-shadow: 0 -0.05rem 0 inset var(--md-default-fg-color--lightest);
-}
-body:has(.home) .md-header__inner.md-grid {
-  max-width: 61rem !important;
-  margin: 0 auto !important;
-  padding: 0 0.4rem !important;
-}
-body:has(.home) .md-header__source {
+.md-header__source {
   width: max-content;
   max-width: none;
   margin-right: -0.15rem;
 }
-body:has(.home) .md-header__source .md-source__repository {
+.md-header__source .md-source__repository {
   max-width: none;
 }
 @media screen and (min-width: 76.25em) {
-  body:has(.home) .md-header__title {
+  .md-header__title {
     display: none;
   }
-  body:has(.home) .md-header__inner .md-tabs {
+  .md-header__inner .md-tabs {
     display: block;
     flex-grow: 1;
     width: auto;
     min-width: 0;
     overflow: visible;
+    margin: 0;
     background: none;
     box-shadow: none;
-    margin: 0;
   }
-  body:has(.home) .md-header__inner .md-tabs .md-grid {
+  .md-header__inner .md-tabs .md-grid {
     max-width: none;
     margin: 0;
   }
-  body:has(.home) .md-header__inner .md-tabs__list {
-    margin: 0;
-    align-items: center;
-  }
-  body:has(.home) .md-header__inner .md-tabs__item {
+  .md-header__inner .md-tabs__list {
     display: flex;
-    align-items: center;
-    border-bottom: 0;
+    height: 2.4rem;
+    margin: 0;
   }
-  body:has(.home) .md-header__inner .md-tabs__item:first-child {
+  /* The logo leads home. */
+  .md-header__inner .md-tabs__item:first-child {
     display: none;
   }
-  body:has(.home) .md-header__inner .md-tabs__link {
+  /* The current section is marked like a selected tab, on the header's line. */
+  .md-header__inner .md-tabs__item {
+    display: flex;
+    align-items: center;
+    height: auto;
+    padding: 0 0.6rem;
+    border-bottom: 0.1rem solid transparent;
+  }
+  .md-header__inner .md-tabs__item--active {
+    border-bottom-color: var(--md-default-fg-color);
+  }
+  .md-header__inner .md-tabs__link {
+    margin-top: 0;
+    font-size: 0.68rem;
+    color: var(--md-default-fg-color--light);
+    opacity: 1;
+    transition: none;
+  }
+  .md-header__inner .md-tabs__item--active .md-tabs__link,
+  .md-header__inner .md-tabs__link:is(:hover, :focus-visible) {
+    color: var(--md-default-fg-color);
+  }
+}
+
+/* Search opens from a box drawn with the same hairline as everything else. */
+@media screen and (min-width: 45em) {
+  .md-search__button {
+    border: 0.05rem solid var(--md-default-fg-color--lightest);
+    background: none;
+    color: var(--md-default-fg-color--light);
+    transition: none;
+  }
+  .md-search__button:is(:hover, :focus) {
+    background: var(--md-default-fg-color--lightest);
+    color: var(--md-default-fg-color);
+  }
+}
+.md-search__button::after {
+  top: 50%;
+  translate: 0 -50%;
+  padding: 0.15rem 0.25rem;
+  border: 0.05rem solid var(--md-default-fg-color--lightest);
+  background: none;
+  font-family: var(--md-code-font-family);
+  font-size: 0.55rem;
+  line-height: 1;
+}
+
+/* Cards mark the pointer with a stronger hairline, as gallery cards do. */
+.md-typeset .grid.cards > :is(ul, ol) > li,
+.md-typeset .grid > .card {
+  transition: border-color 0.15s;
+}
+.md-typeset .grid.cards > :is(ul, ol) > li:is(:hover, :focus-within),
+.md-typeset .grid > .card:is(:hover, :focus-within) {
+  border-color: var(--md-default-fg-color--light);
+  box-shadow: none;
+}
+
+/* Tooltips and the docs' sections: hairlines rather than shadows. */
+.md-tooltip,
+.md-tooltip2__inner {
+  border: 0.05rem solid var(--md-default-fg-color--lighter);
+  box-shadow: none;
+}
+@media screen and (min-width: 76.25em) {
+  .md-main__inner:not(:has(.home)) {
     margin-top: 0;
   }
+  .md-content:not(:has(.home)) {
+    padding-top: 1.2rem;
+    border-inline: 0.05rem solid var(--md-default-fg-color--lightest);
+  }
+  .md-sidebar {
+    padding-top: 2.6rem;
+  }
+}
+
+/* Buttons: a fill for the main action and an outline for the rest. */
+.md-typeset .md-button {
+  padding: 0.55em 1.4em;
+  border: 0.05rem solid var(--md-default-fg-color--lighter);
+  font-weight: 600;
+  color: var(--md-default-fg-color);
+  background: none;
+  transition: none;
+}
+.md-typeset .md-button:is(:hover, :focus-visible) {
+  border-color: var(--md-default-fg-color--lighter);
+  color: var(--md-default-fg-color);
+  background: var(--md-default-fg-color--lightest);
+}
+.md-typeset .md-button--primary,
+.md-typeset .md-button--primary:is(:hover, :focus-visible) {
+  border-color: var(--md-primary-fg-color);
+  color: var(--md-primary-bg-color);
+  background: var(--md-primary-fg-color);
 }
 
 /* A recorded smelt session, replayed as text by javascripts/replay.js. */
@@ -148,19 +298,20 @@ body:has(.home) .md-header__source .md-source__repository {
 .md-typeset figure.term {
   position: relative;
   display: block;
+  container-type: inline-size;
   box-sizing: content-box;
   width: auto;
   max-width: none;
   margin: 0;
   text-align: left;
 }
-/* In the docs, terminals sit on the macOS Ventura wallpaper, which also shows
-   around a window a recording shrinks. They turn light with the page. */
+/* In the docs, a terminal stands on its own, with the keys it presses below it.
+   It turns light with the page. */
 .md-typeset figure.term:not(.home *) {
-  margin: 1rem 0;
-  padding: clamp(0.75rem, 4vw, 2.5rem);
-  padding-bottom: clamp(2.25rem, 4vw, 2.5rem);
-  background: #3a0f1e url("../assets/wallpaper.jpg") center / cover no-repeat;
+  margin: 1em 0;
+}
+.md-typeset figure.term--keys:not(.home *) {
+  padding-bottom: 2.2rem;
 }
 [data-md-color-scheme="default"] .md-typeset figure.term:not(.home *) {
   --term-scheme: light;
@@ -173,7 +324,8 @@ body:has(.home) .md-header__source .md-source__repository {
 [data-md-color-scheme="slate"] figure.term[data-scheme="light"] {
   display: none;
 }
-/* A faint edge, so the terminal keeps its bounds on a dark page. */
+/* A faint edge, so the terminal keeps its bounds on a dark page. Terminals
+   keep square corners, unlike every other box. */
 .term__window {
   position: relative;
   overflow: hidden;
@@ -193,35 +345,22 @@ body:has(.home) .md-header__source .md-source__repository {
 .term__pointer[hidden] {
   display: none;
 }
-/* Keys pressed in a replay, as keycaps centered in the wallpaper below the window. The home
-   page has no wallpaper, so only a figure that asks for it (data-keys="corner") shows them,
-   in the top-right corner of the window. */
+/* Keys pressed in a replay, as keycaps centered in the frame below the window. */
 .term__keys {
   position: absolute;
   right: 0;
   bottom: 0;
   left: 0;
-  height: clamp(2.25rem, 4vw, 2.5rem);
+  height: 2.2rem;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
   pointer-events: none;
 }
-.home .term__keys {
-  display: none;
-}
-.home figure.term[data-keys="corner"] .term__keys {
-  top: 0.6rem;
-  right: 0.6rem;
-  bottom: auto;
-  left: auto;
-  height: auto;
-  display: flex;
-}
 .md-typeset .term__keys kbd {
-  min-width: 1.4rem;
-  height: 1.4rem;
+  min-width: 1.3rem;
+  height: 1.3rem;
   margin: 0;
   padding: 0 0.4rem;
   box-sizing: border-box;
@@ -229,11 +368,10 @@ body:has(.home) .md-header__source .md-source__repository {
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 0;
   box-shadow: none;
-  background: #2a2a2e;
-  color: #fff;
-  font: 700 0.7rem/1 var(--md-code-font-family), monospace;
+  background: var(--md-default-fg-color);
+  color: var(--md-default-bg-color);
+  font: 700 0.64rem/1 var(--md-code-font-family), monospace;
 }
 /* File-type icons are Nerd Font glyphs, which JetBrains Mono does not carry. */
 @font-face {
@@ -253,6 +391,12 @@ body:has(.home) .md-header__source .md-source__repository {
   font-variant-ligatures: none;
   color: var(--term-fg);
   background: var(--term-bg);
+}
+/* A figure that names its recording's size (--cols, --rows) holds the height
+   replay.js gives it before the recording loads, so nothing below it moves. */
+.md-typeset figure.term > .term__screen,
+.md-typeset figure.term > .term__window > .term__screen {
+  height: calc(var(--rows) * round(100cqw / var(--cols) * 13 / 6, 1px));
 }
 /* One row per screen line, on whole pixels (set by replay.js). */
 .term__screen > div {
@@ -391,22 +535,31 @@ body:has(.home) .md-header__source .md-source__repository {
   background: linear-gradient(var(--muted), var(--muted)) center / 100% 1px no-repeat;
 }
 
-/* The plugin gallery (gallery/index.md): a grid of cards that open a dialog. */
+/* The plugin gallery (gallery/index.md): a grid of cards, styled like the theme's
+   grid cards, that open a dialog. It is always taller than a screen, so it holds
+   one while its cards load and the footer starts out of view. */
+#gallery {
+  display: flow-root;
+  min-height: 100vh;
+}
 .gallery__bar {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem 1rem;
   align-items: center;
-  margin: 1.25rem 0;
+  margin: 1.25rem 0 0.5rem;
 }
 .gallery__search {
   flex: 0 1 16rem;
+  box-sizing: border-box;
   min-width: 10rem;
-  padding: 0.4rem 0.6rem;
+  height: 1.8rem;
+  padding: 0 0.7rem;
   font: inherit;
+  font-size: 0.68rem;
   color: inherit;
   background: var(--md-default-bg-color);
-  border: 1px solid var(--md-default-fg-color--lighter);
+  border: 0.05rem solid var(--md-default-fg-color--lighter);
 }
 .gallery__search:focus-visible {
   outline: 2px solid var(--md-accent-fg-color);
@@ -418,70 +571,68 @@ body:has(.home) .md-header__source .md-source__repository {
   gap: 0.4rem;
 }
 .gallery__chip {
-  padding: 0.2rem 0.6rem;
+  box-sizing: border-box;
+  height: 1.8rem;
+  padding: 0 0.75rem;
   font: inherit;
-  font-size: 0.7rem;
-  color: inherit;
+  font-size: 0.68rem;
+  color: var(--md-default-fg-color--light);
   cursor: pointer;
   background: none;
-  border: 1px solid var(--md-default-fg-color--lighter);
+  border: 0.05rem solid var(--md-default-fg-color--lightest);
 }
 .gallery__chip span {
-  opacity: 0.55;
+  color: var(--md-default-fg-color--light);
 }
 .gallery__chip:hover {
-  border-color: var(--md-accent-fg-color);
+  color: var(--md-default-fg-color);
+  border-color: var(--md-default-fg-color--lighter);
 }
 .gallery__chip[aria-pressed="true"] {
-  color: #000;
-  background: var(--md-accent-fg-color);
-  border-color: var(--md-accent-fg-color);
+  color: var(--md-default-fg-color);
+  background: var(--md-default-fg-color--lightest);
+  border-color: var(--md-default-fg-color--lighter);
 }
-.gallery__section {
-  margin-bottom: 2.5rem;
+.gallery__chip[aria-pressed="true"] span {
+  color: inherit;
 }
 .gallery__section[hidden] {
   display: none;
 }
-.gallery__title {
-  margin-bottom: 0.75rem;
-}
 .md-typeset .gallery__title h2 {
-  margin: 0;
+  margin: 1.6em 0 0.2em;
 }
 .gallery__title p {
-  margin: 0.2rem 0 0;
+  margin: 0 0 0.8rem;
   color: var(--md-default-fg-color--light);
 }
 .is-searching .gallery__title {
   display: none;
 }
-.is-searching .gallery__section {
-  margin-bottom: 0;
+.is-searching .gallery__section + .gallery__section {
+  margin-top: 0.6rem;
 }
-/* As many columns of at least 13rem as fit, with a gap so every card stands on its own. */
+/* As many columns of at least 12rem as fit. */
 .gallery__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr));
+  gap: 0.6rem;
 }
-.md-typeset a.gallery__card.gallery__card {
+.md-typeset a.gallery__card {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   color: inherit;
   text-decoration: none;
   background: none;
-  border: 1px solid var(--md-default-fg-color--lighter);
-  overflow: hidden;
+  border: 0.05rem solid var(--md-default-fg-color--lightest);
 }
-.md-typeset a.gallery__card.gallery__card:hover,
-.md-typeset a.gallery__card.gallery__card:focus-visible {
+.md-typeset a.gallery__card:hover,
+.md-typeset a.gallery__card:focus-visible {
   color: inherit;
-  background: none;
-  border-color: var(--md-accent-fg-color);
-  outline: 1px solid var(--md-accent-fg-color);
+  border-color: var(--md-default-fg-color--light);
 }
-.md-typeset a.gallery__card.gallery__card[hidden] {
+.md-typeset a.gallery__card[hidden] {
   display: none;
 }
 /* Recordings differ in size, so every thumbnail is the frame of a 60x26 terminal (a cell is 2.17
@@ -494,19 +645,20 @@ body:has(.home) .md-header__source .md-source__repository {
   aspect-ratio: 60 / 56.33;
   overflow: hidden;
   background: var(--term-bg);
-  border-bottom: 1px solid var(--md-default-fg-color--lighter);
 }
-.md-typeset .gallery__thumb figure.term.term {
+.md-typeset .gallery__thumb figure.term,
+.md-typeset .gallery__dialog > figure.term {
   width: 100%;
-}
-.md-typeset .gallery__thumb figure.term.term,
-.md-typeset .gallery__dialog > figure.term.term {
   margin: 0;
   padding: 0;
   background: none;
 }
+.gallery__thumb .term__window,
+.gallery__dialog .term__window {
+  box-shadow: none;
+}
 [data-md-color-scheme="default"] .gallery__thumb {
-  --term-bg: #ffffff;
+  --term-bg: #fff;
 }
 /* One line: the name, and the command on the right. */
 .gallery__body {
@@ -514,9 +666,10 @@ body:has(.home) .md-header__source .md-source__repository {
   gap: 0.5rem;
   align-items: baseline;
   justify-content: space-between;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.75rem;
+  padding: 0.55rem 0.8rem;
+  font-size: 0.72rem;
   white-space: nowrap;
+  border-top: 0.05rem solid var(--md-default-fg-color--lightest);
 }
 .gallery__body strong {
   overflow: hidden;
@@ -524,21 +677,36 @@ body:has(.home) .md-header__source .md-source__repository {
 }
 .md-typeset .gallery__command {
   padding: 0;
-  font-size: 0.65rem;
+  font-size: 0.62rem;
   color: var(--md-default-fg-color--light);
   background: none;
 }
 .gallery__empty {
   color: var(--md-default-fg-color--light);
 }
-.gallery__dialog {
+/* The recording beside its details and source, or above them on a narrow screen. */
+.md-typeset .gallery__dialog {
   width: min(32rem, calc(100vw - 2rem));
   max-height: calc(100vh - 2rem);
   padding: 0;
   overflow: auto;
   color: var(--md-default-fg-color);
   background: var(--md-default-bg-color);
-  border: 1px solid var(--md-default-fg-color--lighter);
+  border: 0.05rem solid var(--md-default-fg-color--lighter);
+}
+@media (min-width: 60em) {
+  .md-typeset .gallery__dialog[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 28rem) minmax(0, 1fr);
+    align-items: start;
+    width: min(60rem, calc(100vw - 2rem));
+    overflow: hidden;
+  }
+  .gallery__dialog[open] .gallery__details {
+    max-height: calc(100vh - 2rem);
+    box-sizing: border-box;
+    overflow: auto;
+  }
 }
 .gallery__dialog::backdrop {
   background: rgba(0, 0, 0, 0.6);
@@ -547,29 +715,47 @@ body:has(.home) .md-header__source .md-source__repository {
   display: none;
 }
 .gallery__details {
-  padding: 0.25rem 1.25rem 1rem;
-  font-size: 0.8rem;
+  padding: 0.4rem 1.2rem 1.2rem;
+  font-size: 0.72rem;
 }
 .gallery__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
-.gallery__head h2 {
-  margin: 0.75rem 0 0.25rem;
+.md-typeset .gallery__head h2 {
+  margin: 0.6rem 0 0.2rem;
 }
 .gallery__close {
+  padding: 0.2rem 0.4rem;
   font: inherit;
-  font-size: 1.5rem;
+  font-size: 1.2rem;
   line-height: 1;
-  color: inherit;
+  color: var(--md-default-fg-color--light);
   cursor: pointer;
   background: none;
   border: 0;
 }
-.gallery__tags {
-  margin: 0 0 0.75rem;
+.gallery__close:hover {
+  color: var(--md-default-fg-color);
+  background: var(--md-default-fg-color--lightest);
+}
+.md-typeset .gallery__tags {
+  margin: 0 0 0.8rem;
+  font-size: 0.64rem;
   color: var(--md-default-fg-color--light);
+}
+/* The plugin's file name and a link to it, over its source. */
+.gallery__file {
+  display: flex;
+  justify-content: space-between;
+  margin: 1.2rem 0 0.4rem;
+  font-family: var(--md-code-font-family), monospace;
+  font-size: 0.62rem;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset .gallery__details .highlight pre {
+  margin: 0;
 }
 
 /* On a narrow screen the chips are one row that scrolls sideways. */
@@ -585,11 +771,12 @@ body:has(.home) .md-header__source .md-source__repository {
   }
 }
 
-/* Integrations (guide/integrations.md): each project's app icon before its heading. */
+/* Integrations (guide/integrations.md): each project's app icon before its
+   heading, in its own shape. */
 .md-typeset .integration-logo {
   width: 1.5em;
   height: 1.5em;
   margin-right: 0.4em;
   vertical-align: middle;
-  border-radius: 22%;
+  border-radius: 22% !important;
 }

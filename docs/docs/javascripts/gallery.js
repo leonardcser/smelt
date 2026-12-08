@@ -19,6 +19,41 @@
     return f;
   }
 
+  // A paragraph of a plugin's comment, its `backticked` words as code.
+  function prose(text) {
+    var p = el("p");
+    text.split("`").forEach(function (part, i) {
+      p.appendChild(i % 2 ? el("code", "", part) : document.createTextNode(part));
+    });
+    return p;
+  }
+
+  // Lua source as a highlighted code block, with the token classes the theme colors.
+  var KEYWORDS = /^(and|break|do|else|elseif|end|for|function|goto|if|in|local|not|or|repeat|return|then|until|while)$/;
+  var CONSTANTS = /^(nil|true|false)$/;
+  var TOKEN = /(--\[(=*)\[[\s\S]*?\]\2\]|--[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\[(=*)\[[\s\S]*?\]\4\])|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)/g;
+  function code(source) {
+    var pre = el("pre");
+    var block = el("code");
+    var at = 0;
+    function plain(text) {
+      if (text) block.appendChild(document.createTextNode(text));
+    }
+    source.replace(TOKEN, function (match, comment, _c, string, _s, number, word, offset) {
+      plain(source.slice(at, offset));
+      at = offset + match.length;
+      var cls = comment ? "c1" : string ? "s2" : number ? "mi" : KEYWORDS.test(word) ? "k" : CONSTANTS.test(word) ? "kc" : null;
+      if (cls) block.appendChild(el("span", cls, match));
+      else plain(match);
+      return match;
+    });
+    plain(source.slice(at));
+    pre.appendChild(block);
+    var wrap = el("div", "highlight");
+    wrap.appendChild(pre);
+    return wrap;
+  }
+
   // Where there is a pointer, a card plays while hovered or focused; without one, while on screen.
   var hovers = window.matchMedia("(hover: hover)").matches;
 
@@ -85,7 +120,6 @@
       active = name;
       query = search.value = "";
       refresh();
-      root.scrollIntoView({ block: "start" });
     }
 
     function card(item) {
@@ -206,16 +240,19 @@
 
       var facts = [item.category];
       if (item.command) facts.push(item.command);
-      if (item.bundled) facts.push("bundled");
+      facts.push(item.bundled ? "bundled with smelt" : "copy to ~/.config/smelt/plugins/");
       var tags = el("p", "gallery__tags", facts.join(" \u00b7 "));
 
       var body = el("div", "gallery__details");
-      body.append(head, tags, el("p", "", item.summary));
-      if (item.detail) body.appendChild(el("p", "", item.detail));
-      if (item.source) {
-        var link = el("a", "", "View source");
+      body.append(head, tags, prose(item.summary));
+      if (item.detail) body.appendChild(prose(item.detail));
+      if (item.code) {
+        var file = el("div", "gallery__file");
+        var name = el("span", "", item.source.split("/").pop());
+        var link = el("a", "", "GitHub");
         link.href = REPO + item.source;
-        body.appendChild(el("p", "", "")).appendChild(link);
+        file.append(name, link);
+        body.append(file, code(item.code));
       }
       var previous = dialog.querySelector("figure");
       if (previous) window.smeltReplay.unmount(previous);

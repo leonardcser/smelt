@@ -100,7 +100,7 @@ Enable `/goal` with `require("smelt.plugins.goal")` in `init.lua`.
 
 `/goal <objective>` starts a persistent goal that smelt keeps pursuing across
 turns. The sub-commands and the auto-continue setting are described under
-[Goals and Auto-Continue](../guide/workflows.md#goals-and-auto-continue).
+[Goals and auto-continue](../guide/sessions.md#goals-and-auto-continue).
 
 ### Diff viewer
 
@@ -184,6 +184,8 @@ The viewer is the bundled `smelt.plugins.diff` plugin. Disable it by adding
 `/inspect` comes from the opt-in `smelt.plugins.inspect` plugin. Add
 `require("smelt.plugins.inspect")` to `init.lua` to enable it.
 
-See also [Sessions](../guide/workflows.md#pick-up-where-you-left-off), [Managed Worktrees](../guide/workflows.md#work-on-many-tasks-in-parallel),
-[Copying Conversation Messages](../guide/workflows.md#copy-a-conversation) and
-[Turn Notifications](../guide/workflows.md#get-notified-when-a-turn-ends) for the commands in those areas.
+See also [Resume a session](../guide/sessions.md#resume-a-session),
+[Worktrees](../guide/parallel.md#work-in-worktrees),
+[Search and copy the conversation](../guide/sessions.md#search-and-copy-the-conversation)
+and [Turn notifications](../guide/sessions.md#get-notified-when-a-turn-ends) for
+the commands in those areas.

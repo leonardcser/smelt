@@ -23,8 +23,8 @@
 ## Why
 
 Most coding agents are heavy and hard to change. smelt installs as one small
-binary, uses less memory and CPU, and you reshape it with plain Lua files that
-reload live.
+binary, uses less memory, and you reshape it with plain Lua files that reload
+live.
 
 <p align="center">
   <img src="assets/demo.gif" alt="smelt running a coding task in the terminal" width="800">
@@ -43,24 +43,24 @@ reload live.
   Copilot, and Kimi Code.
 
 Why we made these choices, and what they cost:
-[Design decisions](https://smeltagent.dev/guide/design/).
+[Why smelt](https://smeltagent.dev/guide/design/).
 
 ## Benchmarks
 
-Lower is better. Median of 3 runs, measured on 2026-11-08.
+Lower is better. Median of 3 runs, measured on 2026-11-27.
 
 | Agent       | Install size | Startup  | Memory at start | CPU on a task | Memory after 64 turns |
 | ----------- | ------------ | -------- | --------------- | ------------- | --------------------- |
-| smelt       | 47 MiB       | 36 ms    | 19 MiB          | 1.6 s         | **102 MiB**           |
-| pi          | 384 MiB      | 288 ms   | 101 MiB         | **1.4 s**     | 211 MiB               |
-| fx          | **12 MiB**   | **7 ms** | **6 MiB**       | 1.9 s         | 253 MiB               |
-| codex       | 516 MiB      | 76 ms    | 127 MiB         | 2.6 s         | 329 MiB               |
-| omp         | 271 MiB      | 822 ms   | 285 MiB         | 2.9 s         | 482 MiB               |
-| claude code | 325 MiB      | 267 ms   | 174 MiB         | 3.5 s         | 497 MiB               |
-| opencode    | 247 MiB      | 820 ms   | 430 MiB         | 3.9 s         | 717 MiB               |
+| smelt       | 45 MiB       | 34 ms    | 20 MiB          | 6.2 s         | **104 MiB**           |
+| pi          | 397 MiB      | 271 ms   | 103 MiB         | **3.2 s**     | 194 MiB               |
+| fx          | **9 MiB**    | **5 ms** | **4 MiB**       | 7.5 s         | 236 MiB               |
+| codex       | 503 MiB      | 35 ms    | 124 MiB         | 3.8 s         | 387 MiB               |
+| claude code | 384 MiB      | 260 ms   | 187 MiB         | 4.3 s         | 466 MiB               |
+| omp         | 294 MiB      | 151 ms   | 232 MiB         | 6.7 s         | 600 MiB               |
+| opencode    | 262 MiB      | 287 ms   | 331 MiB         | 5.0 s         | 727 MiB               |
 
 [Method](https://smeltagent.dev/guide/benchmarks/)
-· [Full results and code](https://leonardcser.github.io/harness-resource-bench)
+· [Full results and code](https://leonardcser.github.io/harness-lab/resources/)
 
 ## Install
 

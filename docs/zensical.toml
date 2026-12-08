@@ -12,11 +12,11 @@ nav = [
   { "Home" = "index.md" },
   { "Guide" = [
     { "Getting started" = "guide/getting-started.md" },
-    { "Common workflows" = "guide/workflows.md" },
+    { "Prompts and review" = "guide/prompts.md" },
+    { "Sessions and long tasks" = "guide/sessions.md" },
+    { "Parallel work" = "guide/parallel.md" },
     { "Headless and CI" = "guide/headless.md" },
     { "Integrations" = "guide/integrations.md" },
-    { "Benchmarks" = "guide/benchmarks.md" },
-    { "Design decisions" = "guide/design.md" },
     { "Troubleshooting" = "guide/troubleshooting.md" },
   ]},
   { "Gallery" = "gallery/index.md" },
@@ -173,11 +173,17 @@ nav = [
     { "0.6.0" = "changelog/0.6.0.md" },
   # <<< CHANGELOG NAV
   ]},
+  { "About" = [
+    { "Why smelt" = "guide/design.md" },
+    { "Benchmarks" = "guide/benchmarks.md" },
+  ]},
 ]
 
 [project.theme]
 custom_dir = "overrides"
 language = "en"
+# Geist and JetBrains Mono are served from docs/assets/fonts (stylesheets/extra.css).
+font = false
 logo = "logo.svg"
 favicon = "favicon.svg"
 features = [
@@ -200,10 +206,6 @@ features = [
     "search.highlight",
     "toc.follow",
 ]
-
-[project.theme.font]
-text = "Geist"
-code = "JetBrains Mono"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme)"
@@ -250,7 +252,6 @@ emoji_index = "zensical.extensions.emoji.twemoji"
 [project.markdown_extensions.pymdownx.emoji.options]
 custom_icons = ["overrides/.icons"]
 [project.markdown_extensions.pymdownx.highlight]
-anchor_linenums = true
 line_spans = "__span"
 pygments_lang_class = true
 [project.markdown_extensions.pymdownx.inlinehilite]

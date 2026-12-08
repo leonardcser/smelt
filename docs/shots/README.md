@@ -8,8 +8,8 @@ player, frame by frame, in headless Chromium.
 
 | Output | Source | Provider |
 | ------ | ------ | -------- |
-| `replays/{prompt,approval,goal}.json` (one frame each) | `stills` in `src/scenes.ts` | Scripted mock (deterministic, offline) |
-| `replays/<scene>.json`, plus `assets/demo.gif` for `demo` | same-named entries in `scenes` | Live `codex/gpt-6-luna` (`paste` and `plugin` send no prompt; `files`, `resize`, `vim`, `cursor`, `models` and the theme scenes use the scripted mock) |
+| `replays/{prompt,approval}.json` (one frame each) | `stills` in `src/scenes.ts` | Scripted mock (deterministic, offline) |
+| `replays/<scene>.json`, plus `assets/demo.gif` for `demo` | same-named entries in `scenes` | Live `codex/gpt-6-luna` (`plugin`, `files`, `contents`, `context`, `graphics`, `vim`, `rewind` and the theme scenes use the scripted mock) |
 
 ## Run
 
@@ -72,8 +72,8 @@ Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also 
 - To add a still, append a `{ shot: "name", rows: N }` step to `stills` in `src/scenes.ts`.
   To embed any replay in a page:
   `<figure class="term" data-replay="../../assets/replays/name.json" aria-label="..." markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>`
-- Docs pages put the macOS Ventura dark wallpaper (`docs/docs/assets/wallpaper.jpg`, downloaded
-  once) behind every terminal; it shows around the window when a scene resizes it.
+- Docs pages frame every terminal like a code block; the frame shows around the window when a
+  scene resizes it.
 - Recordings are cached in `.cache/frames/`, so `--cached` only re-renders.
 - Unless a scene is `realtime`, stretches with no typing nearby (boot, model thinking, tool runs) are sped up 3x
   and the last screen is held for 2 s; see `IDLE_SPEEDUP` in `src/main.ts`.
@@ -82,11 +82,10 @@ Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also 
 - `vim: true` enables vim mode.
 - Besides keys, a scene can `paste` text (bracketed paste), `drag` a screen line with the left button
   held (the prompt's top bar, a dialog's top bar, or text to select) and turn the mouse `wheel`.
-- Every scene overlays the commands it presses as keycaps in the wallpaper below the terminal
+- Every scene overlays the commands it presses as keycaps in the frame below the terminal
   (`keys: false` turns it off). Text typed into the prompt and anything pressed in vim's insert
-  mode is left out. The home page hides the overlay, except for the vim and cursor replays, which keep it in
-  the window's top-right corner (`data-keys="corner"`), and the README GIF has none.
-- `kitty: true` (the `graphics` and `attachments` scenes) attaches a client to the tmux session, as Ghostty,
+  mode is left out. The home page, the gallery and the README GIF hide the overlay.
+- `kitty: true` (the `graphics` scene) attaches a client to the tmux session, as Ghostty,
   that answers smelt's Kitty graphics probes through passthrough and keeps the images smelt sends. The replay stores
   them under `img`, and `replay.js` draws them over their Unicode placeholder cells.
   The light scheme inverts them like text, except a photo: a `{ photos: true }` step marks the images that follow

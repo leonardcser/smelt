@@ -5,38 +5,54 @@ description: "Extend the smelt coding agent with plain Lua files: slash commands
 
 # Extend
 
-smelt exposes a Lua API on the global `smelt` table. With it you can register
-slash commands, react to events, add tools the agent can call, build dialogs and
-overlays, and change how the transcript looks. Extensions are plain Lua files:
-no manifest, no build step.
+Plugins are plain Lua files that use the global `smelt` table: no manifest, no
+build step. They can add commands, tools and keys, react to events, build
+dialogs and change how the transcript looks. The built-in `customize` skill can
+write one for you.
 
 !!! warning "Plugins are trusted code"
 
-    Lua config and plugins run in-process with your user's privileges and are
-    not sandboxed. Review third-party plugins and project `.smelt/` config before
-    you trust them.
+    Plugins run with your user's privileges and are not sandboxed. Review
+    third-party plugins and project `.smelt/` config before you trust them.
 
-!!! tip "Just ask the agent"
+<div class="grid cards" markdown>
 
-    The built-in `customize` skill knows the Lua API and your config layout, so
-    the agent can write, install and reload a plugin for you. Describe what you
-    want, then treat the result as a starting point.
+-   :lucide-command: **[Commands and events](commands-and-events.md)**
 
-## Choose a guide
+    Add commands, react to events, bind keys.
 
-| Goal | Guide |
-| ---- | ----- |
-| Add commands, react to events or bind keys | [Commands and events](commands-and-events.md) |
-| Compose windows, dialogs or pickers | [Windows and dialogs](ui.md) |
-| Change statuslines, prompt bars or jump pills | [Bars and prompt layout](bars.md) |
-| Change tool display or transcript blocks | [Transcript rendering](transcript.md) |
-| Draw cells or animate screen effects | [Paint and screen effects](paint.md) |
-| Add agent tools or provider hooks | [Tools and provider hooks](tools-and-agent.md) |
-| Wait, run processes or watch files | [Tasks and I/O](async.md) |
+-   :lucide-app-window: **[Windows and dialogs](ui.md)**
 
-Use the [API reference](../reference/api/index.md) for signatures and types,
-[bundled plugins](bundled-plugins.md) for working implementations, and the
-[plugin gallery](../gallery/index.md) for small examples recorded in action.
+    Compose windows, dialogs and pickers.
+
+-   :lucide-panels-top-left: **[Bars and prompt layout](bars.md)**
+
+    Change statuslines, prompt bars and jump pills.
+
+-   :lucide-list-tree: **[Transcript rendering](transcript.md)**
+
+    Change how tools and blocks look.
+
+-   :lucide-paintbrush: **[Paint and screen effects](paint.md)**
+
+    Draw cells and animate screen effects.
+
+-   :lucide-wrench: **[Tools and provider hooks](tools-and-agent.md)**
+
+    Add agent tools and provider hooks.
+
+-   :lucide-timer: **[Tasks and I/O](async.md)**
+
+    Wait, run processes, watch files.
+
+-   :lucide-blocks: **[Bundled plugins](bundled-plugins.md)**
+
+    Working plugins that ship with smelt.
+
+</div>
+
+Signatures and types are in the [API reference](../reference/api/index.md). The
+[gallery](../gallery/index.md) has small plugins recorded in action.
 
 ## Anatomy of a plugin
 
@@ -59,7 +75,7 @@ return M
 
 Save it and `/hello` is available straight away:
 
-<figure class="term" data-replay="../assets/replays/plugin.json" aria-label="Running the /hello command from the plugin" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../assets/replays/plugin.json" aria-label="Running the /hello command from the plugin" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 `smelt.plugin(name)` gives the module a stable identity. It exposes `M.state`,
 which survives `/reload`, and it names the buffers, windows and overlays you

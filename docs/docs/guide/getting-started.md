@@ -5,11 +5,11 @@ description: "Install smelt on Linux, macOS or Windows, log in with ChatGPT, Git
 
 # Getting started
 
-<figure class="term" data-replay="../../assets/replays/demo.json" aria-label="smelt finding a failing test, fixing it and rerunning the tests" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../../assets/replays/demo.json" aria-label="smelt finding a failing test, fixing it and rerunning the tests" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 ## Install
 
-=== "Install Script"
+=== "Install script"
 
     On Linux or macOS, install the latest release into `~/.local/bin`:
 
@@ -21,10 +21,10 @@ description: "Install smelt on Linux, macOS or Windows, log in with ChatGPT, Git
     `SMELT_VERSION=v0.6.0` to pin a release or `SMELT_INSTALL_DIR` to install
     somewhere else.
 
-=== "Prebuilt Binaries"
+=== "Prebuilt binaries"
 
-    Grab the latest binary for Linux or macOS (`x86_64` or `aarch64`), or
-    Windows (`x86_64`), from
+    Download the binary for Linux or macOS (`x86_64` or `aarch64`), or Windows
+    (`x86_64`), from
     [GitHub Releases](https://github.com/leonardcser/smelt/releases). Linux
     binaries are statically linked and run on any distribution, including
     Alpine.
@@ -45,146 +45,92 @@ description: "Install smelt on Linux, macOS or Windows, log in with ChatGPT, Git
     # Add $HOME\.local\bin to your user PATH if it is not already present.
     ```
 
-=== "From Source"
+=== "From source"
 
     ```bash
     cargo install --locked --git https://github.com/leonardcser/smelt.git smelt-agent
     ```
 
-On Linux, install bubblewrap (the `bubblewrap` package; most desktop
-distributions have it) so the agent's commands run in the
-[sandbox](../reference/permissions.md#the-sandbox). Without it, every command
-asks first.
+On Linux, install bubblewrap (the `bubblewrap` package) so the agent's commands
+run in the [sandbox](../reference/permissions.md#the-sandbox). Without it, every
+command asks first.
 
-### Updates
+smelt updates itself in the background. See
+[Upgrades](../reference/cli.md#upgrades) to turn that off or update by hand.
 
-smelt checks for a new release at startup and every hour, and installs it in
-the background. Running sessions then restart into it once they are idle:
-nothing runs, the prompt is empty, and you have left the terminal. Each one
-resumes where it was. `/restart` does it right away.
+## Sign in and pick a model
 
-Set `smelt.settings.autoupgrade = "install"` to keep running sessions on their
-version until you restart them, `"notify"` to install only with `/upgrade`, or
-`"off"` to stop checking.
+Run `smelt`. The first launch opens a provider wizard. Pick the provider you
+already pay for:
 
-Automatic installs need write access to the directory that holds `smelt`.
-`~/.local/bin` from the install script works. For `/usr/local/bin`, run
-`sudo smelt upgrade`. Source builds only notify.
+=== "Subscription"
 
-## Run
+    ChatGPT (Codex), GitHub Copilot and Kimi Code use your subscription, with no
+    API key. Log in once, then start smelt:
 
-Just run `smelt`. The first launch opens a provider wizard. Subscription
-providers log in with OAuth and can be used immediately; API-key providers write
-a starter `~/.config/smelt/init.lua` (`%APPDATA%\smelt\init.lua` on Windows).
-With Claude Code installed, there is no wizard: its models are ready to use.
+    ```bash
+    smelt auth
+    smelt
+    ```
 
-You can also skip the wizard and configure everything from the command line:
+=== "Claude Code"
 
-```bash
-smelt --model gpt-5.5 --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
-smelt --headless --model gpt-5.5 --api-base https://api.openai.com/v1 \
-  --api-key-env OPENAI_API_KEY "summarize @README.md"
-smelt --resume              # open the saved-session picker
-```
+    With `claude` on `PATH`, there is no wizard. Its models are ready in
+    `/model`:
 
-See the [CLI Reference](../reference/cli.md) for every flag.
+    ```bash
+    claude auth login
+    smelt
+    ```
 
-### Subscription providers
+    Claude Code provides the agent, tools and context management. smelt
+    provides the UI and permissions. See
+    [Claude Code](../customize/providers.md#claude-code) for what to expect.
 
-ChatGPT (Codex), GitHub Copilot, and Kimi Code use your existing subscription
-without an API key. Log in once, select a provider, then start smelt:
+=== "API key"
 
-```bash
-smelt auth
-smelt
-```
-
-Claude Code uses its own login:
-
-```bash
-claude auth login
-smelt
-```
-
-With `claude` on `PATH`, its models appear in `/model`. Claude Code provides the
-agent, tools, and context management; smelt provides the UI and permissions. See
-[Provider setup](../customize/providers.md) for configuration and
-[Claude Code](../customize/providers.md#claude-code) for its requirements and limitations.
-
-### API-key providers
-
-These need `--model` and an environment variable or config file:
-
-=== ":fontawesome-brands-openai: OpenAI / OpenRouter"
+    Pass the model, the endpoint and the variable that holds your key:
 
     ```bash
     export OPENAI_API_KEY=...
-    smelt --model gpt-5.5 \
-          --api-base https://api.openai.com/v1 \
-          --api-key-env OPENAI_API_KEY
+    smelt --model gpt-5.5 --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
     ```
 
-    OpenRouter and other OpenAI-compatible services follow the same shape;
-    set `--api-base` to the provider's base URL and swap the model name.
+    Any OpenAI-compatible service works the same way, including local servers
+    such as Ollama, vLLM and llama.cpp. [Recipes](../customize/recipes.md) has
+    setups for Anthropic and local models.
 
-=== ":simple-anthropic: Anthropic"
-
-    ```bash
-    export ANTHROPIC_API_KEY=...
-    smelt --model claude-opus-4-8 \
-          --api-base https://api.anthropic.com/v1 \
-          --api-key-env ANTHROPIC_API_KEY
-    ```
-
-=== ":simple-ollama: Ollama (local)"
-
-    ```bash
-    ollama pull qwen3.6:27b
-    smelt --model qwen3.6:27b --api-base http://localhost:11434/v1
-    ```
-
-    Any OpenAI-compatible server works (Ollama, vLLM, SGLang, llama.cpp).
+Switch models at any time with `/model`. The [CLI reference](../reference/cli.md)
+lists every flag.
 
 ## Your first prompt
 
 Type a request and press `Enter`. Point the agent at files with `@`, as in
-`explain how @src/pricing.rs applies a discount`:
+`explain how @src/pricing.rs applies a discount`.
 
-<figure class="term" data-replay="../../assets/replays/prompt.json" aria-label="A smelt session answering a prompt" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
-
-smelt starts in read mode. The agent reads freely and runs commands in a
+smelt starts in **Read** mode. The agent reads freely and runs commands in a
 read-only sandbox, but asks before it edits files. A dialog shows what it wants
-to do. Choose **allow once**, allow for the **session**, or **deny** (`Esc`).
-[Permissions](../reference/permissions.md) explains each mode and the sandbox.
+to do. Allow it once, allow it for the session, or deny it with `Esc`:
 
-<figure class="term" data-replay="../../assets/replays/approval.json" aria-label="The approval dialog for a file edit" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+<figure class="term" style="--cols: 110; --rows: 20" data-replay="../../assets/replays/approval.json" aria-label="The approval dialog for a file edit" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 A few keys to know:
 
-- `Shift+Tab` cycles the mode (Read, Plan, Write, Yolo). The status bar shows
-  the current one.
+- `Shift+Tab` cycles the mode: Read, Plan, Write, Yolo.
 - Keep typing while it works: `Enter` queues a message, `Ctrl+Enter` steers.
-- `Esc Esc` cancels, or rewinds when idle. `/` opens the command picker and `F1`
-  shows help.
+- `Esc Esc` cancels, or rewinds when idle.
+- `/` opens the command picker and `F1` shows help.
 
-## Save your config
+## Next steps
 
-Once you have a setup you like, write it to `~/.config/smelt/init.lua`
+Put the setup you like in `~/.config/smelt/init.lua`
 (`%APPDATA%\smelt\init.lua` on Windows) and run plain `smelt` from then on.
-[Recipes](../customize/recipes.md) has the lines to paste for a local model, an
-API key, vim keys and more.
+Config changes reload automatically. You rarely need to edit it by hand: ask
+the agent to "switch to the ollama provider" or "make the accent color orange",
+and the built-in `customize` skill edits and reloads it.
 
-Switch models at any time with `/model`. Config changes reload automatically.
-
-!!! tip "Just ask the agent"
-
-    You rarely need to edit config by hand. Ask: "switch to the ollama
-    provider", "make the accent color orange" or "add a /standup command". The
-    built-in `customize` skill edits your `init.lua` and reloads it.
-
-## Next
-
-- [Common workflows](workflows.md): modes, approvals, steering, sessions, goals
-- [Recipes](../customize/recipes.md): copy-paste configs for a local model, vim keys, a cautious or hands-off agent
-- [Customize](../customize/index.md): providers, settings, themes, commands
-- [Troubleshooting](troubleshooting.md): startup, terminal and config problems
+- [Prompts and review](prompts.md): attach files and images, modes, reviewing changes
+- [Sessions and long tasks](sessions.md): steering, resume, rewind, compaction, goals
+- [Parallel work](parallel.md): worktrees and background commands
+- [Recipes](../customize/recipes.md): ready configs for a local model, vim keys, a cautious or hands-off agent
+- [Why smelt](design.md): how smelt differs from other coding agents

@@ -184,6 +184,19 @@ temporary directory if unset), readable only by you on Unix.
 
 ### Upgrades
 
+smelt checks for a new release at startup and every hour, and installs it in
+the background. Running sessions then restart into it once they are idle:
+nothing runs, the prompt is empty, and you have left the terminal. Each one
+resumes where it was. `/restart` does it right away.
+
+Set `smelt.settings.autoupgrade = "install"` to keep running sessions on their
+version until you restart them, `"notify"` to install only with `/upgrade`, or
+`"off"` to stop checking.
+
+Automatic installs need write access to the directory that holds `smelt`.
+`~/.local/bin` from the install script works. For `/usr/local/bin`, run
+`sudo smelt upgrade`. Source builds only notify.
+
 `smelt upgrade` installs in the foreground; add `--background` to return
 immediately. If an upgrade is already running, the command reports its status
 instead of starting another.
@@ -269,7 +282,7 @@ creates an unused worktree before startup. Explicit names are normalized to a
 lowercase filesystem-safe form and deduplicated. Unless configured otherwise,
 worktrees live under `<repo>/.worktrees/`; the default base is `main`, then
 `master`, then `HEAD`. Set `smelt.settings.worktree_root` to choose another root.
-See [Managed worktrees](../guide/workflows.md#work-on-many-tasks-in-parallel).
+See [Managed worktrees](../guide/parallel.md#work-in-worktrees).
 
 Headless runs are one-shot and never saved, so `--resume` has no effect with
 `--headless`, and `--ephemeral` conflicts with it.
