@@ -201,6 +201,23 @@ while True:
         answer = control("permission", {"subtype": "hook_callback", "callback_id": "smelt-permission", "tool_use_id": "native-tool", "input": {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": args}})
         allowed = answer["hookSpecificOutput"]["permissionDecision"] == "allow"
         tool_result("native-tool", "fixture-native-tool" if allowed else "blocked", not allowed)
+    if SCENARIO == "native-edit" and TOOLS_ENABLED:
+        path = os.path.join(os.path.dirname(LOG), "loop.go")
+        with open(path, "w") as output:
+            output.write("func main() {\n\ta := 1\n}\n")
+        args = {"file_path": path, "old_string": "\ta := 1", "new_string": "\ta := 10"}
+        assistant([{"type": "tool_use", "id": "native-edit", "name": "Edit", "input": args}], "native-edit")
+        control("edit-permission", {"subtype": "hook_callback", "callback_id": "smelt-permission", "tool_use_id": "native-edit", "input": {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": args}})
+        with open(path, "w") as output:
+            output.write("func main() {\n\ta := 10\n}\n")
+        control("edited", {"subtype": "hook_callback", "callback_id": "smelt-edited", "tool_use_id": "native-edit", "input": {"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": args}})
+        # The next edit can run before smelt reads this result.
+        with open(path, "w") as output:
+            output.write("func main() {\n\ta := 100\n}\n")
+        # Like Claude Code: tabs show as spaces, and a large file has no original.
+        patch = [{"oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3, "lines": [" func main() {", "-  a := 1", "+  a := 10", " }"]}]
+        send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "native-edit", "content": "updated"}]},
+              "tool_use_result": {"filePath": path, "oldString": args["old_string"], "newString": args["new_string"], "originalFile": None, "structuredPatch": patch, "userModified": False, "replaceAll": False}})
     if SCENARIO in ("plan-file", "plan-save", "plan-write-denied") and TOOLS_ENABLED:
         directory = json.loads(sys.argv[sys.argv.index("--settings") + 1])["plansDirectory"]
         plan_path = os.path.join(directory, "fixture.md")

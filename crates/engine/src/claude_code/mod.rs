@@ -524,7 +524,10 @@ impl Runtime<'_> {
                 json!({"subtype":"initialize", "forwardSubagentText":true,
                     // smelt stops background tasks one by one, so an interrupt spares them.
                     "perTaskStopAffordance":true, "hooks":{
-                    "PreToolUse":[{"hookCallbackIds":["smelt-permission"]}]
+                    "PreToolUse":[{"hookCallbackIds":["smelt-permission"]}],
+                    // Claude Code awaits it before the result and its next tool,
+                    // so the file holds exactly this edit.
+                    "PostToolUse":[{"matcher":catalog::edit_matcher(), "hookCallbackIds":["smelt-edited"]}]
                 }}),
             ))
             .await?;
@@ -1636,6 +1639,20 @@ impl Runtime<'_> {
                     input["cwd"].as_str(),
                 );
             }
+            Some("hook_callback") if request["callback_id"].as_str() == Some("smelt-edited") => {
+                if let Some(call_id) = request["tool_use_id"]
+                    .as_str()
+                    .or(request["input"]["tool_use_id"].as_str())
+                {
+                    let transcript = self.transcript_for(call_id);
+                    if let Some(path) = transcript.edited_path(call_id).map(str::to_owned) {
+                        if let Some(after) = edited_file(path).await {
+                            transcript.edit_ran(call_id, after);
+                        }
+                    }
+                }
+                self.write(reply(id, json!({}))).await?;
+            }
             Some("can_use_tool") => {
                 let name = request["tool_name"]
                     .as_str()
@@ -1775,12 +1792,7 @@ impl Runtime<'_> {
             self.enter_plan_mode();
         }
         let (call_id, invocation_id) = if let Some(id) = request.native_id {
-            let invocation = self
-                .native
-                .agents
-                .transcript_for_call(&id)
-                .unwrap_or(&mut self.transcript)
-                .invocation(&id);
+            let invocation = self.transcript_for(&id).invocation(&id);
             (id, invocation)
         } else {
             let native_args = input
@@ -1977,12 +1989,7 @@ impl Runtime<'_> {
     }
 
     fn request_approval(&mut self, id: u64, gate: Gate, metadata: protocol::ToolMetadata) {
-        let invocation_id = self
-            .native
-            .agents
-            .transcript_for_call(&gate.call_id)
-            .unwrap_or(&mut self.transcript)
-            .invocation(&gate.call_id);
+        let invocation_id = self.transcript_for(&gate.call_id).invocation(&gate.call_id);
         let control = Control {
             invocation: Some(invocation_id),
             call_id: Some(gate.call_id.clone()),
@@ -2036,6 +2043,7 @@ impl Runtime<'_> {
             self.native
                 .plans
                 .register_write(&gate.call_id, &gate.tool_name, &gate.args);
+            self.read_before_edit(&gate).await;
         }
         if approved && gate.tool_name == "EnterPlanMode" {
             self.enter_plan_mode();
@@ -2049,6 +2057,30 @@ impl Runtime<'_> {
         };
         self.native.active_controls.remove(&gate.control_id);
         self.write(reply(&gate.control_id, data)).await
+    }
+
+    /// The transcript of the agent that made call `call_id`.
+    fn transcript_for(&mut self, call_id: &str) -> &mut Transcript {
+        self.native
+            .agents
+            .transcript_for_call(call_id)
+            .unwrap_or(&mut self.transcript)
+    }
+
+    /// Keeps the file an approved native edit changes as it is before the
+    /// call runs, which Claude Code does once smelt replies.
+    async fn read_before_edit(&mut self, gate: &Gate) {
+        if catalog::result_shape(&gate.tool_name) != catalog::ResultShape::Edit {
+            return;
+        }
+        let Some(path) = gate.args.get("file_path").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(before) = edited_file(path.to_owned()).await else {
+            return;
+        };
+        self.transcript_for(&gate.call_id)
+            .edit_starts(&gate.call_id, path.to_owned(), before);
     }
 
     async fn mcp_request(&mut self, control_id: &str, message: &Value) -> Result<(), String> {
@@ -2181,13 +2213,23 @@ impl Runtime<'_> {
             return Ok(());
         }
         let data = call.target.response(&result);
-        self.native
-            .agents
-            .transcript_for_call(&call.call_id)
-            .unwrap_or(&mut self.transcript)
+        self.transcript_for(&call.call_id)
             .retain_result(&call.call_id, result);
         self.write(reply(&call.control_id, data)).await
     }
+}
+
+/// The text of a file a native edit changes: empty while the file does not
+/// exist, and `None` when it cannot be read as text.
+async fn edited_file(path: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Whether a turn runs in fast mode: only on models that offer it.

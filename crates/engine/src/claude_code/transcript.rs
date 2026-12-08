@@ -23,12 +23,21 @@ struct Call {
     native: Option<String>,
 }
 
+/// The file a native edit changes, read before the call ran and after.
+struct FileEdit {
+    path: String,
+    before: String,
+    after: Option<String>,
+}
+
 pub(super) struct Transcript {
     pub(super) committed: Vec<HistoryItem>,
     pub(super) context_tokens: Option<u32>,
     pending: VecDeque<Step>,
     calls: HashMap<String, Call>,
     retained_results: HashMap<String, ToolOutcome>,
+    /// The files native edits change, by call ID, until their results arrive.
+    edits: HashMap<String, FileEdit>,
     claimed: HashSet<String>,
     seen: HashSet<String>,
     partial_text: String,
@@ -63,6 +72,7 @@ impl Transcript {
             pending: VecDeque::new(),
             calls: HashMap::new(),
             retained_results: HashMap::new(),
+            edits: HashMap::new(),
             claimed: HashSet::new(),
             seen: HashSet::new(),
             partial_text: String::new(),
@@ -131,6 +141,28 @@ impl Transcript {
 
     pub(super) fn retain_result(&mut self, id: &str, result: ToolOutcome) {
         self.retained_results.insert(id.to_owned(), result);
+    }
+
+    /// Keeps file `path` as it is before native edit `id` runs.
+    pub(super) fn edit_starts(&mut self, id: &str, path: String, before: String) {
+        let edit = FileEdit {
+            path,
+            before,
+            after: None,
+        };
+        self.edits.insert(id.to_owned(), edit);
+    }
+
+    /// The file native edit `id` changes, while its result is due.
+    pub(super) fn edited_path(&self, id: &str) -> Option<&str> {
+        self.edits.get(id).map(|edit| edit.path.as_str())
+    }
+
+    /// Keeps the file native edit `id` changed as the call left it.
+    pub(super) fn edit_ran(&mut self, id: &str, after: String) {
+        if let Some(edit) = self.edits.get_mut(id) {
+            edit.after = Some(after);
+        }
     }
 
     pub(super) fn matching_calls<'a>(
@@ -481,6 +513,7 @@ impl Transcript {
             if is_error {
                 content = strip_tool_use_error(&content);
             }
+            let edit = self.edits.remove(id);
             let result = self.retained_results.remove(id).unwrap_or_else(|| {
                 if is_error {
                     return ToolOutcome::new(content, true, None);
@@ -493,14 +526,17 @@ impl Transcript {
                     }
                     return ToolOutcome::new(content, false, Some(metadata));
                 }
-                structured
-                    .and_then(|result| match super::catalog::result_shape(native) {
-                        ResultShape::Text => None,
-                        ResultShape::Edit => edit_result(&content, result),
-                        ResultShape::AgentReport => super::agents::launch_result(&content, result),
-                        ResultShape::Structured => structured_result(&content, result),
-                    })
-                    .unwrap_or_else(|| ToolOutcome::new(content, false, None))
+                match super::catalog::result_shape(native) {
+                    ResultShape::Text => None,
+                    ResultShape::Edit => edit.and_then(|edit| edit_result(&content, edit)),
+                    ResultShape::AgentReport => {
+                        structured.and_then(|result| super::agents::launch_result(&content, result))
+                    }
+                    ResultShape::Structured => {
+                        structured.and_then(|result| structured_result(&content, result))
+                    }
+                }
+                .unwrap_or_else(|| ToolOutcome::new(content, false, None))
             });
             for step in &mut self.pending {
                 if step.remaining.remove(id) {
@@ -560,6 +596,7 @@ impl Transcript {
         self.pending.clear();
         self.thinking.clear();
         self.drafts.clear();
+        self.edits.clear();
         self.steers.clear();
         self.partial_text.clear();
         self.partial_reasoning.clear();
@@ -578,6 +615,7 @@ impl Transcript {
                 content,
             });
         }
+        self.edits.clear();
         for step in &mut self.pending {
             for id in step.remaining.drain() {
                 if let Some(invocation_id) = self.calls.get(&id).map(|call| call.invocation) {
@@ -630,115 +668,21 @@ fn structured_result(content: &str, result: &Value) -> Option<ToolOutcome> {
     .ok()
 }
 
-/// Claude Code's structured Edit result in the shape of smelt's `edit_file`:
-/// the file before and after the edit, rendered as a full-file diff. Claude
-/// Code leaves `originalFile` null for files over about 10 KB. The file on
-/// disk then holds the edit, and reverting the patch on it gives the original.
-fn edit_result(content: &str, result: &Value) -> Option<ToolOutcome> {
-    let hunks = result["structuredPatch"]
-        .as_array()
-        .filter(|hunks| !hunks.is_empty())?;
-    let (original, edited) = match result["originalFile"].as_str() {
-        Some(original) => (original.to_owned(), apply_patch(original, hunks)?),
-        None => {
-            let edited = std::fs::read_to_string(result["filePath"].as_str()?).ok()?;
-            (revert_patch(&edited, hunks)?, edited)
-        }
-    };
+/// Native edit `edit`'s result in the shape of smelt's `edit_file`: the whole
+/// file before and after the call, for a full-file diff.
+fn edit_result(content: &str, edit: FileEdit) -> Option<ToolOutcome> {
+    let after = edit.after.filter(|after| *after != edit.before)?;
     ToolOutcome::try_from_parts(
         content.into(),
         false,
-        Some(serde_json::json!({"path": result["filePath"]})),
+        Some(json!({"path": edit.path})),
         vec![
-            protocol::ToolDisplayContent::new("old_content", original),
-            protocol::ToolDisplayContent::new("new_content", edited),
+            protocol::ToolDisplayContent::new("old_content", edit.before),
+            protocol::ToolDisplayContent::new("new_content", after),
         ],
         Vec::new(),
     )
     .ok()
-}
-
-/// Undoes the hunks Claude Code reports for an edit on the edited file, with
-/// the same checks as [`apply_patch`].
-pub(super) fn revert_patch(edited: &str, hunks: &[Value]) -> Option<String> {
-    let reversed: Vec<Value> = hunks
-        .iter()
-        .map(|hunk| {
-            let lines: Vec<Value> = hunk["lines"]
-                .as_array()?
-                .iter()
-                .map(|line| {
-                    let line = line.as_str()?;
-                    let swapped = if let Some(text) = line.strip_prefix('+') {
-                        format!("-{text}")
-                    } else if let Some(text) = line.strip_prefix('-') {
-                        format!("+{text}")
-                    } else {
-                        line.to_owned()
-                    };
-                    Some(Value::from(swapped))
-                })
-                .collect::<Option<_>>()?;
-            Some(serde_json::json!({
-                "oldStart": hunk["newStart"],
-                "oldLines": hunk["newLines"],
-                "lines": lines,
-            }))
-        })
-        .collect::<Option<_>>()?;
-    apply_patch(edited, &reversed)
-}
-
-/// Applies the hunks Claude Code reports for an edit to the original file.
-/// They describe what it actually changed, which can differ from the call's
-/// `old_string` when its matching normalized quotes. Every context and
-/// removed line must match, so a patch that does not fit yields nothing.
-pub(super) fn apply_patch(original: &str, hunks: &[Value]) -> Option<String> {
-    let lines: Vec<&str> = original.split_inclusive('\n').collect();
-    let ending = if original.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut edited = String::with_capacity(original.len());
-    let mut next = 0;
-    for hunk in hunks {
-        let start = usize::try_from(hunk["oldStart"].as_u64()?).ok()?;
-        let at = if hunk["oldLines"].as_u64()? == 0 {
-            start
-        } else {
-            start.checked_sub(1)?
-        };
-        edited.extend(lines.get(next..at)?.iter().copied());
-        next = at;
-        let mut added = false;
-        for line in hunk["lines"].as_array()? {
-            let line = line.as_str()?;
-            if let Some(text) = line.strip_prefix('+') {
-                edited.push_str(text);
-                edited.push_str(ending);
-                added = true;
-            } else if line.starts_with('\\') {
-                // "\ No newline at end of file" after an added last line.
-                if let Some(kept) = edited.strip_suffix(ending).filter(|_| added) {
-                    edited.truncate(kept.len());
-                }
-            } else {
-                let text = line.strip_prefix(' ').or_else(|| line.strip_prefix('-'))?;
-                let current = *lines.get(next)?;
-                if current.trim_end_matches(['\r', '\n']) != text.trim_end_matches('\r') {
-                    return None;
-                }
-                if line.starts_with(' ') {
-                    edited.push_str(current);
-                }
-                next += 1;
-                added = false;
-            }
-        }
-    }
-    edited.extend(lines.get(next..)?.iter().copied());
-    Some(edited)
 }
 
 /// A Claude Code tool call as smelt presents it.

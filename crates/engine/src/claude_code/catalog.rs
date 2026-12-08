@@ -44,6 +44,8 @@ pub(super) enum ResultShape {
     /// Only the text the model reads: the smelt tool the call shares renders it.
     Text,
     /// The file before and after the edit, as smelt's `edit_file` reports it.
+    /// smelt reads the file itself around the call: Claude Code's patch shows
+    /// tabs as spaces, and it leaves out the original of a large file.
     Edit,
     /// The report of the agent the call waited for.
     AgentReport,
@@ -133,7 +135,7 @@ use Smelt::{Owned, RunsAs, Shared};
 /// `PushNotification`, and tools smelt does not know need `full`.
 const NATIVE: &[NativeTool] = &[
     NativeTool::shared("Read", "read_file"),
-    NativeTool::shared("Write", "write_file").result(Edit),
+    NativeTool::shared("Write", "write_file"),
     NativeTool::shared("Edit", "edit_file").result(Edit),
     NativeTool::shared("MultiEdit", "edit_file").result(Edit),
     NativeTool::shared("NotebookEdit", "edit_notebook"),
@@ -289,6 +291,16 @@ pub(super) fn detached<'a>(name: &str, result: &'a Value) -> Option<Detached<'a>
 /// What smelt keeps from the structured result of a call of `name`.
 pub(super) fn result_shape(name: &str) -> ResultShape {
     native(name).map_or(ResultShape::Text, |native| native.result)
+}
+
+/// The native tools whose calls show the file they edit, as a hook matcher.
+pub(super) fn edit_matcher() -> String {
+    NATIVE
+        .iter()
+        .filter(|tool| tool.result == ResultShape::Edit)
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 /// Whether smelt knows the native tool `name`; see [`NATIVE`].

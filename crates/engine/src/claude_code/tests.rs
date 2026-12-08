@@ -1805,41 +1805,50 @@ fn untranslated_native_tools_are_shown_under_their_provider() {
     assert_eq!(tool.displayed_name(), "claude/ToolSearch");
 }
 
-#[test]
-fn native_edit_results_carry_the_whole_file_for_a_diff() {
-    let (tx, _, _rx) = crate::output_channel(HostCallbacks::Disabled);
-    let mut transcript = Transcript::new(tx, "claude-code".into(), 1, 0);
-    transcript.frame(
-        &json!({"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Edit","input":{"file_path":"/w/a.txt","old_string":"hello","new_string":"world"}}]}}),
-        1_000,
-    );
-    // The shape Claude Code 2.1 reports for a successful Edit.
-    transcript.frame(
-        &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"The file /w/a.txt has been updated successfully."}]},
-            "tool_use_result":{"filePath":"/w/a.txt","oldString":"hello","newString":"world","originalFile":"hello there\nhello again\n","structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":["-hello there","+world there"," hello again"]}],"userModified":false,"replaceAll":false}}),
-        2_000,
-    );
-    let [HistoryItem::Assistant(step)] = transcript.committed.as_slice() else {
-        panic!("one committed step: {:?}", transcript.committed);
-    };
-    let result = &step.invocations[0].result;
-    assert_eq!(step.invocations[0].name, "edit_file");
-    assert!(!result.is_error);
-    assert_eq!(result.metadata, Some(json!({"path":"/w/a.txt"})));
-    let field = |name: &str| {
-        result
-            .display_content
-            .iter()
-            .find(|field| field.name == name)
-            .map(|field| field.content.as_str().to_owned())
-    };
+#[tokio::test]
+#[serial(claude_code)]
+async fn native_edits_show_the_file_as_it_was_around_the_call() {
+    let fixture = Fixture::new("native-edit");
+    let mut handle = fixture.handle();
+    handle.send(payload(fixture.root.path(), 1, Vec::new()));
+    let mut history = Vec::new();
+    loop {
+        match output(&mut handle).await {
+            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+                history.extend(delta.items)
+            }
+            EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => {
+                reply
+                    .send(ToolEvaluation {
+                        decision: Decision::Allow,
+                        metadata: Default::default(),
+                    })
+                    .ok();
+            }
+            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
+            _ => {}
+        }
+    }
+    let tool = history
+        .iter()
+        .find_map(|item| match item {
+            HistoryItem::Assistant(step) => step.invocations.first(),
+            _ => None,
+        })
+        .expect("the edit call");
+    assert_eq!(tool.name, "edit_file");
+    let fields: Vec<_> = tool
+        .result
+        .display_content
+        .iter()
+        .map(|field| (field.name.as_str(), field.content.as_str()))
+        .collect();
     assert_eq!(
-        field("old_content").as_deref(),
-        Some("hello there\nhello again\n")
-    );
-    assert_eq!(
-        field("new_content").as_deref(),
-        Some("world there\nhello again\n")
+        fields,
+        [
+            ("old_content", "func main() {\n\ta := 1\n}\n"),
+            ("new_content", "func main() {\n\ta := 10\n}\n"),
+        ]
     );
 }
 
@@ -1871,92 +1880,6 @@ fn native_tools_of_their_own_keep_their_structured_result() {
         .collect();
     assert_eq!(results[0].metadata, Some(json!({"native": task})));
     assert_eq!(results[1].metadata, None);
-}
-
-#[test]
-fn native_edit_results_without_the_original_file_revert_the_patch_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("big.txt");
-    let path_text = path.to_str().unwrap();
-    let edit = |disk: &str| {
-        std::fs::write(&path, disk).unwrap();
-        let (tx, _, _rx) = crate::output_channel(HostCallbacks::Disabled);
-        let mut transcript = Transcript::new(tx, "claude-code".into(), 1, 0);
-        transcript.frame(
-            &json!({"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Edit","input":{"file_path":path_text,"old_string":"two","new_string":"TWO"}}]}}),
-            1_000,
-        );
-        // Claude Code sends no `originalFile` for files over about 10 KB.
-        transcript.frame(
-            &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"updated"}]},
-                "tool_use_result":{"filePath":path_text,"oldString":"two","newString":"TWO","originalFile":null,"structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":3,"lines":[" one","-two","+TWO"," three"]}]}}),
-            2_000,
-        );
-        let [HistoryItem::Assistant(step)] = transcript.committed.as_slice() else {
-            panic!("one committed step: {:?}", transcript.committed);
-        };
-        step.invocations[0]
-            .result
-            .display_content
-            .iter()
-            .map(|field| (field.name.clone(), field.content.as_str().to_owned()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        edit("one\nTWO\nthree\nfour\n"),
-        [
-            ("old_content".into(), "one\ntwo\nthree\nfour\n".into()),
-            ("new_content".into(), "one\nTWO\nthree\nfour\n".into()),
-        ]
-    );
-    assert!(
-        edit("one\nchanged since\nthree\n").is_empty(),
-        "a file that no longer holds the edit shows no diff"
-    );
-}
-
-#[test]
-fn edit_patches_apply_what_claude_code_changed_or_nothing() {
-    use super::transcript::apply_patch;
-    let hunk = |start: u64, lines: &[&str]| {
-        let old = lines
-            .iter()
-            .filter(|line| line.starts_with([' ', '-']))
-            .count();
-        json!({"oldStart":start, "oldLines":old, "lines":lines})
-    };
-    // The file has a curly quote the call's old_string did not; the patch is
-    // what Claude Code actually changed.
-    let original = "a\nit\u{2019}s\nb\nc\n";
-    assert_eq!(
-        apply_patch(original, &[hunk(2, &["-it\u{2019}s", "+it is", " b"])]).as_deref(),
-        Some("a\nit is\nb\nc\n")
-    );
-    assert_eq!(
-        apply_patch(original, &[hunk(1, &[" a", "-b"])]),
-        None,
-        "a patch for another file is not applied"
-    );
-    assert_eq!(
-        apply_patch("x\r\ny\r\n", &[hunk(2, &["-y", "+z"])]).as_deref(),
-        Some("x\r\nz\r\n")
-    );
-    assert_eq!(
-        apply_patch(
-            "x\ny",
-            &[hunk(
-                2,
-                &[
-                    "-y",
-                    "\\ No newline at end of file",
-                    "+z",
-                    "\\ No newline at end of file"
-                ]
-            )]
-        )
-        .as_deref(),
-        Some("x\nz")
-    );
 }
 
 #[test]
