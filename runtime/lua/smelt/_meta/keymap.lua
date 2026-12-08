@@ -32,7 +32,7 @@ keymap.list = nil
 ---@type fun(): string
 keymap.mode = nil
 
---- Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, desc? }` rows, inner scopes shadowing outer ones. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.
+--- Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, desc? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.
 ---@type fun(pending: string, mode: string?): table
 keymap.prefixes = nil
 

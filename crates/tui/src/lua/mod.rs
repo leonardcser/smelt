@@ -4673,6 +4673,32 @@ mod tests {
     }
 
     #[test]
+    fn keymap_prefixes_report_next_key_of_longer_chords() {
+        let rt = LuaRuntime::new();
+        rt.lua
+            .load(
+                r#"
+                    smelt.keymap.set_leader("<space>")
+                    smelt.keymap.set("n", "<leader><C-w>v", function() end)
+                    smelt.keymap.set("n", "<leader>g", function() end)
+                "#,
+            )
+            .exec()
+            .expect("exec");
+
+        let rows: mlua::Table = rt
+            .lua
+            .load(r#"return smelt.keymap.prefixes("<space>", "n")"#)
+            .eval()
+            .unwrap();
+        let first: mlua::Table = rows.get(1).unwrap();
+        let second: mlua::Table = rows.get(2).unwrap();
+        assert_eq!(first.get::<String>("suffix").unwrap(), "<C-w>v");
+        assert_eq!(first.get::<String>("key").unwrap(), "<C-w>");
+        assert_eq!(second.get::<String>("key").unwrap(), "g");
+    }
+
+    #[test]
     fn keymap_prefixes_prefers_mode_specific_over_global_same_chord() {
         let rt = LuaRuntime::new();
         rt.lua

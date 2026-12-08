@@ -488,7 +488,7 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "prefixes",
-            "Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, desc? }` rows, inner scopes shadowing outer ones. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.",
+            "Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, desc? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.",
             &["pending", "mode"],
             move |lua, (pending, mode): (String, Option<String>)| -> LuaResult<mlua::Table> {
                 let api = "keymap.prefixes";
@@ -528,6 +528,10 @@ pub(super) fn register(
                     t.set("mode", row.mode)?;
                     t.set("chord", crate::lua::display_chord_sequence(&row.chord))?;
                     t.set("suffix", crate::lua::display_chord_sequence(&row.suffix))?;
+                    let key = smelt_core::keymap::chord_tokens(&row.suffix)
+                        .next()
+                        .unwrap_or_default();
+                    t.set("key", crate::lua::display_chord_sequence(key))?;
                     if let Some(desc) = row.description {
                         t.set("desc", desc)?;
                     }

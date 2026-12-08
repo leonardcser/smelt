@@ -94,11 +94,16 @@ smelt.settings.vim = true
 smelt.settings.file_icons = true
 ```
 
-To see pending keymaps in a popup as you type a chord, also enable the bundled
-which-key plugin:
+To show the next keys of a chord as you type it:
 
 ```lua
 require("smelt.plugins.which_key")
+```
+
+Drag its edges to see more keys. To change its size:
+
+```lua
+require("smelt.plugins.which_key").setup({ width = 80, rows = 16 })
 ```
 
 ## Pick a theme
