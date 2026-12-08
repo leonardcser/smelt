@@ -2156,9 +2156,7 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
 
     let sends = resumed.drain_engine_sends();
     assert!(
-        sends
-            .iter()
-            .all(|command| !matches!(command, protocol::UiCommand::EngineAsk { .. })),
+        !sends.iter().any(is_compaction_ask),
         "provider snapshot below the threshold should prevent compaction: {sends:?}"
     );
     assert!(matches!(
@@ -2445,9 +2443,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
 
     let sends = resumed.drain_engine_sends();
     assert!(
-        sends
-            .iter()
-            .all(|command| !matches!(command, protocol::UiCommand::EngineAsk { .. })),
+        !sends.iter().any(is_compaction_ask),
         "restored context below the threshold should prevent compaction: {sends:?}"
     );
     assert!(matches!(
@@ -3972,4 +3968,17 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
         Some(HistoryItem::Assistant(step))
             if step.content.as_ref().is_some_and(|content| content.text_content() == "rewritten reply")
     ));
+}
+
+/// Whether `command` asks for a compaction summary. Any submit may also ask
+/// for a session title, which is not one.
+fn is_compaction_ask(command: &protocol::UiCommand) -> bool {
+    match command {
+        protocol::UiCommand::EngineAsk {
+            response_format, ..
+        } => response_format
+            .as_ref()
+            .is_none_or(|format| format.name != "session_title"),
+        _ => false,
+    }
 }

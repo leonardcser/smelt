@@ -2977,6 +2977,37 @@ fn first_title_request_uses_the_submitted_text_not_context_notes() {
 }
 
 #[test]
+fn title_request_after_rewind_includes_the_submitted_text() {
+    let mut app = TestApp::builder().build();
+    app.replace_history_for_harness(vec![protocol::HistoryItem::user(protocol::Content::text(
+        "First task",
+    ))]);
+    publish_history_delta(&mut app, HistoryDeltaKind::Rewound);
+    app.drain_engine_sends();
+
+    publish_input_submit(&mut app, "New direction");
+    let asks: Vec<_> = app
+        .drain_engine_sends()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            protocol::UiCommand::EngineAsk { messages, .. } => Some(messages),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks.len(), 1, "title should issue one background ask");
+    let texts: Vec<_> = asks[0]
+        .iter()
+        .filter_map(|message| {
+            message
+                .content
+                .as_ref()
+                .map(protocol::Content::text_content)
+        })
+        .collect();
+    assert_eq!(texts, ["First task", "New direction"]);
+}
+
+#[test]
 fn second_title_request_supersedes_inflight_response() {
     let mut app = TestApp::builder().build();
 

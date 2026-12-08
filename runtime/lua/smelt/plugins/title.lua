@@ -89,8 +89,9 @@ local function update_title(new_text)
     end
   end
 
-  -- Include the submitted text only when this signal arrived before history changed.
-  if new_text and new_text ~= "" and #user_msgs <= #sent_messages then
+  -- The submitted text joins the history when its turn starts, which may be
+  -- before or after the read above.
+  if new_text and new_text ~= "" and user_msgs[#user_msgs] ~= new_text then
     table.insert(user_msgs, new_text)
     target_history_len = target_history_len + 1
   end
