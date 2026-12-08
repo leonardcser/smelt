@@ -1,0 +1,363 @@
+-- The Status view of /diff: the working tree's unstaged and staged changes,
+-- then the commits not yet pushed or pulled. Staging, unstaging and
+-- discarding run as worker jobs on the snapshot the user sees; the view
+-- changes only when the next snapshot loads, on `r` or after a job.
+--
+-- The view is its own file set (see `tree`): `diff`, `tree`, `file`, `row`.
+
+local preview = require("smelt.diff_viewer.preview")
+local tree = require("smelt.diff_viewer.tree")
+local util = require("smelt.diff_viewer.util")
+local display = util.display
+
+---@class smelt.diff_viewer.Status: smelt.diff_viewer.View, smelt.diff_viewer.Files
+---@field tracking? smelt.git.Snapshot The branch and upstream of the shown snapshot.
+---@field label? string The commit the preview shows, for the header.
+local Status = {}
+Status.__index = Status
+
+-- Make the view table `v` of `viewer` a Status view.
+function Status.attach(viewer, v)
+  v.viewer = viewer
+  return setmetatable(v, Status)
+end
+
+-- The file set the sidebar shows: the view itself once a snapshot loaded.
+function Status:files()
+  return self.tree and self
+end
+
+function Status:caption()
+  if self.label then return self.label end
+  local t = self.tracking
+  if not (t and (t.branch or t.head)) then return nil end
+  local text = t.branch and display(t.branch) or ("detached " .. (t.head or "unborn"):sub(1, 8))
+  if t.upstream then
+    text = text .. (t.ahead > 0 and (" ↑" .. t.ahead) or "") .. (t.behind > 0 and (" ↓" .. t.behind) or "")
+      .. "  " .. display(t.upstream)
+  end
+  if t.operation then text = text .. " · " .. t.operation .. " in progress" end
+  return text
+end
+
+-- The header caption names the commit the preview shows, if any.
+function Status:set_label(text)
+  if self.label == text then return end
+  self.label = text
+  self.viewer:render_header()
+end
+
+function Status:show_commit(commit)
+  self:set_label(commit.id:sub(1, 8) .. " " .. display(commit.subject))
+  local viewer = self.viewer
+  local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = commit.id }
+  preview.load(self, commit.id, opts, function(diff, err)
+    if not diff then
+      preview.failed(self, err)
+    elseif diff:file_count() > 0 then
+      preview.show_diff(self, diff, commit.id)
+    else
+      preview.notice(self, "No changes", nil, commit.id)
+    end
+  end)
+end
+
+-- Show what sidebar `row` names: a file, a commit, or a heading or folder.
+-- `from_top` shows a file from its start even when the preview reads it.
+function Status:show_row(row, from_top)
+  local node = self.tree and self.tree:node(row)
+  if not node then return end
+  self.row = row
+  if node.commit then
+    self:show_commit(node.commit)
+    return
+  end
+  self:set_label(nil)
+  if node.index then
+    if from_top then preview.show_file(self, self, node.index) else tree.select_file(self, self, node.index) end
+  elseif node.section == "unpushed" then
+    preview.notice(self, "Commits not on " .. display(self.tracking.upstream), "p push")
+  elseif node.section == "unpulled" then
+    preview.notice(self, "Commits only on " .. display(self.tracking.upstream), "P pull --rebase")
+  elseif node.last < node.first then
+    preview.notice(self, self.diff:file_count() == 0 and "Working tree clean"
+      or (node.section == "staged" and "Nothing staged" or "Everything is staged"), "r refresh")
+  elseif self.shown ~= self or self.shown_diff ~= self.diff then
+    -- A heading or folder keeps the reading position only in this patch.
+    preview.show_file(self, self, node.first)
+  end
+end
+
+-- Show what the sidebar cursor is on.
+function Status:select()
+  if not self.tree then return end
+  self:show_row(tree.cursor_row(self, self))
+end
+
+function Status:step(delta)
+  if not self.tree then return end
+  tree.step(self, self, delta)
+  self:set_label(nil)
+end
+
+-- What the sidebar cursor is on, in terms that survive a new snapshot.
+function Status:selection()
+  local node = self.tree and self.tree:node(self.sidebar:cursor() or 0)
+  if not node then return {} end
+  if node.index then return { file = node.index, diff = self.diff } end
+  if node.commit then return { commit = node.commit.id } end
+  return { group = true }
+end
+
+-- The file of `diff` that stands for file `index` of `old`: the same file in
+-- the same section, else the nearest one after it there, else before it.
+local function successor(diff, old, index)
+  local function find(i)
+    local file = old:file(i)
+    return diff:find_file(file.section, file.key)
+  end
+  local found = find(index)
+  if found then return found end
+  local first, last = old:section_range(old:file(index).section)
+  for i = index + 1, last do
+    found = find(i)
+    if found then return found end
+  end
+  for i = index - 1, first, -1 do
+    found = find(i)
+    if found then return found end
+  end
+end
+
+-- The row of the shown tree with what row `row` of `old_tree`, a tree of
+-- `old`, showed, if it is still there.
+function Status:locate(old_tree, old, row)
+  local node = old_tree:node(row)
+  if not node then return nil end
+  if node.commit then return self.tree:commit_row(node.commit.id) end
+  if not node.index then return self.tree:restore_group(old_tree, row) end
+  local file = old:file(node.index)
+  local found = self.diff:find_file(file.section, file.key)
+  return found and self.tree:visible_file_row(found)
+end
+
+-- Where the preview reads the shown patch: its file, and its cursor and top
+-- rows carried over to `diff`, the next snapshot. Nil when it shows other
+-- content.
+function Status:reading(diff)
+  local old = self.diff
+  if not (old and self.shown == self and self.shown_diff == old) then return nil end
+  local view = self.preview:scroll() or {}
+  local cursor, top = self.preview:cursor() or 0, view.top or 0
+  local at = old:file_at(math.max(cursor, top))
+  if not at then return nil end
+  local new_cursor, new_top = diff:restore(old, cursor, top)
+  return { file = old:file(at), cursor = new_cursor, top = new_top, left = view.left or 0 }
+end
+
+-- The row of the new tree for `keep`, what the sidebar cursor was on at
+-- row `row` of `old_tree`: the same commit, group or file, else the nearest
+-- file of its section, else that section. Also returns the file the row
+-- shows, if any.
+function Status:place_cursor(keep, old_tree, row)
+  local diff = self.diff
+  local target, index
+  if keep.commit then
+    target = self.tree:commit_row(keep.commit)
+  elseif keep.group then
+    target = self.tree:restore_group(old_tree, row)
+  elseif keep.file then
+    index = successor(diff, keep.diff, keep.file)
+  end
+  if not target and not index then
+    local section = keep.file and keep.diff:file(keep.file).section or "unstaged"
+    local first, last = diff:section_range(section)
+    if first <= last then index = first elseif diff:file_count() > 0 and not keep.file then index = 1 end
+    if not index then target = self.tree:section_row(section) end
+  end
+  if index then target = self.tree:file_row(index, true) end
+  return target or 0, index
+end
+
+-- Scroll the sidebar so its old top row, row `top` of `old_tree`, stays on
+-- top and only the rows that changed move. When that would hide the cursor
+-- row `row`, the cursor keeps its screen row `offset` instead.
+function Status:keep_scroll(old_tree, old, top, offset, row)
+  local height = (self.sidebar:rect() or {}).height or 1
+  local first = self:locate(old_tree, old, top)
+  if not first or row < first or row >= first + height then first = math.max(0, row - offset) end
+  self.sidebar:scroll(first)
+end
+
+-- Show file `index`, or what sidebar row `row` names, in the new snapshot.
+-- A heading or folder keeps showing the file the preview read in it, and
+-- the same file keeps its reading position.
+function Status:resume(reading, row, index)
+  local shown = index
+  if not shown and reading then
+    local node = self.tree:node(row)
+    local found = node and not node.commit and self.diff:find_file(reading.file.section, reading.file.key)
+    if found and found >= node.first and found <= node.last then shown = found end
+  end
+  if not shown then
+    self:show_row(row)
+    return
+  end
+  self:set_label(nil)
+  preview.show_file(self, self, shown)
+  if not reading then return end
+  local file = self.diff:file(shown)
+  if file.section == reading.file.section and file.key == reading.file.key then
+    if reading.top then self.preview:scroll(reading.top) end
+    if reading.cursor then self.preview:cursor(reading.cursor) end
+  end
+  -- Reading on keeps the pan, as the patch columns stay where they were.
+  self.preview:pan(reading.left)
+end
+
+-- Show a new snapshot. The sidebar keeps what its cursor is on, and the
+-- preview keeps its reading position in the file it reads.
+function Status:install(snapshot)
+  local diff, old, old_tree = snapshot.diff, self.diff, self.tree
+  local keep = self:selection()
+  local row = self.sidebar:cursor() or 0
+  local scroll = old_tree and self.sidebar:scroll()
+  local reading = self:reading(diff)
+  self.diff, self.tracking, self.stale, self.file = diff, snapshot, false, nil
+  self.tree = diff:tree(old_tree and old_tree:collapsed() or nil)
+  self.sidebar:document(self.tree:document())
+  local target, index = self:place_cursor(keep, old_tree, row)
+  -- Scroll first: setting the scroll keeps the cursor on its screen row.
+  if scroll then self:keep_scroll(old_tree, old, scroll.top, row - scroll.top, target) end
+  self.sidebar:cursor(target)
+  self.row = target
+  self:resume(reading, target, index)
+end
+
+-- Show the result of a snapshot load.
+function Status:snapshot_loaded(snapshot, err)
+  local viewer = self.viewer
+  if snapshot then
+    self:install(snapshot)
+  elseif not self.diff then
+    if viewer.standalone then
+      viewer:fail("smelt diff: " .. util.summary(err))
+      return
+    end
+    preview.notice(self, "Load failed: " .. util.summary(err), "r retry")
+  else
+    self.stale = true
+    viewer:flash("Refresh failed: " .. util.summary(err), "error")
+  end
+  viewer:render_header()
+end
+
+local LABELS = { Stage = "staging", Unstage = "unstaging", Discard = "discarding" }
+
+-- The job that applies `action` to files `first` to `last` of `diff`.
+-- Queued right after the job for the files next to them, it joins that job,
+-- so a burst of keys runs one Git command.
+local function files_job(diff, verb, action, first, last)
+  local job = { label = LABELS[verb], verb = verb }
+  job.files = { diff = diff, verb = verb, action = action, first = first, last = last }
+  function job.run()
+    if action == "discard" then return smelt.git.discard(diff, first, last) end
+    return smelt.git.index(diff, first, action, last)
+  end
+  function job.merge(next)
+    local o = next.files
+    if not (o and o.diff == diff and o.verb == verb and o.action == action) then return nil end
+    if o.first ~= last + 1 and o.last + 1 ~= first then return nil end
+    return files_job(diff, verb, action, math.min(first, o.first), math.max(last, o.last))
+  end
+  return job
+end
+
+-- The job that applies `action` to the hunks of preview rows `first` to
+-- `last` of `diff`.
+local function hunks_job(diff, verb, action, first, last)
+  return { label = LABELS[verb], verb = verb, run = function()
+    if action == "discard" then return smelt.git.discard_hunks(diff, first, last) end
+    return smelt.git.index_hunks(diff, first, last, action)
+  end }
+end
+
+-- `s`, `u`, `-` and `X` change the files under the sidebar's cursor or
+-- selection, or the hunks under the preview's, as fugitive does. The change
+-- applies to the snapshot on screen; file changes move the cursor on to the
+-- next file at once, so repeated keys walk the section in order.
+function Status:change(action)
+  local viewer = self.viewer
+  local diff = self.diff
+  if not diff then return end
+  local first, last, section, rows
+  if self.focus == "preview" then
+    if self.shown ~= self then return end
+    local selection = self.preview:selection()
+    local cursor = self.preview:cursor() or 0
+    rows = { first = selection and selection.first or cursor, last = selection and selection.last or cursor }
+    first, last = diff:file_at(rows.first), diff:file_at(rows.last)
+    if not first or not last then return end
+    section = diff:file(first).section
+  else
+    local err
+    first, last, section, err = tree.range(self, self)
+    if err then
+      viewer:flash(err, "error")
+      return
+    end
+    if not first then return end
+  end
+  if (action == "stage" and section ~= "unstaged") or (action == "unstage" and section ~= "staged") then return end
+  if action == "discard" and section ~= "unstaged" then
+    viewer:flash("Only unstaged changes can be discarded; unstage first", "error")
+    return
+  end
+  local verb = action == "discard" and "Discard" or (section == "unstaged" and "Stage" or "Unstage")
+  local job = rows and hunks_job(diff, verb, action, rows.first, rows.last)
+    or files_job(diff, verb, action, first, last)
+  local function apply()
+    if self.diff ~= diff then
+      viewer:flash("Changes were refreshed; select again", "error")
+      return
+    end
+    viewer:leave_visual(self)
+    if not rows then
+      local lo, hi = diff:section_range(section)
+      local next = last < hi and last + 1 or (first > lo and first - 1 or nil)
+      if next then
+        tree.show(self, self, next)
+        self:set_label(nil)
+      end
+    end
+    viewer.worker:run(job)
+  end
+  if action ~= "discard" then
+    apply()
+    return
+  end
+  local what
+  if rows then
+    what = "the selected hunks"
+  else
+    what = first == last and display(diff:file(first).path) or ((last - first + 1) .. " files")
+  end
+  viewer:ask("Discard changes to " .. what .. "?", { { key = "y", label = "discard", run = apply } })
+end
+
+-- What row `row` identifies, for copying: a file path or a commit.
+function Status:identity(row)
+  return self.tree and tree.identity(self, row)
+end
+
+-- Status has no list to load, enter or return to.
+function Status:enter() end
+function Status:activate() end
+function Status:back() end
+function Status:resized() end
+
+function Status:stop()
+  preview.cancel(self)
+end
+
+return Status

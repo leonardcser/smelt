@@ -1,0 +1,121 @@
+-- Navigation of a file set in a /diff view: a diff whose tree the sidebar
+-- shows and whose patch the preview shows.
+--
+-- Both panes show the same file. Window events report only the moves the
+-- user makes, never the viewer's own, so each handler here reads both panes
+-- and moves the other one only when they differ. Code that moves one pane
+-- itself moves the other in the same step.
+
+local preview = require("smelt.diff_viewer.preview")
+
+---@class smelt.diff_viewer.Files
+---@field diff smelt.diff.Diff
+---@field tree smelt.diff.Tree The tree the sidebar shows for `diff`.
+---@field file? integer The file the preview last showed.
+---@field row? integer The sidebar row the panes last showed.
+
+local M = {}
+
+-- The sidebar row the user moved to. Vim motions may land on the blank row
+-- between sections; the cursor then steps over it, away from the row shown
+-- before.
+function M.cursor_row(v, files)
+  local row = v.sidebar:cursor() or 0
+  local last = files.tree:document():row_count() - 1
+  if not files.tree:node(row) and row > 0 and row < last then
+    row = row + (row >= (files.row or 0) and 1 or -1)
+    v.sidebar:cursor(row)
+  end
+  return row
+end
+
+-- Show file `index` unless the preview reads it already, so returning to
+-- a file keeps the reading position.
+function M.select_file(v, files, index)
+  if preview.file(v, files) == index then
+    files.file = index
+    return
+  end
+  preview.show_file(v, files, index)
+end
+
+-- Show file `index` from its start and put the sidebar cursor on it.
+function M.show(v, files, index)
+  preview.show_file(v, files, index)
+  files.row = files.tree:file_row(index, true)
+  v.sidebar:cursor(files.row)
+end
+
+-- The sidebar follows the file the preview reads. Folded folders stay folded.
+function M.follow(v, files)
+  local index = preview.file(v, files)
+  if not index or index == files.file then return end
+  files.file = index
+  local row = files.tree:visible_file_row(index)
+  if row then
+    files.row = row
+    v.sidebar:cursor(row)
+  end
+end
+
+-- What sidebar `row` identifies, for copying: a file path, or a commit ID
+-- and subject.
+function M.identity(files, row)
+  local node = files.tree:node(row)
+  if node and node.index then return files.diff:file(node.index).path end
+  if node and node.commit then return node.commit.id .. " " .. node.commit.subject end
+end
+
+-- Toggle the folder at sidebar `row`, keeping the cursor on it.
+function M.toggle(v, files, row)
+  local toggled = files.tree:toggle(row)
+  if toggled then
+    files.row = toggled
+    v.sidebar:cursor(toggled)
+  end
+end
+
+-- Step `delta` files from the selection: the sidebar's row when it has
+-- focus, else the file the preview reads.
+function M.step(v, files, delta)
+  local count = files.diff:file_count()
+  if count == 0 then return end
+  local node = v.focus == "files" and files.tree:node(v.sidebar:cursor() or 0)
+  local index
+  local commits = node and (node.section == "unpushed" or node.section == "unpulled")
+  if node and not node.index and not commits then
+    -- From a heading or folder, step to its first file or the one before.
+    index = delta > 0 and node.first or node.first - 1
+  else
+    local file = node and node.index or (v.focus == "preview" and preview.file(v, files))
+    index = (file or files.file or 0) + delta
+  end
+  M.show(v, files, math.max(1, math.min(count, index)))
+end
+
+-- The files under the preview's cursor, or under the sidebar's cursor or
+-- selection, as an inclusive range of one section. Returns nil, and why
+-- when the rows span sections.
+function M.range(v, files)
+  if v.focus == "preview" then
+    if v.shown ~= files or not files.file then return end
+    return files.file, files.file, files.diff:file(files.file).section
+  end
+  local selection = v.sidebar:selection()
+  local from = selection and selection.first or (v.sidebar:cursor() or 0)
+  local to = selection and selection.last or from
+  local first, last
+  for row = from, to do
+    local node = files.tree:node(row)
+    if node and not node.commit then
+      local lo, hi = node.index or node.first, node.index or node.last
+      if lo <= hi then first, last = math.min(first or lo, lo), math.max(last or hi, hi) end
+    end
+  end
+  if not first then return end
+  local section = files.diff:file(first).section
+  if files.diff:file(last).section ~= section then return nil, nil, nil, "Select files of one section" end
+  return first, last, section
+end
+
+return M

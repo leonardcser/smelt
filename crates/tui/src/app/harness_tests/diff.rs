@@ -865,6 +865,31 @@ fn diff_ctrl_j_k_select_files_from_either_pane_without_changing_focus() {
     }
 }
 
+#[test]
+fn diff_motion_back_after_a_file_jump_keeps_the_panes_on_one_file() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(110, 28);
+    open_fixture(&mut app, 100);
+    let win = preview(&app);
+    let sidebar = sidebar(&app);
+    focus_pane(&mut app, win);
+    // One key batch: the jump moves both panes, then `gg` returns the
+    // preview to where the last frame left it.
+    app.feed_batch([
+        key_press(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        key_press(KeyCode::Char('g'), KeyModifiers::NONE),
+        key_press(KeyCode::Char('g'), KeyModifiers::NONE),
+    ]);
+    paint_diff(&mut app);
+    assert_eq!(app.ui_probe().win(win).unwrap().cursor_abs_row(), 0);
+    assert_eq!(
+        app.ui_probe().win(sidebar).unwrap().cursor_row(),
+        1,
+        "the file list follows the preview back to first.rs:\n{}",
+        app.render_to_frame().text()
+    );
+}
+
 fn open_sidebar_motion_fixture(app: &mut TestApp) -> WinId {
     app.set_terminal_size(120, 25);
     app.run_lua_result(r#"
@@ -888,10 +913,13 @@ fn open_sidebar_motion_fixture(app: &mut TestApp) -> WinId {
 fn diff_next_file_uses_the_sidebar_cursor_before_the_next_frame() {
     let mut app = TestApp::builder().build();
     let files = open_sidebar_motion_fixture(&mut app);
-    // Mix normal cursor motion and file jumps, including past the viewport edge.
+    // Mix normal cursor motion and file jumps in one key batch, including
+    // past the viewport edge.
     for index in (3..=31).step_by(2) {
-        app.type_char('j');
-        app.press_mod(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        app.feed_batch([
+            key_press(KeyCode::Char('j'), KeyModifiers::NONE),
+            key_press(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        ]);
         paint_diff(&mut app);
         assert_eq!(
             app.ui_probe().win(files).unwrap().cursor_abs_row(),
@@ -910,12 +938,15 @@ fn diff_next_file_uses_the_sidebar_cursor_before_the_next_frame() {
     }
     assert!(app.ui_probe().win(files).unwrap().scroll_top() > 0);
 
-    // A file jump followed by a normal motion returns to the last painted
-    // sidebar row. The preview must return there too, without another key.
+    // A file jump followed by a normal motion in one batch returns to the
+    // last painted sidebar row. The preview must return there too, without
+    // another key.
     let win = preview(&app);
     let original = app.ui_probe().win(win).unwrap().cursor_abs_row();
-    app.press_mod(KeyCode::Char('k'), KeyModifiers::CONTROL);
-    app.type_char('j');
+    app.feed_batch([
+        key_press(KeyCode::Char('k'), KeyModifiers::CONTROL),
+        key_press(KeyCode::Char('j'), KeyModifiers::NONE),
+    ]);
     paint_diff(&mut app);
     assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 32);
     assert_eq!(app.ui_probe().win(win).unwrap().cursor_abs_row(), original);
@@ -1781,8 +1812,8 @@ async fn diff_tree_groups_toggle_index_entries() {
     app.type_text("gg-");
     wait_for_diff_section(&mut app, "unstaged (0)").await;
     assert_eq!(git(&["diff", "--cached", "--name-only"]).lines().count(), 4);
-    // Two rows down past the blank row between sections.
-    app.type_text("ggjj-");
+    // One row down: the cursor steps over the blank row between sections.
+    app.type_text("ggj-");
     wait_for_diff_section(&mut app, "staged (0)").await;
     assert!(git(&["diff", "--cached"]).is_empty());
     assert_eq!(
@@ -1793,7 +1824,7 @@ async fn diff_tree_groups_toggle_index_entries() {
     // Explicit stage/unstage also work on section and folder selections.
     app.type_text("ggs");
     wait_for_diff_section(&mut app, "unstaged (0)").await;
-    app.type_text("ggjjju");
+    app.type_text("ggjju");
     wait_for_diff_section(&mut app, "staged (1)").await;
     assert_eq!(git(&["diff", "--cached", "--name-only"]), "outside.rs\n");
     app.press(KeyCode::Esc);
@@ -1881,9 +1912,14 @@ async fn diff_tree_staging_keeps_sidebar_scroll() {
                     top + shift,
                     "{key}: sidebar viewport moved"
                 );
+                // From the file list the key moves the cursor to the next
+                // file at once; the refreshed tree then puts that file on
+                // the staged file's row. Every other pass stages the hunk
+                // under the patch cursor, which leaves the file list alone.
+                let advanced = pass % 2 == 0 && !refreshed;
                 assert_eq!(
                     window.cursor_abs_row(),
-                    cursor + shift,
+                    cursor + shift + u64::from(advanced),
                     "the next file should occupy the same screen row"
                 );
                 assert_eq!(
@@ -2457,6 +2493,9 @@ fn diff_full_width_backgrounds_markers_and_inline_changes_survive_pan_and_theme(
     "#).unwrap();
     drive_lua_tasks(&mut app);
     app.wait_for_document("smelt.diff.status.preview", Duration::from_secs(5));
+    // `L` pans the patch only where it has focus.
+    let win = preview(&app);
+    focus_pane(&mut app, win);
     for pass in 0..3 {
         let frame = app.render_to_frame();
         let rect = app
@@ -2487,7 +2526,7 @@ fn diff_full_width_backgrounds_markers_and_inline_changes_survive_pan_and_theme(
                 .rows
                 .iter()
                 .position(|line| line.contains(needle))
-                .unwrap();
+                .unwrap_or_else(|| panic!("pass {pass}: no {needle:?}:\n{}", frame.text()));
             let base = theme.resolve(smelt_core::theme::intern(base)).bg;
             let inline = theme.resolve(smelt_core::theme::intern(inline)).bg;
             let byte = frame.rows[row].find(needle).unwrap();
@@ -2609,7 +2648,7 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
         local function record(kind, at)
           return function(...)
             table.insert(index_actions, kind .. ":" .. select(at, ...))
-            return smelt.git.diff()
+            return true
           end
         end
         smelt.git.index = record("files", 3)
@@ -2997,7 +3036,7 @@ fn diff_ctrl_j_k_show_prefetched_syntax_on_the_first_neighbor_frame() {
 }
 
 #[tokio::test]
-async fn diff_stage_success_with_failed_refresh_is_stale_not_a_failed_mutation() {
+async fn diff_stage_with_failed_refresh_keeps_a_stale_view_until_refreshed() {
     let root = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
@@ -3019,9 +3058,7 @@ async fn diff_stage_success_with_failed_refresh_is_stale_not_a_failed_mutation()
     app.run_lua_result(
         r#"
         local index = smelt.git.index
-        index_calls = 0
         smelt.git.index = function(...)
-            index_calls = index_calls + 1
             index_result, index_error = index(...)
             index_done = true
             return index_result, index_error
@@ -3059,28 +3096,42 @@ async fn diff_stage_success_with_failed_refresh_is_stale_not_a_failed_mutation()
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(git(&["show", ":file.rs"]), "first version\n");
-    app.run_lua_result("assert(index_result and index_result.index_updated and not index_result.diff and index_result.refresh_error, index_error)").unwrap();
-    let frame = app.render_to_frame().text();
-    assert!(
-        frame.contains("first version") && frame.contains("stale"),
-        "{frame}"
-    );
+    app.run_lua_result("assert(index_result == true, index_error)")
+        .unwrap();
+    // The snapshot load after the change fails: the view stays, marked stale.
+    loop {
+        app.feed_one(SourceEvent::LuaWakeup);
+        paint_diff(&mut app);
+        let frame = app.render_to_frame().text();
+        if frame.contains("stale") {
+            assert!(frame.contains("first version"), "{frame}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{frame}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // A stale view still acts on the files it shows, as an unrefreshed one
+    // does. Here Git fails the change as it fails the load.
     std::fs::write(root.path().join("file.rs"), "second version\n").unwrap();
-    app.type_text("s-s");
-    drive_lua_tasks(&mut app);
-    assert_eq!(
-        git(&["show", ":file.rs"]),
-        "first version\n",
-        "stale snapshot permitted another mutation"
-    );
-    assert_eq!(
-        app.lua_probe()
-            .lua
-            .globals()
-            .get::<usize>("index_calls")
-            .unwrap(),
-        1
-    );
+    app.run_lua_result("index_done = false").unwrap();
+    app.type_char('s');
+    while !app
+        .lua_probe()
+        .lua
+        .globals()
+        .get::<bool>("index_done")
+        .unwrap_or(false)
+    {
+        app.feed_one(SourceEvent::LuaWakeup);
+        paint_diff(&mut app);
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    app.run_lua_result(
+        "assert(index_result == nil and index_error:find('orderfile'), index_error)",
+    )
+    .unwrap();
+    assert_eq!(git(&["show", ":file.rs"]), "first version\n");
     git(&["config", "--unset", "diff.orderFile"]);
     app.type_char('r');
     loop {
@@ -4411,7 +4462,7 @@ fn diff_discard_question_ends_when_the_cursor_moves() {
     drive_lua_tasks(&mut app);
     app.render_silent();
     assert!(app.run_lua(
-        "_G.discarded = 0; smelt.git.discard = function() _G.discarded = _G.discarded + 1 end"
+        "_G.discarded = 0; smelt.git.discard = function() _G.discarded = _G.discarded + 1; return true end"
     ));
     app.type_char('X');
     assert!(app.render_to_frame().text().contains("Discard changes"));
@@ -4596,6 +4647,144 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
 }
 
 #[tokio::test]
+async fn diff_hunk_key_between_hunks_says_nothing_changed() {
+    let (dir, git) = two_hunk_repo();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(120, 40);
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    let win = preview(&app);
+    focus_pane(&mut app, win);
+    preview_cursor_to(&mut app, "unchanged lines");
+    app.type_char('s');
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame()
+            .text()
+            .contains("Stage failed: no changes selected")
+    })
+    .await;
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("traceback"), "{frame}");
+    assert!(git(&["diff", "--cached"]).is_empty());
+}
+
+#[tokio::test]
+async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    for name in ["a", "b", "c", "d", "e"] {
+        std::fs::write(dir.path().join(format!("{name}.rs")), "new\n").unwrap();
+    }
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result(
+        r#"
+        local index = smelt.git.index
+        index_ranges = {}
+        smelt.git.index = function(diff, first, action, last)
+            index_ranges[#index_ranges + 1] = first .. "-" .. last
+            return index(diff, first, action, last)
+        end
+    "#,
+    )
+    .unwrap();
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff_section(&mut app, "unstaged (5)").await;
+    // Each key acts on the file the previous one moved to, before any of
+    // them finished. The keys queued behind the first join into one job.
+    app.type_text("ssss");
+    paint_diff(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("staging · 1 queued"), "{frame}");
+    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    assert_eq!(
+        git(&["diff", "--cached", "--name-only"]),
+        "a.rs\nb.rs\nc.rs\nd.rs\n"
+    );
+    app.run_lua_result(
+        r#"assert(table.concat(index_ranges, " ") == "1-1 2-4", table.concat(index_ranges, " "))"#,
+    )
+    .unwrap();
+    let window = app.ui_probe().win(preview(&app)).unwrap();
+    let row = window.cursor_abs_row();
+    let header = &window
+        .row_source()
+        .unwrap()
+        .rows(row..row + 1, app.ui_probe().theme())[0];
+    assert!(header.text.contains("e.rs"), "{header:?}");
+}
+
+/// A failed change drops the changes queued after it, since they assumed it
+/// would succeed, and the header says how many.
+#[tokio::test]
+async fn diff_failed_stage_drops_the_changes_queued_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    for name in ["a", "b", "c", "d"] {
+        std::fs::write(dir.path().join(format!("{name}.rs")), "new\n").unwrap();
+    }
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result(
+        r#"
+        index_calls = 0
+        smelt.git.index = function()
+            index_calls = index_calls + 1
+            smelt.sleep(100)
+            return nil, "fatal: index.lock exists"
+        end
+    "#,
+    )
+    .unwrap();
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff_section(&mut app, "unstaged (4)").await;
+    // `s` on d.rs does not join the queued job for b.rs: c.rs lies between.
+    app.type_text("ssjs");
+    paint_diff(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("staging · 2 queued"), "{frame}");
+    app.feed_one(SourceEvent::Tick(200));
+    app.tick_timers();
+    app.settle_lua();
+    paint_diff(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("Stage failed, 2 queued dropped: index.lock exists"),
+        "{frame}"
+    );
+    assert_eq!(
+        app.lua_probe()
+            .lua
+            .globals()
+            .get::<usize>("index_calls")
+            .unwrap(),
+        1
+    );
+    assert_eq!(git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[tokio::test]
 async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
     let (dir, _git) = two_hunk_repo();
     for standalone in [false, true] {
@@ -4771,8 +4960,10 @@ fn diff_history_enter_opens_the_commit_under_the_cursor() {
     for fail in [true, false] {
         app.run_lua_result(&format!("fail_preview = {fail}"))
             .unwrap();
-        app.type_char('j');
-        app.press(KeyCode::Enter);
+        app.feed_batch([
+            key_press(KeyCode::Char('j'), KeyModifiers::NONE),
+            key_press(KeyCode::Enter, KeyModifiers::NONE),
+        ]);
         app.settle_lua();
         app.type_char('k');
         app.feed_one(SourceEvent::Tick(200));

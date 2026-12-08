@@ -235,11 +235,12 @@ end)
   immediately.
 - `smelt.git.index(diff, index, action, last?)` stages or unstages one file,
   or an inclusive range within one section (`"stage"`, `"unstage"` or `"toggle"`),
-  without touching the worktree, and returns a fresh snapshot.
+  without touching the worktree. It returns `true` or `nil, err`; load a
+  fresh snapshot with `smelt.git.diff()` to show the result.
 
-The bundled
-[`smelt.plugins.diff`](https://github.com/leonardcser/smelt/blob/main/runtime/lua/smelt/plugins/diff.lua)
-plugin shows the full pattern with a file tree, folding and refresh.
+The bundled `smelt.plugins.diff` plugin, built from
+[`smelt.diff_viewer`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/diff_viewer),
+shows the full pattern with a file tree, folding and refresh.
 
 ## Pickers
 
