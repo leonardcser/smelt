@@ -2129,6 +2129,28 @@ fn open_confirm_needs_attention_without_statusline_pending() {
 }
 
 #[test]
+fn agent_status_is_blocked_while_a_confirm_waits() {
+    let mut app = TestApp::builder().build();
+    install_confirm_test_permissions(&mut app);
+    let agent_status = |app: &mut TestApp| -> String {
+        app.tick_signals();
+        app.eval_lua(r#"return smelt.signal.get("agent_status")"#)
+            .expect("agent_status")
+    };
+    assert_eq!(agent_status(&mut app), "idle");
+
+    app.start_turn(1);
+    assert_eq!(agent_status(&mut app), "working");
+
+    {
+        let mut pending = Vec::new();
+        let ctrl = dispatch_confirm_request(&mut app, confirm_req(14), &mut pending);
+        assert!(matches!(ctrl, crate::app::SessionControl::Continue));
+    }
+    assert_eq!(agent_status(&mut app), "blocked");
+}
+
+#[test]
 fn deferred_confirm_dialog_shows_permission_pending_in_statusline() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);

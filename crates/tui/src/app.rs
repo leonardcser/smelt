@@ -2371,9 +2371,6 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("keymap_pending", keymap_pending);
-        self.core
-            .signals
-            .publish_if_changed("confirms_pending", !self.core.confirms.is_clear());
         let fast_mode = self.fast_mode_active();
         let prompt_queue_revision = self.prompt.queue_revision();
         self.core.signals.publish_if_changed("fast_mode", fast_mode);
@@ -2611,6 +2608,9 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("work_state", state.as_str().to_string());
+        self.core
+            .signals
+            .publish_if_changed("agent_status", self.agent_status().to_string());
         self.core.signals.publish_if_changed("work_label", label);
         self.core.signals.publish_if_changed(
             "work_continuation_token",
@@ -2639,6 +2639,22 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("work_busy", self.busy_stack.entries_snapshot());
+    }
+
+    /// The public status from the user's side: `blocked` while the agent
+    /// waits on them (a permission request or question, shown or queued),
+    /// `working` while it works or will continue on its own, else `idle`.
+    fn agent_status(&self) -> &'static str {
+        use smelt_core::public_status::{PublicReason, PublicState};
+
+        match self.public_status_state_reason() {
+            (
+                PublicState::NeedsAttention,
+                Some(PublicReason::Permission | PublicReason::Question),
+            ) => "blocked",
+            (PublicState::Busy | PublicState::Waiting, _) => "working",
+            _ => "idle",
+        }
     }
 
     fn public_attention_reason(&self) -> Option<smelt_core::public_status::PublicReason> {

@@ -607,6 +607,7 @@ const fn event(name: &'static str) -> BuiltinSignal {
 
 pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("agent_mode"),
+    state("agent_status"),
     state("auto_continue_status"),
     event("block_done"),
     state("branch"),
@@ -614,7 +615,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("cmd_pre"),
     state("confirm_requested"),
     event("confirm_resolved"),
-    state("confirms_pending"),
     state("cursor_pos"),
     state("cwd"),
     state("cwd_branch"),
@@ -949,7 +949,6 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("model", seeds.model);
     signals.declare("reasoning", seeds.reasoning);
     signals.declare("fast_mode", false);
-    signals.declare("confirms_pending", false);
     signals.declare("tokens_used", TokenUsage::default());
     signals.declare("errors", 0u32);
     signals.declare("cwd", seeds.cwd);
@@ -996,6 +995,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         mlua::Value::Table(out)
     });
     signals.declare("work_state", String::from("idle"));
+    signals.declare("agent_status", String::from("idle"));
     signals.declare("work_label", String::new());
     signals.declare("work_elapsed_ms", 0u64);
     signals.declare("work_busy", Vec::<WorkBusyEntry>::new());
