@@ -2283,6 +2283,155 @@ end)
 }
 
 #[test]
+fn program_resume_tracks_each_panes_session_and_only_clears_on_user_quit() {
+    use sha2::{Digest, Sha256};
+
+    const OSC: &str = "\x1b]7577;";
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/smelt");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("init.lua"),
+        r#"
+smelt.settings.autoupgrade = "off"
+smelt.provider.register("local", {
+  type = "openai-compatible",
+  api_base = "http://127.0.0.1:9/v1",
+  models = { "test-model" },
+})
+"#,
+    )
+    .unwrap();
+    let state = root.path().join("state");
+    let cwd = root.path().canonicalize().unwrap();
+    let mut session = smelt_core::session::Session::new(1, cwd.clone());
+    session
+        .history
+        .push(protocol::HistoryItem::user(protocol::Content::text(
+            "resume fixture",
+        )));
+    let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+    transcript.push(smelt_core::Block::Text {
+        content: "resume fixture".into(),
+    });
+    let records = transcript
+        .history
+        .block_records()
+        .into_iter()
+        .enumerate()
+        .map(|(index, record)| {
+            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
+                index,
+                index as u64,
+                &record,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    // `smelt` on `PATH` runs this binary, so the report names it plainly.
+    let bin_dir = std::path::Path::new(env!("CARGO_BIN_EXE_smelt"))
+        .parent()
+        .unwrap();
+    let path = std::env::join_paths(std::iter::once(bin_dir.to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+    let panes = [
+        ("a", "YWFh", "YQ==", "test-pty-token-0123456789", true),
+        ("b", "YmJi", "Yg==", "test-pty-token-9876543210", false),
+    ]
+    .map(
+        |(hex_digit, encoded_triplet, encoded_tail, token, user_quit)| {
+            session.id = hex_digit.repeat(64);
+            commit_session_fixture(&state.join("smelt"), &session, records.clone());
+            let mut command = Command::new(env!("CARGO_BIN_EXE_smelt"));
+            command
+                .args(["--resume", &session.id])
+                .current_dir(&cwd)
+                .env("HOME", root.path().join("home"))
+                .env("XDG_CONFIG_HOME", root.path().join("config"))
+                .env("XDG_STATE_HOME", &state)
+                .env("XDG_CACHE_HOME", root.path().join("cache"))
+                .env("XDG_DATA_HOME", root.path().join("data"))
+                .env("TERM", "xterm-256color")
+                .env("PATH", &path)
+                .env("OSC7577_TOKEN", token);
+            let (master, process) = spawn_in_pty(command);
+            let expected_argv = format!(
+                "c21lbHQ=,LS1yZXN1bWU=,{}{encoded_tail}",
+                encoded_triplet.repeat(21)
+            );
+            (master, process, expected_argv, token, user_quit)
+        },
+    );
+
+    let panes = panes.map(
+        |(mut master, mut process, expected_argv, token, user_quit)| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut output = Vec::new();
+            loop {
+                drain_pty(&mut master, &mut output);
+                let text = String::from_utf8_lossy(&output);
+                if text
+                    .split_once(OSC)
+                    .is_some_and(|(_, after)| after.contains("\x1b\\"))
+                {
+                    break;
+                }
+                assert!(process.child.try_wait().unwrap().is_none(), "{text}");
+                assert!(
+                    Instant::now() < deadline,
+                    "no program resume report: {text}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            (master, process, output, expected_argv, token, user_quit)
+        },
+    );
+
+    for (mut master, mut process, mut output, expected_argv, token, user_quit) in panes {
+        let pid = process.child.id();
+        if user_quit {
+            master.write_all(b"/quit\r").unwrap();
+        } else {
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            drain_pty(&mut master, &mut output);
+            if let Some(status) = process.child.try_wait().unwrap() {
+                assert!(status.success(), "smelt exited with {status}");
+                drain_pty(&mut master, &mut output);
+                break;
+            }
+            assert!(Instant::now() < deadline, "smelt did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let text = String::from_utf8_lossy(&output);
+        assert!(!text.contains(token));
+        let reports: Vec<_> = text
+            .split(OSC)
+            .skip(1)
+            .map(|rest| {
+                let (payload, _) = rest.split_once("\x1b\\").unwrap();
+                let (body, mac) = payload.rsplit_once(":mac=").unwrap();
+                let computed = Sha256::digest(format!("{body}:{token}"));
+                let computed: String = computed.iter().map(|byte| format!("{byte:02x}")).collect();
+                assert_eq!(mac, computed);
+                assert!(body.starts_with(&format!("pid={pid}:time=")));
+                body
+            })
+            .collect();
+        assert_eq!(reports.len(), if user_quit { 2 } else { 1 });
+        assert!(reports[0].contains(&format!(":argv={expected_argv}:cwd=")));
+        if user_quit {
+            assert!(reports[1].ends_with(":clear=1"));
+        }
+    }
+}
+
+#[test]
 fn interactive_config_error_is_evaluated_once() {
     let root = tempfile::tempdir().expect("temporary runtime root");
     let config_dir = root.path().join("config/smelt");

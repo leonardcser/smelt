@@ -29,6 +29,7 @@ pub use lua::{
 pub use smelt_core::mcp;
 pub(crate) mod persist;
 pub(crate) mod picker;
+pub mod program_resume;
 pub mod prompt_inputs;
 pub(crate) mod sleep_inhibit;
 pub use smelt_core::state;

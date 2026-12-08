@@ -654,6 +654,12 @@ fn restore_canonical_session_cwd_for_launch(
 }
 
 fn main() {
+    // Keep the token out of environment snapshots, Lua and child processes.
+    // Do this before starting any threads.
+    let program_resume = std::env::var_os(tui::program_resume::TOKEN_ENV).and_then(|token| {
+        std::env::remove_var(tui::program_resume::TOKEN_ENV);
+        tui::program_resume::ProgramResume::new(token)
+    });
     smelt_core::allocator::configure();
     upgrade::cleanup_stale_staging();
     std::panic::set_hook(Box::new(|info| {
@@ -685,10 +691,10 @@ fn main() {
     if maybe_run_lsp_daemon_command(&runtime) {
         return;
     }
-    runtime.block_on(async_main());
+    runtime.block_on(async_main(program_resume));
 }
 
-async fn async_main() {
+async fn async_main(program_resume: Option<tui::program_resume::ProgramResume>) {
     let environment_startup = smelt_perf::perf::begin("startup:environment");
     let env = Arc::new(engine::env::RuntimeEnv::snapshot());
     drop(environment_startup);
@@ -1237,7 +1243,8 @@ async fn async_main() {
         if agent_session {
             println!();
         }
-        app.run(startup_http_client, initial_message).await;
+        app.run(startup_http_client, initial_message, program_resume)
+            .await;
         drop(stderr_redirect);
         // Fire `smelt.lifecycle.on("shutdown", fn)` hooks. The TUI is torn
         // down at this point so stdout is in cooked mode - plugins (e.g.

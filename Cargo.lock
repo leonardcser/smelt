@@ -3114,6 +3114,7 @@ dependencies = [
  "scoped-tls-hkt",
  "serde",
  "serde_json",
+ "sha2",
  "shlex",
  "smelt-buffer",
  "smelt-core",

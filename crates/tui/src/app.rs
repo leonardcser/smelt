@@ -3709,6 +3709,17 @@ impl TuiApp {
     /// Whether the app runs an agent session. A Lua subcommand such as
     /// `smelt diff` runs without one: no session control, model catalog,
     /// context window, reload or `smelt status` entry.
+    /// Tell the terminal the command that reopens this session.
+    fn sync_program_resume(&mut self, resume: &mut crate::program_resume::ProgramResume) {
+        let target = self
+            .conversation
+            .resume_argv()
+            .map(|argv| (argv, self.conversation.session().cwd.clone()));
+        resume.sync(target, |bytes| {
+            matches!(self.platform.write_terminal_control(bytes), Ok(true))
+        });
+    }
+
     pub(crate) fn agent_session(&self) -> bool {
         self.standalone.is_none()
     }
@@ -3752,7 +3763,13 @@ impl TuiApp {
         self.quit_exit.as_ref()
     }
 
-    pub async fn run(&mut self, http_client: engine::HttpClient, initial_message: Option<String>) {
+    pub async fn run(
+        &mut self,
+        http_client: engine::HttpClient,
+        initial_message: Option<String>,
+        program_resume: Option<crate::program_resume::ProgramResume>,
+    ) {
+        let mut program_resume = program_resume.filter(|_| self.agent_session());
         smelt_view::display_layout::restore_kitty_detection(self.core.recent.state_root());
         smelt_view::display_layout::set_kitty_graphics_setting(
             smelt_view::display_layout::KittyGraphics::from_setting(
@@ -4040,6 +4057,9 @@ impl TuiApp {
             self.schedule_lua_frame();
             let next_scheduled_frame_delay = self.scheduled_frame_delay();
             let persistence_wake = self.conversation.persistence_wake();
+            if let Some(resume) = &mut program_resume {
+                self.sync_program_resume(resume);
+            }
 
             tokio::select! {
                 biased;
@@ -4267,6 +4287,12 @@ impl TuiApp {
             }
         }
 
+        // A terminal that restarts after a signal should still reopen the session.
+        if let Some(resume) = program_resume.as_mut().filter(|_| !self.terminated) {
+            resume.sync(None, |bytes| {
+                matches!(self.platform.write_terminal_control(bytes), Ok(true))
+            });
+        }
         let persistence_error = self.finalize_graceful_shutdown().err();
         let session_id = self.conversation.session().id.clone();
         let archive_error = tokio::time::timeout(
