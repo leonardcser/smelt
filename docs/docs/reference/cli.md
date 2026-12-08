@@ -9,6 +9,7 @@ description: "The smelt command line: flags for the initial message, connection,
 smelt [OPTIONS] [MESSAGE]
 smelt auth
 smelt config default
+smelt config check [--config <PATH>]
 smelt export history [--output <PATH>] <SESSION>
 smelt export requests [--output <PATH>] <SESSION>
 smelt inspect [--session <ID_OR_PREFIX>] [--port <PORT>] [--open | --no-open]
@@ -48,6 +49,7 @@ use a neutral filename.
 | -------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `smelt auth`                     | Provider picker for login/logout flows and API-key provider snippets                                |
 | `smelt config default`           | Print a default `init.lua` template with built-in setting values and commented examples             |
+| `smelt config check`             | Load your `init.lua` without starting a session; exit 1 with the error if it fails                  |
 | `smelt diff [VIEW]`              | Review, stage, commit and push Git changes without an agent session                                 |
 | `smelt export history`           | Export semantic history rows for a saved session as JSONL                                           |
 | `smelt export requests`          | Export request audit entries for a saved session as JSONL                                           |

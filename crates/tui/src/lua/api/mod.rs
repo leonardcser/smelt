@@ -284,6 +284,15 @@ impl LuaRuntime {
                 Ok(())
             },
         )?;
+        smelt_root.live_only_fn(
+            "restart",
+            "Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. Shutdown hooks see `ctx.reason == \"restart\"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.",
+            &[],
+            |_, ()| -> LuaResult<()> {
+                crate::lua::with_agent_host(|host| host.request_restart())
+                    .map_err(LuaError::RuntimeError)
+            },
+        )?;
 
         lua.globals().set("smelt", smelt)?;
         Ok(())

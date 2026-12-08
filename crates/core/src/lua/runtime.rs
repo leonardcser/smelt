@@ -258,9 +258,17 @@ struct LuaLoadPaths {
     development_runtime: Option<PathBuf>,
     project_cwd: Option<PathBuf>,
     data_runtime: PathBuf,
+    /// The `--config` path, absolute, in place of `config_dir/init.lua`.
+    init_lua_override: Option<PathBuf>,
 }
 
 impl LuaLoadPaths {
+    fn init_lua(&self) -> PathBuf {
+        self.init_lua_override
+            .clone()
+            .unwrap_or_else(|| self.config_dir.join("init.lua"))
+    }
+
     fn development_runtime() -> Option<PathBuf> {
         if !cfg!(debug_assertions) {
             return None;
@@ -283,6 +291,7 @@ impl LuaLoadPaths {
             development_runtime: Self::development_runtime(),
             project_cwd: std::env::current_dir().ok(),
             data_runtime: smelt_paths::data_dir().join("runtime"),
+            init_lua_override: None,
         }
     }
 
@@ -301,6 +310,7 @@ impl LuaLoadPaths {
             development_runtime: Self::development_runtime(),
             project_cwd: project_cwd.or_else(|| Some(env.cwd())),
             data_runtime: env.data_dir().join("runtime"),
+            init_lua_override: None,
         }
     }
 
@@ -341,7 +351,6 @@ pub struct LuaRuntime {
     pub load_error: Option<String>,
     load_failure_location: Option<LuaLoadFailureLocation>,
     shared: Arc<LuaShared>,
-    init_lua_path: Option<PathBuf>,
     bootstrap_mode: BootstrapMode,
     load_paths: LuaLoadPaths,
     launch_inputs: Option<LuaLaunchInputs>,
@@ -454,6 +463,7 @@ impl LuaRuntime {
 
     fn with_shared_and_paths(shared: Arc<LuaShared>, load_paths: LuaLoadPaths) -> Self {
         shared.set_runtime_home(&load_paths.home);
+        shared.set_init_lua_path(load_paths.init_lua());
         shared.set_project_cwd(load_paths.project_cwd.as_deref());
         let lua = Lua::new();
         lua.set_app_data(shared.lua_handle_ledger());
@@ -474,7 +484,6 @@ impl LuaRuntime {
             load_error,
             load_failure_location,
             shared,
-            init_lua_path: None,
             bootstrap_mode: BootstrapMode::Host,
             load_paths,
             launch_inputs: None,
@@ -515,7 +524,6 @@ impl LuaRuntime {
             load_error: self.load_error.clone(),
             load_failure_location: self.load_failure_location.clone(),
             shared: Arc::clone(&self.shared),
-            init_lua_path: self.init_lua_path.clone(),
             bootstrap_mode: self.bootstrap_mode,
             load_paths: self.load_paths.clone(),
             launch_inputs: self.launch_inputs.clone(),
@@ -573,7 +581,9 @@ impl LuaRuntime {
     }
 
     pub fn set_init_lua_path(&mut self, path: PathBuf) {
-        self.init_lua_path = Some(path);
+        let path = std::path::absolute(&path).unwrap_or(path);
+        self.load_paths.init_lua_override = Some(path);
+        self.shared.set_init_lua_path(self.load_paths.init_lua());
     }
 
     pub fn enable_ui_bootstrap(&mut self) {
@@ -631,7 +641,6 @@ impl LuaRuntime {
 
     /// Copy immutable launch inputs into a fresh candidate generation.
     pub fn inherit_launch_inputs(&mut self, committed: &Self) {
-        self.init_lua_path = committed.init_lua_path.clone();
         self.bootstrap_mode = committed.bootstrap_mode;
         let launch = committed
             .launch_inputs
@@ -669,8 +678,9 @@ impl LuaRuntime {
         std::mem::take(&mut self.load_warnings)
     }
 
+    /// The `--config` path, absolute, when one replaced the default.
     pub fn configured_init_lua_path(&self) -> Option<&std::path::Path> {
-        self.init_lua_path.as_deref()
+        self.load_paths.init_lua_override.as_deref()
     }
 
     pub fn state_root(&self) -> &std::path::Path {
@@ -751,10 +761,7 @@ impl LuaRuntime {
         if self.load_error.is_some() {
             return;
         }
-        let path = self
-            .init_lua_path
-            .clone()
-            .unwrap_or_else(|| self.load_paths.config_dir.join("init.lua"));
+        let path = self.load_paths.init_lua();
         if path.exists() {
             if let Err(error) = self.load_init(&path) {
                 let message = super::load_error::describe(&error, &path);
@@ -5799,6 +5806,7 @@ mod tests {
             development_runtime: None,
             project_cwd: None,
             data_runtime: tmp.path().join("data-runtime"),
+            init_lua_override: None,
         };
         let lua = Lua::new();
         register_module_searcher_with_roots(&lua, paths.module_overlay_roots(), None, None)

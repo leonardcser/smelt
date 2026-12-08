@@ -2493,6 +2493,19 @@ impl ConversationRuntime {
         ])
     }
 
+    /// The command that continues this session in a new process: its resume
+    /// command, or the bare program while there is nothing to resume. `None`
+    /// for a session that is not saved.
+    pub(crate) fn restart_argv(&self) -> Option<Vec<String>> {
+        if self.is_ephemeral() {
+            return None;
+        }
+        Some(
+            self.resume_argv()
+                .unwrap_or_else(|| vec![self.resume_program.clone()]),
+        )
+    }
+
     pub(crate) fn publish_shared_state(&self) {
         if let Ok(mut guard) = self.shared_session.lock() {
             *guard = Some(SharedSessionState {

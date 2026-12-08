@@ -44,6 +44,10 @@ path.extension = nil
 ---@type fun(p: string, opts: table?): string?, string?
 path.icon = nil
 
+--- Return the absolute path to the user `init.lua` this session loads: the `--config` path, or `init.lua` in `config_dir()`. The file may not exist.
+---@type fun(): string
+path.init_lua = nil
+
 --- Return `true` if `p` is an absolute path on the current platform.
 ---@type fun(p: string): boolean
 path.is_absolute = nil

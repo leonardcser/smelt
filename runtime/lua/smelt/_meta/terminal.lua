@@ -16,6 +16,10 @@ terminal.bell = nil
 ---@type fun(): boolean
 terminal.clear_title = nil
 
+--- Return milliseconds since the user last pressed a key, pasted or used the mouse in this terminal, or since smelt started.
+---@type fun(): integer
+terminal.idle_ms = nil
+
 --- Return environment-derived terminal information: `{ term, term_program, color_term, platform, tmux, screen, ssh }`.
 ---@type fun(): table
 terminal.info = nil

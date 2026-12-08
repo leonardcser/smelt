@@ -187,6 +187,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
+    {
+        let shared = Arc::clone(shared);
+        m.fn_(
+            "init_lua",
+            "Return the absolute path to the user `init.lua` this session loads: the `--config` path, or `init.lua` in `config_dir()`. The file may not exist.",
+            &[],
+            move |_, ()| Ok(to_string(shared.init_lua_path())),
+        )?;
+    }
+
     m.fn_(
         "commands_dir",
         "Return the absolute path to the slash-commands directory under the runtime config root.",

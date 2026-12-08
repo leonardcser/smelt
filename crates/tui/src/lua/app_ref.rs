@@ -891,6 +891,20 @@ impl AgentLuaHost<'_> {
             self.app.quit_exit = exit;
         }
     }
+
+    pub(crate) fn request_restart(&mut self) -> Result<(), String> {
+        if !self.app.agent_session() {
+            return Err("a Lua subcommand cannot restart".into());
+        }
+        if self.app.conversation.restart_argv().is_none() {
+            return Err("this session is not saved, so a restart would lose it".into());
+        }
+        self.app.pending_quit = true;
+        if self.app.exit_kind == crate::app::ExitKind::Quit {
+            self.app.exit_kind = crate::app::ExitKind::Restart;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct PlatformLuaHost<'a> {
@@ -924,6 +938,16 @@ impl PlatformLuaHost<'_> {
 
     pub(crate) fn terminal_is_focused(&self) -> bool {
         self.app.terminal_is_focused()
+    }
+
+    pub(crate) fn input_idle_ms(&self) -> u64 {
+        let idle = self
+            .app
+            .core
+            .clock
+            .instant_now()
+            .saturating_duration_since(self.app.timers.last_input);
+        u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)
     }
 
     pub(crate) fn ui_size(&self) -> (u16, u16) {

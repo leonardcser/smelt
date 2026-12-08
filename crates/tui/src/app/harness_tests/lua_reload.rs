@@ -1372,6 +1372,35 @@ fn shutdown_hooks_and_state_flush_lend_the_tui_host() {
 }
 
 #[test]
+fn restart_quits_into_the_session_and_tells_shutdown_hooks() {
+    let mut app = TestApp::builder().build();
+    assert_eq!(app.restart_argv(), None);
+    app.run_lua_result(
+        r#"
+            smelt.lifecycle.on_shutdown(function(ctx) _G.__shutdown_reason = ctx.reason end)
+            smelt.restart()
+        "#,
+    )
+    .expect("restart");
+    // Nothing to resume yet: the program starts a fresh session.
+    let argv = app.restart_argv().expect("restart command");
+    assert_eq!(argv.len(), 1);
+
+    let (errors, _) = app.shutdown_lua();
+    assert!(errors.is_empty(), "shutdown errors: {errors:?}");
+    let reason: String = app.eval_lua("return __shutdown_reason").unwrap();
+    assert_eq!(reason, "restart");
+}
+
+#[test]
+fn restart_refuses_a_session_that_is_not_saved() {
+    let mut app = TestApp::builder().with_ephemeral(true).build();
+    let error = app.run_lua_result("smelt.restart()").unwrap_err();
+    assert!(error.contains("this session is not saved"), "{error}");
+    assert_eq!(app.restart_argv(), None);
+}
+
+#[test]
 fn every_scalar_setting_write_reconciles_desired_state_and_live_effects() {
     use smelt_core::config::{SettingKind, SettingValue, SETTINGS};
 

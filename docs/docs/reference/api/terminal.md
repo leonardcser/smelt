@@ -27,6 +27,14 @@ fun(): boolean
 
 Clear the terminal window/tab title using OSC 0 with an empty payload.
 
+## `smelt.terminal.idle_ms`
+
+```lua
+fun(): integer
+```
+
+Return milliseconds since the user last pressed a key, pasted or used the mouse in this terminal, or since smelt started.
+
 ## `smelt.terminal.info`
 
 ```lua

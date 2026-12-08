@@ -192,6 +192,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     m.fn_(
+        "idle_ms",
+        "Return milliseconds since the user last pressed a key, pasted or used the mouse in this terminal, or since smelt started.",
+        &[],
+        |_, ()| -> LuaResult<u64> {
+            Ok(crate::lua::with_platform_host(|host| host.input_idle_ms()))
+        },
+    )?;
+
+    m.fn_(
         "info",
         "Return environment-derived terminal information: `{ term, term_program, color_term, platform, tmux, screen, ssh }`.",
         &[],

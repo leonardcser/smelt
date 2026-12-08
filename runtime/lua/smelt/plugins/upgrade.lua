@@ -6,27 +6,38 @@
 -- version:
 --   * "→ vX · /upgrade" when an update is available
 --   * "→ vX · downloading 56%" while an installation runs
---   * "→ vX · restart to use it" once installed
+--   * "→ vX · /restart" once installed
+--   * "→ vX · restarts when idle" once installed, with `autoupgrade = "auto"`
 --   * "· upgrade failed · /upgrade status"
 --   * "· updated from vX · /changelog" on the first launch after a version change
 --
--- With `autoupgrade = "auto"` (the default), updates the CLI marks as safe
--- install without asking. The running session keeps its version until the
--- next launch. Automatic installs stay quiet; failure details remain in shared
--- status, and `/upgrade` can retry them.
+-- With `autoupgrade = "install"` or `"auto"` (the default), updates the CLI
+-- marks as safe install without asking. Automatic installs stay quiet; failure
+-- details remain in shared status, and `/upgrade` can retry them.
+--
+-- An installation tells every session that uses it through the shared status
+-- file. With `"install"` a session keeps its version until it restarts. With
+-- `"auto"` it restarts into the installed version by itself once idle, and
+-- resumes: nothing runs or waits, the prompt is empty, and the user has left
+-- the terminal (unfocused, or no input for a while).
 --
 -- Commands:
 --   /upgrade         start or follow an installation
 --   /upgrade check   check now and report the result
 --   /upgrade status  live status shared by sessions using this installation
+--   /restart        restart into the installed version and resume
 --   /changelog      release notes of recent releases
 
 local RELEASES_URL = "https://api.github.com/repos/leonardcser/smelt/releases?per_page=20"
 local CHECK_EVERY_SECS = 3600
 local RETRY_SECS = 300
 local REQUEST_TIMEOUT_SECS = 60
+-- How long without input counts as away while the terminal keeps focus.
+local RESTART_AWAY_MS = 10 * 60 * 1000
+local RESTART_POLL_MS = 15 * 1000
 
 local notify = smelt.notify.scoped("upgrade")
+local idle = require("smelt.idle")
 
 -- Per-process state that survives /reload.
 local session = smelt.state.get("upgrade")
@@ -37,8 +48,12 @@ session.last_check = session.last_check or 0
 
 local function mode()
   local m = smelt.settings.autoupgrade
-  if m == "off" or m == "notify" or m == "auto" then return m end
+  if m == "off" or m == "notify" or m == "install" or m == "auto" then return m end
   return "auto"
+end
+
+local function installs()
+  return mode() == "install" or mode() == "auto"
 end
 
 local function channel()
@@ -62,6 +77,13 @@ if session.updated_from == nil then session.updated_from = previous_version() or
 
 -- ── checks and installs ───────────────────────────────────────────────
 
+-- The CLI ends its stderr with one `error:` line that names the cause.
+local function cli_error(result)
+  local last
+  for line in ("\n" .. (result.stderr or "")):gmatch("\nerror: ([^\r\n]+)") do last = line end
+  return last or ("exit status " .. tostring(result.exit_code))
+end
+
 -- Run `smelt upgrade [args] --json`. Returns the report, or nil and a one-line
 -- error.
 local function run_cli(args)
@@ -76,10 +98,7 @@ local function run_cli(args)
     smelt.log.warn("upgrade.failed", {
       args = argv, exit_code = result.exit_code, stderr = result.stderr,
     })
-    -- The CLI ends its stderr with one `error:` line that names the cause.
-    local last
-    for line in ("\n" .. (result.stderr or "")):gmatch("\nerror: ([^\r\n]+)") do last = line end
-    return nil, last or ("smelt upgrade exited with " .. tostring(result.exit_code))
+    return nil, cli_error(result)
   end
   local reply = smelt.json.decode(result.stdout or "")
   if type(reply) ~= "table" or type(reply.current) ~= "string"
@@ -94,7 +113,7 @@ local stages = {
   starting = "starting", checking = "checking for updates", downloading = "downloading",
   available = "update available, run /upgrade to install",
   verifying = "verifying checksum", extracting = "extracting", validating = "validating executable",
-  installing = "installing", building = "building", installed = "installed, restart smelt to use it",
+  installing = "installing", building = "building", installed = "installed, run /restart to use it",
   up_to_date = "up to date", failed = "failed", interrupted = "interrupted, run /upgrade to retry",
 }
 
@@ -127,6 +146,19 @@ local function progress_text(status)
   return text
 end
 
+-- The version an upgrade installed where this session's executable lives,
+-- when it is not the one running. Only installs that `smelt upgrade` finished
+-- count: it never installs an older version.
+local function installed_upgrade()
+  local snapshot = session.snapshot
+  local status = snapshot and snapshot.status
+  if not status or status.running
+      or (status.stage ~= "installed" and status.stage ~= "up_to_date") then
+    return nil
+  end
+  if snapshot.current ~= smelt.build.display then return snapshot.current end
+end
+
 -- What follows the running version on the banner's version row: "→ target"
 -- when a newer version is known, then what happened or the command to run.
 local function banner_text()
@@ -139,7 +171,10 @@ local function banner_text()
   elseif status and (status.stage == "failed" or status.stage == "interrupted") then
     return "· upgrade " .. status.stage .. " · /upgrade status"
   elseif current and current ~= smelt.build.display then
-    return "→ " .. current .. " · restart to use it"
+    if mode() == "auto" and installed_upgrade() == current and session.restart_blocked ~= current then
+      return "→ " .. current .. " · restarts when idle"
+    end
+    return "→ " .. current .. " · /restart"
   elseif check and check.update then
     return "→ " .. check.latest .. " · /upgrade"
   elseif not check and status and status.stage == "available" and status.target then
@@ -156,7 +191,7 @@ end)
 
 local status_view
 -- Timer control, defined with the timers below.
-local follow_progress, schedule_check
+local follow_progress, schedule_check, follow_restart
 
 local function update_view(status, err)
   if not status_view then return end
@@ -194,7 +229,7 @@ local function notify_result(snapshot)
   local text = status_text(status)
   if status.stage == "up_to_date" then
     text = snapshot.current == smelt.build.display and ("smelt is up to date (" .. snapshot.current .. ")")
-      or (snapshot.current .. " installed, restart smelt to use it")
+      or (snapshot.current .. " installed, run /restart to use it")
   end
   if status.stage == "failed" then notify.error(text)
   elseif status.stage == "interrupted" then notify.warn(text)
@@ -219,6 +254,7 @@ local function apply_shared(snapshot, observe)
   if previous_banner ~= banner_text() then smelt.banner.refresh() end
   update_view(status)
   follow_progress()
+  follow_restart()
   return notified
 end
 
@@ -233,7 +269,7 @@ local function apply_check(report, verbose)
     end
   elseif verbose then
     notify.info(report.current == smelt.build.display and ("smelt is up to date (" .. report.current .. ")")
-      or (report.current .. " installed, restart smelt to use it"))
+      or (report.current .. " installed, run /restart to use it"))
   end
   if previous_banner ~= banner_text() then smelt.banner.refresh() end
 end
@@ -297,7 +333,7 @@ local function check_updates(automatic, verbose)
       -- The channel changed while this check ran; the next check follows it.
       if report.channel ~= channel() then return end
       apply_check(report, check_verbose)
-      if automatic and mode() == "auto" and report.update and report.auto_install == true then
+      if automatic and installs() and report.update and report.auto_install == true then
         request("auto", false)
       end
     end)
@@ -338,11 +374,15 @@ function schedule_check()
     next_check = nil
     if mode() == "off" or checking then return end
     session.last_check = os.time()
-    check_updates(mode() == "auto", false)
+    check_updates(installs(), false)
   end)
 end
 
-smelt.signal.subscribe("settings_autoupgrade", schedule_check)
+smelt.signal.subscribe("settings_autoupgrade", function()
+  schedule_check()
+  follow_restart()
+  smelt.banner.refresh()
+end)
 
 -- A channel switch drops the other channel's result and checks again now.
 smelt.signal.subscribe("settings_autoupgrade_channel", function()
@@ -376,9 +416,97 @@ local function upgrade_recorded()
   return dir ~= nil and smelt.fs.exists(dir .. "/.smelt-upgrade.lock")
 end
 
+-- ── restart into an installed upgrade ─────────────────────────────────
+
+-- Why this session cannot restart now, or nil. A restart also drops what
+-- runs in the background or waits to be sent.
+local function busy_reason()
+  local reason = idle.busy_reason()
+  if reason then return reason end
+  if smelt.signal.get("permission_pending") then return "a dialog is open" end
+  if (smelt.signal.get("running_procs") or 0) > 0 then return "a process is running" end
+  if (smelt.signal.get("running_agents") or 0) > 0 then return "an agent is running" end
+  if smelt.signal.get("auto_continue_status") then return "a continuation is pending" end
+  if #smelt.prompt.queued() > 0 then return "prompts are queued" end
+end
+
+local function away()
+  return not smelt.terminal.is_focused() or smelt.terminal.idle_ms() >= RESTART_AWAY_MS
+end
+
+-- Restart into the executable on disk after it loads the user's config.
+-- Returns nil and the reason when it cannot. Yields.
+local restarting = false
+local function restart()
+  if restarting then return nil, "a restart is in progress" end
+  if not session.exe then return nil, "cannot locate the smelt executable" end
+  restarting = true
+  local result, err = smelt.process.run(session.exe,
+    { "config", "check", "--config", smelt.path.init_lua() },
+    { timeout_secs = REQUEST_TIMEOUT_SECS })
+  restarting = false
+  if not result then return nil, err or "failed to run smelt" end
+  if result.timed_out then return nil, "checking the config timed out" end
+  if result.exit_code ~= 0 then
+    return nil, "the installed version cannot load your config: " .. cli_error(result)
+  end
+  -- The check yielded; the session may have started work meanwhile.
+  local reason = busy_reason()
+  if reason then return nil, reason end
+  local ok, restart_err = pcall(smelt.restart)
+  if not ok then return nil, tostring(restart_err) end
+  return true
+end
+
+-- Polls while an installed upgrade waits for this session to go idle.
+local restart_poll
+local function wants_restart()
+  local target = installed_upgrade()
+  return mode() == "auto" and target ~= nil and session.restart_blocked ~= target
+end
+
+local function try_restart()
+  if not wants_restart() or restarting or busy_reason() or not away() then return end
+  local target = installed_upgrade()
+  smelt.spawn(function()
+    local ok, err = restart()
+    if ok or err == nil or not wants_restart() or busy_reason() then return end
+    -- A config or session that cannot restart stays put until the next
+    -- version, and says so once.
+    session.restart_blocked = target
+    smelt.log.warn("upgrade.restart_blocked", { target = target, error = err })
+    notify.warn(target .. " installed, but this session cannot restart into it: " .. err)
+    follow_restart()
+    smelt.banner.refresh()
+  end)
+end
+
+function follow_restart()
+  local wanted = wants_restart()
+  if wanted and not restart_poll then
+    restart_poll = smelt.timer.every(RESTART_POLL_MS, try_restart)
+  elseif not wanted and restart_poll then
+    restart_poll:remove()
+    restart_poll = nil
+  end
+end
+
 if session.snapshot == nil and upgrade_recorded() then request("status", false) end
 follow_progress()
+follow_restart()
 schedule_check()
+
+smelt.cmd.register("restart", function()
+  local reason = busy_reason()
+  if reason then
+    notify.warn("cannot restart while " .. reason)
+    return
+  end
+  smelt.spawn(function()
+    local ok, err = restart()
+    if not ok then notify.warn("restart failed: " .. err) end
+  end)
+end, { desc = "restart into the installed smelt and resume this session" })
 
 smelt.cmd.register("upgrade", function(args)
   local action = (args or ""):match("^%s*(.-)%s*$")

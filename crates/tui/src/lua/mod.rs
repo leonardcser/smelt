@@ -3601,7 +3601,10 @@ mod tests {
     /// the `autoupgrade_channel` listener `_G.channel_changed`,
     /// the status-file watcher `_G.upgrade_watch`, the banner source
     /// `_G.upgrade_banner` (rebuilt `_G.banner_refreshes` times), and the
-    /// persistent state `_G.seen`.
+    /// persistent state `_G.seen`. The restart poll is `_G.upgrade_restart_tick`
+    /// (`_G.restart_armed`); `_G.idle` holds what the idle checks read,
+    /// `_G.cli.config` is what `smelt config check` returns, and
+    /// `_G.restarts` counts `smelt.restart()` calls.
     fn load_upgrade_plugin(rt: &LuaRuntime, setup: &str) {
         install_test_notify(rt);
         rt.lua
@@ -3622,10 +3625,30 @@ mod tests {
                     _G.banner_refreshes = 0
                     smelt.banner.refresh = function() _G.banner_refreshes = _G.banner_refreshes + 1 end
                     smelt.timer.every = function(ms, fn)
-                      assert(ms == 1000, ms)
-                      _G.upgrade_progress_tick, _G.progress_armed = fn, true
-                      return {{ remove = function() _G.progress_armed = false end }}
+                      if ms == 1000 then
+                        _G.upgrade_progress_tick, _G.progress_armed = fn, true
+                        return {{ remove = function() _G.progress_armed = false end }}
+                      end
+                      assert(ms == 15000, ms)
+                      _G.upgrade_restart_tick, _G.restart_armed = fn, true
+                      return {{ remove = function() _G.restart_armed = false end }}
                     end
+                    _G.restart_armed = false
+                    _G.idle = {{
+                      turn = false, busy = false, modal = false, focused = false, idle_ms = 0,
+                      prompt = "", queued = {{}}, signals = {{}},
+                    }}
+                    smelt.engine.has_active_turn = function() return _G.idle.turn end
+                    smelt.work = {{ is_busy = function() return _G.idle.busy end }}
+                    smelt.prompt.is_modal = function() return _G.idle.modal end
+                    smelt.prompt.text = function() return _G.idle.prompt end
+                    smelt.prompt.queued = function() return _G.idle.queued end
+                    smelt.signal.get = function(name) return _G.idle.signals[name] end
+                    smelt.terminal.is_focused = function() return _G.idle.focused end
+                    smelt.terminal.idle_ms = function() return _G.idle.idle_ms end
+                    smelt.path.init_lua = function() return "/home/u/.config/smelt/init.lua" end
+                    _G.restarts = 0
+                    smelt.restart = function() _G.restarts = _G.restarts + 1 end
                     _G.check_armed = false
                     smelt.timer.set = function(ms, fn)
                       _G.upgrade_check, _G.check_delay_ms, _G.check_armed = fn, ms, true
@@ -3651,6 +3674,7 @@ mod tests {
                     smelt.process.run = function(exe, args)
                       assert(exe == "/opt/smelt/bin/smelt", exe)
                       table.insert(_G.cli_calls, table.concat(args, " "))
+                      if args[1] == "config" then return _G.cli.config end
                       return _G.cli[args[2] == "status" and "status" or args[2] == "check" and "check" or "install"]
                     end
                     function _G.report(json) return {{ exit_code = 0, stdout = json, stderr = "" }} end
@@ -3664,6 +3688,7 @@ mod tests {
                         .. '","update":' .. tostring(update) .. ',"auto_install":' .. tostring(auto_install or false) .. '}}')
                     end
                     _G.cli.check = check_report(true, true)
+                    _G.cli.config = report("")
                     function _G.failure(stderr) return {{ exit_code = 1, stdout = "", stderr = stderr }} end
                     function _G.tick()
                       smelt.state.get("upgrade").last_check = 0
@@ -3701,6 +3726,110 @@ mod tests {
     const INSTALL: &str = "upgrade --background --json --channel stable";
     const UPGRADE_STATUS: &str = "upgrade status --json --channel stable";
 
+    const CONFIG_CHECK: &str = "config check --config /home/u/.config/smelt/init.lua";
+    const INSTALLED: &str = r#"_G.cli.status = status_report('{"operation_id":"w","stage":"installed","target":"v0.6.3","running":false}', 'v0.6.3')"#;
+
+    #[test]
+    fn upgrade_auto_restarts_an_idle_session_once_the_user_leaves() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(&rt, &format!("{INSTALLED}; _G.idle.focused = true"));
+        assert!(lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(
+            upgrade_banner(&rt).as_deref(),
+            Some("→ v0.6.3 · restarts when idle")
+        );
+        rt.lua.load("_G.upgrade_restart_tick()").exec().unwrap();
+        assert!(cli_calls(&rt).is_empty(), "the user is still here");
+
+        rt.lua.load("_G.idle.idle_ms = 600000").exec().unwrap();
+        for busy in [
+            "_G.idle.turn = true",
+            "_G.idle.busy = true",
+            "_G.idle.modal = true",
+            "_G.idle.signals.permission_pending = true",
+            "_G.idle.signals.running_procs = 1",
+            "_G.idle.signals.running_agents = 2",
+            "_G.idle.signals.auto_continue_status = { phase = 'scheduled' }",
+            "_G.idle.queued = { 'next' }",
+            "_G.idle.prompt = 'draft'",
+        ] {
+            rt.lua
+                .load(format!(
+                    "local saved = _G.idle
+                     _G.idle = {{ turn = false, busy = false, modal = false, focused = false,
+                       idle_ms = 0, prompt = ' ', queued = {{}}, signals = {{}} }}
+                     {busy}
+                     _G.upgrade_restart_tick()
+                     _G.idle = saved"
+                ))
+                .exec()
+                .unwrap();
+            assert!(cli_calls(&rt).is_empty(), "{busy}");
+        }
+
+        rt.lua.load("_G.upgrade_restart_tick()").exec().unwrap();
+        assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+        assert!(drain_warnings(&rt).is_empty());
+    }
+
+    #[test]
+    fn upgrade_keeps_the_session_when_the_installed_version_cannot_load_the_config() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            &format!(
+                "{INSTALLED}; _G.cli.config = failure('warning: x\\nerror: init.lua:3: boom\\n')"
+            ),
+        );
+        rt.lua.load("_G.upgrade_restart_tick()").exec().unwrap();
+        assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 0);
+        assert_eq!(
+            drain_warnings(&rt),
+            ["v0.6.3 installed, but this session cannot restart into it: the installed version cannot load your config: init.lua:3: boom"]
+        );
+        assert!(!lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /restart"));
+    }
+
+    #[test]
+    fn upgrade_install_mode_keeps_running_sessions_on_their_version() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            &format!("smelt.settings.autoupgrade = 'install'; {INSTALLED}"),
+        );
+        assert!(!lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /restart"));
+
+        rt.lua
+            .load("smelt.settings.autoupgrade = 'auto'; _G.settings_changed()")
+            .exec()
+            .unwrap();
+        assert!(lua_eval::<bool>(&rt, "return _G.restart_armed"));
+    }
+
+    #[test]
+    fn restart_command_restarts_now_unless_the_session_is_busy() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            "smelt.settings.autoupgrade = 'off'; _G.idle.focused = true; _G.idle.turn = true",
+        );
+        assert!(rt.run_command("restart", None));
+        assert!(cli_calls(&rt).is_empty());
+        assert_eq!(
+            drain_warnings(&rt),
+            ["cannot restart while smelt is working"]
+        );
+
+        rt.lua.load("_G.idle.turn = false").exec().unwrap();
+        assert!(rt.run_command("restart", None));
+        assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+    }
+
     #[test]
     fn upgrade_auto_installs_in_the_background_without_toasts() {
         let rt = LuaRuntime::new();
@@ -3721,7 +3850,7 @@ mod tests {
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · restart to use it")
+            Some("→ v0.6.3 · restarts when idle")
         );
         assert!(drain_notifications(&rt).is_empty());
         assert!(drain_warnings(&rt).is_empty());
@@ -3928,10 +4057,7 @@ mod tests {
         "#).exec().unwrap();
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
         assert!(!lua_eval::<bool>(&rt, "return _G.progress_armed"));
-        assert_eq!(
-            upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · restart to use it")
-        );
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /restart"));
     }
 
     #[test]
@@ -3981,7 +4107,7 @@ mod tests {
         assert_eq!(cli_calls(&rt), [INSTALL]);
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · restart to use it")
+            Some("→ v0.6.3 · restarts when idle")
         );
         assert_eq!(drain_notifications(&rt).len(), 1);
         rt.lua
@@ -4163,11 +4289,11 @@ mod tests {
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
         assert_eq!(
             drain_notifications(&rt),
-            ["v0.6.3-1-abc1234 (unstable): installed, restart smelt to use it"]
+            ["v0.6.3-1-abc1234 (unstable): installed, run /restart to use it"]
         );
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3-1-abc1234 · restart to use it")
+            Some("→ v0.6.3-1-abc1234 · restarts when idle")
         );
     }
 

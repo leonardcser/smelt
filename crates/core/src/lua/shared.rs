@@ -323,6 +323,9 @@ pub struct LuaShared {
     staged_env: Mutex<BTreeMap<String, Option<String>>>,
     /// Runtime-owned home used by path expansion and display callbacks.
     runtime_home: Mutex<PathBuf>,
+    /// The user `init.lua` this runtime loads: `--config`, or the default.
+    /// Mirrors the runtime's load paths for API callbacks.
+    init_lua_path: Mutex<PathBuf>,
     /// Runtime-owned project cwd used by candidate and committed generations.
     project_cwd: Mutex<PathBuf>,
     /// Frontend that hosts this runtime. Fixed when the launcher builds the
@@ -485,6 +488,7 @@ impl Default for LuaShared {
             staged_logs: Mutex::new(Vec::new()),
             staged_env: Mutex::new(BTreeMap::new()),
             runtime_home: Mutex::new(PathBuf::new()),
+            init_lua_path: Mutex::new(PathBuf::new()),
             project_cwd: Mutex::new(PathBuf::new()),
             frontend: crate::FrontendKind::Tui,
             phase: AtomicU8::new(Phase::Early as u8),
@@ -710,6 +714,20 @@ impl LuaShared {
             .runtime_home
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = home.to_path_buf();
+    }
+
+    pub fn set_init_lua_path(&self, path: PathBuf) {
+        *self
+            .init_lua_path
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = path;
+    }
+
+    pub fn init_lua_path(&self) -> PathBuf {
+        self.init_lua_path
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     pub fn runtime_home(&self) -> PathBuf {

@@ -53,6 +53,10 @@ smelt.plugin = nil
 ---@type fun(opts: table?): nil
 smelt.quit = nil
 
+--- Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. Shutdown hooks see `ctx.reason == "restart"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.
+---@type fun(): nil
+smelt.restart = nil
+
 --- Tier: Host - Available in every runtime, including headless mode.
 --- Sleep for `ms` milliseconds. Must be called from inside `smelt.spawn(fn)`
 --- or a `tool.execute`. Raises `cancelled` if the task is cancelled while

@@ -543,9 +543,10 @@ smelt.lifecycle.on_ready(function(ctx)
 	end
 end)
 
-smelt.lifecycle.on_shutdown(function()
+smelt.lifecycle.on_shutdown(function(ctx)
 	local resume = smelt.session.resume_argv()
-	if not resume then
+	-- A restart resumes the session right away.
+	if not resume or ctx.reason == "restart" then
 		return
 	end
 	local rows = banner.LOGO_MARK_PIXELS

@@ -58,10 +58,14 @@ asks first.
 
 ### Updates
 
-smelt checks for a new release at startup and every hour. It installs the
-release in the background, and your next launch uses it. Sessions that are
-already running keep their version. Set `smelt.settings.autoupgrade = "notify"`
-to install only with `/upgrade`, or `"off"` to stop checking.
+smelt checks for a new release at startup and every hour, and installs it in
+the background. Running sessions then restart into it once they are idle:
+nothing runs, the prompt is empty, and you have left the terminal. Each one
+resumes where it was. `/restart` does it right away.
+
+Set `smelt.settings.autoupgrade = "install"` to keep running sessions on their
+version until you restart them, `"notify"` to install only with `/upgrade`, or
+`"off"` to stop checking.
 
 Automatic installs need write access to the directory that holds `smelt`.
 `~/.local/bin` from the install script works. For `/usr/local/bin`, run

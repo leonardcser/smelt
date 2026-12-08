@@ -74,6 +74,9 @@ impl TuiApp {
             return false;
         }
 
+        if matches!(ev, Event::Key(_) | Event::Paste(_) | Event::Mouse(_)) {
+            self.timers.last_input = self.core.clock.instant_now();
+        }
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
             self.ui.finish_pointer_interaction_for_keyboard();
         }

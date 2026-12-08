@@ -87,6 +87,16 @@ fun(opts: table?): nil
 
 Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
 
+## `smelt.restart`
+
+```lua
+fun(): nil
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. Shutdown hooks see `ctx.reason == "restart"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.
+
 ## `smelt.sleep`
 
 ```lua

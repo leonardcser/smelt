@@ -17,22 +17,13 @@ local setup_done = false
 local provider
 local resume_policy
 local usage_provider = require("smelt.usage_provider")
-
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
+local idle = require("smelt.idle")
 
 local function mode()
   if not smelt.settings then return "goal" end
   local value = smelt.settings.auto_continue
   if value == "off" or value == "always" then return value end
   return "goal"
-end
-
-local function prompt_is_empty()
-  if not (smelt.prompt and smelt.prompt.text) then return true end
-  local ok, text = pcall(smelt.prompt.text)
-  return not ok or trim(text or "") == ""
 end
 
 local function global_continuation_prompt()
@@ -214,8 +205,7 @@ local function arm(delay)
     local state = smelt.engine.continuation_state()
     if not current(scheduled, state) or not can_continue(state) then
       clear_pending()
-    elseif smelt.engine.has_active_turn() or smelt.work.is_busy() or smelt.prompt.is_modal()
-      or not prompt_is_empty() or (not state.paused and #smelt.prompt.queued() > 0) then
+    elseif idle.busy_reason() or (not state.paused and #smelt.prompt.queued() > 0) then
       -- Keep the same continuation while a process, dialog, or draft temporarily owns idle time.
       arm(250)
     elseif now_ms() < scheduled.at_ms then

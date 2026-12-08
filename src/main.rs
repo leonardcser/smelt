@@ -1,3 +1,4 @@
+mod restart;
 mod setup;
 mod startup;
 mod upgrade;
@@ -174,6 +175,12 @@ struct ConfigArgs {
 enum ConfigCommand {
     /// Print the default init.lua template to stdout
     Default,
+    /// Load your init.lua without starting a session; exit 1 with the error
+    /// if it fails
+    Check {
+        #[arg(long, value_name = "PATH", help = "Path to a custom init.lua")]
+        config: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -454,9 +461,18 @@ fn configured_upgrade_channel(
     })
 }
 
-fn run_config_command(args: ConfigArgs) {
+fn run_config_command(args: ConfigArgs, mut lua: smelt_core::lua::LuaRuntime) {
     match args.command {
         ConfigCommand::Default => setup::print_default_config(),
+        ConfigCommand::Check { config } => {
+            if let Some(path) = config {
+                lua.set_init_lua_path(path);
+            }
+            if let Err(err) = tui::lua::LuaRuntime::user_settings(lua) {
+                eprintln!("error: {err}");
+                std::process::exit(1);
+            }
+        }
     }
 }
 
@@ -656,10 +672,14 @@ fn restore_canonical_session_cwd_for_launch(
 fn main() {
     // Keep the token out of environment snapshots, Lua and child processes.
     // Do this before starting any threads.
-    let program_resume = std::env::var_os(tui::program_resume::TOKEN_ENV).and_then(|token| {
-        std::env::remove_var(tui::program_resume::TOKEN_ENV);
-        tui::program_resume::ProgramResume::new(token)
-    });
+    let program_resume_token = std::env::var_os(tui::program_resume::TOKEN_ENV);
+    std::env::remove_var(tui::program_resume::TOKEN_ENV);
+    let program_resume = program_resume_token
+        .clone()
+        .and_then(tui::program_resume::ProgramResume::new);
+    // Before an upgrade can replace it: afterwards some platforms name the
+    // running image after its deleted file.
+    let exe = std::env::current_exe().ok();
     smelt_core::allocator::configure();
     upgrade::cleanup_stale_staging();
     std::panic::set_hook(Box::new(|info| {
@@ -691,10 +711,30 @@ fn main() {
     if maybe_run_lsp_daemon_command(&runtime) {
         return;
     }
-    runtime.block_on(async_main(program_resume));
+    let restart = runtime.block_on(async_main(program_resume));
+    // Background work ends with the runtime, as it does on exit.
+    drop(runtime);
+    if let Some((argv, config)) = restart {
+        let Some(exe) = exe else {
+            eprintln!("smelt: restart failed: cannot locate the smelt executable");
+            std::process::exit(1);
+        };
+        let restart = restart::Restart::new(exe, argv, config, program_resume_token);
+        let hint = restart.hint();
+        let error = restart.run();
+        eprintln!("smelt: restart failed: {error}");
+        if let Some(hint) = hint {
+            eprintln!("\nresume with:\n{hint}\n");
+        }
+        std::process::exit(1);
+    }
 }
 
-async fn async_main(program_resume: Option<tui::program_resume::ProgramResume>) {
+/// Returns the command that continues the session when it asked to restart,
+/// and the `--config` path it loaded.
+async fn async_main(
+    program_resume: Option<tui::program_resume::ProgramResume>,
+) -> Option<(Vec<String>, Option<PathBuf>)> {
     let environment_startup = smelt_perf::perf::begin("startup:environment");
     let env = Arc::new(engine::env::RuntimeEnv::snapshot());
     drop(environment_startup);
@@ -793,27 +833,27 @@ async fn async_main(program_resume: Option<tui::program_resume::ProgramResume>) 
         match command {
             Commands::Auth => {
                 setup::run_auth_command().await;
-                return;
+                return None;
             }
             Commands::Config(config_args) => {
-                run_config_command(config_args);
-                return;
+                run_config_command(config_args, lua_runtime);
+                return None;
             }
             Commands::Export(export_args) => {
                 run_export_command(export_args);
-                return;
+                return None;
             }
             Commands::Inspect(inspect_args) => {
                 run_inspect_command(inspect_args).await;
-                return;
+                return None;
             }
             Commands::Session(session_args) => {
                 run_session_command(session_args).await;
-                return;
+                return None;
             }
             Commands::Status(status_args) => {
                 run_status_command(status_args);
-                return;
+                return None;
             }
             Commands::Upgrade(upgrade_args) => {
                 let config = args.config.take();
@@ -821,7 +861,7 @@ async fn async_main(program_resume: Option<tui::program_resume::ProgramResume>) 
                     configured_upgrade_channel(lua_runtime, config)
                 })
                 .await;
-                return;
+                return None;
             }
         }
     }
@@ -863,6 +903,9 @@ async fn async_main(program_resume: Option<tui::program_resume::ProgramResume>) 
     if let Some(ref path) = args.config {
         lua_runtime.set_init_lua_path(std::path::PathBuf::from(path));
     }
+    let restart_config = lua_runtime
+        .configured_init_lua_path()
+        .map(std::path::Path::to_path_buf);
 
     // First-run wizard: only prompt when startup has no provider source at all:
     // no provider CLI overrides, no config file, and no stored OAuth login.
@@ -1266,8 +1309,12 @@ async fn async_main(program_resume: Option<tui::program_resume::ProgramResume>) 
                 std::process::exit(exit.code);
             }
         }
+        if let Some(argv) = app.restart_argv() {
+            return Some((argv, restart_config));
+        }
     }
     smelt_perf::perf::print_summary();
+    None
 }
 
 /// Parse argv with the static [`Args`] surface augmented by every

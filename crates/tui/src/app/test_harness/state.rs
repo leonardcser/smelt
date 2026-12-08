@@ -1153,6 +1153,10 @@ impl TestApp {
         self.tui.conversation.resume_argv()
     }
 
+    pub(crate) fn restart_argv(&self) -> Option<Vec<String>> {
+        self.tui.restart_argv()
+    }
+
     pub(crate) fn set_session_title(
         &mut self,
         title: String,

@@ -215,6 +215,29 @@ impl SessionPersistence {
     }
 }
 
+/// What ends the app once it quits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExitKind {
+    /// The user, or Lua through `smelt.quit()`, quit.
+    #[default]
+    Quit,
+    /// `smelt.restart()` continues the session in a new process.
+    Restart,
+    /// A signal or the lost terminal ended the app, not the user.
+    Terminated,
+}
+
+impl ExitKind {
+    /// `ctx.reason` of shutdown hooks.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Quit => "quit",
+            Self::Restart => "restart",
+            Self::Terminated => "terminated",
+        }
+    }
+}
+
 /// How the process should exit after the app quits, from `smelt.quit(opts)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QuitExit {
@@ -320,8 +343,7 @@ pub struct TuiApp {
     pub(crate) workspace: crate::app::cwd::WorkspaceState,
     pub(crate) task_label: Option<String>,
     pub(crate) pending_quit: bool,
-    /// A signal or the lost terminal ended the app, not the user.
-    terminated: bool,
+    pub(crate) exit_kind: ExitKind,
     pub(crate) pending_session_save: bool,
     /// Exit status and message requested by `smelt.quit(opts)`.
     pub(crate) quit_exit: Option<QuitExit>,
@@ -990,6 +1012,8 @@ pub(crate) struct Timers {
     /// When Ctrl+C last cleared the prompt.
     pub(crate) last_prompt_clear: Option<Instant>,
     pub(crate) last_keypress: Option<Instant>,
+    /// Last key, paste or mouse event, or the app's start.
+    pub(crate) last_input: Instant,
     /// Pending `Ctrl-W` pane chord; next key navigates panes instead of flowing to input.
     pub(crate) pending_pane_chord: Option<Instant>,
     /// Pending transcript `z` fold chord while content pane is focused.
@@ -2117,6 +2141,7 @@ impl TuiApp {
         resume_preview_cache.set_inline_options(inline_options);
 
         let working_clock = Arc::clone(&clock);
+        let started_at = clock.instant_now();
         let managed_models =
             crate::app::managed_models::ManagedModelState::new(managed_models, clock.instant_now());
         let initial_agent_mode = runtime_state.mode.clone();
@@ -2191,7 +2216,7 @@ impl TuiApp {
             workspace,
             task_label: None,
             pending_quit: false,
-            terminated: false,
+            exit_kind: ExitKind::Quit,
             pending_session_save: false,
             quit_exit: None,
             standalone,
@@ -2232,6 +2257,7 @@ impl TuiApp {
             timers: Timers {
                 last_prompt_clear: None,
                 last_keypress: None,
+                last_input: started_at,
                 pending_pane_chord: None,
                 pending_transcript_fold_chord: None,
                 pending_chord: None,
@@ -3098,10 +3124,7 @@ impl TuiApp {
             AppEvent::SessionPreviewCompleted(result) => {
                 self.handle_session_preview_worker_result(result)
             }
-            AppEvent::ShutdownSignal => {
-                self.terminated = true;
-                self.pending_quit = true;
-            }
+            AppEvent::ShutdownSignal => self.terminate(),
         }
     }
 
@@ -3763,6 +3786,20 @@ impl TuiApp {
         self.quit_exit.as_ref()
     }
 
+    /// The command that continues this session after the app quits, when
+    /// `smelt.restart()` asked for one and no signal ended the app first.
+    /// `argv[0]` names the program.
+    pub fn restart_argv(&self) -> Option<Vec<String>> {
+        (self.exit_kind == ExitKind::Restart)
+            .then(|| self.conversation.restart_argv())
+            .flatten()
+    }
+
+    fn terminate(&mut self) {
+        self.exit_kind = ExitKind::Terminated;
+        self.pending_quit = true;
+    }
+
     pub async fn run(
         &mut self,
         http_client: engine::HttpClient,
@@ -4068,8 +4105,7 @@ impl TuiApp {
                     // Input ends when the terminal is gone. A hangup may never
                     // signal us (SIGHUP ignored, as under nohup), so quit here.
                     let Some(ev) = ev else {
-                        self.terminated = true;
-                        self.pending_quit = true;
+                        self.terminate();
                         continue 'main;
                     };
                     // Coalesce scroll: batch rapid wheel ticks into a single motion + one render.
@@ -4287,8 +4323,12 @@ impl TuiApp {
             }
         }
 
-        // A terminal that restarts after a signal should still reopen the session.
-        if let Some(resume) = program_resume.as_mut().filter(|_| !self.terminated) {
+        // Only a quit forgets the session. A terminal that restarts after a
+        // signal should still reopen it, and a restart reports it again.
+        if let Some(resume) = program_resume
+            .as_mut()
+            .filter(|_| self.exit_kind == ExitKind::Quit)
+        {
             resume.sync(None, |bytes| {
                 matches!(self.platform.write_terminal_control(bytes), Ok(true))
             });

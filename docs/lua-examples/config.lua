@@ -131,8 +131,8 @@ smelt.settings.web_fetch_renderer_command = ""
 -- Root directory for managed git worktrees. Relative paths are resolved inside the git root and contain worktrees directly; absolute paths are external roots and get a per-repository bucket. Supports leading `~`, `$VAR`, and `${VAR}` expansion; relative roots may not escape the repo.
 smelt.settings.worktree_root = ".worktrees"
 
--- Autoupgrade behavior. `"off"` skips checks; `"notify"` announces updates for `/upgrade`; `"auto"` installs stable releases in the background, and the next launch uses them. Source builds, the unstable channel, and unwritable install directories only notify.
--- possible values: off, notify, auto
+-- Autoupgrade behavior. `"off"` skips checks; `"notify"` announces updates for `/upgrade`; `"install"` installs stable releases in the background, and the next launch uses them; `"auto"` also restarts idle sessions into any newly installed version, resuming them. Source builds, the unstable channel, and unwritable install directories only notify.
+-- possible values: off, notify, install, auto
 smelt.settings.autoupgrade = "auto"
 
 -- Release channel that autoupgrade, `/upgrade`, and `smelt upgrade` without `--channel` use: `"stable"` (published GitHub releases) or `"unstable"` (`main` HEAD). Project config cannot change it.
