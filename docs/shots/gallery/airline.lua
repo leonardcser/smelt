@@ -53,7 +53,5 @@ smelt.statusline:add("airline", function()
     }, true),
   }
 end)
-for _, name in ipairs({ "work_state", "model", "tokens_used" }) do
-  smelt.signal.subscribe(name, function() smelt.statusline:invalidate() end)
-end
+smelt.signal.subscribe({ "work_state", "model", "tokens_used" }, function() smelt.statusline:invalidate() end)
 smelt.events.on("tool_end", refresh)

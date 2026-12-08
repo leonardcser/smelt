@@ -54,10 +54,10 @@ Publish `value` for signal `name`.
 ## `smelt.signal.subscribe`
 
 ```lua
-fun(name: smelt.signal.Name, handler: fun(arg1: any, arg2: any)): smelt.Reg
+fun(name: smelt.signal.Name|smelt.signal.Name[], handler: fun(arg1: any, arg2: any, arg3: string)): smelt.Reg
 ```
 
 Types: [`smelt.signal.Name`](types.md#smeltsignalname), [`smelt.Reg`](types.md#smeltreg)
 
-Register `handler(value, previous)` for signal `name`. Returns a `Reg` whose `:remove()` drops the subscription.
+Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `subscribe({ "model", "agent_mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
 

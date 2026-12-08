@@ -8,7 +8,7 @@
 //! belongs to `smelt.events` and is rejected here.
 
 use crate::lua::doc::{record_alias, Tier};
-use crate::lua::lua_type::{LuaAliasDecl, LuaCallback, LuaType, LuaTypeTuple};
+use crate::lua::lua_type::{LuaAliasDecl, LuaCallback, LuaType, LuaTypeTuple, OneOrMany};
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
 use crate::lua::LuaHandle;
@@ -65,6 +65,9 @@ impl std::ops::Deref for LuaSignalName {
     }
 }
 
+/// `handler(value, previous, name)` for a state signal.
+type SignalHandler = LuaCallback<(mlua::Value, mlua::Value, String), ()>;
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     use crate::signals::{LuaSignalValue, SubscriberKind};
     use std::rc::Rc;
@@ -101,21 +104,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "subscribe",
-            "Register `handler(value, previous)` for signal `name`. Returns a `Reg` whose `:remove()` drops the subscription.",
+            "Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `subscribe({ \"model\", \"agent_mode\" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.",
             &["name", "handler"],
             move |lua,
-                  (name, handler): (
-                LuaSignalName,
-                LuaCallback<(mlua::Value, mlua::Value), ()>,
-            )|
+                  (names, handler): (OneOrMany<LuaSignalName>, SignalHandler)|
                   -> LuaResult<LuaReg> {
-                require_declared_state(&name.0)?;
-                signal_subscribe(
-                    lua,
-                    name.0,
-                    handler.into_inner(),
-                    shared.generation_id(),
-                )
+                for name in &names.0 {
+                    require_declared_state(name)?;
+                }
+                let handle = LuaHandle::from_func(lua, handler.into_inner())?;
+                let names = names.0.into_iter().map(|name| name.0).collect();
+                Ok(LuaReg::new(subscription(names, handle, shared.generation_id())))
             },
         )?;
     }
@@ -130,7 +129,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             move |lua, (name, handler): (LuaSignalName, LuaCallback<(mlua::Value, mlua::Value), ()>)| {
                 require_declared_state(&name.0)?;
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                Ok(LuaReg::unscoped(signal_subscription(name.0, handle, shared.generation_id())))
+                Ok(LuaReg::unscoped(subscription(vec![name.0], handle, shared.generation_id())))
             },
         )?;
     }
@@ -194,37 +193,34 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     Ok(())
 }
 
-pub(super) fn subscribe_lua_signal(name: String, handle: LuaHandle, generation: u64) -> LuaReg {
-    LuaReg::new(signal_subscription(name, handle, generation))
-}
-
-fn signal_subscription(name: String, handle: LuaHandle, generation: u64) -> impl FnOnce() -> bool {
-    let sub_id = crate::host::try_with_core(|core| {
-        core.signals.subscribe_kind_for_generation(
-            &name,
-            crate::signals::SubscriberKind::Lua(std::rc::Rc::new(handle)),
-            generation,
-        )
-    })
-    .flatten();
+/// Subscribe one handler to every name in `names`; the returned undo drops
+/// every subscription.
+pub(super) fn subscription(
+    names: Vec<String>,
+    handle: LuaHandle,
+    generation: u64,
+) -> impl FnOnce() -> bool {
+    let handle = std::rc::Rc::new(handle);
+    let subscribed: Vec<(String, u64)> = names
+        .into_iter()
+        .filter_map(|name| {
+            let id = crate::host::try_with_core(|core| {
+                core.signals.subscribe_kind_for_generation(
+                    &name,
+                    crate::signals::SubscriberKind::Lua(std::rc::Rc::clone(&handle)),
+                    generation,
+                )
+            })
+            .flatten()?;
+            Some((name, id))
+        })
+        .collect();
     move || {
-        sub_id.is_some_and(|sub_id| {
-            crate::host::try_with_core(|core| core.signals.unsubscribe(&name, sub_id))
-                .unwrap_or(false)
+        subscribed.iter().fold(false, |removed, (name, id)| {
+            crate::host::try_with_core(|core| core.signals.unsubscribe(name, *id)).unwrap_or(false)
+                | removed
         })
     }
-}
-
-pub(super) fn subscribe_lua_event(name: String, handle: LuaHandle, generation: u64) -> LuaReg {
-    crate::host::try_with_core(|core| {
-        core.signals.declare_if_missing_for_generation(
-            name.clone(),
-            crate::signals::SignalKind::Event,
-            crate::signals::EventStub,
-            generation,
-        );
-    });
-    subscribe_lua_signal(name, handle, generation)
 }
 
 fn kind_mismatch(name: &str, expected: SignalKind) -> LuaError {
@@ -278,14 +274,4 @@ fn signal_set(lua: &Lua, name: &str, value: mlua::Value, generation: u64) -> Lua
         }
     });
     Ok(())
-}
-
-fn signal_subscribe(
-    lua: &Lua,
-    name: String,
-    handler: mlua::Function,
-    generation: u64,
-) -> LuaResult<LuaReg> {
-    let handle = LuaHandle::from_func(lua, handler)?;
-    Ok(subscribe_lua_signal(name, handle, generation))
 }

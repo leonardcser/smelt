@@ -34,10 +34,10 @@ Declare an event named `event`. An existing event is left unchanged. `smelt.even
 ## `smelt.events.on`
 
 ```lua
-fun(event: smelt.events.Name, handler: fun(value: any)): smelt.Reg
+fun(event: smelt.events.Name|smelt.events.Name[], handler: fun(arg1: any, arg2: string)): smelt.Reg
 ```
 
 Types: [`smelt.events.Name`](types.md#smelteventsname), [`smelt.Reg`](types.md#smeltreg)
 
-Register `handler(payload)` for the event named `event`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` unsubscribes.
+Register `handler(payload, event)` for the event named `event`, or for each event in a list of names: `on({ "turn_start", "turn_end" }, handler)`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` drops every subscription.
 

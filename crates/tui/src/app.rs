@@ -2749,8 +2749,7 @@ impl TuiApp {
             let prev = fire
                 .prev
                 .as_deref()
-                .map(|prev| self.core.signals.project_to_lua(prev, lua))
-                .unwrap_or(mlua::Value::Nil);
+                .map(|prev| self.core.signals.project_to_lua(prev, lua));
             let smelt_core::signals::SubscriberKind::Lua(handle) = &callback.kind;
             let Ok(func) = lua.registry_value::<mlua::Function>(&handle.key) else {
                 continue;
@@ -2759,10 +2758,13 @@ impl TuiApp {
             let lua = self.lua.execution();
             crate::lua::scope_app(self, move || {
                 let _perf = smelt_perf::perf::begin("lua:cell_cb");
-                let result = if is_glob {
-                    func.call::<()>((fire.name.clone(), value, prev))
-                } else {
-                    func.call::<()>((value, prev))
+                // State handlers get `(value, previous, name)`, event handlers
+                // `(payload, name)`, glob handlers `(name, value, previous)`.
+                let name = fire.name.clone();
+                let result = match prev {
+                    _ if is_glob => func.call::<()>((name, value, prev)),
+                    Some(prev) => func.call::<()>((value, prev, name)),
+                    None => func.call::<()>((value, name)),
                 };
                 if let Err(error) = result {
                     lua.record_error(format!("cell `{}`: {error}", fire.name));

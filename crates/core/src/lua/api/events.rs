@@ -4,7 +4,7 @@
 //! here.
 
 use crate::lua::doc::{record_alias, Tier};
-use crate::lua::lua_type::{LuaAliasDecl, LuaCallback, LuaType, LuaTypeTuple};
+use crate::lua::lua_type::{LuaAliasDecl, LuaCallback, LuaType, LuaTypeTuple, OneOrMany};
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
 use crate::lua::LuaHandle;
@@ -110,23 +110,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "on",
-            "Register `handler(payload)` for the event named `event`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` unsubscribes.",
+            "Register `handler(payload, event)` for the event named `event`, or for each event in a list of names: `on({ \"turn_start\", \"turn_end\" }, handler)`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` drops every subscription.",
             &["event", "handler"],
             move |lua,
-                  (event, handler): (LuaEventName, LuaCallback<mlua::Value, ()>)|
+                  (events, handler): (
+                OneOrMany<LuaEventName>,
+                LuaCallback<(mlua::Value, String), ()>,
+            )|
                   -> LuaResult<LuaReg> {
-                super::signal::require_kind(&event.0, SignalKind::Event)?;
-                let handler = handler.into_inner();
-                let wrapper = lua.create_function(move |_, args: mlua::MultiValue| {
-                    let payload = args.into_iter().next().unwrap_or(mlua::Value::Nil);
-                    handler.call::<()>(payload)
-                })?;
-                let handle = LuaHandle::from_func(lua, wrapper)?;
-                Ok(super::signal::subscribe_lua_event(
-                    event.0,
-                    handle,
-                    shared.generation_id(),
-                ))
+                for event in &events.0 {
+                    super::signal::require_kind(&event.0, SignalKind::Event)?;
+                }
+                let generation = shared.generation_id();
+                let names: Vec<String> = events.0.into_iter().map(|event| event.0).collect();
+                crate::host::try_with_core(|core| {
+                    for name in &names {
+                        core.signals.declare_if_missing_for_generation(
+                            name.clone(),
+                            SignalKind::Event,
+                            crate::signals::EventStub,
+                            generation,
+                        );
+                    }
+                });
+                let handle = LuaHandle::from_func(lua, handler.into_inner())?;
+                Ok(LuaReg::new(super::signal::subscription(names, handle, generation)))
             },
         )?;
     }

@@ -57,6 +57,34 @@ impl<T: LuaType> LuaType for Vec<T> {
     }
 }
 
+/// A parameter that takes one value or a list of them.
+#[derive(Clone, Debug)]
+pub struct OneOrMany<T>(pub Vec<T>);
+
+impl<T: LuaType> LuaType for OneOrMany<T> {
+    fn lua_type() -> String {
+        let one = T::lua_type();
+        format!("{one}|{one}[]")
+    }
+}
+
+impl<T: LuaType> LuaTypeTuple for OneOrMany<T> {
+    const ARITY: usize = 1;
+    fn lua_param_list(param_names: &[&'static str]) -> String {
+        let name = param_names.first().copied().unwrap_or("value");
+        format!("{}: {}", name, <Self as LuaType>::lua_type())
+    }
+}
+
+impl<T: mlua::FromLua> mlua::FromLua for OneOrMany<T> {
+    fn from_lua(value: mlua::Value, lua: &mlua::Lua) -> mlua::Result<Self> {
+        match value {
+            mlua::Value::Table(_) => Ok(Self(mlua::FromLua::from_lua(value, lua)?)),
+            one => Ok(Self(vec![T::from_lua(one, lua)?])),
+        }
+    }
+}
+
 impl<T: LuaType, const N: usize> LuaType for [T; N] {
     #[inline]
     fn lua_type() -> String {

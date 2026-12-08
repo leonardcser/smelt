@@ -18,8 +18,8 @@ events.emit = nil
 ---@type fun(event: smelt.events.Name): nil
 events.new = nil
 
---- Register `handler(payload)` for the event named `event`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` unsubscribes.
----@type fun(event: smelt.events.Name, handler: fun(value: any)): smelt.Reg
+--- Register `handler(payload, event)` for the event named `event`, or for each event in a list of names: `on({ "turn_start", "turn_end" }, handler)`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` drops every subscription.
+---@type fun(event: smelt.events.Name|smelt.events.Name[], handler: fun(arg1: any, arg2: string)): smelt.Reg
 events.on = nil
 
 return events

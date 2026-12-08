@@ -341,18 +341,17 @@ end
 function M.setup()
   if setup_done then return end
   setup_done = true
-  for _, name in ipairs({ "stream_delta", "tool_start" }) do
-    subscriptions[#subscriptions + 1] = smelt.events.on(name, note_output)
-  end
+  subscriptions[#subscriptions + 1] = smelt.events.on({ "stream_delta", "tool_start" }, note_output)
   subscriptions[#subscriptions + 1] = smelt.events.on("turn_end", function(ev)
     if ev.error_kind ~= "quota" and ev.error_kind ~= "rate_limited" then
       retry_state.recovery = nil
     end
     M.refresh()
   end)
-  for _, name in ipairs({ "work_continuation_token", "work_pause_kind", "settings_auto_continue", "session_epoch" }) do
-    subscriptions[#subscriptions + 1] = smelt.signal.subscribe(name, M.refresh)
-  end
+  subscriptions[#subscriptions + 1] = smelt.signal.subscribe(
+    { "work_continuation_token", "work_pause_kind", "settings_auto_continue", "session_epoch" },
+    M.refresh
+  )
   subscriptions[#subscriptions + 1] = smelt.lifecycle.on_ready(M.refresh)
 end
 

@@ -1738,6 +1738,44 @@ fn events_deliver_payload_to_handlers() {
 }
 
 #[test]
+fn signal_and_event_lists_share_one_handler_and_reg() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r#"
+        _G.seen = {}
+        smelt.signal.new("plugin:a", 0)
+        smelt.signal.new("plugin:b", 0)
+        local signals = smelt.signal.subscribe({ "plugin:a", "plugin:b" }, function(value, _, name)
+            table.insert(_G.seen, name .. "=" .. value)
+        end)
+        local events = smelt.events.on({ "plugin:x", "plugin:y" }, function(payload, name)
+            table.insert(_G.seen, name .. "=" .. payload)
+        end)
+        smelt.signal.set("plugin:a", 1)
+        smelt.signal.set("plugin:b", 2)
+        smelt.events.emit("plugin:x", 3)
+        smelt.events.emit("plugin:y", 4)
+        _G.remove_all = function()
+            signals:remove()
+            events:remove()
+            smelt.signal.set("plugin:a", 5)
+            smelt.events.emit("plugin:x", 6)
+        end
+        "#
+    ));
+    app.drain_signals_pending();
+    assert!(app.run_lua("remove_all()"));
+    app.drain_signals_pending();
+
+    let seen: Vec<String> = app.eval_lua("return seen").expect("seen");
+    assert_eq!(
+        seen,
+        ["plugin:a=1", "plugin:b=2", "plugin:x=3", "plugin:y=4"]
+    );
+}
+
+#[test]
 fn signal_and_events_apis_reject_misuse() {
     let mut app = TestApp::builder().build();
 
