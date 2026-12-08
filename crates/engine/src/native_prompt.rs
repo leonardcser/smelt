@@ -63,7 +63,9 @@ mod tests {
             ] {
                 assert!(prompt.append.contains(expected));
             }
-            assert!(!prompt.append.contains("Use dedicated tools over bash"));
+            assert!(!prompt
+                .append
+                .contains("edit_file and write_file refuse existing files"));
             assert!(!prompt.append.contains("custom native persona"));
         }
     }

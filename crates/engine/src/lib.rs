@@ -566,8 +566,8 @@ mod tests {
         let out = render_system_prompt(&ctx);
         assert!(out.contains("# Managed worktrees"));
         assert!(out.contains("Never expose, log, or commit secrets."));
-        assert!(out.contains("Run focused checks against the requested behavior"));
-        assert!(out.contains("review the requirements and final artifacts"));
+        assert!(out.contains("Judge the work done against the requested behavior"));
+        assert!(out.contains("Report what you verified and any remaining uncertainty"));
         assert!(out.contains("MARK-EXTRA-7384"));
     }
 

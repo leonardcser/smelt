@@ -142,7 +142,7 @@ smelt.agent.add_system_prompt("fixture plugin guidance")
     .unwrap();
     assert!(append.contains("fixture plugin guidance"));
     assert!(append.contains("Do not create a pull request, push a branch"));
-    assert!(!append.contains("Use dedicated tools over bash"));
+    assert!(!append.contains("edit_file and write_file refuse existing files"));
 }
 
 #[test]
