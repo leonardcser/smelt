@@ -466,6 +466,23 @@
 ---@field subject string First line of the message.
 ---@field message string Full raw message.
 
+--- A configured Git remote.
+--- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+---@class smelt.git.Remote
+---@field name string Remote name, such as `origin`.
+---@field url string Fetch URL.
+---@field web_url? string Browser URL `https://host/owner/repo` derived from `url`; nil for local paths.
+
+--- Facts about the repository that contains a directory, from `git.repo`.
+--- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+---@class smelt.git.Repo
+---@field root string Absolute path of the worktree root.
+---@field branch? string Checked-out branch; nil when `HEAD` is detached.
+---@field upstream? smelt.git.Upstream The branch's upstream; nil when it has none.
+---@field remote? string The branch's remote: its upstream's remote, else `remote.pushDefault`, else `origin`, else the only remote. Nil when several remotes leave it ambiguous.
+---@field default_branch? string The `HEAD` branch of `remote`, else a local `main` or `master`.
+---@field remotes smelt.git.Remote[] Every remote, in `git remote` order.
+
 --- A `smelt.git.diff` result. Branch fields are present only for working snapshots.
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Snapshot
@@ -477,6 +494,14 @@
 ---@field ahead? integer Commits on `HEAD` but not on the upstream.
 ---@field behind? integer Commits on the upstream but not on `HEAD`.
 ---@field operation? string Rebase, merge, cherry-pick, revert or bisect in progress.
+
+--- The upstream branch a local branch tracks.
+--- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+---@class smelt.git.Upstream
+---@field name string Short name such as `origin/main`.
+---@field remote? string Remote name; nil when the upstream is a local branch.
+---@field branch string Branch name on the remote, such as `main`.
+---@field gone boolean The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote.
 
 --- Single-line input handle returned by `smelt.input.new(opts)`.
 --- Classification: Supported - Primary alpha facade for user config and plugins.

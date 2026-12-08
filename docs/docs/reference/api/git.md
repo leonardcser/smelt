@@ -1,6 +1,6 @@
 ---
 title: "smelt.git: Lua API reference"
-description: "Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. Lua API reference for smelt.git in smelt, the Lua-scriptable terminal coding agent."
+description: "Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. Lua API reference for smelt.git in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.git`
@@ -11,7 +11,7 @@ description: "Asynchronous Git history, read-only revision comparisons, explicit
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.
+Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.
 
 ## `smelt.git.diff`
 
@@ -110,6 +110,19 @@ change in one `git apply`, which fails without changes when the index
 moved on. New, deleted, renamed, binary and unmerged files change only as
 a whole. Returns like `smelt.git.index`; nil, error when the rows select
 no change.
+
+## `smelt.git.repo`
+
+```lua
+fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
+```
+
+Types: [`smelt.git.Repo`](types.md#smeltgitrepo)
+
+Read the repository that contains `cwd` (default: the runtime workspace):
+its root, branch, upstream, remotes with browser URLs, and default branch.
+Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
+runs. Returns `nil, err` outside a Git repository.
 
 ## `smelt.git.stats`
 

@@ -272,6 +272,19 @@ function smelt.git.diff(opts)
   return job:take()
 end
 
+--- Read the repository that contains `cwd` (default: the runtime workspace):
+--- its root, branch, upstream, remotes with browser URLs, and default branch.
+--- Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
+--- runs. Returns `nil, err` outside a Git repository.
+---@type fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
+function smelt.git.repo(opts)
+  require_yieldable("smelt.git.repo")
+  local id = smelt.task.alloc()
+  local job = internal.git.__start_repo(id, opts or {})
+  smelt.task.wait(id)
+  return job:take()
+end
+
 --- Load up to 50 commits, including merge commits.
 --- `branch` restricts history to base..HEAD; base defaults to main, then master.
 --- Pass returned `head`, `base_id` as `base`, and an accumulated `skip` for stable pagination.

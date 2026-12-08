@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use smelt_transcript::diff::{Diff, DiffView};
 
+pub mod repo;
 pub mod review;
 
 pub struct DiffSnapshot {

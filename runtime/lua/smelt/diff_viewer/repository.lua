@@ -17,20 +17,12 @@ local function git(cwd, args)
   return result
 end
 
--- Where a branch without an upstream goes: `remote.pushDefault`, else
--- `origin`, else the only remote.
+-- Where a branch without an upstream goes.
 local function push_remote(cwd)
-  local default = git(cwd, { "config", "--get", "remote.pushDefault" })
-  if default then return (default.stdout:gsub("%s+$", "")) end
-  local listed, err = git(cwd, { "remote" })
-  if not listed then return nil, err end
-  local remotes = {}
-  for name in listed.stdout:gmatch("%S+") do
-    if name == "origin" then return name end
-    remotes[#remotes + 1] = name
-  end
-  if #remotes == 1 then return remotes[1] end
-  return nil, #remotes == 0 and "No remote to push to" or "Several remotes: set remote.pushDefault"
+  local repo, err = smelt.git.repo({ cwd = cwd })
+  if not repo then return nil, err end
+  if repo.remote then return repo.remote end
+  return nil, #repo.remotes == 0 and "No remote to push to" or "Several remotes: set remote.pushDefault"
 end
 
 -- A job that runs `git <args>` and says `done` once it succeeds.

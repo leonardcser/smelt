@@ -674,6 +674,33 @@ One commit of a history page or a tracking list.
 | `subject` | `string` | yes | First line of the message. |
 | `message` | `string` | yes | Full raw message. |
 
+### `smelt.git.Remote`
+
+**Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+
+A configured Git remote.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Remote name, such as `origin`. |
+| `url` | `string` | yes | Fetch URL. |
+| `web_url` | `string` |  | Browser URL `https://host/owner/repo` derived from `url`; nil for local paths. |
+
+### `smelt.git.Repo`
+
+**Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+
+Facts about the repository that contains a directory, from `git.repo`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `root` | `string` | yes | Absolute path of the worktree root. |
+| `branch` | `string` |  | Checked-out branch; nil when `HEAD` is detached. |
+| `upstream` | [smelt.git.Upstream](types.md#smeltgitupstream) |  | The branch's upstream; nil when it has none. |
+| `remote` | `string` |  | The branch's remote: its upstream's remote, else `remote.pushDefault`, else `origin`, else the only remote. Nil when several remotes leave it ambiguous. |
+| `default_branch` | `string` |  | The `HEAD` branch of `remote`, else a local `main` or `master`. |
+| `remotes` | [smelt.git.Remote[]](types.md#smeltgitremote) | yes | Every remote, in `git remote` order. |
+
 ### `smelt.git.Snapshot`
 
 **Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
@@ -690,6 +717,19 @@ A `smelt.git.diff` result. Branch fields are present only for working snapshots.
 | `ahead` | `integer` |  | Commits on `HEAD` but not on the upstream. |
 | `behind` | `integer` |  | Commits on the upstream but not on `HEAD`. |
 | `operation` | `string` |  | Rebase, merge, cherry-pick, revert or bisect in progress. |
+
+### `smelt.git.Upstream`
+
+**Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+
+The upstream branch a local branch tracks.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Short name such as `origin/main`. |
+| `remote` | `string` |  | Remote name; nil when the upstream is a local branch. |
+| `branch` | `string` | yes | Branch name on the remote, such as `main`. |
+| `gone` | `boolean` | yes | The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote. |
 
 ### `smelt.input.Input`
 

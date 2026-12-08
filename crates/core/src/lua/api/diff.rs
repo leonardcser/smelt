@@ -225,6 +225,7 @@ impl mlua::UserData for LuaDiff {
 enum GitResult {
     Snapshot(crate::git::DiffSnapshot),
     History(crate::git::review::Page),
+    Repo(crate::git::repo::Repo),
     Stats(std::collections::HashMap<String, crate::git::review::Stats>),
     /// A file change applied.
     Changed,
@@ -261,6 +262,9 @@ impl mlua::UserData for LuaDiffJob {
                                 result.set("more", page.more)?;
                                 result.set("commits", commit_rows(lua, page.commits)?)?;
                                 return Ok((mlua::Value::Table(result), None));
+                            }
+                            GitResult::Repo(repo) => {
+                                return Ok((mlua::Value::Table(repo_table(lua, repo)?), None));
                             }
                             GitResult::Stats(stats) => {
                                 for (id, stats) in stats {
@@ -492,7 +496,107 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             view.set_wake(parse_shared.waker().as_wake());
             Ok(LuaDiff(view, None))
         })?;
-    let git = LuaMod::advanced(lua, smelt, "git", "Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
+    let git = LuaMod::advanced(lua, smelt, "git", "Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
+    record_class(LuaClassDecl {
+        name: "smelt.git.Repo",
+        classification: crate::lua::doc::classification_for_type("smelt.git.Repo"),
+        doc: "Facts about the repository that contains a directory, from `git.repo`.",
+        fields: vec![
+            LuaClassField {
+                name: "root",
+                ty: "string".into(),
+                optional: false,
+                doc: "Absolute path of the worktree root.",
+            },
+            LuaClassField {
+                name: "branch",
+                ty: "string".into(),
+                optional: true,
+                doc: "Checked-out branch; nil when `HEAD` is detached.",
+            },
+            LuaClassField {
+                name: "upstream",
+                ty: "smelt.git.Upstream".into(),
+                optional: true,
+                doc: "The branch's upstream; nil when it has none.",
+            },
+            LuaClassField {
+                name: "remote",
+                ty: "string".into(),
+                optional: true,
+                doc: "The branch's remote: its upstream's remote, else `remote.pushDefault`, else `origin`, else the only remote. Nil when several remotes leave it ambiguous.",
+            },
+            LuaClassField {
+                name: "default_branch",
+                ty: "string".into(),
+                optional: true,
+                doc: "The `HEAD` branch of `remote`, else a local `main` or `master`.",
+            },
+            LuaClassField {
+                name: "remotes",
+                ty: "smelt.git.Remote[]".into(),
+                optional: false,
+                doc: "Every remote, in `git remote` order.",
+            },
+        ],
+    });
+    record_class(LuaClassDecl {
+        name: "smelt.git.Upstream",
+        classification: crate::lua::doc::classification_for_type("smelt.git.Upstream"),
+        doc: "The upstream branch a local branch tracks.",
+        fields: vec![
+            LuaClassField {
+                name: "name",
+                ty: "string".into(),
+                optional: false,
+                doc: "Short name such as `origin/main`.",
+            },
+            LuaClassField {
+                name: "remote",
+                ty: "string".into(),
+                optional: true,
+                doc: "Remote name; nil when the upstream is a local branch.",
+            },
+            LuaClassField {
+                name: "branch",
+                ty: "string".into(),
+                optional: false,
+                doc: "Branch name on the remote, such as `main`.",
+            },
+            LuaClassField {
+                name: "gone",
+                ty: "boolean".into(),
+                optional: false,
+                doc: "The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote.",
+            },
+        ],
+    });
+    record_class(LuaClassDecl {
+        name: "smelt.git.Remote",
+        classification: crate::lua::doc::classification_for_type("smelt.git.Remote"),
+        doc: "A configured Git remote.",
+        fields: vec![
+            LuaClassField {
+                name: "name",
+                ty: "string".into(),
+                optional: false,
+                doc: "Remote name, such as `origin`.",
+            },
+            LuaClassField {
+                name: "url",
+                ty: "string".into(),
+                optional: false,
+                doc: "Fetch URL.",
+            },
+            LuaClassField {
+                name: "web_url",
+                ty: "string".into(),
+                optional: true,
+                doc:
+                    "Browser URL `https://host/owner/repo` derived from `url`; nil for local paths.",
+            },
+        ],
+    });
     record_class(LuaClassDecl {
         name: "smelt.git.Commit",
         classification: crate::lua::doc::classification_for_type("smelt.git.Commit"),
@@ -608,6 +712,27 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let value =
                     crate::git::review::history(cwd, base, branch, head, skip, paths, cancel).await;
                 *output.lock().unwrap() = Some(value.map(GitResult::History));
+                sink.resolve_json(id, serde_json::Value::Null);
+            });
+            Ok(LuaDiffJob(result))
+        },
+    )?;
+    let repo_shared = Arc::clone(shared);
+    git.private_live_only_fn(
+        "__start_repo",
+        &["task_id", "opts"],
+        move |_, (id, opts): (u64, mlua::Table)| -> LuaResult<LuaDiffJob> {
+            let cwd = opts
+                .get::<Option<String>>("cwd")?
+                .map(|path| repo_shared.resolve_project_path(path))
+                .unwrap_or_else(|| repo_shared.evaluation_cwd());
+            let result: DiffResult = Arc::new(Mutex::new(None));
+            let output = result.clone();
+            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
+            let sink = repo_shared.resume_sink();
+            tokio::spawn(async move {
+                let value = crate::git::repo::repo(cwd, cancel).await;
+                *output.lock().unwrap() = Some(value.map(GitResult::Repo));
                 sink.resolve_json(id, serde_json::Value::Null);
             });
             Ok(LuaDiffJob(result))
@@ -735,4 +860,30 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
     Ok(())
+}
+
+fn repo_table(lua: &Lua, repo: crate::git::repo::Repo) -> LuaResult<mlua::Table> {
+    let table = lua.create_table()?;
+    table.set("root", repo.root.to_string_lossy().into_owned())?;
+    table.set("branch", repo.branch)?;
+    if let Some(upstream) = repo.upstream {
+        let row = lua.create_table()?;
+        row.set("name", upstream.name)?;
+        row.set("remote", upstream.remote)?;
+        row.set("branch", upstream.branch)?;
+        row.set("gone", upstream.gone)?;
+        table.set("upstream", row)?;
+    }
+    table.set("remote", repo.remote)?;
+    table.set("default_branch", repo.default_branch)?;
+    let remotes = lua.create_table()?;
+    for (index, remote) in repo.remotes.into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("name", remote.name)?;
+        row.set("url", remote.url)?;
+        row.set("web_url", remote.web_url)?;
+        remotes.set(index + 1, row)?;
+    }
+    table.set("remotes", remotes)?;
+    Ok(table)
 }
