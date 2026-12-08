@@ -669,7 +669,7 @@ fn default_build_path_and_missing_llvm_are_reported_correctly() {
         .unwrap();
     assert!(fixture
         .root()
-        .join("fuzz/target/smelt-fuzz/none/test-host/release/text_ops")
+        .join("fuzz/target/smelt-fuzz/address/test-host/release/text_ops")
         .is_file());
     std::fs::remove_file(
         fixture

@@ -36,7 +36,7 @@ pub(super) struct Options {
     /// Minimize a corpus snapshot before fuzzing
     #[arg(long)]
     cmin: bool,
-    #[arg(long, default_value = "address", value_parser = ["address", "leak", "memory", "thread", "none"])]
+    #[arg(long, default_value = "address", value_parser = super::SANITIZERS)]
     sanitizer: String,
     /// Trailing libFuzzer tuning options; place wrapper options before these
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "-flag=value", value_parser = tuning_flag)]

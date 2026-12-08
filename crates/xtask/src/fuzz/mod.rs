@@ -22,6 +22,8 @@ use std::time::Duration;
 
 pub(super) use crate::repo_root;
 
+const SANITIZERS: [&str; 5] = ["address", "leak", "memory", "thread", "none"];
+
 #[derive(Parser)]
 #[command(
     bin_name = "cargo xtask fuzz",
@@ -45,6 +47,9 @@ enum FuzzCommand {
     Build {
         #[arg(value_parser = parse_target)]
         targets: Vec<String>,
+        /// Sanitizer to build for; matches the `run` default
+        #[arg(long, default_value = "address", value_parser = SANITIZERS)]
+        sanitizer: String,
     },
     /// Initialize shared data for every target
     Prepare,
@@ -78,7 +83,7 @@ fn dispatch(root: PathBuf, cli: Cli) -> Result<()> {
     let project = build::Project::load(root, cli.build_timeout)?;
     let result = (|| match cli.command {
         FuzzCommand::Run(options) => run::run(&project, options),
-        FuzzCommand::Build { targets } => project.build_targets(&targets, "none"),
+        FuzzCommand::Build { targets, sanitizer } => project.build_targets(&targets, &sanitizer),
         FuzzCommand::Verify(options) => {
             prepare(&project)?;
             project.build_targets(&options.targets, "none")?;

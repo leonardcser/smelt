@@ -48,7 +48,13 @@ Build all real fuzz targets without accidentally building helper bins:
 ```sh
 cargo xtask fuzz build
 cargo xtask fuzz build smelt_loop ansi_parser
+cargo xtask fuzz build --sanitizer none
 ```
+
+`build` uses the same `--sanitizer` default as `run` (AddressSanitizer), so build
+first to warm the binaries before launching several `run` campaigns at once.
+Concurrent cold `run` builds share one build lock, and waiting for it counts
+against each build watchdog.
 
 Cargo metadata determines the build root, including `CARGO_TARGET_DIR` and
 `.cargo/config.toml` overrides. Builds live under
