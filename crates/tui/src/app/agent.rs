@@ -2026,7 +2026,13 @@ impl TuiApp {
         let lua = self.lua.execution();
         let mode = self.engine_mode().clone();
         match crate::lua::scope_app(self, || {
-            lua.check_permission(&req.tool_name, &req.args, mode, Some(req.access))
+            lua.check_permission(
+                &req.tool_name,
+                &req.args,
+                mode,
+                Some(req.access),
+                req.native_tool.as_deref(),
+            )
         }) {
             Ok(check) => (check.decision, check.target),
             Err(error) => (Decision::Error(error), None),

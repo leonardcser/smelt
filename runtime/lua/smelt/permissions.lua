@@ -32,8 +32,13 @@ local LEVEL = { read = 1, write = 2, full = 3 }
 ---@field intent smelt.permissions.Intent Whether it reads or writes the path.
 ---@field access smelt.permissions.Access What the call needs for this path.
 
+--- Who runs the tool: smelt itself, an MCP server, or Claude Code natively.
+---@alias smelt.permissions.Origin "smelt"|"mcp"|"claude-code"
+
 ---@class smelt.permissions.Call
----@field tool string Tool name.
+---@field tool string Tool name. A Claude Code call that shares a smelt tool's capability uses that tool's name and arguments.
+---@field origin smelt.permissions.Origin Who runs the tool.
+---@field native_tool? string Claude Code's own name for the tool, such as `"Bash"`; set only when `origin` is `"claude-code"`.
 ---@field args table Tool arguments.
 ---@field access smelt.permissions.Access What the call may change.
 ---@field mode smelt.mode.Mode The active mode.

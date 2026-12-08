@@ -45,6 +45,8 @@ struct CallPath {
 struct Call {
     mode: Mode,
     access: Access,
+    /// An MCP server provides the tool.
+    mcp: bool,
     paths: Vec<CallPath>,
     /// The first declared path a `deny` rule forbids.
     denied: Option<(PathBuf, Intent)>,
@@ -76,14 +78,11 @@ fn call(
         .named_registry_value::<mlua::Table>(&format!("__pt_meta_{tool}"))
         .ok();
     let Some(meta) = meta else {
-        let access = access.unwrap_or_else(|| {
-            crate::host::try_with_core(|core| core.mcp_tool_access(tool))
-                .flatten()
-                .unwrap_or(Access::Full)
-        });
+        let mcp = crate::host::try_with_core(|core| core.mcp_tool_access(tool)).flatten();
         return Ok(Call {
             mode,
-            access,
+            access: access.or(mcp).unwrap_or(Access::Full),
+            mcp: mcp.is_some(),
             paths: Vec::new(),
             denied: None,
             rules,
@@ -139,6 +138,7 @@ fn call(
     Ok(Call {
         mode,
         access,
+        mcp: false,
         paths,
         denied,
         rules,
@@ -147,7 +147,8 @@ fn call(
 
 /// Decide the call of `tool` with `args` in `mode`: run the policy
 /// `smelt.permissions.check` on what the call needs. See [`call`] for
-/// `access`.
+/// `access`. `native_tool` is Claude Code's own name for a call it runs
+/// natively.
 pub(super) fn check(
     lua: &Lua,
     shared: &LuaShared,
@@ -155,6 +156,7 @@ pub(super) fn check(
     args: mlua::Table,
     mode: &protocol::AgentMode,
     access: Option<Access>,
+    native_tool: Option<&str>,
 ) -> LuaResult<PermissionCheck> {
     let call = call(lua, shared, tool, &args, mode, access)?;
     let target = |path: PathBuf, intent: Intent| PermissionTarget {
@@ -186,6 +188,15 @@ pub(super) fn check(
     }
     let table = lua.create_table()?;
     table.set("tool", tool)?;
+    table.set(
+        "origin",
+        match native_tool {
+            Some(_) => "claude-code",
+            None if call.mcp => "mcp",
+            None => "smelt",
+        },
+    )?;
+    table.set("native_tool", native_tool)?;
     table.set("args", args)?;
     table.set("access", call.access.as_str())?;
     table.set("mode", LuaMode(call.mode.clone()))?;

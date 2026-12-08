@@ -23,7 +23,7 @@ pub fn evaluate(
     let access = engine::claude_code_native_access(name);
     let (tool, args) =
         engine::claude_code_checked_as(name, args).unwrap_or_else(|| (name, args.clone()));
-    let (decision, access) = match lua.check_permission(tool, &args, mode, access) {
+    let (decision, access) = match lua.check_permission(tool, &args, mode, access, Some(name)) {
         Ok(check) => (check.decision, check.access),
         Err(error) => (Decision::Error(error), Access::Full),
     };
@@ -155,5 +155,32 @@ mod tests {
             evaluation.metadata.summary.as_plain_text(),
             "$ tail -f log &"
         );
+    }
+
+    #[test]
+    fn policy_sees_the_origin_and_native_name_of_native_calls() {
+        let lua = LuaRuntime::new();
+        lua.lua
+            .load(
+                r#"smelt.tools.register({
+                    name = "bash",
+                    access = "write",
+                    execute = function() return "ok" end,
+                })
+                smelt.permissions.check = function(call)
+                    if call.origin == "claude-code" and call.native_tool == "Bash" and call.tool == "bash" then
+                        return "deny"
+                    end
+                    return "allow"
+                end"#,
+            )
+            .exec()
+            .unwrap();
+        let args = HashMap::from([("command".to_string(), Value::from("ls"))]);
+        let mode = AgentMode::parse("write").unwrap();
+        let native = evaluate(&lua, mode.clone(), "claude-code", "Bash", &args);
+        assert_eq!(native.decision, Decision::Deny);
+        let own = lua.check_permission("bash", &args, mode, None, None);
+        assert_eq!(own.unwrap().decision, Allow);
     }
 }

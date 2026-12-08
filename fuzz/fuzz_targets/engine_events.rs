@@ -516,6 +516,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                     call_id: format!("permission-{request_id}"),
                     tool_name: small_text(name),
                     provider: None,
+                    native_tool: None,
                     args: HashMap::new(),
                     access: protocol::Access::Write,
                     summary: protocol::style::StyledLines::from_plain("permission".to_string()),

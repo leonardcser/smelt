@@ -2006,6 +2006,7 @@ impl Runtime<'_> {
             provider: call
                 .namespaced
                 .then(|| self.payload.model_target.provider.clone()),
+            native_tool: call.native.then(|| gate.tool_name.clone()),
             args: call.args,
             called_at_ms: crate::clock::unix_time_ms(self.config.clock.as_ref()),
             summary: metadata.summary,

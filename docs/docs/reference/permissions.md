@@ -180,9 +180,16 @@ inside another macOS sandbox), commands run unconfined, so every `bash` call is
 ## Customizing the Policy
 
 Every call goes through `smelt.permissions.check(call)`, with
-`call = { tool, args, access, mode, paths }` (`paths`: `{ path, intent,
-access }` for each declared path, with `path` absolute). It returns
-`"allow"`, `"ask"` or `"deny"`.
+`call = { tool, origin, native_tool, args, access, mode, paths }`:
+
+- `origin`: who runs the tool, `"smelt"`, `"mcp"` or `"claude-code"`;
+- `native_tool`: Claude Code's own name for the tool (`"Bash"`), set only for
+  `"claude-code"` calls. A native call that maps to a smelt tool has that
+  tool's `tool` and `args` (`Bash` is `bash`);
+- `paths`: `{ path, intent, access }` for each declared path, with `path`
+  absolute.
+
+It returns `"allow"`, `"ask"` or `"deny"`.
 Calls that touch a `"deny"` path never reach it. The default allows a call
 when its access is within the mode, or the user approved the tool, or every
 path above the mode is beneath an approved directory; otherwise it returns
@@ -193,6 +200,9 @@ local check = smelt.permissions.check
 smelt.permissions.check = function(call)
   if call.tool == "web_fetch" and call.args.url:find("example.com", 1, true) then
     return "deny"
+  end
+  if call.origin == "claude-code" and call.native_tool == "WebSearch" then
+    return "ask"
   end
   return check(call)
 end

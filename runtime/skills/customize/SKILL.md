@@ -475,7 +475,7 @@ Wrap the policy to customize it:
 
 ```lua
 local check = smelt.permissions.check
-smelt.permissions.check = function(call) -- { tool, args, access, mode, paths }
+smelt.permissions.check = function(call) -- { tool, origin, native_tool, args, access, mode, paths }
   if call.tool == "bash" and call.args.command:match("^git status") then return "allow" end
   return check(call)
 end

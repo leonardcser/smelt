@@ -292,7 +292,7 @@ fn permission_policy_resolves_tool_access_per_mode() {
     let check = |tool: &str, args: serde_json::Value, mode: &str| {
         let args: HashMap<String, serde_json::Value> = serde_json::from_value(args).unwrap();
         let mode = protocol::AgentMode::parse(mode).unwrap();
-        let check = rt.check_permission(tool, &args, mode, None).unwrap();
+        let check = rt.check_permission(tool, &args, mode, None, None).unwrap();
         (check.decision, check.access.as_str())
     };
     let inside = serde_json::json!({ "path": format!("{workspace_path}/new/file.txt") });
@@ -365,7 +365,7 @@ fn path_rules_apply_in_every_mode_and_per_mode_layers_override_them() {
             serde_json::json!(format!("{home_path}/{path}")),
         )]);
         let mode = protocol::AgentMode::parse(mode).unwrap();
-        let check = rt.check_permission(tool, &args, mode, None).unwrap();
+        let check = rt.check_permission(tool, &args, mode, None, None).unwrap();
         (check.decision, check.access.as_str())
     };
     use protocol::Decision::{Allow, Ask, Deny};
@@ -426,7 +426,7 @@ fn wrapped_permission_check_overrides_the_default() {
     let args: HashMap<String, serde_json::Value> =
         serde_json::from_value(serde_json::json!({ "secret": true })).unwrap();
     let check = rt
-        .check_permission("reader", &args, protocol::AgentMode::read(), None)
+        .check_permission("reader", &args, protocol::AgentMode::read(), None, None)
         .unwrap();
     assert_eq!(check.decision, protocol::Decision::Deny);
 }

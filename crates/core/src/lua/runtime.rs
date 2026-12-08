@@ -2204,6 +2204,7 @@ impl LuaRuntime {
                 &request.args,
                 request.mode.clone(),
                 None,
+                None,
             ) {
                 Ok(check) => {
                     metadata.access = check.access;
@@ -2217,18 +2218,28 @@ impl LuaRuntime {
 
     /// Run `smelt.permissions.check` for one call in `mode`. Pass `access`
     /// when the caller already knows it: a native tool, or a pending request
-    /// checked again. Call inside a host scope.
+    /// checked again. Pass `native_tool`, Claude Code's own name for the
+    /// tool, for a call Claude Code runs natively. Call inside a host scope.
     pub fn check_permission(
         &self,
         tool_name: &str,
         args: &HashMap<String, serde_json::Value>,
         mode: protocol::AgentMode,
         access: Option<protocol::Access>,
+        native_tool: Option<&str>,
     ) -> Result<PermissionCheck, String> {
         let _perf = smelt_perf::perf::begin("lua:permissions");
         self.args_to_lua_table(args)
             .and_then(|args| {
-                super::permission::check(&self.lua, &self.shared, tool_name, args, &mode, access)
+                super::permission::check(
+                    &self.lua,
+                    &self.shared,
+                    tool_name,
+                    args,
+                    &mode,
+                    access,
+                    native_tool,
+                )
             })
             .map_err(|error| {
                 let message = format!("permission check for `{tool_name}` failed: {error}");

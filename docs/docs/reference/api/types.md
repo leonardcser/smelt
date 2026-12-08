@@ -1151,7 +1151,9 @@ Area for `slice:window`, in cells of the window's text from its top-left.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tool` | `string` | yes | Tool name. |
+| `tool` | `string` | yes | Tool name. A Claude Code call that shares a smelt tool's capability uses that tool's name and arguments. |
+| `origin` | [smelt.permissions.Origin](types.md#smeltpermissionsorigin) | yes | Who runs the tool. |
+| `native_tool` | `string` |  | Claude Code's own name for the tool, such as `"Bash"`; set only when `origin` is `"claude-code"`. |
 | `args` | `table` | yes | Tool arguments. |
 | `access` | [smelt.permissions.Access](types.md#smeltpermissionsaccess) | yes | What the call may change. |
 | `mode` | [smelt.mode.Mode](types.md#smeltmodemode) | yes | The active mode. |
@@ -2098,6 +2100,14 @@ Variants: `"read"` \| `"write"` \| `"full"`
 Whether a call reads or writes a path.
 
 Variants: `"read"` \| `"write"`
+
+### `smelt.permissions.Origin`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Who runs the tool: smelt itself, an MCP server, or Claude Code natively.
+
+Variants: `"smelt"` \| `"mcp"` \| `"claude-code"`
 
 ### `smelt.permissions.Rule`
 

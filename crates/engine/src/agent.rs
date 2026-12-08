@@ -2352,6 +2352,7 @@ impl<'a> Turn<'a> {
                                     call_id: call.tc.id.clone(),
                                     tool_name: call.tc.function.name.clone(),
                                     provider: None,
+                                    native_tool: None,
                                     args: call.args.clone(),
                                     called_at_ms: call.called_at_ms,
                                     summary: metadata.summary,

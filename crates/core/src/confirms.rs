@@ -106,6 +106,7 @@ mod tests {
             call_id: format!("call-{id}"),
             tool_name: "test".into(),
             provider: None,
+            native_tool: None,
             args: Default::default(),
             access: protocol::Access::Full,
             summary: protocol::StyledLines::from_plain("test"),

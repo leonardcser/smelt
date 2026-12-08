@@ -1016,6 +1016,7 @@ fn a_permission_prompt_closes_the_viewer() {
         call_id: "call-7".into(),
         tool_name: "ToolSearch".into(),
         provider: Some("claude-code".into()),
+        native_tool: Some("ToolSearch".into()),
         args: std::collections::HashMap::from([("query".into(), serde_json::json!("x"))]),
         called_at_ms: 0,
         summary: protocol::StyledLines::from_plain("x"),

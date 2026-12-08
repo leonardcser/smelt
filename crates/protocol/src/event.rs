@@ -605,6 +605,9 @@ pub enum EngineEvent {
         tool_name: String,
         /// The provider that runs this tool natively, when it is not smelt's.
         provider: Option<String>,
+        /// The provider's own name for a tool it runs natively, such as
+        /// Claude Code's `Bash`, even when `tool_name` is a smelt tool.
+        native_tool: Option<String>,
         args: HashMap<String, serde_json::Value>,
         called_at_ms: u64,
         /// Styled summary of the pending call - the dialog body header.

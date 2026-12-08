@@ -780,7 +780,9 @@
 
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions.Call
----@field tool string Tool name.
+---@field tool string Tool name. A Claude Code call that shares a smelt tool's capability uses that tool's name and arguments.
+---@field origin smelt.permissions.Origin Who runs the tool.
+---@field native_tool? string Claude Code's own name for the tool, such as `"Bash"`; set only when `origin` is `"claude-code"`.
 ---@field args table Tool arguments.
 ---@field access smelt.permissions.Access What the call may change.
 ---@field mode smelt.mode.Mode The active mode.
@@ -1425,6 +1427,10 @@
 --- Whether a call reads or writes a path.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Intent "read"|"write"
+
+--- Who runs the tool: smelt itself, an MCP server, or Claude Code natively.
+--- Classification: Supported - Primary alpha facade for user config and plugins.
+---@alias smelt.permissions.Origin "smelt"|"mcp"|"claude-code"
 
 --- What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
 --- Classification: Supported - Primary alpha facade for user config and plugins.
