@@ -7,6 +7,14 @@ use protocol::{
 use smelt_transcript::transcript_model::Block;
 
 /// Saves `session` with `records` as its transcript straight to the app's store.
+/// Fill the prompt with the cursor outside its `@` reference, so the file
+/// completer cannot open, even late, and take the Enter that submits it.
+fn set_prompt(app: &mut TestApp, text: &str) {
+    assert!(app.run_lua(&format!(
+        "smelt.prompt.set_text({text:?}); smelt.prompt.cursor(0)"
+    )));
+}
+
 fn commit_session_fixture(
     app: &TestApp,
     session: &smelt_core::session::Session,
@@ -267,8 +275,7 @@ fn file_expansion_accepts_input_before_reading_and_keeps_the_ui_responsive() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.ensure_writer_ready();
     let (input_started, release) = app.tui.conversation.submissions.pause_input();
-    app.type_text("summarize @missing-responsive-fixture.txt");
-    app.press(KeyCode::Esc);
+    set_prompt(&mut app, "summarize @missing-responsive-fixture.txt");
     let started = std::time::Instant::now();
     app.press(KeyCode::Enter);
     assert!(
@@ -328,8 +335,7 @@ fn file_expansion_includes_turn_start_context_changes() {
         "#
     ));
     let (input_started, release) = app.tui.conversation.submissions.pause_input();
-    app.type_text("summarize @missing-context-fixture.txt");
-    app.press(KeyCode::Esc);
+    set_prompt(&mut app, "summarize @missing-context-fixture.txt");
     app.press(KeyCode::Enter);
     input_started.recv_timeout(Duration::from_secs(5)).unwrap();
     release.send(()).unwrap();
@@ -367,8 +373,7 @@ fn history_change_during_file_expansion_cancels_submission_and_keeps_callback_wo
             "#
         ));
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
-        app.type_text("summarize @missing-failure-fixture.txt");
-        app.press(KeyCode::Esc);
+        set_prompt(&mut app, "summarize @missing-failure-fixture.txt");
         app.press(KeyCode::Enter);
         input_started.recv_timeout(Duration::from_secs(5)).unwrap();
         app.tui.push_block(Block::Text {
@@ -418,8 +423,7 @@ fn file_expansion_display_is_not_saved_until_promoted_in_place() {
     let reader = app.tui.core.sessions.reader(&id).unwrap();
     let baseline = reader.head().unwrap();
     let (input_started, release) = app.tui.conversation.submissions.pause_input();
-    app.type_text("summarize @fixture.txt");
-    app.press(KeyCode::Esc);
+    set_prompt(&mut app, "summarize @fixture.txt");
     app.press(KeyCode::Enter);
     input_started.recv_timeout(Duration::from_secs(5)).unwrap();
     let block_id = app
@@ -496,8 +500,7 @@ fn file_expansion_cancellation_and_force_ignore_stale_results() {
             .build();
         app.ensure_writer_ready();
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
-        app.type_text("summarize @old.txt");
-        app.press(KeyCode::Esc);
+        set_prompt(&mut app, "summarize @old.txt");
         app.press(KeyCode::Enter);
         input_started.recv_timeout(Duration::from_secs(5)).unwrap();
         if force {
