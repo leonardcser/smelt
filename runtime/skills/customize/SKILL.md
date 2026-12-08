@@ -711,7 +711,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.bar` - Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - `smelt.buf` - Buffer handle constructor.
 - `smelt.config` - Resolved application configuration introspection.
-- `smelt.confirm` - Confirm dialog primitives - preview dispatch, back-tab cycling, and choice resolution.
+- `smelt.confirm` - Confirm dialog primitives - preview dispatch and choice resolution.
 - `smelt.dialog` - Root-docked modal dialog primitives.
 - `smelt.history` - Prompt history entries and search.
 - `smelt.input` - Single-line input handle constructor.

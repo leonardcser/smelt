@@ -333,7 +333,7 @@ Tool approval dialog. Extends `dialog`.
 
 | Key | Mode | Action | Description |
 | --- | ---- | ------ | ----------- |
-| `shift+tab` | all | `cycle_mode` | Switch to the next agent mode and approve if it allows the call |
+| `shift+tab` | all | `cycle_mode` | Switch to the next agent mode and, once it settles, approve the calls it allows |
 
 ### `debug_panel`
 

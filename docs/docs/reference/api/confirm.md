@@ -1,6 +1,6 @@
 ---
 title: "smelt.confirm: Lua API reference"
-description: "Confirm dialog primitives - preview dispatch, back-tab cycling, and choice resolution. Lua API reference for smelt.confirm in smelt, the Lua-scriptable terminal coding agent."
+description: "Confirm dialog primitives - preview dispatch and choice resolution. Lua API reference for smelt.confirm in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.confirm`
@@ -9,7 +9,7 @@ description: "Confirm dialog primitives - preview dispatch, back-tab cycling, an
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Confirm dialog primitives - preview dispatch, back-tab cycling, and choice resolution. UiHost-only.
+Confirm dialog primitives - preview dispatch and choice resolution. UiHost-only.
 
 ## `smelt.confirm.open`
 

@@ -6,7 +6,7 @@ local label_value = smelt.label_value or require("smelt.label_value")
 smelt.keymap.scope("confirm", {
   desc = "Tool approval dialog",
   extends = "dialog",
-  actions = { cycle_mode = "Switch to the next agent mode and approve if it allows the call" },
+  actions = { cycle_mode = "Switch to the next agent mode and, once it settles, approve the calls it allows" },
   keys = { { "", "<S-Tab>", "cycle_mode" } },
 })
 
@@ -223,12 +223,7 @@ function smelt.confirm.open(handle_id)
     focus = options_leaf,
     scope = "confirm",
     actions = {
-      cycle_mode = function(ctx)
-        if __smelt_internal.confirm.__back_tab(handle_id) then
-          resolved = true
-          ctx.close()
-        end
-      end,
+      cycle_mode = function() smelt.mode.cycle() end,
     },
     on_dismiss = function(ctx)
       close_with(2, nil) -- "no" is always option 2

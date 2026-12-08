@@ -799,6 +799,7 @@ impl TuiApp {
             ModeNotePolicy::Suppress => {
                 self.forget_mode_sync();
                 self.core.engine.send(UiCommand::SetMode { mode });
+                self.recheck_open_confirms();
             }
         }
         if record {

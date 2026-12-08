@@ -62,6 +62,7 @@ impl TestApp {
             }
             self.tui.pump_lua();
             self.tui.drain_idle_work();
+            self.tui.drain_signals_pending();
         }
         self.drain_cmd();
         let (a1, b1) = smelt_perf::alloc::thread_snapshot();

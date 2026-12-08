@@ -68,7 +68,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.bar`](bar.md) (UI only): Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - [`smelt.buf`](buf.md) (UI only): Buffer handle constructor. Advanced.
 - [`smelt.clipboard`](clipboard.md): Read and write the system clipboard.
-- [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch, back-tab cycling, and choice resolution. 1 advanced function(s).
+- [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch and choice resolution. 1 advanced function(s).
 - [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialog primitives.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
 - [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display. Advanced.

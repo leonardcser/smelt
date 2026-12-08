@@ -1577,6 +1577,13 @@ fn install_confirm_test_permissions(app: &mut TestApp) {
     .expect("install confirm test policy");
 }
 
+/// Lets a mode choice made during the turn settle and reach the engine.
+fn settle_runtime_sync(app: &mut TestApp) {
+    app.feed_one(SourceEvent::Tick(
+        crate::app::runtime_sync::SETTLE.as_millis() as u64,
+    ));
+}
+
 fn permission_decisions(cmds: Vec<protocol::UiCommand>) -> Vec<(u64, bool)> {
     cmds.into_iter()
         .filter_map(|cmd| match cmd {
@@ -1695,11 +1702,11 @@ fn native_monitor_block_keeps_its_name_and_shows_the_bash_summary() {
 }
 
 #[test]
-fn request_permission_auto_allows_when_applied_turn_mode_allows() {
+fn request_permission_auto_allows_when_engine_mode_allows() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);
+    app.set_mode(protocol::AgentMode::parse("write").unwrap());
     app.start_turn(1);
-    app.set_applied_mode(protocol::AgentMode::parse("write").unwrap());
 
     let mut pending = Vec::new();
     let ctrl = dispatch_confirm_request(&mut app, confirm_req(10), &mut pending);
@@ -1713,11 +1720,11 @@ fn request_permission_auto_allows_when_applied_turn_mode_allows() {
 }
 
 #[test]
-fn request_permission_auto_denies_when_applied_turn_mode_denies() {
+fn request_permission_auto_denies_when_engine_mode_denies() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);
+    app.set_mode(protocol::AgentMode::parse("deny").unwrap());
     app.start_turn(1);
-    app.set_applied_mode(protocol::AgentMode::parse("deny").unwrap());
 
     let mut pending = vec![crate::app::PendingTool {
         invocation_id: protocol::InvocationId::new(11),
@@ -1956,7 +1963,7 @@ fn lua_tool_paths_set_the_access_the_dialog_rechecks() {
     let handle_id = app
         .first_pending_confirm()
         .expect("permission dialog opens");
-    assert!(!app.resolve_open_confirm_for_current_mode(handle_id));
+    assert!(!app.recheck_open_confirm(handle_id));
 }
 
 #[test]
@@ -2089,7 +2096,7 @@ fn open_confirm_recheck_keeps_dialog_when_mode_still_asks() {
     }
 
     let handle_id = app.first_pending_confirm().unwrap();
-    assert!(!app.resolve_open_confirm_for_current_mode(handle_id));
+    assert!(!app.recheck_open_confirm(handle_id));
     assert_eq!(app.pending_confirm_count(), 1);
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 }
@@ -2318,7 +2325,7 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
 }
 
 #[test]
-fn shift_tab_on_open_confirm_waits_for_turn_mode_boundary_before_allowing() {
+fn shift_tab_on_open_confirm_approves_parallel_calls_once_mode_settles() {
     let mut app = TestApp::builder()
         .with_mode_cycle(vec![
             protocol::AgentMode::read(),
@@ -2328,33 +2335,55 @@ fn shift_tab_on_open_confirm_waits_for_turn_mode_boundary_before_allowing() {
     install_confirm_test_permissions(&mut app);
     app.start_turn(1);
 
-    {
-        let mut pending = Vec::new();
-        let ctrl = dispatch_confirm_request(&mut app, confirm_req(13), &mut pending);
+    let mut pending = Vec::new();
+    for req in [confirm_req(13), confirm_req(14)] {
+        let ctrl = dispatch_confirm_request(&mut app, req, &mut pending);
         assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     }
-    assert_eq!(app.pending_confirm_count(), 1);
-    app.clear_actions();
+    assert_eq!(app.pending_confirm_count(), 2);
+    let _ = app.drain_engine_sends();
 
     app.press_mod(KeyCode::BackTab, KeyModifiers::SHIFT);
 
-    assert_eq!(app.pending_confirm_count(), 1);
     assert_eq!(app.core_probe().config.mode.as_str(), "write");
-    assert!(app.mode_pending());
-    assert!(actions_permission_decisions(app.actions()).is_empty());
+    assert_eq!(app.pending_confirm_count(), 2);
+    assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 
-    app.sync_agent_mode_applied();
-    let handle_id = app.first_pending_confirm().unwrap();
-    assert!(app.resolve_open_confirm_for_current_mode(handle_id));
+    settle_runtime_sync(&mut app);
+
+    assert_eq!(app.pending_confirm_count(), 0);
+    assert!(app.state().active_modal.is_none());
+    let mut decisions = permission_decisions(app.drain_engine_sends());
+    decisions.sort_unstable();
+    assert_eq!(decisions, vec![(13, true), (14, true)]);
+}
+
+#[test]
+fn native_mode_change_approves_open_confirm_it_allows() {
+    let mut app = TestApp::builder().build();
+    install_confirm_test_permissions(&mut app);
+    app.start_turn(1);
+
+    {
+        let mut pending = Vec::new();
+        dispatch_confirm_request(&mut app, confirm_req(15), &mut pending);
+    }
+    let _ = app.drain_engine_sends();
+
+    app.feed_one(SourceEvent::engine(EngineEvent::NativeModeChanged {
+        turn_id: 1,
+        mode: protocol::AgentMode::parse("write").unwrap(),
+    }));
+
     assert_eq!(app.pending_confirm_count(), 0);
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
-        vec![(13, true)]
+        vec![(15, true)]
     );
 }
 
 #[test]
-fn open_confirm_recheck_auto_denies_without_stopping_turn() {
+fn settled_mode_switch_auto_denies_open_confirm_without_stopping_turn() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);
     app.start_turn(1);
@@ -2364,11 +2393,12 @@ fn open_confirm_recheck_auto_denies_without_stopping_turn() {
         let ctrl = dispatch_confirm_request(&mut app, confirm_req(14), &mut pending);
         assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     }
+    let _ = app.drain_engine_sends();
 
-    let handle_id = app.first_pending_confirm().unwrap();
-    app.set_applied_mode(protocol::AgentMode::parse("deny").unwrap());
+    app.set_mode(protocol::AgentMode::parse("deny").unwrap());
+    assert_eq!(app.pending_confirm_count(), 1);
+    settle_runtime_sync(&mut app);
 
-    assert!(app.resolve_open_confirm_for_current_mode(handle_id));
     assert_eq!(app.pending_confirm_count(), 0);
     assert!(app.agent_running());
     assert_eq!(

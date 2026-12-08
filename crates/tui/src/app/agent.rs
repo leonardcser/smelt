@@ -1967,9 +1967,7 @@ impl TuiApp {
                 self.set_active_status(invocation_id, ToolStatus::Pending);
                 self.send_permission_decision(request_id, true, message);
                 if matches!(choice, ConfirmChoice::Session | ConfirmChoice::SessionPath) {
-                    for handle_id in self.core.confirms.handles() {
-                        self.resolve_open_confirm_for_current_mode(handle_id);
-                    }
+                    self.recheck_open_confirms();
                 }
                 false
             }
@@ -2026,7 +2024,7 @@ impl TuiApp {
         req: &ConfirmRequest,
     ) -> (Decision, Option<smelt_core::lua::PermissionTarget>) {
         let lua = self.lua.execution();
-        let mode = self.conversation.applied_mode().clone();
+        let mode = self.engine_mode().clone();
         match crate::lua::scope_app(self, || {
             lua.check_permission(&req.tool_name, &req.args, mode, Some(req.access))
         }) {
@@ -2068,7 +2066,15 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn resolve_open_confirm_for_current_mode(&mut self, handle_id: u64) -> bool {
+    /// Run the permission policy again on every open confirm, resolving the
+    /// ones it now allows or denies.
+    pub(crate) fn recheck_open_confirms(&mut self) {
+        for handle_id in self.core.confirms.handles() {
+            self.recheck_open_confirm(handle_id);
+        }
+    }
+
+    pub(crate) fn recheck_open_confirm(&mut self, handle_id: u64) -> bool {
         let Some(req) = self
             .core
             .confirms

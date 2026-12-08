@@ -616,14 +616,6 @@ pub(crate) struct AgentLuaHost<'a> {
 }
 
 impl AgentLuaHost<'_> {
-    pub(crate) fn confirm_exists(&self, handle_id: u64) -> bool {
-        self.app.core.confirms.get(handle_id).is_some()
-    }
-
-    pub(crate) fn resolve_open_confirm_for_current_mode(&mut self, handle_id: u64) -> bool {
-        self.app.resolve_open_confirm_for_current_mode(handle_id)
-    }
-
     pub(crate) fn confirm_preview_request(
         &self,
         handle_id: u64,

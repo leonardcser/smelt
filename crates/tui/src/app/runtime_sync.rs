@@ -4,7 +4,8 @@
 //! when requests are short. The app shows a choice at once but tells the engine
 //! only once the user stops switching for [`SETTLE`], so a quick run of
 //! switches reaches the agent as one change. A turn that ends first takes the
-//! settled choice with it.
+//! settled choice with it. Calls waiting for approval follow the mode the
+//! engine has, so a settled switch to a mode that allows them approves them.
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,14 @@ impl TuiApp {
         self.runtime_sync.mode = None;
     }
 
+    /// The mode the engine checks tool calls against.
+    pub(crate) fn engine_mode(&self) -> &AgentMode {
+        self.runtime_sync
+            .mode
+            .as_ref()
+            .unwrap_or(&self.core.config.mode)
+    }
+
     fn schedule_runtime_sync(&mut self) {
         if self.agent_is_running() {
             self.runtime_sync.due = Some(self.core.clock.instant_now() + SETTLE);
@@ -49,13 +58,14 @@ impl TuiApp {
         }
     }
 
-    /// Sends the choices still waiting, settled or not.
-    pub(crate) fn flush_runtime_sync(&mut self) {
+    /// Sends the choices still waiting, settled or not. Returns whether the
+    /// engine's mode changed.
+    pub(crate) fn flush_runtime_sync(&mut self) -> bool {
         let sync = std::mem::take(&mut self.runtime_sync);
-        if sync
+        let mode_changed = sync
             .mode
-            .is_some_and(|previous| previous != self.core.config.mode)
-        {
+            .is_some_and(|previous| previous != self.core.config.mode);
+        if mode_changed {
             let mode = self.core.config.mode.clone();
             self.core
                 .engine
@@ -77,9 +87,11 @@ impl TuiApp {
                 effort: self.core.config.reasoning_effort.clone(),
             });
         }
+        mode_changed
     }
 
-    /// Sends the choices that settled, or that outlived their turn.
+    /// Sends the choices that settled, or that outlived their turn. Calls
+    /// waiting for approval then follow the settled mode.
     pub(crate) fn flush_settled_runtime_sync(&mut self) -> bool {
         let Some(due) = self.runtime_sync.due else {
             return false;
@@ -87,7 +99,9 @@ impl TuiApp {
         if self.agent_is_running() && due > self.core.clock.instant_now() {
             return false;
         }
-        self.flush_runtime_sync();
+        if self.flush_runtime_sync() {
+            self.recheck_open_confirms();
+        }
         true
     }
 

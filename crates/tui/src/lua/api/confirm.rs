@@ -10,8 +10,6 @@
 //! once via `smelt.signal.get("confirm_requested")` instead of polling
 //! Rust by handle. Rust exposes:
 //!
-//! - `__back_tab` - toggles app mode + resolves when the new mode
-//!   covers or blocks this request.
 //! - `__render_preview` - dispatches to the tool's `preview` callback.
 //! - `__resolve` - final pick, removes the registry entry.
 //!
@@ -37,32 +35,8 @@ pub(super) fn register(
         lua,
         smelt,
         "confirm",
-        "Confirm dialog primitives - preview dispatch, back-tab cycling, and choice resolution. UiHost-only.",
+        "Confirm dialog primitives - preview dispatch and choice resolution. UiHost-only.",
         Tier::UiHost,
-    )?;
-
-    // smelt.confirm.__back_tab(handle_id) → bool. Cycles app mode and returns true if the
-    // new mode resolves the request. The host borrow must be released before calling
-    // back into Lua because `smelt.mode.cycle` enters a fresh host scope, so the body is
-    // split into validation, Lua reentry, and resolution.
-    m.private_fn(
-        "__back_tab",
-        &["handle_id"],
-        |lua, handle_id: u64| -> LuaResult<bool> {
-            let exists = crate::lua::with_agent_host(|host| host.confirm_exists(handle_id));
-            if !exists {
-                return Ok(false);
-            }
-
-            let smelt: mlua::Table = lua.globals().get("smelt")?;
-            let mode_tbl: mlua::Table = smelt.get("mode")?;
-            let cycle: mlua::Function = mode_tbl.get("cycle")?;
-            cycle.call::<()>(())?;
-
-            Ok(crate::lua::with_agent_host(|host| {
-                host.resolve_open_confirm_for_current_mode(handle_id)
-            }))
-        },
     )?;
 
     // Calls the tool's `preview(args) -> smelt.layout` callback if registered, extracts

@@ -995,16 +995,12 @@ impl TestApp {
         self.tui.dismiss_expired_notification()
     }
 
-    pub(crate) fn resolve_open_confirm_for_current_mode(&mut self, handle_id: u64) -> bool {
-        self.tui.resolve_open_confirm_for_current_mode(handle_id)
+    pub(crate) fn recheck_open_confirm(&mut self, handle_id: u64) -> bool {
+        self.tui.recheck_open_confirm(handle_id)
     }
 
     pub(crate) fn mode_pending(&self) -> bool {
         self.tui.mode_pending()
-    }
-
-    pub(crate) fn sync_agent_mode_applied(&mut self) {
-        self.tui.sync_agent_mode_applied();
     }
 
     pub(crate) fn public_status_state_reason(
@@ -1337,8 +1333,8 @@ impl TestApp {
         self.tui.conversation.inject_commit_failure(failure);
     }
 
-    pub(crate) fn set_applied_mode(&mut self, mode: protocol::AgentMode) {
-        self.tui.conversation.set_applied_mode(mode);
+    pub(crate) fn set_mode(&mut self, mode: protocol::AgentMode) {
+        self.tui.set_mode(mode, false);
     }
 
     // Focused white-box probes are read-only and domain-scoped. Integration
