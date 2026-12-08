@@ -297,7 +297,6 @@ pub async fn comparison(
         };
         Ok(DiffSnapshot {
             root,
-            paths,
             view,
             tracking: None,
         })
@@ -373,7 +372,6 @@ mod tests {
             .collect();
         files.sort();
         assert_eq!(files, ["src/kept", "src/new"]);
-        assert_eq!(snapshot.paths, paths());
 
         let page = history(
             cwd.clone(),

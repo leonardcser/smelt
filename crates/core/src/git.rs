@@ -17,8 +17,6 @@ pub mod review;
 
 pub struct DiffSnapshot {
     pub root: PathBuf,
-    /// The paths the snapshot is limited to; a refresh keeps them.
-    pub paths: Pathspec,
     pub view: Arc<DiffView>,
     /// Branch state of a working-tree snapshot; comparisons have none.
     pub tracking: Option<Tracking>,
@@ -871,7 +869,6 @@ async fn load_working_diff(
     };
     Ok(DiffSnapshot {
         root,
-        paths,
         view,
         tracking: Some(tracking),
     })

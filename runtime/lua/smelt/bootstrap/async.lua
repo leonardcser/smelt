@@ -262,7 +262,7 @@ end
 --- With `revision`, load a read-only first-parent commit patch. With `base` too,
 --- compare the merge base of base/revision to revision. Revisions resolve to immutable IDs.
 --- `paths` limits the snapshot to Git pathspecs relative to `cwd`, such as
---- `src` or `*.rs`; snapshots refreshed after `smelt.git.index` keep them.
+--- `src` or `*.rs`.
 ---@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]? }?): smelt.git.Snapshot?, string?
 function smelt.git.diff(opts)
   require_yieldable("smelt.git.diff")
@@ -286,7 +286,7 @@ function smelt.git.history(opts)
   return job:take()
 end
 
--- Start a file change job and wait for its refreshed snapshot.
+-- Start a file change job and wait for its outcome.
 local function change(name, diff, file, action, last)
   require_yieldable(name)
   local id = smelt.task.alloc()
@@ -298,14 +298,12 @@ end
 --- Stage, unstage, or toggle files from a Git snapshot. File indices are
 --- one-based. Optional last selects an inclusive range within one section.
 --- Toggle stages unstaged entries and unstages staged entries in one operation.
---- Updates the real index, never worktree contents, then acquires and indexes
---- both sections off the UI thread. Yields inside `smelt.spawn`. A successful
---- index operation returns index_updated=true even if refresh fails: diff is then
---- nil and refresh_error explains why. Retain the old snapshot as stale and
---- refresh before another mutation. nil, error means the mutation did not report
---- success; cancellation/timeouts may require refreshing to verify repository state.
---- A refreshed result carries the branch state of a working `smelt.git.diff`.
----@type fun(diff: smelt.diff.Diff, file: integer, action: "stage"|"unstage"|"toggle", last: integer?): smelt.git.Snapshot?, string?
+--- Updates the real index, never worktree contents, off the UI thread. Yields
+--- inside `smelt.spawn`. Returns `true`, or `nil, error` when the change did
+--- not report success; a cancellation or timeout may need a refresh to verify
+--- the repository state. Snapshots never change: load a fresh one with
+--- `smelt.git.diff` to show the result.
+---@type fun(diff: smelt.diff.Diff, file: integer, action: "stage"|"unstage"|"toggle", last: integer?): true?, string?
 function smelt.git.index(diff, file, action, last)
   return change("smelt.git.index", diff, file, action, last)
 end
@@ -315,13 +313,13 @@ end
 --- `git add -N`, are deleted. Staged
 --- changes stay. File indices are one-based; optional last selects an
 --- inclusive range, all in the unstaged section. Returns like
---- `smelt.git.index`, with a fresh snapshot of both sections.
----@type fun(diff: smelt.diff.Diff, file: integer, last: integer?): smelt.git.Snapshot?, string?
+--- `smelt.git.index`.
+---@type fun(diff: smelt.diff.Diff, file: integer, last: integer?): true?, string?
 function smelt.git.discard(diff, file, last)
   return change("smelt.git.discard", diff, file, "discard", last)
 end
 
--- Start a hunk change job and wait for its refreshed snapshot.
+-- Start a hunk change job and wait for its outcome.
 local function change_hunks(name, diff, first, last, action)
   require_yieldable(name)
   local id = smelt.task.alloc()
@@ -340,14 +338,14 @@ end
 --- moved on. New, deleted, renamed, binary and unmerged files change only as
 --- a whole. Returns like `smelt.git.index`; nil, error when the rows select
 --- no change.
----@type fun(diff: smelt.diff.Diff, first: integer, last: integer, action: "stage"|"unstage"|"toggle"): smelt.git.Snapshot?, string?
+---@type fun(diff: smelt.diff.Diff, first: integer, last: integer, action: "stage"|"unstage"|"toggle"): true?, string?
 function smelt.git.index_hunks(diff, first, last, action)
   return change_hunks("smelt.git.index_hunks", diff, first, last, action)
 end
 
 --- Throw away the unstaged hunks that rows `first` to `last` select, chosen
 --- as `smelt.git.index_hunks` chooses them. Returns like `smelt.git.discard`.
----@type fun(diff: smelt.diff.Diff, first: integer, last: integer): smelt.git.Snapshot?, string?
+---@type fun(diff: smelt.diff.Diff, first: integer, last: integer): true?, string?
 function smelt.git.discard_hunks(diff, first, last)
   return change_hunks("smelt.git.discard_hunks", diff, first, last, "discard")
 end

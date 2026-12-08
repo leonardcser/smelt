@@ -11,7 +11,7 @@ description: "Asynchronous Git history, read-only revision comparisons, explicit
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes; then acquires and indexes a fresh grouped snapshot off-thread. Mutation success is explicit (`index_updated=true`); if only the refresh fails, the result contains `refresh_error` and no `diff`. Retain the old snapshot as stale and refresh before another mutation. The original snapshot remains immutable.
+Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.
 
 ## `smelt.git.diff`
 
@@ -33,30 +33,30 @@ Its file tree lists up to 50 unpushed and 50 unpulled commits. Reads local refs 
 With `revision`, load a read-only first-parent commit patch. With `base` too,
 compare the merge base of base/revision to revision. Revisions resolve to immutable IDs.
 `paths` limits the snapshot to Git pathspecs relative to `cwd`, such as
-`src` or `*.rs`; snapshots refreshed after `smelt.git.index` keep them.
+`src` or `*.rs`.
 
 ## `smelt.git.discard`
 
 ```lua
-fun(diff: smelt.diff.Diff, file: integer, last: integer?): smelt.git.Snapshot?, string?
+fun(diff: smelt.diff.Diff, file: integer, last: integer?): true?, string?
 ```
 
-Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff), [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
+Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
 Throw away unstaged changes to files of a Git snapshot: tracked files
 return to their staged content and new files, untracked or added with
 `git add -N`, are deleted. Staged
 changes stay. File indices are one-based; optional last selects an
 inclusive range, all in the unstaged section. Returns like
-`smelt.git.index`, with a fresh snapshot of both sections.
+`smelt.git.index`.
 
 ## `smelt.git.discard_hunks`
 
 ```lua
-fun(diff: smelt.diff.Diff, first: integer, last: integer): smelt.git.Snapshot?, string?
+fun(diff: smelt.diff.Diff, first: integer, last: integer): true?, string?
 ```
 
-Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff), [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
+Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
 Throw away the unstaged hunks that rows `first` to `last` select, chosen
 as `smelt.git.index_hunks` chooses them. Returns like `smelt.git.discard`.
@@ -78,29 +78,27 @@ Pass returned `head`, `base_id` as `base`, and an accumulated `skip` for stable 
 ## `smelt.git.index`
 
 ```lua
-fun(diff: smelt.diff.Diff, file: integer, action: "stage"|"unstage"|"toggle", last: integer?): smelt.git.Snapshot?, string?
+fun(diff: smelt.diff.Diff, file: integer, action: "stage"|"unstage"|"toggle", last: integer?): true?, string?
 ```
 
-Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff), [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
+Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
 Stage, unstage, or toggle files from a Git snapshot. File indices are
 one-based. Optional last selects an inclusive range within one section.
 Toggle stages unstaged entries and unstages staged entries in one operation.
-Updates the real index, never worktree contents, then acquires and indexes
-both sections off the UI thread. Yields inside `smelt.spawn`. A successful
-index operation returns index_updated=true even if refresh fails: diff is then
-nil and refresh_error explains why. Retain the old snapshot as stale and
-refresh before another mutation. nil, error means the mutation did not report
-success; cancellation/timeouts may require refreshing to verify repository state.
-A refreshed result carries the branch state of a working `smelt.git.diff`.
+Updates the real index, never worktree contents, off the UI thread. Yields
+inside `smelt.spawn`. Returns `true`, or `nil, error` when the change did
+not report success; a cancellation or timeout may need a refresh to verify
+the repository state. Snapshots never change: load a fresh one with
+`smelt.git.diff` to show the result.
 
 ## `smelt.git.index_hunks`
 
 ```lua
-fun(diff: smelt.diff.Diff, first: integer, last: integer, action: "stage"|"unstage"|"toggle"): smelt.git.Snapshot?, string?
+fun(diff: smelt.diff.Diff, first: integer, last: integer, action: "stage"|"unstage"|"toggle"): true?, string?
 ```
 
-Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff), [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
+Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
 Stage, unstage, or toggle the hunks that rows `first` to `last` of a Git
 snapshot's document select, as fugitive does in a diff. Rows are 0-based

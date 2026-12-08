@@ -466,13 +466,11 @@
 ---@field subject string First line of the message.
 ---@field message string Full raw message.
 
---- A `smelt.git.diff`, `git.index` or `git.discard` result. Branch fields are present only for working snapshots.
+--- A `smelt.git.diff` result. Branch fields are present only for working snapshots.
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Snapshot
 ---@field root string Repository root.
----@field diff? smelt.diff.Diff The snapshot. Nil when a mutation succeeded but its refresh failed.
----@field index_updated? boolean True when `git.index` or `git.discard` changed the repository.
----@field refresh_error? string Why the refresh after a successful mutation failed.
+---@field diff smelt.diff.Diff The snapshot.
 ---@field branch? string Checked-out branch. Nil when detached.
 ---@field head? string `HEAD` commit. Nil before the first commit.
 ---@field upstream? string Upstream such as `origin/main`. Nil when none is configured or it was deleted.

@@ -860,10 +860,6 @@ impl DiffView {
         }
     }
 
-    pub fn context(&self) -> usize {
-        self.context
-    }
-
     /// Independent folds over the same immutable patch, tree index and syntax cache.
     pub fn fork(&self) -> Self {
         Self {

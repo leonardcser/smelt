@@ -678,14 +678,12 @@ One commit of a history page or a tracking list.
 
 **Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 
-A `smelt.git.diff`, `git.index` or `git.discard` result. Branch fields are present only for working snapshots.
+A `smelt.git.diff` result. Branch fields are present only for working snapshots.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `root` | `string` | yes | Repository root. |
-| `diff` | [smelt.diff.Diff](types.md#smeltdiffdiff) |  | The snapshot. Nil when a mutation succeeded but its refresh failed. |
-| `index_updated` | `boolean` |  | True when `git.index` or `git.discard` changed the repository. |
-| `refresh_error` | `string` |  | Why the refresh after a successful mutation failed. |
+| `diff` | [smelt.diff.Diff](types.md#smeltdiffdiff) | yes | The snapshot. |
 | `branch` | `string` |  | Checked-out branch. Nil when detached. |
 | `head` | `string` |  | `HEAD` commit. Nil before the first commit. |
 | `upstream` | `string` |  | Upstream such as `origin/main`. Nil when none is configured or it was deleted. |

@@ -9,13 +9,6 @@ use mlua::prelude::*;
 use smelt_transcript::diff::{Diff, DiffView};
 use std::sync::{Arc, Mutex};
 
-/// The repository behind a working snapshot, which file changes apply to,
-/// and the paths its refreshed snapshots stay limited to.
-struct Repository {
-    root: std::path::PathBuf,
-    paths: crate::git::Pathspec,
-}
-
 /// The `paths` option of a `smelt.git` read, relative to `cwd`.
 fn pathspec(opts: &mlua::Table, cwd: &std::path::Path) -> LuaResult<crate::git::Pathspec> {
     let paths = opts
@@ -24,8 +17,10 @@ fn pathspec(opts: &mlua::Table, cwd: &std::path::Path) -> LuaResult<crate::git::
     Ok(crate::git::Pathspec::resolve(cwd, &paths))
 }
 
+/// A diff view, plus the repository root of a working snapshot, which file
+/// changes apply to. Comparisons have no root: they are read-only.
 #[derive(Clone)]
-struct LuaDiff(Arc<DiffView>, Option<Arc<Repository>>);
+struct LuaDiff(Arc<DiffView>, Option<Arc<std::path::Path>>);
 
 impl LuaType for LuaDiff {
     fn lua_type() -> String {
@@ -231,10 +226,8 @@ enum GitResult {
     Snapshot(crate::git::DiffSnapshot),
     History(crate::git::review::Page),
     Stats(std::collections::HashMap<String, crate::git::review::Stats>),
-    IndexUpdated {
-        root: std::path::PathBuf,
-        refresh: Result<crate::git::DiffSnapshot, String>,
-    },
+    /// A file change applied.
+    Changed,
 }
 
 type DiffResult = Arc<Mutex<Option<Result<GitResult, String>>>>;
@@ -250,7 +243,7 @@ impl mlua::UserData for LuaDiffJob {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method(
             "take",
-            |lua, this, ()| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
+            |lua, this, ()| -> LuaResult<(mlua::Value, Option<String>)> {
                 let result = this
                     .0
                     .lock()
@@ -267,7 +260,7 @@ impl mlua::UserData for LuaDiffJob {
                                 result.set("head", page.head)?;
                                 result.set("more", page.more)?;
                                 result.set("commits", commit_rows(lua, page.commits)?)?;
-                                return Ok((Some(result), None));
+                                return Ok((mlua::Value::Table(result), None));
                             }
                             GitResult::Stats(stats) => {
                                 for (id, stats) in stats {
@@ -277,47 +270,26 @@ impl mlua::UserData for LuaDiffJob {
                                     row.set("binary", stats.binary)?;
                                     result.set(id, row)?;
                                 }
-                                return Ok((Some(result), None));
+                                return Ok((mlua::Value::Table(result), None));
                             }
-                            GitResult::Snapshot(snapshot) => Some(snapshot),
-                            GitResult::IndexUpdated { root, refresh } => {
-                                result.set("index_updated", true)?;
-                                result.set("root", root.to_string_lossy().as_ref())?;
-                                match refresh {
-                                    Ok(snapshot) => Some(snapshot),
-                                    Err(error) => {
-                                        result.set("refresh_error", error)?;
-                                        None
-                                    }
-                                }
-                            }
+                            GitResult::Changed => return Ok((mlua::Value::Boolean(true), None)),
+                            GitResult::Snapshot(snapshot) => snapshot,
                         };
-                        if let Some(snapshot) = snapshot {
-                            result.set("root", snapshot.root.to_string_lossy().as_ref())?;
-                            if let Some(tracking) = snapshot.tracking {
-                                result.set("branch", tracking.branch)?;
-                                result.set("head", tracking.head)?;
-                                result.set("upstream", tracking.upstream)?;
-                                result.set("ahead", tracking.ahead)?;
-                                result.set("behind", tracking.behind)?;
-                                result.set("operation", tracking.operation)?;
-                            }
-                            result.set(
-                                "diff",
-                                LuaDiff(
-                                    snapshot.view.clone(),
-                                    (!snapshot.view.diff.is_comparison()).then(|| {
-                                        Arc::new(Repository {
-                                            root: snapshot.root,
-                                            paths: snapshot.paths,
-                                        })
-                                    }),
-                                ),
-                            )?;
+                        result.set("root", snapshot.root.to_string_lossy().as_ref())?;
+                        if let Some(tracking) = snapshot.tracking {
+                            result.set("branch", tracking.branch)?;
+                            result.set("head", tracking.head)?;
+                            result.set("upstream", tracking.upstream)?;
+                            result.set("ahead", tracking.ahead)?;
+                            result.set("behind", tracking.behind)?;
+                            result.set("operation", tracking.operation)?;
                         }
-                        Ok((Some(result), None))
+                        let root = (!snapshot.view.diff.is_comparison())
+                            .then(|| Arc::from(snapshot.root.as_path()));
+                        result.set("diff", LuaDiff(snapshot.view, root))?;
+                        Ok((mlua::Value::Table(result), None))
                     }
-                    Err(error) => Ok((None, Some(error))),
+                    Err(error) => Ok((mlua::Value::Nil, Some(error))),
                 }
             },
         );
@@ -341,8 +313,8 @@ fn change_action(action: &str) -> LuaResult<HunkAction> {
     })
 }
 
-/// Run `change` on the repository behind `diff` off the UI thread, then load
-/// a fresh working snapshot for task `id`.
+/// Run `change` on the repository behind `diff` off the UI thread and resolve
+/// task `id` with its outcome. Reloading the snapshot is the caller's choice.
 fn start_change<F, Fut>(
     shared: &Arc<LuaShared>,
     id: u64,
@@ -355,22 +327,19 @@ where
         + 'static,
     Fut: std::future::Future<Output = Result<(), String>> + Send,
 {
-    let repository = Arc::clone(
-        diff.1
-            .as_ref()
-            .ok_or_else(|| LuaError::external("index operations require a Git snapshot"))?,
-    );
-    let context = diff.0.context();
+    let root = diff
+        .1
+        .as_ref()
+        .ok_or_else(|| LuaError::external("file changes require a working Git snapshot"))?
+        .to_path_buf();
     let result: DiffResult = Arc::new(Mutex::new(None));
     let output = Arc::clone(&result);
     let cancel = crate::lua::current_task_cancel().unwrap_or_default();
     let sink = shared.resume_sink();
-    let wake = shared.waker().as_wake();
     tokio::spawn(async move {
-        let root = repository.root.clone();
-        let mutation = tokio::time::timeout(
+        let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(120),
-            change(root, diff, cancel.clone()),
+            change(root, diff, cancel),
         )
         .await
         .unwrap_or_else(|_| {
@@ -379,26 +348,7 @@ where
                     .into(),
             )
         });
-        let value = match mutation {
-            Err(error) => Err(error),
-            Ok(()) => {
-                let refresh = crate::git::working_diff(
-                    repository.root.clone(),
-                    repository.paths.clone(),
-                    context,
-                    cancel,
-                )
-                .await;
-                if let Ok(snapshot) = &refresh {
-                    snapshot.view.set_wake(wake);
-                }
-                Ok(GitResult::IndexUpdated {
-                    root: repository.root.clone(),
-                    refresh,
-                })
-            }
-        };
-        *output.lock().unwrap() = Some(value);
+        *output.lock().unwrap() = Some(outcome.map(|()| GitResult::Changed));
         sink.resolve_json(id, serde_json::Value::Null);
     });
     Ok(LuaDiffJob(result))
@@ -542,7 +492,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             view.set_wake(parse_shared.waker().as_wake());
             Ok(LuaDiff(view, None))
         })?;
-    let git = LuaMod::advanced(lua, smelt, "git", "Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes; then acquires and indexes a fresh grouped snapshot off-thread. Mutation success is explicit (`index_updated=true`); if only the refresh fails, the result contains `refresh_error` and no `diff`. Retain the old snapshot as stale and refresh before another mutation. The original snapshot remains immutable.", Tier::Host)?;
+    let git = LuaMod::advanced(lua, smelt, "git", "Asynchronous Git history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
     record_class(LuaClassDecl {
         name: "smelt.git.Commit",
         classification: crate::lua::doc::classification_for_type("smelt.git.Commit"),
@@ -583,18 +533,57 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.git.Snapshot",
         classification: crate::lua::doc::classification_for_type("smelt.git.Snapshot"),
-        doc: "A `smelt.git.diff`, `git.index` or `git.discard` result. Branch fields are present only for working snapshots.",
+        doc: "A `smelt.git.diff` result. Branch fields are present only for working snapshots.",
         fields: vec![
-            LuaClassField { name: "root", ty: "string".into(), optional: false, doc: "Repository root." },
-            LuaClassField { name: "diff", ty: "smelt.diff.Diff".into(), optional: true, doc: "The snapshot. Nil when a mutation succeeded but its refresh failed." },
-            LuaClassField { name: "index_updated", ty: "boolean".into(), optional: true, doc: "True when `git.index` or `git.discard` changed the repository." },
-            LuaClassField { name: "refresh_error", ty: "string".into(), optional: true, doc: "Why the refresh after a successful mutation failed." },
-            LuaClassField { name: "branch", ty: "string".into(), optional: true, doc: "Checked-out branch. Nil when detached." },
-            LuaClassField { name: "head", ty: "string".into(), optional: true, doc: "`HEAD` commit. Nil before the first commit." },
-            LuaClassField { name: "upstream", ty: "string".into(), optional: true, doc: "Upstream such as `origin/main`. Nil when none is configured or it was deleted." },
-            LuaClassField { name: "ahead", ty: "integer".into(), optional: true, doc: "Commits on `HEAD` but not on the upstream." },
-            LuaClassField { name: "behind", ty: "integer".into(), optional: true, doc: "Commits on the upstream but not on `HEAD`." },
-            LuaClassField { name: "operation", ty: "string".into(), optional: true, doc: "Rebase, merge, cherry-pick, revert or bisect in progress." },
+            LuaClassField {
+                name: "root",
+                ty: "string".into(),
+                optional: false,
+                doc: "Repository root.",
+            },
+            LuaClassField {
+                name: "diff",
+                ty: "smelt.diff.Diff".into(),
+                optional: false,
+                doc: "The snapshot.",
+            },
+            LuaClassField {
+                name: "branch",
+                ty: "string".into(),
+                optional: true,
+                doc: "Checked-out branch. Nil when detached.",
+            },
+            LuaClassField {
+                name: "head",
+                ty: "string".into(),
+                optional: true,
+                doc: "`HEAD` commit. Nil before the first commit.",
+            },
+            LuaClassField {
+                name: "upstream",
+                ty: "string".into(),
+                optional: true,
+                doc:
+                    "Upstream such as `origin/main`. Nil when none is configured or it was deleted.",
+            },
+            LuaClassField {
+                name: "ahead",
+                ty: "integer".into(),
+                optional: true,
+                doc: "Commits on `HEAD` but not on the upstream.",
+            },
+            LuaClassField {
+                name: "behind",
+                ty: "integer".into(),
+                optional: true,
+                doc: "Commits on the upstream but not on `HEAD`.",
+            },
+            LuaClassField {
+                name: "operation",
+                ty: "string".into(),
+                optional: true,
+                doc: "Rebase, merge, cherry-pick, revert or bisect in progress.",
+            },
         ],
     });
     let history_shared = Arc::clone(shared);
@@ -733,15 +722,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
               (id, diff, first, last, action): (u64, LuaDiff, u64, u64, String)|
               -> LuaResult<LuaDiffJob> {
             let action = change_action(&action)?;
-            let selection = diff
-                .0
-                .selection(first.min(last)..=first.max(last))
-                .ok_or_else(|| LuaError::external("no changes selected"))?;
+            let selection = diff.0.selection(first.min(last)..=first.max(last));
             start_change(
                 &index_shared,
                 id,
                 diff,
                 move |root, diff, cancel| async move {
+                    let selection = selection.ok_or("no changes selected")?;
                     crate::git::change_hunks(root, &diff.0.diff, &selection, action, cancel).await
                 },
             )
