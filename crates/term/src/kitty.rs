@@ -105,11 +105,8 @@ pub fn register_image(
 /// foreground color carries them, and one counter serves every image source so
 /// registry entries never collide.
 pub fn next_image_id() -> u32 {
-    static NEXT: AtomicU32 = AtomicU32::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-        Some(if id >= 0x00ff_ffff { 1 } else { id + 1 })
-    })
-    .unwrap_or(1)
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed) % 0x00ff_ffff + 1
 }
 
 /// Kitty's row and column diacritics (`gen/rowcolumn-diacritics.txt` in the
