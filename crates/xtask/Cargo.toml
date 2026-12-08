@@ -18,7 +18,7 @@ toml_edit = "0.25.13"
 semver = "1"
 anyhow = "1.0.104"
 tokio = { workspace = true, features = ["rt", "process", "io-util", "time", "signal", "macros", "rt-multi-thread", "sync"] }
-process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-group", "process-session", "job-object", "kill-on-drop"] }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "process-session", "job-object", "kill-on-drop"] }
 tempfile.workspace = true
 libc.workspace = true
 clap = { version = "4", features = ["derive"] }

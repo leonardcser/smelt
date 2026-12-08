@@ -8,6 +8,10 @@ use std::sync::Once;
 
 static INSTALL_CRYPTO_PROVIDER: Once = Once::new();
 
+#[expect(
+    deprecated,
+    reason = "ring lacks post-quantum key exchange but keeps clean builds much faster than aws-lc-rs"
+)]
 fn install_crypto_provider() {
     INSTALL_CRYPTO_PROVIDER.call_once(|| {
         // Err means another provider is already installed process-wide, which is fine.
