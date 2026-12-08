@@ -249,6 +249,8 @@ struct Input {
     ops: Vec<AttachedOp>,
 }
 
+const MAX_SOURCE_BYTES: usize = 4096;
+
 fn assert_invariant(source: &str, ids: &[Attachment]) {
     let n_markers = source.matches(ATTACHMENT_MARKER).count();
     if n_markers != ids.len() {
@@ -277,6 +279,11 @@ fn run(input: Input) {
 
     let take = input.ops.len().min(64);
     for op in input.ops.into_iter().take(take) {
+        // Repeated self copy-paste doubles the buffer; past this size an
+        // input only slows the campaign.
+        if source.len() > MAX_SOURCE_BYTES {
+            break;
+        }
         match op {
             AttachedOp::Replace { start, end, with } => {
                 let with_safe: String = with.replace(ATTACHMENT_MARKER, ""); // marker-free for plain replace

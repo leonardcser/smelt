@@ -224,6 +224,13 @@ pub enum LuaOp {
 }
 
 impl LuaOp {
+    fn is_reload(&self) -> bool {
+        matches!(
+            self,
+            LuaOp::Reload | LuaOp::FailedReload | LuaOp::ScheduleReload
+        )
+    }
+
     /// Short human label for status-line / log display. Mirrors
     /// [`crate::FuzzOp::label`] - keeps the per-variant text next to
     /// the variant definition so adding a `LuaOp` is one edit.
@@ -446,15 +453,26 @@ impl<'a> Arbitrary<'a> for LuaScenario {
     fn arbitrary(u: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
         let swarm = lua_swarm(u)?;
         let mut ops = Vec::new();
+        let mut reloads = 0;
         while !u.is_empty() && ops.len() < LUA_MAX_OPS {
             let idx = swarm.pick(u)?;
-            ops.push(build_lua_op(idx, u)?);
+            let op = build_lua_op(idx, u)?;
+            if op.is_reload() {
+                // Each reload rebuilds the whole runtime; a few reach every
+                // reload state, and dozens only slow the campaign.
+                if reloads == LUA_MAX_RELOADS {
+                    continue;
+                }
+                reloads += 1;
+            }
+            ops.push(op);
         }
         Ok(LuaScenario { ops })
     }
 }
 
 pub const LUA_MAX_OPS: usize = 96;
+const LUA_MAX_RELOADS: usize = 8;
 const NAME_POOL: usize = 8;
 const CMD_POOL: usize = 6;
 const CHORD_POOL: usize = 8;
