@@ -401,10 +401,10 @@ async fn git_workspace_reviews_branch_history_and_preserves_changes() {
     assert!(!frame.contains("Commit ID or revision"), "{frame}");
     app.press_mod(KeyCode::Char('2'), KeyModifiers::ALT);
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame()
-            .text()
-            .contains("Combined changes vs main")
-            && app.render_to_frame().text().contains("committed version")
+        let frame = app.render_to_frame().text();
+        frame.contains("Combined changes vs main")
+            && frame.contains("committed version")
+            && frame.contains("feature revision +2 -1")
     })
     .await;
     let frame = app.render_to_frame().text();
