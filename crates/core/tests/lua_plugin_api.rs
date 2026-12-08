@@ -380,14 +380,18 @@ fn path_rules_apply_in_every_mode_and_per_mode_layers_override_them() {
     assert_eq!(check("writer", "notes", "write"), (Ask, "full"));
     assert_eq!(check("writer", "notes", "yolo"), (Allow, "full"));
 
-    let rule: Option<String> = rt
+    let rules: (Option<String>, Option<String>) = rt
         .lua
         .load(format!(
-            r#"return smelt.permissions.rule("{home_path}/secrets/token", "read")"#
+            r#"local path = "{home_path}/secrets/token"
+            return smelt.permissions.rule(path, "read"), smelt.permissions.rule(path, smelt.mode.get("yolo"))"#
         ))
         .eval()
         .unwrap();
-    assert_eq!(rule.as_deref(), Some("ask"));
+    assert_eq!(
+        (rules.0.as_deref(), rules.1.as_deref()),
+        (Some("ask"), Some("deny"))
+    );
     let removed: bool = rt
         .lua
         .load(format!(

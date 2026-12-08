@@ -822,8 +822,8 @@ end))
         ),
         1 => out.push_str(
             r#"assert(pcall(function()
-  smelt.permissions.allow("bash", "write")
-  smelt.permissions.allowed("bash", "read")
+  smelt.permissions.allow({ tool = "bash" }, "write")
+  smelt.permissions.allowed({ path = "fuzz/target" }, "read")
   smelt.permissions.check({
     tool = "bash", args = { command = "ls" }, access = "full", paths = {},
     mode = smelt.mode.get("read"),

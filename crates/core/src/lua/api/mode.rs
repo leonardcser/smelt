@@ -66,6 +66,24 @@ impl IntoLua for LuaMode {
     }
 }
 
+/// A mode, or its name.
+pub(crate) struct LuaModeName(pub String);
+
+impl LuaType for LuaModeName {
+    fn lua_type() -> String {
+        format!("string|{}", LuaMode::lua_type())
+    }
+}
+
+impl FromLua for LuaModeName {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
+        match value {
+            LuaValue::Table(mode) => mode.get("name").map(Self),
+            value => String::from_lua(value, lua).map(Self),
+        }
+    }
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::supported(
         lua,

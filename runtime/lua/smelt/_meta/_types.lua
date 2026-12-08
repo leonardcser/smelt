@@ -797,6 +797,12 @@
 ---@class smelt.permissions.PathsOpts
 ---@field modes? string[] Set the rules for these modes only. Default: every mode.
 
+--- What a session approval covers: one tool, or the paths beneath a directory. Set exactly one field.
+--- Classification: Supported - Primary alpha facade for user config and plugins.
+---@class smelt.permissions.Target
+---@field tool? string A tool name.
+---@field path? string A path. `~` is the home directory and relative paths start at the project.
+
 --- Row accepted by picker constructors. A bare string is also accepted and is treated as `{ label = string }`.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.picker.Item
@@ -998,7 +1004,7 @@
 ---@field execute function Required handler: `execute(args, ctx)` - returns the tool result, a string or `{ content, is_error?, metadata?, display_content?, attachments? }`. Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or `"pdf"` file the model sees with the result, as a base64 data URL of its MIME type. Requests leave out, with a note, an attachment the model or provider cannot take. `ctx.prepared` contains this invocation's preparation snapshot, when provided.
 ---@field description? string Human-readable description shown to the model.
 ---@field parameters? table JSON-schema parameters table passed through to the model.
----@field access? any What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest `smelt.permissions.path_access` of its `paths`; a `"write"` call with no `paths` needs `"full"`.
+---@field access? any What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest access of its `paths` (see `smelt.permissions.Path`); a `"write"` call with no `paths` needs `"full"`.
 ---@field paths? function `paths(args) -> string[]` - the paths a `"read"` call reads, or that any other call changes. Relative paths resolve against the project cwd.
 ---@field modes? table Agent modes the tool is available in; nil means all modes.
 ---@field execution_mode? string `"concurrent"` (default) or `"sequential"`.

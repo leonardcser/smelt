@@ -1,11 +1,12 @@
 //! `smelt.permissions` - path rules and session approvals. The policy
 //! function `smelt.permissions.check` is defined in `smelt/permissions.lua`.
 
+use super::mode::LuaModeName;
 use crate::lua::doc::Tier;
 use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
-use crate::permissions::{Access, Intent, Layer, PathRule, PathRules, Rule};
+use crate::permissions::{Layer, PathRule, PathRules, Rule};
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use std::collections::BTreeMap;
@@ -21,14 +22,6 @@ pub enum LuaAccess {
     Read,
     Write,
     Full,
-}
-
-/// Whether a call reads or writes a path.
-#[derive(Clone, Copy, Debug, LuaAlias)]
-#[lua(name = "smelt.permissions.Intent")]
-pub enum LuaIntent {
-    Read,
-    Write,
 }
 
 /// What a path rule allows: `"allow"` (like the workspace: reads run, writes
@@ -93,11 +86,31 @@ pub struct LuaPathsOpts {
     pub modes: Option<Vec<String>>,
 }
 
-impl From<LuaIntent> for Intent {
-    fn from(intent: LuaIntent) -> Self {
-        match intent {
-            LuaIntent::Read => Intent::Read,
-            LuaIntent::Write => Intent::Write,
+/// What a session approval covers: one tool, or the paths beneath a
+/// directory. Set exactly one field.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.permissions.Target")]
+pub struct LuaTarget {
+    /// A tool name.
+    pub tool: Option<String>,
+    /// A path. `~` is the home directory and relative paths start at the
+    /// project.
+    pub path: Option<String>,
+}
+
+enum Approval {
+    Tool(String),
+    Path(PathBuf),
+}
+
+impl LuaTarget {
+    fn approval(self, shared: &LuaShared, function: &str) -> LuaResult<Approval> {
+        match (self.tool, self.path) {
+            (Some(tool), None) => Ok(Approval::Tool(tool)),
+            (None, Some(path)) => Ok(Approval::Path(resolve(shared, &path))),
+            _ => Err(LuaError::RuntimeError(format!(
+                "smelt.permissions.{function}: set exactly one of `tool` and `path`"
+            ))),
         }
     }
 }
@@ -110,55 +123,38 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Decide which agent tool calls run, ask, or are denied. Modes set how much a call may do; path rules (`smelt.permissions.paths`) set where. Wrap `smelt.permissions.check(call)` to change the policy. Approvals last until the session ends.",
         Tier::Host,
     )?;
-    m.live_only_fn(
-        "allow",
-        "Let `tool` run at up to `access` without asking until the session ends.",
-        &["tool", "access"],
-        |_, (tool, access): (String, LuaAccess)| {
-            crate::host::try_with_core(|core| core.permissions.allow(&tool, access.into()));
-            Ok(())
-        },
-    )?;
-    m.fn_(
-        "allowed",
-        "Return true when the user approved `tool` at `access` or more this session.",
-        &["tool", "access"],
-        |_, (tool, access): (String, LuaAccess)| {
-            let access: Access = access.into();
-            Ok(
-                crate::host::try_with_core(|core| core.permissions.allowed(&tool, access))
-                    .unwrap_or(false),
-            )
-        },
-    )?;
-    m.live_only_fn(
-        "allow_path",
-        "Let calls that touch only paths beneath `path` run at up to `access` without asking until the session ends. A `deny` rule still wins.",
-        &["path", "access"],
-        {
-            let shared = Arc::clone(shared);
-            move |_, (path, access): (String, LuaAccess)| {
-                let path = resolve(&shared, &path);
-                crate::host::try_with_core(|core| core.permissions.allow_path(&path, access.into()));
+    {
+        let shared = Arc::clone(shared);
+        m.live_only_fn(
+            "allow",
+            "Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.",
+            &["target", "access"],
+            move |_, (target, access): (LuaTarget, LuaAccess)| {
+                let target = target.approval(&shared, "allow")?;
+                crate::host::try_with_core(|core| match target {
+                    Approval::Tool(tool) => core.permissions.allow(&tool, access.into()),
+                    Approval::Path(path) => core.permissions.allow_path(&path, access.into()),
+                });
                 Ok(())
-            }
-        },
-    )?;
-    m.fn_(
-        "allowed_path",
-        "Return true when the user approved a directory holding `path` at `access` or more this session.",
-        &["path", "access"],
-        {
-            let shared = Arc::clone(shared);
-            move |_, (path, access): (String, LuaAccess)| {
-                let path = resolve(&shared, &path);
-                Ok(crate::host::try_with_core(|core| {
-                    core.permissions.allowed_path(&path, access.into())
+            },
+        )?;
+    }
+    {
+        let shared = Arc::clone(shared);
+        m.fn_(
+            "allowed",
+            "Return true when the user approved `target.tool`, or a directory holding `target.path`, at `access` or more this session.",
+            &["target", "access"],
+            move |_, (target, access): (LuaTarget, LuaAccess)| {
+                let target = target.approval(&shared, "allowed")?;
+                Ok(crate::host::try_with_core(|core| match target {
+                    Approval::Tool(tool) => core.permissions.allowed(&tool, access.into()),
+                    Approval::Path(path) => core.permissions.allowed_path(&path, access.into()),
                 })
                 .unwrap_or(false))
-            }
-        },
-    )?;
+            },
+        )?;
+    }
     m.live_only_fn(
         "clear",
         "Forget every session approval, for tools and for paths.",
@@ -225,24 +221,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "rule",
-            "Return the rule for `path` in `mode` (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `\"allow\"`. Relative paths resolve against the project cwd.",
+            "Return the rule for `path` in `mode`, a mode or its name (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `\"allow\"`. Relative paths resolve against the project cwd.",
             &["path", "mode?"],
-            move |_, (path, mode): (String, Option<String>)| -> LuaResult<Option<LuaRule>> {
-                let rules = path_rules(&shared, &mode.unwrap_or_else(current_mode))?;
+            move |_, (path, mode): (String, Option<LuaModeName>)| -> LuaResult<Option<LuaRule>> {
+                let mode = mode.map_or_else(current_mode, |mode| mode.0);
+                let rules = path_rules(&shared, &mode)?;
                 Ok(rules.rule(&resolve(&shared, &path)).map(Into::into))
             },
         )?;
     }
-    let shared = Arc::clone(shared);
-    m.fn_(
-        "path_access",
-        "Return the access a call needs to read or write `path` in `mode` (default: the current mode), or nil when a `deny` rule forbids it. `allow` paths need `\"read\"` to read and `\"write\"` to write; paths with no rule need `\"full\"` to write; `ask` paths need `\"full\"` for both. Writing a session artifact, such as a plan, needs only `\"read\"`.",
-        &["path", "intent", "mode?"],
-        move |_, (path, intent, mode): (String, LuaIntent, Option<String>)| -> LuaResult<Option<LuaAccess>> {
-            let rules = path_rules(&shared, &mode.unwrap_or_else(current_mode))?;
-            Ok(rules.need(&resolve(&shared, &path), intent.into()).map(Into::into))
-        },
-    )?;
     Ok(())
 }
 

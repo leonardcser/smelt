@@ -1460,7 +1460,7 @@ fn session_approval_survives_rewind_to_start() {
     let mut app = TestApp::builder().build();
 
     app.start_submitted_turn("read generated artifacts");
-    assert!(app.run_lua(r#"smelt.permissions.allow("read_file", "write")"#));
+    assert!(app.run_lua(r#"smelt.permissions.allow({ tool = "read_file" }, "write")"#));
     app.cancel();
     app.rewind_to_start();
 
@@ -3209,12 +3209,18 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             assert(picker:selected() == 0, "picker selected reset")
             picker:close()
 
-            smelt.permissions.allow("bash", "write")
-            assert(smelt.permissions.allowed("bash", "read"), "approval covers lower access")
-            assert(not smelt.permissions.allowed("bash", "full"), "approval stops at its level")
-            assert(not pcall(smelt.permissions.allow, "bash", "sometimes"), "approval rejects unknown access")
+            smelt.permissions.allow({ tool = "bash" }, "write")
+            assert(smelt.permissions.allowed({ tool = "bash" }, "read"), "approval covers lower access")
+            assert(not smelt.permissions.allowed({ tool = "bash" }, "full"), "approval stops at its level")
+            assert(not pcall(smelt.permissions.allow, { tool = "bash" }, "sometimes"), "approval rejects unknown access")
+            assert(not pcall(smelt.permissions.allow, {}, "read"), "approval needs a target")
+            assert(not pcall(smelt.permissions.allow, { tool = "bash", path = "/" }, "read"), "approval takes one target")
+            smelt.permissions.allow({ path = "/approved" }, "write")
+            assert(smelt.permissions.allowed({ path = "/approved/a/b" }, "write"), "path approval covers what it holds")
+            assert(not smelt.permissions.allowed({ path = "/elsewhere" }, "read"), "path approval stops at its directory")
             smelt.permissions.clear()
-            assert(not smelt.permissions.allowed("bash", "read"), "clear drops approvals")
+            assert(not smelt.permissions.allowed({ tool = "bash" }, "read"), "clear drops approvals")
+            assert(not smelt.permissions.allowed({ path = "/approved" }, "read"), "clear drops path approvals")
 
             smelt.notify.info("hello from lua contract", "coverage")
             smelt.notify.warn("careful from lua contract", "coverage")

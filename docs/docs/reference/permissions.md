@@ -75,7 +75,8 @@ Each call merges into the existing rules. `~` is home, relative paths start at
 the project, and `*`, `?` and `**` make a glob (`**/x` matches anywhere). The
 rule for the closest ancestor wins, so `["~/.ssh/known_hosts"] = "allow"`
 works inside `["~/.ssh"] = "ask"`. At the same depth a mode rule wins, then
-the longer pattern.
+the longer pattern. `smelt.permissions.rule(path, mode?)` takes a mode name or a
+mode such as `call.mode`, and defaults to the current mode.
 
 Defaults (in the built-in `smelt/permissions.lua`):
 
@@ -133,10 +134,11 @@ file's directory. `Tab` adds a reason for the model. Approvals end with the
 session (`/clear`, `/new`, exit):
 
 ```lua
-smelt.permissions.allow("bash", "write")             -- approve bash up to write
-smelt.permissions.allowed("bash", "read")            -- true: write covers read
-smelt.permissions.allow_path("~/dev/other", "full")  -- approve a directory
-smelt.permissions.clear()                            -- forget every approval
+smelt.permissions.allow({ tool = "bash" }, "write")           -- approve bash up to write
+smelt.permissions.allowed({ tool = "bash" }, "read")          -- true: write covers read
+smelt.permissions.allow({ path = "~/dev/other" }, "full")     -- approve a directory
+smelt.permissions.allowed({ path = "~/dev/other/a" }, "read") -- true: beneath it
+smelt.permissions.clear()                                     -- forget every approval
 ```
 
 ## The Sandbox
@@ -204,9 +206,11 @@ Tools registered with `smelt.tools.register` declare:
   `access(args, mode)`;
 - `paths(args)`: the paths the call reads (a `read` tool) or changes.
 
-A call needs the most that `smelt.permissions.path_access(path, intent)`
-returns for its paths. A `write` tool without `paths` is `full`. The commands
-a tool starts run in the call's [sandbox](#the-sandbox). See
+A call needs the most access of its paths (`call.paths[i].access`). `"allow"`
+paths need `read` to read and `write` to write, paths with no rule need `full`
+to write, and `"ask"` paths need `full` for both. Writing a session artifact,
+such as a plan, needs only `read`. A `write` tool without `paths` is `full`.
+The commands a tool starts run in the call's [sandbox](#the-sandbox). See
 [Tools](../extend/tools-and-agent.md).
 
 | Built-in tools                                                                      | Access                                  |

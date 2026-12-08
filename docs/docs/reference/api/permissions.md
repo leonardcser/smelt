@@ -14,42 +14,22 @@ Decide which agent tool calls run, ask, or are denied. Modes set how much a call
 ## `smelt.permissions.allow`
 
 ```lua
-fun(tool: string, access: smelt.permissions.Access): nil
+fun(target: smelt.permissions.Target, access: smelt.permissions.Access): nil
 ```
 
-Types: [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
+Types: [`smelt.permissions.Target`](types.md#smeltpermissionstarget), [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
 
-Let `tool` run at up to `access` without asking until the session ends.
-
-## `smelt.permissions.allow_path`
-
-```lua
-fun(path: string, access: smelt.permissions.Access): nil
-```
-
-Types: [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
-
-Let calls that touch only paths beneath `path` run at up to `access` without asking until the session ends. A `deny` rule still wins.
+Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.
 
 ## `smelt.permissions.allowed`
 
 ```lua
-fun(tool: string, access: smelt.permissions.Access): boolean
+fun(target: smelt.permissions.Target, access: smelt.permissions.Access): boolean
 ```
 
-Types: [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
+Types: [`smelt.permissions.Target`](types.md#smeltpermissionstarget), [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
 
-Return true when the user approved `tool` at `access` or more this session.
-
-## `smelt.permissions.allowed_path`
-
-```lua
-fun(path: string, access: smelt.permissions.Access): boolean
-```
-
-Types: [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
-
-Return true when the user approved a directory holding `path` at `access` or more this session.
+Return true when the user approved `target.tool`, or a directory holding `target.path`, at `access` or more this session.
 
 ## `smelt.permissions.check`
 
@@ -72,16 +52,6 @@ fun(): nil
 
 Forget every session approval, for tools and for paths.
 
-## `smelt.permissions.path_access`
-
-```lua
-fun(path: string, intent: smelt.permissions.Intent, mode?: string?): smelt.permissions.Access?
-```
-
-Types: [`smelt.permissions.Intent`](types.md#smeltpermissionsintent), [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
-
-Return the access a call needs to read or write `path` in `mode` (default: the current mode), or nil when a `deny` rule forbids it. `allow` paths need `"read"` to read and `"write"` to write; paths with no rule need `"full"` to write; `ask` paths need `"full"` for both. Writing a session artifact, such as a plan, needs only `"read"`.
-
 ## `smelt.permissions.paths`
 
 ```lua
@@ -95,10 +65,10 @@ Set path rules and return the rules of the layer. `rules` maps a path or glob to
 ## `smelt.permissions.rule`
 
 ```lua
-fun(path: string, mode?: string?): smelt.permissions.Rule?
+fun(path: string, mode?: string|smelt.mode.Mode?): smelt.permissions.Rule?
 ```
 
-Types: [`smelt.permissions.Rule`](types.md#smeltpermissionsrule)
+Types: [`smelt.mode.Mode`](types.md#smeltmodemode), [`smelt.permissions.Rule`](types.md#smeltpermissionsrule)
 
-Return the rule for `path` in `mode` (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `"allow"`. Relative paths resolve against the project cwd.
+Return the rule for `path` in `mode`, a mode or its name (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `"allow"`. Relative paths resolve against the project cwd.
 

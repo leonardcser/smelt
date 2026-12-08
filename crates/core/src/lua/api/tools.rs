@@ -45,8 +45,9 @@ pub struct LuaToolDef {
     pub parameters: Option<mlua::Table>,
     /// What a call may change: `"read"`, `"write"` (the default), `"full"`,
     /// or `access(args, mode) -> smelt.permissions.Access` when it depends on
-    /// the arguments. A call needs the highest `smelt.permissions.path_access`
-    /// of its `paths`; a `"write"` call with no `paths` needs `"full"`.
+    /// the arguments. A call needs the highest access of its `paths` (see
+    /// `smelt.permissions.Path`); a `"write"` call with no `paths` needs
+    /// `"full"`.
     pub access: Option<mlua::Value>,
     /// `paths(args) -> string[]` - the paths a `"read"` call reads, or that
     /// any other call changes. Relative paths resolve against the project cwd.

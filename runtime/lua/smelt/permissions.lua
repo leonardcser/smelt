@@ -24,6 +24,9 @@
 
 local LEVEL = { read = 1, write = 2, full = 3 }
 
+--- Whether a call reads or writes a path.
+---@alias smelt.permissions.Intent "read"|"write"
+
 ---@class smelt.permissions.Path
 ---@field path string An absolute path the call reads or writes.
 ---@field intent smelt.permissions.Intent Whether it reads or writes the path.
@@ -40,7 +43,7 @@ local function paths_approved(call)
   if not call.paths or #call.paths == 0 then return false end
   for _, target in ipairs(call.paths) do
     if LEVEL[target.access] > LEVEL[call.mode.access]
-      and not smelt.permissions.allowed_path(target.path, target.access) then
+      and not smelt.permissions.allowed({ path = target.path }, target.access) then
       return false
     end
   end
@@ -54,7 +57,7 @@ end
 ---@type fun(call: smelt.permissions.Call): "allow"|"ask"|"deny"
 function smelt.permissions.check(call)
   if LEVEL[call.access] <= LEVEL[call.mode.access] then return "allow" end
-  if smelt.permissions.allowed(call.tool, call.access) then return "allow" end
+  if smelt.permissions.allowed({ tool = call.tool }, call.access) then return "allow" end
   if paths_approved(call) then return "allow" end
   return call.mode.above
 end

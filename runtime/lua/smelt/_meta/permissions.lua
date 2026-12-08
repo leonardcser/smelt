@@ -8,21 +8,13 @@
 ---@class smelt.permissions
 local permissions = {}
 
---- Let `tool` run at up to `access` without asking until the session ends.
----@type fun(tool: string, access: smelt.permissions.Access): nil
+--- Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.
+---@type fun(target: smelt.permissions.Target, access: smelt.permissions.Access): nil
 permissions.allow = nil
 
---- Let calls that touch only paths beneath `path` run at up to `access` without asking until the session ends. A `deny` rule still wins.
----@type fun(path: string, access: smelt.permissions.Access): nil
-permissions.allow_path = nil
-
---- Return true when the user approved `tool` at `access` or more this session.
----@type fun(tool: string, access: smelt.permissions.Access): boolean
+--- Return true when the user approved `target.tool`, or a directory holding `target.path`, at `access` or more this session.
+---@type fun(target: smelt.permissions.Target, access: smelt.permissions.Access): boolean
 permissions.allowed = nil
-
---- Return true when the user approved a directory holding `path` at `access` or more this session.
----@type fun(path: string, access: smelt.permissions.Access): boolean
-permissions.allowed_path = nil
 
 --- Decide one tool call: "allow" runs it, "ask" prompts the user and "deny"
 --- blocks it. Replace this function to change the policy, and call the
@@ -35,16 +27,12 @@ permissions.check = nil
 ---@type fun(): nil
 permissions.clear = nil
 
---- Return the access a call needs to read or write `path` in `mode` (default: the current mode), or nil when a `deny` rule forbids it. `allow` paths need `"read"` to read and `"write"` to write; paths with no rule need `"full"` to write; `ask` paths need `"full"` for both. Writing a session artifact, such as a plan, needs only `"read"`.
----@type fun(path: string, intent: smelt.permissions.Intent, mode?: string?): smelt.permissions.Access?
-permissions.path_access = nil
-
 --- Set path rules and return the rules of the layer. `rules` maps a path or glob to a rule, or to `false` to remove one. Each call merges into the rules already set, for every mode or only for `opts.modes`. `~` is the home directory, relative paths start at the project, and `*`, `?` and `**` make a glob (`**/x` matches anywhere). The rule that names the closest ancestor of a path wins; at the same depth a mode rule wins, then the longer pattern.
 ---@type fun(rules?: table<string, smelt.permissions.Rule|false>?, opts?: smelt.permissions.PathsOpts?): table<string, smelt.permissions.Rule>
 permissions.paths = nil
 
---- Return the rule for `path` in `mode` (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `"allow"`. Relative paths resolve against the project cwd.
----@type fun(path: string, mode?: string?): smelt.permissions.Rule?
+--- Return the rule for `path` in `mode`, a mode or its name (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `"allow"`. Relative paths resolve against the project cwd.
+---@type fun(path: string, mode?: string|smelt.mode.Mode?): smelt.permissions.Rule?
 permissions.rule = nil
 
 return permissions

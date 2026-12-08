@@ -1177,6 +1177,17 @@ Options for `smelt.permissions.paths`.
 | --- | --- | --- | --- |
 | `modes` | `string[]` |  | Set the rules for these modes only. Default: every mode. |
 
+### `smelt.permissions.Target`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+What a session approval covers: one tool, or the paths beneath a directory. Set exactly one field.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tool` | `string` |  | A tool name. |
+| `path` | `string` |  | A path. `~` is the home directory and relative paths start at the project. |
+
 ### `smelt.picker.Item`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
@@ -1478,7 +1489,7 @@ Plugin tool definition passed to `smelt.tools.register`. `execute` is required; 
 | `execute` | `function` | yes | Required handler: `execute(args, ctx)` - returns the tool result, a string or `{ content, is_error?, metadata?, display_content?, attachments? }`. Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or `"pdf"` file the model sees with the result, as a base64 data URL of its MIME type. Requests leave out, with a note, an attachment the model or provider cannot take. `ctx.prepared` contains this invocation's preparation snapshot, when provided. |
 | `description` | `string` |  | Human-readable description shown to the model. |
 | `parameters` | `table` |  | JSON-schema parameters table passed through to the model. |
-| `access` | `any` |  | What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest `smelt.permissions.path_access` of its `paths`; a `"write"` call with no `paths` needs `"full"`. |
+| `access` | `any` |  | What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest access of its `paths` (see `smelt.permissions.Path`); a `"write"` call with no `paths` needs `"full"`. |
 | `paths` | `function` |  | `paths(args) -> string[]` - the paths a `"read"` call reads, or that any other call changes. Relative paths resolve against the project cwd. |
 | `modes` | `table` |  | Agent modes the tool is available in; nil means all modes. |
 | `execution_mode` | `string` |  | `"concurrent"` (default) or `"sequential"`. |

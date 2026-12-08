@@ -2503,13 +2503,32 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
         .unwrap()
         .to_path_buf();
     let plan_path = plan_path.to_owned();
-    let plan_edit: String = app
-        .eval_lua(&format!(
-            r#"return smelt.permissions.path_access({}, "write")"#,
-            serde_json::to_string(&plan_path).unwrap()
-        ))
-        .expect("plan path access");
-    assert_eq!(plan_edit, "read", "plan mode may edit its own plan");
+    app.run_lua_result(
+        r#"
+        smelt.tools.register({
+            name = "path_writer",
+            description = "writes a path",
+            access = "write",
+            parameters = { type = "object", properties = { path = { type = "string" } } },
+            paths = function(args) return { args.path } end,
+            execute = function() return "ok" end,
+        })
+        "#,
+    )
+    .expect("register path tool");
+    let plan_edit = evaluate_tool(
+        &mut app,
+        92,
+        "plan-edit",
+        "path_writer",
+        std::collections::HashMap::from([("path".to_string(), serde_json::json!(plan_path))]),
+        protocol::AgentMode::parse("plan").unwrap(),
+    );
+    assert_eq!(
+        (plan_edit.decision, plan_edit.metadata.access),
+        (protocol::Decision::Allow, protocol::Access::Read),
+        "plan mode may edit its own plan"
+    );
 
     let manifest_path = artifact_dir.join("manifest.json");
     let manifest: serde_json::Value =

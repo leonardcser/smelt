@@ -1764,7 +1764,7 @@ mod tests {
                     .load(
                         r#"
                         return #smelt.model.list(),
-                            smelt.permissions.allowed("headless_probe", "read")
+                            smelt.permissions.allowed({ tool = "headless_probe" }, "read")
                         "#,
                     )
                     .eval()
