@@ -419,28 +419,30 @@ async fn fast_slash_command_updates_session_state_for_supported_model() {
 
 #[test]
 fn fast_slash_command_enables_the_next_turn_payload() {
-    let mut app = TestApp::builder().build();
-    app.configure_active_model_fast_mode("codex", true);
+    for provider in ["codex", "claude-code"] {
+        let mut app = TestApp::builder().build();
+        app.configure_active_model_fast_mode(provider, true);
 
-    app.type_text("/fast on");
-    app.press(KeyCode::Enter);
-    app.type_text("verify fast request");
-    app.press(KeyCode::Enter);
-    app.wait_for_turn_dispatch();
-    app.feed_one(SourceEvent::Tick(0));
+        app.type_text("/fast on");
+        app.press(KeyCode::Enter);
+        app.type_text("verify fast request");
+        app.press(KeyCode::Enter);
+        app.wait_for_turn_dispatch();
+        app.feed_one(SourceEvent::Tick(0));
 
-    let fast_mode = app
-        .actions()
-        .iter()
-        .find_map(|action| match action {
-            Action::EngineSend(cmd) => match cmd.as_ref() {
-                protocol::UiCommand::StartTurn(payload) => Some(payload.fast_mode),
+        let fast_mode = app
+            .actions()
+            .iter()
+            .find_map(|action| match action {
+                Action::EngineSend(cmd) => match cmd.as_ref() {
+                    protocol::UiCommand::StartTurn(payload) => Some(payload.fast_mode),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        })
-        .expect("prompt submission should start a turn");
-    assert!(fast_mode);
+            })
+            .expect("prompt submission should start a turn");
+        assert!(fast_mode, "{provider}");
+    }
 }
 
 #[test]

@@ -51,6 +51,11 @@ impl BackendKind {
         self.http()
             .is_some_and(|kind| kind.descriptor().supports_pdf_tool_results())
     }
+
+    /// Whether the backend can run a model's fast mode when the model offers one.
+    pub fn supports_fast_mode(self) -> bool {
+        matches!(self, Self::ClaudeCode | Self::Http(ProviderKind::Codex))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

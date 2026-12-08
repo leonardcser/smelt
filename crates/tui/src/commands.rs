@@ -743,7 +743,8 @@ impl TuiApp {
 
     pub(crate) fn fast_mode_supported(&self) -> bool {
         self.core.config.active_model().is_some_and(|model| {
-            model.provider_type == "codex" && model.config.supports_fast_mode == Some(true)
+            smelt_provider::BackendKind::from_config(&model.provider_type).supports_fast_mode()
+                && model.config.supports_fast_mode == Some(true)
         })
     }
 
