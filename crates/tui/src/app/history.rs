@@ -5478,6 +5478,7 @@ mod checkpoint_tests {
             .contains(target_id));
         let release_commit = app.pause_persistence();
         app.rewind_to_history_index(Some(TARGET_HISTORY_INDEX), false);
+        app.wait_for_rewind();
         app.render_silent();
         assert_eq!(app.prompt_source(), expected);
         let remaining_origins = app
