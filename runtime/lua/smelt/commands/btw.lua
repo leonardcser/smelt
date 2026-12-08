@@ -1,7 +1,8 @@
 -- Built-in /btw command. Asks a side question and renders the answer in
 -- a docked dialog. The auxiliary request inherits the live session so it
--- can reuse the same cached prefix as the main conversation. It defaults to
--- the active model, since a cheaper model may not fit the whole history.
+-- can reuse the same cached prefix as the main conversation, and an agent
+-- backend continues its own copy of it. It defaults to the active model,
+-- since a cheaper model may not fit the whole history.
 
 local MAX_TOOL_CALL_RESTARTS = 2
 local TOOL_DENIED_MESSAGE = "Tool use is not allowed for /btw. Respond with text only."
@@ -23,9 +24,9 @@ local function clone_messages(messages)
   return out
 end
 
-local function build_base_messages(question)
+local function build_base_messages(prompt)
   local out = clone_messages(smelt.session.model_messages())
-  table.insert(out, { role = "user", content = build_question(question) })
+  table.insert(out, { role = "user", content = prompt })
   return out
 end
 
@@ -87,14 +88,18 @@ smelt.cmd.register("btw", function(args)
       smelt.render.text(buf, "error (" .. kind .. "): " .. message, { hl_group = "ErrorMsg" })
     end
 
-    local base_messages = build_base_messages(question)
+    local prompt = build_question(question)
     local restarts = 0
 
+    -- Without `messages`, the request inherits the live history, which
+    -- agent backends hold themselves. A retry after denied tool calls has
+    -- to spell out the exchange it continues.
     local function send(messages, retrying_after_tool_denial)
       if closed then return end
       start_waiting()
       smelt.engine.ask_inherited({
         messages = messages,
+        question = messages == nil and prompt or nil,
         model = smelt.model.preferred("btw") or smelt.model.current(),
         on_draft_rejected = function()
           if closed then return end
@@ -118,13 +123,13 @@ smelt.cmd.register("btw", function(args)
           if response and response.tool_calls and #response.tool_calls > 0 then
             if not retrying_after_tool_denial then
               stream:reset()
-              send(append_tool_denials(messages, response), true)
+              send(append_tool_denials(messages or build_base_messages(prompt), response), true)
               return
             end
             if restarts < MAX_TOOL_CALL_RESTARTS then
               restarts = restarts + 1
               stream:reset()
-              send(base_messages, false)
+              send(nil, false)
               return
             end
             show_error("invalid_response", "model kept requesting tools")
@@ -135,7 +140,7 @@ smelt.cmd.register("btw", function(args)
       })
     end
 
-    send(base_messages, false)
+    send(nil, false)
 
     local leaf = smelt.dialog.content({ buf = buf, interactive = true, wrap = false })
 

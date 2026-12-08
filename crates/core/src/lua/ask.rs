@@ -25,6 +25,8 @@ pub struct AskRequest {
     pub reasoning_effort: Option<ReasoningEffort>,
     pub stream: bool,
     pub visible_retries: bool,
+    /// The live session history `messages` continue.
+    pub inherited: Option<protocol::InheritedHistory>,
 }
 
 pub fn select_model(config: &RuntimeState, reference: Option<&str>) -> Result<ActiveModel, String> {
@@ -79,6 +81,7 @@ pub fn prepare_request(
         response_format: request.response_format,
         stream: request.stream,
         visible_retries: request.visible_retries,
+        inherited: request.inherited.map(Box::new),
     })
 }
 

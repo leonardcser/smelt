@@ -791,7 +791,12 @@ impl AgentLuaHost<'_> {
         mut request: smelt_core::lua::ask::AskRequest,
     ) -> Result<(), String> {
         if request.messages.is_empty() {
-            request.messages = self.app.model_history_messages()?;
+            let read = self.app.conversation.model_history_read();
+            request.inherited = Some(protocol::InheritedHistory {
+                identity: read.identity()?,
+                items: read.read()?.items,
+                artifact_dir: self.app.current_artifact_dir(),
+            });
         }
         let context = smelt_core::lua::ask::AskContext {
             system: self.app.assemble_system_prompt(),

@@ -312,6 +312,8 @@ pub(crate) struct AskTask {
     /// Whether provider retries for this auxiliary request should update the
     /// visible work state.
     pub visible_retries: bool,
+    /// The live session history `messages` continue.
+    pub inherited: Option<Box<protocol::InheritedHistory>>,
 }
 
 /// Immutable refs out-of-band command dispatch needs. Bundling them lets
@@ -381,6 +383,44 @@ impl ActiveTurnCommand {
     }
 }
 
+impl AskTask {
+    /// The request an `EngineAsk` describes, or any other command as it is.
+    pub(crate) fn from_command(cmd: UiCommand) -> Result<Self, Box<UiCommand>> {
+        match cmd {
+            UiCommand::EngineAsk {
+                id,
+                system,
+                messages,
+                target,
+                request_config,
+                response_format,
+                reasoning_effort,
+                fast_mode,
+                tools,
+                session_id,
+                stream,
+                visible_retries,
+                inherited,
+            } => Ok(Self {
+                id,
+                system,
+                messages,
+                target: *target,
+                request_config,
+                response_format,
+                reasoning_effort,
+                fast_mode,
+                tools,
+                session_id,
+                stream,
+                visible_retries,
+                inherited,
+            }),
+            other => Err(Box::new(other)),
+        }
+    }
+}
+
 /// Dispatch a command that doesn't depend on turn state. Returns `None`
 /// when the command was consumed; `Some(cmd)` when the caller should
 /// handle it (turn-control, per-tool protocol, lifecycle, etc.). Today
@@ -390,47 +430,25 @@ pub(crate) fn dispatch_background_cmd(
     cmd: UiCommand,
     ctx: &BackgroundCtx<'_>,
 ) -> Option<UiCommand> {
-    match cmd {
-        UiCommand::EngineAsk {
-            id,
-            system,
-            messages,
-            target,
-            request_config,
-            response_format,
-            reasoning_effort,
-            fast_mode,
-            tools,
-            session_id,
-            stream,
-            visible_retries,
-        } => {
-            spawn_engine_ask(
-                ctx.config,
-                ctx.http_client,
-                ctx.dispatcher,
-                AskTask {
-                    id,
-                    system,
-                    messages,
-                    target: *target,
-                    request_config,
-                    response_format,
-                    reasoning_effort,
-                    fast_mode,
-                    tools,
-                    session_id,
-                    stream,
-                    visible_retries,
-                },
-                ctx.event_tx,
-                ctx.host_tx,
-                ctx.bg_cancel.clone(),
-            );
+    match AskTask::from_command(cmd) {
+        Ok(task) => {
+            spawn_ask_task(task, ctx);
             None
         }
-        other => Some(other),
+        Err(other) => Some(*other),
     }
+}
+
+pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
+    spawn_engine_ask(
+        ctx.config,
+        ctx.http_client,
+        ctx.dispatcher,
+        task,
+        ctx.event_tx,
+        ctx.host_tx,
+        ctx.bg_cancel.clone(),
+    );
 }
 
 fn spawn_engine_ask(
@@ -459,7 +477,12 @@ fn spawn_engine_ask(
         session_id,
         stream,
         visible_retries,
+        inherited,
     } = task;
+    let supplied_messages = match inherited {
+        Some(inherited) => inherited.messages(supplied_messages),
+        None => supplied_messages,
+    };
 
     // Inherit-session is signalled by a non-empty supplied tool list
     // (the Lua side fills it with `app.lua.tool_defs(...)` only on that

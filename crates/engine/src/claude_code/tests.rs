@@ -1352,6 +1352,7 @@ async fn auxiliary_ask(
         session_id: "test-session".into(),
         stream: true,
         visible_retries: false,
+        inherited: None,
     });
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse { id, message, error }) =
@@ -1364,6 +1365,129 @@ async fn auxiliary_ask(
             };
         }
     }
+}
+
+/// Asks a side question that inherits `history`, as `/btw` does.
+async fn side_question(
+    handle: &mut crate::EngineHandle,
+    root: &Path,
+    history: &[HistoryItem],
+) -> String {
+    let UiCommand::StartTurn(payload) = payload(root, 1, Vec::new()) else {
+        unreachable!()
+    };
+    let inherited = protocol::InheritedHistory {
+        identity: identity(history),
+        items: history.to_vec(),
+        artifact_dir: payload.artifact_dir,
+    };
+    handle.send(UiCommand::EngineAsk {
+        id: 42,
+        system: "side".into(),
+        messages: vec![protocol::Message::user(Content::text("side question"))],
+        target: Box::new(payload.model_target),
+        request_config: Default::default(),
+        response_format: None,
+        reasoning_effort: ReasoningEffort::Off,
+        fast_mode: false,
+        tools: Vec::new(),
+        session_id: "test-session".into(),
+        stream: false,
+        visible_retries: false,
+        inherited: Some(Box::new(inherited)),
+    });
+    loop {
+        if let EngineOutput::Event(EngineEvent::EngineAskResponse {
+            id: 42,
+            message,
+            error,
+        }) = output(handle).await
+        {
+            assert!(error.is_none(), "{error:?}");
+            return message.unwrap().content.unwrap().as_text().to_owned();
+        }
+    }
+}
+
+impl Fixture {
+    /// The arguments and prompt of the latest side request.
+    fn side_request(&self) -> (Vec<String>, String) {
+        let calls = self.calls();
+        let argv = calls
+            .iter()
+            .filter_map(|call| call["argv"].as_array())
+            .rfind(|argv| argv.iter().any(|arg| arg == "--no-session-persistence"))
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap().to_owned())
+            .collect();
+        let prompt = calls.iter().rfind(|call| call["type"] == "user").unwrap()["message"]
+            ["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (argv, prompt)
+    }
+}
+
+#[tokio::test]
+#[serial(claude_code)]
+async fn side_question_forks_native_session_at_last_answer() {
+    let fixture = Fixture::new("text");
+    let mut handle = fixture.handle();
+    let mut history = Vec::new();
+    handle.send(payload(fixture.root.path(), 1, history.clone()));
+    finish(&mut handle, &mut history).await;
+
+    let answer = side_question(&mut handle, fixture.root.path(), &history).await;
+    assert_eq!(answer, "fixture answer café 🌱");
+    let (argv, prompt) = fixture.side_request();
+    let has = |arg: &str| argv.iter().any(|value| value == arg);
+    assert!(has("--resume=12345678-1234-4234-8234-123456789abc"));
+    assert!(has("--resume-session-at=final") && has("--fork-session"));
+    assert_eq!(
+        prompt, "side question",
+        "the fork already holds the history"
+    );
+}
+
+#[tokio::test]
+#[serial(claude_code)]
+async fn side_question_during_turn_forks_at_latest_message() {
+    let fixture = Fixture::new("hang-in-second-turn");
+    let mut handle = fixture.handle();
+    let mut history = Vec::new();
+    handle.send(payload(fixture.root.path(), 1, history.clone()));
+    finish(&mut handle, &mut history).await;
+    handle.send(payload(fixture.root.path(), 2, history.clone()));
+    while !matches!(
+        output(&mut handle).await,
+        EngineOutput::Event(EngineEvent::ToolStarted { .. })
+    ) {}
+
+    side_question(&mut handle, fixture.root.path(), &history).await;
+    let (argv, prompt) = fixture.side_request();
+    let has = |arg: &str| argv.iter().any(|value| value == arg);
+    assert!(has("--resume-session-at=working") && has("--fork-session"));
+    assert_eq!(prompt, "side question");
+}
+
+#[tokio::test]
+#[serial(claude_code)]
+async fn side_question_without_native_session_imports_readable_history() {
+    let fixture = Fixture::new("text");
+    let mut handle = fixture.handle();
+    let history = [HistoryItem::user(Content::text("earlier question"))];
+
+    side_question(&mut handle, fixture.root.path(), &history).await;
+    let (argv, prompt) = fixture.side_request();
+    assert!(!argv.iter().any(|arg| arg.starts_with("--resume")));
+    assert!(
+        prompt.starts_with("Previous conversation, imported from smelt."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("User: earlier question"), "{prompt}");
+    assert!(prompt.ends_with("End of previous conversation.\n\nside question"));
 }
 
 #[tokio::test]

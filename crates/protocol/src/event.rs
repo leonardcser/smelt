@@ -19,6 +19,28 @@ pub struct AskResponseFormat {
     pub schema: serde_json::Value,
 }
 
+/// The live session history an auxiliary request continues. Agent backends
+/// that keep their own copy of the conversation continue that copy instead of
+/// receiving the history again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InheritedHistory {
+    pub identity: crate::HistoryIdentity,
+    pub items: Vec<crate::history::HistoryItem>,
+    /// Directory for this session's files, where agent backends link their
+    /// native sessions.
+    pub artifact_dir: PathBuf,
+}
+
+impl InheritedHistory {
+    /// The whole request for a backend that takes the conversation as
+    /// messages: the history, then the request's own `messages`.
+    pub fn messages(&self, messages: Vec<Message>) -> Vec<Message> {
+        let mut out = crate::history::history_to_messages(&self.items);
+        out.extend(messages);
+        out
+    }
+}
+
 /// Classification of a `smelt.engine.ask` failure. Surfaced to Lua as
 /// the `kind` field on the error table so plugins can branch on the
 /// failure mode without parsing message text.
@@ -1078,6 +1100,9 @@ pub enum UiCommand {
         /// Intended for foreground auxiliary work such as compaction.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         visible_retries: bool,
+        /// The live session history `messages` continue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inherited: Option<Box<InheritedHistory>>,
     },
 
     /// Result of a tool execution (response to `ToolDispatch`).
@@ -1305,6 +1330,7 @@ mod tests {
             session_id: "session".into(),
             stream: true,
             visible_retries: false,
+            inherited: None,
         };
 
         let decoded: UiCommand =

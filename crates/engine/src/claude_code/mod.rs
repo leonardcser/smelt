@@ -547,17 +547,42 @@ impl Runtime<'_> {
     }
 
     fn background(&self, command: UiCommand) {
-        agent::dispatch_background_cmd(
-            command,
-            &agent::BackgroundCtx {
-                config: self.config,
-                http_client: self.client,
-                dispatcher: self.dispatcher,
-                event_tx: self.tx,
-                host_tx: self.host,
-                bg_cancel: self.bg_cancel.clone(),
+        let ctx = agent::BackgroundCtx {
+            config: self.config,
+            http_client: self.client,
+            dispatcher: self.dispatcher,
+            event_tx: self.tx,
+            host_tx: self.host,
+            bg_cancel: self.bg_cancel.clone(),
+        };
+        match agent::AskTask::from_command(command) {
+            Ok(task) => match self.live_fork(&task) {
+                Some(fork) => {
+                    spawn_auxiliary(self.config, task, Some(fork), self.tx, ctx.bg_cancel)
+                }
+                None => agent::spawn_ask_task(task, &ctx),
             },
-        );
+            Err(command) => {
+                agent::dispatch_background_cmd(*command, &ctx);
+            }
+        }
+    }
+
+    /// Where a request that inherits the history forks the native session
+    /// during a turn, which the session link does not hold yet: at its latest
+    /// message. Claude Code closes the tool calls still running there.
+    fn live_fork(&self, task: &agent::AskTask) -> Option<session::ForkPoint> {
+        if task.inherited.is_none()
+            || self.turn.is_none()
+            || self.payload.ephemeral
+            || !smelt_provider::BackendKind::is_claude_code(&task.target.provider_type)
+        {
+            return None;
+        }
+        Some(session::ForkPoint {
+            native_id: self.native.session_id.clone()?,
+            message: self.native.last_message.clone()?,
+        })
     }
 
     /// Writes to the running process. Without one there is nothing to update:
@@ -1347,7 +1372,8 @@ impl Runtime<'_> {
                 if matches!(frame["type"].as_str(), Some("assistant" | "stream_event")) {
                     self.native.root_in_progress = true;
                 }
-                if frame["type"] == "assistant" {
+                // Subagents keep their messages in their own transcripts.
+                if frame["type"] == "assistant" && frame["parent_tool_use_id"].is_null() {
                     if let Some(uuid) = frame["uuid"].as_str() {
                         self.native.last_message = Some(uuid.to_owned());
                     }
@@ -2484,10 +2510,27 @@ pub(crate) fn spawn_ask(
     tx: &EngineEventSender,
     cancel: CancellationToken,
 ) {
+    spawn_auxiliary(config, task, None, tx, cancel);
+}
+
+/// Runs an auxiliary request in its own Claude Code process. One that
+/// inherits the session history forks the native session holding it at
+/// `fork`, or where the session link places that history.
+fn spawn_auxiliary(
+    config: &EngineConfig,
+    task: agent::AskTask,
+    fork: Option<session::ForkPoint>,
+    tx: &EngineEventSender,
+    cancel: CancellationToken,
+) {
     let cwd = config.cwd.clone();
     let tx = tx.clone();
     tokio::spawn(async move {
-        let result = auxiliary(&cwd, &task, &tx, &cancel).await;
+        let fork = fork.or_else(|| {
+            let inherited = task.inherited.as_ref()?;
+            session::fork_point(&inherited.artifact_dir, &cwd, &inherited.identity)
+        });
+        let result = auxiliary(&cwd, &task, fork.as_ref(), &tx, &cancel).await;
         let (message, error) = match result {
             Ok(answer) => {
                 let message =
@@ -2587,9 +2630,31 @@ impl AuxiliaryAnswer {
     }
 }
 
+/// The prompt of an auxiliary request. A fork already holds the inherited
+/// history, and a process that cannot fork gets it as a readable transcript,
+/// like a native session that cannot resume it.
+fn auxiliary_prompt(task: &agent::AskTask, fork: Option<&session::ForkPoint>) -> String {
+    let Some(inherited) = &task.inherited else {
+        return json!({"messages":task.messages}).to_string();
+    };
+    let request = match task.messages.as_slice() {
+        [message] if message.role == protocol::Role::User => message
+            .content
+            .as_ref()
+            .map(|content| content.text_content().into_owned())
+            .unwrap_or_default(),
+        messages => json!({"messages":messages}).to_string(),
+    };
+    if fork.is_some() || inherited.items.is_empty() {
+        return request;
+    }
+    format!("{}\n\n{request}", imported_history(&inherited.items))
+}
+
 async fn auxiliary(
     cwd: &std::path::Path,
     task: &agent::AskTask,
+    fork: Option<&session::ForkPoint>,
     tx: &EngineEventSender,
     cancel: &CancellationToken,
 ) -> Result<AuxiliaryAnswer, Failure> {
@@ -2598,8 +2663,8 @@ async fn auxiliary(
         target: &task.target,
         mode: &protocol::AgentMode::read(),
         effort: &task.reasoning_effort,
-        resume: None,
-        resume_at: None,
+        resume: fork.map(|fork| fork.native_id.as_str()),
+        resume_at: fork.map(|fork| fork.message.as_str()),
         prompt: None,
         override_prompt: Some(&task.system),
         plans_directory: None,
@@ -2613,7 +2678,7 @@ async fn auxiliary(
     })?;
     let result = async {
         process.write(control("smelt-init", json!({"subtype":"initialize","hooks":null}))).await?;
-        let prompt = json!({"messages":task.messages}).to_string();
+        let prompt = auxiliary_prompt(task, fork);
         let deadline = tokio::time::sleep(Duration::from_secs(180));
         tokio::pin!(deadline);
         let mut initialized = false;

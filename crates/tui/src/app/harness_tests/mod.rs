@@ -39,8 +39,17 @@ fn ask_messages(cmds: Vec<protocol::UiCommand>) -> Vec<(String, Vec<protocol::Me
     cmds.into_iter()
         .filter_map(|cmd| match cmd {
             protocol::UiCommand::EngineAsk {
-                system, messages, ..
-            } => Some((system, messages)),
+                system,
+                messages,
+                inherited,
+                ..
+            } => Some((
+                system,
+                match inherited {
+                    Some(inherited) => inherited.messages(messages),
+                    None => messages,
+                },
+            )),
             _ => None,
         })
         .collect()

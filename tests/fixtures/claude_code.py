@@ -161,6 +161,13 @@ while True:
     if SCENARIO == "hang":
         while True:
             receive()
+    if os.environ.get("SMELT_CLAUDE_FIXTURE") == "hang-in-second-turn" and TOOLS_ENABLED:
+        # The first turn answers; the second stays in a tool call.
+        if os.path.exists(LOG + ".answered"):
+            assistant([{"type": "tool_use", "id": "call", "name": "Bash", "input": {"command": "sleep 60"}}], "working")
+            while True:
+                receive()
+        open(LOG + ".answered", "w").close()
     if SCENARIO == "error":
         send({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in. Run claude auth login."})
         continue

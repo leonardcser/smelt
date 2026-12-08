@@ -70,11 +70,41 @@ pub(super) fn load(artifact_dir: &Path, cwd: &Path, history: &HistoryIdentity) -
     resume(read(&link_path(artifact_dir))?, cwd, &history.key())
 }
 
+/// An assistant message of a native session that a new process can fork it at.
+#[derive(Debug, PartialEq)]
+pub(super) struct ForkPoint {
+    pub(super) native_id: String,
+    pub(super) message: String,
+}
+
+/// Where the native session matched `history`, for a side request that forks
+/// it and leaves the session itself as it is.
+pub(super) fn fork_point(
+    artifact_dir: &Path,
+    cwd: &Path,
+    history: &HistoryIdentity,
+) -> Option<ForkPoint> {
+    let link = read(&link_path(artifact_dir)).filter(|link| usable(link, cwd))?;
+    let key = history.key();
+    let checkpoint = link
+        .checkpoints
+        .into_iter()
+        .rfind(|checkpoint| checkpoint.history == key)?;
+    Some(ForkPoint {
+        native_id: link.native_id,
+        message: checkpoint.message,
+    })
+}
+
+/// Whether a process started in `cwd` can resume the linked session.
+fn usable(link: &SessionLink, cwd: &Path) -> bool {
+    link.cwd == cwd
+        && link.config_dir == std::env::var("CLAUDE_CONFIG_DIR").ok()
+        && valid_native_id(&link.native_id)
+}
+
 fn resume(mut link: SessionLink, cwd: &Path, key: &str) -> Option<Resume> {
-    if link.cwd != cwd
-        || link.config_dir != std::env::var("CLAUDE_CONFIG_DIR").ok()
-        || !valid_native_id(&link.native_id)
-    {
+    if !usable(&link, cwd) {
         return None;
     }
     if link.history.as_deref() == Some(key) {
@@ -210,5 +240,46 @@ mod tests {
         assert_eq!(resume.at.as_deref(), Some("first-answer"));
         assert_eq!(resume.checkpoints, checkpoints[..1]);
         assert!(load(root.path(), root.path(), &identity(&[])).is_none());
+    }
+
+    #[test]
+    fn side_requests_fork_at_the_checkpoint_of_their_history() {
+        let root = tempfile::tempdir().unwrap();
+        let one = vec![HistoryItem::user(protocol::Content::text("one"))];
+        let mut two = one.clone();
+        two.push(HistoryItem::user(protocol::Content::text("two")));
+        let checkpoints = [
+            Checkpoint::new(&identity(&one), "first-answer".into()),
+            Checkpoint::new(&identity(&two), "second-answer".into()),
+        ];
+        save(
+            root.path(),
+            NATIVE,
+            root.path(),
+            &identity(&two),
+            None,
+            &checkpoints,
+        )
+        .unwrap();
+        let fork =
+            |history: &[HistoryItem]| fork_point(root.path(), root.path(), &identity(history));
+        assert_eq!(
+            fork(&two),
+            Some(ForkPoint {
+                native_id: NATIVE.into(),
+                message: "second-answer".into(),
+            })
+        );
+        assert_eq!(
+            fork(&one).map(|point| point.message),
+            Some("first-answer".into())
+        );
+        let mut unseen = two.clone();
+        unseen.push(HistoryItem::user(protocol::Content::text("three")));
+        assert_eq!(fork(&unseen), None);
+        assert_eq!(
+            fork_point(root.path(), Path::new("/different"), &identity(&two)),
+            None
+        );
     }
 }

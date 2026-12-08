@@ -522,6 +522,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     reasoning_effort,
                     stream,
                     visible_retries,
+                    inherited: None,
                 };
                 let dispatch = crate::lua::try_with_agent_host(|host| {
                     host.dispatch_engine_ask(system, request)
@@ -581,6 +582,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     reasoning_effort,
                     stream,
                     visible_retries,
+                    inherited: None,
                 };
                 let dispatch = crate::lua::try_with_agent_host(|host| {
                     host.dispatch_inherited_engine_ask(request)
