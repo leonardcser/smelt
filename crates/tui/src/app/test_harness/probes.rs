@@ -409,19 +409,21 @@ impl TestApp {
         if reloaded {
             self.reload_lua();
         }
-        if variant & 0x10 != 0 {
+        // The stale probe's history change supersedes the turn-end prediction.
+        let superseded = variant & 0x10 != 0;
+        if superseded {
             self.probe_stale_prompt_prediction_response(variant);
         }
         if prediction_probe {
-            if !reloaded {
-                if let Some(id) = prediction_ids.last().copied() {
-                    self.respond_ask_with_text(id, "predicted follow-up");
-                    assert_eq!(
-                        self.tui.placeholder_text(crate::app::PROMPT_WIN).as_deref(),
-                        Some("predicted follow-up"),
-                        "turn-end prediction response did not install placeholder in probe variant {variant}"
-                    );
-                }
+            // The prediction reads the conversation on a worker, so its ask
+            // may not have been issued yet; only an issued ask is checked.
+            if let (false, Some(&id)) = (reloaded, prediction_ids.last()) {
+                self.respond_ask_with_text(id, "predicted follow-up");
+                assert_eq!(
+                    self.tui.placeholder_text(crate::app::PROMPT_WIN).as_deref(),
+                    (!superseded).then_some("predicted follow-up"),
+                    "turn-end prediction placeholder mismatch (superseded: {superseded}) in probe variant {variant}"
+                );
             }
             self.focus_prompt_without_clearing_transients();
         } else {
