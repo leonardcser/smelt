@@ -51,5 +51,5 @@ fun(fn: function): smelt.Reg
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
-Shorthand for `lifecycle.on("shutdown", fn)`. The host calls `fn()` once after the TUI tears down, before the process exits. Stdout is cooked at that point so `print` writes land in the user's terminal scrollback, and `smelt.session` still reads the session, e.g. `smelt.session.resume_argv()`. Hooks run synchronously and cannot yield. Hooks fire on graceful exit paths, including handled interrupt and termination signals. Returns a `Reg` whose `:remove()` unregisters the hook before `shutdown` fires.
+Shorthand for `lifecycle.on("shutdown", fn)`. The host calls `fn(ctx)` once after the TUI tears down, before the process exits. `ctx.reason` is `"quit"` when the user quit and `"terminated"` when a signal or a lost terminal ended smelt. Stdout is cooked at that point so `print` writes land in the user's terminal scrollback, and `smelt.session` still reads the session, e.g. `smelt.session.resume_argv()`. Hooks run synchronously and cannot yield. Hooks fire on graceful exit paths, including handled interrupt and termination signals. Returns a `Reg` whose `:remove()` unregisters the hook before `shutdown` fires.
 

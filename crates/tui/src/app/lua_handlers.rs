@@ -734,9 +734,16 @@ impl TuiApp {
     pub fn shutdown_lua(&mut self) -> (Vec<String>, Option<String>) {
         let hooks = self.lua.take_lifecycle_hooks("shutdown");
         let mut errors = Vec::new();
+        let reason = if self.terminated {
+            "terminated"
+        } else {
+            "quit"
+        };
+        let ctx = self.lua.lua().create_table_from([("reason", reason)]);
         for function in hooks {
+            let ctx = ctx.clone();
             let result =
-                crate::lua::scope_app(self, move || -> mlua::Result<()> { function.call(()) });
+                crate::lua::scope_app(self, move || -> mlua::Result<()> { function.call(ctx?) });
             if let Err(error) = result {
                 errors.push(format!("lifecycle.shutdown: {error}"));
             }

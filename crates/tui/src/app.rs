@@ -320,6 +320,8 @@ pub struct TuiApp {
     pub(crate) workspace: crate::app::cwd::WorkspaceState,
     pub(crate) task_label: Option<String>,
     pub(crate) pending_quit: bool,
+    /// A signal or the lost terminal ended the app, not the user.
+    terminated: bool,
     pub(crate) pending_session_save: bool,
     /// Exit status and message requested by `smelt.quit(opts)`.
     pub(crate) quit_exit: Option<QuitExit>,
@@ -2189,6 +2191,7 @@ impl TuiApp {
             workspace,
             task_label: None,
             pending_quit: false,
+            terminated: false,
             pending_session_save: false,
             quit_exit: None,
             standalone,
@@ -3095,7 +3098,10 @@ impl TuiApp {
             AppEvent::SessionPreviewCompleted(result) => {
                 self.handle_session_preview_worker_result(result)
             }
-            AppEvent::ShutdownSignal => self.pending_quit = true,
+            AppEvent::ShutdownSignal => {
+                self.terminated = true;
+                self.pending_quit = true;
+            }
         }
     }
 
@@ -4042,6 +4048,7 @@ impl TuiApp {
                     // Input ends when the terminal is gone. A hangup may never
                     // signal us (SIGHUP ignored, as under nohup), so quit here.
                     let Some(ev) = ev else {
+                        self.terminated = true;
                         self.pending_quit = true;
                         continue 'main;
                     };
