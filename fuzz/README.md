@@ -13,6 +13,7 @@ Eighteen targets covering distinct surfaces:
 | `snapshot_roundtrip`      | `SnapshotFrame::parse` round-trip                                            | random grid + style palette + assert `from_grid → text+styles → parse` is identity              |
 | `grid_invariants`         | terminal grid mutation/diff invariants                                       | random cell writes/fills + wide-char and diff-replay oracles                                    |
 | `ansi_parser`             | ANSI SGR parser + wrapped emission                                           | random bytes → lossy UTF-8 + `wrap_ansi` / `emit_ansi_row` UTF-8 boundary checks                |
+| `term_input`              | terminal input byte decoder (keys, mouse, paste, probe replies)              | escape-fragment byte streams + read-split invariance and bounded pending bytes                  |
 | `edit_ops`                | editor/window core (`smelt_edit::Ui`, buffer edits, vim keys, mouse, resize) | focused shell around edit primitives + cursor/selection UTF-8 invariants                        |
 | `transcript_render`       | transcript-producing engine events and renderer projection                   | focused `TestApp` shell: tool/text/thinking/process events + resize/render invariant checks     |
 | `transcript_scroll_ops`   | sparse transcript scrolling, cursor motion, selection drag, and autoscroll   | resumed heterogeneous transcript + semantic scroll trace oracles                                |

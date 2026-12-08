@@ -36,6 +36,8 @@ pub use smelt_core::state;
 pub use smelt_transcript::content::highlight::warm_up_syntect;
 pub(crate) mod input;
 pub(crate) mod term_input;
+#[cfg(all(unix, feature = "harness"))]
+pub use term_input::InputDecoder;
 pub(crate) mod term_setup;
 pub mod theme;
 pub use ::smelt_edit;

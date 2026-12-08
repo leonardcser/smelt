@@ -890,6 +890,29 @@ impl Parser {
     }
 }
 
+/// The terminal byte decoder, for the fuzz harness.
+#[cfg(all(unix, feature = "harness"))]
+#[derive(Default)]
+pub struct InputDecoder(Parser);
+
+#[cfg(all(unix, feature = "harness"))]
+impl InputDecoder {
+    /// Decode `bytes` as one read from the terminal.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
+        self.0.advance(bytes)
+    }
+
+    /// Resolve a sequence left pending when the escape timeout expires.
+    pub fn flush_timeout(&mut self) -> Vec<Event> {
+        self.0.flush_escape_timeout()
+    }
+
+    /// Bytes held for a sequence that has not completed yet.
+    pub fn pending_len(&self) -> usize {
+        self.0.buf.len()
+    }
+}
+
 /// Append `input` to a bracketed-paste payload. When the end marker completes,
 /// strip it and return how many bytes of `input` it consumed. Each call rescans
 /// only the marker-length tail it already saw, so a paste costs O(n) however

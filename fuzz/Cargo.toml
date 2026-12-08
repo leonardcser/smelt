@@ -107,6 +107,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "term_input"
+path = "fuzz_targets/term_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "edit_ops"
 path = "fuzz_targets/edit_ops.rs"
 test = false

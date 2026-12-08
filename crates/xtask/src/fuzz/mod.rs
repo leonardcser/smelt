@@ -305,6 +305,10 @@ pub(super) const TARGETS: &[FuzzTarget] = &[
         kind: TargetKind::Bytes,
     },
     FuzzTarget {
+        name: "term_input",
+        kind: TargetKind::Bytes,
+    },
+    FuzzTarget {
         name: "edit_ops",
         kind: TargetKind::Bytes,
     },
