@@ -338,21 +338,6 @@ base checkout, or remove the worktree unless you explicitly ask. If you ask it t
 land changes without choosing a strategy, the default is commit, rebase onto the
 base branch, validate, and fast-forward the base checkout without a merge commit.
 
-### Reopen sessions in herdr and Rex
-
-In a [herdr](https://herdr.dev) pane, herdr shows whether smelt is idle, working
-or waiting on you, and reopens the session after a herdr restart.
-
-Terminals that support the
-[Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume)
-can reopen it too. Rex needs this trust rule in its `init.lua`:
-
-```lua
-rex.set("resume.trust.smelt", { command = { "smelt", "--resume", rex.match.id } })
-```
-
-Both need `smelt` on your `PATH`.
-
 ## Watch agents at work
 
 `/subagents` shows observed agents and their live read-only transcripts without

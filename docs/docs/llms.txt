@@ -11,6 +11,7 @@ Source: https://github.com/leonardcser/smelt
 - [Getting started](https://smeltagent.dev/latest/guide/getting-started/): install, log in with `smelt auth`, first prompt
 - [Common workflows](https://smeltagent.dev/latest/guide/workflows/): attach files, review changes, run hands-off, resume sessions
 - [Headless and CI](https://smeltagent.dev/latest/guide/headless/): run without the TUI in scripts and pipelines
+- [Integrations](https://smeltagent.dev/latest/guide/integrations/): herdr and Rex show what smelt is doing and reopen its sessions
 - [Benchmarks](https://smeltagent.dev/latest/guide/benchmarks/): startup time, memory, CPU and install size against six other agents
 - [Design decisions](https://smeltagent.dev/latest/guide/design/): why smelt has its own renderer, Lua plugins, SQLite sessions and no subagents, and what each costs
 - [Troubleshooting](https://smeltagent.dev/latest/guide/troubleshooting/): common problems and fixes

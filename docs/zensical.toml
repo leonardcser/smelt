@@ -14,6 +14,7 @@ nav = [
     { "Getting started" = "guide/getting-started.md" },
     { "Common workflows" = "guide/workflows.md" },
     { "Headless and CI" = "guide/headless.md" },
+    { "Integrations" = "guide/integrations.md" },
     { "Benchmarks" = "guide/benchmarks.md" },
     { "Design decisions" = "guide/design.md" },
     { "Troubleshooting" = "guide/troubleshooting.md" },

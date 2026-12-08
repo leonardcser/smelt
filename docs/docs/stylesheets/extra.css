@@ -584,3 +584,12 @@ body:has(.home) .md-header__source .md-source__repository {
     flex: none;
   }
 }
+
+/* Integrations (guide/integrations.md): each project's app icon before its heading. */
+.md-typeset .integration-logo {
+  width: 1.5em;
+  height: 1.5em;
+  margin-right: 0.4em;
+  vertical-align: middle;
+  border-radius: 22%;
+}
