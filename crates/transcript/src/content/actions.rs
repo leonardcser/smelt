@@ -1,25 +1,54 @@
+//! What opens when a span or a word of text is activated: URLs, email
+//! addresses and existing files, with optional `:line:col` locations.
+
 use crate::buffer::SpanAction;
-use crate::content::file_icons::FileIconOptions;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FileReference {
+pub(crate) struct FileReference {
     pub path: PathBuf,
     pub line: Option<u32>,
     pub col: Option<u32>,
 }
 
-pub(super) fn inline_file_reference(
-    text: &str,
-    options: &FileIconOptions,
-) -> Option<FileReference> {
+pub(crate) fn inline_file_reference(text: &str, base_dir: Option<&Path>) -> Option<FileReference> {
     if smelt_buffer::text::trim_whitespace(text) != text || text.contains("://") {
         return None;
     }
-    file_reference(text, options)
+    file_reference(text, base_dir)
 }
 
-pub(super) fn action_for_destination(text: &str, options: &FileIconOptions) -> Option<SpanAction> {
+/// The action that opens a URL, email address or existing file named by
+/// plain `text`, such as a word under the cursor. Drops enclosing brackets
+/// and trailing punctuation first, and tries the value of a `key=value`
+/// word when the whole word names nothing.
+pub fn text_action(text: &str, base_dir: Option<&Path>) -> Option<SpanAction> {
+    let text = trim_enclosing(text);
+    if text.is_empty() {
+        return None;
+    }
+    action_for_destination(text, base_dir).or_else(|| {
+        let (_, value) = text.split_once('=')?;
+        let value = trim_enclosing(value);
+        (!value.is_empty())
+            .then(|| action_for_destination(value, base_dir))
+            .flatten()
+    })
+}
+
+fn trim_enclosing(text: &str) -> &str {
+    let mut text = text.trim_start_matches(['(', '[', '{']);
+    loop {
+        let trimmed =
+            crate::content::selection::trim_sentence_punctuation(text).trim_end_matches([']', '}']);
+        if trimmed.len() == text.len() {
+            return text;
+        }
+        text = trimmed;
+    }
+}
+
+pub(crate) fn action_for_destination(text: &str, base_dir: Option<&Path>) -> Option<SpanAction> {
     if let Some(url) = url_action(text) {
         return Some(url);
     }
@@ -30,14 +59,14 @@ pub(super) fn action_for_destination(text: &str, options: &FileIconOptions) -> O
             col: file.col,
         });
     }
-    file_reference(text, options).map(|file| SpanAction::OpenFile {
+    file_reference(text, base_dir).map(|file| SpanAction::OpenFile {
         path: file.path,
         line: file.line,
         col: file.col,
     })
 }
 
-pub(super) fn url_action(text: &str) -> Option<SpanAction> {
+pub(crate) fn url_action(text: &str) -> Option<SpanAction> {
     let lower = text.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
     {
@@ -46,7 +75,7 @@ pub(super) fn url_action(text: &str) -> Option<SpanAction> {
     email_url(text).map(SpanAction::OpenUrl)
 }
 
-fn file_reference(text: &str, options: &FileIconOptions) -> Option<FileReference> {
+fn file_reference(text: &str, base_dir: Option<&Path>) -> Option<FileReference> {
     let candidate = crate::content::selection::trim_sentence_punctuation(text);
     let (path_text, line, col) = strip_location_suffix(candidate);
     if path_text.is_empty() {
@@ -60,7 +89,7 @@ fn file_reference(text: &str, options: &FileIconOptions) -> Option<FileReference
             col,
         });
     }
-    let cwd = options.base_dir.as_deref()?;
+    let cwd = base_dir?;
     for base in cwd.ancestors() {
         let absolute = base.join(path);
         if absolute.is_file() {
@@ -120,6 +149,7 @@ fn email_url(text: &str) -> Option<String> {
     let (local, domain) = text.split_once('@')?;
     if local.is_empty()
         || domain.is_empty()
+        || domain.contains([':', '/'])
         || !domain.contains('.')
         || domain.starts_with('.')
         || domain.ends_with('.')
@@ -133,23 +163,19 @@ fn email_url(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn file_icon_options(base_dir: Option<PathBuf>) -> FileIconOptions {
-        FileIconOptions::new(false, false, false, base_dir)
-    }
-
     #[test]
     fn action_for_destination_recognizes_url_email_and_mailto() {
-        let options = file_icon_options(None);
+        let options = None;
         assert_eq!(
-            action_for_destination("https://example.test", &options),
+            action_for_destination("https://example.test", options),
             Some(SpanAction::OpenUrl("https://example.test".into()))
         );
         assert_eq!(
-            action_for_destination("dev@example.test", &options),
+            action_for_destination("dev@example.test", options),
             Some(SpanAction::OpenUrl("mailto:dev@example.test".into()))
         );
         assert_eq!(
-            action_for_destination("mailto:dev@example.test", &options),
+            action_for_destination("mailto:dev@example.test", options),
             Some(SpanAction::OpenUrl("mailto:dev@example.test".into()))
         );
     }
@@ -162,10 +188,10 @@ mod tests {
         let file = dir.path().join("src/lib.rs");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "fn main() {}\n").unwrap();
-        let options = file_icon_options(Some(nested));
+        let options = Some(nested.as_path());
 
         assert_eq!(
-            action_for_destination("src/lib.rs:12:3", &options),
+            action_for_destination("src/lib.rs:12:3", options),
             Some(SpanAction::OpenFile {
                 path: file,
                 line: Some(12),
@@ -180,10 +206,10 @@ mod tests {
         let file = dir.path().join("src/lib.rs");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "fn main() {}\n").unwrap();
-        let options = file_icon_options(Some(dir.path().to_path_buf()));
+        let options = Some(dir.path());
 
         assert_eq!(
-            action_for_destination("src/lib.rs:226-240", &options),
+            action_for_destination("src/lib.rs:226-240", options),
             Some(SpanAction::OpenFile {
                 path: file,
                 line: Some(226),
@@ -200,12 +226,37 @@ mod tests {
         let url = url::Url::from_file_path(&file).unwrap();
 
         assert_eq!(
-            action_for_destination(&format!("{url}:8"), &file_icon_options(None)),
+            action_for_destination(&format!("{url}:8"), None),
             Some(SpanAction::OpenFile {
                 path: file,
                 line: Some(8),
                 col: None,
             })
         );
+    }
+
+    #[test]
+    fn text_action_reads_paths_and_links_out_of_plain_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("src/lib.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        let base = Some(dir.path());
+        let open = |line| SpanAction::OpenFile {
+            path: file.clone(),
+            line,
+            col: None,
+        };
+
+        assert_eq!(text_action("src/lib.rs", base), Some(open(None)));
+        assert_eq!(text_action("(src/lib.rs:4).", base), Some(open(Some(4))));
+        assert_eq!(text_action("--path=src/lib.rs", base), Some(open(None)));
+        assert_eq!(
+            text_action("[https://example.test/a].", base),
+            Some(SpanAction::OpenUrl("https://example.test/a".into()))
+        );
+        assert_eq!(text_action("src/missing.rs", base), None);
+        assert_eq!(text_action("git@github.com:owner/repo.git", base), None);
+        assert_eq!(text_action("...", base), None);
     }
 }

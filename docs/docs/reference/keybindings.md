@@ -224,8 +224,10 @@ direction toggles). The transcript shares the same keymap as the prompt: arrows,
 `Home` / `End`, `Cmd+C`, and shift-extended selection variants all work. Editing
 chords are silently dropped on the read-only transcript buffer. `Ctrl+C` returns
 focus to the prompt. `Enter` toggles folds; vim-style `za` / `zo` / `zc` / `zR`
-/ `zM` also work. `Ctrl+click` opens transcript links, email addresses, and file
-paths; in vim mode, use `gf`.
+/ `zM` also work. `Ctrl+click` opens the link, email address, or file path under
+the pointer; in vim mode, use `gf`. This works in any block, such as messages,
+tool titles, and bash commands. A path opens if the file exists, and a
+`:line:col` suffix jumps there.
 
 `[` / `]` plus a kind jump to the previous / next block: `[[` any block, `[u` user
 message, `[a` assistant message, `[t` tool call. They take counts and compose with

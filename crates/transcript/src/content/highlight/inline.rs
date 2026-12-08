@@ -1,8 +1,8 @@
 //! Inline markdown rendering: pulldown-cmark inline event lowering,
 //! inline-span wrapping, and the markdown table renderer that uses both.
 
-use super::action_refs::{action_for_destination, inline_file_reference, url_action};
 use crate::buffer::{SpanAction, SpanMeta};
+use crate::content::actions::{action_for_destination, inline_file_reference, url_action};
 use crate::content::builder::{display_width, LineBuilder};
 use crate::content::file_icons::{self, FileIcon, FileIconOptions};
 use crate::content::inline_line::{BreakPolicy, InlineLine, InlineRun};
@@ -1118,7 +1118,7 @@ fn pending_link(tag: &Tag<'_>, options: &InlineOptions) -> Option<PendingLink> {
             ..
         } => Some(PendingLink {
             destination: dest_url.to_string(),
-            action: action_for_destination(dest_url, &options.file_icons),
+            action: action_for_destination(dest_url, options.file_icons.base_dir.as_deref()),
             emit_suffix: !matches!(link_type, LinkType::Autolink | LinkType::Email),
         }),
         _ => None,
@@ -1152,7 +1152,7 @@ fn file_reference_style(style: InlineStyle) -> InlineStyle {
 }
 
 fn inline_file_icon(text: &str, options: &FileIconOptions) -> Option<FileIcon> {
-    let path = inline_file_reference(text, options)?.path;
+    let path = inline_file_reference(text, options.base_dir.as_deref())?.path;
     file_icons::lookup_path(&path, options)
 }
 
@@ -1162,7 +1162,7 @@ fn push_actionable_link_span(
     style: InlineStyle,
     options: &InlineOptions,
 ) {
-    if let Some(action) = action_for_destination(text, &options.file_icons) {
+    if let Some(action) = action_for_destination(text, options.file_icons.base_dir.as_deref()) {
         push_inline_span_meta(out, text, style, SpanMeta::action(action));
     } else {
         push_inline_span(out, text, style);
@@ -1238,7 +1238,8 @@ fn lower_inline_event(
                     BreakPolicy::AttachNext,
                 );
             }
-            if let Some(file) = inline_file_reference(text, &options.file_icons) {
+            if let Some(file) = inline_file_reference(text, options.file_icons.base_dir.as_deref())
+            {
                 push_inline_span_meta(
                     out,
                     text,

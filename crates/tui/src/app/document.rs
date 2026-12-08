@@ -243,13 +243,22 @@ impl TuiApp {
         copy
     }
 
+    /// What opens at `pos`: the action a span carries, else the URL, email
+    /// address or existing file its text names.
     pub(crate) fn document_action_at(
         &mut self,
         win: WinId,
         pos: DocPosition,
     ) -> Option<SpanAction> {
-        self.with_display_document_for_win(win, |document| document.action_at(pos))
-            .flatten()
+        use smelt_transcript::content::actions::text_action;
+
+        let cwd = self.workspace.cwd_path().to_owned();
+        self.with_display_document_for_win(win, |document| {
+            document
+                .action_at(pos)
+                .or_else(|| text_action(&document.link_text_at(pos)?, Some(&cwd)))
+        })
+        .flatten()
     }
 
     pub(crate) fn document_view_position_at_mouse_for_win(

@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crate::{text, BufId, Buffer, WinId};
 use smelt_buffer::buffer::{CopyOutput, SpanAction};
+use smelt_buffer::text::slice;
 use smelt_term::Rect;
 
 pub type RowIndex = u64;
@@ -240,6 +241,120 @@ pub trait DisplayDocument {
             .find(|action| cell >= action.cell_start && cell < action.cell_end)
             .map(|action| action.action)
     }
+
+    /// The selectable text under `pos` that a link or path can span: cut at
+    /// whitespace, quotes and chrome, and followed across soft wraps. `None`
+    /// when `pos` is on one of those.
+    fn link_text_at(&mut self, pos: DocPosition) -> Option<String> {
+        let row = row_with_break(self, pos.row)?;
+        let byte_col = text::snap(&row.text, pos.byte_col.min(row.text.len()));
+        let ranges = &row.selectable_ranges;
+        let index = ranges
+            .iter()
+            .position(|range| range.start <= byte_col && byte_col < range.end)?;
+        let selectable = slice(&row.text, ranges[index].clone());
+        let at = text::snap(selectable, byte_col - ranges[index].start);
+        if selectable[at..].starts_with(ends_link_text) {
+            return None;
+        }
+        let start = link_text_start(&selectable[..at]);
+        let end = at + link_text_end(&selectable[at..]);
+        let mut link = selectable[start..end].to_owned();
+        let open_start = start == 0 && index == 0;
+        let open_end = end == selectable.len() && index + 1 == ranges.len();
+
+        let mut open = open_start;
+        let (mut current, mut row_index) = (row, pos.row);
+        for _ in 0..MAX_LINK_TEXT_ROWS {
+            if !open || current.break_before != Some(RowBreak::Soft) {
+                break;
+            }
+            row_index -= 1;
+            let Some(previous) = row_with_break(self, row_index) else {
+                break;
+            };
+            current = previous;
+            let Some((piece, whole)) = link_text_edge(&current, RowEdge::End) else {
+                break;
+            };
+            link.insert_str(0, piece);
+            open = whole;
+        }
+
+        let mut open = open_end;
+        let mut row_index = pos.row;
+        for _ in 0..MAX_LINK_TEXT_ROWS {
+            if !open {
+                break;
+            }
+            row_index += 1;
+            let Some(next) = row_with_break(self, row_index) else {
+                break;
+            };
+            if next.break_before != Some(RowBreak::Soft) {
+                break;
+            }
+            let Some((piece, whole)) = link_text_edge(&next, RowEdge::Start) else {
+                break;
+            };
+            link.push_str(piece);
+            open = whole;
+        }
+        Some(link)
+    }
+}
+
+/// How many wrapped rows link text follows on each side of its row.
+const MAX_LINK_TEXT_ROWS: usize = 64;
+
+/// Row `index` with its `break_before`, which a slice gives only to the rows
+/// after its first.
+fn row_with_break<D: DisplayDocument + ?Sized>(
+    document: &mut D,
+    index: RowIndex,
+) -> Option<DisplayRow> {
+    let start = index.saturating_sub(1);
+    let mut rows = document.materialize(start..index.saturating_add(1)).rows;
+    (rows.len() as RowIndex == index + 1 - start)
+        .then(|| rows.pop())
+        .flatten()
+}
+
+fn ends_link_text(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|')
+}
+
+fn link_text_start(text: &str) -> usize {
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| ends_link_text(*c))
+        .map_or(0, |(i, c)| i + c.len_utf8())
+}
+
+fn link_text_end(text: &str) -> usize {
+    text.find(ends_link_text).unwrap_or(text.len())
+}
+
+#[derive(Clone, Copy)]
+enum RowEdge {
+    Start,
+    End,
+}
+
+/// The link text that touches `edge` of `row`, and whether it fills the row,
+/// so that the text may go on past the row's other edge.
+fn link_text_edge(row: &DisplayRow, edge: RowEdge) -> Option<(&str, bool)> {
+    let ranges = &row.selectable_ranges;
+    let range = match edge {
+        RowEdge::Start => ranges.first(),
+        RowEdge::End => ranges.last(),
+    }?;
+    let selectable = slice(&row.text, range.clone());
+    let piece = match edge {
+        RowEdge::Start => &selectable[..link_text_end(selectable)],
+        RowEdge::End => &selectable[link_text_start(selectable)..],
+    };
+    Some((piece, ranges.len() == 1 && piece.len() == selectable.len()))
 }
 
 pub(crate) fn scan_document_rows<D: DisplayDocument + ?Sized>(
@@ -743,7 +858,7 @@ impl DisplayDocument for RowSourceDocument<'_> {
                 }
                 first = false;
                 for selectable in row.selectable_ranges {
-                    text_out.push_str(smelt_buffer::text::slice(
+                    text_out.push_str(slice(
                         &row.text,
                         start.max(selectable.start)..end.min(selectable.end),
                     ));
@@ -1020,6 +1135,41 @@ mod tests {
     }
 
     use super::*;
+
+    fn text_row(text: &str, selectable: Range<usize>) -> DisplayRow {
+        DisplayRow::new(text.into(), std::iter::once(selectable).collect())
+    }
+
+    fn link_text(rows: &[DisplayRow], row: RowIndex, byte_col: usize) -> Option<String> {
+        StaticRowsDocument::new(rows.to_vec()).link_text_at(DocPosition { row, byte_col })
+    }
+
+    #[test]
+    fn link_text_stops_at_whitespace_quotes_and_chrome() {
+        let rows = [text_row("edit_file \"src/a.rs\"  1.2s", 0..20)];
+
+        assert_eq!(link_text(&rows, 0, 13).as_deref(), Some("src/a.rs"));
+        assert_eq!(link_text(&rows, 0, 9), None);
+        assert_eq!(link_text(&rows, 0, 10), None);
+        assert_eq!(link_text(&rows, 0, 24), None);
+    }
+
+    #[test]
+    fn link_text_follows_soft_wraps_past_row_chrome() {
+        let rows = [
+            text_row("cat crates/ed", 0..13),
+            text_row("  it/src/ro", 2..11).with_break_before(RowBreak::Soft),
+            text_row("  w.rs | wc", 2..11).with_break_before(RowBreak::Soft),
+            text_row("next", 0..4).with_break_before(RowBreak::Hard),
+        ];
+        let path = Some("crates/edit/src/row.rs");
+
+        assert_eq!(link_text(&rows, 0, 6).as_deref(), path);
+        assert_eq!(link_text(&rows, 1, 5).as_deref(), path);
+        assert_eq!(link_text(&rows, 2, 3).as_deref(), path);
+        assert_eq!(link_text(&rows, 2, 9).as_deref(), Some("wc"));
+        assert_eq!(link_text(&rows, 3, 1).as_deref(), Some("next"));
+    }
 
     #[test]
     fn adopting_a_smaller_document_total_keeps_the_materialized_window_backed() {

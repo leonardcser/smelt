@@ -3205,6 +3205,86 @@ fn row_backed_transcript_display_document_surfaces_actions() {
     );
 }
 
+fn transcript_text_position(app: &mut TestApp, needle: &str) -> crate::smelt_edit::DocPosition {
+    for row in 0..app.transcript_total_rows() {
+        let display_rows = app.transcript_rows_and_breaks_range(row, 1);
+        let Some(display_row) = display_rows.rows.into_iter().next() else {
+            continue;
+        };
+        if let Some(byte_col) = display_row.text.find(needle) {
+            return crate::smelt_edit::DocPosition { row, byte_col };
+        }
+    }
+    panic!("transcript does not show {needle:?}");
+}
+
+#[test]
+fn transcript_plain_text_paths_and_urls_open_from_any_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("some/deeply/nested/directory/for/wrapping");
+    std::fs::create_dir_all(&nested).unwrap();
+    let file = nested.join("target.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let path = file.display().to_string();
+
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(40, 30);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: format!("See {path}:7, or https://example.test/docs.").into(),
+    });
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::ToolCall {
+        call_id: "bash-1".into(),
+        name: "bash".into(),
+        summary: protocol::StyledLines::from_plain(format!("cat \"{path}\"")),
+        args: std::collections::HashMap::from([(
+            "command".to_string(),
+            serde_json::json!(format!("cat \"{path}\"")),
+        )])
+        .into(),
+    });
+    app.render_silent();
+
+    let open = |line| smelt_core::buffer::SpanAction::OpenFile {
+        path: file.clone(),
+        line,
+        col: None,
+    };
+    let prose_path = transcript_text_position(&mut app, "/some/deeply");
+    assert_eq!(
+        app.document_action_at(crate::app::TRANSCRIPT_WIN, prose_path),
+        Some(open(Some(7)))
+    );
+    let wrapped_tail = transcript_text_position(&mut app, "target.rs:7,");
+    assert_eq!(
+        app.document_action_at(crate::app::TRANSCRIPT_WIN, wrapped_tail),
+        Some(open(Some(7)))
+    );
+    let url = transcript_text_position(&mut app, "https://");
+    assert_eq!(
+        app.document_action_at(crate::app::TRANSCRIPT_WIN, url),
+        Some(smelt_core::buffer::SpanAction::OpenUrl(
+            "https://example.test/docs".into()
+        ))
+    );
+    let header = transcript_text_position(&mut app, "cat ");
+    for header_path in [
+        crate::smelt_edit::DocPosition {
+            byte_col: header.byte_col + 5,
+            ..header
+        },
+        transcript_text_position(&mut app, "arget.rs\""),
+    ] {
+        assert_eq!(
+            app.document_action_at(crate::app::TRANSCRIPT_WIN, header_path),
+            Some(open(None))
+        );
+    }
+    assert_eq!(
+        app.document_action_at(crate::app::TRANSCRIPT_WIN, header),
+        None
+    );
+}
+
 #[test]
 fn transcript_vim_gg_g_and_count_g_use_row_document() {
     let mut app = row_document_transcript_app(100, true);

@@ -4,7 +4,6 @@ use std::sync::LazyLock;
 use syntect::parsing::SyntaxSet;
 use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
-mod action_refs;
 pub mod diff;
 pub mod inline;
 pub(crate) mod sides;

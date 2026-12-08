@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod ansi;
 pub mod block_layout;
 pub mod builder;
