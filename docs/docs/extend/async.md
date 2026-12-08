@@ -125,7 +125,7 @@ under `path`, where `event = { kind, detail?, paths }`.
 Pass `recursive = false` to watch only direct children. It returns a `Reg`.
 
 ```lua
-local reg = smelt.fs.watch(smelt.session.info().cwd, function(ev)
+local reg = smelt.fs.watch(smelt.os.cwd(), function(ev)
   for _, p in ipairs(ev.paths) do
     smelt.log.info(ev.kind .. " " .. p)
   end

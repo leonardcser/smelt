@@ -971,10 +971,12 @@ mod runtime_path_tests {
             let missing = app.runtime_home().join("missing.ipynb");
             let quoted_path =
                 serde_json::to_string(&missing.to_string_lossy()).expect("quote notebook path");
+            assert!(app.run_lua(&format!(
+                "smelt.spawn(function() local _, err = smelt.notebook.apply_edit_async({{ notebook_path = {quoted_path} }}); _G.notebook_error = err end)"
+            )));
+            app.drive_lua_tasks();
             let error: String = app
-                .eval_lua(&format!(
-                    "local _, err = smelt.notebook.apply_edit({{ notebook_path = {quoted_path} }}); return assert(err)"
-                ))
+                .eval_lua("return assert(_G.notebook_error)")
                 .expect("evaluate missing notebook edit");
             assert_eq!(error, "file not found: ~/missing.ipynb");
         }

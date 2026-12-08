@@ -61,20 +61,13 @@ fun(p: string): string
 
 Return the image MIME type inferred from `p`'s extension.
 
-## `smelt.image.read_as_data_url`
-
-```lua
-fun(p: string): string?, string?
-```
-
-Read the image at `p` and encode it as a `data:` URL. Returns `(url, nil)` on success or `(nil, err_string)` on failure.
-
 ## `smelt.image.read_as_data_url_async`
 
 ```lua
 fun(path: string, mime?: string): string?, string?
 ```
 
-Read and base64-encode a file off the main thread. Without `mime`, the MIME
-type is inferred as for `smelt.image.read_as_data_url`.
+Read and base64-encode a file as a `data:` URL off the main thread. Without
+`mime`, the MIME type is sniffed from the image bytes, falling back to the
+file extension. Returns `(url, nil)` or `(nil, err)`.
 

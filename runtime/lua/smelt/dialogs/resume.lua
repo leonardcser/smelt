@@ -160,7 +160,7 @@ smelt.cmd.register("resume", function()
       return
     end
 
-    local current_cwd    = smelt.session.cwd()
+    local current_cwd    = smelt.os.cwd()
     local now_ms         = os.time() * 1000
     local workspace_only = true
     local query          = ""

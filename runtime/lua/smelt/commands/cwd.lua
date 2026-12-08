@@ -3,7 +3,7 @@
 
 local function command(_, args)
   if #args == 0 then
-    smelt.notify.info("cwd: " .. smelt.session.cwd())
+    smelt.notify.info("cwd: " .. smelt.os.cwd())
     return
   end
   if #args > 1 then

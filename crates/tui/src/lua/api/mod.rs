@@ -147,11 +147,6 @@ impl LuaRuntime {
             ApiClassification::Supported,
         );
         record_module_doc(
-            "smelt.tick",
-            "Reload-safe periodic work. Runs your callback right away and then at a fixed interval, idle or not - safe to call from plugin module bodies. Use this for recurring polling; reserve `smelt.timer.every` for transient timers armed by user actions.",
-            ApiClassification::Supported,
-        );
-        record_module_doc(
             "smelt.dialog",
             "Root-docked modal builders. A dialog replaces the complete composer block while preserving transcript context and the statusline; convenience entry points (`smelt.dialog.input`, `.list`, `.picker`, `.markdown`) wrap common panel shapes. UiHost-only.",
             ApiClassification::Supported,
@@ -207,7 +202,7 @@ impl LuaRuntime {
         paint::register(lua, &smelt, shared)?;
         render::register(lua, &smelt)?;
         search::register(lua, &smelt)?;
-        inspect::register(lua, &smelt, shared)?;
+        inspect::register(lua, &smelt)?;
         history::register(lua, &smelt)?;
         input::register(lua, &smelt, shared)?;
         metrics::register(lua, &smelt)?;

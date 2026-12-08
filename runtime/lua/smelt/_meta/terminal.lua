@@ -40,8 +40,4 @@ terminal.run = nil
 ---@type fun(title: string?): boolean
 terminal.set_title = nil
 
---- Return the current terminal size as `{ width, height }` in cells.
----@type fun(): table
-terminal.size = nil
-
 return terminal

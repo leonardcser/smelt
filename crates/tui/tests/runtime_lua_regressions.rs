@@ -113,7 +113,10 @@ fn bash_run_mode_controls_result_delivery() {
         r#"
         package.loaded["smelt.transcript.defaults"] = {}
         package.loaded["smelt._detach"] = {}
-        __smelt_internal = { tools = { with_watchdog = function(def) return def end } }
+        __smelt_internal = {
+          tools = { with_watchdog = function(def) return def end },
+          process = { __run_streaming = function(_, _, _, opts) launch = opts end },
+        }
         smelt = {
           tools = { register = function(def) bash_tool = def end },
           transcript = { register_tool = function() end },
@@ -125,7 +128,6 @@ fn bash_run_mode_controls_result_delivery() {
               launch = { notify = opts.notify_on_completion }
               return "proc_1"
             end,
-            run_streaming = function(_, _, _, opts) launch = opts end,
           },
         }
         "#,
@@ -247,7 +249,10 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           __last_buf = nil,
           __command = nil,
           lifecycle = {{ on_ready = function(fn) smelt.__ready = fn end }},
-          signal = {{ subscribe = function(name, fn) smelt.__model_changed = fn end }},
+          signal = {{
+            get = function(name) if name == "model" then return "usage-model" end end,
+            subscribe = function(name, fn) smelt.__model_changed = fn end,
+          }},
           cmd = {{ register = function(name, fn) if name == "usage" then smelt.__command = fn end end }},
           log = {{ warn = function() end }},
           notify = __smelt_notify_stub(nil, nil),
@@ -258,11 +263,10 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
             return {{ remove = function() if smelt.__tick == fn then smelt.__tick = nil end end }}
           end }},
           model = {{
-            current = function() return "usage-model" end,
             list = function() return {{ {{ key = "usage-model", provider = __USAGE_PROVIDER, api_base = "" }} }} end,
             pricing = function() return {{ source = "none" }} end,
           }},
-          session = {{ cost = function() return 0 end }},
+          session = {{ status = function() return {{ cost = 0 }} end }},
           text = {{ format_cost = function() return "$0.00" end }},
           __now = 1700000000,
           time = {{ now = function() return smelt.__now end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(stamp, fmt) return os.date(fmt, stamp) end }},
@@ -822,7 +826,7 @@ fn worktree_picker_items_mark_current_and_switch_existing_paths() {
             r##"
             local worktree = ...
             local rows = worktree.picker_items({
-              info = { cwd = "/repo" },
+              cwd = "/repo",
               accent = "#ffaa00",
               worktrees = {
                 { name = "worktree-command", branch = "worktree-command", path = "/repo/.worktrees/worktree-command", current = true },
@@ -852,7 +856,7 @@ fn worktree_picker_items_include_list_error() {
         .load(
             r#"
             local worktree = ...
-            local rows = worktree.picker_items({ info = { cwd = "/repo" }, list_error = "git failed" })
+            local rows = worktree.picker_items({ cwd = "/repo", list_error = "git failed" })
             return rows[3].label, rows[3].description
             "#,
         )
@@ -1473,8 +1477,6 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             every = function() return { remove = function() end } end,
             set = function() return { remove = function() end } end,
           },
-          model = { current = function() return "model" end },
-          reasoning = { current = function() return "off" end },
           keymap = { list = function() return smelt.__keymaps or {} end },
           signal = {
             get = function(name)
@@ -1484,6 +1486,8 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
                 if name == "work_retry_attempt" then return 0 end
                 if name == "work_retry_remaining_ms" then return 0 end
                 if name == "notification_visible" then return false end
+                if name == "model" then return "model" end
+                if name == "reasoning" then return "off" end
                 return smelt.__signals and smelt.__signals[name]
             end,
             subscribe = function(name, fn)
@@ -1541,8 +1545,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           },
           session = {
             context_tokens = function() return 1200 end,
-            context_window = function() return 10000 end,
-            cost = function() return 0.23 end,
+            status = function() return { context = { window = 10000 }, cost = 0.23 } end,
           },
           buf = {
             new = function()

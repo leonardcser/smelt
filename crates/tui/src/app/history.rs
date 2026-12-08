@@ -3181,7 +3181,7 @@ mod checkpoint_tests {
         assert_eq!(app.tui.core.config.revision, revision.wrapping_add(1));
         assert!(app.run_lua(
             r#"
-                assert(smelt.model.current() == nil)
+                assert(smelt.signal.get("model") == nil)
                 local status = smelt.model.status()
                 assert(status.requested == "managed/future-model")
                 assert(status.availability == "pending")

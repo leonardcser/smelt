@@ -24,11 +24,6 @@ function smelt.inspect.stop()
 	return result.ok, result.error
 end
 
--- Open the inspector URL in a browser when the host environment can do so.
-function smelt.inspect.open(url)
-	return __smelt_internal.inspect.__open_url(url)
-end
-
 function M.setup()
 	smelt.cmd.register("inspect", function(_arg)
 		local url, err = smelt.inspect.url()
@@ -36,7 +31,7 @@ function M.setup()
 			url, err = smelt.inspect.start()
 		end
 		if url then
-			local opened = smelt.inspect.open(url)
+			local opened = smelt.os.open_url(url)
 			if opened.opened then
 				notify.info("Opened UI: " .. url)
 			elseif opened.error then

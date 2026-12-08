@@ -366,22 +366,6 @@ pub(super) fn register(
             Ok(crate::lua::try_with_session_host(|host| host.session_slug()).unwrap_or_default())
         },
     )?;
-    let cwd_context = shared.core_arc();
-    m.fn_(
-        "cwd",
-        "Current working directory. Updated when smelt enters a managed worktree.",
-        &[],
-        move |_, ()| {
-            if cwd_context.external_effects_active() {
-                Ok(
-                    crate::lua::try_with_session_host(|host| host.workspace_cwd())
-                        .unwrap_or_default(),
-                )
-            } else {
-                Ok(cwd_context.evaluation_cwd().to_string_lossy().into_owned())
-            }
-        },
-    )?;
     m.fn_(
         "worktree_dir",
         "Directory that holds the managed worktrees smelt creates from the current cwd, following `smelt.settings.worktree_root`. Returns `nil` outside a git repository or for an invalid root.",
@@ -498,23 +482,6 @@ pub(super) fn register(
             smelt_core::lua::serde_to_lua(lua, &breakdown)
         },
     )?;
-    m.fn_(
-        "cost",
-        "Cumulative session cost in USD across every model call this session has made.",
-        &[],
-        |_, ()| -> LuaResult<f64> {
-            Ok(crate::lua::try_with_session_host(|host| host.session_cost()).unwrap_or_default())
-        },
-    )?;
-    m.fn_(
-        "tokens",
-        "Cumulative token usage across every turn this session has made. Returns a table with `input` (non-cached input), `output`, `cache_read`, `cache_write`, `cached_input`, `input_total`, `reasoning` (output detail), `standard_total` (input + output), and `cache_hit_ratio` (cache_read / (input + cache_read), `nil` if no input observed yet).",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let usage = crate::lua::try_with_session_host(|host| host.session_usage()).unwrap_or_default();
-            usage_to_lua(lua, &usage)
-        },
-    )?;
     m.live_only_fn(
         "set_fast_mode",
         "Enable or disable accelerated inference for the current session.",
@@ -587,27 +554,8 @@ pub(super) fn register(
         },
     )?;
     m.fn_(
-        "context_window",
-        "Configured context-window size in tokens for the active model. `nil` when the model entry has no declared limit.",
-        &[],
-        |_, ()| -> LuaResult<Option<u32>> {
-            Ok(crate::lua::try_with_runtime_host(|host| host.context_window()).unwrap_or_default())
-        },
-    )?;
-    m.fn_(
-        "created_at_ms",
-        "Unix-epoch timestamp (milliseconds) at which this session was started.",
-        &[],
-        |_, ()| -> LuaResult<u64> {
-            Ok(
-                crate::lua::try_with_session_host(|host| host.session_created_at_ms())
-                    .unwrap_or_default(),
-            )
-        },
-    )?;
-    m.fn_(
         "info",
-        "Return current session metadata as a table. Includes id, title, slug, timestamps, paths, ephemeral flag, parent id, model/mode, usage counts, and current worktree context.",
+        "Return current session metadata as a table: id, title, slug, timestamps, the stored session cwd, artifact dir, ephemeral flag, parent id, history and token usage counts, and current worktree context. Live model, context and cost readings are in `status()`.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
@@ -622,21 +570,7 @@ pub(super) fn register(
                 out.set("parent_id", info.parent_id)?;
                 out.set("created_at_ms", info.created_at_ms)?;
                 out.set("updated_at_ms", info.updated_at_ms)?;
-                out.set("cwd", info.cwd)?;
                 out.set("session_cwd", info.session_cwd)?;
-                let active = info.active_model.as_ref();
-                out.set("model", active.map(|model| model.key.as_str()))?;
-                out.set(
-                    "provider",
-                    active.map(|model| model.provider_type.as_str()),
-                )?;
-                out.set("api_base", active.map(|model| model.api_base.as_str()))?;
-                out.set("mode", info.mode)?;
-                out.set("reasoning", info.reasoning)?;
-                out.set("context_tokens", info.context_tokens)?;
-                out.set("context_tokens_stale", info.context_tokens_stale)?;
-                out.set("context_window", info.context_window)?;
-                out.set("cost", info.cost)?;
                 out.set("history_count", info.history_count)?;
                 out.set("message_count", info.message_count)?;
                 out.set(

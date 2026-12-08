@@ -352,11 +352,6 @@ pub fn preview_render_data(args: &HashMap<String, Value>) -> Option<NotebookRend
 }
 
 /// Render notebook cells as line-numbered human-readable text (same format as `read_file` for `.ipynb`).
-pub fn render_notebook_text(path: &str, offset: usize, limit: usize) -> Result<String, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    render_notebook_text_from_raw(&raw, offset, limit)
-}
-
 pub fn render_notebook_text_from_raw(
     raw: &str,
     offset: usize,

@@ -72,7 +72,7 @@ local function show_status()
   add_kv(lines, plain, "branch", wt.branch, width)
   add_kv(lines, plain, "project", wt.project, width)
   add_kv(lines, plain, "path", wt.path, width)
-  add_kv(lines, plain, "cwd", info.cwd, width)
+  add_kv(lines, plain, "cwd", smelt.os.cwd(), width)
 
   add_header(lines, "usage")
   lines[#lines + 1] = line("/worktree <name> [--base <ref>]", VALUE)
@@ -97,7 +97,6 @@ local function show_status()
 end
 
 local function picker_items()
-  local info = smelt.session.info()
   local ok, worktrees = pcall(smelt.session.worktrees)
   local list_error
   if not ok then
@@ -106,7 +105,7 @@ local function picker_items()
   end
 
   return worktree.picker_items({
-    info = info,
+    cwd = smelt.os.cwd(),
     worktrees = worktrees,
     list_error = list_error,
     accent = "SmeltAccent",

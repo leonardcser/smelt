@@ -13,22 +13,15 @@ description: "Parse and read notebook cells, apply edits, and compute preview da
 
 Parse and read notebook cells, apply edits, and compute preview data for the edit_notebook tool.
 
-## `smelt.notebook.apply_edit`
-
-```lua
-fun(args: table): any?, string?
-```
-
-Apply a notebook edit (cell insert/replace/delete) described by `args` and persist the new file. Returns `(message_table, nil)` on success or `(nil, err_msg)` on failure. Callers are expected to hold the per-path advisory flock.
-
 ## `smelt.notebook.apply_edit_async`
 
 ```lua
 fun(args: table, expected_mtime_ms?: integer): table?, string?
 ```
 
-Apply a notebook edit off the main thread. Same return shape as
-`smelt.notebook.apply_edit`.
+Apply a notebook edit (cell insert/replace/delete) described by `args` off
+the main thread and persist the new file under the per-path advisory lock.
+Returns `({ message, metadata }, nil)` on success or `(nil, err)`.
 `expected_mtime_ms` rejects writes if the notebook changed after preparation.
 
 ## `smelt.notebook.is_notebook_path`
@@ -47,20 +40,14 @@ fun(json: string): table?, string?
 
 Parse a notebook JSON string. Returns `(notebook, nil)` with `{ nbformat, nbformat_minor, cells = { { kind, id?, source, execution_count? } } }` on success, or `(nil, error)` on failure.
 
-## `smelt.notebook.read`
-
-```lua
-fun(path: string, offset: integer, limit: integer): string?, string?
-```
-
-Render a Jupyter notebook at `path` as cell-by-cell text starting at `offset` for at most `limit` cells. Returns `(text, nil)` on success or `(nil, err_msg)` on parse failure, matching the output the built-in `read_file` tool produces.
-
 ## `smelt.notebook.read_async`
 
 ```lua
 fun(path: string, offset: integer, limit: integer): string?, string?, string?, integer?
 ```
 
-Render a notebook off the main thread. Same return shape as
-`smelt.notebook.read`, plus raw notebook JSON and mtime on success.
+Render the Jupyter notebook at `path` off the main thread as cell-by-cell
+text starting at `offset` for at most `limit` cells, matching the output
+of the built-in `read_file` tool. Returns `(text, nil, raw_json, mtime_ms)`
+on success or `(nil, err)` on failure.
 

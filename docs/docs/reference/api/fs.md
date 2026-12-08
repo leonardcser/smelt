@@ -43,14 +43,6 @@ fun(path: string): table?, string?
 
 Return `{ is_file, len, mtime_ms }` for `path` off the main thread, or `(nil, err)`.
 
-## `smelt.fs.glob`
-
-```lua
-fun(pattern: string, path: string?, opts: table?): string[]?, string?
-```
-
-Find paths matching `pattern` under `path` (defaults to cwd). Returns the matches sorted newest-first, capped at `opts.max` (default 200). On error returns `(nil, err_string)`.
-
 ## `smelt.fs.glob_async`
 
 ```lua

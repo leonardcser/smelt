@@ -51,7 +51,7 @@ end
 function M.picker_items(opts)
   opts = opts or {}
   local rows = {}
-  local info = opts.info or {}
+  local cwd = opts.cwd or ""
   local worktrees = opts.worktrees
   local current_worktree
 
@@ -73,7 +73,7 @@ function M.picker_items(opts)
     local name = current_worktree.name or current_worktree.branch or "current"
     rows[#rows + 1] = {
       label = name .. "*",
-      description = current_worktree.path or info.cwd or "",
+      description = current_worktree.path or cwd,
       search_terms = table.concat({ "current", current_worktree.name or "", current_worktree.branch or "", current_worktree.path or "" }, " "),
       action = "status",
       prefix_style = { fg = opts.accent },
@@ -82,8 +82,8 @@ function M.picker_items(opts)
   else
     rows[#rows + 1] = {
       label = "current",
-      description = info.cwd or "",
-      search_terms = table.concat({ "current", info.cwd or "" }, " "),
+      description = cwd,
+      search_terms = "current " .. cwd,
       action = "status",
     }
   end

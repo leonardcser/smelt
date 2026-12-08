@@ -98,7 +98,7 @@ Your turn should only end with ask_user_question for clarification or present_pl
 smelt.mode.cycle = function()
   local list = smelt.mode.cycle_list()
   if not list or #list == 0 then return end
-  local nxt = next_in_cycle(list, smelt.mode.current())
+  local nxt = next_in_cycle(list, smelt.signal.get("agent_mode"))
   if nxt then smelt.mode.set(nxt) end
 end
 
@@ -111,6 +111,6 @@ smelt.reasoning.cycle = function()
   local list = smelt.reasoning.cycle_list()
   -- Empty list = no configured cycle; leave effort unchanged.
   if not list or #list == 0 then return end
-  local nxt = next_in_cycle(list, smelt.reasoning.current())
+  local nxt = next_in_cycle(list, smelt.signal.get("reasoning"))
   if nxt then smelt.reasoning.set(nxt) end
 end

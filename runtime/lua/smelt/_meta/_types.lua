@@ -1399,7 +1399,7 @@
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
----@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"session_ended"|"session_started"|"shutdown"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"
+---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"
 
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.input.Event "change"|"submit"|"cancel"

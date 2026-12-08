@@ -307,7 +307,7 @@ pub struct LuaShared {
     /// Every callback-list surface, grouped under one struct so registration
     /// and cleanup use one shared pattern.
     pub hooks: Hooks,
-    /// Default shell + argv for `smelt.process.run`/`run_streaming` when no
+    /// Default shell + argv for `smelt.process.run` and the `bash` tool when no
     /// explicit shell is given. `None` means hardcoded `sh -c`.
     pub default_shell: Mutex<Option<DefaultShell>>,
     /// Active filesystem watchers registered through `smelt.fs.watch`. The
@@ -377,7 +377,7 @@ pub struct Hooks {
     pub lifecycle: Arc<HookRegistry>,
 }
 
-/// Default shell used by `smelt.process.run`/`run_streaming` when no
+/// Default shell used by `smelt.process.run` and the `bash` tool when no
 /// per-call override is provided. `program` is the executable; `args`
 /// are the leading argv slots before the command string is appended
 /// (e.g. `{ "-fc" }`, `{ "-c" }`).

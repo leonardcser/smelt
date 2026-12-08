@@ -31,10 +31,6 @@ session.context_note = nil
 ---@type fun(): integer?
 session.context_tokens = nil
 
---- Configured context-window size in tokens for the active model. `nil` when the model entry has no declared limit.
----@type fun(): integer?
-session.context_window = nil
-
 --- Return user and assistant text from semantic history, excluding system
 --- messages, internal notes, and tool results. Rows are
 --- `{ role = 'user'|'assistant', content }`. By default reads the latest
@@ -44,18 +40,6 @@ session.context_window = nil
 --- prediction.
 ---@type fun(opts?: { limit?: integer, since_index?: integer, all?: boolean }): table
 session.conversation = nil
-
---- Cumulative session cost in USD across every model call this session has made.
----@type fun(): number
-session.cost = nil
-
---- Unix-epoch timestamp (milliseconds) at which this session was started.
----@type fun(): integer
-session.created_at_ms = nil
-
---- Current working directory. Updated when smelt enters a managed worktree.
----@type fun(): string
-session.cwd = nil
 
 --- Delete the persisted session with `id`. Refuses to delete the currently active session.
 ---@type fun(id: string): nil
@@ -92,7 +76,7 @@ session.history_len = nil
 ---@type fun(): string
 session.id = nil
 
---- Return current session metadata as a table. Includes id, title, slug, timestamps, paths, ephemeral flag, parent id, model/mode, usage counts, and current worktree context.
+--- Return current session metadata as a table: id, title, slug, timestamps, the stored session cwd, artifact dir, ephemeral flag, parent id, history and token usage counts, and current worktree context. Live model, context and cost readings are in `status()`.
 ---@type fun(): table
 session.info = nil
 
@@ -169,10 +153,6 @@ session.system = nil
 --- Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.
 ---@type fun(id: string): string?
 session.text = nil
-
---- Cumulative token usage across every turn this session has made. Returns a table with `input` (non-cached input), `output`, `cache_read`, `cache_write`, `cached_input`, `input_total`, `reasoning` (output detail), `standard_total` (input + output), and `cache_hit_ratio` (cache_read / (input + cache_read), `nil` if no input observed yet).
----@type fun(): table
-session.tokens = nil
 
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Arrange a flat list of session entries (as returned by `smelt.session.list`)

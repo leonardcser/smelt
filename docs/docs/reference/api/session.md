@@ -53,14 +53,6 @@ fun(): integer?
 
 Latest non-background provider-reported active-context token count, or `nil` before the first usage report and while `status().context.state` is `recalculating`. During other in-flight requests this may be the previous turn's reading until the provider sends a fresh usage update. Use `status().context` for display state and stale markers; stale counts are display-only and are not used as authoritative request baselines.
 
-## `smelt.session.context_window`
-
-```lua
-fun(): integer?
-```
-
-Configured context-window size in tokens for the active model. `nil` when the model entry has no declared limit.
-
 ## `smelt.session.conversation`
 
 ```lua
@@ -74,30 +66,6 @@ bounded conversation tail; pass `{ limit = n }`, `{ since_index = n }`,
 or `{ all = true }`. Reads stored rows off the UI thread. Must run in a
 yieldable task. Intended for lightweight auxiliary prompts such as input
 prediction.
-
-## `smelt.session.cost`
-
-```lua
-fun(): number
-```
-
-Cumulative session cost in USD across every model call this session has made.
-
-## `smelt.session.created_at_ms`
-
-```lua
-fun(): integer
-```
-
-Unix-epoch timestamp (milliseconds) at which this session was started.
-
-## `smelt.session.cwd`
-
-```lua
-fun(): string
-```
-
-Current working directory. Updated when smelt enters a managed worktree.
 
 ## `smelt.session.delete`
 
@@ -164,7 +132,7 @@ Stable session id used by canonical storage and provider cache routing.
 fun(): table
 ```
 
-Return current session metadata as a table. Includes id, title, slug, timestamps, paths, ephemeral flag, parent id, model/mode, usage counts, and current worktree context.
+Return current session metadata as a table: id, title, slug, timestamps, the stored session cwd, artifact dir, ephemeral flag, parent id, history and token usage counts, and current worktree context. Live model, context and cost readings are in `status()`.
 
 ## `smelt.session.list`
 
@@ -302,14 +270,6 @@ fun(id: string): string?
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
 Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.
-
-## `smelt.session.tokens`
-
-```lua
-fun(): table
-```
-
-Cumulative token usage across every turn this session has made. Returns a table with `input` (non-cached input), `output`, `cache_read`, `cache_write`, `cached_input`, `input_total`, `reasoning` (output detail), `standard_total` (input + output), and `cache_hit_ratio` (cache_read / (input + cache_read), `nil` if no input observed yet).
 
 ## `smelt.session.tree`
 

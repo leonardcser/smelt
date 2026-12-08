@@ -67,60 +67,6 @@ pub(super) fn register(
         },
     )?;
 
-    let read_context = std::sync::Arc::clone(shared);
-    m.fn_(
-        "read",
-        "Render a Jupyter notebook at `path` as cell-by-cell text starting at `offset` for at most `limit` cells. Returns `(text, nil)` on success or `(nil, err_msg)` on parse failure, matching the output the built-in `read_file` tool produces.",
-        &["path", "offset", "limit"],
-        move |_, (path, offset, limit): (String, u64, u64)| -> LuaResult<(Option<String>, Option<String>)> {
-            let path = read_context.resolve_project_path(path);
-            match crate::notebook::render_notebook_text(
-                &path.to_string_lossy(),
-                offset as usize,
-                limit as usize,
-            ) {
-                Ok(s) => Ok((Some(s), None)),
-                Err(err) => Ok((None, Some(err))),
-            }
-        },
-    )?;
-
-    let apply_context = std::sync::Arc::clone(shared);
-    m.live_only_fn(
-        "apply_edit",
-        "Apply a notebook edit (cell insert/replace/delete) described by `args` and persist the new file. Returns `(message_table, nil)` on success or `(nil, err_msg)` on failure. Callers are expected to hold the per-path advisory flock.",
-        &["args"],
-        move |lua, args: mlua::Table| -> LuaResult<(Option<mlua::Value>, Option<String>)> {
-            let mut args_map = value::table_to_object(lua, &args)
-                .map_err(|e| LuaError::RuntimeError(format!("notebook.apply_edit: {e}")))?;
-            resolve_notebook_path(&mut args_map, &apply_context);
-            let cwd = apply_context.evaluation_cwd();
-            let home = apply_context.runtime_home();
-            let result = crate::host::try_with_core(|core| {
-                crate::notebook::apply_edit_with_roots(
-                    &args_map,
-                    &core.files,
-                    &cwd,
-                    &home,
-                )
-            });
-            match result {
-                Some(Ok(outcome)) => {
-                    let row = lua.create_table()?;
-                    row.set("message", outcome.message)?;
-                    row.set(
-                        "metadata",
-                        crate::lua::value::from_json(lua, &outcome.metadata)?,
-                    )?;
-                    Ok((Some(LuaValue::Table(row)), None))
-                }
-                Some(Err(err)) => Ok((None, Some(err))),
-                None => Ok((None, Some("notebook.apply_edit: no runtime host".into()))),
-            }
-
-        },
-    )?;
-
     {
         let context = std::sync::Arc::clone(shared);
         let sink = shared.resume_sink();
@@ -173,7 +119,7 @@ pub(super) fn register(
                 let Some(files) = files else {
                     sink.resolve_json(
                         task_id,
-                        serde_json::json!({ "err": "notebook.apply_edit: no runtime host" }),
+                        serde_json::json!({ "err": "notebook.apply_edit_async: no runtime host" }),
                     );
                     return Ok(());
                 };

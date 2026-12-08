@@ -65,7 +65,6 @@ nav = [
       { "`smelt.signal`" = "reference/api/signal.md" },
       { "`smelt.state`" = "reference/api/state.md" },
       { "`smelt.task`" = "reference/api/task.md" },
-      { "`smelt.tick`" = "reference/api/tick.md" },
       { "`smelt.timer`" = "reference/api/timer.md" },
       { "`smelt.work`" = "reference/api/work.md" },
     ]},

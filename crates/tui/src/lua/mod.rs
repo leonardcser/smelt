@@ -1545,12 +1545,6 @@ mod tests {
     fn ui_host_apis_return_lua_errors_without_an_active_tui_entry() {
         let runtime = LuaRuntime::new();
 
-        let mode: String = runtime
-            .lua
-            .load("return smelt.mode.current()")
-            .eval()
-            .expect("Host API remains available without a terminal UI entry");
-        assert_eq!(mode, "read");
         let registered_mode: bool = runtime
             .lua
             .load("return smelt.mode.get('read') ~= nil")
@@ -1618,16 +1612,21 @@ mod tests {
             !notebook_error.contains("requires an active terminal UI"),
             "notebook reads must remain Host-tier: {notebook_error}"
         );
-        let (notebook_result, notebook_error): (Option<mlua::Table>, String) = runtime
+        let (notebook_ok, notebook_error): (bool, String) = runtime
             .lua
-            .load("return smelt.notebook.apply_edit({})")
+            .load(
+                "local ok, err = pcall(smelt.notebook.apply_edit_async, {}); return ok, tostring(err)",
+            )
             .eval()
-            .expect("notebook edits should reach the runtime-host precondition");
-        assert!(notebook_result.is_none());
-        assert_eq!(notebook_error, "notebook.apply_edit: no runtime host");
+            .expect("evaluate host notebook edit precondition");
+        assert!(!notebook_ok);
+        assert!(
+            !notebook_error.contains("requires an active terminal UI"),
+            "notebook edits must remain Host-tier: {notebook_error}"
+        );
 
         for (call, api) in [
-            ("return smelt.model.current()", "smelt.model.current"),
+            ("return smelt.model.status()", "smelt.model.status"),
             ("return smelt.mode.set('read')", "smelt.mode.set"),
             (
                 "return smelt.transcript.watch_view(function() end)",
@@ -3179,15 +3178,12 @@ mod tests {
     }
 
     #[test]
-    fn bars_initialize_without_terminal_size() {
+    fn bars_initialize_without_a_terminal() {
         let rt = LuaRuntime::new();
         smelt_core::lua::doc::with_ui_host_declarations(&rt.lua, || {
             rt.lua
                 .load(
                     r#"
-                    smelt.terminal.size = function()
-                        error("no terminal attached")
-                    end
                     local bar = smelt.bar.new({ name = "terminal_free" })
                     assert(bar.context.width > 0)
                     assert(bar:rows() == 1)
@@ -3580,7 +3576,7 @@ mod tests {
                 r#"
                     require("smelt.plugins.inspect")
                     smelt.inspect.url = function() return "http://127.0.0.1:1234" end
-                    smelt.inspect.open = function(_) return {} end
+                    smelt.os.open_url = function(_) return {} end
                 "#,
             )
             .exec()
@@ -3625,8 +3621,8 @@ mod tests {
                     smelt.banner.source = function(_, fn) _G.upgrade_banner = fn end
                     _G.banner_refreshes = 0
                     smelt.banner.refresh = function() _G.banner_refreshes = _G.banner_refreshes + 1 end
-                    smelt.tick.every = function(seconds, fn)
-                      assert(seconds == 1, seconds)
+                    smelt.timer.every = function(ms, fn)
+                      assert(ms == 1000, ms)
                       _G.upgrade_progress_tick, _G.progress_armed = fn, true
                       return {{ remove = function() _G.progress_armed = false end }}
                     end

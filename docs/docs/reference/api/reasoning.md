@@ -9,17 +9,7 @@ description: "Reasoning-effort selector. Lua API reference for smelt.reasoning i
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-Reasoning-effort selector. `smelt.reasoning.current()` reads the active effort, `smelt.reasoning.set(v)` sets it in a TUI session, and `smelt.reasoning.cycle_list()` lists the configured cycle.
-
-## `smelt.reasoning.current`
-
-```lua
-fun(): string
-```
-
-**Availability:** Everywhere, including headless mode.
-
-Return the active reasoning effort.
+Reasoning-effort selector. `smelt.signal.get("reasoning")` reads the active effort, `smelt.reasoning.set(v)` sets it in a TUI session, and `smelt.reasoning.cycle_list()` lists the configured cycle.
 
 ## `smelt.reasoning.cycle`
 

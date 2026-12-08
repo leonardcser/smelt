@@ -14,7 +14,7 @@ local function copy_fallback(reason)
 end
 
 smelt.cmd.register("docs", function()
-  local opened = smelt.os.open_url_if_available(DOCS_URL)
+  local opened = smelt.os.open_url(DOCS_URL)
   if opened.opened then
     return
   end

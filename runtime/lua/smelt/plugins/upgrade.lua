@@ -81,7 +81,7 @@ local function run_cli(args)
     for line in ("\n" .. (result.stderr or "")):gmatch("\nerror: ([^\r\n]+)") do last = line end
     return nil, last or ("smelt upgrade exited with " .. tostring(result.exit_code))
   end
-  local reply = smelt.parse.json(result.stdout or "")
+  local reply = smelt.json.decode(result.stdout or "")
   if type(reply) ~= "table" or type(reply.current) ~= "string"
       or (reply.status ~= nil and type(reply.status) ~= "table")
       or (args[1] == "check" and (type(reply.latest) ~= "string" or type(reply.update) ~= "boolean")) then
@@ -318,7 +318,7 @@ end
 function follow_progress()
   local wanted = wants_progress()
   if wanted and not progress then
-    progress = smelt.tick.every(1, function()
+    progress = smelt.timer.every(1000, function()
       if wants_progress() then request("status", false) end
     end)
   elseif not wanted and progress then
@@ -420,7 +420,7 @@ local function fetch_release_notes()
   })
   if not response then return nil, err end
   if response.status ~= 200 then return nil, "github returned HTTP " .. tostring(response.status) end
-  local releases = smelt.parse.json(response.body or "")
+  local releases = smelt.json.decode(response.body or "")
   if type(releases) ~= "table" then return nil, "unexpected response from github" end
   local sections = {}
   for _, release in ipairs(releases) do

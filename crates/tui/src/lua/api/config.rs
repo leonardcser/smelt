@@ -142,14 +142,5 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
-        "context_window",
-        "Configured context-window size in tokens for the active model, or `nil` when not declared.",
-        &[],
-        |_, ()| -> LuaResult<Option<u32>> {
-            Ok(crate::lua::try_with_runtime_host(|host| host.context_window()).flatten())
-        },
-    )?;
-
     Ok(())
 }

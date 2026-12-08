@@ -1,5 +1,5 @@
 //! `smelt.model` - selector for the configured provider/model.
-//! `smelt.model.current()` reads the active key, `smelt.model.set(v)` switches,
+//! `smelt.signal.get("model")` reads the active key, `smelt.model.set(v)` switches,
 //! and `smelt.model.list()` returns the available models.
 
 use mlua::prelude::*;
@@ -30,7 +30,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "model",
-        "Model selector. `smelt.model.current()` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.",
+        "Model selector. `smelt.signal.get(\"model\")` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.",
         Tier::UiHost,
     )?;
     let host = LuaMod::extend_supported(lua, m.tbl.clone(), "smelt.model", Tier::Host);
@@ -231,18 +231,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
-        "current",
-        "Return the active model key, or `nil` when no active model exists.",
-        &[],
-        |_, ()| -> LuaResult<Option<String>> {
-            Ok(
-                crate::lua::try_with_runtime_host(|host| host.active_model())
-                    .flatten()
-                    .map(|model| model.key),
-            )
-        },
-    )?;
     m.fn_(
         "status",
         "Return `{ current, requested, availability, reason?, providers }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields.",

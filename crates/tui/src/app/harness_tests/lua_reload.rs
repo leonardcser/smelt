@@ -1300,7 +1300,7 @@ fn manual_reload_refreshes_context_window_without_restarting_session() {
             result: Ok(Some(window)),
         });
         assert!(app.run_lua(&format!(
-            "assert(smelt.session.context_window() == {window})"
+            "assert(smelt.session.status().context.window == {window})"
         )));
         assert_eq!(
             app.tui
@@ -1532,15 +1532,12 @@ fn lua_config_session_and_transcript_contracts_are_available() {
             smelt.session.title.set("Lua Contract Title", "lua-contract-title")
             assert(smelt.session.title.get() == "Lua Contract Title")
             assert(smelt.session.slug.get() == "lua-contract-title")
-            assert(type(smelt.session.cwd()) == "string")
-            assert(type(smelt.session.tokens()) == "table")
             local info = smelt.session.info()
             assert(type(info.id) == "string")
             assert(info.id == smelt.session.id())
             assert(info.title == "Lua Contract Title")
             assert(type(info.artifact_dir) == "string")
             assert(info.artifact_dir == smelt.session.artifact_dir())
-            assert(type(info.cwd) == "string")
             assert(type(info.tokens) == "table")
             assert(type(info.worktree) == "table")
 
@@ -2000,7 +1997,7 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
             local out = smelt.session.switch_cwd(_G.__switch_cwd_target)
             assert(out.cwd == _G.__switch_cwd_target)
             assert(out.pending == true)
-            assert(smelt.session.cwd() ~= _G.__switch_cwd_target)
+            assert(smelt.os.cwd() ~= _G.__switch_cwd_target)
         "#,
     ));
     assert!(app.drain_idle_work());
@@ -2372,7 +2369,6 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
         format!(
             r#"
             assert(smelt.os.cwd() == {expected_lua})
-            assert(smelt.session.cwd() == {expected_lua})
             assert(smelt.trust.status() == "trusted")
             assert(smelt.fs.read("candidate-context.txt") == "target project")
             assert(smelt.path.canonical("candidate-context.txt") == {marker_lua})
@@ -2401,7 +2397,7 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
             local out = smelt.session.switch_cwd(_G.__deferred_cwd_target)
             assert(out.cwd == _G.__deferred_cwd_target)
             assert(out.pending == true)
-            assert(smelt.session.cwd() ~= _G.__deferred_cwd_target)
+            assert(smelt.os.cwd() ~= _G.__deferred_cwd_target)
         "#,
     ));
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
@@ -2942,7 +2938,7 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
 
     assert!(app.run_lua(
         r##"
-            local model = smelt.model.current()
+            local model = smelt.signal.get("model")
             assert(type(model) == "string")
             local models = smelt.model.list()
             assert(type(models) == "table")
@@ -3224,7 +3220,7 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             smelt.notify.warn("careful from lua contract", "coverage")
             smelt.notify.error("error from lua contract", "coverage")
 
-            assert(smelt.engine.is_running() == false, "engine running")
+            assert(smelt.engine.has_active_turn() == false, "engine running")
             assert(type(smelt.engine.summary_prefix()) == "string", "summary prefix")
             local prep = smelt.engine.on_prepare_request(function(req, reply) reply(nil) end)
             assert(prep:remove() == true, "prepare hook remove")

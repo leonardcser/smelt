@@ -40,7 +40,6 @@ never both, and passing one to the other API raises an error.
 | event  | `tool_start`      | `{ tool, args }`                         | A tool call began |
 | event  | `tool_end`        | `{ tool, is_error, elapsed_ms }`         | A tool call finished |
 | event  | `input_submit`    | submitted text                           | You submitted a message |
-| event  | `shutdown`        | none                                     | smelt is about to quit |
 | signal | `agent_mode`      | `"read"`, `"plan"`, `"write"`, `"yolo"` | The mode changed |
 | signal | `agent_status`    | `"idle"`, `"working"`, `"blocked"`       | The agent started or stopped working, or began waiting on you: a permission request or a question |
 | signal | `cwd_root`        | canonical absolute path (string)         | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |

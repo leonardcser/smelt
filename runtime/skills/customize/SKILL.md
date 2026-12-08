@@ -698,7 +698,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.state` - Per-plugin state.
 - `smelt.task` - Yield-then-resume coroutine bridge: alloc and resume external tasks.
 - `smelt.text` - Terminal-cell measurement and pure text formatting.
-- `smelt.tick` - Reload-safe periodic work.
 - `smelt.time` - Wall-clock time parsing and formatting.
 - `smelt.timer` - One-shot and recurring timer callbacks.
 - `smelt.tools` - Register, unregister, and resolve plugin tools for the engine.

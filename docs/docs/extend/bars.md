@@ -25,7 +25,7 @@ by setting `row`:
 
 ```lua
 smelt.statusline:add("cwd", function()
-  return { text = smelt.session.cwd(), row = 2, style = "Comment" }
+  return { text = smelt.os.cwd(), row = 2, style = "Comment" }
 end)
 ```
 

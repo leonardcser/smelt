@@ -237,7 +237,7 @@ local function rate(value)
 end
 
 local function cost_and_pricing_lines()
-  local cost = smelt.session.cost() or 0
+  local cost = smelt.session.status().cost or 0
   local pricing = smelt.model.pricing() or {}
   local left = "cost " .. smelt.text.format_cost(cost)
   local input = tonumber(pricing.input) or 0

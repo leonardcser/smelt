@@ -181,21 +181,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     m.fn_(
-        "size",
-        "Return the current terminal size as `{ width, height }` in cells.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let (width, height) = crate::lua::try_with_platform_host(|host| host.terminal_size())
-                .unwrap_or_else(crossterm::terminal::size)
-                .map_err(mlua::Error::external)?;
-            let out = lua.create_table()?;
-            out.set("width", width)?;
-            out.set("height", height)?;
-            Ok(out)
-        },
-    )?;
-
-    m.fn_(
         "is_focused",
         "Return true when the smelt terminal window currently has OS focus.",
         &[],

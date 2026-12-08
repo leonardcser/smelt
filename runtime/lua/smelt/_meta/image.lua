@@ -35,13 +35,9 @@ image.label_from_path = nil
 ---@type fun(p: string): string
 image.mime_from_path = nil
 
---- Read the image at `p` and encode it as a `data:` URL. Returns `(url, nil)` on success or `(nil, err_string)` on failure.
----@type fun(p: string): string?, string?
-image.read_as_data_url = nil
-
---- Read and base64-encode a file off the main thread. Without `mime`, the MIME
---- type is inferred as for `smelt.image.read_as_data_url`.
----@see smelt.image.read_as_data_url
+--- Read and base64-encode a file as a `data:` URL off the main thread. Without
+--- `mime`, the MIME type is sniffed from the image bytes, falling back to the
+--- file extension. Returns `(url, nil)` or `(nil, err)`.
 ---@type fun(path: string, mime?: string): string?, string?
 image.read_as_data_url_async = nil
 

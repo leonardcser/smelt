@@ -100,7 +100,7 @@ smelt.cmd.register("btw", function(args)
       smelt.engine.ask_inherited({
         messages = messages,
         question = messages == nil and prompt or nil,
-        model = smelt.model.preferred("btw") or smelt.model.current(),
+        model = smelt.model.preferred("btw") or smelt.signal.get("model"),
         on_draft_rejected = function()
           if closed then return end
           stream:reset()

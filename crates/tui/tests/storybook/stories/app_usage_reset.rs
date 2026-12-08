@@ -76,12 +76,9 @@ app_story!(usage_codex_reset_action_available, |ctx| {
         r#"
         local primary_reset = 1893456000 -- 2030-01-01 00:00:00 UTC
         local secondary_reset = 1893459600 -- 2030-01-01 01:00:00 UTC
-        smelt.model.current = function() return "gpt-5-codex" end
+        smelt.model.capabilities = function() return { provider_type = "codex" } end
         smelt.model.pricing = function()
           return { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" }
-        end
-        smelt.model.list = function()
-          return { { key = "gpt-5-codex", name = "gpt-5-codex", provider = "codex" } }
         end
         smelt.auth.usage_scope = function() return "storybook" end
         smelt.auth.managed_usage = function(provider)
@@ -138,12 +135,9 @@ app_story!(usage_codex_reset_expiry_groups, |ctx| {
     ctx.run_lua(
         r#"
         local primary_reset = 1893456000 -- 2030-01-01 00:00:00 UTC
-        smelt.model.current = function() return "gpt-5-codex" end
+        smelt.model.capabilities = function() return { provider_type = "codex" } end
         smelt.model.pricing = function()
           return { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" }
-        end
-        smelt.model.list = function()
-          return { { key = "gpt-5-codex", name = "gpt-5-codex", provider = "codex" } }
         end
         smelt.auth.usage_scope = function() return "storybook" end
         smelt.auth.managed_usage = function(provider)
@@ -171,12 +165,9 @@ app_story!(usage_codex_reset_action_unavailable, |ctx| {
         r#"
         local primary_reset = 1893456000 -- 2030-01-01 00:00:00 UTC
         local secondary_reset = 1893459600 -- 2030-01-01 01:00:00 UTC
-        smelt.model.current = function() return "gpt-5-codex" end
+        smelt.model.capabilities = function() return { provider_type = "codex" } end
         smelt.model.pricing = function()
           return { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" }
-        end
-        smelt.model.list = function()
-          return { { key = "gpt-5-codex", name = "gpt-5-codex", provider = "codex" } }
         end
         smelt.auth.usage_scope = function() return "storybook" end
         smelt.auth.managed_usage = function(provider)

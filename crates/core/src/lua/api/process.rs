@@ -234,16 +234,25 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
+    // Run `command` as a contained job for the active tool call, streaming
+    // bounded output into live tool call `call_id` and resolving task `task_id`
+    // with `{ content, is_error, timed_out, background_id?, termination? }` (or
+    // `{ __cancelled = true }` if cancelled). `opts.timeout_ms` sets the
+    // deadline. When `opts.background_on_timeout` is true, the same supervised
+    // job keeps running in the background. It runs in the call's sandbox;
+    // `opts.sandbox = false` runs it unconfined.
     {
         let shared_run_streaming = Arc::clone(shared);
-        m.live_only_fn(
-            "run_streaming",
-            "Run `command` as a contained job, streaming bounded output into live tool call `call_id` and resolving task `task_id` with `{ content, is_error, timed_out, background_id?, termination? }` (or `{ __cancelled = true }` if cancelled). `opts.timeout_ms` sets the deadline. When `opts.background_on_timeout` is true, the same supervised job keeps running in the background. Inside a tool call it runs in the call's sandbox; `opts.sandbox = false` runs it unconfined.",
+        m.private_live_only_fn(
+            "__run_streaming",
             &["task_id", "call_id", "command", "opts"],
-            move |_, (task_id, call_id, command, opts): (u64, String, String, mlua::Table)| -> LuaResult<()> {
+            move |_,
+                  (task_id, call_id, command, opts): (u64, String, String, mlua::Table)|
+                  -> LuaResult<()> {
                 let timeout_ms: u64 = opts.get("timeout_ms")?;
-                let background_on_timeout =
-                    opts.get::<Option<bool>>("background_on_timeout")?.unwrap_or(false);
+                let background_on_timeout = opts
+                    .get::<Option<bool>>("background_on_timeout")?
+                    .unwrap_or(false);
                 let shell = current_shell_spec(&shared_run_streaming, Some(&opts))?;
                 let (injector, supervisor, now) = crate::host::try_with_core(|core| {
                     (
@@ -252,15 +261,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         core.clock.instant_now(),
                     )
                 })
-                    .ok_or_else(|| {
-                        mlua::Error::external("process.run_streaming: app unavailable")
-                    })?;
+                .ok_or_else(|| mlua::Error::external("process.__run_streaming: app unavailable"))?;
                 let invocation_id = crate::lua::current_tool_invocation()
                     .map(|invocation| invocation.invocation_id)
                     .ok_or_else(|| {
-                        mlua::Error::external(
-                            "process.run_streaming: no active tool invocation",
-                        )
+                        mlua::Error::external("process.__run_streaming: no active tool invocation")
                     })?;
                 let cwd = shared_run_streaming.evaluation_cwd();
                 let sink = shared_run_streaming.resume_sink();
@@ -308,7 +313,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "set_default_shell",
-            "Override the wrapping shell used by `spawn_bg` and `run_streaming` for string-form commands. `opts.program` is the executable (e.g. `\"/bin/zsh\"`); `opts.args` is the leading argv (e.g. `{ \"-fc\" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.",
+            "Override the wrapping shell used by `spawn_bg` and the `bash` tool for string-form commands. `opts.program` is the executable (e.g. `\"/bin/zsh\"`); `opts.args` is the leading argv (e.g. `{ \"-fc\" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.",
             &["opts"],
             move |_, opts: Option<mlua::Table>| -> LuaResult<()> {
                 let Some(t) = opts else {

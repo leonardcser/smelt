@@ -75,11 +75,13 @@ local compact = require("smelt.compact").new({
 	-- A summary carries the whole conversation forward, so it defaults to the
 	-- main model rather than the cheaper one other helpers use.
 	preferred_model = function()
-		return smelt.model.preferred("compact") or smelt.model.current()
+		return smelt.model.preferred("compact") or smelt.signal.get("model")
 	end,
 	messages = smelt.session.model_messages,
 	context_tokens = smelt.session.context_tokens,
-	context_window = smelt.session.context_window,
+	context_window = function()
+		return smelt.session.status().context.window
+	end,
 	checkpoint = smelt.session.checkpoint,
 	guard = smelt.work.guard,
 	guard_current = smelt.work.guard_current,

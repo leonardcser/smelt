@@ -32,15 +32,7 @@ pub(crate) struct SessionInfoSnapshot {
     pub(crate) parent_id: Option<String>,
     pub(crate) created_at_ms: u64,
     pub(crate) updated_at_ms: u64,
-    pub(crate) cwd: String,
     pub(crate) session_cwd: Option<String>,
-    pub(crate) active_model: Option<smelt_core::runtime_state::ActiveModel>,
-    pub(crate) mode: String,
-    pub(crate) reasoning: String,
-    pub(crate) context_tokens: Option<u32>,
-    pub(crate) context_tokens_stale: bool,
-    pub(crate) context_window: Option<u32>,
-    pub(crate) cost: f64,
     pub(crate) history_count: usize,
     pub(crate) message_count: usize,
     pub(crate) message_count_approximate: bool,
@@ -130,10 +122,6 @@ impl RuntimeLuaHost<'_> {
             .config
             .active_model()
             .map(|model| model.config.clone())
-    }
-
-    pub(crate) fn context_window(&self) -> Option<u32> {
-        self.app.core.config.context_window
     }
 
     pub(crate) fn active_model(&self) -> Option<smelt_core::runtime_state::ActiveModel> {
@@ -670,10 +658,6 @@ impl AgentLuaHost<'_> {
         }
     }
 
-    pub(crate) fn agent_is_running(&self) -> bool {
-        self.app.agent_is_running()
-    }
-
     pub(crate) fn turn_lifecycle_is_active(&self) -> bool {
         self.app.turn_lifecycle_is_active()
     }
@@ -936,10 +920,6 @@ impl PlatformLuaHost<'_> {
 
     pub(crate) fn clear_terminal_title(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
         self.app.clear_terminal_title(bytes)
-    }
-
-    pub(crate) fn terminal_size(&self) -> std::io::Result<(u16, u16)> {
-        self.app.platform_terminal_size()
     }
 
     pub(crate) fn terminal_is_focused(&self) -> bool {
@@ -1481,10 +1461,6 @@ impl SessionLuaHost<'_> {
         self.app.conversation.session().slug.clone()
     }
 
-    pub(crate) fn workspace_cwd(&self) -> String {
-        self.app.workspace.cwd().to_owned()
-    }
-
     pub(crate) fn worktree_paths(&self) -> (std::path::PathBuf, std::path::PathBuf) {
         (
             self.app.workspace.cwd_path().to_owned(),
@@ -1647,14 +1623,6 @@ impl SessionLuaHost<'_> {
         }))
     }
 
-    pub(crate) fn session_cost(&self) -> f64 {
-        self.app.conversation.session().session_cost_usd
-    }
-
-    pub(crate) fn session_usage(&self) -> protocol::TokenUsage {
-        self.app.conversation.session().session_usage.clone()
-    }
-
     pub(crate) fn set_fast_mode(&mut self, enabled: bool) {
         self.app.set_fast_mode(enabled);
     }
@@ -1695,10 +1663,6 @@ impl SessionLuaHost<'_> {
         self.app.conversation.session().display_context_tokens()
     }
 
-    pub(crate) fn session_created_at_ms(&self) -> u64 {
-        self.app.conversation.session().created_at_ms
-    }
-
     pub(crate) fn session_resume_argv(&self) -> Option<Vec<String>> {
         self.app.conversation.resume_argv()
     }
@@ -1724,16 +1688,7 @@ impl SessionLuaHost<'_> {
             parent_id: session.parent_id.clone(),
             created_at_ms: session.created_at_ms,
             updated_at_ms: session.updated_at_ms,
-            cwd: self.app.workspace.cwd().to_owned(),
             session_cwd: session.cwd.clone(),
-            active_model: self.app.core.config.active_model().cloned(),
-            mode: self.app.core.config.mode.as_str().to_owned(),
-            reasoning: self.app.core.config.reasoning_effort.label().to_owned(),
-            context_tokens: session.display_context_tokens(),
-            context_tokens_stale: session
-                .display_context_tokens_stale(&self.app.active_context_token_identity()),
-            context_window: self.app.core.config.context_window,
-            cost: session.session_cost_usd,
             history_count,
             message_count,
             message_count_approximate: has_live_session,

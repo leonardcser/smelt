@@ -150,8 +150,9 @@ function smelt.fs.glob_async(pattern, path, opts)
   return external_or_err(function(id) internal.fs.__start_glob(id, pattern, path or "", opts or {}) end)
 end
 
--- Read and base64-encode a file off the main thread. Without `mime`, the MIME
--- type is inferred as for `smelt.image.read_as_data_url`.
+-- Read and base64-encode a file as a `data:` URL off the main thread. Without
+-- `mime`, the MIME type is sniffed from the image bytes, falling back to the
+-- file extension. Returns `(url, nil)` or `(nil, err)`.
 ---@type fun(path: string, mime?: string): string?, string?
 function smelt.image.read_as_data_url_async(path, mime)
   local result = smelt.task.external(function(id)
@@ -174,8 +175,10 @@ function smelt.image.display_snapshot_async(path)
 end
 
 if smelt.notebook then
-  -- Render a notebook off the main thread. Same return shape as
-  -- `smelt.notebook.read`, plus raw notebook JSON and mtime on success.
+  -- Render the Jupyter notebook at `path` off the main thread as cell-by-cell
+  -- text starting at `offset` for at most `limit` cells, matching the output
+  -- of the built-in `read_file` tool. Returns `(text, nil, raw_json, mtime_ms)`
+  -- on success or `(nil, err)` on failure.
   ---@type fun(path: string, offset: integer, limit: integer): string?, string?, string?, integer?
   function smelt.notebook.read_async(path, offset, limit)
     local result = smelt.task.external(function(id)
@@ -185,8 +188,9 @@ if smelt.notebook then
     return nil, result.err, nil, nil
   end
 
-  -- Apply a notebook edit off the main thread. Same return shape as
-  -- `smelt.notebook.apply_edit`.
+  -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
+  -- the main thread and persist the new file under the per-path advisory lock.
+  -- Returns `({ message, metadata }, nil)` on success or `(nil, err)`.
   -- `expected_mtime_ms` rejects writes if the notebook changed after preparation.
   ---@type fun(args: table, expected_mtime_ms?: integer): table?, string?
   function smelt.notebook.apply_edit_async(args, expected_mtime_ms)

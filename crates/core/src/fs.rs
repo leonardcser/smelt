@@ -135,10 +135,6 @@ pub(crate) struct GlobSearch {
 /// Walk the narrowest literal subtree implied by `pattern`, honouring
 /// `.gitignore`, and match against paths relative to `search_dir`. Stops after
 /// `max` matches; returns unsorted.
-pub(crate) fn glob(pattern: &str, search_dir: &str, max: usize) -> Result<Vec<GlobMatch>, String> {
-    Ok(glob_with_limits(pattern, search_dir, max, None, None)?.matches)
-}
-
 pub(crate) fn glob_with_limits(
     pattern: &str,
     search_dir: &str,
@@ -361,7 +357,15 @@ mod tests {
         mkdir_all(tmp.path().join("present/src")).unwrap();
         write(tmp.path().join("present/src/lib.rs"), "fn main() {}").unwrap();
 
-        let matches = glob("missing/**/*.rs", tmp.path().to_str().unwrap(), 200).unwrap();
+        let matches = glob_with_limits(
+            "missing/**/*.rs",
+            tmp.path().to_str().unwrap(),
+            200,
+            None,
+            None,
+        )
+        .unwrap()
+        .matches;
         assert!(matches.is_empty());
     }
 
@@ -372,7 +376,15 @@ mod tests {
         write(tmp.path().join("crates/term/src/lib.rs"), "pub mod x;").unwrap();
         write(tmp.path().join("crates/term/src/lib.txt"), "nope").unwrap();
 
-        let matches = glob("crates/term/**/*.rs", tmp.path().to_str().unwrap(), 200).unwrap();
+        let matches = glob_with_limits(
+            "crates/term/**/*.rs",
+            tmp.path().to_str().unwrap(),
+            200,
+            None,
+            None,
+        )
+        .unwrap()
+        .matches;
         assert_eq!(matches.len(), 1);
         assert!(Path::new(&matches[0].path).ends_with(Path::new("crates/term/src/lib.rs")));
     }
@@ -404,7 +416,9 @@ mod tests {
         mkdir_all(tmp.path().join("src")).unwrap();
         write(tmp.path().join("src/lib.rs"), "pub mod x;").unwrap();
 
-        let matches = glob("src/lib.rs", tmp.path().to_str().unwrap(), 200).unwrap();
+        let matches = glob_with_limits("src/lib.rs", tmp.path().to_str().unwrap(), 200, None, None)
+            .unwrap()
+            .matches;
         assert_eq!(matches.len(), 1);
         assert!(Path::new(&matches[0].path).ends_with(Path::new("src/lib.rs")));
     }

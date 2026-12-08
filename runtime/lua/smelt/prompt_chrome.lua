@@ -481,7 +481,7 @@ end
 
 define("model", { "model", "reasoning", "fast_mode", "session_epoch", "work_state", "tokens_used" }, function()
   local status = session_status()
-  local model = status.model or smelt.model.current()
+  local model = status.model or smelt.signal.get("model")
   if not model or model == "" then return nil end
   model = model_label(model, status.resolved)
   local items = {}
@@ -501,7 +501,7 @@ define("model", { "model", "reasoning", "fast_mode", "session_epoch", "work_stat
     separated = true,
   }
   local reasoning = status.reasoning or {}
-  local effort = reasoning.effort or smelt.reasoning.current()
+  local effort = reasoning.effort or smelt.signal.get("reasoning")
   if effort and effort ~= "off" then
     items[#items + 1] = {
       text = effort .. (reasoning.marker or ""),
@@ -521,7 +521,7 @@ define("tokens", { "tokens_used", "session_epoch", "model", "work_state" }, func
     ctx = smelt.session.context_tokens()
   end
   if not ctx then return nil end
-  local window = context.window or smelt.session.context_window()
+  local window = context.window
   local stale_mark = context.marker or ""
   local text
   if window and window > 0 then
@@ -541,7 +541,7 @@ end)
 
 define("cost", { "tokens_used", "session_epoch", "work_state" }, function()
   if not smelt.settings.show_cost then return nil end
-  local cost = smelt.session.cost()
+  local cost = session_status().cost
   if not cost or cost <= 0 then return nil end
   return {
     text = smelt.text.format_cost(cost),

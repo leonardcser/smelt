@@ -588,12 +588,12 @@ fn code_search_benchmark() {
     app.set_terminal_size(200, 55);
     app.animate_with_virtual_clock();
     // Warm the file index the way a session does before the first search.
-    app.run_lua_result("smelt.files.search('', { cwd = smelt.session.cwd() })")
+    app.run_lua_result("smelt.files.search('', { cwd = smelt.os.cwd() })")
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while app
         .run_lua_result(
-            "assert(smelt.files.search('', { cwd = smelt.session.cwd() }).status == 'ready')",
+            "assert(smelt.files.search('', { cwd = smelt.os.cwd() }).status == 'ready')",
         )
         .is_err()
     {

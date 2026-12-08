@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 93 namespace(s), 504 function(s), 126 class(es), 16 alias(es).
+**Coverage:** 92 namespace(s), 485 function(s), 126 class(es), 16 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -34,7 +34,6 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.signal`](signal.md): Named reactive values.
 - [`smelt.state`](state.md): Per-plugin state.
 - [`smelt.task`](task.md): Yield-then-resume coroutine bridge: alloc and resume external tasks. Advanced.
-- [`smelt.tick`](tick.md): Reload-safe periodic work.
 - [`smelt.timer`](timer.md): One-shot and recurring timer callbacks.
 - [`smelt.work`](work.md) (UI only): Push background work-state tokens.
 

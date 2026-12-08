@@ -257,7 +257,7 @@ smelt.keymap.set("", "<F4>", function()
   local price = smelt.model.pricing()
   if not cap or not price then return end
   local f = assert(io.open({:?}, "a"))
-  f:write(smelt.model.current(), "\t", tostring(cap.max_tokens), "\t",
+  f:write(smelt.signal.get("model"), "\t", tostring(cap.max_tokens), "\t",
     tostring(price.input), "\t", price.source, "\t", tostring(cap.supports_image), "\n")
   f:close()
 end)
@@ -1208,7 +1208,7 @@ smelt.settings.worktree_root = ".worktrees"
 smelt.events.on("turn_end", function()
   local path = {}
   local file = assert(io.open(path .. ".tmp", "w"))
-  file:write(smelt.session.cwd(), "\n", smelt.prompt.text())
+  file:write(smelt.os.cwd(), "\n", smelt.prompt.text())
   if {refresh_project} then file:write("\n", smelt.signal.get("branch") or "") end
   file:close()
   assert(os.rename(path .. ".tmp", path))
@@ -1526,7 +1526,7 @@ smelt.provider.register("local", {{
 smelt.cmd.register("context-probe", function()
   local file = assert(io.open("context-window", "w"))
   file:write(smelt.json.encode({{
-    window = smelt.session.context_window(),
+    window = smelt.session.status().context.window,
     session_id = smelt.session.id(),
     controller = smelt.config.runtime_status().controllers.context_window,
   }}))
@@ -1712,7 +1712,7 @@ local submitted, cleared = false, false
 smelt.events.on("input_submit", function() submitted = true end)
 smelt.prompt.win:on("text_changed", function()
   if submitted and smelt.prompt.text() == "" then cleared = true end
-  if cleared and not smelt.engine.is_running() and smelt.prompt.text() == "first request" then
+  if cleared and not smelt.engine.has_active_turn() and smelt.prompt.text() == "first request" then
     local file = assert(io.open("prompt-restored", "w"))
     file:write("ready")
     file:close()

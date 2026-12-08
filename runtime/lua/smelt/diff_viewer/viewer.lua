@@ -530,7 +530,7 @@ function M.open(opts)
   if active then active:close() end
   local self = setmetatable({}, Viewer)
   active = self
-  self.cwd = smelt.session.cwd()
+  self.cwd = smelt.os.cwd()
   self.surface = require("smelt.surface").new({ standalone = opts.standalone, width = 0.94, height = 0.85 })
   self.standalone = self.surface.standalone
   self.current_name = opts.view or "status"

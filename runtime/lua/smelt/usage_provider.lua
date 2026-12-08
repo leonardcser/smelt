@@ -3,7 +3,7 @@
 local M = {}
 
 local function active_provider()
-  local active = smelt.model.current()
+  local active = smelt.signal.get("model")
   local capabilities = smelt.model.capabilities and smelt.model.capabilities()
   if capabilities then
     return capabilities.provider_type or "", capabilities.api_base or ""

@@ -67,12 +67,11 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
 
     assert!(app.run_lua(
         r#"
-            assert(smelt.model.current() == nil)
+            assert(smelt.signal.get("model") == nil)
             local status = smelt.model.status()
             assert(status.current == nil)
             assert(status.requested == nil)
             assert(status.availability == "none")
-            assert(smelt.signal.get("model") == nil)
             assert(smelt.config.provider_type() == nil)
             assert(smelt.config.api_base() == nil)
             assert(smelt.config.api_key_env() == nil)
@@ -135,7 +134,7 @@ fn unavailable_model_is_reported_and_blocks_dispatch() {
 
     assert!(app.run_lua(
         r#"
-            assert(smelt.model.current() == "test/test-model")
+            assert(smelt.signal.get("model") == "test/test-model")
             local status = smelt.model.status()
             assert(status.current == "test/test-model")
             assert(status.requested == "test/test-model")
@@ -857,7 +856,6 @@ fn model_switch_uses_provider_default_when_current_reasoning_is_unsupported() {
         r#"
         smelt.reasoning.set("ultra")
         smelt.model.set("codex/restricted-model")
-        assert(smelt.reasoning.current() == "low")
         assert(smelt.signal.get("reasoning") == "low")
         local levels = smelt.reasoning.cycle_list()
         assert(#levels == 2)

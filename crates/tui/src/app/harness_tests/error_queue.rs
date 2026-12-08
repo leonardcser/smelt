@@ -752,7 +752,7 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
         assert!(app.run_lua(
             r#"
             smelt.engine.submit_command("scoped", "scoped request", {
-                model = smelt.model.current(), temperature = 0.3,
+                model = smelt.signal.get("model"), temperature = 0.3,
                 reasoning_effort = "high",
             })
         "#
@@ -825,7 +825,7 @@ fn quota_resume_uses_updated_global_settings_only_without_command_overrides() {
         assert!(app.run_lua(&format!(
             r#"
             smelt.engine.submit_command("scoped", "scoped request", {{
-                model = {scoped} and smelt.model.current() or nil,
+                model = {scoped} and smelt.signal.get("model") or nil,
                 reasoning_effort = {scoped} and "high" or nil,
             }})
         "#

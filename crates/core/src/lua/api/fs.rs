@@ -216,30 +216,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    let glob_context = Arc::clone(shared);
-    fs.fn_(
-        "glob",
-        "Find paths matching `pattern` under `path` (defaults to cwd). Returns the matches sorted newest-first, capped at `opts.max` (default 200). On error returns `(nil, err_string)`.",
-        &["pattern", "path", "opts"],
-        move |_, args: (String, Option<String>, Option<mlua::Table>)| -> LuaResult<(Option<Vec<String>>, Option<String>)> {
-            let (pattern, path, opts) = args;
-            let dir = glob_context.resolve_project_path(path.unwrap_or_default());
-            let max = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<u64>>("max").ok().flatten())
-                .map(|n| n as usize)
-                .unwrap_or(200);
-            match crate::fs::glob(&pattern, &dir.to_string_lossy(), max) {
-                Ok(mut matches) => {
-                    matches.sort_by_key(|m| std::cmp::Reverse(m.mtime));
-                    let paths: Vec<String> = matches.into_iter().map(|m| m.path).collect();
-                    Ok((Some(paths), None))
-                }
-                Err(err) => Ok((None, Some(err))),
-            }
-        },
-    )?;
-
     let file_state = fs.sub_with_classification(
         "file_state",
         "Cached file-state tracker used by tools to detect external modifications between reads and writes.",

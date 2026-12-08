@@ -789,7 +789,6 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.signal",
             "smelt.state",
             "smelt.task",
-            "smelt.tick",
             "smelt.timer",
             "smelt.work",
         ],

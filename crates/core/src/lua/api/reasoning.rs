@@ -1,5 +1,5 @@
 //! `smelt.reasoning` - reasoning-effort selector. Mirrors `smelt.mode`.
-//! `smelt.reasoning.current()` reads, `smelt.reasoning.set(v)` sets in a TUI
+//! `smelt.signal.get("reasoning")` reads, `smelt.reasoning.set(v)` sets in a TUI
 //! session, and `smelt.reasoning.cycle_list()` returns the configured cycle.
 
 use crate::lua::doc::Tier;
@@ -11,7 +11,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "reasoning",
-        "Reasoning-effort selector. `smelt.reasoning.current()` reads the active effort, `smelt.reasoning.set(v)` sets it in a TUI session, and `smelt.reasoning.cycle_list()` lists the configured cycle.",
+        "Reasoning-effort selector. `smelt.signal.get(\"reasoning\")` reads the active effort, `smelt.reasoning.set(v)` sets it in a TUI session, and `smelt.reasoning.cycle_list()` lists the configured cycle.",
         Tier::Host,
     )?;
     m.fn_(
@@ -61,18 +61,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .iter()
                 .map(|effort| effort.label().to_string())
                 .collect())
-        },
-    )?;
-
-    m.fn_(
-        "current",
-        "Return the active reasoning effort.",
-        &[],
-        |_, ()| -> LuaResult<String> {
-            Ok(
-                crate::host::try_with_core(|core| core.config.reasoning_effort.label().to_string())
-                    .unwrap_or_else(|| "off".to_string()),
-            )
         },
     )?;
 

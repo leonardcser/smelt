@@ -208,12 +208,6 @@ impl PlatformRuntime {
     }
 
     /// The attached terminal's size, or `None` without one.
-    pub(super) fn terminal_size(&self) -> Option<std::io::Result<(u16, u16)>> {
-        self.terminal
-            .as_ref()
-            .map(crate::term_setup::TuiTerminal::size)
-    }
-
     pub(super) fn set_input_pause(&mut self, pause: crate::term_input::TerminalInputPause) {
         self.input_pause = Some(pause);
     }
@@ -542,12 +536,6 @@ impl crate::app::TuiApp {
 
     pub(crate) fn clear_terminal_title(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
         self.platform.clear_terminal_title(bytes)
-    }
-
-    pub(crate) fn platform_terminal_size(&self) -> std::io::Result<(u16, u16)> {
-        self.platform
-            .terminal_size()
-            .unwrap_or(Ok((self.last_width, self.last_height)))
     }
 
     pub(crate) fn terminal_is_focused(&self) -> bool {

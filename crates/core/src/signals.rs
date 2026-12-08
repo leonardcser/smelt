@@ -649,7 +649,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("settings_autoupgrade"),
     state("settings_autoupgrade_channel"),
     state("settings_terminal_title"),
-    event("shutdown"),
     event("split_resized"),
     event("stream_delta"),
     event("stream_phase"),

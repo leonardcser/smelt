@@ -35,7 +35,7 @@ end
 function Header:render()
   if self.closed then return end
   local o = self.o
-  local width = o.win:content_width() or smelt.terminal.size().width or 80
+  local width = o.win:content_width() or smelt.ui.size().width or 80
   local tail = o.standalone and " " or "─┐"
   local spans = { { text = o.standalone and "" or "┌", style = "Comment" } }
   local x = o.standalone and 0 or 1

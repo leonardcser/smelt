@@ -84,22 +84,22 @@ local function compose_lines(win)
 		width = math.max(win:content_width() or width, KEY_W + 8)
 	end
 
-	local model = smelt.model.current() or ""
+	local model = smelt.signal.get("model") or ""
 	local provider = smelt.config.provider_type()
 	local api_base = smelt.config.api_base()
-	local mode = smelt.mode.current() or ""
-	local reasoning = smelt.reasoning.current() or ""
+	local mode = smelt.signal.get("agent_mode") or ""
+	local reasoning = smelt.signal.get("reasoning") or ""
 	local session_status = smelt.session.status()
 	local fast = session_status.fast or {}
 
 	local ctx = smelt.session.context_tokens()
-	local window = smelt.session.context_window()
-	local cost = smelt.session.cost()
-	local tokens = smelt.session.tokens()
+	local window = (session_status.context or {}).window
+	local cost = session_status.cost
+	local tokens = smelt.session.info().tokens or {}
 	local history_items = smelt.session.history_len()
 	local session_id = smelt.session.id()
 	local session_title = smelt.session.title.get()
-	local cwd = smelt.session.cwd()
+	local cwd = smelt.os.cwd()
 	local worktree_managed = smelt.signal.get("cwd_managed_worktree")
 	local worktree_path = smelt.signal.get("cwd_worktree_path")
 	local worktree_name = smelt.signal.get("cwd_worktree")

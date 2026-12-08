@@ -75,11 +75,3 @@ fun(title: string?): boolean
 
 Set the terminal window/tab title using OSC 0. Pass nil to clear it. Control characters are stripped from titles before writing.
 
-## `smelt.terminal.size`
-
-```lua
-fun(): table
-```
-
-Return the current terminal size as `{ width, height }` in cells.
-

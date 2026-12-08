@@ -105,7 +105,7 @@ function M.execute(args, ctx)
 
   local access = M.access(args, smelt.mode.get(ctx.mode))
   local id = smelt.task.alloc()
-  smelt.process.run_streaming(id, ctx.call_id or "", command, {
+  __smelt_internal.process.__run_streaming(id, ctx.call_id or "", command, {
     timeout_ms = timeout_arg(args.timeout_ms),
     background_on_timeout = bool_arg(args.background_on_timeout, DEFAULT_BACKGROUND_ON_TIMEOUT),
   })

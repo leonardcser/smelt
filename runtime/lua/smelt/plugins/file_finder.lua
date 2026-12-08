@@ -186,7 +186,7 @@ end
 -- search and `opts.surface` is where the picker shows.
 local function open_files(opts)
   local tracked = opts.tracked
-  local cwd = smelt.session.cwd()
+  local cwd = smelt.os.cwd()
   local result_root = cwd
   local source = tracked and "git" or "workspace"
   local query, displayed_query = opts.query or ""
@@ -263,7 +263,7 @@ end
 -- Takes the options of `open_files`, and `opts.regex` to read the query as
 -- a regular expression.
 local function open_search(opts)
-  local cwd = smelt.session.cwd()
+  local cwd = smelt.os.cwd()
   local source = opts.tracked and "git" or "workspace"
   local query = opts.query or ""
   -- The search being typed, and the one whose rows the list shows. They

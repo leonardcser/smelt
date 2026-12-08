@@ -29,7 +29,7 @@ such as raw facade bridges, lifecycle sweep hooks, and candidate scope state.
 | Plugin capability | Supported facade | Bundled use case | Advanced escape hatch |
 | --- | --- | --- | --- |
 | Commands and input actions | `smelt.cmd`, `smelt.keymap`, `smelt.events`, `smelt.lifecycle` | command modules and `plugins/esc_chord.lua` | direct window key/event methods |
-| State and reload-safe work | `smelt.state`, `smelt.reg`, `smelt.tick`, `smelt.timer`, `smelt.signal` | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers |
+| State and reload-safe work | `smelt.state`, `smelt.reg`, `smelt.timer`, `smelt.signal` | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers |
 | Async I/O and cancellation | `smelt.spawn`, `smelt.task`, `smelt.fs`, `smelt.http`, `smelt.process` | LSP startup, compact requests, and filesystem tools | raw task and process control where documented |
 | Providers, tools, and permissions | `smelt.provider`, `smelt.tools`, `smelt.permissions`, `smelt.engine` hooks | compaction and bundled edit/write/notebook tools | provider middleware and low-level tool registration |
 | Composable terminal UI | `smelt.dialog`, `smelt.input`, `smelt.list`, `smelt.picker`, `smelt.ui.layout`, `smelt.render` | confirm, picker, completer, and inspect UI | `smelt.buf`, `smelt.win`, `smelt.overlay`, `smelt.paint`, and `smelt.confirm.open` |

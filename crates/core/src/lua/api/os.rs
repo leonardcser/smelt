@@ -121,25 +121,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let open_url_context = Arc::clone(shared);
     m.live_only_fn(
         "open_url",
-        "Open `url` in the system's default browser. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `(true, nil)` on a successful spawn, or `(false, err_string)` if the scheme is rejected or every launcher errored.",
-        &["url"],
-        move |_, url: String| {
-            let cwd = open_url_context.evaluation_cwd();
-            Ok(match engine::opener::open_url_in(&url, &cwd) {
-                Ok(()) => (true, None),
-                Err(e) => (false, Some(e)),
-            })
-        },
-    )?;
-
-    let available_context = Arc::clone(shared);
-    m.live_only_fn(
-        "open_url_if_available",
-        "Open `url` only when the host environment can auto-open a browser. Returns `{ opened = bool, error = string?, reason = string? }`.",
+        "Open `url` in the system's default browser when the host environment can auto-open one. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `{ opened = bool, error = string?, reason = string? }`: `reason` says why auto-open is unavailable (for example over SSH or without a display), and `error` reports a rejected scheme or a launcher failure.",
         &["url"],
         move |lua, url: String| -> LuaResult<mlua::Table> {
             let result = lua.create_table()?;
-            let cwd = available_context.evaluation_cwd();
+            let cwd = open_url_context.evaluation_cwd();
             match engine::opener::open_url_if_available_in(&url, &cwd) {
                 engine::opener::OpenResult::Opened => {
                     result.set("opened", true)?;

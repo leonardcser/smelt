@@ -3630,9 +3630,6 @@ impl TuiApp {
             self.cancel_agent();
             self.conversation.clear_active();
         }
-        self.core
-            .signals
-            .emit_dyn("shutdown", std::rc::Rc::new(smelt_core::signals::EventStub));
         self.drain_signals_pending();
         self.stop_shell_jobs();
         let shutdown = self.shutdown_persist().err();

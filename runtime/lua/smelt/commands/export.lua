@@ -27,9 +27,9 @@ local function file_stamp(ms)
 end
 
 local function default_export_path()
-  local dir  = smelt.session.cwd() or "."
+  local dir  = smelt.os.cwd() or "."
   local slug = slugify(smelt.session.title.get())
-  local stamp = file_stamp(smelt.session.created_at_ms())
+  local stamp = file_stamp(smelt.session.info().created_at_ms)
   local base = string.format("%s/smelt-%s-%s.md", dir, slug, stamp)
   local path = base
   local n = 2
@@ -51,15 +51,15 @@ local function format_markdown()
   end
 
   local meta = {}
-  local model = smelt.model.current()
+  local model = smelt.signal.get("model")
   if model then
     table.insert(meta, "**Model:** " .. model)
   end
-  local cwd = smelt.session.cwd()
+  local cwd = smelt.os.cwd()
   if cwd and cwd ~= "" then
     table.insert(meta, "**CWD:** `" .. cwd .. "`")
   end
-  local created = smelt.session.created_at_ms()
+  local created = smelt.session.info().created_at_ms
   if created and created > 0 then
     table.insert(meta, "**Date:** " .. format_timestamp(created))
   end

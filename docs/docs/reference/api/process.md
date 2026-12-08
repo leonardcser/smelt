@@ -90,21 +90,13 @@ the child process is killed (SIGTERM to its process group) and
 `smelt.task.external` raises `cancelled` - same shape as every other
 yielding API.
 
-## `smelt.process.run_streaming`
-
-```lua
-fun(task_id: integer, call_id: string, command: string, opts: table): nil
-```
-
-Run `command` as a contained job, streaming bounded output into live tool call `call_id` and resolving task `task_id` with `{ content, is_error, timed_out, background_id?, termination? }` (or `{ __cancelled = true }` if cancelled). `opts.timeout_ms` sets the deadline. When `opts.background_on_timeout` is true, the same supervised job keeps running in the background. Inside a tool call it runs in the call's sandbox; `opts.sandbox = false` runs it unconfined.
-
 ## `smelt.process.set_default_shell`
 
 ```lua
 fun(opts: table?): nil
 ```
 
-Override the wrapping shell used by `spawn_bg` and `run_streaming` for string-form commands. `opts.program` is the executable (e.g. `"/bin/zsh"`); `opts.args` is the leading argv (e.g. `{ "-fc" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.
+Override the wrapping shell used by `spawn_bg` and the `bash` tool for string-form commands. `opts.program` is the executable (e.g. `"/bin/zsh"`); `opts.args` is the leading argv (e.g. `{ "-fc" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.
 
 ## `smelt.process.spawn_bg`
 

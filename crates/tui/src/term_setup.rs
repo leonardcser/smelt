@@ -46,10 +46,6 @@ impl TuiTerminal {
         self.write_control_sequence(bytes)
     }
 
-    pub fn size(&self) -> io::Result<(u16, u16)> {
-        self.session.size()
-    }
-
     /// Hand the terminal to a child process for the duration of `f`, then
     /// take it back.
     ///

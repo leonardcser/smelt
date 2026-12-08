@@ -28,13 +28,9 @@ os.getenv = nil
 ---@type fun(): string
 os.home = nil
 
---- Open `url` in the system's default browser. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `(true, nil)` on a successful spawn, or `(false, err_string)` if the scheme is rejected or every launcher errored.
----@type fun(url: string): boolean, string?
-os.open_url = nil
-
---- Open `url` only when the host environment can auto-open a browser. Returns `{ opened = bool, error = string?, reason = string? }`.
+--- Open `url` in the system's default browser when the host environment can auto-open one. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `{ opened = bool, error = string?, reason = string? }`: `reason` says why auto-open is unavailable (for example over SSH or without a display), and `error` reports a rejected scheme or a launcher failure.
 ---@type fun(url: string): table
-os.open_url_if_available = nil
+os.open_url = nil
 
 --- Return the runtime process id.
 ---@type fun(): integer

@@ -9,7 +9,7 @@ description: "Model selector. Lua API reference for smelt.model in smelt, the Lu
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-Model selector. `smelt.model.current()` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.
+Model selector. `smelt.signal.get("model")` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.
 
 ## `smelt.model.capabilities`
 
@@ -20,16 +20,6 @@ fun(): table?
 **Availability:** Everywhere, including headless mode.
 
 Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.
-
-## `smelt.model.current`
-
-```lua
-fun(): string?
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return the active model key, or `nil` when no active model exists.
 
 ## `smelt.model.list`
 

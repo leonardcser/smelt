@@ -52,7 +52,7 @@ local function parse_response(raw)
   local hi = raw:find("}[^}]*$")
   if not lo or not hi or hi <= lo then return nil end
   local body = raw:sub(lo, hi)
-  local value = smelt.parse.json(body)
+  local value = smelt.json.decode(body)
   if type(value) == "table" then return value end
   return nil
 end

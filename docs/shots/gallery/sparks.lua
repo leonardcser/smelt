@@ -14,7 +14,7 @@ smelt.overlay.new({
   layout = smelt.ui.layout.leaf(paint), border = "none", transparent = true, z = 200,
 })
 smelt.prompt.win:on("text_changed", function()
-  local size = smelt.terminal.size()
+  local size = smelt.ui.size()
   local x = 2 + smelt.text.width(smelt.prompt.text()) % (size.width - 4)
   for _ = 1, 6 do
     bits[#bits + 1] = { x, size.height - 3, (math.random() - 0.5) * 1.6, -math.random() * 1.2 - 0.3, 14 }

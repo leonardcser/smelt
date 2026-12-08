@@ -27,14 +27,6 @@ fun(): string?
 
 Name of the environment variable that supplies the API key for the active provider.
 
-## `smelt.config.context_window`
-
-```lua
-fun(): integer?
-```
-
-Configured context-window size in tokens for the active model, or `nil` when not declared.
-
 ## `smelt.config.model_config`
 
 ```lua

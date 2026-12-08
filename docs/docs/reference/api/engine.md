@@ -67,16 +67,6 @@ fun(): boolean
 
 Return `true` while a turn is being prepared, persisted, executed, or finalized.
 
-## `smelt.engine.is_running`
-
-```lua
-fun(): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return `true` if an agent turn is currently in flight (a request is being streamed or a tool is executing).
-
 ## `smelt.engine.on_context_limit`
 
 ```lua

@@ -38,7 +38,7 @@ smelt.statusline:clear()
 smelt.statusline:configure({ bg = "Normal" })
 smelt.statusline:add("airline", function()
   local mode = STATE[smelt.signal.get("work_state")] or REST
-  local used, window = smelt.session.context_tokens() or 0, smelt.session.context_window() or 1
+  local used, window = smelt.session.context_tokens() or 0, (smelt.session.status().context or {}).window or 1
   local model = (smelt.signal.get("model") or ""):gsub("^.*/", "")
   return {
     segments({

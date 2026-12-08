@@ -45,7 +45,7 @@ end, { desc = "toggle accelerated inference", args = { "on", "off", "toggle" } }
 -- `/reasoning` - select a native effort supported by the active model.
 local function reasoning_items()
   local options = smelt.reasoning.options()
-  local current = smelt.reasoning.current()
+  local current = smelt.signal.get("reasoning")
   local items = {}
   for _, effort in ipairs(options.efforts) do
     local notes = {}
@@ -58,7 +58,7 @@ end
 
 local function set_reasoning(effort)
   smelt.reasoning.set(effort)
-  smelt.notify.info("reasoning effort: " .. smelt.reasoning.current())
+  smelt.notify.info("reasoning effort: " .. smelt.signal.get("reasoning"))
 end
 
 smelt.cmd.register_picker("reasoning", {
@@ -67,12 +67,12 @@ smelt.cmd.register_picker("reasoning", {
   items = reasoning_items,
   selected = function()
     for i, effort in ipairs(smelt.reasoning.options().efforts) do
-      if effort == smelt.reasoning.current() then return i end
+      if effort == smelt.signal.get("reasoning") then return i end
     end
   end,
   apply = set_reasoning,
   prepare = function()
-    if not smelt.model.current() then
+    if not smelt.signal.get("model") then
       smelt.notify.info("no model selected")
     elseif #smelt.reasoning.options().efforts == 0 then
       smelt.notify.info("reasoning levels unknown; use /reasoning <effort> to set explicitly")

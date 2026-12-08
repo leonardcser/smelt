@@ -4835,7 +4835,7 @@ async fn diff_commit_runs_git_commit_on_the_terminal() {
         app.render_to_frame().text().contains("from editor")
     })
     .await;
-    assert!(app.run_lua("assert(ran[1] == 'git commit' and ran[2] == smelt.session.cwd())"));
+    assert!(app.run_lua("assert(ran[1] == 'git commit' and ran[2] == smelt.os.cwd())"));
     wait_for_diff_section(&mut app, "staged (0)").await;
     assert_eq!(git(&["log", "-1", "--format=%s"]), "from editor\n");
 

@@ -312,12 +312,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
     m.fn_(
-        "is_running",
-        "Return `true` if an agent turn is currently in flight (a request is being streamed or a tool is executing).",
-        &[],
-        |_, ()| Ok(crate::lua::try_with_agent_host(|host| host.agent_is_running()).unwrap_or(false)),
-    )?;
-    m.fn_(
         "has_active_turn",
         "Return `true` while a turn is being prepared, persisted, executed, or finalized.",
         &[],

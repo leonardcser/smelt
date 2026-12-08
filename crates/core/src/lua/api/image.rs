@@ -43,16 +43,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     m.fn_(
-        "read_as_data_url",
-        "Read the image at `p` and encode it as a `data:` URL. Returns `(url, nil)` on success or `(nil, err_string)` on failure.",
-        &["p"],
-        |_, p: String| match engine::image::read_image_as_data_url(&p) {
-            Ok(s) => Ok((Some(s), None)),
-            Err(err) => Ok((None, Some(err))),
-        },
-    )?;
-
-    m.fn_(
         "data_url_from_bytes",
         "Encode raw `bytes` as a base64 `data:` URL with the given `mime` type.",
         &["bytes", "mime"],

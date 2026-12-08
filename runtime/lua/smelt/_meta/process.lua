@@ -59,11 +59,7 @@ process.read_output = nil
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 process.run = nil
 
---- Run `command` as a contained job, streaming bounded output into live tool call `call_id` and resolving task `task_id` with `{ content, is_error, timed_out, background_id?, termination? }` (or `{ __cancelled = true }` if cancelled). `opts.timeout_ms` sets the deadline. When `opts.background_on_timeout` is true, the same supervised job keeps running in the background. Inside a tool call it runs in the call's sandbox; `opts.sandbox = false` runs it unconfined.
----@type fun(task_id: integer, call_id: string, command: string, opts: table): nil
-process.run_streaming = nil
-
---- Override the wrapping shell used by `spawn_bg` and `run_streaming` for string-form commands. `opts.program` is the executable (e.g. `"/bin/zsh"`); `opts.args` is the leading argv (e.g. `{ "-fc" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.
+--- Override the wrapping shell used by `spawn_bg` and the `bash` tool for string-form commands. `opts.program` is the executable (e.g. `"/bin/zsh"`); `opts.args` is the leading argv (e.g. `{ "-fc" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.
 ---@type fun(opts: table?): nil
 process.set_default_shell = nil
 
