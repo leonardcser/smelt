@@ -1019,6 +1019,8 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
             .env("GIT_AUTHOR_EMAIL", "smelt-test@example.invalid")
             .env("GIT_COMMITTER_NAME", "smelt test")
             .env("GIT_COMMITTER_EMAIL", "smelt-test@example.invalid")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
         assert!(
@@ -3479,6 +3481,8 @@ fn init_prompt_file_repo(home: &Path) -> std::path::PathBuf {
         let output = Command::new("git")
             .current_dir(&repo)
             .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
