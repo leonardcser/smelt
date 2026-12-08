@@ -729,6 +729,9 @@ mod platform {
 const PASTE_START: &[u8] = b"\x1b[200~";
 #[cfg(any(unix, test))]
 const PASTE_END: &[u8] = b"\x1b[201~";
+/// Longest incomplete escape sequence the parser holds before dropping it.
+#[cfg(any(unix, test))]
+const MAX_SEQUENCE_LEN: usize = 256;
 
 /// What the parser does with the next input byte.
 #[cfg(any(unix, test))]
@@ -843,7 +846,15 @@ impl Parser {
                     self.buf.drain(..consumed);
                     out.push(event);
                 }
-                ParseResult::NeedMore => break,
+                ParseResult::NeedMore => {
+                    // Real sequences are short. Drop an overlong one, tail
+                    // included, as if its escape timeout expired, so garbage
+                    // can neither grow the buffer nor be rescanned per byte.
+                    if self.buf.len() > MAX_SEQUENCE_LEN {
+                        out.extend(self.flush_escape_timeout());
+                    }
+                    break;
+                }
                 ParseResult::Enter { mode, consumed } => {
                     // Sequence bytes arrive one at a time, so the mode prefix
                     // completes before any payload reaches this buffer.
@@ -872,11 +883,6 @@ impl Parser {
                     self.probe_response.get_or_insert(false);
                 }
                 ParseResult::Invalid { consumed } => {
-                    if self.buf.starts_with(b"\x1b_") && self.buf.len() > 256 {
-                        self.mode = Mode::DropStringTail {
-                            prev_esc: self.buf.last() == Some(&0x1b),
-                        };
-                    }
                     self.buf.drain(..consumed.clamp(1, self.buf.len()));
                 }
             }
@@ -1118,10 +1124,6 @@ fn parse_kitty_response(buf: &[u8]) -> ParseResult {
             supported,
             consumed,
         };
-    }
-    // An unsolicited or malformed control string cannot grow the parser indefinitely.
-    if buf.len() > 256 {
-        return invalid(buf.len());
     }
     ParseResult::NeedMore
 }
@@ -1533,6 +1535,20 @@ mod tests {
         let events = p.flush_escape_timeout();
         assert!(events.is_empty());
         assert!(p.advance(b"<32;3;40M").is_empty());
+    }
+
+    #[test]
+    fn overlong_sequence_is_dropped_without_typing_its_tail() {
+        for prefix in [&b"\x1b["[..], b"\x1b[<", b"\x1b_"] {
+            let mut p = Parser::new();
+            let mut stream = prefix.to_vec();
+            stream.extend(std::iter::repeat_n(b'1', 100_000));
+            assert!(p.advance(&stream).is_empty());
+            assert!(p.buf.len() <= MAX_SEQUENCE_LEN, "{prefix:?}");
+            let terminator: &[u8] = if prefix == b"\x1b_" { b"\x1b\\" } else { b"M" };
+            assert!(p.advance(terminator).is_empty(), "{prefix:?}");
+            assert_eq!(keys_text(&p.advance(b"z")), "z", "{prefix:?}");
+        }
     }
 
     #[test]
