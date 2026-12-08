@@ -829,7 +829,7 @@ end))
     mode = smelt.mode.get("read"),
   })
   smelt.sandbox.status()
-  smelt.sandbox.can_write("fuzz/target")
+  smelt.permissions.path_access("fuzz/target", "write")
   smelt.permissions.clear()
 end))
 "#,
