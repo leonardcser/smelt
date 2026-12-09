@@ -13,7 +13,7 @@ independent-crates = ["smelt-perf", "smelt-style", "smelt-ansi", "smelt-term"]
 smelt-protocol = { path = "crates/protocol" }
 smelt-provider = { path = "crates/provider" }
 smelt-engine = { path = "crates/engine" }
-smelt-style = { path = "crates/style", version = "0.6.1" }
+smelt-style = { path = "crates/style", version = "0.6.2" }
 smelt-ansi = { path = "crates/ansi", version = "0.5.0" }
 smelt-perf = { path = "crates/perf", version = "0.3.0" }
 smelt-text = { path = "crates/text" }
@@ -22,7 +22,7 @@ smelt-worktree = { path = "crates/worktree" }
 smelt-transcript = { path = "crates/transcript" }
 smelt-view = { path = "crates/view" }
 smelt-buffer = { path = "crates/buffer" }
-smelt-term = { path = "crates/term", version = "0.9.1" }
+smelt-term = { path = "crates/term", version = "0.10.0" }
 smelt-edit = { path = "crates/edit" }
 smelt-core = { path = "crates/core" }
 smelt-store = { path = "crates/store" }

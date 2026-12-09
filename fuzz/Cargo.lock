@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-style"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -2949,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-term"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "compact_str",
  "crossterm",
