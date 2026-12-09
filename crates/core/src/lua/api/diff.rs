@@ -91,6 +91,19 @@ impl mlua::UserData for LuaDiffTree {
         methods.add_method("commit_row", |_, this, id: String| {
             Ok(this.0.commit_row(&id))
         });
+        methods.add_method("commits", |_, this, ()| Ok(this.0.commit_ids()));
+        methods.add_method("commit_totals", |_, this, totals: mlua::Table| {
+            for pair in totals.pairs::<String, mlua::Table>() {
+                let (id, totals) = pair?;
+                this.0.set_commit_totals(
+                    &id,
+                    totals.get("additions")?,
+                    totals.get("deletions")?,
+                    totals.get::<Option<bool>>("binary")?.unwrap_or(false),
+                );
+            }
+            Ok(())
+        });
         methods.add_method("section_row", |_, this, name: String| {
             Ok(this.0.section_row(tree_section(&name)?))
         });
@@ -464,6 +477,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             LuaClassField { name: "toggle", ty: "fun(self: smelt.diff.Tree, row: integer): integer?".into(), optional: false, doc: "Toggle a directory and return its row. Files, section headings, the blank separator and invalid rows return nil." },
             LuaClassField { name: "collapsed", ty: "fun(self: smelt.diff.Tree): string[]".into(), optional: false, doc: "Opaque collapsed directory keys for restoring a new snapshot." },
             LuaClassField { name: "commit_row", ty: "fun(self: smelt.diff.Tree, id: string): integer?".into(), optional: false, doc: "Visible row of an unpushed or unpulled commit, or nil when the tree does not list it." },
+            LuaClassField { name: "commits", ty: "fun(self: smelt.diff.Tree): string[]".into(), optional: false, doc: "IDs of the unpushed and unpulled commits the tree lists, in row order." },
+            LuaClassField { name: "commit_totals", ty: "fun(self: smelt.diff.Tree, totals: table<string, { additions: integer, deletions: integer, binary: boolean? }>)".into(), optional: false, doc: "Show line totals, such as those of `smelt.git.stats`, after the rows of the listed commits they name. An empty commit reads `empty`; one with binary files also reads `binary`. Commits the tree does not list are ignored." },
             LuaClassField { name: "section_row", ty: "fun(self: smelt.diff.Tree, section: 'unstaged'|'staged'|'changes'|'unpushed'|'unpulled'): integer?".into(), optional: false, doc: "Visible row of a section header. File sections always have one, even when empty; a commit section has one only when the tree lists it." },
             LuaClassField { name: "restore_group", ty: "fun(self: smelt.diff.Tree, previous: smelt.diff.Tree, row: integer): integer?".into(), optional: false, doc: "Restore a folder or section selection across snapshots by section and raw directory identity. Never expands folders. Returns the nearest visible ancestor if hidden, or its section header if the directory disappeared. Returns nil for a file, separator or invalid row. Directory lookup is logarithmic." },
         ],

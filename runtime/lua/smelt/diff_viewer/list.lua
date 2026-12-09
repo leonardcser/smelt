@@ -98,24 +98,6 @@ function List:redraw()
   self.sidebar:cursor(row)
 end
 
--- Totals need a diff of every commit, so they load after the list.
-function List:load_stats()
-  local viewer, stats = self.viewer, self.viewer.stats
-  local ids = {}
-  for _, entry in ipairs(self.commits) do
-    if not stats[entry.id] then ids[#ids + 1] = entry.id end
-  end
-  if #ids == 0 then return end
-  self.stats_task:run(nil, function()
-    return smelt.git.stats({ cwd = viewer.cwd, commits = ids, paths = viewer.paths })
-  end, function(result)
-    -- Totals only decorate the list, which stays usable without them.
-    if not result then return end
-    for id, totals in pairs(result) do stats[id] = totals end
-    self:redraw()
-  end)
-end
-
 -- The preview key and `smelt.git.diff` target of a list entry, if any.
 function List:target(entry)
   if not entry or entry.more then return end
@@ -265,7 +247,10 @@ function List:page_loaded(page, err, append, closing)
     self:select()
   end
   viewer:render_header()
-  self:load_stats()
+  -- Totals need a diff of every commit, so they load after the list.
+  local ids = {}
+  for _, entry in ipairs(self.commits) do ids[#ids + 1] = entry.id end
+  viewer:load_stats(self.stats_task, ids, function() self:redraw() end)
 end
 
 -- Cancel what loads for the view.

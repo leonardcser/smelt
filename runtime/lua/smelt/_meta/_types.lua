@@ -337,6 +337,8 @@
 ---@field toggle fun(self: smelt.diff.Tree, row: integer): integer? Toggle a directory and return its row. Files, section headings, the blank separator and invalid rows return nil.
 ---@field collapsed fun(self: smelt.diff.Tree): string[] Opaque collapsed directory keys for restoring a new snapshot.
 ---@field commit_row fun(self: smelt.diff.Tree, id: string): integer? Visible row of an unpushed or unpulled commit, or nil when the tree does not list it.
+---@field commits fun(self: smelt.diff.Tree): string[] IDs of the unpushed and unpulled commits the tree lists, in row order.
+---@field commit_totals fun(self: smelt.diff.Tree, totals: table<string, { additions: integer, deletions: integer, binary: boolean? }>) Show line totals, such as those of `smelt.git.stats`, after the rows of the listed commits they name. An empty commit reads `empty`; one with binary files also reads `binary`. Commits the tree does not list are ignored.
 ---@field section_row fun(self: smelt.diff.Tree, section: 'unstaged'|'staged'|'changes'|'unpushed'|'unpulled'): integer? Visible row of a section header. File sections always have one, even when empty; a commit section has one only when the tree lists it.
 ---@field restore_group fun(self: smelt.diff.Tree, previous: smelt.diff.Tree, row: integer): integer? Restore a folder or section selection across snapshots by section and raw directory identity. Never expands folders. Returns the nearest visible ancestor if hidden, or its section header if the directory disappeared. Returns nil for a file, separator or invalid row. Directory lookup is logarithmic.
 

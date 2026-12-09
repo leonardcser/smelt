@@ -223,6 +223,25 @@ function Viewer:reload_lists()
   end
 end
 
+-- Show the line totals of commits `ids` with `show(totals)`, a table by
+-- commit ID: the known ones at once, the others once `slot` loads them.
+-- Totals only decorate rows, so a failed load shows nothing.
+function Viewer:load_stats(slot, ids, show)
+  local stats, known, missing = self.stats, {}, {}
+  for _, id in ipairs(ids) do
+    if stats[id] then known[id] = stats[id] else missing[#missing + 1] = id end
+  end
+  if next(known) then show(known) end
+  if #missing == 0 then return end
+  slot:run(nil, function()
+    return smelt.git.stats({ cwd = self.cwd, commits = missing, paths = self.paths })
+  end, function(result)
+    if not result then return end
+    for id, totals in pairs(result) do stats[id] = totals end
+    show(result)
+  end)
+end
+
 function Viewer:refresh()
   self.worker:refresh()
   self:reload_lists()
@@ -537,7 +556,7 @@ function M.open(opts)
   self.base, self.head = opts.base, opts.head
   self.paths = opts.paths or {}
   self.scope = #self.paths > 0 and ("-- " .. table.concat(self.paths, " ")) or nil
-  -- Line totals by commit ID, shared by the lists. They never change.
+  -- Line totals by commit ID, shared by the views. They never change.
   self.stats = {}
   self.split = layout.split("horizontal", { key = "diff", size = 42, min_first = 26, min_second = 32 })
 

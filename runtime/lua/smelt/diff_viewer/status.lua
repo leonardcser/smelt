@@ -13,12 +13,14 @@ local display = util.display
 ---@class smelt.diff_viewer.Status: smelt.diff_viewer.View, smelt.diff_viewer.Files
 ---@field tracking? smelt.git.Snapshot The branch and upstream of the shown snapshot.
 ---@field label? string The commit the preview shows, for the header.
+---@field stats_task smelt.diff_viewer.Slot Loads line totals of the listed commits.
 local Status = {}
 Status.__index = Status
 
 -- Make the view table `v` of `viewer` a Status view.
 function Status.attach(viewer, v)
   v.viewer = viewer
+  v.stats_task = util.slot()
   return setmetatable(v, Status)
 end
 
@@ -226,6 +228,8 @@ function Status:install(snapshot)
   self.diff, self.tracking, self.stale, self.file = diff, snapshot, false, nil
   self.tree = diff:tree(old_tree and old_tree:collapsed() or nil)
   self.sidebar:document(self.tree:document())
+  local shown = self.tree
+  self.viewer:load_stats(self.stats_task, shown:commits(), function(totals) shown:commit_totals(totals) end)
   local target, index = self:place_cursor(keep, old_tree, row)
   -- Scroll first: setting the scroll keeps the cursor on its screen row.
   if scroll then self:keep_scroll(old_tree, old, scroll.top, row - scroll.top, target) end
@@ -357,6 +361,7 @@ function Status:back() end
 function Status:resized() end
 
 function Status:stop()
+  self.stats_task:cancel()
   preview.cancel(self)
 end
 

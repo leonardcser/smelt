@@ -72,10 +72,70 @@ impl Counts {
     }
 }
 
+/// The counts and note that follow a row label, cut to fit the row.
+struct Suffix<'a> {
+    added: &'a str,
+    deleted: &'a str,
+    note: Option<&'a str>,
+    width: usize,
+}
+
+impl<'a> Suffix<'a> {
+    /// The suffix after a label of `label` cells in a row of `width`: full
+    /// counts when they fit beside the label, else compact ones. None when
+    /// there is nothing to show or the suffix alone fills the row.
+    fn fit(counts: &'a Counts, note: Option<&'a str>, label: usize, width: usize) -> Option<Self> {
+        let measure = |added: &'a str, deleted: &'a str| Self {
+            added,
+            deleted,
+            note,
+            width: [added, deleted, note.unwrap_or_default()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .map(|part| part.len() + 1)
+                .sum(),
+        };
+        let full = measure(&counts.added, &counts.deleted);
+        let suffix = if full.width > width.saturating_sub(label) {
+            measure(&counts.short_added, &counts.short_deleted)
+        } else {
+            full
+        };
+        (suffix.width > 0 && suffix.width < width).then_some(suffix)
+    }
+
+    /// Append the suffix to `row`, which ends at cell `col`.
+    fn push(&self, row: &mut DocumentRow, mut col: usize) -> usize {
+        for (part, group) in [
+            (self.added, "SmeltDiffAddCount"),
+            (self.deleted, "SmeltDiffDeleteCount"),
+            (self.note.unwrap_or_default(), "Comment"),
+        ] {
+            if !part.is_empty() {
+                row.text.push(' ');
+                row.text.push_str(part);
+                row.spans
+                    .push(span(col + 1, col + 1 + part.len(), intern(group)));
+                col += 1 + part.len();
+            }
+        }
+        col
+    }
+}
+
+/// Line totals of a listed commit.
+#[derive(Debug)]
+struct CommitTotals {
+    counts: Counts,
+    note: Option<&'static str>,
+}
+
 #[derive(Debug)]
 struct State {
     visible: Arc<Vec<usize>>,
     collapsed: HashSet<usize>,
+    /// Line totals by [`TreeIndex::commits`] index, once known.
+    commit_totals: HashMap<usize, CommitTotals>,
     width: usize,
     generation: u64,
 }
@@ -412,6 +472,7 @@ impl DiffTree {
         let state = State {
             visible: Arc::clone(&index.visible),
             collapsed: HashSet::new(),
+            commit_totals: HashMap::new(),
             width: 30,
             generation: 0,
         };
@@ -487,6 +548,38 @@ impl DiffTree {
             .iter()
             .position(|node| node.commit == Some(commit))?;
         self.state.lock().unwrap().row(node)
+    }
+
+    /// The IDs of the listed commits, in row order.
+    pub fn commit_ids(&self) -> Vec<String> {
+        self.index
+            .commits
+            .iter()
+            .map(|commit| commit.id.clone())
+            .collect()
+    }
+
+    /// Show line totals after the row of commit `id`, as the commit list
+    /// does: an empty commit reads `empty`, one with binary files `binary`.
+    /// Ignores a commit the tree does not list.
+    pub fn set_commit_totals(&self, id: &str, added: u64, deleted: u64, binary: bool) {
+        let Some(commit) = self.index.commits.iter().position(|commit| commit.id == id) else {
+            return;
+        };
+        let note = if binary {
+            Some("binary")
+        } else if added == 0 && deleted == 0 {
+            Some("empty")
+        } else {
+            None
+        };
+        let mut state = self.state.lock().unwrap();
+        let totals = CommitTotals {
+            counts: Counts::new(added, deleted),
+            note,
+        };
+        state.commit_totals.insert(commit, totals);
+        state.generation += 1;
     }
 
     pub fn node(&self, row: u64) -> Option<TreeNode> {
@@ -578,16 +671,27 @@ impl DiffTree {
                 ..Default::default()
             };
         }
-        if node.commit.is_some() {
+        if let Some(commit) = node.commit {
             let id = node
                 .label
                 .split_once(' ')
                 .map_or(0, |(id, _)| text_width(id) + 1);
-            return DocumentRow {
-                text: fit(&node.label, width),
-                spans: vec![span(0, id.min(width), intern("Comment"))],
+            let suffix = state.commit_totals.get(&commit).and_then(|totals| {
+                Suffix::fit(&totals.counts, totals.note, text_width(&node.label), width)
+            });
+            let label_width = width - suffix.as_ref().map_or(0, |suffix| suffix.width);
+            let mut row = DocumentRow {
+                text: truncate_to_cells(&node.label, label_width, "…"),
+                spans: vec![span(0, id.min(label_width), intern("Comment"))],
                 ..Default::default()
             };
+            let mut col = text_width(&row.text);
+            if let Some(suffix) = suffix {
+                col = suffix.push(&mut row, col);
+            }
+            row.text
+                .extend(std::iter::repeat_n(' ', width.saturating_sub(col)));
+            return row;
         }
         let depth = node.depth.saturating_sub(1);
         if node.is_directory() {
@@ -601,28 +705,11 @@ impl DiffTree {
         let counts = &self.index.counts[node
             .file
             .unwrap_or(self.index.files.len() + node.section.slot())];
-        let count_width = |added: &str, deleted: &str| {
-            [added, deleted]
-                .into_iter()
-                .filter(|count| !count.is_empty())
-                .map(|count| count.len() + 1)
-                .sum::<usize>()
-        };
         let name = &node.label;
         let prefix_width = if node.group { 0 } else { depth * 2 + 2 };
-        let available = width.saturating_sub(prefix_width + text_width(name));
-        let (added, deleted) = if count_width(&counts.added, &counts.deleted) > available {
-            (&counts.short_added, &counts.short_deleted)
-        } else {
-            (&counts.added, &counts.deleted)
-        };
-        let suffix = if node.binary {
-            7
-        } else {
-            count_width(added, deleted)
-        };
-        let counts_fit = suffix < width;
-        let label_width = if counts_fit { width - suffix } else { width };
+        let note = node.binary.then_some("binary");
+        let suffix = Suffix::fit(counts, note, prefix_width + text_width(name), width);
+        let label_width = width - suffix.as_ref().map_or(0, |suffix| suffix.width);
         let indent = " ".repeat((depth * 2).min(label_width.saturating_sub(5)));
         let prefix = if node.group {
             String::new()
@@ -634,25 +721,8 @@ impl DiffTree {
             ..Default::default()
         };
         let mut col = text_width(&row.text);
-        if counts_fit {
-            if node.binary {
-                row.text.push_str(" binary");
-                row.spans.push(span(col + 1, col + 7, intern("Comment")));
-                col += 7;
-            } else {
-                for (count, group) in [
-                    (added, "SmeltDiffAddCount"),
-                    (deleted, "SmeltDiffDeleteCount"),
-                ] {
-                    if !count.is_empty() {
-                        row.text.push(' ');
-                        row.text.push_str(count);
-                        row.spans
-                            .push(span(col + 1, col + 1 + count.len(), intern(group)));
-                        col += 1 + count.len();
-                    }
-                }
-            }
+        if let Some(suffix) = suffix {
+            col = suffix.push(&mut row, col);
         }
         row.text
             .extend(std::iter::repeat_n(' ', width.saturating_sub(col)));
@@ -1096,5 +1166,47 @@ mod tests {
         assert_eq!(refreshed.restore_group(&tree, unpushed + 1), None);
         assert_eq!(without.restore_group(&tree, unpushed), None);
         assert_eq!(tree.restore_group(&tree, unpushed), Some(unpushed));
+    }
+
+    #[test]
+    fn commit_rows_show_line_totals_once_known() {
+        let commit = |id: &str| CommitRow {
+            id: id.repeat(40),
+            subject: "fix: a long commit subject".into(),
+        };
+        let section = CommitSection {
+            list: CommitList::Unpushed,
+            upstream: "origin/main".into(),
+            total: 3,
+            commits: vec![commit("a"), commit("b"), commit("c")],
+        };
+        let tree = DiffTree::from_index(Arc::new(TreeIndex::new(
+            &Diff::parse(String::new()),
+            &[section],
+        )));
+        let first = tree.commit_row(&"a".repeat(40)).unwrap();
+        let generation = tree.snapshot().generation;
+        tree.set_commit_totals(&"a".repeat(40), 12, 3, false);
+        tree.set_commit_totals(&"b".repeat(40), 0, 0, false);
+        tree.set_commit_totals(&"c".repeat(40), 2_500, 0, true);
+        tree.set_commit_totals("missing", 1, 1, false);
+        assert!(tree.snapshot().generation > generation, "rows redraw");
+
+        let rows = tree.rows_at(first..first + 3, Some(60));
+        let texts: Vec<_> = rows.iter().map(|row| row.text.trim_end()).collect();
+        assert_eq!(
+            texts,
+            [
+                "aaaaaaa fix: a long commit subject +12 -3",
+                "bbbbbbb fix: a long commit subject empty",
+                "ccccccc fix: a long commit subject +2500 binary",
+            ]
+        );
+        let groups: Vec<_> = rows[0].spans.iter().map(|span| span.hl).collect();
+        let expected = ["Comment", "SmeltDiffAddCount", "SmeltDiffDeleteCount"].map(intern);
+        assert_eq!(groups, expected);
+
+        let narrow = tree.rows_at(first + 2..first + 3, Some(24));
+        assert_eq!(narrow[0].text, "ccccccc fi… +2.5k binary");
     }
 }

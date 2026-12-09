@@ -336,6 +336,10 @@ async fn diff_rejected_push_rebases_onto_remote_commits_before_pushing() {
     app.type_text("/diff");
     app.press(KeyCode::Enter);
     wait_for_diff_section(&mut app, "unpushed to origin/main (1)").await;
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("our commit +1 -1")
+    })
+    .await;
     app.type_char('p');
     wait_for_diff(&mut app, |app| {
         app.render_to_frame().text().contains(
