@@ -1354,11 +1354,11 @@ fn parse_utf8_key(buf: &[u8]) -> ParseResult {
     if width == 0 {
         return invalid(1);
     }
-    if buf.len() < width {
-        return ParseResult::NeedMore;
-    }
-    let s = match std::str::from_utf8(&buf[..width]) {
+    let s = match std::str::from_utf8(&buf[..width.min(buf.len())]) {
         Ok(s) => s,
+        // Wait only while the bytes so far can still form a scalar, so a
+        // stray lead byte never swallows the escape sequence after it.
+        Err(error) if error.error_len().is_none() => return ParseResult::NeedMore,
         Err(_) => return invalid(1),
     };
     let Some(ch) = s.chars().next() else {
@@ -1572,6 +1572,25 @@ mod tests {
             assert!(p.advance(terminator).is_empty(), "{prefix:?}");
             assert_eq!(keys_text(&p.advance(b"z")), "z", "{prefix:?}");
         }
+    }
+
+    #[test]
+    fn stray_utf8_lead_byte_does_not_swallow_following_input() {
+        let mut p = Parser::new();
+        assert!(p.advance(b"\xf3\x1b]\x07").is_empty());
+        assert_eq!(keys_text(&p.advance(b"z")), "z");
+
+        let mut p = Parser::new();
+        assert!(p.advance(b"\xe7").is_empty());
+        assert!(p.advance(b"\x1b").is_empty());
+        let events = p.flush_escape_timeout();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::Key(KeyEvent {
+                code: KeyCode::Esc,
+                ..
+            })]
+        ));
     }
 
     #[test]
