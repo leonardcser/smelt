@@ -86,10 +86,7 @@ fn lua_config_session_and_transcript_contracts_are_available() {
 
     assert!(app.run_lua(
         r#"
-            assert(type(smelt.config.provider_type()) == "string")
-            assert(type(smelt.config.api_base()) == "string")
-            assert(type(smelt.config.api_key_env()) == "string")
-            assert(type(smelt.config.model_config()) == "table")
+            assert(type(smelt.model.config()) == "table")
 
             assert(smelt.session.title.get() == nil)
             smelt.session.title.set("Lua Contract Title", "lua-contract-title")
@@ -170,21 +167,20 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
               if key == "notifications" then seen_notifications = true end
             end
             assert(seen_notifications)
-            local schema = smelt.settings.schema()
-            assert(#schema > 0)
-            assert(type(schema[1].key) == "string")
-            assert(type(schema[1].kind) == "string")
             assert(not pcall(function() return smelt.settings.not_a_real_setting end))
             assert(not pcall(function() smelt.settings.show_slug = "bad" end))
 
-            smelt.metrics.perf.clear()
-            smelt.metrics.perf.set_enabled(true)
-            local perf = smelt.metrics.perf.snapshot()
+            smelt.perf.clear()
+            smelt.perf.set_enabled(true)
+            smelt.perf.time("contract", function() end)
+            local perf = smelt.perf.snapshot()
             assert(perf.enabled == true)
             assert(type(perf.durations) == "table")
             assert(type(perf.values) == "table")
-            smelt.metrics.perf.set_enabled(false)
-            assert(smelt.metrics.perf.snapshot().enabled == false)
+            local top = smelt.perf.snapshot(1)
+            assert(#top.durations <= 1 and #top.values == 0)
+            smelt.perf.set_enabled(false)
+            assert(smelt.perf.snapshot().enabled == false)
             assert(type(smelt.metrics.entries()) == "table")
 
             local b = smelt.buf.new({ name = "coverage.render.text" })
@@ -207,6 +203,22 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
             assert(right:line(1) ~= nil)
         "##,
     ));
+}
+
+#[test]
+fn every_scalar_setting_publishes_a_signal() {
+    let mut app = TestApp::builder().build();
+    let check = r#"
+        for key, value in pairs(smelt.settings) do
+          if type(value) ~= "table" then
+            assert(smelt.signal.get("settings_" .. key) == value, key)
+          end
+        end
+    "#;
+    app.run_lua_result(check).expect("initial setting signals");
+    app.run_lua_result("smelt.settings.show_slug = not smelt.settings.show_slug")
+        .expect("toggle setting");
+    app.run_lua_result(check).expect("updated setting signals");
 }
 
 #[test]
@@ -414,6 +426,10 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             smelt.notify.info("hello from lua contract", "coverage")
             smelt.notify.warn("careful from lua contract", "coverage")
             smelt.notify.error("error from lua contract", "coverage")
+            smelt.messages.append("warn", "coverage", "logged warning")
+            local last = smelt.messages.list()[#smelt.messages.list()]
+            assert(last.kind == "warn" and last.summary == "logged warning", "message appended")
+            assert(not pcall(smelt.messages.append, "warning", "coverage", "x"), "message kinds are strict")
 
             assert(smelt.engine.has_active_turn() == false, "engine running")
             assert(type(smelt.engine.summary_prefix()) == "string", "summary prefix")

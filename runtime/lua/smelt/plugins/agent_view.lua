@@ -1,5 +1,5 @@
 -- Read-only agent observation. Does not enable delegation or add model tools.
-local M = smelt.plugin("agent_view")
+local M = {}
 
 smelt.keymap.scope("subagents", {
   desc = "/subagents viewer",

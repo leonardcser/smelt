@@ -29,7 +29,6 @@ end
 smelt.cmd.register("messages", function()
   smelt.spawn(function()
     local entries = smelt.messages.list()
-    smelt.messages.mark_read()
     local body_lines = format_lines(entries)
 
     local body_buf = smelt.buf.new({ readonly = true })

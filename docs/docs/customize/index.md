@@ -53,7 +53,7 @@ and tools.
 ```lua
 -- ~/.config/smelt/init.lua
 smelt.settings.vim = true
-smelt.defaults.set({ mode = "plan" })
+smelt.settings.defaults = { mode = "plan" }
 ```
 
 If no config exists on first launch, the setup wizard writes a starter one. Use

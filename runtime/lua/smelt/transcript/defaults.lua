@@ -229,6 +229,8 @@ local tool_header_prefix
 
 local months = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" }
 
+-- Milliseconds from `now_ms` to the next local midnight, or to the next
+-- new year with `year_only`. Calendar arithmetic only: the clock is an argument.
 local function boundary_after_ms(now_ms, year_only)
   local now_seconds = math.floor(now_ms / 1000)
   local current = os.date("*t", now_seconds)
@@ -252,23 +254,21 @@ function M.timestamp(timestamp_ms, now_ms)
   timestamp_ms = tonumber(timestamp_ms)
   local current_ms = tonumber(now_ms)
   if not timestamp_ms or not current_ms then return nil, nil end
-  local timestamp = math.floor(timestamp_ms / 1000)
-  local now = math.floor(current_ms / 1000)
-
-  local day = smelt.time.format(timestamp, "%Y-%m-%d")
-  local current_day = smelt.time.format(now, "%Y-%m-%d")
+  local day = smelt.time.format(timestamp_ms, "%Y-%m-%d")
+  local current_day = smelt.time.format(current_ms, "%Y-%m-%d")
   if day == current_day then
-    return smelt.time.format(timestamp, "%H:%M:%S"), boundary_after_ms(current_ms, false)
+    return smelt.time.format(timestamp_ms, "%H:%M:%S"), boundary_after_ms(current_ms, false)
   end
 
-  local month = tonumber(smelt.time.format(timestamp, "%m"))
-  local day_and_time = smelt.time.format(timestamp, "%d %H:%M:%S")
+  local month = tonumber(smelt.time.format(timestamp_ms, "%m"))
+  local day_and_time = smelt.time.format(timestamp_ms, "%d %H:%M:%S")
   if not month or not day_and_time then return nil, nil end
   local date_and_time = months[month] .. " " .. day_and_time
-  if smelt.time.format(timestamp, "%Y") == smelt.time.format(now, "%Y") then
+  local year = smelt.time.format(timestamp_ms, "%Y")
+  if year == smelt.time.format(current_ms, "%Y") then
     return date_and_time, boundary_after_ms(current_ms, true)
   end
-  return smelt.time.format(timestamp, "%Y") .. " " .. date_and_time, nil
+  return year .. " " .. date_and_time, nil
 end
 
 local function elapsed_text(elapsed_ms)

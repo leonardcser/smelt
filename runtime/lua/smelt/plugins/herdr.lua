@@ -57,7 +57,7 @@ local function flush()
     in_flight = false
     if not ok then
       -- Cancelled by a session switch; a cancelled task cannot spawn.
-      smelt.timer.set(0, flush)
+      smelt.timer.after(0, flush)
       return
     end
     if err then
@@ -70,7 +70,7 @@ local function flush()
   in_flight, dirty = true, false
 end
 
-smelt.signal.subscribe({ "agent_status", "session_epoch" }, flush)
+smelt.signal.on({ "agent_status", "session_epoch" }, flush)
 smelt.events.on("ready", flush)
 
 -- Release only when the user quits: a release drops the resume command.

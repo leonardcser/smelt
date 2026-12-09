@@ -467,8 +467,8 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
         buffer:source("discarded")
         smelt.settings.show_slug = false
         smelt.signal.new("phase3_candidate_only", 1)
-        smelt.signal.subscribe("phase3_candidate_only", function() end)
-        smelt.timer.set(60000, function() end)
+        smelt.signal.on("phase3_candidate_only", function() end)
+        smelt.timer.after(60000, function() end)
         smelt.provider.register("discarded", {
             type = "openai-compatible",
             api_base = "https://discarded.invalid/v1",
@@ -515,7 +515,8 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
         .messages
         .lock()
         .unwrap()
-        .count();
+        .entries()
+        .len();
     app.reload_lua();
     assert_eq!(app.lua_probe().id, committed_generation);
     assert_eq!(
@@ -525,7 +526,8 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
             .messages
             .lock()
             .unwrap()
-            .count(),
+            .entries()
+            .len(),
         failure_message_count,
         "equal candidate failures should remain one sticky diagnostic"
     );
@@ -574,38 +576,6 @@ fn repeated_failed_candidates_do_not_leak_handles_or_resources() {
         .lock()
         .unwrap()
         .contains("committed_before_failed_leak_check"));
-}
-
-#[test]
-fn runtime_status_sanitizes_and_clears_candidate_failure_diagnostics() {
-    let tmp = tempfile::tempdir().unwrap();
-    let init = tmp.path().join("init.lua");
-    std::fs::write(&init, "_G.committed = true\n").unwrap();
-    let mut app = TestApp::builder().with_init_lua(&init).build();
-
-    std::fs::write(&init, "error('private candidate source detail')\n").unwrap();
-    app.reload_lua();
-    assert!(app.run_lua(
-        r#"
-        local status = smelt.config.runtime_status()
-        assert(type(status.lua_generation) == "number")
-        assert(type(status.runtime_revision) == "number")
-        assert(status.reload.failure.phase == "user")
-        assert(type(status.reload.failure.path) == "string")
-        assert(not status.reload.failure.path:find("private candidate source detail", 1, true))
-        assert(type(status.controllers.lsp.status) == "string")
-        local model_status = smelt.model.status()
-        for name, provider in pairs(model_status.providers) do
-          assert(type(name) == "string")
-          assert(type(provider.auth_revision) == "number")
-          assert(type(provider.desired_revision) == "number")
-        end
-        "#,
-    ));
-
-    std::fs::write(&init, "_G.recovered = true\n").unwrap();
-    app.reload_lua();
-    assert!(app.run_lua("assert(smelt.config.runtime_status().reload.failure == nil)"));
 }
 
 #[test]
@@ -813,10 +783,7 @@ fn candidate_rejects_direct_perf_mutations() {
     let mut app = TestApp::builder().with_init_lua(&init).build();
     let committed_generation = app.lua_probe().id;
 
-    for effect in [
-        "smelt.metrics.perf.set_enabled(true)",
-        "smelt.metrics.perf.clear()",
-    ] {
+    for effect in ["smelt.perf.set_enabled(true)", "smelt.perf.clear()"] {
         smelt_perf::perf::set_enabled(false);
         std::fs::write(&init, effect).unwrap();
         app.reload_lua();

@@ -43,7 +43,7 @@ local function refresh()
 end
 
 refresh()
-smelt.signal.subscribe("session_title", refresh)
-smelt.signal.subscribe("session_slug", refresh)
-smelt.signal.subscribe("task_label", refresh)
-smelt.signal.subscribe("settings_terminal_title", refresh)
+smelt.signal.on("session_title", refresh)
+smelt.signal.on("session_slug", refresh)
+smelt.signal.on("task_label", refresh)
+smelt.signal.on("settings_terminal_title", refresh)

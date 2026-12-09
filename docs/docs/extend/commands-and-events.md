@@ -26,9 +26,9 @@ commands that need no Lua, see [Custom commands](../customize/commands.md).
 ## Events and signals
 
 `smelt.events.on(name, handler)` subscribes to things that happen: turns, tool
-calls, session loads. `smelt.signal.subscribe(name, handler)` subscribes to
-values that persist, such as the current mode: the handler receives the new and
-previous values, and `smelt.signal.get(name)` reads the current one. Both return
+calls, session loads. `smelt.signal.on(name, handler)` subscribes to
+values that persist, such as the current mode. Event handlers receive
+`(payload, name)` and signal handlers `(value, previous, name)`, and `smelt.signal.get(name)` reads the current one. Both return
 a `Reg`; call `:remove()` to unsubscribe. A name is either an event or a signal,
 never both, and passing one to the other API raises an error.
 
@@ -53,14 +53,14 @@ smelt.events.on("turn_end", function(payload)
   -- ...
 end)
 
-smelt.signal.subscribe("agent_mode", function(mode)
+smelt.signal.on("agent_mode", function(mode)
   if mode == "plan" then activate() else deactivate() end
 end)
 ```
 
 Define your own with `smelt.signal.new("my_plugin:state", initial)` and
 `smelt.signal.set(...)` for durable values, or `smelt.events.emit("my_plugin:event",
-payload)` for one-off occurrences. `set` and `subscribe` raise an error for a
+payload)` for one-off occurrences. `set` and `on` raise an error for a
 signal that was never declared, so a typo is not silently ignored. On reload, a
 signal your Lua declares starts again from its declared initial value. Keep a
 value that must carry over in [`smelt.state`](index.md#plugin-state).

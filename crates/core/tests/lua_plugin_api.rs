@@ -169,11 +169,13 @@ fn time_api_parses_and_formats_iso8601_timestamps() {
         .load(
             r#"
             assert(smelt.clock == nil)
-            assert(type(smelt.time.now()) == "number")
-            assert(type(smelt.time.now_ms()) == "number")
+            assert(math.type(smelt.time.now_ms()) == "integer")
             local stamp = assert(smelt.time.parse_iso8601("2026-07-31T20:08:39.887867Z"))
-            assert(smelt.time.format_utc(stamp, "%Y-%m-%d %H:%M") == "2026-07-31 20:08")
+            assert(stamp == 1785528519887)
+            assert(smelt.time.format(stamp, "%Y-%m-%d %H:%M:%S", { utc = true }) == "2026-07-31 20:08:39")
             assert(smelt.time.parse_iso8601("not a timestamp") == nil)
+            local ok, err = pcall(smelt.time.format, stamp, "%Q")
+            assert(not ok and tostring(err):find("invalid format", 1, true), tostring(err))
             "#,
         )
         .exec()
@@ -1490,7 +1492,7 @@ fn cancelling_one_invocation_unwinds_its_children_without_stopping_other_tasks()
                     local ok = pcall(smelt.sleep, 10000)
                     if not ok then cancelled = cancelled + 1 end
                 end)
-                return smelt.task.wait(12345)
+                return smelt.task.external(function(id) parked_id = id end)
             end,
             execute = function() return "" end,
         })
@@ -1510,7 +1512,8 @@ fn cancelling_one_invocation_unwinds_its_children_without_stopping_other_tasks()
     assert!(rt.drive_tasks(now).is_empty());
     assert_eq!(get_global::<u64>(&rt, "cancelled"), 2);
     assert!(!get_global::<bool>(&rt, "unrelated"));
-    assert!(!rt.resolve_external(12345, mlua::Value::Nil));
+    let parked_id = get_global::<u64>(&rt, "parked_id");
+    assert!(!rt.resolve_external(parked_id, mlua::Value::Nil));
     assert!(rt.drive_tasks(now + Duration::from_millis(200)).is_empty());
     assert!(get_global::<bool>(&rt, "unrelated"));
 }
@@ -1523,7 +1526,9 @@ fn tool_preparation_timeout_and_cancellation_discard_pending_work() {
             r#"
         smelt.tools.register({
             name = "prepared_tool",
-            prepare = function() return smelt.task.wait(12345) end,
+            prepare = function()
+                return smelt.task.external(function(id) parked_id = id end)
+            end,
             execute = function() return "" end,
         })
     "#,
@@ -1552,7 +1557,8 @@ fn tool_preparation_timeout_and_cancellation_discard_pending_work() {
         .unwrap()
         .is_none());
     rt.cancel_turn_tasks();
-    assert!(!rt.resolve_external(12345, mlua::Value::Nil));
+    let parked_id = get_global::<u64>(&rt, "parked_id");
+    assert!(!rt.resolve_external(parked_id, mlua::Value::Nil));
     assert!(rt.drive_tasks(now + Duration::from_secs(1)).is_empty());
 }
 
@@ -1762,6 +1768,34 @@ fn task_timeout_returns_result_when_fast() {
     let err: Option<String> = get_global(&rt, "ERR");
     assert_eq!(result, Some(42));
     assert_eq!(err, None);
+}
+
+#[test]
+fn task_timeout_raises_the_error_from_fn() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            smelt.spawn(function()
+                local ok, err = pcall(smelt.task.timeout, 500, function()
+                    smelt.sleep(5)
+                    error({ code = 7 })
+                end)
+                OK = ok
+                CODE = type(err) == "table" and err.code or nil
+                DONE = true
+            end)
+            "#,
+        )
+        .exec()
+        .expect("spawn timeout");
+    assert!(pump_until_sync(&rt, 1000, |rt| rt
+        .lua
+        .globals()
+        .get::<bool>("DONE")
+        .unwrap_or(false)));
+    assert!(!get_global::<bool>(&rt, "OK"));
+    assert_eq!(get_global::<i64>(&rt, "CODE"), 7);
 }
 
 // NOTE: `task_timeout_returns_nil_err_on_deadline` would belong here

@@ -8,12 +8,12 @@
 ---@class smelt.timer
 local timer = {}
 
+--- Schedule `handler` to run once after `ms` milliseconds. Returns a `Reg` whose `:remove()` cancels the timer before it fires.
+---@type fun(ms: integer, handler: fun()): smelt.Reg
+timer.after = nil
+
 --- Schedule `handler` to fire repeatedly every `ms` milliseconds. Returns a `Reg` whose `:remove()` stops the timer. Raises if `ms` is `0`.
 ---@type fun(ms: integer, handler: fun()): smelt.Reg
 timer.every = nil
-
---- Schedule `handler` to run once after `ms` milliseconds. Returns a `Reg` whose `:remove()` cancels the timer before it fires.
----@type fun(ms: integer, handler: fun()): smelt.Reg
-timer.set = nil
 
 return timer

@@ -158,7 +158,7 @@ smelt.cmd.register("resume", function()
     end
 
     local current_cwd    = smelt.os.cwd()
-    local now_ms         = os.time() * 1000
+    local now_ms         = smelt.time.now_ms()
     local workspace_only = true
     local query          = ""
 
@@ -196,7 +196,7 @@ smelt.cmd.register("resume", function()
       return smelt.session.tree(visible, { order = "asc" })
     end
 
-    local task_id = smelt.task.alloc()
+    local task_id
     local resolved = false
     local overlay
 
@@ -279,7 +279,7 @@ smelt.cmd.register("resume", function()
     local function schedule_preview()
       if not show_preview then return end
       if preview_timer then preview_timer:remove() end
-      preview_timer = smelt.timer.set(40, function()
+      preview_timer = smelt.timer.after(40, function()
         preview_timer = nil
         if resolved then return end
         render_preview()
@@ -436,7 +436,7 @@ smelt.cmd.register("resume", function()
     render_preview()
     input_leaf:focus()
 
-    local picked = smelt.task.wait(task_id)
+    local picked = smelt.task.external(function(id) task_id = id end)
     if picked then smelt.session.load(picked.id) end
   end)
 end, { desc = "resume saved session", busy = "reject", startup_ok = true })

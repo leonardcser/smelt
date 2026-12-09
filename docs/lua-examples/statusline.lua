@@ -13,8 +13,8 @@
 local branch_cache = { at = 0, value = nil }
 
 local function git_branch()
-  local now = os.time()
-  if now - branch_cache.at < 2 then return branch_cache.value end
+  local now = smelt.time.monotonic_ms()
+  if now - branch_cache.at < 2000 then return branch_cache.value end
   branch_cache.at = now
   local f = io.popen("git rev-parse --abbrev-ref HEAD 2>/dev/null")
   if not f then
@@ -54,7 +54,7 @@ end)
 
 smelt.statusline:add("clock", function()
   return { {
-    text = os.date("%H:%M"),
+    text = smelt.time.format(smelt.time.now_ms(), "%H:%M"),
     style = { fg = 245 },
     priority = 2,
     align_right = true,

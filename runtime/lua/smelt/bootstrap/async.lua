@@ -270,9 +270,8 @@ end
 ---@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]? }?): smelt.git.Snapshot?, string?
 function smelt.git.diff(opts)
   require_yieldable("smelt.git.diff")
-  local id = smelt.task.alloc()
-  local job = internal.git.__start_diff(id, opts)
-  smelt.task.wait(id)
+  local job
+  smelt.task.external(function(id) job = internal.git.__start_diff(id, opts) end)
   return job:take()
 end
 
@@ -283,9 +282,8 @@ end
 ---@type fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
 function smelt.git.repo(opts)
   require_yieldable("smelt.git.repo")
-  local id = smelt.task.alloc()
-  local job = internal.git.__start_repo(id, opts or {})
-  smelt.task.wait(id)
+  local job
+  smelt.task.external(function(id) job = internal.git.__start_repo(id, opts or {}) end)
   return job:take()
 end
 
@@ -297,18 +295,16 @@ end
 ---@type fun(opts: { cwd: string?, base: string?, branch: boolean?, head: string?, skip: integer?, paths: string[]? }?): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
 function smelt.git.history(opts)
   require_yieldable("smelt.git.history")
-  local id = smelt.task.alloc()
-  local job = internal.git.__start_history(id, opts or {})
-  smelt.task.wait(id)
+  local job
+  smelt.task.external(function(id) job = internal.git.__start_history(id, opts or {}) end)
   return job:take()
 end
 
 -- Start a file change job and wait for its outcome.
 local function change(name, diff, file, action, last)
   require_yieldable(name)
-  local id = smelt.task.alloc()
-  local job = internal.git.__start_change(id, diff, file, action, last)
-  smelt.task.wait(id)
+  local job
+  smelt.task.external(function(id) job = internal.git.__start_change(id, diff, file, action, last) end)
   return job:take()
 end
 
@@ -339,9 +335,8 @@ end
 -- Start a hunk change job and wait for its outcome.
 local function change_hunks(name, diff, first, last, action)
   require_yieldable(name)
-  local id = smelt.task.alloc()
-  local job = internal.git.__start_hunk_change(id, diff, first, last, action)
-  smelt.task.wait(id)
+  local job
+  smelt.task.external(function(id) job = internal.git.__start_hunk_change(id, diff, first, last, action) end)
   return job:take()
 end
 
@@ -375,9 +370,8 @@ end
 ---@type fun(opts: { cwd: string?, commits: string[], paths: string[]? }): table<string, { additions: integer, deletions: integer, binary: boolean }>?, string?
 function smelt.git.stats(opts)
   require_yieldable("smelt.git.stats")
-  local id = smelt.task.alloc()
-  local job = internal.git.__start_stats(id, opts)
-  smelt.task.wait(id)
+  local job
+  smelt.task.external(function(id) job = internal.git.__start_stats(id, opts) end)
   return job:take()
 end
 

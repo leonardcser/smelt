@@ -109,10 +109,10 @@ smelt.cmd.register("mcp", function()
       }),
     })
 
-    local task_id = smelt.task.alloc()
-    local function close() leaf:close(); smelt.task.resume(task_id, nil) end
-    leaf:scope("dialog.view", { close = close })
-    leaf:on("dismiss", close)
-    smelt.task.wait(task_id)
+    smelt.task.external(function(id)
+      local function close() leaf:close(); smelt.task.resume(id, nil) end
+      leaf:scope("dialog.view", { close = close })
+      leaf:on("dismiss", close)
+    end)
   end)
 end, { desc = "show MCP servers and tools" })

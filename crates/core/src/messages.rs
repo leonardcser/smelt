@@ -13,6 +13,15 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "info" => Some(MessageKind::Info),
+            "warn" => Some(MessageKind::Warning),
+            "error" => Some(MessageKind::Error),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             MessageKind::Info => "info",
@@ -40,32 +49,18 @@ pub struct MessageEntry {
     pub count: u32,
 }
 
-/// Append-only message ring. Drives the statusline unread-error indicator;
-/// `/messages` clears it on open.
+/// Append-only message ring, read by `/messages`.
+#[derive(Default)]
 pub struct Messages {
     entries: Vec<MessageEntry>,
-    unread_errors: usize,
-    /// Whether the newest entry is an error counted in `unread_errors`.
-    newest_unread: bool,
-}
-
-impl Default for Messages {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Messages {
     pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            unread_errors: 0,
-            newest_unread: false,
-        }
+        Self::default()
     }
 
     pub fn append(&mut self, kind: MessageKind, source: String, full: String) {
-        let is_error = matches!(kind, MessageKind::Error);
         if let Some(newest) = self
             .entries
             .last_mut()
@@ -73,10 +68,6 @@ impl Messages {
         {
             newest.count = newest.count.saturating_add(1);
             newest.ts = SystemTime::now();
-            if is_error && !self.newest_unread {
-                self.unread_errors = self.unread_errors.saturating_add(1);
-                self.newest_unread = true;
-            }
             return;
         }
         let summary = full.lines().next().unwrap_or("").to_string();
@@ -88,10 +79,6 @@ impl Messages {
             ts: SystemTime::now(),
             count: 1,
         });
-        if is_error {
-            self.unread_errors = self.unread_errors.saturating_add(1);
-        }
-        self.newest_unread = is_error;
         if self.entries.len() > MAX_ENTRIES {
             let drop = self.entries.len() - MAX_ENTRIES;
             self.entries.drain(0..drop);
@@ -102,23 +89,8 @@ impl Messages {
         &self.entries
     }
 
-    pub fn count(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn unread_errors(&self) -> usize {
-        self.unread_errors
-    }
-
-    pub fn mark_read(&mut self) {
-        self.unread_errors = 0;
-        self.newest_unread = false;
-    }
-
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.unread_errors = 0;
-        self.newest_unread = false;
     }
 }
 
@@ -139,39 +111,17 @@ mod tests {
     }
 
     #[test]
-    fn unread_only_counts_errors() {
-        let mut m = Messages::new();
-        m.append(MessageKind::Info, "x".into(), "hi".into());
-        m.append(MessageKind::Error, "x".into(), "boom".into());
-        m.append(MessageKind::Warning, "x".into(), "warn".into());
-        assert_eq!(m.unread_errors(), 1);
-        m.mark_read();
-        assert_eq!(m.unread_errors(), 0);
-    }
-
-    #[test]
     fn a_repeat_of_the_newest_entry_folds_into_it() {
         let mut m = Messages::new();
         for _ in 0..3 {
             m.append(MessageKind::Error, "lua".into(), "boom".into());
         }
-        assert_eq!(m.count(), 1);
+        assert_eq!(m.entries().len(), 1);
         assert_eq!(m.entries()[0].count, 3);
-        assert_eq!(m.unread_errors(), 1, "one unread error, not three");
-
-        m.mark_read();
-        m.append(MessageKind::Error, "lua".into(), "boom".into());
-        assert_eq!(m.entries()[0].count, 4);
-        assert_eq!(
-            m.unread_errors(),
-            1,
-            "a repeat after reading is unread again"
-        );
 
         m.append(MessageKind::Error, "other".into(), "boom".into());
         m.append(MessageKind::Error, "lua".into(), "boom".into());
-        assert_eq!(m.count(), 3, "only consecutive repeats fold");
-        assert_eq!(m.unread_errors(), 3);
+        assert_eq!(m.entries().len(), 3, "only consecutive repeats fold");
     }
 
     #[test]

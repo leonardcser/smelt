@@ -45,13 +45,6 @@ fn install_explicit_api_fixtures(lua: &mlua::Lua) {
             info = function(msg) if notices then notices[#notices + 1] = msg end end,
             error = function(msg) if errors then errors[#errors + 1] = msg end end,
             warn = function() end,
-            scoped = function(source)
-              return {
-                info = function(msg) if notices then notices[#notices + 1] = msg end end,
-                error = function(msg) if errors then errors[#errors + 1] = msg end end,
-                warn = function() end,
-              }
-            end,
           }
         end
 
@@ -60,7 +53,7 @@ fn install_explicit_api_fixtures(lua: &mlua::Lua) {
           return {
             get = function(name) return values[name] end,
             set = function(name, value) values[name] = value end,
-            subscribe = function(name, fn) cells[name] = fn end,
+            on = function(name, fn) cells[name] = fn end,
           }
         end
         "#,
@@ -122,7 +115,7 @@ fn bash_run_mode_controls_result_delivery() {
           transcript = { register_tool = function() end },
           shell = { check_interactive = function() end, check_background_op = function() end },
           mode = { get = function() return { access = "full" } end },
-          task = { alloc = function() return 1 end, wait = function() return { content = "done" } end },
+          task = { external = function(start) start(1); return { content = "done" } end },
           process = {
             spawn_bg = function(_, opts)
               launch = { notify = opts.notify_on_completion }
@@ -251,7 +244,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           events = {{ on = function(name, fn) if name == "ready" then smelt.__ready = fn end end }},
           signal = {{
             get = function(name) if name == "model" then return "usage-model" end end,
-            subscribe = function(name, fn) smelt.__model_changed = fn end,
+            on = function(name, fn) smelt.__model_changed = fn end,
           }},
           cmd = {{ register = function(name, fn) if name == "usage" then smelt.__command = fn end end }},
           log = {{ warn = function() end }},
@@ -269,7 +262,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           session = {{ status = function() return {{ cost = 0 }} end }},
           text = {{ format_cost = function() return "$0.00" end }},
           __now = 1700000000,
-          time = {{ now = function() return smelt.__now end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(stamp, fmt) return os.date(fmt, stamp) end }},
+          time = {{ now_ms = function() return smelt.__now * 1000 end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(stamp, fmt) return os.date(fmt, stamp // 1000) end }},
           auth = stubs.auth,
           parse = stubs.parse,
           json = {{ encode = function() return "{{}}" end }},
@@ -450,7 +443,10 @@ fn usage_cache_deduplicates_retains_failures_and_serializes_mutations() {
       now = 100
       smelt = {
         spawn = function(fn) jobs[#jobs + 1] = fn end,
-        time = { monotonic_ms = function() return now * 1000 end },
+        time = {
+          now_ms = function() return now * 1000 end,
+          monotonic_ms = function() return now * 1000 end,
+        },
         log = { warn = function() end },
       }
     "#,
@@ -1329,9 +1325,8 @@ fn web_fetch_auto_renders_spa_shell_with_installed_browser() {
           },
           time = { monotonic_ms = function() return 1000 end },
           task = {
-            alloc = function() return 1 end,
             resume = function(_, value) waited = value end,
-            wait = function() return waited end,
+            external = function(start) start(1); return waited end,
           },
           engine = {
             ask = function(opts)
@@ -1467,7 +1462,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           time = {
             now_ms = function() return 0 end,
             monotonic_ms = function() return 0 end,
-            format = function(stamp, fmt) return os.date(fmt, stamp) end,
+            format = function(stamp, fmt) return os.date(fmt, stamp // 1000) end,
           },
           theme = { current = function() return { light = false } end },
           paint = {
@@ -1475,7 +1470,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           },
           timer = {
             every = function() return { remove = function() end } end,
-            set = function() return { remove = function() end } end,
+            after = function() return { remove = function() end } end,
           },
           keymap = { list = function() return smelt.__keymaps or {} end },
           signal = {
@@ -1490,7 +1485,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
                 if name == "reasoning" then return "off" end
                 return smelt.__signals and smelt.__signals[name]
             end,
-            subscribe = function(name, fn)
+            on = function(name, fn)
               smelt.__subscribers[name] = fn
               return { remove = function() end }
             end,
@@ -1595,7 +1590,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
     let bar_src = BAR_LUA.to_string();
     let bar_loader = lua
         .create_function(move |lua, ()| {
-            lua.load("smelt.style = __smelt_style_stub(); __smelt_internal = { signal = { subscribe_shared = smelt.signal.subscribe } }").exec()?;
+            lua.load("smelt.style = __smelt_style_stub(); __smelt_internal = { signal = { on_shared = smelt.signal.on } }").exec()?;
             lua.load(&bar_src).eval::<mlua::Value>()
         })
         .expect("bar loader");
@@ -1989,7 +1984,7 @@ fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
           reg = { new = function(fn) return { remove = fn } end },
           build = { display = "test" },
           timer = {
-            set = function(ms, fn)
+            after = function(ms, fn)
               local timer = { ms = ms, fn = fn, removed = false }
               timers[#timers + 1] = timer
               return { remove = function() timer.removed = true end }
@@ -2312,7 +2307,7 @@ fn scroll_pills_use_committed_transcript_views() {
             .contains("smelt.transcript.follow_tail()"),
         "bottom scroll pill should use the semantic tail command"
     );
-    assert!(!SCROLL_PILLS_LUA.contains("signal.subscribe"));
+    assert!(!SCROLL_PILLS_LUA.contains("signal.on("));
     assert!(!SCROLL_PILLS_LUA.contains("transcript_navigation_generation"));
     assert!(!SCROLL_PILLS_LUA.contains(":scroll("));
 }

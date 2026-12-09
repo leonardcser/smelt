@@ -62,11 +62,11 @@ local function plan_mode_fg()
 end
 
 local function now_stamp()
-  return os.date("%Y%m%d-%H%M%S")
+  return smelt.time.format(smelt.time.now_ms(), "%Y%m%d-%H%M%S")
 end
 
 local function iso_time()
-  return os.date("!%Y-%m-%dT%H:%M:%SZ")
+  return smelt.time.format(smelt.time.now_ms(), "%Y-%m-%dT%H:%M:%SZ", { utc = true })
 end
 
 local function trim(value)

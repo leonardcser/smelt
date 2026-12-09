@@ -1,10 +1,8 @@
 -- Built-in /export command. Copy conversation markdown to clipboard or write to a file.
 
 local function format_timestamp(ms)
-  if ms == nil or ms <= 0 then
-    return os.date("%Y-%m-%dT%H:%M:%S")
-  end
-  return os.date("%Y-%m-%dT%H:%M:%S", math.floor(ms / 1000))
+  if ms == nil or ms <= 0 then ms = smelt.time.now_ms() end
+  return smelt.time.format(ms, "%Y-%m-%dT%H:%M:%S")
 end
 
 local function slugify(title)
@@ -22,8 +20,8 @@ local function slugify(title)
 end
 
 local function file_stamp(ms)
-  local secs = (ms and ms > 0) and math.floor(ms / 1000) or os.time()
-  return os.date("%Y%m%d-%H%M%S", secs)
+  if ms == nil or ms <= 0 then ms = smelt.time.now_ms() end
+  return smelt.time.format(ms, "%Y%m%d-%H%M%S")
 end
 
 local function default_export_path()

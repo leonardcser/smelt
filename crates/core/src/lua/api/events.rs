@@ -62,28 +62,6 @@ Two built-in events mark the life of a Lua generation. Every launch, `/reload` a
 
     {
         let shared = Arc::clone(shared);
-        m.fn_(
-            "new",
-            "Declare an event named `event`. An existing event is left unchanged. `smelt.events.on` and `smelt.events.emit` also declare custom events automatically, so this is only needed when a plugin wants to document its event surface explicitly.",
-            &["event"],
-            move |_, event: LuaEventName| -> LuaResult<()> {
-                super::signal::require_kind(&event.0, SignalKind::Event)?;
-                let generation = shared.generation_id();
-                crate::host::try_with_core(|core| {
-                    core.signals.declare_if_missing_for_generation(
-                        event.0,
-                        SignalKind::Event,
-                        crate::signals::EventStub,
-                        generation,
-                    );
-                });
-                Ok(())
-            },
-        )?;
-    }
-
-    {
-        let shared = Arc::clone(shared);
         m.live_only_fn(
             "emit",
             "Publish `payload` for the custom event named `event`. Custom events are declared automatically on first emit. Only smelt publishes built-in events such as `turn_start` or `tool_end`, so passing a built-in event name raises an error.",

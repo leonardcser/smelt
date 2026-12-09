@@ -27,14 +27,14 @@ end
 -- The conversation last sent, so an unchanged one is not predicted twice.
 local sent_conversation
 
-smelt.signal.subscribe("input_epoch", clear_prediction)
+smelt.signal.on("input_epoch", clear_prediction)
 
-smelt.signal.subscribe("session_epoch", function()
+smelt.signal.on("session_epoch", function()
   clear_prediction()
   sent_conversation = nil
 end)
 
-smelt.signal.subscribe("history_epoch", function()
+smelt.signal.on("history_epoch", function()
   clear_prediction()
   sent_conversation = nil
 end)

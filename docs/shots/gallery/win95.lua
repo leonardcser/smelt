@@ -32,7 +32,7 @@ smelt.statusline:add("taskbar", function()
     { text = " ⊞ Start ", style = { fg = BLACK, bg = { 223, 223, 223 }, bold = true } },
     { text = " ▣ smelt ", style = { fg = BLACK, bg = { 210, 210, 210 } } },
     { text = " " .. (smelt.signal.get("agent_mode") or "read") .. " ", style = { fg = BLACK, bg = { 223, 223, 223 } }, align_right = true },
-    { text = " " .. os.date("%H:%M") .. " ", style = { fg = BLACK, bg = { 223, 223, 223 } }, align_right = true },
+    { text = " " .. smelt.time.format(smelt.time.now_ms(), "%H:%M") .. " ", style = { fg = BLACK, bg = { 223, 223, 223 } }, align_right = true },
   }
 end)
 smelt.timer.every(1000, function() smelt.statusline:invalidate() end)

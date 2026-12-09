@@ -61,26 +61,23 @@ where you register behavior.
 
 ```lua
 -- ~/.config/smelt/plugins/hello.lua
-local M = smelt.plugin("hello")
+local state = smelt.state.get("hello")
 
-M.state.greetings = M.state.greetings or 0
+state.greetings = state.greetings or 0
 smelt.cmd.register("hello", function(arg)
-  M.state.greetings = M.state.greetings + 1
+  state.greetings = state.greetings + 1
   local name = (arg and arg ~= "") and arg or "world"
   smelt.notify.info("hello, " .. name)
 end, { desc = "greet someone" })
-
-return M
 ```
 
 Save it and `/hello` is available straight away:
 
 <figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../assets/replays/plugin.json" aria-label="Running the /hello command from the plugin" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
-`smelt.plugin(name)` gives the module a stable identity. It exposes `M.state`,
-which is `smelt.state.get(name)` and survives `/reload`. It does not name your
-buffers, windows or overlays, and it does not prefix command, keymap or event
-names, so pick distinctive ones.
+`smelt.state.get(name)` returns a table that survives `/reload`, so the count
+carries over when you edit the file. Command, keymap and event names are
+global, so pick distinctive ones.
 
 Files in `~/.config/smelt/plugins/` and `.smelt/plugins/` load automatically.
 Reusable modules under `~/.config/smelt/lua/` load with `require`:
@@ -148,22 +145,21 @@ options left out go back to their defaults. Unnamed resources are new in each
 generation, and the old ones close. To restore a plugin's UI:
 
 1. Keep handles such as windows and timers in module locals, and only plain
-   flags, such as whether a panel is open, in `M.state`.
+   flags, such as whether a panel is open, in `smelt.state.get(name)`.
 2. Re-open the UI from the module body when that state says it was open.
 3. Name each resource so the reopened one keeps its view.
 
 ```lua
-local M = smelt.plugin("my_plugin")
+local state = smelt.state.get("my_plugin")
 
 local function open()
   local buf = smelt.buf.new({ name = "my_plugin.buf" })
   local win = smelt.win.new(buf, { name = "my_plugin.win", surface = "readonly_text" })
   smelt.overlay.new({ name = "my_plugin.overlay", layout = smelt.ui.layout.leaf(win) })
-  M.state.is_open = true
+  state.is_open = true
 end
 
-if M.state.is_open then open() end
-return M
+if state.is_open then open() end
 ```
 
 ### Ready and unload

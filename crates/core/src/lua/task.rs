@@ -257,7 +257,7 @@ impl LuaTaskRuntime {
     /// Cancel a single task by id. Returns `true` if the task was found.
     /// Sleeping/external tasks are unparked with the cancelled marker; the
     /// next `drive()` step delivers the marker to the coroutine so user
-    /// code in `smelt.sleep` / `task.wait` raises `cancelled` and unwinds.
+    /// code in `smelt.sleep` / `smelt.task.external` raises `cancelled` and unwinds.
     pub fn cancel_task(&mut self, lua: &Lua, id: u64) -> bool {
         let Some(mut task) = self.take_task(id) else {
             return false;

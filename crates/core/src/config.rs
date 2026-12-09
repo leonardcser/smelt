@@ -53,6 +53,8 @@ impl SettingValue {
 /// any call site.
 pub struct SettingDecl {
     pub key: &'static str,
+    /// State signal that publishes the resolved value: `settings_<key>`.
+    pub signal: &'static str,
     pub kind: SettingKind,
     /// Concatenated doc lines from the `settings!` declaration. Empty
     /// when the macro entry had no `///` lines above it. Surfaced in
@@ -131,6 +133,7 @@ macro_rules! settings {
         pub const SETTINGS: &[SettingDecl] = &[
             $(SettingDecl {
                 key: stringify!($key),
+                signal: concat!("settings_", stringify!($key)),
                 kind: SettingKind::$kind,
                 doc: concat!($($doc, " "),*),
                 choices: settings!(@choices $($($choice),*)?),
@@ -312,9 +315,9 @@ impl ResolvedSettings {
     }
 }
 
-/// Startup defaults for new sessions, set from Lua via `smelt.defaults{...}`.
+/// Startup defaults for new sessions, set from Lua via `smelt.settings.defaults`.
 /// Each field is the "no recent memory" fallback: the last-used pick
-/// (when `smelt.remember[k]` is on) and CLI flags both win.
+/// (when `smelt.settings.remember` keeps it) and CLI flags both win.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DefaultsConfig {
     /// Starting model reference (`"provider/model"` or bare model name).
@@ -326,8 +329,8 @@ pub struct DefaultsConfig {
 }
 
 /// Per-key opt-in to last-used recall on startup. All true by default;
-/// flip any to `false` from init.lua via `smelt.remember.set({...})`
-/// to make that key always start from `smelt.defaults` regardless of
+/// flip any to `false` from init.lua via `smelt.settings.remember`
+/// to make that key always start from `smelt.settings.defaults` regardless of
 /// what the user picked in the previous session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RememberConfig {

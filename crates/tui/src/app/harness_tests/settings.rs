@@ -86,8 +86,8 @@ fn every_scalar_setting_write_reconciles_desired_state_and_live_effects() {
     assert_eq!(
         app.core_probe()
             .signals
-            .get::<bool>("settings_terminal_title"),
-        Some(false)
+            .get::<smelt_core::config::SettingValue>("settings_terminal_title"),
+        Some(smelt_core::config::SettingValue::Bool(false))
     );
     assert!(!app.auto_reload_probe().start_pending);
     assert!(app.auto_reload_probe().handle.is_none());

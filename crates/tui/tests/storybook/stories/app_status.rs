@@ -9,9 +9,9 @@ app_story!(quota_pause, |ctx| {
         r#"
         smelt.settings.auto_continue = "always"
         smelt.time.now_ms = function() return 1704110400000 end
-        smelt.time.format = smelt.time.format_utc
     "#,
     );
+    ctx.format_time_in_utc();
     ctx.push_user_turn("Finish the current task.");
     ctx.push_queued_message("Then run the tests.");
     ctx.engine(EngineEvent::TurnError {

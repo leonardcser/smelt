@@ -518,10 +518,15 @@ impl AppStoryCtx {
         self.app.seed_session_meta(meta);
     }
 
+    /// Render `smelt.time.format` in UTC, independent of the host time zone.
+    pub fn format_time_in_utc(&mut self) {
+        self.app.format_time_in_utc();
+    }
+
     /// Commit a fresh Lua generation through the production reload pipeline.
     pub fn reload_lua(&mut self) {
         self.app.reload_lua();
-        self.run_lua("smelt.time.format = smelt.time.format_utc");
+        self.app.format_time_in_utc();
     }
 
     /// Type a string into the prompt as individual key events.
@@ -775,8 +780,9 @@ fn launch(cwd: Option<&std::path::Path>) -> TestApp {
         builder = builder.with_cwd(cwd);
     }
     let mut app = builder.build();
-    app.run_lua_result("smelt.time.format = smelt.time.format_utc; smelt.theme.apply('default')")
-        .expect("pin storybook time formatting and theme");
+    app.format_time_in_utc();
+    app.run_lua_result("smelt.theme.apply('default')")
+        .expect("pin storybook theme");
     app
 }
 

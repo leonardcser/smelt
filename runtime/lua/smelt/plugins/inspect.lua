@@ -2,7 +2,6 @@
 -- their history, and provider request/response audit data.
 
 local M = {}
-local notify = smelt.notify.scoped("inspect")
 
 -- Start the inspector server off the main thread and return its URL, or
 -- return nil plus an error string on failure.
@@ -33,16 +32,16 @@ function M.setup()
 		if url then
 			local opened = smelt.os.open_url(url)
 			if opened.opened then
-				notify.info("Opened UI: " .. url)
+				smelt.notify.info("Opened UI: " .. url, "inspect")
 			elseif opened.error then
-				notify.error("UI: " .. url .. " (could not open browser: " .. opened.error .. ")")
+				smelt.notify.error("UI: " .. url .. " (could not open browser: " .. opened.error .. ")", "inspect")
 			elseif opened.reason then
-				notify.info("UI: " .. url .. " (browser auto-open unavailable: " .. opened.reason .. ")")
+				smelt.notify.info("UI: " .. url .. " (browser auto-open unavailable: " .. opened.reason .. ")", "inspect")
 			else
-				notify.info("UI: " .. url)
+				smelt.notify.info("UI: " .. url, "inspect")
 			end
 		else
-			notify.error(err or "failed to start server")
+			smelt.notify.error(err or "failed to start server", "inspect")
 		end
 	end, {
 		desc = "Open the session inspector web UI in a browser.",

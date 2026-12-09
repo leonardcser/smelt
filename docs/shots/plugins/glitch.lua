@@ -90,7 +90,7 @@ local function render(colors, word, width, phase, round, live)
 end
 
 local done_at
-smelt.signal.subscribe("work_state", function(state)
+smelt.signal.on("work_state", function(state)
   done_at = state == "done" and smelt.time.now_ms() or nil
 end)
 

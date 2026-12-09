@@ -844,7 +844,7 @@ function Bar:invalidate_after(ms)
   if self.repaint and now <= self.repaint_at and self.repaint_at <= now + ms then return end
   if self.repaint then self.repaint:remove() end
   self.repaint_at = now + ms
-  self.repaint = smelt.timer.set(ms, function()
+  self.repaint = smelt.timer.after(ms, function()
     self.repaint = nil
     self:invalidate()
   end)
@@ -892,7 +892,7 @@ function Bar:add(name, handler, opts)
         local group = self.signal_groups[key]
         if not group then
           group = { members = {} }
-          group.reg = __smelt_internal.signal.subscribe_shared(key, function(value, previous)
+          group.reg = __smelt_internal.signal.on_shared(key, function(value, previous)
             for dependency in pairs(group.members) do
               if not dependency.project then self:invalidate(); return end
               local ok, changed = pcall(projected_change, dependency.project, value, previous)

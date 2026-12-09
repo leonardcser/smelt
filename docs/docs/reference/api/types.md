@@ -22,17 +22,6 @@ Cancellation and supersession guard returned by `smelt.guard`.
 | `alive` | `fun(self:smelt.Guard):boolean` | yes | Return true while every scope still has the epoch it had when the guard was made, and no newer guard took its `latest` key. |
 | `latest` | `fun(self:smelt.Guard,key:string):smelt.Guard` | yes | Make this guard the newest request for `key`; older guards with the same key die. Returns the guard. |
 
-### `smelt.Plugin`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Handle returned by `smelt.plugin` for a named plugin scope.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `name` | `string` | yes | Stable scope name. |
-| `state` | `table` | yes | Plain-data state that survives `/reload` but not restart. |
-
 ### `smelt.Reg`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
@@ -324,18 +313,6 @@ Options accepted by `smelt.cmd.register`.
 | `startup_ok` | `boolean` |  | If true, the command may run before the runtime has finished bootstrapping. Defaults to `false`. |
 | `hidden` | `boolean` |  | If true, the command is hidden from `/help` and the picker (still callable). Defaults to `false`. |
 | `override` | `boolean` |  | If true, replace an existing command with the same name. Defaults to `false`. |
-
-### `smelt.defaults.Config`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Spec accepted by `smelt.defaults`.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `model` | `string` |  | Starting model reference (`"provider/model"` or bare model name). |
-| `mode` | `string` |  | Starting agent mode. Must name a registered mode. |
-| `reasoning_effort` | `string` |  | Starting reasoning effort. Known labels are `"off"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, and `"ultra"`; provider-defined labels are also accepted. |
 
 ### `smelt.dialog.MenuItem`
 
@@ -888,20 +865,6 @@ A mode passed to `smelt.mode.register`.
 | `above` | [smelt.mode.Above](types.md#smeltmodeabove) |  | What happens to calls that need more. Default: `"ask"`. |
 | `after` | `string` |  | Insert the new mode after this one in the cycle. |
 
-### `smelt.notify.Scoped`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Source-bound notify handle returned by `smelt.notify.scoped`.
-Use `handle.info(msg)`, `handle.error(msg)`, or `handle.warn(msg)` to
-tag every toast with the bound source.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `info` | `fun(msg: string)` | yes | Raise an informational toast tagged with the bound source. |
-| `error` | `fun(msg: string)` | yes | Raise an error toast tagged with the bound source. |
-| `warn` | `fun(msg: string)` | yes | Raise a warning toast tagged with the bound source. |
-
 ### `smelt.overlay.DragConfig`
 
 **Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
@@ -1363,18 +1326,6 @@ Provider rows and loading state returned by `smelt.provider.normalize`.
 | `result` | `table` |  | Original provider result when the input used the provider shape. |
 | `loading` | `boolean` | yes | True while the provider is still scanning or searching. |
 
-### `smelt.remember.Config`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Spec accepted by `smelt.remember`.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `model` | `boolean` |  | When true (default), restore the last-used model on launch. |
-| `mode` | `boolean` |  | When true (default), restore the last-used agent mode on launch. |
-| `reasoning_effort` | `boolean` |  | When true (default), restore the last-used reasoning effort on launch. |
-
 ### `smelt.render.DiffSplitOpts`
 
 **Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
@@ -1475,6 +1426,16 @@ Colorscheme table with optional metadata and a required `groups` map. `syntax` s
 | `syntax` | `string` |  | Bundled syntect/two-face syntax theme name for code highlighting. |
 | `light` | `boolean` |  | Whether this colorscheme is light. Omit to use terminal background detection. |
 | `groups` | `table<string, string \| smelt.theme.StyleDecl>` | yes | Highlight groups keyed by group name. |
+
+### `smelt.time.FormatOpts`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Options accepted by `smelt.time.format`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `utc` | `boolean` |  | Format in UTC instead of the local time zone. |
 
 ### `smelt.tips.Tip`
 
@@ -2146,7 +2107,7 @@ Variants: `"allow"` \| `"ask"` \| `"deny"`
 
 Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 
-Open alias - accepts any `string`. Well-known names: `"agent_mode"` \| `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"errors"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"model"` \| `"now"` \| `"notification_visible"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_continue"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_terminal_title"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"transcript_pending_revision"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
+Open alias - accepts any `string`. Well-known names: `"agent_mode"` \| `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"model"` \| `"notification_visible"` \| `"now"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"transcript_pending_revision"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
 
 ### `smelt.theme.Layer`
 

@@ -283,14 +283,14 @@ local function cooled(since, now, unset)
   if not since then return unset end
   return math.min((now - since) / COOL_MS, 1)
 end
-smelt.signal.subscribe("auto_continue_status", function(status)
+smelt.signal.on("auto_continue_status", function(status)
   if status and status.phase ~= "resuming" then
     paused_at = paused_at or smelt.time.now_ms()
   else
     paused_at = nil
   end
 end)
-smelt.signal.subscribe("work_state", function(state)
+smelt.signal.on("work_state", function(state)
   if state == "done" or state == "interrupted" or state == "idle" then
     settle(smelt.time.now_ms())
     pending_calls = 0
@@ -363,8 +363,8 @@ define("pause", { "auto_continue_status" }, function()
   elseif pause.phase == "waiting_for_idle" then
     action = "resuming when idle"
   elseif pause.phase == "scheduled" then
-    local at = math.floor(pause.next_attempt_at_ms / 1000)
-    local today = smelt.time.format(math.floor(smelt.time.now_ms() / 1000), "%Y-%m-%d")
+    local at = pause.next_attempt_at_ms
+    local today = smelt.time.format(smelt.time.now_ms(), "%Y-%m-%d")
     local format = smelt.time.format(at, "%Y-%m-%d") == today and "%H:%M" or "%b %d %H:%M"
     local time = smelt.time.format(at, format)
     if time then action = "resuming at " .. time end
@@ -583,7 +583,7 @@ local aux, queue, bottom = smelt.prompt.aux, smelt.prompt.queue, smelt.prompt.bo
 local function invalidate_aux() aux:invalidate() end
 local function invalidate_queue() queue:invalidate() end
 -- The bar that resizes the prompt lights up while it is dragged.
-smelt.signal.subscribe("prompt_resize_active", function(active)
+smelt.signal.on("prompt_resize_active", function(active)
   top:highlight(active and { hl_group = "SmeltResizeHandle" } or nil)
 end)
 smelt.prompt.win:on("text_changed", function()

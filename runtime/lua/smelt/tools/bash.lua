@@ -104,12 +104,12 @@ function M.execute(args, ctx)
   end
 
   local access = M.access(args, smelt.mode.get(ctx.mode))
-  local id = smelt.task.alloc()
-  __smelt_internal.process.__run_streaming(id, ctx.call_id or "", command, {
-    timeout_ms = timeout_arg(args.timeout_ms),
-    background_on_timeout = bool_arg(args.background_on_timeout, DEFAULT_BACKGROUND_ON_TIMEOUT),
-  })
-  local result = smelt.task.wait(id)
+  local result = smelt.task.external(function(id)
+    __smelt_internal.process.__run_streaming(id, ctx.call_id or "", command, {
+      timeout_ms = timeout_arg(args.timeout_ms),
+      background_on_timeout = bool_arg(args.background_on_timeout, DEFAULT_BACKGROUND_ON_TIMEOUT),
+    })
+  end)
   local metadata
   if result.background_id or result.termination then
     metadata = {

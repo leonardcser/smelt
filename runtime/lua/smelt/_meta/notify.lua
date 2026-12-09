@@ -16,22 +16,6 @@ notify.error = nil
 ---@type fun(msg: string, source: string?): nil
 notify.info = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
---- Bind `source` once and return a small bag that forwards to
---- `smelt.notify.info` / `smelt.notify.error` / `smelt.notify.warn` with the
---- source pinned. A plugin opts in with one line at the top of the file:
----   local notify = smelt.notify.scoped("upgrade")
----   notify.info("downloading …")
----   notify.error("/upgrade: spawn failed")
---- so the per-call-site `, "upgrade"` repetition goes away. Same toast +
---- `/messages` semantics as the underlying calls. Skipped on headless
---- where `smelt.notify` isn't bound.
----@see smelt.notify.info
----@see smelt.notify.error
----@see smelt.notify.warn
----@type fun(source: string): smelt.notify.Scoped
-notify.scoped = nil
-
 --- Show a warning toast and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `"lua"`.
 ---@type fun(msg: string, source: string?): nil
 notify.warn = nil

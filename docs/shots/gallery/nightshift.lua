@@ -15,8 +15,8 @@ end
 local function strength()
   if mode == "on" then return 1 end
   if mode == "off" then return 0 end
-  local t = os.date("*t")
-  return by_clock(t.hour + t.min / 60)
+  local hour, min = smelt.time.format(smelt.time.now_ms(), "%H %M"):match("(%d+) (%d+)")
+  return by_clock(tonumber(hour) + tonumber(min) / 60)
 end
 
 paint = smelt.paint.frame(function(s)

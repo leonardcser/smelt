@@ -1,6 +1,6 @@
 ---
 title: "smelt.perf: Lua API reference"
-description: "Lightweight scope timers that feed `smelt.metrics.perf_snapshot`. Lua API reference for smelt.perf in smelt, the Lua-scriptable terminal coding agent."
+description: "Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Lua API reference for smelt.perf in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.perf`
@@ -11,7 +11,43 @@ description: "Lightweight scope timers that feed `smelt.metrics.perf_snapshot`. 
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Lightweight scope timers that feed `smelt.metrics.perf_snapshot`. Wrap a hot Lua block to see where time goes when perf collection is enabled.
+Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the F12 perf panel turns it on while open.
+
+## `smelt.perf.clear`
+
+```lua
+fun(): nil
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Clear all collected samples, durations and values.
+
+## `smelt.perf.enabled`
+
+```lua
+fun(): boolean
+```
+
+Return whether perf collection is enabled.
+
+## `smelt.perf.set_enabled`
+
+```lua
+fun(on: boolean): nil
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Turn perf collection on or off.
+
+## `smelt.perf.snapshot`
+
+```lua
+fun(limit: integer?): table
+```
+
+Return the collected samples as `{ durations, values, enabled }`. Duration rows have `label`, `count`, `last_us`, `p50_us`, `p95_us`, `p99_us`, `max_us` and `total_us`, sorted by `total_us`; value rows have `label`, `count`, `last`, `p50`, `p95`, `p99`, `max` and `total`. With `limit`, only the top `limit` duration rows and no value rows are built, which is cheap enough for panels that refresh often.
 
 ## `smelt.perf.time`
 

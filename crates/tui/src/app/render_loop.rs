@@ -2343,7 +2343,7 @@ mod tests {
             smelt.prompt.top.win:set_renderer(function(win)
               _G.animation_renderer_calls = _G.animation_renderer_calls + 1
               win:buf():lines({ tostring(smelt.signal.get("work_elapsed_ms")) })
-              smelt.timer.set(16, function() win:invalidate() end)
+              smelt.timer.after(16, function() win:invalidate() end)
             end)
             "#,
         )
@@ -2391,7 +2391,7 @@ mod tests {
         app.run_lua_result(
             r#"
             smelt.prompt.top.win:set_renderer(function(win)
-              smelt.timer.set(16, function() win:invalidate() end)
+              smelt.timer.after(16, function() win:invalidate() end)
             end)
             "#,
         )

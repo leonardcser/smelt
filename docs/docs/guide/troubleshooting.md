@@ -23,7 +23,7 @@ smelt --model provider/model
 Use a qualified `provider/model` name when two providers expose the same model.
 Managed Codex, Copilot, and Kimi Code catalogs load from cache and refresh in the
 background, so a newly authenticated model can appear without restarting. If a
-requested model remains unavailable, `/messages` and `smelt.config.runtime_status()`
+requested model remains unavailable, `/messages` and `smelt.model.status()`
 show sanitized refresh state without credential values.
 
 Claude Code's models appear when the `claude` executable is on `PATH`, or

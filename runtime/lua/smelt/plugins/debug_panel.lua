@@ -85,8 +85,6 @@ local function compose_lines(win)
 	end
 
 	local model = smelt.signal.get("model") or ""
-	local provider = smelt.config.provider_type()
-	local api_base = smelt.config.api_base()
 	local mode = smelt.signal.get("agent_mode") or ""
 	local reasoning = smelt.signal.get("reasoning") or ""
 	local session_status = smelt.session.status()
@@ -107,12 +105,12 @@ local function compose_lines(win)
 	local compact = smelt.state.get("compact")
 
 	local pricing = smelt.model.pricing() or { source = "none" }
-	local mcfg = smelt.config.model_config() or {}
+	local mcfg = smelt.model.config() or {}
 	local caps = smelt.model.capabilities() or {}
 
 	add_kv(lines, spans, "model", model, width)
-	add_kv(lines, spans, "provider", provider, width)
-	add_kv(lines, spans, "api_base", api_base, width)
+	add_kv(lines, spans, "provider", caps.provider_type, width)
+	add_kv(lines, spans, "api_base", caps.api_base, width)
 	add_kv(lines, spans, "mode", mode .. (reasoning ~= "off" and " / " .. reasoning or ""), width)
 	add_kv(lines, spans, "fast_mode", string.format("active=%s supported=%s", fmt_bool(fast.active), fmt_bool(fast.supported)), width)
 	add_kv(lines, spans, "session_id", session_id, width)
@@ -194,9 +192,6 @@ local function compose_lines(win)
 	if mcfg.top_k ~= nil then
 		cfg_parts[#cfg_parts + 1] = "top_k=" .. fmt_num(mcfg.top_k)
 	end
-	if mcfg.tool_calling ~= nil then
-		cfg_parts[#cfg_parts + 1] = "tools=" .. fmt_bool(mcfg.tool_calling)
-	end
 	if mcfg.min_p ~= nil then
 		cfg_parts[#cfg_parts + 1] = "min_p=" .. fmt_num(mcfg.min_p)
 	end
@@ -210,21 +205,14 @@ local function compose_lines(win)
 		add_kv(lines, spans, "thinking", string.format("low=%s med=%s high=%s max=%s", smelt.text.format_tokens(b.low), smelt.text.format_tokens(b.medium), smelt.text.format_tokens(b.high), smelt.text.format_tokens(b.max)), width)
 	end
 
-	if mcfg.input_cost or mcfg.output_cost then
-		local cost_parts = {}
-		if mcfg.input_cost then
-			cost_parts[#cost_parts + 1] = "in=" .. fmt_num(mcfg.input_cost)
-		end
-		if mcfg.output_cost then
-			cost_parts[#cost_parts + 1] = "out=" .. fmt_num(mcfg.output_cost)
-		end
-		if mcfg.cache_read_cost then
-			cost_parts[#cost_parts + 1] = "cr=" .. fmt_num(mcfg.cache_read_cost)
-		end
-		if mcfg.cache_write_cost then
-			cost_parts[#cost_parts + 1] = "cw=" .. fmt_num(mcfg.cache_write_cost)
-		end
-		add_kv(lines, spans, "cost_override", table.concat(cost_parts, " "), width)
+	if pricing.source == "config override" then
+		add_kv(lines, spans, "cost_override", string.format(
+			"in=%s out=%s cr=%s cw=%s",
+			fmt_num(pricing.input),
+			fmt_num(pricing.output),
+			fmt_num(pricing.cache_read),
+			fmt_num(pricing.cache_write)
+		), width)
 	end
 
 	add_kv(lines, spans, "history_items", tostring(history_items), width)

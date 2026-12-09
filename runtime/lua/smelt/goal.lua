@@ -72,11 +72,7 @@ local function xml_escape(s)
 end
 
 local function now_ms()
-  if smelt.time and smelt.time.now_ms then
-    local ok, value = pcall(smelt.time.now_ms)
-    if ok and type(value) == "number" then return value end
-  end
-  return os.time() * 1000
+  return smelt.time.now_ms()
 end
 
 local function next_goal_id(now)
@@ -648,7 +644,7 @@ function M.setup()
   register_headerline()
   sync_context_note()
 
-  smelt.signal.subscribe("session_epoch", function()
+  smelt.signal.on("session_epoch", function()
     sync_context_note()
     publish_goal()
   end)

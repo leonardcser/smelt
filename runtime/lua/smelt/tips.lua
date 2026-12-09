@@ -158,7 +158,6 @@ function M.prompt_tip()
       have_source = true
     end
   end
-  if not have_source and os and os.time then now = os.time() end
 
   if not current_idx then current_idx = 1 end
   if app_focused() then

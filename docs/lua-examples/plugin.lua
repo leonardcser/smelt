@@ -2,9 +2,7 @@
 -- Copy to ~/.config/smelt/plugins/example_plugin.lua; smelt autoloads plugin
 -- files in filename order after ~/.config/smelt/init.lua.
 
-local M = smelt.plugin("example_plugin")
-
-local state = M.state
+local state = smelt.state.get("example_plugin")
 state.pings = state.pings or 0
 
 local function ping(arg)
@@ -36,5 +34,3 @@ smelt.events.on("ready", function(ctx)
     smelt.notify.info("example plugin reloaded")
   end
 end)
-
-return M

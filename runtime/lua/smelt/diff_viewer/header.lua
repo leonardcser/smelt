@@ -82,7 +82,7 @@ function Header:flash(text, kind)
   if self.message then self.message.timer:remove() end
   local shown = { text = text, style = kind == "error" and "ErrorMsg" or "SmeltAccent" }
   self.message = shown
-  shown.timer = smelt.timer.set(MESSAGE_MS, function()
+  shown.timer = smelt.timer.after(MESSAGE_MS, function()
     if self.message == shown then
       self.message = nil
       self:render()

@@ -49,10 +49,11 @@ end
 
 -- ── Formatting helpers ─────────────────────────────────────────────────
 
+-- Usage reports give Unix seconds.
 local function format_time(stamp, format)
   stamp = tonumber(stamp)
   if not stamp then return nil end
-  return smelt.time.format(stamp, format)
+  return smelt.time.format(stamp * 1000, format)
 end
 
 local function reset_text(value)
@@ -451,7 +452,7 @@ end
 
 smelt.events.on("ready", function()
   prefetch_active()
-  smelt.signal.subscribe("model", prefetch_active)
+  smelt.signal.on("model", prefetch_active)
 end)
 
 smelt.cmd.register("usage", open_usage, { desc = "show session cost and active provider usage" })

@@ -330,7 +330,6 @@ local function toggle()
     paint()
     leaf:on("resized", paint)
 
-    view.task_id = smelt.task.alloc()
     view.overlay = smelt.overlay.new({
       anchor = "center",
       border = "none",
@@ -348,7 +347,7 @@ local function toggle()
 
     leaf:scope("dialog.viewer", { close = close })
     leaf:on("dismiss", close)
-    smelt.task.wait(view.task_id)
+    smelt.task.external(function(id) view.task_id = id end)
   end)
 end
 

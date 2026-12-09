@@ -643,11 +643,12 @@ app_story!(resume_dialog, |ctx| {
     // a `SessionMeta` field rename breaks compilation, not silently
     // the snapshot.
     //
-    // `time_ago` reads `os.time()` at dialog-open; patch it to a fixed
-    // epoch so the rendered "5m / 2h / 3d" column is byte-stable.
-    let now_s: u64 = 1_700_000_000;
-    let now_ms = now_s * 1000;
-    ctx.run_lua(&format!("os.time = function() return {now_s} end"));
+    // `time_ago` reads `smelt.time.now_ms()` at dialog-open; patch it to
+    // a fixed epoch so the rendered "5m / 2h / 3d" column is byte-stable.
+    let now_ms: u64 = 1_700_000_000_000;
+    ctx.run_lua(&format!(
+        "smelt.time.now_ms = function() return {now_ms} end"
+    ));
 
     let cwd = ctx.app_cwd().to_string();
     let root_old = "1111111111111111111111111111111111111111111111111111111111111111";

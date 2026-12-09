@@ -31,18 +31,18 @@
 -- Startup defaults
 -- nil means no configured cold-start default. Startup falls back to
 -- CLI flags, recent choices, then the first registered provider/model.
-smelt.defaults.set({
+smelt.settings.defaults = {
   model = nil,             -- example: "openai/gpt-5.5"
   mode = nil,              -- possible: "read", "plan", "write", "yolo"
   reasoning_effort = nil,  -- possible: "off", "low", "medium", "high", "xhigh", "max", "ultra"
-})
+}
 
 -- Remember last-used startup choices from recent.json.
-smelt.remember.set({
+smelt.settings.remember = {
   model = true,
   mode = true,
   reasoning_effort = true,
-})
+}
 
 -- Settings
 -- These are the built-in defaults. Every key can also be overridden

@@ -425,7 +425,9 @@ impl SearchWorker {
                     id,
                     key: key.clone(),
                 });
-                if !self.slow {
+                // A zero budget never waits: `recv_timeout(0)` would still
+                // take a result the worker finished in the meantime.
+                if !self.slow && !self.inline_budget.is_zero() {
                     self.wait_pending(self.inline_budget);
                 }
                 if let Some(completed) = &self.completed {

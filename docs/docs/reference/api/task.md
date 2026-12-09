@@ -1,6 +1,6 @@
 ---
 title: "smelt.task: Lua API reference"
-description: "Yield-then-resume coroutine bridge: alloc and resume external tasks. Lua API reference for smelt.task in smelt, the Lua-scriptable terminal coding agent."
+description: "Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value. Lua API reference for smelt.task in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.task`
@@ -11,7 +11,7 @@ description: "Yield-then-resume coroutine bridge: alloc and resume external task
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Yield-then-resume coroutine bridge: alloc and resume external tasks.
+Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value. Call these inside `smelt.spawn` or a tool's `execute`.
 
 ## `smelt.task.all`
 
@@ -24,26 +24,17 @@ results in the same order as the input. Errors from any branch
 propagate; the remaining branches still complete and their results
 are discarded. Must run inside a yielding context.
 
-## `smelt.task.alloc`
-
-```lua
-fun(): integer
-```
-
-Allocate and return a fresh external task id used to pair a yielded coroutine with a later `task.resume` call.
-
 ## `smelt.task.external`
 
 ```lua
-fun(start: fun(id: integer)): any
+fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
 ```
 
-Allocate an external task id, invoke `start(id)` to kick off whatever
-will eventually call `smelt.task.resume(id, value)` (or resolve through
-the Rust resume sink), and park until that resolution arrives. Returns
-the resolved value. Raises `cancelled` if the task is cancelled while
-parked. Plugin authors bridging custom Rust extensions use this to
-avoid hand-rolling the alloc + start + wait dance.
+Park until an outside completion arrives. `start(id)` runs first and kicks
+off whatever later calls `smelt.task.resume(id, value)`; `external` then
+returns that value. Raises `cancelled` if the task is cancelled while
+parked. Pass `{ interactive = true }` for waits on the user, such as
+dialogs: tool watchdog deadlines do not count that time.
 
 ## `smelt.task.is_cancelled`
 
@@ -62,9 +53,8 @@ fun(...: fun(): any): integer, any
 ```
 
 Run `fns` concurrently; first to return wins. Returns the winner's
-`(index, result)` as multi-value, mirroring `task.timeout`'s
-`(value, err)` shape. All other branches are cancelled. Errors from
-any branch propagate (losers cancelled first). Must run inside a
+`index, result`. All other branches are cancelled. An error in any
+branch propagates after the others are cancelled. Must run inside a
 yielding context.
 
 ## `smelt.task.resume`
@@ -73,7 +63,7 @@ yielding context.
 fun(id: integer, value: any): nil
 ```
 
-Resume the yielded task `id` with `value`. The runtime delivers `value` as the return of the matching `coroutine.yield`.
+Resume the task parked on `id` by `smelt.task.external`. `value` becomes the return value of `external`.
 
 ## `smelt.task.timeout`
 
@@ -81,20 +71,8 @@ Resume the yielded task `id` with `value`. The runtime delivers `value` as the r
 fun(ms: integer, fn: fun(): any): any, string?
 ```
 
-Run `fn` with an `ms`-millisecond deadline. Returns `(result, nil)` if
-`fn` finishes in time, or `(nil, "timeout")` if the deadline fires
-first - in which case `fn`'s coroutine is cancelled (any in-flight
-`smelt.sleep` / `task.wait` raises `cancelled` and the coroutine
-unwinds). Must run inside a yielding context.
-
-## `smelt.task.wait`
-
-```lua
-fun(id: integer, opts?: table): any
-```
-
-Park the running task until `smelt.task.resume(id, value)` fires. Returns the resumed value.
-Pass `{ interactive = true }` (or `{ pauses_deadline = true }`) for user-facing
-waits such as dialogs; tool watchdog deadlines do not count wall time spent
-waiting for the user.
+Run `fn` with an `ms`-millisecond deadline. Returns `fn`'s result, or
+`nil, "timeout"` if the deadline fires first; then `fn`'s coroutine is
+cancelled, so its in-flight waits raise `cancelled` and it unwinds. An
+error in `fn` propagates. Must run inside a yielding context.
 

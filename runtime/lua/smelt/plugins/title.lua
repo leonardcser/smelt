@@ -65,8 +65,8 @@ local function reset_sent_messages()
   sent_messages = {}
 end
 
-smelt.signal.subscribe("session_epoch", reset_sent_messages)
-smelt.signal.subscribe("history_epoch", reset_sent_messages)
+smelt.signal.on("session_epoch", reset_sent_messages)
+smelt.signal.on("history_epoch", reset_sent_messages)
 
 local function update_title(new_text)
 

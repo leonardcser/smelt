@@ -10,7 +10,7 @@ local function caret()
   prompt.win:configure({ pad_left = 2, prefix = { first = "❯ ", style = { fg = color, bold = true } } })
 end
 caret()
-smelt.signal.subscribe("work_state", caret)
+smelt.signal.on("work_state", caret)
 
 local indicator = prompt.top:builtin("indicator")
 smelt.statusline:remove("cursor")

@@ -1,11 +1,9 @@
 //! `smelt.signal` - named reactive values. `smelt.signal.get(name)` reads the
 //! current value, `smelt.signal.set(name, value)` publishes a new value,
-//! `smelt.signal.subscribe(name, handler)` observes changes, and
-//! `smelt.signal.new(name, initial)` declares a new signal.
-//! `smelt.signal.glob(pattern, handler)` subscribes across every signal name
-//! matching `pattern`, events included; both subscriptions return a `Reg`
-//! userdata whose `:remove()` drops the subscription. Named access to an event
-//! belongs to `smelt.events` and is rejected here.
+//! `smelt.signal.on(name, handler)` observes changes, and
+//! `smelt.signal.new(name, initial)` declares a new signal. `on` returns a
+//! `Reg` userdata whose `:remove()` drops the subscription. Named access to an
+//! event belongs to `smelt.events` and is rejected here.
 
 use crate::lua::doc::{record_alias, Tier};
 use crate::lua::lua_type::{LuaAliasDecl, LuaCallback, LuaType, LuaTypeTuple, OneOrMany};
@@ -69,14 +67,13 @@ impl std::ops::Deref for LuaSignalName {
 type SignalHandler = LuaCallback<(mlua::Value, mlua::Value, String), ()>;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    use crate::signals::{LuaSignalValue, SubscriberKind};
-    use std::rc::Rc;
+    use crate::signals::LuaSignalValue;
 
     let m = LuaMod::supported(
         lua,
         smelt,
         "signal",
-        "Named reactive values. `smelt.signal.get(name)` reads the current value, `smelt.signal.set(name, value)` publishes a new value, `smelt.signal.subscribe(name, handler)` observes changes, and `smelt.signal.new(name, initial)` declares a new signal. `smelt.signal.glob` subscribes across every signal matching a glob pattern, events included. Occurrences such as `turn_start` are events, not signals: use `smelt.events.on` for them. Passing an event name to `smelt.signal.get`, `set`, `subscribe` or `new` raises an error, and so does using `set` or `subscribe` on a name that was never declared.",
+        "Named reactive values. `smelt.signal.get(name)` reads the current value, `smelt.signal.set(name, value)` publishes a new value, `smelt.signal.on(name, handler)` observes changes, and `smelt.signal.new(name, initial)` declares a new signal. Occurrences such as `turn_start` are events, not signals: use `smelt.events.on` for them. Handlers of both take the value first and the name last. Passing an event name to `smelt.signal.get`, `set`, `on` or `new` raises an error, and so does using `set` or `on` on a name that was never declared.",
         Tier::Host,
     )?;
 
@@ -108,8 +105,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     {
         let shared = Arc::clone(shared);
         m.fn_(
-            "subscribe",
-            "Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `subscribe({ \"model\", \"agent_mode\" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.",
+            "on",
+            "Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ \"model\", \"agent_mode\" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.",
             &["name", "handler"],
             move |lua,
                   (names, handler): (OneOrMany<LuaSignalName>, SignalHandler)|
@@ -129,7 +126,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         // Source Regs own this shared subscription, not the factory that happens
         // to attach its first source. The last source removes it.
         m.private_fn(
-            "subscribe_shared",
+            "on_shared",
             &["name", "handler"],
             move |lua, (name, handler): (LuaSignalName, LuaCallback<(mlua::Value, mlua::Value), ()>)| {
                 require_declared_state(&name.0)?;
@@ -158,39 +155,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     );
                 });
                 Ok(())
-            },
-        )?;
-    }
-
-    {
-        let shared = Arc::clone(shared);
-        m.fn_(
-            "glob",
-            "Register `handler(name, value, previous)` for every signal whose name matches `pattern` (glob syntax); `previous` is `nil` for events. Returns a `Reg` whose `:remove()` drops the glob subscription.",
-            &["pattern", "handler"],
-            move |lua,
-                  (pattern, handler): (
-                String,
-                LuaCallback<(String, mlua::Value, mlua::Value), ()>,
-            )|
-                  -> LuaResult<LuaReg> {
-                let pat = glob::Pattern::new(&pattern).map_err(|error| {
-                    LuaError::RuntimeError(format!("invalid glob `{pattern}`: {error}"))
-                })?;
-                let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                let generation = shared.generation_id();
-                let id = crate::host::try_with_core(|core| {
-                    core.signals.glob_subscribe_for_generation(
-                        pat,
-                        SubscriberKind::Lua(Rc::new(handle)),
-                        generation,
-                    )
-                })
-                .unwrap_or(0);
-                Ok(LuaReg::new(move || {
-                    crate::host::try_with_core(|core| core.signals.unsubscribe_glob(id))
-                        .unwrap_or(false)
-                }))
             },
         )?;
     }
@@ -234,7 +198,7 @@ fn kind_mismatch(name: &str, expected: SignalKind) -> LuaError {
             format!("`{name}` is an event; use smelt.events.on / smelt.events.emit")
         }
         SignalKind::Event => {
-            format!("`{name}` is a state signal; use smelt.signal.get / set / subscribe")
+            format!("`{name}` is a state signal; use smelt.signal.get / set / on")
         }
     })
 }

@@ -47,7 +47,7 @@ local function fresh(entry)
   local credits = entry.report.resetCredits
   local inventory = credits and credits.inventory
   for _, credit in ipairs(type(inventory) == "table" and inventory or {}) do
-    if credit.expires_at and credit.expires_at <= smelt.time.now() then return false end
+    if credit.expires_at and credit.expires_at * 1000 <= smelt.time.now_ms() then return false end
   end
   return true
 end
@@ -108,7 +108,7 @@ function M.redeem(key, credit_id, redeem_fn, done)
   local slot = credit_id or ""
   local request_ids = previous.request_ids or {}
   request_ids[slot] = request_ids[slot]
-    or string.format("smelt-%d-%d-%d", os.time(), math.floor(os.clock() * 1000), math.random(100000000, 999999999))
+    or string.format("smelt-%d-%d", smelt.time.now_ms(), math.random(100000000, 999999999))
   local entry = { subscribers = previous.subscribers, redeeming = true, request_ids = request_ids }
   cache[key] = entry
   notify(key)

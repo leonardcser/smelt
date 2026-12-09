@@ -1098,11 +1098,11 @@ mod tests {
             parked = 0
             external_ids = {}
             for i = 1, 8192 do
-                local id = smelt.task.alloc()
-                external_ids[i] = id
                 smelt.spawn(function()
-                    parked = parked + 1
-                    resumed = smelt.task.wait(id)
+                    resumed = smelt.task.external(function(id)
+                        external_ids[i] = id
+                        parked = parked + 1
+                    end)
                 end)
             end
         "#,

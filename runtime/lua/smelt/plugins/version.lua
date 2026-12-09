@@ -6,7 +6,6 @@
 -- adds the build target + commit date so the user gets the same
 -- information they'd see in a bug report.
 
-local notify = smelt.notify.scoped("version")
 
 smelt.cmd.register("version", function()
   local b = smelt.build or {}
@@ -21,5 +20,5 @@ smelt.cmd.register("version", function()
   if #extras > 0 then
     label = label .. " (" .. table.concat(extras, ", ") .. ")"
   end
-  notify.info("smelt " .. label)
+  smelt.notify.info("smelt " .. label, "version")
 end, { desc = "show the running smelt build identity" })

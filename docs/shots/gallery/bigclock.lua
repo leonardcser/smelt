@@ -20,7 +20,7 @@ local function open()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
   ui.paint = smelt.paint.register(function(s)
     local x = 0
-    for ch in os.date("%H:%M:%S"):gmatch(".") do
+    for ch in smelt.time.format(smelt.time.now_ms(), "%H:%M:%S"):gmatch(".") do
       for row, line in ipairs(FONT[ch]) do s:put_str(x, row - 1, line, { fg = { 255, 140, 66 } }) end
       x = x + utf8.len(FONT[ch][1]) + 1
     end

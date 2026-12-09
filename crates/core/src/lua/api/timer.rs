@@ -43,7 +43,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     {
         let shared = Arc::clone(shared);
         m.fn_(
-            "set",
+            "after",
             "Schedule `handler` to run once after `ms` milliseconds. Returns a `Reg` whose `:remove()` cancels the timer before it fires.",
             &["ms", "handler"],
             move |lua, (ms, handler): (u64, TimerHandler)| -> LuaResult<LuaReg> {

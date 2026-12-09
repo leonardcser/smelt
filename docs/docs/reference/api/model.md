@@ -21,6 +21,16 @@ fun(): table?
 
 Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.
 
+## `smelt.model.config`
+
+```lua
+fun(): table?
+```
+
+**Availability:** Everywhere, including headless mode.
+
+Sampling overrides configured for the active model as `{ temperature, top_p, top_k, min_p, repeat_penalty, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.
+
 ## `smelt.model.list`
 
 ```lua
@@ -74,7 +84,7 @@ fun(): table
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return `{ current, requested, availability, reason?, providers }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields.
+Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.
 
 ## `smelt.model.supports_input`
 

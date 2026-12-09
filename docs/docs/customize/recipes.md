@@ -28,7 +28,7 @@ server. Change the model name to one you have pulled (`ollama list`).
       models = { "qwen3.6:27b" },
     })
 
-    smelt.defaults.set({ model = "ollama/qwen3.6:27b" })
+    smelt.settings.defaults = { model = "ollama/qwen3.6:27b" }
     smelt.settings.show_cost = false
     ```
 
@@ -44,7 +44,7 @@ server. Change the model name to one you have pulled (`ollama list`).
       },
     })
 
-    smelt.defaults.set({ model = "local/my-model" })
+    smelt.settings.defaults = { model = "local/my-model" }
     smelt.settings.show_cost = false
     ```
 
@@ -121,8 +121,8 @@ Starts every session read-only in plan mode, and never lets a call run outside
 the sandbox or write outside the workspace, even when you would approve it.
 
 ```lua
-smelt.defaults.set({ mode = "plan" })
-smelt.remember.set({ mode = false }) -- always start in plan, not the last mode
+smelt.settings.defaults = { mode = "plan" }
+smelt.settings.remember = { mode = false } -- always start in plan, not the last mode
 
 local check = smelt.permissions.check
 smelt.permissions.check = function(call)
@@ -142,7 +142,7 @@ finishes. The sandbox does not block the network, so this makes `git push` ask
 first.
 
 ```lua
-smelt.defaults.set({ mode = "write" })
+smelt.settings.defaults = { mode = "write" }
 smelt.settings.notifications = { turn_end = true }
 smelt.permissions.paths({ ["~/dev/shared-lib"] = "allow" })
 

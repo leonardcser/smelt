@@ -634,7 +634,6 @@ impl TuiApp {
         let prediction_disabled = old.show_prediction && !settings.show_prediction;
         let file_icons_changed = (old.file_icons, old.file_icon_colors)
             != (settings.file_icons, settings.file_icon_colors);
-        let terminal_title_changed = settings.terminal_title != old.terminal_title;
         let auto_reload_changed = settings.auto_reload != old.auto_reload;
         let system_clipboard = settings.system_clipboard;
         let vim = settings.vim;
@@ -665,28 +664,13 @@ impl TuiApp {
             self.sync_inline_options();
             self.sync_transcript_renderer_generation();
         }
-        if terminal_title_changed {
-            self.core
-                .signals
-                .publish_if_changed("settings_terminal_title", settings.terminal_title);
-        }
         if auto_reload_changed {
             self.set_auto_reload_enabled(auto_reload);
         }
-        if settings.auto_continue != old.auto_continue {
+        for decl in smelt_core::config::SETTINGS {
             self.core
                 .signals
-                .publish_if_changed("settings_auto_continue", settings.auto_continue);
-        }
-        if settings.autoupgrade != old.autoupgrade {
-            self.core
-                .signals
-                .publish_if_changed("settings_autoupgrade", settings.autoupgrade);
-        }
-        if settings.autoupgrade_channel != old.autoupgrade_channel {
-            self.core
-                .signals
-                .publish_if_changed("settings_autoupgrade_channel", settings.autoupgrade_channel);
+                .publish_if_changed(decl.signal, (decl.read)(&settings));
         }
     }
 
@@ -916,12 +900,12 @@ mod tests {
             _G.feedback_runs = 0
             _G.feedback_order = {}
             smelt.signal.new("test.feedback", 0)
-            smelt.signal.subscribe("test.feedback", function(value)
+            smelt.signal.on("test.feedback", function(value)
                 _G.feedback_runs = _G.feedback_runs + 1
                 table.insert(_G.feedback_order, value * 2)
                 if value < 300 then smelt.signal.set("test.feedback", value + 1) end
             end)
-            smelt.signal.subscribe("test.feedback", function(value)
+            smelt.signal.on("test.feedback", function(value)
                 table.insert(_G.feedback_order, value * 2 + 1)
             end)
             smelt.signal.set("test.feedback", 1)
@@ -959,11 +943,11 @@ mod tests {
                 _G.resume_values = {}
                 _G.parked_tasks = 0
                 for index = 1, 300 do
-                    local id = smelt.task.alloc()
-                    _G.resume_ids[index] = id
                     smelt.spawn(function()
-                        _G.parked_tasks = _G.parked_tasks + 1
-                        _G.resume_values[index] = smelt.task.wait(id)
+                        _G.resume_values[index] = smelt.task.external(function(id)
+                            _G.resume_ids[index] = id
+                            _G.parked_tasks = _G.parked_tasks + 1
+                        end)
                     end)
                 end
             "#,
@@ -1378,7 +1362,7 @@ mod tests {
                     default_reasoning_effort = "xhigh",
                 }},
             })
-            smelt.remember.set({ reasoning_effort = false })
+            smelt.settings.remember = { reasoning_effort = false }
         "#,
         )
         .unwrap();
@@ -1391,9 +1375,6 @@ mod tests {
             assert(table.concat(options.efforts, ",") == "off,low,medium,xhigh")
             assert(options.default == "xhigh")
             assert(table.concat(smelt.reasoning.cycle_list(), ",") == "off,low,medium,xhigh")
-            local config = smelt.config.model_config()
-            assert(table.concat(config.supported_reasoning_efforts, ",") == "off,low,medium,xhigh")
-            assert(config.default_reasoning_effort == "xhigh")
             local model = smelt.provider.list()[1].models[1]
             assert(table.concat(model.supported_reasoning_efforts, ",") == "off,low,medium,xhigh")
             assert(model.default_reasoning_effort == "xhigh")

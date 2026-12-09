@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 91 namespace(s), 479 function(s), 129 class(es), 17 alias(es).
+**Coverage:** 87 namespace(s), 460 function(s), 126 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -23,16 +23,13 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.builtins`](builtins.md): Opt out of bundled `smelt.<dotted>` modules.
 - [`smelt.cli`](cli.md): Declare and read CLI flags and subcommands from Lua.
 - [`smelt.cmd`](cmd.md) (some UI only): Register and list slash commands.
-- [`smelt.config`](config.md) (UI only): Resolved application configuration introspection.
-- [`smelt.defaults`](defaults.md): Startup fallbacks for new sessions.
 - [`smelt.events`](events.md): Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`.
 - [`smelt.keymap`](keymap.md): Key bindings, global or per keymap scope.
 - [`smelt.reg`](reg.md): Helpers for constructing `Reg` handles.
-- [`smelt.remember`](remember.md): Per-key opt-in to last-used recall on launch.
 - [`smelt.settings`](settings.md): Metatable-backed proxy table for preferences.
 - [`smelt.signal`](signal.md): Named reactive values.
 - [`smelt.state`](state.md): Per-plugin state.
-- [`smelt.task`](task.md): Yield-then-resume coroutine bridge: alloc and resume external tasks. Advanced.
+- [`smelt.task`](task.md): Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value. Advanced.
 - [`smelt.timer`](timer.md): One-shot and recurring timer callbacks.
 - [`smelt.work`](work.md) (UI only): Push background work-state tokens.
 
@@ -70,7 +67,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialog primitives.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
 - [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display. Advanced.
-- [`smelt.notify`](notify.md) (some UI only): Status-area toasts.
+- [`smelt.notify`](notify.md) (UI only): Status-area toasts.
 - [`smelt.overlay`](overlay.md) (UI only): Overlay handle constructor. Advanced.
 - [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions. Advanced.
 - [`smelt.picker`](picker.md) (UI only): Picker facade. 1 advanced function(s).
@@ -119,12 +116,11 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
 - [`smelt.list`](list.md) (UI only): Picker-style virtual list widget.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.
-- [`smelt.metrics`](metrics.md) (UI only): Metrics ledger access and live perf instrumentation.
-- [`smelt.metrics.perf`](metrics_perf.md) (UI only): Perf instrumentation toggle, clear, and snapshot. Advanced.
+- [`smelt.metrics`](metrics.md) (UI only): Usage ledger access.
 - [`smelt.parse`](parse.md): Pure parsers: frontmatter extraction from markdown documents.
-- [`smelt.perf`](perf.md): Lightweight scope timers that feed `smelt.metrics.perf_snapshot`. Advanced.
+- [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Advanced.
 - [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting. Advanced.
-- [`smelt.time`](time.md): Wall-clock time parsing and formatting.
+- [`smelt.time`](time.md): Clock reads, parsing and formatting.
 
 ## Types
 

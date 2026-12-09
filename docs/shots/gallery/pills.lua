@@ -14,7 +14,7 @@ smelt.statusline:add("pills", function()
     pill(smelt.signal.get("agent_mode") or "read", COLORS[1]),
     pill(smelt.path.basename(smelt.os.cwd()), COLORS[2]),
     pill(((smelt.signal.get("model") or ""):gsub("^.*/", "")), COLORS[3]),
-    pill(os.date("%H:%M"), COLORS[4], true),
+    pill(smelt.time.format(smelt.time.now_ms(), "%H:%M"), COLORS[4], true),
   }
 end)
 smelt.timer.every(1000, function() smelt.statusline:invalidate() end)

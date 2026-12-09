@@ -1157,7 +1157,7 @@ fn timer_every_runs_while_idle_and_only_now_listeners_wake_each_second() {
         "timer.every runs every second without any repaint"
     );
 
-    app.run_lua("_G.listener = smelt.signal.subscribe('now', function() end)");
+    app.run_lua("_G.listener = smelt.signal.on('now', function() end)");
     let delay = app
         .tui
         .next_second_delay()
@@ -1693,7 +1693,7 @@ fn signal_api_reads_sets_and_subscribes_to_values() {
     assert!(app.run_lua(
         r#"
         _G.initial_work_state = smelt.signal.get("work_state")
-        smelt.signal.subscribe("work_state", function(value, previous)
+        smelt.signal.on("work_state", function(value, previous)
             _G.signal_transition = previous .. "->" .. value
         end)
         smelt.signal.set("work_state", "testing")
@@ -1718,7 +1718,6 @@ fn events_deliver_payload_to_handlers() {
 
     assert!(app.run_lua(
         r#"
-        smelt.events.new("plugin:tick")
         smelt.events.on("plugin:tick", function(payload)
             _G.tick_payload = payload.value
         end)
@@ -1753,7 +1752,7 @@ fn signal_and_event_lists_share_one_handler_and_reg() {
         _G.seen = {}
         smelt.signal.new("plugin:a", 0)
         smelt.signal.new("plugin:b", 0)
-        local signals = smelt.signal.subscribe({ "plugin:a", "plugin:b" }, function(value, _, name)
+        local signals = smelt.signal.on({ "plugin:a", "plugin:b" }, function(value, _, name)
             table.insert(_G.seen, name .. "=" .. value)
         end)
         local events = smelt.events.on({ "plugin:x", "plugin:y" }, function(payload, name)
@@ -1788,7 +1787,7 @@ fn signal_and_events_apis_reject_misuse() {
 
     assert!(app.run_lua(
         r#"
-        smelt.events.new("plugin:tick")
+        smelt.events.on("plugin:tick", function() end)
         smelt.signal.new("plugin:level", 1)
 
         local function rejects(fn, needle)
@@ -1799,16 +1798,15 @@ fn signal_and_events_apis_reject_misuse() {
 
         rejects(function() smelt.signal.get("plugin:tick") end, "is an event")
         rejects(function() smelt.signal.set("turn_start", 1) end, "is an event")
-        rejects(function() smelt.signal.subscribe("turn_end", function() end) end, "is an event")
+        rejects(function() smelt.signal.on("turn_end", function() end) end, "is an event")
         rejects(function() smelt.signal.new("plugin:tick", 0) end, "is an event")
         rejects(function() smelt.signal.set("plugin:typo", 1) end, "is not declared")
-        rejects(function() smelt.signal.subscribe("plugin:typo", function() end) end, "is not declared")
+        rejects(function() smelt.signal.on("plugin:typo", function() end) end, "is not declared")
 
         rejects(function() smelt.events.on("plugin:level", function() end) end, "is a state signal")
         rejects(function() smelt.events.emit("agent_mode", "plan") end, "is a state signal")
         rejects(function() smelt.events.emit("turn_start", {}) end, "is a built-in event")
         rejects(function() smelt.events.emit("ready", { kind = "launch" }) end, "is a built-in event")
-        rejects(function() smelt.events.new("model") end, "is a state signal")
 
         assert(smelt.signal.get("plugin:level") == 1)
         "#

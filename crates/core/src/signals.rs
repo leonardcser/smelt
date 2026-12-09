@@ -2,7 +2,7 @@
 //!
 //! Each signal is an `Rc<dyn Any>` slot of one [`SignalKind`]: state signals retain a current
 //! value and are written with `set_dyn`; event signals retain nothing and are written with
-//! `emit_dyn`. Each write path refuses the other kind. Writes queue direct + glob subscribers for
+//! `emit_dyn`. Each write path refuses the other kind. Writes queue subscribers for
 //! firing after the `&mut Signals` borrow releases, so subscriber bodies can re-enter `Signals`
 //! freely. Lua signals
 //! store an `mlua::RegistryKey`; Rust-typed signals use a per-`TypeId` `LuaProjector` to convert to
@@ -41,13 +41,6 @@ struct Subscriber {
     kind: SubscriberKind,
 }
 
-struct GlobSubscriber {
-    id: SubscriptionId,
-    generation: u64,
-    pattern: glob::Pattern,
-    kind: SubscriberKind,
-}
-
 /// How a signal is written and observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalKind {
@@ -66,11 +59,9 @@ struct Slot {
     lua_initials: HashMap<u64, Rc<dyn Any>>,
 }
 
-/// One queued callback inside a `PendingFire`. `is_glob` selects the call shape:
-/// direct → `(new, old)`, glob → `(name, new, old)`.
+/// One queued callback inside a `PendingFire`.
 pub struct PendingCallback {
     pub kind: SubscriberKind,
-    pub is_glob: bool,
     generation: u64,
 }
 
@@ -85,7 +76,6 @@ pub struct PendingFire {
 
 pub struct Signals {
     slots: HashMap<String, Slot>,
-    glob_subs: Vec<GlobSubscriber>,
     pending: VecDeque<PendingFire>,
     next_id: SubscriptionId,
     lua_projectors: HashMap<TypeId, LuaProjector>,
@@ -101,7 +91,6 @@ impl Signals {
     pub(crate) fn new() -> Self {
         let mut s = Self {
             slots: HashMap::new(),
-            glob_subs: Vec::new(),
             pending: VecDeque::new(),
             next_id: 0,
             lua_projectors: HashMap::new(),
@@ -238,28 +227,9 @@ impl Signals {
             .iter()
             .map(|s| PendingCallback {
                 kind: s.kind.clone(),
-                is_glob: false,
                 generation: s.generation,
             })
             .collect()
-    }
-
-    /// Append every glob subscriber whose pattern matches `name` after the direct callbacks.
-    fn with_glob_callbacks(
-        &self,
-        name: &str,
-        mut callbacks: VecDeque<PendingCallback>,
-    ) -> VecDeque<PendingCallback> {
-        for g in &self.glob_subs {
-            if g.pattern.matches(name) {
-                callbacks.push_back(PendingCallback {
-                    kind: g.kind.clone(),
-                    is_glob: true,
-                    generation: g.generation,
-                });
-            }
-        }
-        callbacks
     }
 
     /// Overwrite a state signal and queue subscribers. Returns `false` when `name` is undeclared
@@ -280,7 +250,7 @@ impl Signals {
             let snapshot = Rc::clone(&slot.value);
             (prev, snapshot, Self::direct_callbacks(&slot.subscribers))
         };
-        let callbacks = self.with_glob_callbacks(name, direct);
+        let callbacks = direct;
         if callbacks.is_empty() {
             return true;
         }
@@ -306,7 +276,7 @@ impl Signals {
         if slot.kind != SignalKind::Event {
             return false;
         }
-        let callbacks = self.with_glob_callbacks(name, Self::direct_callbacks(&slot.subscribers));
+        let callbacks = Self::direct_callbacks(&slot.subscribers);
         if callbacks.is_empty() {
             return true;
         }
@@ -333,8 +303,7 @@ impl Signals {
             slot.kind == SignalKind::Event,
             "emit_now on state signal `{name}`"
         );
-        let mut callbacks =
-            self.with_glob_callbacks(name, Self::direct_callbacks(&slot.subscribers));
+        let mut callbacks = Self::direct_callbacks(&slot.subscribers);
         callbacks.retain(|callback| callback.generation == generation);
         (!callbacks.is_empty()).then(|| PendingFire {
             name: name.to_string(),
@@ -383,40 +352,6 @@ impl Signals {
         true
     }
 
-    #[cfg(test)]
-    pub(crate) fn glob_subscribe(
-        &mut self,
-        pattern: glob::Pattern,
-        kind: SubscriberKind,
-    ) -> SubscriptionId {
-        self.glob_subscribe_for_generation(pattern, kind, 0)
-    }
-
-    pub(crate) fn glob_subscribe_for_generation(
-        &mut self,
-        pattern: glob::Pattern,
-        kind: SubscriberKind,
-        generation: u64,
-    ) -> SubscriptionId {
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.glob_subs.push(GlobSubscriber {
-            id,
-            generation,
-            pattern,
-            kind,
-        });
-        id
-    }
-
-    pub(crate) fn unsubscribe_glob(&mut self, id: SubscriptionId) -> bool {
-        let Some(idx) = self.glob_subs.iter().position(|g| g.id == id) else {
-            return false;
-        };
-        self.glob_subs.remove(idx);
-        true
-    }
-
     pub fn drain_pending(&mut self) -> Vec<PendingFire> {
         self.pending.drain(..).collect()
     }
@@ -450,12 +385,11 @@ impl Signals {
         self.slots.contains_key(name)
     }
 
-    /// Whether any direct or glob subscriber listens to `name`.
+    /// Whether any subscriber listens to `name`.
     pub fn has_subscribers(&self, name: &str) -> bool {
         self.slots
             .get(name)
             .is_some_and(|slot| !slot.subscribers.is_empty())
-            || self.glob_subs.iter().any(|g| g.pattern.matches(name))
     }
 
     /// Retire only subscriptions owned by one Lua generation.
@@ -476,8 +410,6 @@ impl Signals {
         }
         self.slots
             .retain(|_, slot| slot.persistent || !slot.lua_initials.is_empty());
-        self.glob_subs
-            .retain(|subscriber| subscriber.generation != generation);
         for fire in &mut self.pending {
             fire.callbacks
                 .retain(|callback| callback.generation != generation);
@@ -511,6 +443,7 @@ pub(crate) struct SignalSeeds {
     pub(crate) cwd: String,
     pub(crate) session_title: String,
     pub(crate) branch: String,
+    pub(crate) settings: crate::config::ResolvedSettings,
 }
 
 /// Placeholder for event-shaped signals before the first typed payload is published. Projects to `nil`.
@@ -685,7 +618,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("cwd_root"),
     state("cwd_worktree"),
     state("cwd_worktree_path"),
-    state("errors"),
     state("fast_mode"),
     event("history"),
     state("history_epoch"),
@@ -708,10 +640,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("session_started"),
     state("session_slug"),
     state("session_title"),
-    state("settings_auto_continue"),
-    state("settings_autoupgrade"),
-    state("settings_autoupgrade_channel"),
-    state("settings_terminal_title"),
     event("split_resized"),
     event("stream_delta"),
     event("stream_phase"),
@@ -740,12 +668,21 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("work_state"),
 ];
 
+/// Built-in names of `kind`, sorted. Every scalar setting adds its
+/// `settings_<key>` state signal.
 fn builtin_names(kind: SignalKind) -> Vec<&'static str> {
-    BUILTIN_SIGNALS
+    let settings = crate::config::SETTINGS
+        .iter()
+        .filter(|_| kind == SignalKind::State)
+        .map(|decl| decl.signal);
+    let mut names: Vec<&'static str> = BUILTIN_SIGNALS
         .iter()
         .filter(|signal| signal.kind == kind)
         .map(|signal| signal.name)
-        .collect()
+        .chain(settings)
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 pub fn builtin_state_names() -> Vec<&'static str> {
@@ -833,6 +770,16 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         None => mlua::Value::Nil,
     });
     signals.register_lua_projector::<bool, _>(|b, _| mlua::Value::Boolean(*b));
+    signals.register_lua_projector::<crate::config::SettingValue, _>(|value, lua| {
+        use crate::config::SettingValue;
+        match value {
+            SettingValue::Bool(b) => mlua::Value::Boolean(*b),
+            SettingValue::Number(n) => mlua::Value::Number(*n),
+            SettingValue::String(s) => lua
+                .create_string(s.as_str())
+                .map_or(mlua::Value::Nil, mlua::Value::String),
+        }
+    });
     signals.register_lua_projector::<u32, _>(|n, _| mlua::Value::Integer(*n as i64));
     signals.register_lua_projector::<u64, _>(|n, _| mlua::Value::Integer(*n as i64));
     signals.register_lua_projector::<u8, _>(|n, _| mlua::Value::Integer(*n as i64));
@@ -1023,7 +970,6 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("reasoning", seeds.reasoning);
     signals.declare("fast_mode", false);
     signals.declare("tokens_used", TokenUsage::default());
-    signals.declare("errors", 0u32);
     signals.declare("cwd", seeds.cwd);
     signals.declare("cwd_branch", String::new());
     signals.declare("cwd_managed_worktree", false);
@@ -1034,10 +980,9 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("session_epoch", 0u64);
     signals.declare("session_slug", String::new());
     signals.declare("session_title", seeds.session_title);
-    signals.declare("settings_auto_continue", String::from("goal"));
-    signals.declare("settings_autoupgrade", String::from("auto"));
-    signals.declare("settings_autoupgrade_channel", String::from("stable"));
-    signals.declare("settings_terminal_title", true);
+    for decl in crate::config::SETTINGS {
+        signals.declare(decl.signal, (decl.read)(&seeds.settings));
+    }
     signals.declare("branch", seeds.branch);
     signals.declare("history_epoch", 0u64);
     signals.declare("input_epoch", 0u64);
@@ -1112,9 +1057,11 @@ mod tests {
             cwd: "/tmp".into(),
             session_title: "session".into(),
             branch: "main".into(),
+            settings: Default::default(),
         });
         let mut declared: Vec<_> = signals.names().collect();
-        let mut metadata: Vec<_> = BUILTIN_SIGNALS.iter().map(|signal| signal.name).collect();
+        let mut metadata = builtin_state_names();
+        metadata.extend(builtin_event_names());
         declared.sort_unstable();
         metadata.sort_unstable();
         assert_eq!(declared, metadata);
@@ -1144,24 +1091,6 @@ mod tests {
         let mut c = Signals::new();
         c.declare("count", 0u32);
         c.emit_dyn("count", Rc::new(1u32));
-    }
-
-    #[test]
-    fn glob_subscribers_observe_both_kinds() {
-        let lua = Lua::new();
-        let mut c = Signals::new();
-        c.declare("turn_count", 0u32);
-        c.declare_event("turn_start");
-        c.glob_subscribe(
-            glob::Pattern::new("turn_*").unwrap(),
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        );
-        c.emit_dyn("turn_start", Rc::new(EventStub));
-        c.set_dyn("turn_count", Rc::new(1u32));
-        let fires = c.drain_pending();
-        assert_eq!(fires.len(), 2);
-        assert!(fires[0].prev.is_none());
-        assert!(fires[1].prev.is_some());
     }
 
     #[test]
@@ -1206,13 +1135,12 @@ mod tests {
         assert_eq!(fires.len(), 1);
         assert_eq!(fires[0].name, "count");
         assert_eq!(fires[0].callbacks.len(), 1);
-        assert!(!fires[0].callbacks[0].is_glob);
         // Snapshot carries the post-set value.
         assert_eq!(fires[0].value.downcast_ref::<u32>(), Some(&5u32));
     }
 
     #[test]
-    fn has_subscribers_counts_direct_and_glob_listeners() {
+    fn has_subscribers_counts_listeners() {
         let lua = Lua::new();
         let mut c = Signals::new();
         c.declare("now", 0u64);
@@ -1223,11 +1151,6 @@ mod tests {
         assert!(c.has_subscribers("now"));
         c.unsubscribe("now", id);
         assert!(!c.has_subscribers("now"));
-        c.glob_subscribe(
-            glob::Pattern::new("n*").unwrap(),
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        );
-        assert!(c.has_subscribers("now"));
     }
 
     #[test]
@@ -1323,80 +1246,6 @@ mod tests {
     }
 
     #[test]
-    fn glob_subscribe_fires_for_matching_names() {
-        let lua = Lua::new();
-        let mut c = Signals::new();
-        c.declare("agent:1:status", "idle");
-        c.declare("agent:2:status", "idle");
-        c.declare("vim_mode", "Insert");
-        let id = c.glob_subscribe(
-            glob::Pattern::new("agent:*:status").unwrap(),
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        );
-        // Sequential ids share the next_id counter with direct subs.
-        assert!(id == 0);
-        c.set_dyn("agent:1:status", Rc::new("running"));
-        c.set_dyn("vim_mode", Rc::new("Normal"));
-        let fires = c.drain_pending();
-        assert_eq!(fires.len(), 1);
-        assert_eq!(fires[0].name, "agent:1:status");
-        assert_eq!(fires[0].callbacks.len(), 1);
-        assert!(fires[0].callbacks[0].is_glob);
-    }
-
-    #[test]
-    fn glob_and_direct_subscribers_both_fire() {
-        let lua = Lua::new();
-        let mut c = Signals::new();
-        c.declare("turn_complete", false);
-        c.subscribe_kind(
-            "turn_complete",
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        )
-        .unwrap();
-        c.glob_subscribe(
-            glob::Pattern::new("turn_*").unwrap(),
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        );
-        c.set_dyn("turn_complete", Rc::new(true));
-        let fires = c.drain_pending();
-        assert_eq!(fires.len(), 1);
-        assert_eq!(fires[0].callbacks.len(), 2);
-        // Direct subscriber appears before glob in registration order.
-        assert!(!fires[0].callbacks[0].is_glob);
-        assert!(fires[0].callbacks[1].is_glob);
-    }
-
-    #[test]
-    fn unsubscribe_glob_removes_callback() {
-        let lua = Lua::new();
-        let mut c = Signals::new();
-        c.declare("foo", 0u32);
-        let id = c.glob_subscribe(
-            glob::Pattern::new("*").unwrap(),
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        );
-        assert!(c.unsubscribe_glob(id));
-        c.set_dyn("foo", Rc::new(1u32));
-        assert!(!c.has_pending());
-        // Unsubscribing again is a no-op.
-        assert!(!c.unsubscribe_glob(id));
-    }
-
-    #[test]
-    fn glob_subscriber_does_not_fire_for_undeclared_name() {
-        let lua = Lua::new();
-        let mut c = Signals::new();
-        c.glob_subscribe(
-            glob::Pattern::new("*").unwrap(),
-            SubscriberKind::Lua(handle(&lua, "function() end")),
-        );
-        // No declared signal, so set_dyn returns false and queues nothing.
-        assert!(!c.set_dyn("missing", Rc::new(1u32)));
-        assert!(!c.has_pending());
-    }
-
-    #[test]
     fn lua_signal_value_round_trip() {
         let lua = Lua::new();
         let value: mlua::Value = lua.load("\"hello\"").eval().unwrap();
@@ -1422,6 +1271,7 @@ mod tests {
             cwd: "/tmp/work".into(),
             session_title: String::new(),
             branch: String::new(),
+            settings: Default::default(),
         });
 
         // Stateful signals with primitive projectors return their seeds.
@@ -1545,6 +1395,7 @@ mod tests {
             cwd: "/".into(),
             session_title: String::new(),
             branch: String::new(),
+            settings: Default::default(),
         });
 
         // Emit typed payloads - Signals::project_to_lua keys on the
@@ -1684,6 +1535,7 @@ mod tests {
             cwd: "/".into(),
             session_title: String::new(),
             branch: String::new(),
+            settings: Default::default(),
         });
 
         // Subscribe to a mix of state and event built-in signals.

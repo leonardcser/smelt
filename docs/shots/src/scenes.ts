@@ -41,16 +41,14 @@ export type Scene = {
 };
 
 /** The plugin from the "Anatomy of a plugin" section of docs/docs/extend/index.md. */
-const helloPlugin = `local M = smelt.plugin("hello")
+const helloPlugin = `local state = smelt.state.get("hello")
 
-M.state.greetings = M.state.greetings or 0
+state.greetings = state.greetings or 0
 smelt.cmd.register("hello", function(arg)
-  M.state.greetings = M.state.greetings + 1
+  state.greetings = state.greetings + 1
   local name = (arg and arg ~= "") and arg or "world"
   smelt.notify.info("hello, " .. name)
 end, { desc = "greet someone" })
-
-return M
 `;
 
 /** For the theme replays: once the answer is in, steps through bundled themes, naming each. */

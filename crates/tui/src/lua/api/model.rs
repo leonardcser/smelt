@@ -62,6 +62,36 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
+    host.fn_(
+        "config",
+        "Sampling overrides configured for the active model as `{ temperature, top_p, top_k, min_p, repeat_penalty, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.",
+        &[],
+        |lua, ()| -> LuaResult<Option<mlua::Table>> {
+            let Some(config) = smelt_core::host::try_with_core(|core| {
+                core.config.active_model().map(|active| active.config.clone())
+            })
+            .flatten() else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("temperature", config.temperature)?;
+            t.set("top_p", config.top_p)?;
+            t.set("top_k", config.top_k)?;
+            t.set("min_p", config.min_p)?;
+            t.set("repeat_penalty", config.repeat_penalty)?;
+            t.set("thinking_token_budget", config.thinking_token_budget)?;
+            if let Some(budgets) = config.thinking_budgets {
+                let b = lua.create_table()?;
+                b.set("low", budgets.low)?;
+                b.set("medium", budgets.medium)?;
+                b.set("high", budgets.high)?;
+                b.set("max", budgets.max)?;
+                t.set("thinking_budgets", b)?;
+            }
+            Ok(Some(t))
+        },
+    )?;
+
     m.fn_(
         "pricing",
         "Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `\"config override\"`, `\"models.dev\"`, or `\"none\"`. Prices are USD per 1M tokens.",
@@ -233,30 +263,46 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     m.fn_(
         "status",
-        "Return `{ current, requested, availability, reason?, providers }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields.",
+        "Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
-            if let Some(status) = crate::lua::try_with_runtime_host(|host| host.model_status()) {
-                out.set("current", status.current)?;
-                out.set("requested", status.requested)?;
-                out.set("availability", status.availability)?;
-                out.set("reason", status.reason)?;
-                let provider_status = lua.create_table()?;
-                for provider in status.providers {
-                    let row = lua.create_table()?;
-                    row.set("authenticated", provider.authenticated)?;
-                    row.set("status", provider.status)?;
-                    row.set("error", provider.error)?;
-                    row.set("request_id", provider.request_id)?;
-                    row.set("auth_revision", provider.auth_revision)?;
-                    row.set("desired_revision", provider.desired_revision)?;
-                    provider_status.set(provider.name, row)?;
-                }
-                out.set("providers", provider_status)?;
-            } else {
+            let Some(status) = crate::lua::try_with_runtime_host(|host| host.model_status()) else {
                 out.set("availability", "none")?;
+                return Ok(out);
+            };
+            out.set("current", status.current)?;
+            out.set("requested", status.requested)?;
+            out.set("availability", status.availability)?;
+            out.set("reason", status.reason)?;
+            let provider_status = lua.create_table()?;
+            for provider in status.providers {
+                let row = lua.create_table()?;
+                row.set("authenticated", provider.authenticated)?;
+                row.set("status", provider.status)?;
+                row.set("error", provider.error)?;
+                row.set("request_id", provider.request_id)?;
+                row.set("auth_revision", provider.auth_revision)?;
+                row.set("desired_revision", provider.desired_revision)?;
+                provider_status.set(provider.name, row)?;
             }
+            out.set("providers", provider_status)?;
+            let probe = status.context_window;
+            let context_window = lua.create_table()?;
+            context_window.set(
+                "status",
+                if probe.error.is_some() {
+                    "degraded"
+                } else if probe.desired_revision == probe.observed_revision {
+                    "ready"
+                } else {
+                    "pending"
+                },
+            )?;
+            context_window.set("error", probe.error)?;
+            context_window.set("desired_revision", probe.desired_revision)?;
+            context_window.set("observed_revision", probe.observed_revision)?;
+            out.set("context_window", context_window)?;
             Ok(out)
         },
     )?;

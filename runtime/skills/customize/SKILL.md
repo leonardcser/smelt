@@ -399,11 +399,11 @@ renderers. Click navigation stays built in; `on_press` can replace it.
 ### Pin startup defaults (model / mode / reasoning)
 
 ```lua
-smelt.defaults.set({
+smelt.settings.defaults = {
   model = "openai/gpt-5.5",
   mode = "plan",
   reasoning_effort = "high",
-})
+}
 ```
 
 CLI flags still win over this. Each field is optional.
@@ -671,7 +671,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.builtins` - Opt out of bundled `smelt.<dotted>` modules.
 - `smelt.cli` - Declare and read CLI flags and subcommands from Lua.
 - `smelt.clipboard` - Read and write the system clipboard.
-- `smelt.defaults` - Startup fallbacks for new sessions.
 - `smelt.diff` - Compact unified-patch indexing, metadata and expandable context folds.
 - `smelt.document` - Indexed read-only documents shared by native data providers and Lua-created windows.
 - `smelt.events` - Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`.
@@ -697,21 +696,20 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.os` - Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
 - `smelt.parse` - Pure parsers: frontmatter extraction from markdown documents.
 - `smelt.path` - Pure path arithmetic: normalize, join, relative, expand, display, etc.
-- `smelt.perf` - Lightweight scope timers that feed `smelt.metrics.perf_snapshot`.
+- `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
 - `smelt.process` - Run subprocesses and manage contained shell jobs.
 - `smelt.provider` - List built-in model providers and register custom ones.
 - `smelt.reg` - Helpers for constructing `Reg` handles.
-- `smelt.remember` - Per-key opt-in to last-used recall on launch.
 - `smelt.sandbox` - The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - `smelt.settings` - Metatable-backed proxy table for preferences.
 - `smelt.shell` - Shell command quoting, splitting and interactive/background-operator validators.
 - `smelt.signal` - Named reactive values.
 - `smelt.skills` - List and load skill content from the SkillLoader populated at startup.
 - `smelt.state` - Per-plugin state.
-- `smelt.task` - Yield-then-resume coroutine bridge: alloc and resume external tasks.
+- `smelt.task` - Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value.
 - `smelt.text` - Terminal-cell measurement and pure text formatting.
-- `smelt.time` - Wall-clock time parsing and formatting.
+- `smelt.time` - Clock reads, parsing and formatting.
 - `smelt.timer` - One-shot and recurring timer callbacks.
 - `smelt.tools` - Register, unregister, and resolve plugin tools for the engine.
 - `smelt.transcript.defaults` - Bundled default transcript entry points for rendering semantic blocks and raw tool output.
@@ -722,15 +720,14 @@ Use the generated Lua API reference for complete signatures and types.
 
 - `smelt.bar` - Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - `smelt.buf` - Buffer handle constructor.
-- `smelt.config` - Resolved application configuration introspection.
 - `smelt.confirm` - Confirm dialog primitives - preview dispatch and choice resolution.
 - `smelt.dialog` - Root-docked modal dialog primitives.
 - `smelt.history` - Prompt history entries and search.
 - `smelt.input` - Single-line input handle constructor.
 - `smelt.inspect` - Local session introspection web UI.
 - `smelt.list` - Picker-style virtual list widget.
-- `smelt.metrics` - Metrics ledger access and live perf instrumentation.
-- `smelt.metrics.perf` - Perf instrumentation toggle, clear, and snapshot.
+- `smelt.metrics` - Usage ledger access.
+- `smelt.notify` - Status-area toasts.
 - `smelt.overlay` - Overlay handle constructor.
 - `smelt.paint` - Register Lua callbacks against custom paint regions.
 - `smelt.picker` - Picker facade.
@@ -756,7 +753,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.engine` - LLM engine control - cancel, ask, inherited ask, submit commands, and request tool approval.
 - `smelt.mode` - Agent modes.
 - `smelt.model` - Model selector.
-- `smelt.notify` - Status-area toasts.
 - `smelt.prompt` - The main editable input surface: win handle, text get/set, and cursor control.
 - `smelt.reasoning` - Reasoning-effort selector.
 - `smelt.theme` - List bundled colorschemes, or apply, read, and override the active one.

@@ -99,7 +99,6 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/watch.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
-    BootstrapChunk::host("bootstrap/notify.lua"),
     BootstrapChunk::host("bootstrap/model.lua"),
     BootstrapChunk::host("transcript/defaults.lua"),
     BootstrapChunk::host("transcript.lua"),
@@ -1154,18 +1153,10 @@ impl LuaRuntime {
     pub fn load_init(&mut self, path: &std::path::Path) -> LuaResult<()> {
         self.record_loaded_file(path.to_path_buf());
         let src = read_config_file(path)?;
-        // Push an unnamed loader frame; `smelt.plugin("name")` inside
-        // the body opts in to hot-reload survival. Falls back to plain
-        // execution when bootstrap has not installed the private scope wrapper.
-        let loader = self
-            .lua
+        self.lua
             .load(&src)
             .set_name(super::load_error::chunk_name(path))
-            .into_function()?;
-        match wrap_in_scope(&self.lua, loader.clone()) {
-            Ok(wrapped) => wrapped.call::<()>(()),
-            Err(_) => loader.call::<()>(()),
-        }
+            .exec()
     }
 
     pub fn load_global_plugins(&mut self) {
@@ -1216,18 +1207,10 @@ impl LuaRuntime {
     fn load_plugin_file(&mut self, path: &std::path::Path) -> LuaResult<()> {
         self.record_loaded_file(path.to_path_buf());
         let src = read_config_file(path)?;
-        let loader = self
-            .lua
+        self.lua
             .load(&src)
             .set_name(super::load_error::chunk_name(path))
-            .into_function()?;
-        // Push an unnamed loader frame; the plugin opts in via
-        // `smelt.plugin("name")`. Falls back to plain execution when bootstrap
-        // has not installed the private scope wrapper.
-        match wrap_in_scope(&self.lua, loader.clone()) {
-            Ok(wrapped) => wrapped.call::<()>(()),
-            Err(_) => loader.call::<()>(()),
-        }
+            .exec()
     }
 
     pub fn to_config(&self) -> crate::config::Config {
@@ -4167,11 +4150,7 @@ fn register_module_searcher_with_roots(
                     lua.load(source)
                         .set_name(super::load_error::chunk_name(&path))
                 };
-                let loader = chunk.into_function()?;
-                // Push an unnamed loader frame so the required module can opt
-                // in to hot-reload survival via `smelt.plugin(name)`.
-                let wrapped = wrap_in_scope(lua, loader.clone()).unwrap_or(loader);
-                return Ok(mlua::Value::Function(wrapped));
+                return Ok(mlua::Value::Function(chunk.into_function()?));
             }
         }
         let embedded = module
@@ -4182,8 +4161,7 @@ fn register_module_searcher_with_roots(
                 .load(bytecode)
                 .set_environment(crate::lua::module::bundled_chunk_environment(lua)?)
                 .into_function()?;
-            let wrapped = wrap_in_scope(lua, loader.clone()).unwrap_or(loader);
-            return Ok(mlua::Value::Function(wrapped));
+            return Ok(mlua::Value::Function(loader));
         }
         Ok(mlua::Value::String(lua.create_string(format!(
             "\n\tno embedded module '{module}'"
@@ -4217,23 +4195,8 @@ fn absolute_search_templates(templates: &str) -> String {
         .join(";")
 }
 
-/// Wrap a Lua loader function so its body runs inside a fresh private scope
-/// frame. The frame starts unnamed; the module body opts in to hot-reload
-/// survival via `smelt.plugin(name)`.
 fn read_config_file(path: &std::path::Path) -> LuaResult<String> {
     std::fs::read_to_string(path).map_err(|e| LuaError::RuntimeError(format!("cannot read: {e}")))
-}
-
-fn wrap_in_scope(lua: &Lua, loader: mlua::Function) -> LuaResult<mlua::Function> {
-    let with_scope = crate::lua::module::internal_api_function(lua, "smelt", "__with_scope")?;
-    lua.create_function(move |_, args: mlua::MultiValue| {
-        let mut call_args = mlua::MultiValue::new();
-        call_args.push_back(mlua::Value::Function(loader.clone()));
-        for a in args {
-            call_args.push_back(a);
-        }
-        with_scope.call::<mlua::MultiValue>(call_args)
-    })
 }
 
 fn module_to_relpath(module: &str) -> PathBuf {

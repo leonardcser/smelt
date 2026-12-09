@@ -11,6 +11,16 @@ description: "One-shot and recurring timer callbacks. Lua API reference for smel
 
 One-shot and recurring timer callbacks. Each call returns a `Reg` whose `:remove()` cancels the timer.
 
+## `smelt.timer.after`
+
+```lua
+fun(ms: integer, handler: fun()): smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+Schedule `handler` to run once after `ms` milliseconds. Returns a `Reg` whose `:remove()` cancels the timer before it fires.
+
 ## `smelt.timer.every`
 
 ```lua
@@ -20,14 +30,4 @@ fun(ms: integer, handler: fun()): smelt.Reg
 Types: [`smelt.Reg`](types.md#smeltreg)
 
 Schedule `handler` to fire repeatedly every `ms` milliseconds. Returns a `Reg` whose `:remove()` stops the timer. Raises if `ms` is `0`.
-
-## `smelt.timer.set`
-
-```lua
-fun(ms: integer, handler: fun()): smelt.Reg
-```
-
-Types: [`smelt.Reg`](types.md#smeltreg)
-
-Schedule `handler` to run once after `ms` milliseconds. Returns a `Reg` whose `:remove()` cancels the timer before it fires.
 

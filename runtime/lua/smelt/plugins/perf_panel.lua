@@ -149,7 +149,7 @@ local function paint_body()
 		return
 	end
 	local label_w, max_rows = current_layout(win)
-	local ok, snap = pcall(smelt.metrics.perf.snapshot_top, math.max(max_rows - 1, 1))
+	local ok, snap = pcall(smelt.perf.snapshot, math.max(max_rows - 1, 1))
 	if not ok then
 		return
 	end
@@ -161,10 +161,7 @@ local function paint_body()
 end
 
 local function paint()
-	if smelt.perf and smelt.perf.time then
-		return smelt.perf.time("perf_panel:paint", paint_body)
-	end
-	return paint_body()
+	return smelt.perf.time("perf_panel:paint", paint_body)
 end
 
 local function close()
@@ -180,8 +177,8 @@ local function close()
 	win = nil
 	-- Named buf survives for next open by design.
 	if state.owns_perf then
-		smelt.metrics.perf.set_enabled(false)
-		smelt.metrics.perf.clear()
+		smelt.perf.set_enabled(false)
+		smelt.perf.clear()
 		state.owns_perf = nil
 	end
 end
@@ -230,10 +227,10 @@ local function open()
 	state.row_seen = {}
 	-- If perf is already on (e.g. `--bench`), leave its samples and enabled
 	-- flag alone so the end-of-run summary still has data to print.
-	state.owns_perf = not smelt.metrics.perf.enabled()
+	state.owns_perf = not smelt.perf.enabled()
 	if state.owns_perf then
-		smelt.metrics.perf.clear()
-		smelt.metrics.perf.set_enabled(true)
+		smelt.perf.clear()
+		smelt.perf.set_enabled(true)
 	end
 	attach()
 end

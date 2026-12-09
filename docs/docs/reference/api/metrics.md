@@ -1,6 +1,6 @@
 ---
 title: "smelt.metrics: Lua API reference"
-description: "Metrics ledger access and live perf instrumentation. Lua API reference for smelt.metrics in smelt, the Lua-scriptable terminal coding agent."
+description: "Usage ledger access. Lua API reference for smelt.metrics in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.metrics`
@@ -9,7 +9,7 @@ description: "Metrics ledger access and live perf instrumentation. Lua API refer
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Metrics ledger access and live perf instrumentation. UiHost-only.
+Usage ledger access. UiHost-only.
 
 ## `smelt.metrics.entries`
 

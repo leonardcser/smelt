@@ -250,7 +250,7 @@ function M.setup(user_opts)
 		state.subscription:remove()
 	end
 	close()
-	state.subscription = smelt.signal.subscribe("keymap_pending", update)
+	state.subscription = smelt.signal.on("keymap_pending", update)
 	update(smelt.signal.get("keymap_pending"))
 	return M
 end

@@ -19,12 +19,6 @@ local events = {}
 ---@type fun(event: smelt.events.Name, payload: any): nil
 events.emit = nil
 
---- Declare an event named `event`. An existing event is left unchanged. `smelt.events.on` and `smelt.events.emit` also declare custom events automatically, so this is only needed when a plugin wants to document its event surface explicitly.
----@see smelt.events.on
----@see smelt.events.emit
----@type fun(event: smelt.events.Name): nil
-events.new = nil
-
 --- Register `handler(payload, event)` for the event named `event`, or for each event in a list of names: `on({ "turn_start", "turn_end" }, handler)`. Custom events are declared automatically before subscribing. Returns a `Reg` whose `:remove()` drops every subscription.
 ---@type fun(event: smelt.events.Name|smelt.events.Name[], handler: fun(arg1: any, arg2: string)): smelt.Reg
 events.on = nil

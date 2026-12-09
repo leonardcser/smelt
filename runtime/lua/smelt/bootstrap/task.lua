@@ -1,4 +1,4 @@
--- Task-yielding primitives: `smelt.sleep` and `smelt.task` wait, external,
+-- Task-yielding primitives: `smelt.sleep` and `smelt.task` external,
 -- timeout, race and all. Autoloaded before user init.lua so all plugins see them.
 
 local internal = __smelt_internal
@@ -47,40 +47,36 @@ function smelt.sleep(ms)
   return yield_with_cancel({ __yield = "sleep", ms = ms })
 end
 
--- Park the running task until `smelt.task.resume(id, value)` fires. Returns the resumed value.
--- Pass `{ interactive = true }` (or `{ pauses_deadline = true }`) for user-facing
--- waits such as dialogs; tool watchdog deadlines do not count wall time spent
--- waiting for the user.
----@type fun(id: integer, opts?: table): any
-function smelt.task.wait(id, opts)
-  require_yieldable("smelt.task.wait")
-  opts = opts or {}
+-- Park the running task on `id` from `internal.task.alloc()` until
+-- `smelt.task.resume(id, value)` fires, and return the value. For bundled
+-- code whose id must exist before the wait starts; everything else uses
+-- `smelt.task.external`.
+function internal.task.wait(id, opts)
+  require_yieldable("smelt.task.external")
   return yield_with_cancel({
     __yield = "external",
     id = id,
-    pauses_deadline = opts.pauses_deadline or opts.interactive or false,
+    pauses_deadline = opts ~= nil and opts.interactive == true,
   })
 end
 
--- Allocate an external task id, invoke `start(id)` to kick off whatever
--- will eventually call `smelt.task.resume(id, value)` (or resolve through
--- the Rust resume sink), and park until that resolution arrives. Returns
--- the resolved value. Raises `cancelled` if the task is cancelled while
--- parked. Plugin authors bridging custom Rust extensions use this to
--- avoid hand-rolling the alloc + start + wait dance.
----@type fun(start: fun(id: integer)): any
-function smelt.task.external(start)
+-- Park until an outside completion arrives. `start(id)` runs first and kicks
+-- off whatever later calls `smelt.task.resume(id, value)`; `external` then
+-- returns that value. Raises `cancelled` if the task is cancelled while
+-- parked. Pass `{ interactive = true }` for waits on the user, such as
+-- dialogs: tool watchdog deadlines do not count that time.
+---@type fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
+function smelt.task.external(start, opts)
   require_yieldable("smelt.task.external")
-  local id = smelt.task.alloc()
+  local id = internal.task.alloc()
   start(id)
-  return yield_with_cancel({ __yield = "external", id = id })
+  return internal.task.wait(id, opts)
 end
 
--- Run `fn` with an `ms`-millisecond deadline. Returns `(result, nil)` if
--- `fn` finishes in time, or `(nil, "timeout")` if the deadline fires
--- first - in which case `fn`'s coroutine is cancelled (any in-flight
--- `smelt.sleep` / `task.wait` raises `cancelled` and the coroutine
--- unwinds). Must run inside a yielding context.
+-- Run `fn` with an `ms`-millisecond deadline. Returns `fn`'s result, or
+-- `nil, "timeout"` if the deadline fires first; then `fn`'s coroutine is
+-- cancelled, so its in-flight waits raise `cancelled` and it unwinds. An
+-- error in `fn` propagates. Must run inside a yielding context.
 ---@type fun(ms: integer, fn: fun(): any): any, string?
 function smelt.task.timeout(ms, fn)
   require_yieldable("smelt.task.timeout")
@@ -92,9 +88,9 @@ function smelt.task.timeout(ms, fn)
       if settled then return end
       settled = true
       if timer_reg then timer_reg:remove() end
-      smelt.task.resume(id, ok and { result = value } or { error = tostring(value) })
+      smelt.task.resume(id, ok and { result = value } or { error = value })
     end)
-    timer_reg = smelt.timer.set(ms, function()
+    timer_reg = smelt.timer.after(ms, function()
       if settled then return end
       settled = true
       task_reg:remove()
@@ -102,14 +98,13 @@ function smelt.task.timeout(ms, fn)
     end)
   end)
   if payload.timeout then return nil, "timeout" end
-  if payload.error then return nil, payload.error end
-  return payload.result, nil
+  if payload.error ~= nil then error(payload.error, 0) end
+  return payload.result
 end
 
 -- Run `fns` concurrently; first to return wins. Returns the winner's
--- `(index, result)` as multi-value, mirroring `task.timeout`'s
--- `(value, err)` shape. All other branches are cancelled. Errors from
--- any branch propagate (losers cancelled first). Must run inside a
+-- `index, result`. All other branches are cancelled. An error in any
+-- branch propagates after the others are cancelled. Must run inside a
 -- yielding context.
 ---@type fun(...: fun(): any): integer, any
 function smelt.task.race(...)
@@ -127,11 +122,11 @@ function smelt.task.race(...)
         for j, r in ipairs(regs) do
           if j ~= i and r then r:remove() end
         end
-        smelt.task.resume(id, ok and { index = i, result = value } or { error = tostring(value) })
+        smelt.task.resume(id, ok and { index = i, result = value } or { error = value })
       end)
     end
   end)
-  if payload.error then error(payload.error, 2) end
+  if payload.error ~= nil then error(payload.error, 0) end
   return payload.index, payload.result
 end
 
@@ -154,7 +149,7 @@ function smelt.task.all(...)
         if ok then
           results[i] = value
         else
-          first_err = first_err or tostring(value)
+          if first_err == nil then first_err = value end
         end
         remaining = remaining - 1
         if remaining == 0 then
@@ -163,6 +158,6 @@ function smelt.task.all(...)
       end)
     end
   end)
-  if payload.error then error(payload.error, 2) end
+  if payload.error ~= nil then error(payload.error, 0) end
   return results
 end

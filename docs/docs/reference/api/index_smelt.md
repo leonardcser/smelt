@@ -66,37 +66,6 @@ fun(name: string): integer
 
 Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.
 
-## `smelt.plugin`
-
-```lua
-fun(name: string): smelt.Plugin
-```
-
-Types: [`smelt.Plugin`](types.md#smeltplugin)
-
-**Availability:** Everywhere, including headless mode.
-
-Promote the current loader frame to plugin scope `name` and return a
-small handle exposing the plugin's state slot, which carries across
-`/reload`:
-
-  local M = smelt.plugin("banner")
-  M.state.fires = 0          -- M.state is smelt.state.get("banner")
-  M.name == "banner"
-
-After this call, bare `smelt.state.get()` also resolves to the named
-slot. UI resources keep their view across `/reload` only when they pass
-an explicit `name`.
-
-The handle deliberately doesn't wrap `smelt.signal` / `smelt.cmd` /
-`smelt.keymap` / `smelt.events` - those calls would not be
-scope-aware (signal/cmd names are global), so a method facade would
-imply encapsulation it can't deliver. Call them directly through
-`smelt.*` and namespace your signal/cmd names explicitly.
-
-Must be called from a module body (or init.lua). Outside a loader
-frame (e.g. from an event callback) it raises immediately.
-
 ## `smelt.quit`
 
 ```lua
@@ -143,7 +112,7 @@ Types: [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Everywhere, including headless mode.
 
-Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.wait` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.
+Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.
 
 ## `smelt.statusline`
 

@@ -155,7 +155,7 @@ show = function()
 end
 
 local function open()
-  math.randomseed(os.time())
+  math.randomseed(smelt.time.now_ms())
   new_game()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
   ui.paint = smelt.paint.register(paint, { name = "smelt.snake.paint" })

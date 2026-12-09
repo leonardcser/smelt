@@ -14,15 +14,14 @@ Per-plugin state. `smelt.state.get(name)` returns a table of plain data that sur
 ## `smelt.state.get`
 
 ```lua
-fun(name?: string): table
+fun(name: string): table
 ```
 
 Return the state table for `name`, which survives `/reload` but not
-restart. With no arg, returns the current plugin's table, named by
-`smelt.plugin`; raises outside such a module body. Keep plain data in it:
-nil, booleans, numbers, strings, and tables of them, each table stored in
-one place. Functions, userdata, tables with metatables and tables stored
-twice stay behind on reload, and the reload warns with their key paths.
+restart. Keep plain data in it: nil, booleans, numbers, strings, and tables
+of them, each table stored in one place. Functions, userdata, tables with
+metatables and tables stored twice stay behind on reload, and the reload
+warns with their key paths.
 
 ## `smelt.state.persistent`
 

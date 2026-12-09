@@ -282,6 +282,16 @@ impl TestApp {
         );
     }
 
+    /// Make `smelt.time.format` render in UTC so timestamps do not depend on
+    /// the host time zone.
+    pub fn format_time_in_utc(&mut self) {
+        self.run_lua_result(
+            "local format = smelt.time.format\n\
+             smelt.time.format = function(ms, fmt) return format(ms, fmt, { utc = true }) end",
+        )
+        .expect("pin time formatting to UTC");
+    }
+
     /// Run an arbitrary Lua snippet while lending it the frontend host. Callers
     /// that intentionally probe invalid arguments can use this boolean form after
     /// wrapping those calls in Lua `pcall`.
@@ -583,8 +593,8 @@ impl TestApp {
             buffer:source("discarded")
             smelt.cmd.register("fuzz.failed", function() end)
             smelt.signal.new("fuzz.failed.signal", 1)
-            smelt.signal.subscribe("fuzz.failed.signal", function() end)
-            smelt.timer.set(60000, function() end)
+            smelt.signal.on("fuzz.failed.signal", function() end)
+            smelt.timer.after(60000, function() end)
             smelt.events.on("ready", function() end)
             error("intentional failed candidate")
         "#;

@@ -14,7 +14,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let s = shared.clone();
     m.fn_(
         "spawn",
-        "Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.wait` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.",
+        "Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.",
         &["handler"],
         move |lua, handler: LuaCallback<(), ()>| -> LuaResult<LuaReg> {
             if crate::lua::current_task_cancel().is_some_and(|cancel| cancel.is_cancelled()) {

@@ -1,7 +1,7 @@
 local internal = __smelt_internal
 
 -- Per-name state. Two flavours:
---   smelt.state.get(name?)        → plain-data table; survives /reload only.
+--   smelt.state.get(name)         → plain-data table; survives /reload only.
 --   smelt.state.persistent(name)  → JSON-backed wrapper; survives restart.
 --
 -- Ephemeral storage lives in the VM-private capability tree, where Rust
@@ -71,7 +71,7 @@ smelt.state.persistent = function(name, opts)
   local function schedule()
     entry.dirty = true
     if entry.pending then return end
-    entry.pending = smelt.timer.set(debounce_ms, function()
+    entry.pending = smelt.timer.after(debounce_ms, function()
       entry.pending = nil
       internal.state.__save(name, data)
       entry.dirty = false
@@ -91,91 +91,15 @@ smelt.state.persistent = function(name, opts)
   })
 end
 
--- Plugin scope stack. Each Rust loader (autoload, init.lua, plugin
--- files) pushes a placeholder frame around the module body via the private
--- scope wrapper. The frame stays unnamed (`false`) by default -
--- the module body opts in to a scoped state slot by calling
--- `smelt.plugin("name")`, which promotes its frame to that name.
--- While the frame is named, `smelt.state.get()` resolves to that slot.
-local scope_stack = {}
-
--- Push an unnamed frame, run `fn(...)`, pop it. The frame starts as
--- `false` (no scoped state); the module body can
--- promote it to a named plugin scope via `smelt.plugin(name)`. Errors
--- propagate after restoring the stack so a failing module body doesn't
--- leak its frame.
-function __smelt_internal.__with_scope(fn, ...)
-  scope_stack[#scope_stack + 1] = false
-  local ok, ret = pcall(fn, ...)
-  scope_stack[#scope_stack] = nil
-  if not ok then error(ret, 0) end
-  return ret
-end
-
--- Resolve the current scope name, if any. Returns nil when no plugin
--- scope is active (no `smelt.plugin(...)` call, or running inside a
--- callback fired from the event loop). Used by `smelt.state.get()`.
-function __smelt_internal.__current_scope()
-  local top = scope_stack[#scope_stack]
-  if top == false then return nil end
-  return top
-end
-
---- Handle returned by `smelt.plugin` for a named plugin scope.
----@class smelt.Plugin
----@field name string Stable scope name.
----@field state table Plain-data state that survives `/reload` but not restart.
-
--- Promote the current loader frame to plugin scope `name` and return a
--- small handle exposing the plugin's state slot, which carries across
--- `/reload`:
---
---   local M = smelt.plugin("banner")
---   M.state.fires = 0          -- M.state is smelt.state.get("banner")
---   M.name == "banner"
---
--- After this call, bare `smelt.state.get()` also resolves to the named
--- slot. UI resources keep their view across `/reload` only when they pass
--- an explicit `name`.
---
--- The handle deliberately doesn't wrap `smelt.signal` / `smelt.cmd` /
--- `smelt.keymap` / `smelt.events` - those calls would not be
--- scope-aware (signal/cmd names are global), so a method facade would
--- imply encapsulation it can't deliver. Call them directly through
--- `smelt.*` and namespace your signal/cmd names explicitly.
---
--- Must be called from a module body (or init.lua). Outside a loader
--- frame (e.g. from an event callback) it raises immediately.
----@type fun(name: string): smelt.Plugin
-function smelt.plugin(name)
-  if type(name) ~= "string" or name == "" then
-    error("smelt.plugin: name must be a non-empty string", 2)
-  end
-  local i = #scope_stack
-  if i == 0 then
-    error("smelt.plugin: must be called from a module body (or init.lua)", 2)
-  end
-  scope_stack[i] = name
-  return setmetatable({ name = name }, {
-    __index = function(_, key)
-      if key == "state" then return smelt.state.get(name) end
-    end,
-  })
-end
-
 -- Return the state table for `name`, which survives `/reload` but not
--- restart. With no arg, returns the current plugin's table, named by
--- `smelt.plugin`; raises outside such a module body. Keep plain data in it:
--- nil, booleans, numbers, strings, and tables of them, each table stored in
--- one place. Functions, userdata, tables with metatables and tables stored
--- twice stay behind on reload, and the reload warns with their key paths.
----@type fun(name?: string): table
+-- restart. Keep plain data in it: nil, booleans, numbers, strings, and tables
+-- of them, each table stored in one place. Functions, userdata, tables with
+-- metatables and tables stored twice stay behind on reload, and the reload
+-- warns with their key paths.
+---@type fun(name: string): table
 function smelt.state.get(name)
-  if name == nil then
-    name = internal.__current_scope()
-    if not name then
-      error("smelt.state.get(): no plugin scope active - pass an explicit name from outside module body", 2)
-    end
+  if type(name) ~= "string" or name == "" then
+    error("smelt.state.get: name must be a non-empty string", 2)
   end
   local s = state[name]
   if not s then

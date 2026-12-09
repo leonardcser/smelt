@@ -35,4 +35,4 @@ smelt.events.on("turn_end", function()
   pleased_until = smelt.time.monotonic_ms() + PLEASED_MS
   draw()
 end)
-smelt.signal.subscribe("work_state", draw)
+smelt.signal.on("work_state", draw)

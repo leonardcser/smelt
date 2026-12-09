@@ -39,31 +39,6 @@ smelt.headerline = nil
 ---@type fun(name: string): integer
 smelt.ns = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
---- Promote the current loader frame to plugin scope `name` and return a
---- small handle exposing the plugin's state slot, which carries across
---- `/reload`:
----
----   local M = smelt.plugin("banner")
----   M.state.fires = 0          -- M.state is smelt.state.get("banner")
----   M.name == "banner"
----
---- After this call, bare `smelt.state.get()` also resolves to the named
---- slot. UI resources keep their view across `/reload` only when they pass
---- an explicit `name`.
----
---- The handle deliberately doesn't wrap `smelt.signal` / `smelt.cmd` /
---- `smelt.keymap` / `smelt.events` - those calls would not be
---- scope-aware (signal/cmd names are global), so a method facade would
---- imply encapsulation it can't deliver. Call them directly through
---- `smelt.*` and namespace your signal/cmd names explicitly.
----
---- Must be called from a module body (or init.lua). Outside a loader
---- frame (e.g. from an event callback) it raises immediately.
----@see smelt.state.get
----@type fun(name: string): smelt.Plugin
-smelt.plugin = nil
-
 --- Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(opts: table?): nil
@@ -82,8 +57,8 @@ smelt.restart = nil
 smelt.sleep = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
---- Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.wait` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.
----@see smelt.task.wait
+--- Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.
+---@see smelt.task.external
 ---@type fun(handler: fun()): smelt.Reg
 smelt.spawn = nil
 

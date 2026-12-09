@@ -14,12 +14,12 @@ Persistent message log with full bodies and tracebacks.
 ## `smelt.messages.append`
 
 ```lua
-fun(kind: string, source: string, msg: string): nil
+fun(kind: "info"|"warn"|"error", source: string, msg: string): nil
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Append a new message of `kind` (`"error"`, `"warn"`/`"warning"`, anything else falls back to `"info"`) attributed to `source` with body `msg`.
+Append a message of `kind` attributed to `source` with body `msg`. Raises on any other kind.
 
 ## `smelt.messages.clear`
 
@@ -31,14 +31,6 @@ fun(): nil
 
 Drop every message from the log.
 
-## `smelt.messages.count`
-
-```lua
-fun(): integer
-```
-
-Return the total number of messages currently in the log.
-
 ## `smelt.messages.list`
 
 ```lua
@@ -46,22 +38,4 @@ fun(): table
 ```
 
 Return every persisted message as rows of `{ kind, source, summary, full, ts_ms, count }`, ordered oldest-first. `count` is how many times the message arrived in a row; repeats of the newest message fold into it and `ts_ms` is the last arrival.
-
-## `smelt.messages.mark_read`
-
-```lua
-fun(): nil
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Mark every message in the log as read so `unread_count` returns `0` until new errors arrive.
-
-## `smelt.messages.unread_count`
-
-```lua
-fun(): integer
-```
-
-Return the number of unread error messages in the log.
 

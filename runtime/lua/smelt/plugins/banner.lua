@@ -360,7 +360,7 @@ local function tick_animation()
 			return
 		end
 	end
-	state.timer = smelt.timer.set(state.sim.delay_ms or SIM_DELAY_MS, tick_animation)
+	state.timer = smelt.timer.after(state.sim.delay_ms or SIM_DELAY_MS, tick_animation)
 end
 
 local function on_press()
@@ -378,7 +378,7 @@ local function on_press()
 	end
 	local envelope = math.min(1, math.max(1, state.sim.tick + 1) / SIM_RAMP_TICKS)
 	state.fire_pixels = step_sim(state.sim, envelope)
-	state.timer = smelt.timer.set(SIM_DELAY_MS, tick_animation)
+	state.timer = smelt.timer.after(SIM_DELAY_MS, tick_animation)
 end
 
 local function on_release()
@@ -392,7 +392,7 @@ local function start_ignite()
 	state.held = false
 	state.sim = cold_sim()
 	state.fire_pixels = step_ignite(state.sim)
-	state.timer = smelt.timer.set(state.sim.delay_ms, tick_animation)
+	state.timer = smelt.timer.after(state.sim.delay_ms, tick_animation)
 end
 
 -- Build the buffer that sits under the logo. Holds the version line plus

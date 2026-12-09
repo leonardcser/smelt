@@ -1,4 +1,5 @@
-//! `smelt.task` - `alloc`/`resume` for the yield-then-resume coroutine bridge.
+//! `smelt.task` - `resume` for the yield-then-resume coroutine bridge, plus
+//! the internal id allocator behind `smelt.task.external`.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -12,23 +13,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "task",
-        "Yield-then-resume coroutine bridge: alloc and resume external tasks.",
+        "Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value. Call these inside `smelt.spawn` or a tool's `execute`.",
         Tier::Host,
     )?;
     {
         let s = shared.clone();
-        m.fn_(
-            "alloc",
-            "Allocate and return a fresh external task id used to pair a yielded coroutine with a later `task.resume` call.",
-            &[],
-            move |_, ()| Ok(s.next_external_id.fetch_add(1, Ordering::Relaxed)),
-        )?;
+        m.private_fn("alloc", &[], move |_, ()| {
+            Ok(s.next_external_id.fetch_add(1, Ordering::Relaxed))
+        })?;
     }
     {
         let s = shared.clone();
         m.fn_(
             "resume",
-            "Resume the yielded task `id` with `value`. The runtime delivers `value` as the return of the matching `coroutine.yield`.",
+            "Resume the task parked on `id` by `smelt.task.external`. `value` becomes the return value of `external`.",
             &["id", "value"],
             move |lua, (id, value): (u64, mlua::Value)| -> LuaResult<()> {
                 let key = lua.create_registry_value(value)?;

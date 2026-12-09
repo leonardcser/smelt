@@ -1459,12 +1459,12 @@ mod tests {
                 smelt.settings.autoupgrade = "off"
                 smelt.settings.fast_mode = true
                 assert(smelt.settings.fast_mode == true)
-                local count = 0
+                local seen = {}
                 for key, value in pairs(smelt.settings) do
                     assert(value ~= nil, key)
-                    count = count + 1
+                    seen[key] = true
                 end
-                assert(count >= #smelt.settings.schema())
+                assert(seen.vim and seen.defaults and seen.remember and seen.transcript)
                 assert(not pcall(function() smelt.settings.fast_mode = "true" end))
                 assert(not pcall(function() smelt.settings.unknown_setting = true end))
                 "#,
@@ -1474,6 +1474,51 @@ mod tests {
         let config = runtime.to_config();
         assert_eq!(config.settings.autoupgrade, "off");
         assert!(config.settings.fast_mode);
+    }
+
+    #[test]
+    fn startup_settings_validate_fields_and_replace_whole_tables() {
+        let runtime = LuaRuntime::new();
+        runtime
+            .lua
+            .load(
+                r#"
+                smelt.settings.defaults = { model = "test/a", mode = "plan" }
+                smelt.settings.defaults.reasoning_effort = "high"
+                smelt.settings.remember = { mode = false }
+                assert(smelt.settings.remember.model == true)
+                assert(smelt.settings.remember.mode == false)
+                local fields = {}
+                for key, value in pairs(smelt.settings.defaults) do fields[key] = value end
+                assert(fields.model == "test/a" and fields.reasoning_effort == "high")
+                assert(not pcall(function() smelt.settings.defaults = { modle = "x" } end))
+                assert(not pcall(function() smelt.settings.defaults.model = 1 end))
+                assert(not pcall(function() smelt.settings.remember.mode = "no" end))
+                assert(not pcall(function() return smelt.settings.defaults.modle end))
+                assert(smelt.settings.defaults.model == "test/a", "a rejected table changes nothing")
+                "#,
+            )
+            .exec()
+            .expect("startup settings");
+        let config = runtime.to_config();
+        assert_eq!(config.defaults.model.as_deref(), Some("test/a"));
+        assert_eq!(config.defaults.mode.as_deref(), Some("plan"));
+        assert_eq!(config.defaults.reasoning_effort.as_deref(), Some("high"));
+        assert!(config.remember.model);
+        assert!(!config.remember.mode);
+        assert!(config.remember.reasoning_effort);
+
+        runtime
+            .lua
+            .load(r#"smelt.settings.defaults = { mode = "write" }"#)
+            .exec()
+            .expect("replace defaults");
+        let config = runtime.to_config();
+        assert_eq!(
+            config.defaults.model, None,
+            "replacing a table resets omitted fields"
+        );
+        assert_eq!(config.defaults.mode.as_deref(), Some("write"));
     }
 
     #[test]
@@ -3585,11 +3630,12 @@ mod tests {
                     _G.restarts = 0
                     smelt.restart = function() _G.restarts = _G.restarts + 1 end
                     _G.check_armed = false
-                    smelt.timer.set = function(ms, fn)
+                    smelt.time.now_ms = function() return 1700000000000 end
+                    smelt.timer.after = function(ms, fn)
                       _G.upgrade_check, _G.check_delay_ms, _G.check_armed = fn, ms, true
                       return {{ remove = function() _G.check_armed = false end }}
                     end
-                    smelt.signal.subscribe = function(name, fn)
+                    smelt.signal.on = function(name, fn)
                       if name == "settings_autoupgrade" then _G.settings_changed = fn
                       elseif name == "settings_autoupgrade_channel" then _G.channel_changed = fn
                       else error(name) end
@@ -3626,7 +3672,7 @@ mod tests {
                     _G.cli.config = report("")
                     function _G.failure(stderr) return {{ exit_code = 1, stdout = "", stderr = stderr }} end
                     function _G.tick()
-                      smelt.state.get("upgrade").last_check = 0
+                      smelt.state.get("upgrade").last_check_ms = 0
                       _G.upgrade_check()
                     end
                     {setup}

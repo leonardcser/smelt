@@ -26,7 +26,7 @@ end
 local function fmt_ms(ms)
   ms = tonumber(ms)
   if not ms or ms <= 0 then return "(unknown)" end
-  return os.date("%Y-%m-%d %H:%M:%S", math.floor(ms / 1000))
+  return smelt.time.format(ms, "%Y-%m-%d %H:%M:%S")
 end
 
 local function fmt_tokens(n)

@@ -152,7 +152,7 @@ async function prepare(port: number | null, opts: RunOptions) {
 `;
   await writeFile(
     path.join(home, config, "smelt/init.lua"),
-    `${provider}smelt.defaults.set({ model = "codex/${MODEL}" })
+    `${provider}smelt.settings.defaults = { model = "codex/${MODEL}" }
 smelt.settings.autoupgrade = "off"
 -- No build identity under the splash, so nothing drawn over it can leave part of it in a capture.
 smelt.build.display = ""

@@ -96,6 +96,7 @@ impl Core {
             cwd,
             session_title: String::new(),
             branch: String::new(),
+            settings: config.settings.clone(),
         });
         let confirms = Confirms::new();
         let confirms_flag = confirms.is_clear_flag();

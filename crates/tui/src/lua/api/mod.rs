@@ -2,7 +2,6 @@
 //! Host-tier bindings are registered first via `smelt_core::lua::api::register_host_api`.
 
 mod buf;
-mod config;
 pub(crate) mod confirm;
 mod dialog;
 mod engine;
@@ -206,7 +205,6 @@ impl LuaRuntime {
         history::register(lua, &smelt)?;
         input::register(lua, &smelt, shared)?;
         metrics::register(lua, &smelt)?;
-        config::register(lua, &smelt)?;
         session::register(lua, &smelt, shared)?;
         terminal::register(lua, &smelt, shared)?;
         transcript::register(lua, &smelt)?;

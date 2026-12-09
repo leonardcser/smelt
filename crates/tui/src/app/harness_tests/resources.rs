@@ -72,10 +72,7 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
             assert(status.current == nil)
             assert(status.requested == nil)
             assert(status.availability == "none")
-            assert(smelt.config.provider_type() == nil)
-            assert(smelt.config.api_base() == nil)
-            assert(smelt.config.api_key_env() == nil)
-            assert(smelt.config.model_config() == nil)
+            assert(smelt.model.config() == nil)
             assert(smelt.model.capabilities() == nil)
         "#,
     ));
@@ -2107,12 +2104,12 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
     assert_eq!(active.key, "codex/fresh-model");
     assert_eq!(active.config.context_window, Some(128_000));
     assert_eq!(active.config.supports_reasoning, Some(true));
+    assert_eq!(active.config.supports_fast_mode, Some(true));
     assert!(app.run_lua(
         r#"
         local status = smelt.model.status()
         assert(status.providers.codex.authenticated == true)
         assert(status.providers.codex.status == "fresh")
-        assert(smelt.config.model_config().supports_fast_mode == true)
         "#,
     ));
 

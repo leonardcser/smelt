@@ -55,7 +55,7 @@ smelt.provider.register("claude-code", {
   type = "claude-code",
   models = { "sonnet", "opus" },
 })
-smelt.defaults.set({ model = "claude-code/sonnet" })
+smelt.settings.defaults = { model = "claude-code/sonnet" }
 ```
 
 Do not set `api_base` or `api_key_env`. Configure API keys and endpoints in
@@ -94,7 +94,7 @@ On launch, smelt picks the model in this order:
 
 1. `--model`
 2. The model you last chose with `/model`
-3. `smelt.defaults.set({ model = "..." })`
+3. `smelt.settings.defaults = { model = "..." }`
 4. The first available model from your providers
 
 Switch at any time with `/model`. When two providers expose the same model name,
@@ -121,16 +121,16 @@ session (`--resume`) uses that session's own values instead.
 Pin defaults, and opt a value out of last-used recall:
 
 ```lua
-smelt.defaults.set({
+smelt.settings.defaults = {
   model = "openai/gpt-5.5",
   mode = "plan",
   reasoning_effort = "high",
-})
+}
 
-smelt.remember.set({
+smelt.settings.remember = {
   mode = false,             -- always start in the default mode
   reasoning_effort = false, -- always start at the default effort
-})
+}
 ```
 
 ## Helper models

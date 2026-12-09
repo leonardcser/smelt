@@ -9,7 +9,7 @@ description: "Named reactive values. Lua API reference for smelt.signal in smelt
 
 **Availability:** Everywhere, including headless mode.
 
-Named reactive values. `smelt.signal.get(name)` reads the current value, `smelt.signal.set(name, value)` publishes a new value, `smelt.signal.subscribe(name, handler)` observes changes, and `smelt.signal.new(name, initial)` declares a new signal. `smelt.signal.glob` subscribes across every signal matching a glob pattern, events included. Occurrences such as `turn_start` are events, not signals: use `smelt.events.on` for them. Passing an event name to `smelt.signal.get`, `set`, `subscribe` or `new` raises an error, and so does using `set` or `subscribe` on a name that was never declared.
+Named reactive values. `smelt.signal.get(name)` reads the current value, `smelt.signal.set(name, value)` publishes a new value, `smelt.signal.on(name, handler)` observes changes, and `smelt.signal.new(name, initial)` declares a new signal. Occurrences such as `turn_start` are events, not signals: use `smelt.events.on` for them. Handlers of both take the value first and the name last. Passing an event name to `smelt.signal.get`, `set`, `on` or `new` raises an error, and so does using `set` or `on` on a name that was never declared.
 
 ## `smelt.signal.get`
 
@@ -21,16 +21,6 @@ Types: [`smelt.signal.Name`](types.md#smeltsignalname)
 
 Return the current value of signal `name`, or `nil` when the signal is not declared. While a generation loads, a signal it declared reads as the initial value it declared.
 
-## `smelt.signal.glob`
-
-```lua
-fun(pattern: string, handler: fun(arg1: string, arg2: any, arg3: any)): smelt.Reg
-```
-
-Types: [`smelt.Reg`](types.md#smeltreg)
-
-Register `handler(name, value, previous)` for every signal whose name matches `pattern` (glob syntax); `previous` is `nil` for events. Returns a `Reg` whose `:remove()` drops the glob subscription.
-
 ## `smelt.signal.new`
 
 ```lua
@@ -40,6 +30,16 @@ fun(name: smelt.signal.Name, initial: any): nil
 Types: [`smelt.signal.Name`](types.md#smeltsignalname)
 
 Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists.
+
+## `smelt.signal.on`
+
+```lua
+fun(name: smelt.signal.Name|smelt.signal.Name[], handler: fun(arg1: any, arg2: any, arg3: string)): smelt.Reg
+```
+
+Types: [`smelt.signal.Name`](types.md#smeltsignalname), [`smelt.Reg`](types.md#smeltreg)
+
+Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ "model", "agent_mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
 
 ## `smelt.signal.set`
 
@@ -52,14 +52,4 @@ Types: [`smelt.signal.Name`](types.md#smeltsignalname)
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Publish `value` for signal `name`. Unavailable while a generation loads: declare the starting value with `smelt.signal.new` in a module body, and publish from hooks and callbacks.
-
-## `smelt.signal.subscribe`
-
-```lua
-fun(name: smelt.signal.Name|smelt.signal.Name[], handler: fun(arg1: any, arg2: any, arg3: string)): smelt.Reg
-```
-
-Types: [`smelt.signal.Name`](types.md#smeltsignalname), [`smelt.Reg`](types.md#smeltreg)
-
-Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `subscribe({ "model", "agent_mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
 

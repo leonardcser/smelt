@@ -350,7 +350,7 @@ fn auto_continuation_keeps_work_signals_and_status_busy() {
         assert!(app.run_lua(
             r#"
             _G.work_states = {}
-            smelt.signal.subscribe("work_state", function(value)
+            smelt.signal.on("work_state", function(value)
                 table.insert(_G.work_states, value)
             end)
         "#
@@ -1258,7 +1258,7 @@ fn resuming_turn_keeps_the_pause_status_until_output_arrives() {
     assert!(app.run_lua(
         r#"
         _G.phases = {}
-        smelt.signal.subscribe("auto_continue_status", function(status)
+        smelt.signal.on("auto_continue_status", function(status)
             _G.phases[#_G.phases + 1] = status and status.phase or "none"
         end)
     "#
@@ -1427,7 +1427,7 @@ fn quota_pause_status_redraws_on_deadline_and_cancellation() {
         assert(status.kind == "quota" and status.phase == "scheduled")
         assert(status.next_attempt_at_ms == smelt.time.now_ms() + 6000)
         _G.quota_status_updates = 0
-        smelt.signal.subscribe("auto_continue_status", function()
+        smelt.signal.on("auto_continue_status", function()
             _G.quota_status_updates = _G.quota_status_updates + 1
         end)
         require("smelt.auto_continue").refresh()

@@ -1,4 +1,5 @@
-//! `smelt.perf` - timing helpers for Lua.
+//! `smelt.perf` - perf instrumentation for Lua: scope timers, the
+//! collection toggle, and snapshots.
 
 use crate::lua::doc::Tier;
 use crate::lua::lua_type::LuaCallback;
@@ -47,7 +48,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "perf",
-        "Lightweight scope timers that feed `smelt.metrics.perf_snapshot`. Wrap a hot Lua block to see where time goes when perf collection is enabled.",
+        "Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the F12 perf panel turns it on while open.",
         Tier::Host,
     )?;
 
@@ -62,5 +63,79 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
+    m.fn_(
+        "enabled",
+        "Return whether perf collection is enabled.",
+        &[],
+        |_, ()| -> LuaResult<bool> { Ok(smelt_perf::perf::enabled()) },
+    )?;
+
+    m.live_only_fn(
+        "set_enabled",
+        "Turn perf collection on or off.",
+        &["on"],
+        |_, on: bool| -> LuaResult<()> {
+            smelt_perf::perf::set_enabled(on);
+            Ok(())
+        },
+    )?;
+
+    m.live_only_fn(
+        "clear",
+        "Clear all collected samples, durations and values.",
+        &[],
+        |_, ()| -> LuaResult<()> {
+            smelt_perf::perf::clear();
+            Ok(())
+        },
+    )?;
+
+    m.fn_(
+        "snapshot",
+        "Return the collected samples as `{ durations, values, enabled }`. Duration rows have `label`, `count`, `last_us`, `p50_us`, `p95_us`, `p99_us`, `max_us` and `total_us`, sorted by `total_us`; value rows have `label`, `count`, `last`, `p50`, `p95`, `p99`, `max` and `total`. With `limit`, only the top `limit` duration rows and no value rows are built, which is cheap enough for panels that refresh often.",
+        &["limit"],
+        |lua, limit: Option<u64>| -> LuaResult<mlua::Table> {
+            let snapshot = match limit {
+                Some(limit) => smelt_perf::perf::snapshot_top(limit as usize),
+                None => smelt_perf::perf::snapshot(),
+            };
+            snapshot_to_lua(lua, snapshot)
+        },
+    )?;
+
     Ok(())
+}
+
+fn snapshot_to_lua(lua: &Lua, snap: smelt_perf::perf::Snapshot) -> LuaResult<mlua::Table> {
+    let out = lua.create_table()?;
+    let durations = lua.create_table()?;
+    for (i, row) in snap.durations.iter().enumerate() {
+        let r = lua.create_table()?;
+        r.set("label", row.label)?;
+        r.set("count", row.count)?;
+        r.set("last_us", row.last_us)?;
+        r.set("p50_us", row.p50_us)?;
+        r.set("p95_us", row.p95_us)?;
+        r.set("p99_us", row.p99_us)?;
+        r.set("max_us", row.max_us)?;
+        r.set("total_us", row.total_us)?;
+        durations.set(i + 1, r)?;
+    }
+    out.set("durations", durations)?;
+    let values = lua.create_table()?;
+    for (i, row) in snap.values.iter().enumerate() {
+        let r = lua.create_table()?;
+        r.set("label", row.label)?;
+        r.set("count", row.count)?;
+        r.set("last", row.last)?;
+        r.set("p50", row.p50)?;
+        r.set("p95", row.p95)?;
+        r.set("p99", row.p99)?;
+        r.set("max", row.max)?;
+        r.set("total", row.total)?;
+        values.set(i + 1, r)?;
+    }
+    out.set("values", values)?;
+    out.set("enabled", smelt_perf::perf::enabled())?;
+    Ok(out)
 }

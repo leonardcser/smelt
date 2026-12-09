@@ -117,14 +117,10 @@ Keymaps, commands, tools and the whole interface are Lua files. Save one
 and smelt reloads it, with no build step. This one adds `/hello`:
 
 ```lua
-local M = smelt.plugin("hello")
-
 smelt.cmd.register("hello", function(arg)
   local name = (arg and arg ~= "") and arg or "world"
   smelt.notify.info("hello, " .. name)
 end, { desc = "greet someone" })
-
-return M
 ```
 
 [Write a plugin](extend/index.md){ .cta }

@@ -8,9 +8,9 @@
 ---@class smelt.messages
 local messages = {}
 
---- Append a new message of `kind` (`"error"`, `"warn"`/`"warning"`, anything else falls back to `"info"`) attributed to `source` with body `msg`.
+--- Append a message of `kind` attributed to `source` with body `msg`. Raises on any other kind.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(kind: string, source: string, msg: string): nil
+---@type fun(kind: "info"|"warn"|"error", source: string, msg: string): nil
 messages.append = nil
 
 --- Drop every message from the log.
@@ -18,21 +18,8 @@ messages.append = nil
 ---@type fun(): nil
 messages.clear = nil
 
---- Return the total number of messages currently in the log.
----@type fun(): integer
-messages.count = nil
-
 --- Return every persisted message as rows of `{ kind, source, summary, full, ts_ms, count }`, ordered oldest-first. `count` is how many times the message arrived in a row; repeats of the newest message fold into it and `ts_ms` is the last arrival.
 ---@type fun(): table
 messages.list = nil
-
---- Mark every message in the log as read so `unread_count` returns `0` until new errors arrive.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(): nil
-messages.mark_read = nil
-
---- Return the number of unread error messages in the log.
----@type fun(): integer
-messages.unread_count = nil
 
 return messages

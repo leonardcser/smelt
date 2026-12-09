@@ -404,7 +404,7 @@ fn user_timestamp_is_excluded_from_drag_copy_without_changing_wrapping() {
         .with_wall_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_742_567_823))
         .build();
     app.set_terminal_size(44, 18);
-    assert!(app.run_lua("smelt.time.format = smelt.time.format_utc"));
+    app.format_time_in_utc();
     let message = "Preserve Unicode 語界 and long lines that wrap across the panel.\n\nKeep hard newlines at the end.";
     app.push_user_block(message);
     app.render_silent();

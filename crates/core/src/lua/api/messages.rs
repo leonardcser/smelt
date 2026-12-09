@@ -1,12 +1,33 @@
 //! `smelt.messages` - persistent message log. Full bodies (with tracebacks) live here; toasts show only the first line.
 
 use crate::lua::doc::Tier;
+use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use crate::messages::MessageKind;
 use mlua::prelude::*;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A message kind named in Lua: `"info"`, `"warn"` or `"error"`.
+struct LuaMessageKind(MessageKind);
+
+impl LuaType for LuaMessageKind {
+    fn lua_type() -> String {
+        r#""info"|"warn"|"error""#.into()
+    }
+}
+
+impl FromLua for LuaMessageKind {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        let kind = String::from_lua(value, lua)?;
+        MessageKind::parse(&kind).map(Self).ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "smelt.messages.append: kind must be \"info\", \"warn\" or \"error\", got \"{kind}\""
+            ))
+        })
+    }
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::supported(
@@ -41,43 +62,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    {
-        let s = shared.clone();
-        m.fn_(
-            "count",
-            "Return the total number of messages currently in the log.",
-            &[],
-            move |_, ()| Ok(s.session.messages.lock().map(|m| m.count()).unwrap_or(0)),
-        )?;
-    }
-
-    let s = shared.clone();
-    m.fn_(
-        "unread_count",
-        "Return the number of unread error messages in the log.",
-        &[],
-        move |_, ()| {
-            Ok(s.session
-                .messages
-                .lock()
-                .map(|m| m.unread_errors())
-                .unwrap_or(0))
-        },
-    )?;
-
-    let s = shared.clone();
-    m.live_only_fn(
-        "mark_read",
-        "Mark every message in the log as read so `unread_count` returns `0` until new errors arrive.",
-        &[],
-        move |_, ()| -> LuaResult<()> {
-            if let Ok(mut m) = s.session.messages.lock() {
-                m.mark_read();
-            }
-            Ok(())
-        },
-    )?;
-
     let s = shared.clone();
     m.live_only_fn(
         "clear",
@@ -94,16 +78,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let s = shared.clone();
     m.live_only_fn(
         "append",
-        "Append a new message of `kind` (`\"error\"`, `\"warn\"`/`\"warning\"`, anything else falls back to `\"info\"`) attributed to `source` with body `msg`.",
+        "Append a message of `kind` attributed to `source` with body `msg`. Raises on any other kind.",
         &["kind", "source", "msg"],
-        move |_, (kind, source, msg): (String, String, String)| -> LuaResult<()> {
-            let kind = match kind.as_str() {
-                "error" => MessageKind::Error,
-                "warn" | "warning" => MessageKind::Warning,
-                _ => MessageKind::Info,
-            };
+        move |_, (kind, source, msg): (LuaMessageKind, String, String)| -> LuaResult<()> {
             if let Ok(mut m) = s.session.messages.lock() {
-                m.append(kind, source, msg);
+                m.append(kind.0, source, msg);
             }
             Ok(())
         },

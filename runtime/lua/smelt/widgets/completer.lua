@@ -32,12 +32,7 @@ local lock_count = 0
 local manual_tab_reg = nil     -- Tab binding while a manual completer is available and closed
 local refilter
 
-local function time(label, fn)
-  if smelt.perf and smelt.perf.time then
-    return smelt.perf.time(label, fn)
-  end
-  return fn()
-end
+local time = smelt.perf.time
 
 -- ── Helpers ─────────────────────────────────────────────────────────────
 

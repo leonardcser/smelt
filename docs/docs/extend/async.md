@@ -6,7 +6,7 @@ description: "Wait, sleep, spawn processes, search and watch files from a smelt 
 # Tasks and I/O
 
 Anything that waits (`smelt.sleep`, `smelt.dialog.open`, `smelt.picker.open`,
-`smelt.tools.call`, `smelt.task.wait`) must run in a coroutine. While it waits,
+`smelt.tools.call`, `smelt.task.external`) must run in a coroutine. While it waits,
 smelt keeps rendering and handling input.
 
 ## Where you can wait
@@ -78,6 +78,23 @@ local results = smelt.task.all(
   function() return smelt.fs.read_async("a.txt") end,
   function() return smelt.fs.read_async("b.txt") end
 )
+```
+
+An error inside any of them propagates to the caller, like a direct call.
+
+`smelt.task.external(start, opts?)` waits for something outside the coroutine,
+such as a callback API. It calls `start(id)`, then waits until some callback
+calls `smelt.task.resume(id, value)`, and returns `value`. Pass
+`{ interactive = true }` when the wait is on the user, so tool deadlines do not
+count that time.
+
+```lua
+local answer = smelt.task.external(function(id)
+  smelt.engine.ask({
+    question = "Name this file",
+    on_response = function(response) smelt.task.resume(id, response) end,
+  })
+end)
 ```
 
 ## Files, processes and search

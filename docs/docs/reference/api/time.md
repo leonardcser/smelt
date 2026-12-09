@@ -1,6 +1,6 @@
 ---
 title: "smelt.time: Lua API reference"
-description: "Wall-clock time parsing and formatting. Lua API reference for smelt.time in smelt, the Lua-scriptable terminal coding agent."
+description: "Clock reads, parsing and formatting. Lua API reference for smelt.time in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.time`
@@ -9,23 +9,17 @@ description: "Wall-clock time parsing and formatting. Lua API reference for smel
 
 **Availability:** Everywhere, including headless mode.
 
-Wall-clock time parsing and formatting. Host-tier so plugins can render provider timestamps consistently in both TUI and headless contexts.
+Clock reads, parsing and formatting. Timestamps are Unix milliseconds everywhere. The wall clock comes from the host, so tests can freeze it.
 
 ## `smelt.time.format`
 
 ```lua
-fun(timestamp: integer, format: string): string?
+fun(timestamp_ms: integer, format: string, opts: smelt.time.FormatOpts?): string?
 ```
 
-Format Unix seconds in the user's local time zone with a strftime-style format string.
+Types: [`smelt.time.FormatOpts`](types.md#smelttimeformatopts)
 
-## `smelt.time.format_utc`
-
-```lua
-fun(timestamp: integer, format: string): string?
-```
-
-Format Unix seconds in UTC with a strftime-style format string.
+Format Unix milliseconds with a strftime-style format string, in the local time zone or in UTC with `{ utc = true }`. Returns nil for a timestamp out of range and raises on an invalid format.
 
 ## `smelt.time.monotonic_ms`
 
@@ -35,21 +29,13 @@ fun(): integer
 
 Return milliseconds since smelt started, on a monotonic clock that never jumps. Use it for deadlines and animation, never as a timestamp. Paint callbacks see the same clock as `ctx.now_ms`.
 
-## `smelt.time.now`
-
-```lua
-fun(): integer
-```
-
-Return the current Unix timestamp in seconds. Backed by the host clock so tests can freeze time by swapping in a virtual clock.
-
 ## `smelt.time.now_ms`
 
 ```lua
 fun(): integer
 ```
 
-Return the current Unix timestamp in milliseconds: wall time, which can jump when the system clock is set. Animate with `monotonic_ms()` instead. Backed by the host clock so tests can freeze time by swapping in a virtual clock.
+Return the current Unix timestamp in milliseconds: wall time, which can jump when the system clock is set. Animate with `monotonic_ms()` instead.
 
 ## `smelt.time.parse_iso8601`
 
@@ -57,5 +43,5 @@ Return the current Unix timestamp in milliseconds: wall time, which can jump whe
 fun(timestamp: string): integer?
 ```
 
-Parse an ISO-8601 / RFC3339 timestamp and return Unix seconds, not milliseconds, or nil when the input is invalid.
+Parse an ISO-8601 / RFC3339 timestamp and return Unix milliseconds, or nil when the input is invalid.
 

@@ -86,8 +86,8 @@ app_story!(usage_codex_reset_action_available, |ctx| {
           return {
             plan = "plus", credits = "12",
             resetCredits = { count = 2, inventory = {
-              { expires_at = smelt.time.parse_iso8601("2030-01-31T20:08:39Z") },
-              { expires_at = smelt.time.parse_iso8601("2030-01-31T21:08:39Z") },
+              { expires_at = smelt.time.parse_iso8601("2030-01-31T20:08:39Z") // 1000 },
+              { expires_at = smelt.time.parse_iso8601("2030-01-31T21:08:39Z") // 1000 },
             } },
             limits = {
               { label = "5h limit", used = 82, limit = 100, resetAt = primary_reset },
@@ -145,9 +145,9 @@ app_story!(usage_codex_reset_expiry_groups, |ctx| {
           return {
             plan = "plus",
             resetCredits = { count = 3, inventory = {
-              { expires_at = smelt.time.parse_iso8601("2030-07-31T20:08:39Z") },
-              { expires_at = smelt.time.parse_iso8601("2030-07-31T21:08:39Z") },
-              { expires_at = smelt.time.parse_iso8601("2030-08-07T12:00:00Z") },
+              { expires_at = smelt.time.parse_iso8601("2030-07-31T20:08:39Z") // 1000 },
+              { expires_at = smelt.time.parse_iso8601("2030-07-31T21:08:39Z") // 1000 },
+              { expires_at = smelt.time.parse_iso8601("2030-08-07T12:00:00Z") // 1000 },
             } },
             limits = { { label = "5h limit", used = 82, limit = 100, resetAt = primary_reset } },
           }
@@ -201,7 +201,7 @@ app_story!(usage_claude_reset_options, |ctx| {
         smelt.model.capabilities = function() return { provider_type = "claude-code" } end
         smelt.model.pricing = function() return { source = "none" } end
         smelt.auth.usage_scope = function() return "storybook-claude" end
-        local expires = smelt.time.parse_iso8601("2030-01-31T00:00:00Z")
+        local expires = smelt.time.parse_iso8601("2030-01-31T00:00:00Z") // 1000
         smelt.auth.managed_usage = function(provider)
           assert(provider == "claude-code")
           return {

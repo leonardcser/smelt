@@ -17,6 +17,6 @@ smelt.headerline = bar.new({
   fill_selectable = true,
 })
 
-smelt.signal.subscribe("session_epoch", function() smelt.headerline:invalidate() end)
+smelt.signal.on("session_epoch", function() smelt.headerline:invalidate() end)
 
 return smelt.headerline

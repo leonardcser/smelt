@@ -150,6 +150,7 @@ pub(crate) struct ModelStatusSnapshot {
     pub(crate) availability: &'static str,
     pub(crate) reason: Option<String>,
     pub(crate) providers: Vec<ManagedProviderStatusSnapshot>,
+    pub(crate) context_window: ControllerRevisionStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1994,6 +1995,7 @@ impl TuiApp {
             availability,
             reason,
             providers,
+            context_window: self.platform.context_window_status(),
         }
     }
 
@@ -2481,10 +2483,6 @@ impl TuiApp {
             "session_slug",
             self.conversation.session().slug.clone().unwrap_or_default(),
         );
-        self.core.signals.publish_if_changed(
-            "settings_terminal_title",
-            self.core.config.settings.terminal_title,
-        );
 
         let running_procs = self.core.running_process_count() as u32;
         self.core
@@ -2852,7 +2850,7 @@ impl TuiApp {
 
     /// Call one subscriber of `fire` in the committed generation's VM. State
     /// handlers get `(value, previous, name)`, event handlers
-    /// `(payload, name)`, glob handlers `(name, value, previous)`.
+    /// `(payload, name)`.
     pub(crate) fn call_signal_callback(
         &mut self,
         fire: &smelt_core::signals::PendingFire,
@@ -2868,12 +2866,10 @@ impl TuiApp {
         let Ok(func) = lua.registry_value::<mlua::Function>(&handle.key) else {
             return Ok(());
         };
-        let is_glob = callback.is_glob;
         let name = fire.name.clone();
         crate::lua::scope_app(self, move || {
             let _perf = smelt_perf::perf::begin("lua:cell_cb");
             match prev {
-                _ if is_glob => func.call::<()>((name, value, prev)),
                 Some(prev) => func.call::<()>((value, prev, name)),
                 None => func.call::<()>((value, name)),
             }

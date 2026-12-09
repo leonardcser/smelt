@@ -29,16 +29,6 @@ Types: [`smelt.events.Name`](types.md#smelteventsname)
 
 Publish `payload` for the custom event named `event`. Custom events are declared automatically on first emit. Only smelt publishes built-in events such as `turn_start` or `tool_end`, so passing a built-in event name raises an error.
 
-## `smelt.events.new`
-
-```lua
-fun(event: smelt.events.Name): nil
-```
-
-Types: [`smelt.events.Name`](types.md#smelteventsname)
-
-Declare an event named `event`. An existing event is left unchanged. `smelt.events.on` and `smelt.events.emit` also declare custom events automatically, so this is only needed when a plugin wants to document its event surface explicitly.
-
 ## `smelt.events.on`
 
 ```lua

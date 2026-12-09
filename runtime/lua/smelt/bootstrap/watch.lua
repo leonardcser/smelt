@@ -20,9 +20,9 @@ function smelt.fs.watch(path, handler, opts)
   end
   local task = smelt.spawn(function()
     while true do
-      local task_id = smelt.task.alloc()
-      internal.fs.__watch_arm(watcher_id, task_id)
-      local events = smelt.task.wait(task_id)
+      local events = smelt.task.external(function(id)
+        internal.fs.__watch_arm(watcher_id, id)
+      end)
       if events == nil then return end
       for _, ev in ipairs(events) do
         local ok, perr = pcall(handler, ev)

@@ -198,7 +198,7 @@ end
 local function arm(delay)
   stop_timer()
   local scheduled = pending
-  timer = smelt.timer.set(math.max(1, math.floor(delay)), function()
+  timer = smelt.timer.after(math.max(1, math.floor(delay)), function()
     if pending ~= scheduled then return end
     timer = nil
     local state = smelt.engine.continuation_state()
@@ -258,7 +258,7 @@ end
 
 local function arm_poll(scheduled)
   stop_poll()
-  poll_timer = smelt.timer.set(USAGE_POLL_MS, function()
+  poll_timer = smelt.timer.after(USAGE_POLL_MS, function()
     poll_timer = nil
     if pending ~= scheduled or scheduled.usage_resumed
       or scheduled.at_ms - now_ms() <= USAGE_POLL_MS then
@@ -337,7 +337,7 @@ function M.setup()
     end
     M.refresh()
   end)
-  smelt.signal.subscribe(
+  smelt.signal.on(
     { "work_continuation_token", "work_pause_kind", "settings_auto_continue", "session_epoch" },
     M.refresh
   )

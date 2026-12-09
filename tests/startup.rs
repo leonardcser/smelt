@@ -145,7 +145,7 @@ smelt.settings.auto_continue = "off"
 smelt.settings.show_prediction = false
 smelt.settings.vim = false
 smelt.provider.register("local", {{ type = "openai-compatible", api_base = "http://127.0.0.1:9", api_key_env = "MOCK_KEY", models = {{ "test" }} }})
-smelt.defaults.set({{ model = "local/test" }})
+smelt.settings.defaults = {{ model = "local/test" }}
 smelt.events.on("ready", function() smelt.fs.write({:?}, "ready") end)
 smelt.keymap.set("", "<F6>", function() smelt.cmd.run("files") end)
 smelt.keymap.set("", "<F7>", function() smelt.fs.write({:?}, smelt.prompt.text()) end)
@@ -1530,7 +1530,7 @@ smelt.cmd.register("context-probe", function()
   file:write(smelt.json.encode({{
     window = smelt.session.status().context.window,
     session_id = smelt.session.id(),
-    controller = smelt.config.runtime_status().controllers.context_window,
+    controller = smelt.model.status().context_window,
   }}))
   file:close()
 end)

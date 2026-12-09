@@ -55,7 +55,7 @@ local function aggregate(entries)
     by_day = {},
     by_hour = {},
   }
-  local now_ms = os.time() * 1000
+  local now_ms = smelt.time.now_ms()
   local h24_ago = now_ms - 86400000
 
   for _, e in ipairs(entries or {}) do
@@ -175,7 +175,7 @@ local function model_lines(stats)
 end
 
 local function hourly_lines(stats)
-  local now_hour = hour_key(os.time() * 1000)
+  local now_hour = hour_key(smelt.time.now_ms())
   local values = {}
   for i = 0, 23 do
     local h = now_hour - 23 + i
@@ -189,7 +189,7 @@ local function hourly_lines(stats)
 end
 
 local function daily_lines(stats)
-  local today = day_key(os.time() * 1000)
+  local today = day_key(smelt.time.now_ms())
   local values = {}
   local max = 1
   for i = 0, 83 do

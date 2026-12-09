@@ -1,25 +1,5 @@
 -- Built-in /copy command. Copies recent conversation messages to the system clipboard.
 
-
-local notify_handle = nil
-
-local function get_notify()
-  if notify_handle then return notify_handle end
-  if smelt.notify and smelt.notify.scoped then
-    notify_handle = smelt.notify.scoped("copy")
-    return notify_handle
-  end
-  notify_handle = {
-    info = function(msg)
-      if smelt.notify and smelt.notify.info then smelt.notify.info(msg, "copy") end
-    end,
-    error = function(msg)
-      if smelt.notify and smelt.notify.error then smelt.notify.error(msg, "copy") end
-    end,
-  }
-  return notify_handle
-end
-
 local function usage()
   return "usage: /copy [--role user|assistant] [--headers] [N]"
 end
@@ -84,37 +64,37 @@ end
 local function copy_messages(_, args, flags)
   local opts, err = parse_args(args, flags)
   if not opts then
-    get_notify().error(err)
+    smelt.notify.error(err, "copy")
     return
   end
 
   local rows, select_err = select_messages(opts)
   if not rows then
-    get_notify().error(select_err)
+    smelt.notify.error(select_err, "copy")
     return
   end
   if #rows == 0 then
     if opts.role then
-      get_notify().error("no " .. opts.role .. " messages to copy")
+      smelt.notify.error("no " .. opts.role .. " messages to copy", "copy")
     else
-      get_notify().error("no messages to copy")
+      smelt.notify.error("no messages to copy", "copy")
     end
     return
   end
 
   local text = format_messages(rows, opts.headers)
   if not (smelt.clipboard and smelt.clipboard.write) then
-    get_notify().error("clipboard is unavailable")
+    smelt.notify.error("clipboard is unavailable", "copy")
     return
   end
   local ok, write_err = pcall(smelt.clipboard.write, text)
   if not ok then
-    get_notify().error("clipboard write failed: " .. tostring(write_err))
+    smelt.notify.error("clipboard write failed: " .. tostring(write_err), "copy")
     return
   end
 
   local suffix = #rows == 1 and "message" or "messages"
-  get_notify().info("copied " .. tostring(#rows) .. " " .. suffix)
+  smelt.notify.info("copied " .. tostring(#rows) .. " " .. suffix, "copy")
 end
 
 smelt.cmd.register("copy", copy_messages, {

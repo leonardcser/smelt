@@ -8,7 +8,7 @@
 __smelt_internal.picker = __smelt_internal.picker or {}
 
 local function new_picker_lifecycle(picker, opts)
-  local task_id = smelt.task.alloc()
+  local task_id = __smelt_internal.task.alloc()
   local registrations = {}
   local finished = false
   local lifecycle = {}
@@ -61,7 +61,7 @@ local function new_picker_lifecycle(picker, opts)
   end
 
   function lifecycle:wait()
-    return smelt.task.wait(task_id, { interactive = true })
+    return __smelt_internal.task.wait(task_id, { interactive = true })
   end
 
   return lifecycle

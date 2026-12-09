@@ -727,8 +727,7 @@ fn command_timestamp_survives_queueing_and_coroutine_yields() {
         assert!(app.run_lua(&format!(
             r#"
             smelt.cmd.register("delayed", function()
-                _G.command_wait_id = smelt.task.alloc()
-                smelt.task.wait(_G.command_wait_id)
+                smelt.task.external(function(id) _G.command_wait_id = id end)
                 smelt.engine.submit_command("delayed", "expanded body", nil, "delayed")
             end, {{ busy = "{behavior}" }})
         "#
