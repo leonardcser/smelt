@@ -321,7 +321,9 @@ impl LuaLoadPaths {
     }
 
     /// Module overrides in priority order. Only `development_runtime` is trusted
-    /// to receive bundled implementation capabilities.
+    /// to receive bundled implementation capabilities. A project's
+    /// `.smelt/runtime` counts only while the project content is trusted, like
+    /// the rest of `.smelt/`.
     fn module_overlay_roots(&self) -> Vec<PathBuf> {
         let mut roots = Vec::new();
         if let Some(path) = &self.runtime_override {
@@ -331,7 +333,13 @@ impl LuaLoadPaths {
             roots.push(path.clone());
         }
         if let Some(cwd) = &self.project_cwd {
-            roots.push(cwd.join(".smelt").join("runtime"));
+            let trust = crate::trust::TrustStore::new(self.state_root.clone());
+            if matches!(
+                trust.project_trust_state(cwd),
+                crate::trust::TrustState::Trusted { .. }
+            ) {
+                roots.push(cwd.join(".smelt").join("runtime"));
+            }
         }
         roots.push(self.config_dir.join("lua"));
         roots.push(self.data_runtime.clone());
@@ -5876,6 +5884,40 @@ mod tests {
         assert_eq!(shared, "overlay");
         let only_path: String = lua.load("return require('only_path')").eval().unwrap();
         assert_eq!(only_path, "path");
+    }
+
+    #[test]
+    fn project_runtime_overlay_requires_trust() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let project_runtime = project.join(".smelt").join("runtime");
+        std::fs::create_dir_all(project_runtime.join("smelt")).unwrap();
+        std::fs::write(project_runtime.join("smelt/probe.lua"), "return 1\n").unwrap();
+        let paths = LuaLoadPaths {
+            home: tmp.path().join("home"),
+            config_dir: tmp.path().join("config"),
+            state_root: tmp.path().join("state"),
+            cache_root: tmp.path().join("cache"),
+            runtime_override: None,
+            development_runtime: None,
+            project_cwd: Some(project.clone()),
+            data_runtime: tmp.path().join("data-runtime"),
+            init_lua_override: None,
+        };
+
+        assert!(!paths.module_overlay_roots().contains(&project_runtime));
+        assert!(paths.module_search_roots().is_empty());
+
+        crate::trust::TrustStore::new(paths.state_root.clone())
+            .mark_trusted(&project)
+            .unwrap();
+        assert_eq!(
+            paths.module_search_roots(),
+            std::slice::from_ref(&project_runtime)
+        );
+
+        std::fs::write(project_runtime.join("smelt/probe.lua"), "return 2\n").unwrap();
+        assert!(!paths.module_overlay_roots().contains(&project_runtime));
     }
 
     #[test]
