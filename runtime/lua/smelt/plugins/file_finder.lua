@@ -36,6 +36,8 @@ local function previewer(preview, preview_buf)
     key = next_key
     if not path then return notice("(no file selected)") end
     local info = smelt.fs.stat(path)
+    -- `stat` yields inside a task, and a newer selection may have shown since.
+    if key ~= next_key then return end
     if not info or info.kind ~= "file" then return notice("(file unavailable)") end
     local doc, err = smelt.document.file(path, { query = opts.query, regex = opts.regex, line = opts.line })
     if not doc then
