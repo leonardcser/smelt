@@ -1317,7 +1317,14 @@ impl TranscriptDocument {
         };
         self.content
             .projection
-            .copy_range(lua, history, width, theme, range)
+            .copy_range(
+                lua,
+                history,
+                width,
+                theme,
+                range,
+                crate::smelt_edit::BlockMarkdown::default(),
+            )
             .clipboard
     }
 
@@ -5995,6 +6002,7 @@ impl TranscriptDocument {
         width: u16,
         theme: &Theme,
         range: crate::smelt_edit::DocRange,
+        markdown: crate::smelt_edit::BlockMarkdown,
     ) -> Option<crate::smelt_edit::CopyOutput> {
         let row_offset = self.row_offset(width);
         let loaded_rows = self.content.projection.estimated_total_rows(
@@ -6004,9 +6012,9 @@ impl TranscriptDocument {
         );
         let loaded = row_offset..row_offset.saturating_add(loaded_rows);
         if loaded.contains(&range.start.row) && range.end.row < loaded.end {
-            return Some(self.copy_loaded_range(lua, width, theme, range));
+            return Some(self.copy_loaded_range(lua, width, theme, range, markdown));
         }
-        self.copy_across_windows(lua, width, theme, range)
+        self.copy_across_windows(lua, width, theme, range, markdown)
             .map(crate::smelt_edit::CopyOutput::same)
     }
 
@@ -6018,13 +6026,14 @@ impl TranscriptDocument {
         width: u16,
         theme: &Theme,
         range: crate::smelt_edit::DocRange,
+        markdown: crate::smelt_edit::BlockMarkdown,
     ) -> Option<String> {
         let _perf = smelt_perf::perf::begin("transcript:copy_across_windows");
         let original = self.active_range()?;
         self.content.transcript.history.stored_layout()?;
         let start = self.content_position(lua, width, range.start)?;
         let end = self.content_position(lua, width, range.end)?;
-        let copied = self.copy_windows(lua, width, theme, start, end);
+        let copied = self.copy_windows(lua, width, theme, start, end, markdown);
         self.show_records(original);
         copied
     }
@@ -6039,9 +6048,10 @@ impl TranscriptDocument {
         theme: &Theme,
         start: ContentPosition,
         end: ContentPosition,
+        markdown: crate::smelt_edit::BlockMarkdown,
     ) -> Option<String> {
         let total = self.total_count()?;
-        let mut copied = smelt_buffer::copy::CopyRangeAccumulator::new();
+        let mut copied = smelt_buffer::copy::CopyRangeAccumulator::new(markdown);
         let mut from = start;
         loop {
             if !self.show_records_from(from.record) {
@@ -6267,6 +6277,7 @@ impl TranscriptDocument {
         width: u16,
         theme: &Theme,
         range: crate::smelt_edit::DocRange,
+        markdown: crate::smelt_edit::BlockMarkdown,
     ) -> crate::smelt_edit::CopyOutput {
         let row_offset = self.row_offset(width);
         if range.end.row < row_offset || (range.end.row == row_offset && range.end.byte_col == 0) {
@@ -6296,6 +6307,7 @@ impl TranscriptDocument {
             width,
             theme,
             local_range,
+            markdown,
         )
     }
 
@@ -7393,6 +7405,7 @@ mod document_tests {
                     byte_col: 0,
                 },
             },
+            crate::smelt_edit::BlockMarkdown::default(),
         );
         assert!(copy.is_none());
         assert!(document
@@ -7444,6 +7457,7 @@ mod document_tests {
                     byte_col: 0,
                 },
             },
+            crate::smelt_edit::BlockMarkdown::default(),
         );
         assert!(copy.is_none());
         assert!(document

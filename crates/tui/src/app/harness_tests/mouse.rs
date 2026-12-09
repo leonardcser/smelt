@@ -949,3 +949,59 @@ fn transcript_click_wheel_click_is_two_single_clicks() {
         before
     );
 }
+
+fn drafted_email_app(email: &str) -> TestApp {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(70, 30);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: format!("Here is a draft:\n\n{email}\n\nLet me know.").into(),
+    });
+    app.render_silent();
+    app
+}
+
+fn drag_cells(app: &mut TestApp, from: (u16, u16), to: (u16, u16)) -> String {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    app.mouse(MouseEventKind::Down(MouseButton::Left), from);
+    app.mouse(MouseEventKind::Drag(MouseButton::Left), to);
+    app.mouse(MouseEventKind::Up(MouseButton::Left), to);
+    app.clock.advance(std::time::Duration::from_secs(1));
+    app.core_probe()
+        .clipboard
+        .kill_ring
+        .current()
+        .text()
+        .to_owned()
+}
+
+#[test]
+fn quoted_email_copies_without_quote_markers() {
+    let mut app = drafted_email_app("> Hi Sam,\n>\n> Thanks, **see** you.\n>\n> Leo");
+    let (_, first) = app.screen_position("Hi Sam").unwrap();
+    let (_, last) = app.screen_position("Leo").unwrap();
+
+    assert_eq!(
+        drag_cells(&mut app, (0, first - 1), (69, last + 1)),
+        "Hi Sam,\n\nThanks, **see** you.\n\nLeo"
+    );
+    assert_eq!(
+        drag_cells(&mut app, (0, first - 2), (69, last + 2)),
+        "Here is a draft:\n\n> Hi Sam,\n>\n> Thanks, **see** you.\n>\n> Leo\n\nLet me know."
+    );
+}
+
+#[test]
+fn code_block_copies_without_fences_when_drag_spills_into_blank_rows() {
+    let mut app = drafted_email_app("```\nHi Sam,\n\nLeo\n```");
+    let (_, first) = app.screen_position("Hi Sam").unwrap();
+    let (_, last) = app.screen_position("Leo").unwrap();
+
+    assert_eq!(
+        drag_cells(&mut app, (0, first - 1), (0, last + 1)),
+        "Hi Sam,\n\nLeo"
+    );
+    assert_eq!(
+        drag_cells(&mut app, (0, first), (69, last + 2)),
+        "```\nHi Sam,\n\nLeo\n```\n\nLet me know."
+    );
+}

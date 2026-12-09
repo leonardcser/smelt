@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crate::{text, BufId, Buffer, WinId};
 use smelt_buffer::buffer::{CopyOutput, SpanAction};
+use smelt_buffer::copy::BlockMarkdown;
 use smelt_buffer::text::slice;
 use smelt_term::Rect;
 
@@ -47,6 +48,23 @@ pub struct DocMarks {
 pub struct DocRange {
     pub start: DocPosition,
     pub end: DocPosition,
+}
+
+/// Rows a command copies, and when markdown blocks in them copy as markdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowsCopy {
+    pub range: DocRange,
+    pub markdown: BlockMarkdown,
+}
+
+impl RowsCopy {
+    /// `range` copied as a selection is.
+    pub fn selection(range: DocRange) -> Self {
+        Self {
+            range,
+            markdown: BlockMarkdown::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,7 +188,7 @@ pub struct DisplaySnapshot {
 pub trait DisplayDocument {
     fn snapshot(&mut self) -> DisplaySnapshot;
     fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows;
-    fn copy_range(&mut self, range: TextRange) -> Option<CopyOutput>;
+    fn copy_range(&mut self, range: TextRange, markdown: BlockMarkdown) -> Option<CopyOutput>;
 
     /// Where `marks` are now. A document that measures rows as it loads
     /// them moves its content to other rows; it keeps each mark on the
@@ -742,7 +760,7 @@ impl DisplayDocument for StaticRowsDocument {
         }
     }
 
-    fn copy_range(&mut self, range: TextRange) -> Option<CopyOutput> {
+    fn copy_range(&mut self, range: TextRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
         let range = range.rows()?;
         let start_row = range.start.row.min(range.end.row);
         let end_row = range.start.row.max(range.end.row);
@@ -822,7 +840,7 @@ impl DisplayDocument for RowSourceDocument<'_> {
         self.source.search_text(rows, visit)
     }
 
-    fn copy_range(&mut self, range: TextRange) -> Option<CopyOutput> {
+    fn copy_range(&mut self, range: TextRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
         let range = range.rows()?;
         if (range.start.row, range.start.byte_col) >= (range.end.row, range.end.byte_col) {
             return None;
@@ -905,7 +923,7 @@ impl DisplayDocument for BufferDocument<'_> {
         DisplayRows { rows }
     }
 
-    fn copy_range(&mut self, range: TextRange) -> Option<CopyOutput> {
+    fn copy_range(&mut self, range: TextRange, _markdown: BlockMarkdown) -> Option<CopyOutput> {
         match range {
             TextRange::Bytes(range) => Some(self.buf.copy_range(range)),
             TextRange::Rows(range) => copy_buffer_doc_range(self.buf, range),
@@ -1203,16 +1221,19 @@ mod tests {
         assert_eq!(doc.materialize(1..2).text_rows(), vec!["beta"]);
 
         let copied = doc
-            .copy_range(TextRange::Rows(DocRange {
-                start: DocPosition {
-                    row: 0,
-                    byte_col: 1,
-                },
-                end: DocPosition {
-                    row: 1,
-                    byte_col: 2,
-                },
-            }))
+            .copy_range(
+                TextRange::Rows(DocRange {
+                    start: DocPosition {
+                        row: 0,
+                        byte_col: 1,
+                    },
+                    end: DocPosition {
+                        row: 1,
+                        byte_col: 2,
+                    },
+                }),
+                BlockMarkdown::default(),
+            )
             .expect("copy range");
         assert_eq!(copied.kill_ring.text(), "lpha\nbe");
     }
@@ -1224,16 +1245,19 @@ mod tests {
         let mut doc = BufferDocument::new(&buf);
 
         let copied = doc
-            .copy_range(TextRange::Rows(DocRange {
-                start: DocPosition {
-                    row: 0,
-                    byte_col: 1,
-                },
-                end: DocPosition {
-                    row: 2,
-                    byte_col: 2,
-                },
-            }))
+            .copy_range(
+                TextRange::Rows(DocRange {
+                    start: DocPosition {
+                        row: 0,
+                        byte_col: 1,
+                    },
+                    end: DocPosition {
+                        row: 2,
+                        byte_col: 2,
+                    },
+                }),
+                BlockMarkdown::default(),
+            )
             .expect("copy range");
         assert_eq!(copied.kill_ring.text(), "lpha\nbeta\nga");
     }
@@ -1243,16 +1267,19 @@ mod tests {
         let grapheme = "e\u{301}";
         let mut doc = StaticRowsDocument::from_text_rows(vec![format!("{grapheme}x")]);
         let copied = doc
-            .copy_range(TextRange::Rows(DocRange {
-                start: DocPosition {
-                    row: 0,
-                    byte_col: 1,
-                },
-                end: DocPosition {
-                    row: 0,
-                    byte_col: grapheme.len(),
-                },
-            }))
+            .copy_range(
+                TextRange::Rows(DocRange {
+                    start: DocPosition {
+                        row: 0,
+                        byte_col: 1,
+                    },
+                    end: DocPosition {
+                        row: 0,
+                        byte_col: grapheme.len(),
+                    },
+                }),
+                BlockMarkdown::default(),
+            )
             .expect("copy range");
 
         assert_eq!(copied.kill_ring.text(), grapheme);
@@ -1282,7 +1309,11 @@ mod tests {
                 }
             }
 
-            fn copy_range(&mut self, _range: TextRange) -> Option<CopyOutput> {
+            fn copy_range(
+                &mut self,
+                _range: TextRange,
+                _markdown: BlockMarkdown,
+            ) -> Option<CopyOutput> {
                 None
             }
         }
@@ -1347,7 +1378,11 @@ mod tests {
                 }
             }
 
-            fn copy_range(&mut self, _range: TextRange) -> Option<CopyOutput> {
+            fn copy_range(
+                &mut self,
+                _range: TextRange,
+                _markdown: BlockMarkdown,
+            ) -> Option<CopyOutput> {
                 None
             }
 

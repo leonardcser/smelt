@@ -3384,16 +3384,19 @@ fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
         );
         assert!(demands.values().any(|viewport| viewport.width == width));
         let copy = BufferDisplayDocument::new(&mut app.tui.ui, win)
-            .copy_range(TextRange::Rows(DocRange {
-                start: DocPosition {
-                    row: 0,
-                    byte_col: 0,
-                },
-                end: DocPosition {
-                    row: 700,
-                    byte_col: 0,
-                },
-            }))
+            .copy_range(
+                TextRange::Rows(DocRange {
+                    start: DocPosition {
+                        row: 0,
+                        byte_col: 0,
+                    },
+                    end: DocPosition {
+                        row: 700,
+                        byte_col: 0,
+                    },
+                }),
+                crate::smelt_edit::BlockMarkdown::default(),
+            )
             .unwrap();
         assert_eq!(
             copy.kill_ring.text(),

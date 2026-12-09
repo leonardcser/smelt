@@ -9,9 +9,9 @@ use crate::app::transcript_scroll_trace::{
 };
 use crate::app::TuiApp;
 use crate::smelt_edit::{
-    BufferDisplayDocument, CopyOutput, DisplayDocument, DisplayRows, DocPosition, DocRange,
-    DocumentCommand, DocumentHandle, DocumentViewExecutor, MaterializedRows, RowIndex, SpanAction,
-    Status, TextRange, WinId,
+    BufferDisplayDocument, CopyOutput, DisplayDocument, DisplayRows, DocPosition, DocumentCommand,
+    DocumentHandle, DocumentViewExecutor, MaterializedRows, RowIndex, RowsCopy, SpanAction, Status,
+    TextRange, WinId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,10 +231,10 @@ impl TuiApp {
 
     /// The text of `range` in `win`. Warns when the document cannot copy it
     /// now, rather than copying part of it.
-    pub(crate) fn copy_document_rows(&mut self, win: WinId, range: DocRange) -> Option<CopyOutput> {
+    pub(crate) fn copy_document_rows(&mut self, win: WinId, copy: RowsCopy) -> Option<CopyOutput> {
         let copy = self
             .with_display_document_for_win(win, |document| {
-                document.copy_range(TextRange::Rows(range))
+                document.copy_range(TextRange::Rows(copy.range), copy.markdown)
             })
             .flatten();
         if copy.is_none() {
@@ -432,7 +432,8 @@ impl TuiApp {
             };
             (status, range, state_after, vim_mode_after)
         };
-        let copy = copied.and_then(|range| self.copy_document_rows(win, range));
+        let copy =
+            copied.and_then(|range| self.copy_document_rows(win, RowsCopy::selection(range)));
 
         let viewport_rows = viewport.rect.height;
         if let (Some(win_ref), Some(buf_ref)) = self.ui.win_and_buf_mut(win, buf) {
@@ -494,7 +495,7 @@ impl TuiApp {
         command: DocumentCommand,
         viewport_rows: u16,
         now: std::time::Instant,
-    ) -> Option<DocRange> {
+    ) -> Option<RowsCopy> {
         let (
             buf,
             mut state,

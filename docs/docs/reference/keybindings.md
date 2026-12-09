@@ -111,6 +111,10 @@ Drag with the mouse in the prompt or transcript to select text. Releasing the
 drag copies the selection to the clipboard. While dragging the status bar shows
 a temporary `VISUAL` indicator.
 
+A code block, block quote or heading copied on its own copies its text, without
+its fences, `>` or `#`. Selected together with the text around it, it copies as
+Markdown. Blank rows at the edges of a selection are left out.
+
 Double-click selects a word in normal text or a table cell in rendered Markdown
 tables. Triple-click selects a line in normal text or the whole rendered table
 block when the click lands inside a table.

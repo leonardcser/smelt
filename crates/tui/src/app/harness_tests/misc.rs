@@ -4037,7 +4037,7 @@ fn assert_visible_word_direct_copy_round_trip(app: &mut TestApp, target: &Visibl
         .tui
         .copy_document_rows(
             crate::app::TRANSCRIPT_WIN,
-            crate::smelt_edit::DocRange {
+            crate::smelt_edit::RowsCopy::selection(crate::smelt_edit::DocRange {
                 start: crate::smelt_edit::DocPosition {
                     row: target.abs_row,
                     byte_col: target.byte_col,
@@ -4046,7 +4046,7 @@ fn assert_visible_word_direct_copy_round_trip(app: &mut TestApp, target: &Visibl
                     row: target.abs_row,
                     byte_col: target.byte_col + target.text.len(),
                 },
-            },
+            }),
         )
         .map(|out| out.kill_ring.text().to_string())
         .unwrap_or_default();

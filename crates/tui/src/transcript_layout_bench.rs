@@ -409,7 +409,7 @@ fn find_selectable_copy_range(
         );
         if let Some(range) = selectable_copy_range_from_rows(row, &rows, total_rows) {
             if !projection
-                .copy_range(lua, history, width, theme, range)
+                .copy_range(lua, history, width, theme, range, BlockMarkdown::default())
                 .kill_ring
                 .is_empty()
             {
@@ -429,7 +429,7 @@ fn find_selectable_copy_range(
         );
         if let Some(range) = selectable_copy_range_from_rows(row, &rows, total_rows) {
             if !projection
-                .copy_range(lua, history, width, theme, range)
+                .copy_range(lua, history, width, theme, range, BlockMarkdown::default())
                 .kill_ring
                 .is_empty()
             {
@@ -884,7 +884,14 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
     .expect("benchmark transcript should contain selectable display text");
     copy_probe.reset_counters();
     let copy_start = std::time::Instant::now();
-    let copied = copy_probe.copy_range(&lua, &mut transcript.history, 72, &theme, copy_range);
+    let copied = copy_probe.copy_range(
+        &lua,
+        &mut transcript.history,
+        72,
+        &theme,
+        copy_range,
+        BlockMarkdown::default(),
+    );
     let copy_ms = elapsed_ms(copy_start.elapsed());
     let copy_counters = copy_probe.counters();
 

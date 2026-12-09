@@ -1061,7 +1061,10 @@ fn measure_transcript_copy_operation(
     let start = std::time::Instant::now();
     let out = app
         .tui
-        .copy_document_rows(crate::app::TRANSCRIPT_WIN, range)
+        .copy_document_rows(
+            crate::app::TRANSCRIPT_WIN,
+            crate::smelt_edit::RowsCopy::selection(range),
+        )
         .expect("copy transcript rows");
     let ms = elapsed_ms(start.elapsed());
     assert!(!out.clipboard.is_empty());

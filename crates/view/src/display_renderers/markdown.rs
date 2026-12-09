@@ -2526,7 +2526,7 @@ impl TextFlowSink for RenderSourceSink<'_, '_, '_> {
     fn emit_line(&mut self, _index: usize, line: &str, state: &mut FlowState) {
         let spans =
             fallback_markdown_line_spans(line, self.kind, self.ctx.dim, self.ctx.inline_options);
-        render_markdown_line(self.out, line, &spans, self.ctx, state);
+        render_markdown_line(self.out, line, None, &spans, self.ctx, state);
     }
 
     fn done(&self, state: &FlowState) -> bool {
@@ -2555,8 +2555,22 @@ impl TextFlowSink for RenderIrSink<'_, '_, '_, '_> {
     }
 
     fn emit_line(&mut self, index: usize, line: &str, state: &mut FlowState) {
-        let spans = markdown_line_spans(line, &self.lines[index].spans, self.kind, self.ctx.dim);
-        render_markdown_line(self.out, line, &spans, self.ctx, state);
+        let ir_spans = &self.lines[index].spans;
+        let spans = markdown_line_spans(line, ir_spans, self.kind, self.ctx.dim);
+        // A line led by quote or heading markers copies without them, and
+        // copies its markdown only alongside text outside it.
+        let markers = ir_spans
+            .first()
+            .filter(|span| !span.meta.selectable)
+            .map(|span| span.text.len());
+        match markers {
+            Some(markers) => {
+                let trimmed = smelt_buffer::text::trim_start_whitespace(line);
+                let body = smelt_buffer::text::slice(trimmed, markers..trimmed.len());
+                render_markdown_line(self.out, body, Some(line), &spans, self.ctx, state);
+            }
+            None => render_markdown_line(self.out, line, None, &spans, self.ctx, state),
+        }
     }
 
     fn done(&self, state: &FlowState) -> bool {
@@ -2564,9 +2578,13 @@ impl TextFlowSink for RenderIrSink<'_, '_, '_, '_> {
     }
 }
 
+/// Renders one markdown line. `source` is what copying the whole line yields,
+/// and `markdown`, when set, what it yields within a copy that reaches past
+/// the line's block.
 fn render_markdown_line(
     out: &mut LineBuilder,
-    line: &str,
+    source: &str,
+    markdown: Option<&str>,
     spans: &[InlineSpan],
     ctx: &RenderTextCtx<'_>,
     state: &mut RenderState,
@@ -2574,7 +2592,10 @@ fn render_markdown_line(
     let wrapped = wrap_markdown_spans(spans, ctx.max_cols, ctx.inline_options);
     for segment in wrapped_segments(out, &wrapped) {
         if should_emit(ctx.clip, state.rows) {
-            segment.emit_with_source(out, line, |out, row_spans, _| {
+            segment.emit_with_source(out, source, |out, row_spans, kind| {
+                if let Some(markdown) = markdown.filter(|_| !kind.is_continuation()) {
+                    out.set_external_source_text(markdown);
+                }
                 if let Some(b) = ctx.bctx {
                     b.print_left(out);
                     emit_inline_spans(out, row_spans);

@@ -5,8 +5,11 @@ use super::pointer::{PointerDrag, PointerView};
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
-use crate::row::{DisplayDocument, DisplayRow, DisplayRows, DocMarks, RowBreak, TextRange};
+use crate::row::{
+    DisplayDocument, DisplayRow, DisplayRows, DocMarks, RowBreak, RowsCopy, TextRange,
+};
 use crate::text_objects::{select_object, TextObjectKind, TextObjectSpec, VisualArea};
+use smelt_buffer::copy::BlockMarkdown;
 use smelt_buffer::kill_ring::YANK_FLASH_DURATION;
 use std::ops::Range;
 use std::time::Instant;
@@ -140,7 +143,7 @@ pub enum DocumentKeyResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentCopy {
     Bytes(Range<usize>),
-    Rows(DocRange),
+    Rows(RowsCopy),
 }
 
 pub(super) fn document_row_string<D: DisplayDocument + ?Sized>(
@@ -197,7 +200,11 @@ impl DisplayDocument for MaterializedBufferDocument<'_> {
         DisplayRows { rows }
     }
 
-    fn copy_range(&mut self, _range: TextRange) -> Option<crate::CopyOutput> {
+    fn copy_range(
+        &mut self,
+        _range: TextRange,
+        _markdown: BlockMarkdown,
+    ) -> Option<crate::CopyOutput> {
         None
     }
 }
@@ -1156,7 +1163,7 @@ impl Window {
         command: DocumentCommand,
         viewport_rows: u16,
         now: Instant,
-    ) -> Option<DocRange> {
+    ) -> Option<RowsCopy> {
         if !self.document_view_state_ref().active {
             return None;
         }
@@ -1223,7 +1230,7 @@ impl DocumentViewExecutor {
         viewport_cols: u16,
         scroll: ScrollPolicy,
         now: Instant,
-    ) -> Option<DocRange> {
+    ) -> Option<RowsCopy> {
         state.set_marks(document.keep_marks(state.marks()));
         let copy = Self::execute_command(
             state,
@@ -1253,7 +1260,7 @@ impl DocumentViewExecutor {
         viewport_cols: u16,
         scroll: ScrollPolicy,
         now: Instant,
-    ) -> Option<DocRange> {
+    ) -> Option<RowsCopy> {
         if !state.active {
             return None;
         }
@@ -1277,6 +1284,7 @@ impl DocumentViewExecutor {
         let mut next = current;
         let mut sets_preferred_cell = false;
         let mut copy = None;
+        let mut markdown = BlockMarkdown::default();
         match command {
             DocumentCommand::MoveRows(delta) => {
                 let row = add_signed_row(current.row, delta).min(total_rows.saturating_sub(1));
@@ -1463,6 +1471,9 @@ impl DocumentViewExecutor {
                         )
                     };
                     copy = Some(range);
+                    if object.spec.kind == TextObjectKind::CodeBlock && !object.spec.inner {
+                        markdown = BlockMarkdown::Always;
+                    }
                     state.yank_flash = Some(RowYankFlash {
                         range,
                         until: now + YANK_FLASH_DURATION,
@@ -1542,7 +1553,7 @@ impl DocumentViewExecutor {
         ) {
             *scroll_top = scroll_to_show(*scroll_top, next.row, viewport_rows);
         }
-        copy
+        copy.map(|range| RowsCopy { range, markdown })
     }
 
     /// The document position under `event`.
@@ -2059,8 +2070,12 @@ mod tests {
             self.rows.materialize(range)
         }
 
-        fn copy_range(&mut self, range: TextRange) -> Option<crate::CopyOutput> {
-            self.rows.copy_range(range)
+        fn copy_range(
+            &mut self,
+            range: TextRange,
+            markdown: BlockMarkdown,
+        ) -> Option<crate::CopyOutput> {
+            self.rows.copy_range(range, markdown)
         }
 
         fn block_landing(
@@ -2178,7 +2193,7 @@ mod tests {
         state: &mut DocumentViewState,
         command: DocumentCommand,
         viewport_rows: u16,
-    ) -> Option<DocRange> {
+    ) -> Option<RowsCopy> {
         let mut mode = VimMode::Normal;
         let mut scroll_top = 0;
         let mut scroll_left = 0;
@@ -2655,14 +2670,14 @@ mod tests {
         let range = execute(&mut doc, &mut state, DocumentCommand::YankSelection, 3)
             .expect("characterwise range");
         assert_eq!(
-            range.start,
+            range.range.start,
             DocPosition {
                 row: 0,
                 byte_col: 0
             }
         );
         assert_eq!(
-            range.end,
+            range.range.end,
             DocPosition {
                 row: 0,
                 byte_col: 3
@@ -2688,14 +2703,14 @@ mod tests {
         )
         .expect("linewise range");
         assert_eq!(
-            range.start,
+            range.range.start,
             DocPosition {
                 row: 0,
                 byte_col: 0
             }
         );
         assert_eq!(
-            range.end,
+            range.range.end,
             DocPosition {
                 row: 3,
                 byte_col: 0
@@ -2732,8 +2747,9 @@ mod tests {
             6,
         )
         .expect("inner range");
+        assert_eq!(inner.markdown, BlockMarkdown::AlongsideText);
         assert_eq!(
-            (inner.start, inner.end),
+            (inner.range.start, inner.range.end),
             (
                 DocPosition {
                     row: 1,
@@ -2757,8 +2773,9 @@ mod tests {
             6,
         )
         .expect("around range");
+        assert_eq!(around.markdown, BlockMarkdown::Always);
         assert_eq!(
-            (around.start, around.end),
+            (around.range.start, around.range.end),
             (
                 DocPosition {
                     row: 1,
@@ -2785,7 +2802,8 @@ mod tests {
             DocumentCommand::YankTextObject(DocumentTextObject::new(true, 'c').unwrap()),
             6,
         )
-        .expect("next block");
+        .expect("next block")
+        .range;
         let other = DocPosition {
             row: 5,
             byte_col: 0,
@@ -2845,7 +2863,7 @@ mod tests {
         )
         .expect("enclosing braces");
         assert_eq!(
-            (range.start, range.end),
+            (range.range.start, range.range.end),
             (
                 DocPosition {
                     row: 0,

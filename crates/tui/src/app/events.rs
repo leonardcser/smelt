@@ -1708,8 +1708,8 @@ impl TuiApp {
         now: std::time::Instant,
     ) {
         match copied {
-            Some(crate::smelt_edit::DocumentCopy::Rows(range)) => {
-                if let Some(out) = self.copy_document_rows(win_id, range) {
+            Some(crate::smelt_edit::DocumentCopy::Rows(copy)) => {
+                if let Some(out) = self.copy_document_rows(win_id, copy) {
                     self.yank_to_register(out, register);
                 }
             }
@@ -1911,8 +1911,8 @@ impl TuiApp {
                 }
                 let copied =
                     self.execute_document_view_command_for_win(win_id, command, viewport_rows, now);
-                if let Some(range) = copied {
-                    if let Some(out) = self.copy_document_rows(win_id, range) {
+                if let Some(copy) = copied {
+                    if let Some(out) = self.copy_document_rows(win_id, copy) {
                         self.yank_to_clipboard(out);
                     }
                 }

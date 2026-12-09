@@ -9,7 +9,7 @@ use crate::transcript_scene::{
 #[cfg(test)]
 use smelt_buffer::buffer::{LineDecoration, Span};
 use smelt_buffer::buffer::{RenderedBufferRebuild, RenderedRowMetadata};
-use smelt_buffer::copy::{copy_byte_range, CopyRangeAccumulator, CopyRow};
+use smelt_buffer::copy::{copy_byte_range, BlockMarkdown, CopyRangeAccumulator, CopyRow};
 use smelt_edit::Theme;
 use smelt_edit::{
     add_signed_row, clamp_scroll, row_to_usize, BufCreateOpts, BufId, Buffer, CopyOutput,
@@ -4206,8 +4206,9 @@ impl TranscriptProjection {
         width: u16,
         theme: &Theme,
         range: DocRange,
+        markdown: BlockMarkdown,
     ) -> CopyOutput {
-        let mut copied = CopyRangeAccumulator::new();
+        let mut copied = CopyRangeAccumulator::new(markdown);
         self.copy_rows_into(lua, history, width, theme, range, &mut copied);
         CopyOutput::same(copied.finish())
     }
@@ -4455,7 +4456,7 @@ pub mod tests {
             let text = format!("a{grapheme}b");
             let inside = 1 + grapheme.chars().next().unwrap().len_utf8();
 
-            let mut head = CopyRangeAccumulator::new();
+            let mut head = CopyRangeAccumulator::new(BlockMarkdown::default());
             append_copy_chunk(
                 &mut head,
                 materialized(text.clone()),
@@ -4473,7 +4474,7 @@ pub mod tests {
             );
             assert_eq!(head.finish(), "a", "{grapheme:?}");
 
-            let mut tail = CopyRangeAccumulator::new();
+            let mut tail = CopyRangeAccumulator::new(BlockMarkdown::default());
             append_copy_chunk(
                 &mut tail,
                 materialized(text.clone()),
@@ -4880,6 +4881,7 @@ pub mod tests {
                     byte_col: usize::MAX,
                 },
             },
+            BlockMarkdown::default(),
         );
 
         let counters = projection.counters();
@@ -4919,6 +4921,7 @@ pub mod tests {
                     byte_col: usize::MAX,
                 },
             },
+            BlockMarkdown::default(),
         );
 
         let counters = projection.counters();
@@ -7167,6 +7170,7 @@ pub mod tests {
                     byte_col: "alpha ’ beta".len(),
                 },
             },
+            BlockMarkdown::default(),
         );
 
         assert_eq!(copied.clipboard, "beta");
@@ -7204,6 +7208,7 @@ pub mod tests {
                     byte_col: "line 75".len(),
                 },
             },
+            BlockMarkdown::default(),
         );
 
         assert_eq!(copied.clipboard, "line 75");
@@ -7246,6 +7251,7 @@ pub mod tests {
                     byte_col: "line 179".len(),
                 },
             },
+            BlockMarkdown::default(),
         );
 
         let expected = (0..180)

@@ -4498,7 +4498,7 @@ mod tests {
         let text = buf.text();
         assert_eq!(
             smelt_buffer::copy::copy_byte_range(&buf, 0, text.len()),
-            "\nabcdef\n"
+            "abcdef"
         );
     }
 

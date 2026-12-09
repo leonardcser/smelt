@@ -5390,7 +5390,8 @@ mod tests {
         w.execute_document_view_command(&buf, DocumentCommand::goto_row(55), 10, now);
         let range = w
             .execute_document_view_command(&buf, DocumentCommand::YankSelection, 10, now)
-            .unwrap();
+            .unwrap()
+            .range;
 
         assert_eq!(range.start.row, 45);
         assert_eq!(range.end.row, 55);
@@ -5590,7 +5591,8 @@ mod tests {
         w.execute_document_view_command(&buf, DocumentCommand::goto_row(47), 10, now);
         let range = w
             .execute_document_view_command(&buf, DocumentCommand::YankSelectionLinewise, 10, now)
-            .unwrap();
+            .unwrap()
+            .range;
 
         assert_eq!(
             range,

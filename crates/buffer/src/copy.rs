@@ -8,12 +8,15 @@
 //!   `source_text` stands for the whole line once every row of it is covered.
 //!   A line covered in part copies the cells it covers instead.
 //! - A *block* is a run of lines with `external_source_text`: a fenced code
-//!   block. A selection that covers all of it and reaches past it copies the
-//!   external text, the fenced markdown, so code keeps its fence only when it
-//!   is copied whole along with what surrounds it.
+//!   block, a block quote, a heading. A selection that covers all of it and
+//!   copies text outside it too copies the external text, the block's
+//!   markdown, so code keeps its fence and a quote its `>` only when copied
+//!   whole along with the text around them. Blank rows around a block don't
+//!   count as text outside it.
 //!
-//! Lines are joined by newlines. Inside a line covered in part, a row joins
-//! the one above it with a newline unless it is `soft_wrapped`.
+//! Lines are joined by newlines, and empty lines at either end of the copy
+//! are dropped. Inside a line covered in part, a row joins the one above it
+//! with a newline unless it is `soft_wrapped`.
 
 use crate::buffer::{Buffer, LineDecoration, Span};
 use crate::{cell_width, text};
@@ -25,45 +28,58 @@ pub struct CopyRow<'a> {
     pub decoration: &'a LineDecoration,
 }
 
+/// When a copy that covers a markdown block whole yields the block's
+/// markdown rather than its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockMarkdown {
+    /// When the copy also holds text outside the block.
+    #[default]
+    AlongsideText,
+    /// Always, as when yanking around a code block.
+    Always,
+}
+
 /// Builds the copy of a selection fed to it one row at a time, top to bottom.
 /// Rows may come from several passes, so a selection longer than one loaded
 /// window can be copied window by window.
 #[derive(Default)]
 pub struct CopyRangeAccumulator {
+    markdown: BlockMarkdown,
     out: String,
-    /// Lines written to `out`, so the next one knows to open with a newline.
+    /// Lines with text written to `out`.
     lines_written: usize,
-    /// Rows pushed so far, including rows dropped from the copy.
-    rows_pushed: usize,
+    /// Empty lines held back until a line with text follows them.
+    blank_lines: usize,
     /// The line collecting rows.
     line: Option<CopyLine>,
-    /// The fenced block collecting lines.
-    block: Vec<CopyLine>,
+    /// The markdown block collecting lines, held until the selection shows
+    /// whether it copies text past the block.
+    block: Option<CopyBlock>,
 }
 
 impl CopyRangeAccumulator {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(markdown: BlockMarkdown) -> Self {
+        Self {
+            markdown,
+            ..Self::default()
+        }
     }
 
     /// Adds `copy_row`, selected from cell `cell_start` up to `cell_end`.
     pub fn push_row(&mut self, copy_row: CopyRow<'_>, cell_start: usize, cell_end: usize) {
         let row = CoveredRow::new(copy_row, cell_start, cell_end);
-        let index = self.rows_pushed;
-        self.rows_pushed += 1;
         if row.decorative() {
             self.finish_line();
-            self.flush_block(true);
+            if let Some(block) = &mut self.block {
+                block.closed = true;
+            }
             return;
         }
         match self.line.as_mut() {
             Some(line) if row.continues_line() => line.rows.push(row),
             _ => {
                 self.finish_line();
-                self.line = Some(CopyLine {
-                    first_row: index,
-                    rows: vec![row],
-                });
+                self.line = Some(CopyLine { rows: vec![row] });
             }
         }
     }
@@ -79,45 +95,90 @@ impl CopyRangeAccumulator {
             return;
         };
         if line.external_source().is_some() {
-            self.block.push(line);
+            match &mut self.block {
+                Some(block) if !block.closed => block.lines.push(line),
+                _ => {
+                    self.flush_block(true);
+                    self.block = Some(CopyBlock {
+                        lines: vec![line],
+                        preceded: self.lines_written > 0,
+                        closed: false,
+                        blank_lines: 0,
+                    });
+                }
+            }
             return;
         }
-        self.flush_block(true);
         let text = line.text();
-        self.write_line(&text);
+        match &mut self.block {
+            Some(block) if text.is_empty() => {
+                block.closed = true;
+                block.blank_lines += 1;
+            }
+            _ => {
+                if !text.is_empty() {
+                    self.flush_block(true);
+                }
+                self.write_line(&text);
+            }
+        }
     }
 
-    /// Writes the collected block. `followed` is whether the selection goes
-    /// on past it.
+    /// Writes the held block. `followed` is whether the selection copies
+    /// text after it.
     fn flush_block(&mut self, followed: bool) {
-        if self.block.is_empty() {
+        let Some(block) = self.block.take() else {
             return;
-        }
-        let block = std::mem::take(&mut self.block);
-        let reaches_past = followed || block[0].first_row > 0;
-        let whole = block.iter().all(CopyLine::covered);
-        for line in &block {
+        };
+        let beside_text = followed || block.preceded;
+        let markdown = (beside_text || self.markdown == BlockMarkdown::Always)
+            && block.lines.iter().all(CopyLine::covered);
+        for line in &block.lines {
             let text = match line.external_source() {
-                Some(external) if reaches_past && whole => external.to_owned(),
+                Some(external) if markdown => external.to_owned(),
                 _ => line.text(),
             };
             self.write_line(&text);
         }
+        for _ in 0..block.blank_lines {
+            self.write_line("");
+        }
     }
 
+    /// Writes `text` as the next line. Empty lines show only between lines
+    /// with text, so a selection that spills into blank rows copies none.
     fn write_line(&mut self, text: &str) {
-        if self.lines_written > 0 {
-            self.out.push('\n');
+        if text.is_empty() {
+            if self.lines_written > 0 {
+                self.blank_lines += 1;
+            }
+            return;
         }
+        if self.lines_written > 0 {
+            for _ in 0..=self.blank_lines {
+                self.out.push('\n');
+            }
+        }
+        self.blank_lines = 0;
         self.out.push_str(text);
         self.lines_written += 1;
     }
 }
 
+/// A run of lines that copy as markdown when the selection covers them all
+/// and copies text outside them too: a fenced code block, a block quote.
+struct CopyBlock {
+    lines: Vec<CopyLine>,
+    /// Whether the selection copies text before the block.
+    preceded: bool,
+    /// Whether a line outside the block has ended it.
+    closed: bool,
+    /// Empty lines between the block and whatever comes next.
+    blank_lines: usize,
+}
+
 /// A row and the rows joined to it.
 struct CopyLine {
-    /// How many rows the selection reached before this line.
-    first_row: usize,
     rows: Vec<CoveredRow>,
 }
 
@@ -280,7 +341,7 @@ pub fn copy_byte_range(buf: &Buffer, start: usize, end: usize) -> String {
     let (end_row, end_cell) = byte_to_row_cell(lines, end);
     let end_row = end_row.min(lines.len().saturating_sub(1));
 
-    let mut out = CopyRangeAccumulator::new();
+    let mut out = CopyRangeAccumulator::new(BlockMarkdown::default());
     for (row, line) in lines.iter().enumerate().take(end_row + 1).skip(start_row) {
         let width = text::byte_to_cell(line, line.len());
         let cell_start = if row == start_row { start_cell } else { 0 };
@@ -632,7 +693,7 @@ mod tests {
             },
         );
 
-        let mut out = CopyRangeAccumulator::new();
+        let mut out = CopyRangeAccumulator::new(BlockMarkdown::default());
         for row in 0..3 {
             let line = buf.get_line(row).expect("line");
             let highlights = buf.highlights_at(row);

@@ -928,7 +928,8 @@ impl TuiApp {
                         .handle_row_mouse(buf?, me, click_count, now);
                 range?
             };
-            let out = self.copy_document_rows(win_id, range)?;
+            let out =
+                self.copy_document_rows(win_id, crate::smelt_edit::RowsCopy::selection(range))?;
             return if out.clipboard.is_empty() && out.kill_ring.is_empty() {
                 None
             } else {

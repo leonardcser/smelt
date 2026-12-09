@@ -1218,17 +1218,24 @@ fn structural_prefix_spans<'a>(
         .min()
         .unwrap_or(line_range.end);
     let prefix = smelt_buffer::text::slice(source, prefix_start..prefix_end);
-    if prefix.is_empty() {
-        Vec::new()
-    } else {
-        vec![InlineSpan {
-            text: prefix.to_string(),
-            style: InlineStyle::default(),
-            meta: Default::default(),
-            break_policy: BreakPolicy::Normal,
-            math: None,
-        }]
-    }
+    // Quote and heading markers show but stay out of a copy; whatever else
+    // leads the line, such as a quoted list marker, copies with its text.
+    let rest = prefix.trim_start_matches(|c: char| matches!(c, '>' | '#') || c.is_whitespace());
+    let markers = smelt_buffer::text::slice(prefix, 0..prefix.len() - rest.len());
+    [
+        (markers, smelt_buffer::buffer::SpanMeta::unselectable()),
+        (rest, smelt_buffer::buffer::SpanMeta::default()),
+    ]
+    .into_iter()
+    .filter(|(text, _)| !text.is_empty())
+    .map(|(text, meta)| InlineSpan {
+        text: text.to_string(),
+        style: InlineStyle::default(),
+        meta,
+        break_policy: BreakPolicy::Normal,
+        math: None,
+    })
+    .collect()
 }
 
 fn structural_prefix_end(event: &Event<'_>) -> bool {

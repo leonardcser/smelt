@@ -210,8 +210,9 @@ mod tests {
         buf.set_source("# Heading\n\nbody text".into());
         buf.ensure_rendered_at(40);
         assert!(buf.line_count() >= 2);
+        assert_eq!(buf.decoration_at(0).source_text.as_deref(), Some("Heading"));
         assert_eq!(
-            buf.decoration_at(0).source_text.as_deref(),
+            buf.decoration_at(0).external_source_text.as_deref(),
             Some("# Heading")
         );
     }

@@ -91,9 +91,10 @@ pub use row::{
     add_signed_row, display_row_matches, doc_range_for_match, row_match_is_selectable,
     row_to_usize, BufferDocument, DisplayAction, DisplayDocument, DisplayRow, DisplayRows,
     DisplaySnapshot, DocMarks, DocPosition, DocRange, DocumentHandle, MaterializeRequest,
-    MaterializedRows, PreparedWindowRequest, RowBreak, RowIndex, SearchPattern, StaticRowsDocument,
-    TextRange,
+    MaterializedRows, PreparedWindowRequest, RowBreak, RowIndex, RowsCopy, SearchPattern,
+    StaticRowsDocument, TextRange,
 };
+pub use smelt_buffer::copy::BlockMarkdown;
 pub use vim::VimMode;
 pub use window::{
     clamp_scroll, materialized_row_range, scroll_to_show, tail_scroll_top, BlockMotion,
@@ -4123,9 +4124,9 @@ impl DisplayDocument for BufferDisplayDocument<'_> {
             .unwrap_or_else(DisplayRows::empty)
     }
 
-    fn copy_range(&mut self, range: TextRange) -> Option<CopyOutput> {
+    fn copy_range(&mut self, range: TextRange, markdown: BlockMarkdown) -> Option<CopyOutput> {
         if let Some(mut document) = self.native() {
-            return document.copy_range(range);
+            return document.copy_range(range, markdown);
         }
         let range = match range {
             TextRange::Rows(range) => range,
