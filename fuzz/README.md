@@ -121,9 +121,9 @@ Use `-name=value` syntax. Put wrapper options such as `--fork`, `--sanitizer`,
 and `--build-timeout` before the trailing libFuzzer flags; an explicit `--` separator
 is optional. Unknown flags and malformed values are errors.
 Corpus preflight (at least 30 minutes) and optional minimization (at least five)
-each have a watchdog that grows with the corpus: 2 seconds per input for byte
-targets and 6 for JSON scenario targets, which build a whole app per input. The
-campaign itself runs until failure or cancellation.
+each have a watchdog that grows with the corpus: 6 seconds per input for targets
+that drive a whole app per input and 2 for the rest. The campaign itself runs
+until failure or cancellation.
 
 `--cmin` copies and preflights a snapshot, then runs libFuzzer merge directly.
 Every selected input is published before redundant snapshot inputs are removed.

@@ -258,21 +258,19 @@ pub(super) enum TargetKind {
     Bytes,
 }
 
-impl TargetKind {
-    /// Average time one input may take when a corpus replays. Structured
-    /// scenarios build a whole app per input, so they get more.
-    pub(super) fn replay_per_input(self) -> Duration {
-        match self {
-            TargetKind::Json => Duration::from_secs(6),
-            TargetKind::Bytes => Duration::from_secs(2),
-        }
-    }
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct FuzzTarget {
     pub name: &'static str,
     pub kind: TargetKind,
+    /// Whether each input drives a whole app, which makes replays slow.
+    pub builds_app: bool,
+}
+
+impl FuzzTarget {
+    /// Average time one input may take when a corpus replays.
+    pub(super) fn replay_per_input(&self) -> Duration {
+        Duration::from_secs(if self.builds_app { 6 } else { 2 })
+    }
 }
 
 /// Operational source of truth for fuzz targets. Cargo still needs matching
@@ -282,74 +280,92 @@ pub(super) const TARGETS: &[FuzzTarget] = &[
     FuzzTarget {
         name: "smelt_loop",
         kind: TargetKind::Json,
+        builds_app: true,
     },
     FuzzTarget {
         name: "lua_loop",
         kind: TargetKind::Json,
+        builds_app: true,
     },
     FuzzTarget {
         name: "text_ops",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "attached_ops",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "cache_invariance",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "openai_cache_invariance",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "snapshot_roundtrip",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "grid_invariants",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "ansi_parser",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "term_input",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "edit_ops",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "provider_body",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "transcript_render",
         kind: TargetKind::Bytes,
+        builds_app: true,
     },
     FuzzTarget {
         name: "transcript_scroll_ops",
         kind: TargetKind::Bytes,
+        builds_app: true,
     },
     FuzzTarget {
         name: "provider_stream",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "store_state",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
     FuzzTarget {
         name: "engine_events",
         kind: TargetKind::Bytes,
+        builds_app: true,
     },
     FuzzTarget {
         name: "engine_turns",
         kind: TargetKind::Bytes,
+        builds_app: false,
     },
 ];
 

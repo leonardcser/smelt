@@ -110,7 +110,6 @@ pub fn run(project: &Project, options: Options) -> Result<()> {
 fn replay_timeout(floor: Duration, target: &str, inputs: usize) -> Duration {
     let per_input = super::target_named(target)
         .expect("registered target")
-        .kind
         .replay_per_input();
     let inputs = u32::try_from(inputs).unwrap_or(u32::MAX);
     floor.max(per_input.saturating_mul(inputs))
