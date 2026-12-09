@@ -22,7 +22,10 @@ struct Launch {
 struct Child {
     info: AgentInfo,
     transcript: Transcript,
-    /// Whether the end of its background work was reported to its owner.
+    /// The latest run Claude Code named. A resumed task keeps its ID and
+    /// gets a newer run.
+    run: Option<String>,
+    /// Whether the stop of the current run was reported to its owner.
     reported: bool,
 }
 
@@ -205,63 +208,48 @@ impl Agents {
             return Ok(());
         }
         let launch_id = frame["tool_use_id"].as_str();
-        let launch = launch_id.and_then(|id| self.launches.get(id));
-        let parent = launch
-            .and_then(|launch| launch.owner.as_ref())
-            .map(|id| native_id(&self.provider, id));
-        let title = frame["description"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| launch.and_then(|launch| launch.title.as_deref()))
-            .unwrap_or("Claude Code agent")
-            .to_owned();
-        let prompt = frame["prompt"]
-            .as_str()
-            .or_else(|| launch.and_then(|launch| launch.task.as_deref()))
-            .unwrap_or("")
-            .to_owned();
-        let generation = match self.children.get(task) {
-            Some(child) if child.info.status.is_terminal() => {
-                if launch_id.is_none() || launch_id == child.info.call_id.as_deref() {
-                    return Ok(());
+        let run = frame["run_id"].as_str();
+        let info = match self.children.get_mut(task) {
+            None => self.new_info(task, frame),
+            Some(child) if !child.info.status.is_terminal() => {
+                // A new run of an agent that waits on its own work resumes it.
+                if newer_run(run, child.run.as_deref()) {
+                    child.run = run.map(str::to_owned);
+                    child.reported = false;
+                    if child.info.status != AgentStatus::Running {
+                        child.info.status = AgentStatus::Running;
+                        self.announce(task);
+                    }
                 }
-                child
-                    .info
-                    .generation
-                    .checked_add(1)
-                    .ok_or("Claude Code agent generation overflow")?
-            }
-            Some(_) => {
                 if let Some(id) = launch_id {
                     self.by_launch.insert(id.into(), task.into());
                 }
                 return Ok(());
             }
-            None => 1,
+            Some(child) => {
+                let relaunched = launch_id.is_some() && launch_id != child.info.call_id.as_deref();
+                if !relaunched && !newer_run(run, child.run.as_deref()) {
+                    return Ok(());
+                }
+                // A new run starts afresh. It keeps its assignment unless a
+                // new launch, such as a message that resumes it, brings one.
+                let previous = child.info.clone();
+                let fresh = self.new_info(task, frame);
+                let assignment = if relaunched { &fresh } else { &previous };
+                AgentInfo {
+                    generation: previous
+                        .generation
+                        .checked_add(1)
+                        .ok_or("Claude Code agent generation overflow")?,
+                    parent_agent_id: assignment.parent_agent_id.clone(),
+                    title: assignment.title.clone(),
+                    task: assignment.task.clone(),
+                    call_id: assignment.call_id.clone(),
+                    ..fresh
+                }
+            }
         };
-        let info = AgentInfo {
-            id: native_id(&self.provider, task),
-            ephemeral: self.ephemeral,
-            generation,
-            parent_agent_id: parent,
-            owner: AgentOwner::ClaudeCode,
-            title,
-            task: prompt,
-            status: AgentStatus::Running,
-            // Claude Code registers a task in the background unless it says otherwise.
-            background: frame["is_backgrounded"] != false,
-            call_id: launch_id.map(str::to_owned),
-            activity: String::new(),
-            result: None,
-            error: None,
-            capabilities: AgentCapabilities {
-                stop: true,
-                follow_up: false,
-            },
-            usage: None,
-            total_tokens: None,
-            cost_usd: None,
-        };
+        let generation = info.generation;
         let transcript = if let Some(child) = self.children.remove(task) {
             let mut transcript = child.transcript;
             transcript.route(self.tx.for_agent(&self.session_id, &info.id, generation));
@@ -279,6 +267,7 @@ impl Agents {
             Child {
                 info,
                 transcript,
+                run: run.map(str::to_owned),
                 reported: false,
             },
         );
@@ -291,6 +280,46 @@ impl Agents {
         }
         self.announce(task);
         Ok(())
+    }
+
+    /// The first run of agent `task`, as `task_started` and its launch name it.
+    fn new_info(&self, task: &str, frame: &Value) -> AgentInfo {
+        let launch_id = frame["tool_use_id"].as_str();
+        let launch = launch_id.and_then(|id| self.launches.get(id));
+        AgentInfo {
+            id: native_id(&self.provider, task),
+            ephemeral: self.ephemeral,
+            generation: 1,
+            parent_agent_id: launch
+                .and_then(|launch| launch.owner.as_ref())
+                .map(|id| native_id(&self.provider, id)),
+            owner: AgentOwner::ClaudeCode,
+            title: frame["description"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| launch.and_then(|launch| launch.title.as_deref()))
+                .unwrap_or("Claude Code agent")
+                .to_owned(),
+            task: frame["prompt"]
+                .as_str()
+                .or_else(|| launch.and_then(|launch| launch.task.as_deref()))
+                .unwrap_or("")
+                .to_owned(),
+            status: AgentStatus::Running,
+            // Claude Code registers a task in the background unless it says otherwise.
+            background: frame["is_backgrounded"] != false,
+            call_id: launch_id.map(str::to_owned),
+            activity: String::new(),
+            result: None,
+            error: None,
+            capabilities: AgentCapabilities {
+                stop: true,
+                follow_up: false,
+            },
+            usage: None,
+            total_tokens: None,
+            cost_usd: None,
+        }
     }
 
     fn child_frame(&mut self, task: &str, frame: &Value, now_ms: u64) {
@@ -370,20 +399,30 @@ impl Agents {
                 return;
             }
         }
+        let run = frame["run_id"].as_str();
+        if run
+            .zip(child.run.as_deref())
+            .is_some_and(|(run, current)| run < current)
+        {
+            return;
+        }
+        if newer_run(run, child.run.as_deref()) {
+            child.run = run.map(str::to_owned);
+            child.reported = false;
+        }
         let previous = child.info.clone();
+        let stop = Stop::of(frame);
         let patch = if frame["subtype"] == "task_updated" {
             &frame["patch"]
         } else {
             frame
         };
-        let status = match patch["status"].as_str() {
-            Some("completed") => Some(AgentStatus::Completed),
-            Some("failed") => Some(AgentStatus::Failed),
-            Some("stopped" | "killed" | "cancelled") => Some(AgentStatus::Cancelled),
-            Some("paused") => Some(AgentStatus::Waiting),
-            Some("pending") => Some(AgentStatus::Queued),
-            Some("running") => Some(AgentStatus::Running),
-            _ => None,
+        let status = match (&stop, patch["status"].as_str()) {
+            (Some(stop), _) => Some(stop.status()),
+            // Claude Code marks a task completed just before the notification
+            // that says whether its agent ended or waits.
+            (None, Some("completed")) => None,
+            (None, status) => agent_status(status),
         };
         if child.info.status.is_terminal() && status != Some(child.info.status) {
             return;
@@ -398,11 +437,11 @@ impl Agents {
                 }
             }
             child.info.status = status;
-            if let Some(summary) = frame["summary"].as_str() {
+            if let Some(summary) = stop.as_ref().and_then(|stop| stop.report(frame)) {
                 if status == AgentStatus::Failed {
-                    child.info.error = Some(summary.into());
+                    child.info.error = Some(summary);
                 } else {
-                    child.info.result = Some(summary.into());
+                    child.info.result = Some(summary);
                 }
             }
         }
@@ -427,22 +466,24 @@ impl Agents {
         if let Some(tokens) = frame["usage"]["total_tokens"].as_u64() {
             child.info.total_tokens = Some(tokens);
         }
-        // Claude Code reports a task's end in its notification, after the
-        // status. Only background work reports to its owner: a foreground
-        // agent's report is the result of the call that waits for it.
-        if frame["subtype"] == "task_notification"
-            && child.info.background
-            && child.info.status.is_terminal()
-            && !child.reported
-        {
+        // Only background work reports to its owner: a foreground agent's
+        // report is the result of the call that waits for it.
+        let agent_id = child.info.id.clone();
+        let title = child.info.title.clone();
+        let event = match stop {
+            Some(Stop::Ended(status)) => Some(DeliveryEvent::AgentEnded {
+                agent_id,
+                title,
+                status,
+                ended_at_ms: Some(now_ms),
+            }),
+            Some(Stop::WaitsOnOwnWork) => Some(DeliveryEvent::AgentWaiting { agent_id, title }),
+            Some(Stop::WaitsOnAgents) | None => None,
+        };
+        if let Some(event) = event.filter(|_| child.info.background && !child.reported) {
             child.reported = true;
             deliveries.push(Delivery::Report(HistoryNote::delivery(
-                DeliveryEvent::AgentEnded {
-                    agent_id: child.info.id.clone(),
-                    title: child.info.title.clone(),
-                    status: child.info.status,
-                    ended_at_ms: Some(now_ms),
-                },
+                event,
                 child
                     .info
                     .error
@@ -577,6 +618,72 @@ impl Agents {
             child.info.error = error.map(str::to_owned);
             child.info.capabilities = AgentCapabilities::default();
             self.announce(&task);
+        }
+    }
+}
+
+/// Whether `run` opened after `current`. Claude Code's run IDs sort in the
+/// order the runs of a task opened.
+fn newer_run(run: Option<&str>, current: Option<&str>) -> bool {
+    run.is_some_and(|run| current.is_none_or(|current| run > current))
+}
+
+fn agent_status(status: Option<&str>) -> Option<AgentStatus> {
+    match status? {
+        "completed" => Some(AgentStatus::Completed),
+        "failed" => Some(AgentStatus::Failed),
+        "stopped" | "killed" | "cancelled" => Some(AgentStatus::Cancelled),
+        "paused" => Some(AgentStatus::Waiting),
+        "pending" => Some(AgentStatus::Queued),
+        "running" => Some(AgentStatus::Running),
+        _ => None,
+    }
+}
+
+/// How a run stopped, as its `task_notification` says. Claude Code notifies
+/// each time a run stops, and runs a waiting agent again when what it waits
+/// on reports.
+enum Stop {
+    Ended(AgentStatus),
+    /// It waits on background work of its own.
+    WaitsOnOwnWork,
+    /// It waits on agents it started. Its owner hears nothing of it.
+    WaitsOnAgents,
+}
+
+impl Stop {
+    fn of(frame: &Value) -> Option<Self> {
+        if frame["subtype"] != "task_notification" {
+            return None;
+        }
+        Some(match agent_status(frame["status"].as_str())? {
+            AgentStatus::Completed if frame["waiting_on_agents"] == true => Self::WaitsOnAgents,
+            AgentStatus::Completed if frame["summary_ends_in_waiting_note"] == true => {
+                Self::WaitsOnOwnWork
+            }
+            status if status.is_terminal() => Self::Ended(status),
+            _ => return None,
+        })
+    }
+
+    fn status(&self) -> AgentStatus {
+        match self {
+            Self::Ended(status) => *status,
+            Self::WaitsOnOwnWork | Self::WaitsOnAgents => AgentStatus::Waiting,
+        }
+    }
+
+    /// What the run reports: its summary, without Claude Code's closing note
+    /// that the agent waits.
+    fn report(&self, frame: &Value) -> Option<String> {
+        let summary = frame["summary"].as_str()?;
+        match self {
+            Self::Ended(_) => Some(summary.into()),
+            Self::WaitsOnOwnWork => {
+                let (report, _note) = summary.trim_end().rsplit_once('\n').unwrap_or_default();
+                Some(report.trim_end().into())
+            }
+            Self::WaitsOnAgents => None,
         }
     }
 }
@@ -752,7 +859,8 @@ mod tests {
                 .iter()
                 .filter(|event| matches!(event, EngineEvent::AgentUpdated { .. }))
                 .count(),
-            4
+            3,
+            "the completion waits for the notification that says whether the agent ended"
         );
         assert_eq!(agents.children["task"].info.result.as_deref(), Some("Done"));
         assert_eq!(agents.children["task"].info.total_tokens, Some(7300));
@@ -1073,6 +1181,116 @@ mod tests {
         };
         assert_eq!(report.text(), "background agent Review finished");
         assert_eq!(report.delivery_body(), Some("All good"));
+    }
+
+    fn run(mut frame: Value, run: &str) -> Value {
+        frame["run_id"] = json!(run);
+        frame
+    }
+
+    fn reports(agents: &mut Agents) -> Vec<(String, String)> {
+        agents
+            .deliveries()
+            .into_iter()
+            .map(|delivery| match delivery {
+                Delivery::Report(note) => (
+                    note.text().to_owned(),
+                    note.delivery_body().unwrap_or_default().to_owned(),
+                ),
+                other => panic!("not a report: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_waiting_on_its_own_work_reports_each_stop() {
+        let (mut agents, _rx) = registry();
+        launch(&mut agents, "call");
+        agents
+            .frame(&run(started("task", "call", true), "r1"), 1)
+            .unwrap();
+        let mut waiting = run(
+            notified(
+                "task",
+                "Waiting on the gate.\nThis agent is waiting on its own background work.",
+            ),
+            "r1",
+        );
+        waiting["summary_ends_in_waiting_note"] = json!(true);
+        agents.frame(&waiting, 2).unwrap();
+        assert_eq!(agents.children["task"].info.status, AgentStatus::Waiting);
+        assert_eq!(
+            reports(&mut agents),
+            [(
+                "background agent Review is waiting on its background work".into(),
+                "Waiting on the gate.".into()
+            )]
+        );
+        // Its work reported, so it runs again in the same assignment.
+        agents
+            .frame(&run(started("task", "call", true), "r2"), 3)
+            .unwrap();
+        assert_eq!(agents.children["task"].info.status, AgentStatus::Running);
+        let done = run(notified("task", "All checks pass."), "r2");
+        agents.frame(&done, 4).unwrap();
+        agents.frame(&done, 5).unwrap();
+        assert_eq!(
+            reports(&mut agents),
+            [(
+                "background agent Review finished".into(),
+                "All checks pass.".into()
+            )]
+        );
+        assert_eq!(agents.children["task"].info.generation, 1);
+    }
+
+    #[test]
+    fn a_resumed_agent_reports_its_next_end_and_ignores_its_old_run() {
+        let (mut agents, _rx) = registry();
+        launch(&mut agents, "call");
+        agents
+            .frame(&run(started("task", "call", true), "r1"), 1)
+            .unwrap();
+        agents
+            .frame(&run(notified("task", "First report"), "r1"), 2)
+            .unwrap();
+        agents
+            .frame(&run(started("task", "call", true), "r2"), 3)
+            .unwrap();
+        let child = &agents.children["task"];
+        assert_eq!(
+            (child.info.generation, child.info.status),
+            (2, AgentStatus::Running)
+        );
+        assert_eq!(child.info.title, "Review");
+        agents
+            .frame(&run(notified("task", "Stale report"), "r1"), 4)
+            .unwrap();
+        agents
+            .frame(&run(notified("task", "Second report"), "r2"), 5)
+            .unwrap();
+        assert_eq!(
+            reports(&mut agents)
+                .into_iter()
+                .map(|(_, body)| body)
+                .collect::<Vec<_>>(),
+            ["First report", "Second report"]
+        );
+    }
+
+    #[test]
+    fn an_agent_waiting_on_agents_it_started_reports_nothing() {
+        let (mut agents, _rx) = registry();
+        launch(&mut agents, "call");
+        agents
+            .frame(&run(started("task", "call", true), "r1"), 1)
+            .unwrap();
+        let mut waiting = run(notified("task", "Started two reviewers."), "r1");
+        waiting["waiting_on_agents"] = json!(true);
+        agents.frame(&waiting, 2).unwrap();
+        assert_eq!(agents.children["task"].info.status, AgentStatus::Waiting);
+        assert!(agents.children["task"].info.result.is_none());
+        assert!(agents.deliveries().is_empty());
     }
 
     #[test]

@@ -98,7 +98,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field preview_output? smelt.transcript.ToolOutput Immutable pending output metadata for a promoted finished draft.
 ---@field background? boolean True when the call's work continues in the background: its result has `metadata.background = true`, or the user moved the running call there. Such a call shows status `"ok"` before its result arrives.
 ---@field output? smelt.transcript.ToolOutput Tool output metadata.
----@field event? "notice"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended" What a delivery reports.
+---@field event? "notice"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended"|"agent_waiting" What a delivery reports.
 ---@field run? "process"|"monitor"|"agent" What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group.
 ---@field failed? boolean Whether a delivery reports a failure.
 ---@field source? string Where a delivery comes from: the process, monitor, sender, or agent.
@@ -111,7 +111,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field ended_at_ms? integer When the process or agent a delivery reports ended, as Unix epoch milliseconds.
 ---@field name? string Monitor that reported a delivery.
 ---@field from? string Sender of an agent message.
----@field agent_id? string Background agent that ended.
+---@field agent_id? string Background agent that ended or waits.
 ---@field output_id? integer Stable shared-content id for exec output or a delivery body.
 ---@field output_revision? integer Shared output revision.
 ---@field output_bytes? integer Shared output size in bytes.

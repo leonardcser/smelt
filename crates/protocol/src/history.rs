@@ -185,6 +185,9 @@ pub enum DeliveryEvent {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         ended_at_ms: Option<u64>,
     },
+    /// An agent that works in the background stopped to wait on background
+    /// work of its own. It runs again when that work reports.
+    AgentWaiting { agent_id: String, title: String },
 }
 
 /// A delivery event with what follows from it, in the flat shape renderers,
@@ -233,6 +236,7 @@ impl DeliveryEvent {
             Self::MonitorEvent { .. } => "monitor_event",
             Self::AgentMessage { .. } => "agent_message",
             Self::AgentEnded { .. } => "agent_ended",
+            Self::AgentWaiting { .. } => "agent_waiting",
         }
     }
 
@@ -240,7 +244,9 @@ impl DeliveryEvent {
         match self {
             Self::Notice | Self::ProcessEnded { .. } => DeliveryRun::Process,
             Self::MonitorEvent { .. } => DeliveryRun::Monitor,
-            Self::AgentMessage { .. } | Self::AgentEnded { .. } => DeliveryRun::Agent,
+            Self::AgentMessage { .. } | Self::AgentEnded { .. } | Self::AgentWaiting { .. } => {
+                DeliveryRun::Agent
+            }
         }
     }
 
@@ -255,7 +261,9 @@ impl DeliveryEvent {
             Self::ProcessEnded { process_id, .. } | Self::MonitorEvent { process_id, .. } => {
                 Some(process_id)
             }
-            Self::AgentEnded { agent_id, .. } => Some(agent_id),
+            Self::AgentEnded { agent_id, .. } | Self::AgentWaiting { agent_id, .. } => {
+                Some(agent_id)
+            }
             Self::Notice | Self::AgentMessage { .. } => None,
         }
     }
@@ -382,6 +390,11 @@ impl DeliveryEvent {
                 };
                 ("background agent ", title, outcome.to_owned())
             }
+            Self::AgentWaiting { title, .. } => (
+                "background agent ",
+                title,
+                " is waiting on its background work".to_owned(),
+            ),
         }
     }
 }

@@ -1880,7 +1880,8 @@ fn delivery_event_retained_bytes(event: &protocol::DeliveryEvent) -> usize {
         E::AgentMessage { from } => from.capacity(),
         E::AgentEnded {
             agent_id, title, ..
-        } => agent_id.capacity() + title.capacity(),
+        }
+        | E::AgentWaiting { agent_id, title } => agent_id.capacity() + title.capacity(),
     }
 }
 

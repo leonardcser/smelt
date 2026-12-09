@@ -1574,7 +1574,7 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `preview_output` | [smelt.transcript.ToolOutput](types.md#smelttranscripttooloutput) |  | Immutable pending output metadata for a promoted finished draft. |
 | `background` | `boolean` |  | True when the call's work continues in the background: its result has `metadata.background = true`, or the user moved the running call there. Such a call shows status `"ok"` before its result arrives. |
 | `output` | [smelt.transcript.ToolOutput](types.md#smelttranscripttooloutput) |  | Tool output metadata. |
-| `event` | `"notice"\|"process_ended"\|"monitor_event"\|"agent_message"\|"agent_ended"` |  | What a delivery reports. |
+| `event` | `"notice"\|"process_ended"\|"monitor_event"\|"agent_message"\|"agent_ended"\|"agent_waiting"` |  | What a delivery reports. |
 | `run` | `"process"\|"monitor"\|"agent"` |  | What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group. |
 | `failed` | `boolean` |  | Whether a delivery reports a failure. |
 | `source` | `string` |  | Where a delivery comes from: the process, monitor, sender, or agent. |
@@ -1587,7 +1587,7 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `ended_at_ms` | `integer` |  | When the process or agent a delivery reports ended, as Unix epoch milliseconds. |
 | `name` | `string` |  | Monitor that reported a delivery. |
 | `from` | `string` |  | Sender of an agent message. |
-| `agent_id` | `string` |  | Background agent that ended. |
+| `agent_id` | `string` |  | Background agent that ended or waits. |
 | `output_id` | `integer` |  | Stable shared-content id for exec output or a delivery body. |
 | `output_revision` | `integer` |  | Shared output revision. |
 | `output_bytes` | `integer` |  | Shared output size in bytes. |
