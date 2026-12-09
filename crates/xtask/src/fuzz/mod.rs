@@ -258,6 +258,17 @@ pub(super) enum TargetKind {
     Bytes,
 }
 
+impl TargetKind {
+    /// Average time one input may take when a corpus replays. Structured
+    /// scenarios build a whole app per input, so they get more.
+    pub(super) fn replay_per_input(self) -> Duration {
+        match self {
+            TargetKind::Json => Duration::from_secs(6),
+            TargetKind::Bytes => Duration::from_secs(2),
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct FuzzTarget {
     pub name: &'static str,
