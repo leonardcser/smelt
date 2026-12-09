@@ -337,6 +337,14 @@ impl LuaLoadPaths {
         roots.push(self.data_runtime.clone());
         roots
     }
+
+    /// The overlay roots that exist, resolved once per runtime so a `require`
+    /// of a bundled module touches no directory that cannot hold an override.
+    fn module_search_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.module_overlay_roots();
+        roots.retain(|root| root.is_dir());
+        roots
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,8 +360,9 @@ pub struct LuaRuntime {
     load_failure_location: Option<LuaLoadFailureLocation>,
     shared: Arc<LuaShared>,
     bootstrap_mode: BootstrapMode,
-    load_paths: LuaLoadPaths,
-    launch_inputs: Option<LuaLaunchInputs>,
+    load_paths: Arc<LuaLoadPaths>,
+    module_roots: Arc<[PathBuf]>,
+    launch_inputs: Option<Arc<LuaLaunchInputs>>,
     load_warnings: Vec<String>,
     loaded_files: Arc<Mutex<Vec<PathBuf>>>,
 }
@@ -485,17 +494,17 @@ impl LuaRuntime {
             load_failure_location,
             shared,
             bootstrap_mode: BootstrapMode::Host,
-            load_paths,
+            module_roots: load_paths.module_search_roots().into(),
+            load_paths: Arc::new(load_paths),
             launch_inputs: None,
             load_warnings: Vec::new(),
             loaded_files: Arc::new(Mutex::new(Vec::new())),
         };
 
         if runtime.load_error.is_none() {
-            let roots = runtime.load_paths.module_overlay_roots();
             if let Err(error) = register_module_searcher_with_roots(
                 &runtime.lua,
-                roots,
+                runtime.module_roots.to_vec(),
                 runtime.load_paths.development_runtime.clone(),
                 Some(Arc::clone(&runtime.loaded_files)),
             ) {
@@ -525,7 +534,8 @@ impl LuaRuntime {
             load_failure_location: self.load_failure_location.clone(),
             shared: Arc::clone(&self.shared),
             bootstrap_mode: self.bootstrap_mode,
-            load_paths: self.load_paths.clone(),
+            load_paths: Arc::clone(&self.load_paths),
+            module_roots: Arc::clone(&self.module_roots),
             launch_inputs: self.launch_inputs.clone(),
             load_warnings: self.load_warnings.clone(),
             loaded_files: Arc::clone(&self.loaded_files),
@@ -582,7 +592,7 @@ impl LuaRuntime {
 
     pub fn set_init_lua_path(&mut self, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
-        self.load_paths.init_lua_override = Some(path);
+        Arc::make_mut(&mut self.load_paths).init_lua_override = Some(path);
         self.shared.set_init_lua_path(self.load_paths.init_lua());
     }
 
@@ -636,7 +646,7 @@ impl LuaRuntime {
     }
 
     pub fn freeze_launch_inputs(&mut self) {
-        self.launch_inputs = Some(self.current_launch_inputs());
+        self.launch_inputs = Some(Arc::new(self.current_launch_inputs()));
     }
 
     /// Copy immutable launch inputs into a fresh candidate generation.
@@ -645,7 +655,7 @@ impl LuaRuntime {
         let launch = committed
             .launch_inputs
             .clone()
-            .unwrap_or_else(|| committed.current_launch_inputs());
+            .unwrap_or_else(|| Arc::new(committed.current_launch_inputs()));
         *self
             .shared
             .disabled_modules
@@ -732,11 +742,10 @@ impl LuaRuntime {
         if self.load_error.is_some() {
             return;
         }
-        let roots = self.load_paths.module_overlay_roots();
         let result = load_bootstrap_group_with_roots(
             &self.lua,
             self.bootstrap_mode,
-            &roots,
+            &self.module_roots,
             self.load_paths.development_runtime.as_deref(),
             Some(&self.loaded_files),
         );
@@ -1075,7 +1084,7 @@ impl LuaRuntime {
         let launch = candidate.then(|| {
             self.launch_inputs
                 .clone()
-                .unwrap_or_else(|| self.current_launch_inputs())
+                .unwrap_or_else(|| Arc::new(self.current_launch_inputs()))
         });
         self.clear_for_reload();
         if candidate {
@@ -4159,7 +4168,7 @@ fn load_bootstrap_chunks_from_process(lua: &Lua, mode: BootstrapMode) -> mlua::R
     load_bootstrap_group_with_roots(
         lua,
         mode,
-        &paths.module_overlay_roots(),
+        &paths.module_search_roots(),
         paths.development_runtime.as_deref(),
         None,
     )
