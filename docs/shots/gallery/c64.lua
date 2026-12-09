@@ -11,10 +11,10 @@ spec.groups.Normal = { fg = LIGHT, bg = BLUE }
 spec.groups.SmeltStatusBg = { bg = BLUE }
 smelt.theme.apply(spec)
 
-local ui, compose = smelt.ui.layout, require("smelt.layout").compose
-local function edge() return smelt.paint.register(function(s) s:fill(0, 0, s:width(), s:height(), " ", { bg = LIGHT }) end) end
+local ui, compose = smelt.ui, require("smelt.layout").compose
+local function edge() return smelt.paint.new(function(s) s:fill(0, 0, s:width(), s:height(), " ", { bg = LIGHT }) end) end
 local top, left, right, bottom = edge(), edge(), edge(), edge()
-ui.set(function(state)
+ui.set_layout(function(state)
   local inner = setmetatable({ term_w = state.term_w - 6, term_h = state.term_h - 2 }, { __index = state })
   return ui.vbox({
     { ui.leaf(top), height = 1 },

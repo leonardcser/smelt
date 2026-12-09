@@ -8,7 +8,7 @@ description: "Draw custom cells, animate views and apply screen effects from a s
 Use paint when buffers and styled text are not enough. Both paint APIs call
 `fn(slice, ctx)`, with coordinates in cells from the top-left:
 
-- `smelt.paint.register(fn, opts)` creates a leaf for a
+- `smelt.paint.new(fn, opts)` creates a leaf for a
   [layout or overlay](ui.md). It draws only its assigned rectangle.
 - `smelt.paint.frame(fn, opts)` processes the finished screen. Its effect handle
   supports `remove`, `invalidate` and `invalidate_after`, but is not a layout leaf.
@@ -23,12 +23,12 @@ with `set` or `put_str`, and fill rectangles with `fill`. Out-of-bounds writes
 are ignored; reads return `nil`.
 
 ```lua
-local label = smelt.paint.register(function(slice)
+local label = smelt.paint.new(function(slice)
   slice:put_str(0, 0, "ready", "SmeltAccent")
 end, { name = "myplugin.label" })
 
 smelt.overlay.new({
-  layout = smelt.ui.layout.leaf(label, { measure = { 5, 1 } }),
+  layout = smelt.ui.leaf(label, { size = { 5, 1 } }),
 })
 ```
 
@@ -133,7 +133,7 @@ to the leaf:
 
 ```lua
 local hot = false
-local button = smelt.paint.register(function(slice)
+local button = smelt.paint.new(function(slice)
   slice:put_str(0, 0, " run ", { reverse = hot })
 end, { name = "myplugin.button" })
 button:on("enter", function() hot = true end)

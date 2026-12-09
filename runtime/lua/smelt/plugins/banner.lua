@@ -401,16 +401,16 @@ local function ensure_label_window(lines, width)
 	local buf = smelt.buf.new({ name = "smelt.banner.label.buf" })
 	local rendered = {}
 	for _, entry in ipairs(lines) do
-		local text = smelt.text.truncate_cells(entry.text, width)
+		local text = smelt.text.fit(entry.text, width, { pad = false })
 		local pad = math.max(0, math.floor((width - smelt.text.width(text)) / 2))
 		rendered[#rendered + 1] = string.rep(" ", pad) .. text
 	end
-	buf:lines(rendered)
+	buf:set_lines(rendered)
 	local ns = smelt.ns("smelt.banner.label")
 	buf:clear_ns(ns)
 	for i, entry in ipairs(lines) do
-		if entry.dim ~= false then
-			buf:mark(ns, i, 0, { end_col = #rendered[i], style = { dim = true } })
+		if entry.style then
+			buf:mark(ns, i, 0, { end_col = #rendered[i], style = entry.style })
 		end
 	end
 	local win = smelt.win.new(buf, {
@@ -435,7 +435,7 @@ local function open_splash()
 	-- A relayout keeps the paint, so a running animation carries on.
 	if not state.paint then
 		state.fire_pixels = nil
-		state.paint = smelt.paint.register(paint_logo, { name = "smelt.banner.splash.paint" })
+		state.paint = smelt.paint.new(paint_logo, { name = "smelt.banner.splash.paint" })
 		state.paint:on("press", on_press)
 		state.paint:on("release", on_release)
 	end
@@ -443,7 +443,7 @@ local function open_splash()
 	local subtitles, version_suffix = banner.collect_subtitles()
 	local version = smelt.build.display or ""
 	if version_suffix ~= "" then version = version .. " " .. version_suffix end
-	local label_lines = { { text = version, dim = true } }
+	local label_lines = { { text = version, style = { dim = true } } }
 	for _, sub in ipairs(subtitles) do
 		label_lines[#label_lines + 1] = sub
 	end
@@ -459,17 +459,17 @@ local function open_splash()
 	local paint_h = logo_h + FIRE_HEADROOM
 	local label_h = #label_lines
 	local label_win = ensure_label_window(label_lines, w)
-	-- Paint slot on top, label buffer below. `measure` pins each slot's
+	-- Paint slot on top, label buffer below. `size` pins each slot's
 	-- natural width to `w` so the overlay centers exactly.
-	local sized = smelt.ui.layout.vbox({
+	local sized = smelt.ui.vbox({
 		{
-			smelt.ui.layout.leaf(state.paint, {
-				measure = { w, paint_h },
+			smelt.ui.leaf(state.paint, {
+				size = { w, paint_h },
 			}),
 			height = paint_h,
 		},
 		{
-			smelt.ui.layout.leaf(label_win, { measure = { w, label_h } }),
+			smelt.ui.leaf(label_win, { size = { w, label_h } }),
 			height = label_h,
 		},
 	})

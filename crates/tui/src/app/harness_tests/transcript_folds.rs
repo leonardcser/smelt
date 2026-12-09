@@ -173,7 +173,7 @@ fn expanding_bottom_pinned_preview_while_streaming_restores_tail_follow() {
         r#"
         smelt.keymap.set("n", "<space>", function()
             local transcript = smelt.transcript.win
-            smelt.transcript.fold_at_row(transcript:cursor(), "toggle")
+            smelt.transcript.fold({ row = transcript:cursor() - 1 }, "toggle")
         end)
         "#
     ));
@@ -270,7 +270,7 @@ fn collapsing_bottom_pinned_block_hides_jump_to_bottom_pill() {
     finish_tool(&mut app, "bottom-collapse", "bash", &output);
     app.render_silent();
     app.focus_transcript();
-    assert!(app.run_lua("smelt.transcript.fold_all('open')"));
+    assert!(app.run_lua("smelt.transcript.fold('all', 'open')"));
     app.type_char('G');
     app.render_silent();
 

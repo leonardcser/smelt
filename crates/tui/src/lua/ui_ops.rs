@@ -2,7 +2,7 @@
 //! recipes.
 //!
 //! Overlay sizing is driven entirely by `opts.layout` - a `LayoutTree` built
-//! from `smelt.ui.layout.leaf` / `.vbox` / `.hbox`. The overlay's outer size
+//! from `smelt.ui.leaf` / `.vbox` / `.hbox` / `.frame`. The overlay's outer size
 //! comes from `LayoutTree::natural_size_with` evaluated against the current
 //! terminal extent every frame; resize tracks automatically. To pin a width or
 //! height, wrap the inner tree in a one-slot vbox/hbox with a `Length(N)` /
@@ -12,8 +12,8 @@
 use crate::app::TuiApp;
 use crate::smelt_edit::layout::PaintId;
 use crate::smelt_edit::{
-    add_signed_row, BodyDrag, Callback, CallbackResult, Constraint, Decoration, DragConfig,
-    LayoutTree, Overlay, Payload, ResizeConfig, RowIndex, WinEvent, WinId,
+    add_signed_row, BodyDrag, Callback, CallbackResult, Decoration, DragConfig, LayoutTree,
+    Overlay, Payload, ResizeConfig, RowIndex, WinEvent, WinId,
 };
 use crate::smelt_edit::{Align, Anchor, Corner};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -24,10 +24,10 @@ pub(crate) fn build_layout_tree(
     app: &mut TuiApp,
     node: &crate::lua::api::overlay_layout::LayoutNode,
     window_leaves: &mut Vec<WinId>,
-) -> Result<(Constraint, LayoutTree), String> {
+) -> Result<LayoutTree, String> {
     use crate::lua::api::overlay_layout::{ContainerKind, LayoutNode};
 
-    let (constraint, mut tree, chrome) = match node {
+    Ok(match node {
         LayoutNode::DialogStage { id } => {
             let modal = app
                 .ui
@@ -40,79 +40,64 @@ pub(crate) fn build_layout_tree(
             if let Some(leaves) = app.ui.modal_leaves(modal) {
                 window_leaves.extend_from_slice(leaves);
             }
-            return Ok((Constraint::Fill, tree));
+            tree
         }
-        LayoutNode::Leaf {
-            raw_id,
-            chrome,
-            collapse_when_empty,
-            natural,
-        } => {
+        LayoutNode::Leaf { raw_id, natural } => {
             let leaf = app.resolve_leaf_id(*raw_id).ok_or_else(|| {
                 format!("layout leaf references missing window/paint id {raw_id}")
             })?;
-            let mut tree = match leaf {
+            let tree = match leaf {
                 crate::lua::paint::LeafKind::Window(window) => {
                     window_leaves.push(window);
                     LayoutTree::leaf(window)
                 }
                 crate::lua::paint::LeafKind::Paint(paint) => LayoutTree::leaf(paint),
             };
-            if let Some(natural) = natural.clone() {
-                tree = tree.with_natural(natural);
+            match natural {
+                Some(natural) => tree.with_natural(natural.clone()),
+                None => tree,
             }
-            let constraint = if let crate::lua::paint::LeafKind::Window(window) = leaf {
-                if *collapse_when_empty && window_buffer_empty_pub(app, window) {
-                    Constraint::Length(0)
-                } else {
-                    Constraint::Fill
-                }
-            } else {
-                Constraint::Fill
-            };
-            (constraint, tree, chrome)
         }
         LayoutNode::Frame { child, chrome } => {
-            let (_, child) = build_layout_tree(app, child, window_leaves)?;
-            (Constraint::Fill, LayoutTree::frame(child), chrome)
+            let child = build_layout_tree(app, child, window_leaves)?;
+            // A frame directly around a bare leaf becomes the leaf's own chrome,
+            // so title targets resolve to the framed window.
+            let bare_leaf = matches!(&child, LayoutTree::Leaf { chrome, .. }
+                if chrome.border.is_none() && chrome.title.is_none() && chrome.padding == 0);
+            let mut tree = if bare_leaf {
+                child
+            } else {
+                LayoutTree::frame(child)
+            };
+            let target = tree.chrome_mut();
+            target.border = chrome.border;
+            target.title = chrome.title.clone();
+            target.padding = chrome.padding;
+            tree
         }
-        LayoutNode::Split {
-            split,
-            children,
-            chrome,
-        } => {
-            let (_, first) = build_layout_tree(app, &children[0], window_leaves)?;
-            let (_, second) = build_layout_tree(app, &children[1], window_leaves)?;
-            (
-                Constraint::Fill,
-                LayoutTree::split(split.clone(), first, second),
-                chrome,
-            )
+        LayoutNode::Split { split, children } => {
+            let first = build_layout_tree(app, &children[0], window_leaves)?;
+            let second = build_layout_tree(app, &children[1], window_leaves)?;
+            LayoutTree::split(split.clone(), first, second)
         }
         LayoutNode::Container {
             kind,
             items,
-            chrome,
             gap,
+            justify,
         } => {
             let mut tree_items = Vec::with_capacity(items.len());
             for item in items {
-                let (_, child_tree) = build_layout_tree(app, &item.node, window_leaves)?;
+                let child_tree = build_layout_tree(app, &item.node, window_leaves)?;
                 tree_items.push((item.constraint, child_tree));
             }
             let tree = match kind {
                 ContainerKind::Vbox => LayoutTree::vbox(tree_items),
                 ContainerKind::Hbox => LayoutTree::hbox(tree_items),
             };
-            (Constraint::Fill, tree.with_gap(*gap), chrome)
+            tree.with_gap(*gap).with_justify(*justify)
         }
-    };
-    let target = tree.chrome_mut();
-    target.border = chrome.border;
-    target.title = chrome.title.clone();
-    target.padding = chrome.padding;
-    target.justify = chrome.justify;
-    Ok((constraint, tree))
+    })
 }
 
 /// Validate the lowered tree, including opaque dialog stages, against the other
@@ -148,11 +133,11 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     .map_err(|e| format!("overlay title: {e}"))?;
     let layout_ud: mlua::AnyUserData = opts
         .get("layout")
-        .map_err(|_| "overlay.open: missing `layout = <smelt.ui.layout.* userdata>`".to_string())?;
+        .map_err(|_| "overlay.open: missing `layout = <smelt.ui.Node>`".to_string())?;
     let layout_node = {
         let borrowed = layout_ud
             .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
-            .map_err(|e| format!("overlay.open: `layout` must be a smelt.ui.layout node: {e}"))?;
+            .map_err(|e| format!("overlay.open: `layout` must be a smelt.ui.Node: {e}"))?;
         borrowed.0.clone()
     };
     let (term_w, term_h) = app.ui.terminal_size();
@@ -207,7 +192,7 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     let min_height = parse_overlay_constraint_opt(&opts, "min_height", "overlay.min_height")?;
 
     let mut window_leaves: Vec<WinId> = Vec::new();
-    let (_root_constraint, layout) = build_layout_tree(app, &layout_node, &mut window_leaves)?;
+    let layout = build_layout_tree(app, &layout_node, &mut window_leaves)?;
 
     let replaced = name
         .as_deref()
@@ -297,7 +282,7 @@ pub(crate) fn set_overlay_layout(
         return Ok(false);
     }
     let mut window_leaves = Vec::new();
-    let (_, layout) = build_layout_tree(app, layout_node, &mut window_leaves)?;
+    let layout = build_layout_tree(app, layout_node, &mut window_leaves)?;
     let current = app.ui.overlay(id).map(|overlay| &overlay.layout);
     validate_split_mounts(
         &layout,
@@ -322,11 +307,11 @@ pub(crate) fn open_decoration(
 ) -> Result<crate::smelt_edit::DecorationId, String> {
     let layout_ud: mlua::AnyUserData = opts
         .get("layout")
-        .map_err(|_| "win:decorate: missing `layout = <smelt.ui.layout.* userdata>`".to_string())?;
+        .map_err(|_| "win:decorate: missing `layout = <smelt.ui.Node>`".to_string())?;
     let layout_node = {
         let borrowed = layout_ud
             .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
-            .map_err(|e| format!("win:decorate: `layout` must be a smelt.ui.layout node: {e}"))?;
+            .map_err(|e| format!("win:decorate: `layout` must be a smelt.ui.Node: {e}"))?;
         borrowed.0.clone()
     };
     let align = crate::lua::parse::align(
@@ -345,7 +330,7 @@ pub(crate) fn open_decoration(
     let min_height = parse_overlay_constraint_opt(&opts, "min_height", "decoration.min_height")?;
 
     let mut window_leaves = Vec::new();
-    let (_root_constraint, layout) = build_layout_tree(app, &layout_node, &mut window_leaves)?;
+    let layout = build_layout_tree(app, &layout_node, &mut window_leaves)?;
     validate_split_mounts(&layout, app.ui.layout_trees(), |_| false)?;
     let (term_w, _) = app.ui.terminal_size();
     for &win_id in &window_leaves {
@@ -698,10 +683,10 @@ pub(crate) fn visual_rows(app: &TuiApp, leaf: WinId) -> Option<(RowIndex, RowInd
 
 /// A built-in window kind a Lua window declaration can name.
 pub(crate) enum LeafKind {
-    /// A single-line text input showing `placeholder` while empty.
-    Input { placeholder: String },
-    /// A navigable list whose selection starts at `initial_cursor`.
-    List { initial_cursor: RowIndex },
+    /// A single-line text input.
+    Input,
+    /// A navigable list whose selection starts at 0-based row `cursor`.
+    List { cursor: RowIndex },
 }
 
 /// Make `leaf` the kind its declaration names, or a plain window. A
@@ -712,13 +697,13 @@ pub(crate) enum LeafKind {
 /// submit it (see [`edit_input`] and [`submit_input`]). A key fallback below
 /// the keymap scopes inserts printable chars and paste, and fires
 /// `WinEvent::Dismiss` on Esc or Ctrl-C when the window listens for it.
-/// Every edit also fires `WinEvent::TextChanged`. A non-empty placeholder is
+/// Every edit also fires `WinEvent::TextChanged`. Its placeholder is
 /// rendered as virtual text while the buffer remains empty; Backspace and
 /// horizontal movement are no-ops while only the placeholder is visible. A
 /// new input's cursor starts after any text it already has.
 ///
-/// A list gets a list surface with a highlighted selection, at
-/// `initial_cursor` when new. Its keys come from the `list` keymap scope.
+/// A list gets a list surface with a highlighted selection, at `cursor`
+/// when new. Its keys come from the `list` keymap scope.
 pub(crate) fn declare_leaf_kind(
     app: &mut TuiApp,
     leaf: WinId,
@@ -732,8 +717,8 @@ pub(crate) fn declare_leaf_kind(
     app.ui.set_base_scope(leaf, None);
     match kind {
         None => {}
-        Some(LeafKind::Input { placeholder }) => {
-            declare_input_leaf(app, leaf, placeholder);
+        Some(LeafKind::Input) => {
+            declare_input_leaf(app, leaf);
             if created {
                 // Typing continues any text the input starts with.
                 let text = input_line(&app.ui, leaf);
@@ -743,7 +728,7 @@ pub(crate) fn declare_leaf_kind(
                 }
             }
         }
-        Some(LeafKind::List { initial_cursor }) => {
+        Some(LeafKind::List { cursor }) => {
             let focusable = app.ui.win(leaf).is_some_and(|w| w.accepts_focus());
             app.ui.configure_win_for_lua(leaf, |config| {
                 config.set_list_selection_highlight(true);
@@ -751,13 +736,13 @@ pub(crate) fn declare_leaf_kind(
             });
             app.ui.set_base_scope(leaf, Some("list"));
             if created {
-                place_list_cursor(app, leaf, initial_cursor);
+                place_list_cursor(app, leaf, cursor);
             }
         }
     }
 }
 
-fn place_list_cursor(app: &mut TuiApp, leaf: WinId, initial_cursor: RowIndex) {
+fn place_list_cursor(app: &mut TuiApp, leaf: WinId, cursor: RowIndex) {
     let Some(buf_id) = app.ui.win(leaf).map(|w| w.buf) else {
         return;
     };
@@ -768,7 +753,7 @@ fn place_list_cursor(app: &mut TuiApp, leaf: WinId, initial_cursor: RowIndex) {
         .map(|r| r.height)
         .unwrap_or(0);
     let max = line_count.saturating_sub(1) as RowIndex;
-    let target = initial_cursor.min(max);
+    let target = cursor.min(max);
     let (win, buf) = app.ui.win_and_buf_mut(leaf, buf_id);
     if let (Some(win), Some(buf)) = (win, buf) {
         win.jump_to_row(buf, target, viewport);
@@ -778,8 +763,7 @@ fn place_list_cursor(app: &mut TuiApp, leaf: WinId, initial_cursor: RowIndex) {
     }
 }
 
-fn declare_input_leaf(app: &mut TuiApp, leaf: WinId, placeholder: String) {
-    app.set_placeholder(leaf, placeholder.clone());
+fn declare_input_leaf(app: &mut TuiApp, leaf: WinId) {
     app.ui.set_base_scope(leaf, Some("input"));
 
     let fallback: Callback = Callback::Rust(Box::new(move |ctx| match &ctx.payload {
@@ -802,12 +786,12 @@ fn declare_input_leaf(app: &mut TuiApp, leaf: WinId, placeholder: String) {
             mods,
         } if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) => {
             let command = crate::line_input::EditCommand::InsertChar(*c);
-            edit_result(apply_input_edit(ctx.ui, ctx.win, &placeholder, command))
+            edit_result(apply_input_edit(ctx.ui, ctx.win, command))
         }
         Payload::Key { .. } => CallbackResult::Pass,
         Payload::Paste { content } => {
             let command = crate::line_input::EditCommand::InsertText(content.clone());
-            edit_result(apply_input_edit(ctx.ui, ctx.win, &placeholder, command))
+            edit_result(apply_input_edit(ctx.ui, ctx.win, command))
         }
         _ => CallbackResult::Consumed,
     }));
@@ -817,12 +801,14 @@ fn declare_input_leaf(app: &mut TuiApp, leaf: WinId, placeholder: String) {
 /// Apply line edit `command` to input `leaf`, firing `TextChanged` when the
 /// text changed.
 pub(crate) fn edit_input(app: &mut TuiApp, leaf: WinId, command: crate::line_input::EditCommand) {
-    let placeholder = app
-        .prompt
-        .placeholder_text(leaf)
-        .unwrap_or_default()
-        .to_string();
-    if let Some(content) = apply_input_edit(&mut app.ui, leaf, &placeholder, command) {
+    let changed = apply_input_edit(&mut app.ui, leaf, command);
+    if input_line(&app.ui, leaf).is_empty() {
+        let placeholder = app.prompt.placeholder_text(leaf).map(str::to_string);
+        if let Some(buf) = app.ui.win_buf_mut(leaf) {
+            crate::content::prompt_buf::set_placeholder_extmark(buf, placeholder);
+        }
+    }
+    if let Some(content) = changed {
         fire_input_event(app, leaf, WinEvent::TextChanged, content);
     }
 }
@@ -858,13 +844,13 @@ fn input_line(ui: &crate::smelt_edit::Ui, leaf: WinId) -> String {
         .unwrap_or_default()
 }
 
-/// Apply `command` to the line of input `leaf`. The placeholder hides while
-/// the line has text and shows again when an edit empties it. Returns the new
-/// text when the edit changed it.
+/// Apply `command` to the line of input `leaf`, hiding the placeholder once
+/// the line has text. [`edit_input`] shows it again when an edit empties the
+/// line; the key fallback's edits only insert. Returns the new text when the
+/// edit changed it.
 fn apply_input_edit(
     ui: &mut crate::smelt_edit::Ui,
     leaf: WinId,
-    placeholder: &str,
     command: crate::line_input::EditCommand,
 ) -> Option<String> {
     let old = input_line(ui, leaf);
@@ -880,8 +866,9 @@ fn apply_input_edit(
     }
     if let Some(buf) = ui.win_buf_mut(leaf) {
         buf.set_lines(0, 1, vec![new.clone()]);
-        let mark = new.is_empty().then(|| placeholder.to_string());
-        crate::content::prompt_buf::set_placeholder_extmark(buf, mark);
+        if !new.is_empty() {
+            crate::content::prompt_buf::set_placeholder_extmark(buf, None);
+        }
     }
     if let Some(win) = ui.win_mut(leaf) {
         win.set_cursor_byte_single_line(&new, edit.cursor());
@@ -902,7 +889,7 @@ pub(crate) fn open_picker(app: &mut TuiApp, opts: mlua::Table) -> Result<WinId, 
         items.push(parse_picker_item(app, &v)?);
     }
     if items.is_empty() {
-        return Err("picker.open: items must be non-empty".into());
+        return Err("items must be non-empty".into());
     }
 
     let placement_str: String = opts
@@ -932,7 +919,7 @@ pub(crate) fn open_picker(app: &mut TuiApp, opts: mlua::Table) -> Result<WinId, 
             owned_by: crate::smelt_edit::Owner::Lua,
         },
     )
-    .ok_or_else(|| "picker.open: failed to create overlay".to_string())
+    .ok_or_else(|| "failed to create overlay".to_string())
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -973,21 +960,4 @@ pub(crate) fn parse_picker_item(
             other.type_name()
         )),
     }
-}
-
-pub(crate) fn window_buffer_empty_pub(app: &TuiApp, win: WinId) -> bool {
-    window_buffer_empty(app, win)
-}
-
-fn window_buffer_empty(app: &TuiApp, win: WinId) -> bool {
-    let Some(buf_id) = app.ui.win(win).map(|w| w.buf) else {
-        return false;
-    };
-    app.ui
-        .buf(buf_id)
-        .map(|b| {
-            let n = b.line_count();
-            n == 0 || (n == 1 && b.lines()[0].is_empty())
-        })
-        .unwrap_or(false)
 }

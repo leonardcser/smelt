@@ -40,7 +40,7 @@ end
 -- One row per queued message, newest last. When the layout gives the queue
 -- fewer rows than it wants, the oldest messages fold into a "+N more" row.
 local function queued_source(ctx)
-  local queued = smelt.prompt.queued_rows()
+  local queued = smelt.prompt.queued()
   local room = ctx.rows or #queued
   local shown = math.min(#queued, room)
   local hidden = #queued - shown
@@ -91,13 +91,12 @@ smelt.prompt.queue = bar.new({
 -- The tip shows while the prompt is empty (unless a modal picker owns it),
 -- idle, with no stash, queue or notification, and tips enabled.
 local function tip_source()
-  if not tips.enabled() then return nil end
   if smelt.prompt.has_stash() or smelt.prompt.queue:rows() > 0 then return nil end
   if (smelt.prompt.text() or "") ~= "" and not smelt.prompt.is_modal() then return nil end
   if smelt.signal.get("notification_visible") then return nil end
   local work_state = smelt.signal.get("work_state")
   if work_state and work_state ~= "idle" then return nil end
-  local tip = tips.prompt_tip()
+  local tip = tips._prompt_tip()
   if not tip then return nil end
   local runs = { { text = "tip ", style = { fg = "SmeltAccent", bold = true }, selectable = false } }
   if (tip.key or "") ~= "" then
@@ -596,7 +595,7 @@ end)
 --- `opts.max_rows`, the block fits in that many rows: the input shrinks first
 --- (to one row), then the queue folds, keeping at least one row.
 ---@tier ui_host
----@type fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.layout, integer
+---@type fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.Node, integer
 function smelt.prompt.node(opts)
   opts = opts or {}
   local aux_node, aux_rows = aux:node()
@@ -610,12 +609,12 @@ function smelt.prompt.node(opts)
     input_rows = math.min(input_rows, math.max(1, opts.max_rows - fixed - queue_min))
     queue_rows = math.min(queue_rows, math.max(queue_min, opts.max_rows - fixed - input_rows))
   end
-  local layout = smelt.ui.layout
-  local node = layout.vbox({
+  local ui = smelt.ui
+  local node = ui.vbox({
     { height = aux_rows, aux_node },
     { height = queue_rows, queue_node },
     { height = top_rows, top_node },
-    { height = input_rows, layout.leaf(smelt.prompt.win) },
+    { height = input_rows, ui.leaf(smelt.prompt.win) },
     { height = bottom_rows, bottom_node },
   })
   return node, aux_rows + queue_rows + top_rows + input_rows + bottom_rows

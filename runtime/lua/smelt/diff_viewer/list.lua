@@ -54,7 +54,7 @@ local function list_row(prefix, label, style, totals, width)
   local room = width - smelt.text.width(prefix)
   for _, count in ipairs(counts) do room = room - #count.text end
   local row = { { text = prefix, style = "Comment" },
-    { text = smelt.text.truncate_cells(label, math.max(1, room)), style = style } }
+    { text = smelt.text.fit(label, math.max(1, room), { pad = false }), style = style } }
   for _, count in ipairs(counts) do row[#row + 1] = count end
   return row
 end
@@ -85,17 +85,17 @@ function List:render()
   end
   if #rows == 0 then rows[1] = { { text = self:empty_text(), style = "Comment" } } end
   self.sidebar:document(nil)
-  self.sidebar_buf:styled(rows)
+  self.sidebar_buf:set_lines(rows)
 end
 
 -- Draw the list again where it stands, such as when totals arrive.
 function List:redraw()
   if self.opened or not self.loaded then return end
-  local row = self.sidebar:cursor() or 0
-  local top = (self.sidebar:scroll() or {}).top or 0
+  local row = self.sidebar:cursor() or 1
+  local top = (self.sidebar:scroll() or {}).top or 1
   self:render()
-  self.sidebar:scroll(top)
-  self.sidebar:cursor(row)
+  self.sidebar:set_scroll(top)
+  self.sidebar:set_cursor(row)
 end
 
 -- The preview key and `smelt.git.diff` target of a list entry, if any.
@@ -146,14 +146,14 @@ function List:select()
     return
   end
   local viewer = self.viewer
-  local row = self.sidebar:cursor() or 0
+  local row = self.sidebar:cursor() or 1
   self.row = row
-  local entry = self.entries[row + 1]
+  local entry = self.entries[row]
   local key, revision, base_id = self:target(entry)
   if key and preview.has(self, key) then return end
   if not key then
     self.title = nil
-    self.info_buf:lines({ "" })
+    self.info_buf:set_lines({ "" })
     preview.notice(self, entry and "Older commits" or self:empty_text(), entry and "Enter load" or nil)
     viewer:render_header()
     return
@@ -161,8 +161,8 @@ function List:select()
   local head = viewer.head
   self.title = entry.combined and (display(self.base) .. "..." .. (head and display(head) or self.head:sub(1, 8)))
     or (entry.id:sub(1, 8) .. " - first parent")
-  self.info_buf:lines(self:entry_info(entry))
-  self.info:scroll(0)
+  self.info_buf:set_lines(self:entry_info(entry))
+  self.info:set_scroll(1)
   viewer:render_header()
   local kept = self.kept
   if kept and kept.key == key then
@@ -195,8 +195,8 @@ function List:step(delta)
     tree.step(self, self.opened, delta)
     return
   end
-  local row = math.max(0, math.min(#self.entries - 1, (self.sidebar:cursor() or 0) + delta))
-  self.sidebar:cursor(row)
+  local row = math.max(1, math.min(#self.entries, (self.sidebar:cursor() or 1) + delta))
+  self.sidebar:set_cursor(row)
   self:select()
 end
 
@@ -227,9 +227,9 @@ function List:page_loaded(page, err, append, closing)
     end
     self.loaded, self.error, self.commits, self.head, self.more = true, util.summary(err), {}, nil, false
     self:render()
-    self.sidebar:cursor(0)
+    self.sidebar:set_cursor(1)
     self.title = nil
-    self.info_buf:lines({ "History unavailable" })
+    self.info_buf:set_lines({ "History unavailable" })
     preview.notice(self, self.error, self.name == "branch" and "alt-b base  r retry" or "r retry")
     viewer:render_header()
     return
@@ -241,9 +241,9 @@ function List:page_loaded(page, err, append, closing)
   if not append and page.base then self.base = page.base end
   if closing and self.opened == closing then self.opened = nil end
   if not self.opened then
-    local row = self.sidebar:cursor() or 0
+    local row = self.sidebar:cursor() or 1
     self:render()
-    self.sidebar:cursor(append and math.min(row, #self.entries - 1) or 0)
+    self.sidebar:set_cursor(append and math.min(row, #self.entries) or 1)
     self:select()
   end
   viewer:render_header()
@@ -269,14 +269,14 @@ end
 
 -- Show the files of a commit in the sidebar.
 function List:open_files(diff)
-  if not self.opened then self.list_top = (self.sidebar:scroll() or {}).top or 0 end
+  if not self.opened then self.list_top = (self.sidebar:scroll() or {}).top or 1 end
   local files = { diff = diff, tree = diff:tree() }
   self.opened = files
   self.sidebar:document(files.tree:document())
   if diff:file_count() > 0 then
     tree.show(self, files, 1)
   else
-    self.sidebar:cursor(0)
+    self.sidebar:set_cursor(1)
     preview.notice(self, "No changes", nil, files)
   end
   self.viewer:focus_pane(self, "files")
@@ -296,7 +296,7 @@ end
 -- subject.
 function List:identity(row)
   if self.opened then return tree.identity(self.opened, row) end
-  local entry = self.entries[row + 1]
+  local entry = self.entries[row]
   return entry and entry.id and (entry.id .. " " .. entry.subject)
 end
 
@@ -306,8 +306,8 @@ function List:back()
   self.opened = nil
   self:enter()
   self:render()
-  self.sidebar:scroll(self.list_top or 0)
-  self.sidebar:cursor(self.row or 0)
+  self.sidebar:set_scroll(self.list_top or 1)
+  self.sidebar:set_cursor(self.row or 1)
   self:select()
   self.viewer:focus_pane(self, "files")
 end
@@ -316,7 +316,7 @@ end
 function List:show_revision(revision)
   local viewer = self.viewer
   self.title = display(revision) .. " - first parent"
-  self.info_buf:lines({ "Revision " .. display(revision), "Read-only commit review", "Backspace returns to commits" })
+  self.info_buf:set_lines({ "Revision " .. display(revision), "Read-only commit review", "Backspace returns to commits" })
   viewer:render_header()
   local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = revision }
   preview.load(self, "revision " .. revision, opts, function(diff, err)
@@ -326,7 +326,7 @@ end
 
 -- Enter on a list entry opens its files, once its patch has loaded.
 function List:activate()
-  local entry = self.entries[(self.sidebar:cursor() or 0) + 1]
+  local entry = self.entries[self.sidebar:cursor() or 1]
   if not entry then return end
   if entry.more then
     self:load(true)

@@ -62,5 +62,5 @@ pub use note::{
     context_note, delivery_note, mode_change_note, AGENT_NOTE_PREFIX, CONTEXT_NOTE_PREFIX,
     DELIVERY_NOTE_PREFIXES, MODE_NOTE_PREFIX, PROCESS_NOTE_PREFIX,
 };
-pub use style::{StyledLines, StyledSpan};
+pub use style::{SpanStyle, StyledLines, StyledSpan};
 pub use usage::{ModelConfigOverrides, ThinkingBudgets, TokenUsage, TurnMeta};

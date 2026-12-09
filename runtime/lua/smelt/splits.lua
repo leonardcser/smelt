@@ -3,8 +3,8 @@
 -- option. Every later resize is saved, debounced, to the persistent "splits"
 -- state, so the size outlives the view and the process.
 
-local layout = smelt.ui.layout
-local create = layout.split
+local ui = smelt.ui
+local create = ui.split
 local saved = smelt.state.persistent("splits")
 
 local function with_size(opts, size)
@@ -14,7 +14,7 @@ local function with_size(opts, size)
   return copy
 end
 
-function layout.split(axis, opts)
+function ui.split(axis, opts)
   local key = opts and opts.key
   if key == nil then return create(axis, opts) end
 

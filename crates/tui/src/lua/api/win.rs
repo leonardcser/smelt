@@ -32,7 +32,8 @@ pub enum LuaWinEvent {
     /// Window lost focus.
     #[lua(rename = "blur")]
     FocusLost,
-    /// Selection within a list-style window changed.
+    /// Selection within a list-style window changed. Payload: `{ index }`,
+    /// the new 1-based cursor row.
     SelectionChanged,
     /// User confirmed input (Enter, button click, etc.).
     Submit,
@@ -43,7 +44,8 @@ pub enum LuaWinEvent {
     /// Periodic tick for animation/refresh.
     Tick,
     /// Mouse-down landed on the window. Payload: `{ x, y, button }`
-    /// (leaf-relative cell coords, `button` ∈ `"left"|"right"|"middle"`).
+    /// (0-based cell offsets from the leaf's top-left corner, `button` ∈
+    /// `"left"|"right"|"middle"`).
     /// Non-focusable, non-selectable windows still receive it. A press on a
     /// border-title span with an `id` also arrives here with `title = id`.
     /// It has no matching `release`.
@@ -64,13 +66,13 @@ pub enum LuaWinEvent {
     /// The pointer moved within the window with no button held. Payload: `{ x, y }`.
     Move,
     /// Window's scroll state changed from keys, mouse or layout. Payload:
-    /// `{ top, follow }` where `top` is the new `scroll_top` and `follow` is
-    /// the pin-to-tail flag. A Lua `win:scroll`, `win:cursor` or
+    /// `{ top, follow }` where `top` is the new 1-based top row and `follow`
+    /// is the pin-to-tail flag. A Lua `win:set_scroll`, `win:set_cursor` or
     /// `win:document` write is not reported: the caller acts on it. Lua
     /// runs only after the user's earlier moves are reported.
     Scrolled,
     /// Window's cursor row changed from keys, mouse or layout. Payload:
-    /// `{ row }`, the new 0-based cursor row. Fires at most once per frame.
+    /// `{ row }`, the new 1-based cursor row. Fires at most once per frame.
     /// Lua writes are not reported, as with `scrolled`.
     CursorMoved,
     /// Leaf's viewport rect changed. Payload: `{ x, y, width, height,
@@ -332,27 +334,25 @@ impl mlua::UserData for LuaWin {
             },
         );
 
-        // ── cursor: get / set ──────────────────────────────────────
+        // ── cursor() / set_cursor(row) ─────────────────────────────
+        methods.add_method("cursor", |_, this, ()| -> LuaResult<Option<u64>> {
+            Ok(
+                crate::lua::try_with_ui_host(|host| host.cursor_row(this.id))
+                    .flatten()
+                    .map(|row| row + 1),
+            )
+        });
+
         methods.add_function(
-            "cursor",
-            |_, (this_ud, row): (mlua::AnyUserData, Option<u64>)| -> LuaResult<mlua::Value> {
+            "set_cursor",
+            |_, (this_ud, row): (mlua::AnyUserData, u64)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                match row {
-                    Some(r) => {
-                        if this.id != crate::app::PROMPT_WIN {
-                            crate::lua::with_ui_host(|host| host.set_cursor_row(this.id, r));
-                        }
-                        Ok(mlua::Value::UserData(this_ud))
-                    }
-                    None => {
-                        let row =
-                            crate::lua::try_with_ui_host(|host| host.cursor_row(this.id)).flatten();
-                        Ok(match row {
-                            Some(r) => mlua::Value::Integer(r as i64),
-                            None => mlua::Value::Nil,
-                        })
-                    }
+                if this.id != crate::app::PROMPT_WIN {
+                    crate::lua::with_ui_host(|host| {
+                        host.set_cursor_row(this.id, row.saturating_sub(1))
+                    });
                 }
+                Ok(this_ud)
             },
         );
 
@@ -364,8 +364,8 @@ impl mlua::UserData for LuaWin {
                 return Ok(mlua::Value::Nil);
             };
             let range = lua.create_table()?;
-            range.set("first", first)?;
-            range.set("last", last)?;
+            range.set("first", first + 1)?;
+            range.set("last", last + 1)?;
             Ok(mlua::Value::Table(range))
         });
 
@@ -409,7 +409,13 @@ impl mlua::UserData for LuaWin {
                         if jump && cursor {
                             host.record_window_jump(this.id);
                         }
-                        host.reveal_position(this.id, row, top_padding, bottom_padding, cursor)
+                        host.reveal_position(
+                            this.id,
+                            row.saturating_sub(1),
+                            top_padding,
+                            bottom_padding,
+                            cursor,
+                        )
                     });
                 }
                 Ok(this_ud)
@@ -494,49 +500,6 @@ impl mlua::UserData for LuaWin {
             },
         );
 
-        // ── placeholder(text, opts?) → LuaWin ──────────────────────
-        methods.add_function(
-            "placeholder",
-            |_,
-             (this_ud, text, opts): (mlua::AnyUserData, String, Option<mlua::Table>)|
-             -> LuaResult<mlua::AnyUserData> {
-                let this = *this_ud.borrow::<LuaWin>()?;
-                if text.contains('\n') {
-                    return Err(mlua::Error::RuntimeError(
-                        "Win:placeholder: text must be a single line; split before calling \
-                         (e.g. `text:match(\"[^\\n]+\")`)"
-                            .into(),
-                    ));
-                }
-                let accept_keys = parse_chord_list(opts.as_ref(), "accept_keys")?;
-                let dismiss_keys =
-                    parse_chord_list_with_default(opts.as_ref(), "dismiss_keys", &["esc", "c-c"])?;
-                crate::lua::with_ui_host(|host| {
-                    host.set_placeholder(
-                        this.id,
-                        text,
-                        crate::app::PlaceholderOpts {
-                            accept_keys,
-                            dismiss_keys,
-                        },
-                    );
-                });
-                Ok(this_ud)
-            },
-        );
-
-        methods.add_method("clear_placeholder", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.clear_placeholder(this.id));
-            Ok(())
-        });
-
-        methods.add_method(
-            "placeholder_text",
-            |_, this, ()| -> LuaResult<Option<String>> {
-                Ok(crate::lua::try_with_ui_host(|host| host.placeholder_text(this.id)).flatten())
-            },
-        );
-
         // ── configure(opts) - chainable ────────────────────────────
         methods.add_function(
             "configure",
@@ -552,19 +515,22 @@ impl mlua::UserData for LuaWin {
                     host.with_ui(|ui| {
                         ui.configure_win_for_lua(this.id, |config| opts.patch(config))
                     });
+                    if let Some(placeholder) = &opts.placeholder {
+                        host.set_placeholder(this.id, placeholder.clone());
+                    }
                 });
                 Ok(this_ud)
             },
         );
 
-        // ── row_highlights(specs?) - chainable ─────────────────────
+        // ── set_row_highlights(specs) - chainable ──────────────────
         methods.add_function(
-            "row_highlights",
-            |_,
-             (this_ud, specs): (mlua::AnyUserData, Option<mlua::Table>)|
+            "set_row_highlights",
+            |lua,
+             (this_ud, specs): (mlua::AnyUserData, mlua::Table)|
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                let highlights = parse_row_highlights(specs.as_ref())?;
+                let highlights = parse_row_highlights(lua, &specs)?;
                 crate::lua::with_ui_host(|host| {
                     host.with_ui(|ui| {
                         ui.configure_win_for_lua(this.id, |config| {
@@ -627,71 +593,42 @@ impl mlua::UserData for LuaWin {
             },
         );
 
-        // ── scroll: get / set / jump-to-tail ───────────────────────
-        // `win:scroll()` returns `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`.
-        // `needs_tail_repin` is true whenever content overflows and the viewport
-        // is not positioned at the current bottom, regardless of follow state.
-        // `win:scroll(integer)` pins the viewport at that `scroll_top`.
-        // `win:scroll("tail")` jumps the viewport to the buffer tail while
-        // keeping the cursor on the same screen row, then enables tail-follow.
-        methods.add_function(
+        // ── scroll() / set_scroll(top) ─────────────────────────────
+        methods.add_method(
             "scroll",
-            |lua, (this_ud, arg): (mlua::AnyUserData, mlua::Value)| -> LuaResult<mlua::Value> {
+            |lua, this, ()| -> LuaResult<Option<mlua::Table>> {
+                let Some(info) =
+                    crate::lua::try_with_ui_host(|host| host.window_scroll_snapshot(this.id))
+                        .flatten()
+                else {
+                    return Ok(None);
+                };
+                let left = crate::lua::try_with_ui_host(|host| {
+                    host.with_ui(|ui| ui.win(this.id).map(|win| win.scroll_left))
+                })
+                .flatten()
+                .unwrap_or(0);
+                let t = lua.create_table()?;
+                t.set("top", info.top + 1)?;
+                t.set("left", left)?;
+                t.set("follow", info.follow)?;
+                t.set("total", info.total)?;
+                t.set("viewport", info.viewport)?;
+                t.set("max", info.max + 1)?;
+                t.set("overflow", info.overflow)?;
+                t.set("at_top", info.top == 0)?;
+                t.set("at_bottom", info.at_bottom)?;
+                t.set("needs_tail_repin", info.needs_tail_repin)?;
+                Ok(Some(t))
+            },
+        );
+
+        methods.add_function(
+            "set_scroll",
+            |_, (this_ud, top): (mlua::AnyUserData, ScrollTop)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                match arg {
-                    mlua::Value::Nil => {
-                        let info = crate::lua::try_with_ui_host(|host| {
-                            host.window_scroll_snapshot(this.id)
-                        })
-                        .flatten();
-                        match info {
-                            Some(info) => {
-                                let t = lua.create_table()?;
-                                t.set("top", info.top)?;
-                                let left = crate::lua::try_with_ui_host(|host| {
-                                    host.with_ui(|ui| ui.win(this.id).map(|win| win.scroll_left))
-                                })
-                                .flatten()
-                                .unwrap_or(0);
-                                t.set("left", left)?;
-                                t.set("follow", info.follow)?;
-                                t.set("total", info.total)?;
-                                t.set("viewport", info.viewport)?;
-                                t.set("max", info.max)?;
-                                t.set("overflow", info.overflow)?;
-                                t.set("at_top", info.top == 0)?;
-                                t.set("at_bottom", info.at_bottom)?;
-                                t.set("needs_tail_repin", info.needs_tail_repin)?;
-                                Ok(mlua::Value::Table(t))
-                            }
-                            None => Ok(mlua::Value::Nil),
-                        }
-                    }
-                    mlua::Value::Integer(n) => {
-                        crate::lua::with_ui_host(|host| {
-                            host.scroll_window(
-                                this.id,
-                                crate::app::transcript_scroll::WindowScrollCommand::Pin(
-                                    n.max(0) as u64
-                                ),
-                            );
-                        });
-                        Ok(mlua::Value::UserData(this_ud))
-                    }
-                    mlua::Value::String(s) if s.to_str()?.as_ref() == "tail" => {
-                        crate::lua::with_ui_host(|host| {
-                            host.scroll_window(
-                                this.id,
-                                crate::app::transcript_scroll::WindowScrollCommand::Tail,
-                            );
-                        });
-                        Ok(mlua::Value::UserData(this_ud))
-                    }
-                    other => Err(mlua::Error::RuntimeError(format!(
-                        "win:scroll: expected nil, integer, or \"tail\"; got {}",
-                        other.type_name()
-                    ))),
-                }
+                crate::lua::with_ui_host(|host| host.scroll_window(this.id, top.0));
+                Ok(this_ud)
             },
         );
 
@@ -792,130 +729,150 @@ impl mlua::UserData for LuaWin {
     }
 }
 
-/// Parse `opts.<field>` as a list of chord strings (e.g. `{"tab", "right"}`).
-/// Returns the empty list when the field is missing or `nil`.
-fn parse_chord_list(
-    opts: Option<&mlua::Table>,
+/// A `Win:set_scroll` target: a 1-based top row, or `"tail"` to follow the tail.
+pub(crate) struct ScrollTop(crate::app::transcript_scroll::WindowScrollCommand);
+
+impl LuaType for ScrollTop {
+    fn lua_type() -> String {
+        "integer|\"tail\"".into()
+    }
+}
+
+impl FromLua for ScrollTop {
+    fn from_lua(value: LuaValue, _: &Lua) -> LuaResult<Self> {
+        use crate::app::transcript_scroll::WindowScrollCommand;
+        match value {
+            LuaValue::Integer(n) => Ok(Self(WindowScrollCommand::Pin(n.max(1) as u64 - 1))),
+            LuaValue::String(s) if s.to_str()?.as_ref() == "tail" => {
+                Ok(Self(WindowScrollCommand::Tail))
+            }
+            other => Err(LuaError::RuntimeError(format!(
+                "win:set_scroll: expected integer or \"tail\"; got {}",
+                other.type_name()
+            ))),
+        }
+    }
+}
+
+/// A `placeholder` option: text with its key policy, or `None` to clear.
+pub(super) type Placeholder = Option<(String, crate::app::PlaceholderOpts)>;
+
+/// Parse a `placeholder` option: `text`, `{ text, accept_keys?, dismiss_keys? }`
+/// or `false`. Empty text clears, like `false`.
+fn parse_placeholder(lua: &Lua, value: mlua::Value) -> LuaResult<Option<Placeholder>> {
+    let (text, keys) = match value {
+        mlua::Value::Nil => return Ok(None),
+        mlua::Value::Boolean(false) => return Ok(Some(None)),
+        mlua::Value::String(text) => (text.to_str()?.to_string(), None),
+        mlua::Value::Table(spec) => {
+            let mut spec = smelt_core::lua::options::LuaOptions::new(spec, "win.placeholder");
+            let text = spec.string("text")?.ok_or_else(|| {
+                LuaError::external("win.placeholder: `text` is required in the table form")
+            })?;
+            let accept_keys =
+                parse_chords(lua, spec.get::<mlua::Value>("accept_keys")?, "accept_keys")?;
+            let dismiss_keys = parse_chords(
+                lua,
+                spec.get::<mlua::Value>("dismiss_keys")?,
+                "dismiss_keys",
+            )?;
+            spec.finish()?;
+            (
+                text,
+                Some(crate::app::PlaceholderOpts {
+                    accept_keys,
+                    dismiss_keys,
+                }),
+            )
+        }
+        _ => {
+            return Err(LuaError::external(
+                "win.placeholder: expected string, placeholder table or false",
+            ))
+        }
+    };
+    if text.contains('\n') {
+        return Err(LuaError::external(
+            "win.placeholder: text must be a single line; split before passing it \
+             (e.g. `text:match(\"[^\\n]+\")`)",
+        ));
+    }
+    if text.is_empty() {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some((text, keys.unwrap_or_default()))))
+}
+
+/// Parse an optional array of chord strings such as `{ "tab", "right" }`.
+fn parse_chords(
+    lua: &Lua,
+    value: mlua::Value,
     field: &str,
 ) -> LuaResult<Vec<crate::smelt_edit::KeyBind>> {
-    let Some(t) = opts else {
+    if value.is_nil() {
         return Ok(Vec::new());
-    };
-    match t.get::<Option<mlua::Value>>(field)? {
-        None | Some(mlua::Value::Nil) => Ok(Vec::new()),
-        Some(mlua::Value::Table(arr)) => collect_chords(&arr, field),
-        Some(other) => Err(mlua::Error::RuntimeError(format!(
-            "Win:placeholder: opts.{field} must be an array of chord strings; got {}",
-            other.type_name()
-        ))),
     }
-}
-
-/// Same as [`parse_chord_list`] but substitutes `defaults` when the field
-/// is omitted (vs. explicitly `nil` or empty, which still mean "none").
-fn parse_chord_list_with_default(
-    opts: Option<&mlua::Table>,
-    field: &str,
-    defaults: &[&str],
-) -> LuaResult<Vec<crate::smelt_edit::KeyBind>> {
-    let Some(t) = opts else {
-        return parse_default(defaults, field);
-    };
-    match t.get::<Option<mlua::Value>>(field)? {
-        None => parse_default(defaults, field),
-        Some(mlua::Value::Nil) => Ok(Vec::new()),
-        Some(mlua::Value::Table(arr)) => collect_chords(&arr, field),
-        Some(other) => Err(mlua::Error::RuntimeError(format!(
-            "Win:placeholder: opts.{field} must be an array of chord strings; got {}",
-            other.type_name()
-        ))),
-    }
-}
-
-fn parse_default(defaults: &[&str], field: &str) -> LuaResult<Vec<crate::smelt_edit::KeyBind>> {
-    defaults
-        .iter()
-        .map(|c| {
-            parse_keybind(c).ok_or_else(|| {
-                mlua::Error::RuntimeError(format!(
-                    "Win:placeholder: default opts.{field} contains unknown chord `{c}`"
-                ))
+    let chords = Vec::<String>::from_lua(value, lua).map_err(|_| {
+        LuaError::external(format!(
+            "win.placeholder.{field}: expected an array of chord strings"
+        ))
+    })?;
+    chords
+        .into_iter()
+        .map(|chord| {
+            parse_keybind(&chord).ok_or_else(|| {
+                LuaError::external(format!("win.placeholder.{field}: unknown chord `{chord}`"))
             })
         })
         .collect()
 }
 
-fn collect_chords(arr: &mlua::Table, field: &str) -> LuaResult<Vec<crate::smelt_edit::KeyBind>> {
-    let mut out = Vec::new();
-    for pair in arr.clone().pairs::<mlua::Value, String>() {
-        let (_, chord) = pair?;
-        let kb = parse_keybind(&chord).ok_or_else(|| {
-            mlua::Error::RuntimeError(format!(
-                "Win:placeholder: opts.{field} contains unknown chord `{chord}`"
-            ))
-        })?;
-        out.push(kb);
-    }
-    Ok(out)
-}
-
 fn parse_row_highlights(
-    specs: Option<&mlua::Table>,
+    lua: &Lua,
+    specs: &mlua::Table,
 ) -> LuaResult<Vec<crate::smelt_edit::RowHighlight>> {
-    let Some(specs) = specs else {
-        return Ok(Vec::new());
-    };
+    use crate::lua::parse::LuaStyle;
     let mut highlights = Vec::new();
     for spec in specs.clone().sequence_values::<mlua::Table>() {
-        let spec = spec?;
-        let hl_group = smelt_buffer::theme::intern(
-            &spec
-                .get::<Option<String>>("hl_group")?
-                .unwrap_or_else(|| "CursorLine".into()),
-        );
-        let mode = match spec
-            .get::<Option<String>>("mode")?
-            .unwrap_or_else(|| "always".into())
-            .as_str()
-        {
+        let mut spec = smelt_core::lua::options::LuaOptions::new(spec?, "win.row_highlight");
+        let style = match spec.get::<mlua::Value>("style")? {
+            mlua::Value::Nil => smelt_buffer::theme::intern("CursorLine"),
+            value => LuaStyle::from_lua(value, lua)?.group()?,
+        };
+        let mode = match spec.string("mode")?.as_deref().unwrap_or("always") {
             "always" => crate::smelt_edit::RowHighlightMode::Always,
             "focused" => crate::smelt_edit::RowHighlightMode::WhenFocused,
             other => {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "Win:row_highlights: mode must be 'always' or 'focused', got `{other}`"
+                return Err(LuaError::external(format!(
+                    "win.row_highlight.mode: must be 'always' or 'focused', got `{other}`"
                 )));
             }
         };
-        let width = match spec
-            .get::<Option<String>>("width")?
-            .unwrap_or_else(|| "full".into())
-            .as_str()
-        {
+        let width = match spec.string("width")?.as_deref().unwrap_or("full") {
             "full" => crate::smelt_edit::RowHighlightWidth::FullWindow,
             "content" => crate::smelt_edit::RowHighlightWidth::Content,
             other => {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "Win:row_highlights: width must be 'full' or 'content', got `{other}`"
+                return Err(LuaError::external(format!(
+                    "win.row_highlight.width: must be 'full' or 'content', got `{other}`"
                 )));
             }
         };
-        if spec.get::<Option<bool>>("cursor")?.unwrap_or(false) {
-            highlights.push(crate::smelt_edit::RowHighlight::cursor(
-                hl_group, mode, width,
-            ));
+        let cursor = spec.get::<Option<bool>>("cursor")?.unwrap_or(false);
+        let first = spec.get::<Option<u64>>("first")?;
+        let last = spec.get::<Option<u64>>("last")?;
+        spec.finish()?;
+        if cursor {
+            highlights.push(crate::smelt_edit::RowHighlight::cursor(style, mode, width));
             continue;
         }
-        let start = spec.get::<Option<u64>>("start")?.ok_or_else(|| {
-            mlua::Error::RuntimeError("Win:row_highlights: range highlight requires start".into())
-        })? as crate::smelt_edit::RowIndex;
-        let end = spec
-            .get::<Option<u64>>("end")?
-            .unwrap_or_else(|| start.saturating_add(1))
-            as crate::smelt_edit::RowIndex;
-        if start < end {
+        let first = first.ok_or_else(|| {
+            LuaError::external("win.row_highlight: a range highlight requires `first`")
+        })?;
+        let last = last.unwrap_or(first);
+        if first >= 1 && first <= last {
             highlights.push(crate::smelt_edit::RowHighlight::range(
-                start..end,
-                hl_group,
+                (first - 1) as crate::smelt_edit::RowIndex..last as crate::smelt_edit::RowIndex,
+                style,
                 mode,
                 width,
             ));
@@ -972,29 +929,28 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "close" => fn() -> (), "Close the overlay leaf. No-op if the window is already closed.",
             "focus" => fn() -> (), "Move keyboard focus to this window. No-op if the window is not focusable.",
             "focused" => fn() -> bool, "Whether this window holds keyboard focus.",
-            "resize" => fn(axis: String, delta: i32) -> bool, "Grow this window along width or height by signed terminal cells; negative shrinks. Resizes the nearest matching hsplit/vsplit, or the containing overlay/docked dialog when no split applies. Shares mouse bounds and preserves focus and document state. Returns false if no resizable owner exists.",
-            "equalize" => fn() -> bool, "Balance all enclosing hsplit/vsplit panes, respecting their minimum sizes. Does not change focus or document state. Returns false if the window is not in a resizable split.",
+            "resize" => fn(axis: String, delta: i32) -> bool, "Grow this window along width or height by signed terminal cells; negative shrinks. Resizes the nearest split on that axis, or the containing overlay/docked dialog when no split applies. Shares mouse bounds and preserves focus and document state. Returns false if no resizable owner exists.",
+            "equalize" => fn() -> bool, "Balance all enclosing split panes, respecting their minimum sizes. Does not change focus or document state. Returns false if the window is not in a resizable split.",
             "buf" => fn() -> Option<super::buf::LuaBuf>, "Return the original backing Buf handle, including while a native document is attached, or `nil` if the window is gone.",
             "document" => fn(source: Option<smelt_core::lua::api::document::LuaDocument>) -> LuaWin, "Attach a native indexed row source to a plugin window, or detach with nil. Each window owns private viewport-sized scratch storage and an independent highlighting subscription; the original backing buffer is retained unchanged and may be shared. Attachment resets view position, disables wrapping and makes text windows read-only, preserving list interaction. Detachment restores the original buffer, input state, surface, wrapping and scroll position. Navigation, selection and copy resolve against the entire source in bounded row batches; copying does not request highlighting. Built-in windows reject this call.",
             "pan" => fn(delta: i32) -> LuaWin, "Pan an unwrapped window horizontally by delta terminal cells, as Vim `zl` and `zh` do. Negative pans left. The left column stays between 0 and the point where the widest row in view ends at the right edge. Does nothing before the window's first layout. Returns the handle.",
             "rect" => fn() -> mlua::Value, "Return the window's current viewport rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.",
             "content_width" => fn() -> mlua::Value, "Return the inner-content width in cells (gutter and pad_left/pad_right already subtracted), or `nil` until the first render lays it out. Use this instead of `rect().width` when fitting text into the window's actual content budget.",
             "decorate" => fn(opts: mlua::Table) -> LuaDecoration, "Attach a decoration to this window. Decorations are clipped to and painted with their owner pane, below later layout leaves and below global overlays.",
-            "cursor" => fn(row: Option<u64>) -> mlua::Value, "Read or write the absolute cursor row (0-based). Without arg returns the row; with arg sets and returns the handle for chaining. The built-in prompt window ignores row-cursor writes; use `smelt.prompt.cursor(byte_offset)` for prompt text cursor control.",
-            "selection" => fn() -> Option<mlua::Table>, "Return the rows of the active Vim Visual or VisualLine selection as `{ first, last }` (0-based, inclusive, `first <= last`), or `nil` when the window is not in a Visual mode. Rows are document rows for windows showing a native document.",
-            "move_cursor" => fn(delta: i64) -> LuaWin, "Move the cursor by `delta` rows (clamped to the buffer's line count). Returns the handle for chaining. The built-in prompt window ignores row-cursor moves; use `smelt.prompt.cursor(byte_offset)` for prompt text cursor control.",
-            "reveal" => fn(row: u64, opts: Option<mlua::Table>) -> LuaWin, "Reveal row `row` (0-based) and return the handle for chaining. By default this also moves the row cursor there. `opts.top_padding` reserves rows above the target after the jump; `opts.bottom_padding` reserves rows below it; `opts.cursor = false` scrolls without moving the cursor; `opts.jump = true` first leaves the current cursor in the window's jump list so `win:jump{ older = 1 }` or vim's `Ctrl-O` returns to it. This is a generic row reveal for ordinary windows and explicit row debugging; transcript message navigation should resolve a target from a committed `smelt.transcript.View` and pass it to `smelt.transcript.reveal`. The built-in prompt window ignores row reveals; use `smelt.prompt.cursor(byte_offset)` for prompt text cursor control.",
+            "cursor" => fn() -> Option<u64>, "Return the 1-based cursor row, or `nil` if the window is gone.",
+            "set_cursor" => fn(row: u64) -> LuaWin, "Move the cursor to 1-based `row`, clamped to the content. Returns the handle for chaining. The built-in prompt window ignores row-cursor writes; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.",
+            "selection" => fn() -> Option<mlua::Table>, "Return the rows of the active Vim Visual or VisualLine selection as `{ first, last }` (1-based, inclusive, `first <= last`), or `nil` when the window is not in a Visual mode. Rows are document rows for windows showing a native document.",
+            "move_cursor" => fn(delta: i64) -> LuaWin, "Move the cursor by `delta` rows (clamped to the buffer's line count). Returns the handle for chaining. The built-in prompt window ignores row-cursor moves; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.",
+            "reveal" => fn(row: u64, opts: Option<mlua::Table>) -> LuaWin, "Reveal 1-based row `row` and return the handle for chaining. By default this also moves the row cursor there. `opts.top_padding` reserves rows above the target after the jump; `opts.bottom_padding` reserves rows below it; `opts.cursor = false` scrolls without moving the cursor; `opts.jump = true` first leaves the current cursor in the window's jump list so `win:jump{ older = 1 }` or vim's `Ctrl-O` returns to it. This is a generic row reveal for ordinary windows and explicit row debugging; transcript message navigation should resolve a target from a committed `smelt.transcript.View` and pass it to `smelt.transcript.reveal`. The built-in prompt window ignores row reveals; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.",
             "jump" => fn(opts: mlua::Table) -> bool, "Walk the window's jump list, the positions its vim jumps (`G`, `}`, `]u`, searches) left from; vim's `Ctrl-O`, `Ctrl-I` and `''`. Pass exactly one of `opts.older = n` (back `n` jumps), `opts.newer = n` (forward again) or `opts.previous = true` (toggle between the last two positions). Returns whether the cursor moved. The built-in prompt window has no jump list and returns false.",
             "scope" => fn(name: String, actions: Option<mlua::Table>) -> (), "Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope.",
             "key" => fn(chord: String, func: LuaCallback<mlua::Table, ()>) -> LuaReg, "Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords.",
             "on" => fn(event: LuaWinEvent, func: LuaCallback<mlua::Table, ()>) -> LuaReg, "Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription.",
-            "placeholder" => fn(text: String, opts: Option<mlua::Table>) -> LuaWin, "Set the window's placeholder - a dim suggestion rendered when the buffer is empty. Replaces any prior placeholder. `text` must be a single line (no `\\n`); split before calling. `opts.accept_keys` (array of chord strings, default `{}`) accept the placeholder into the buffer and fire `placeholder_accepted`. `opts.dismiss_keys` (default `{ \"esc\", \"c-c\" }`) clear the placeholder and fire `placeholder_dismissed`. Typing does not destroy the placeholder; the stored text survives so an undo back to an empty buffer makes it visible again. The prompt renders placeholders as wrapped ghost text; other windows render a single virtual-text row. The placeholder lasts for the Lua generation that set it. Returns the handle for chaining.",
-            "clear_placeholder" => fn() -> (), "Clear the window's placeholder text and opts. Idempotent.",
-            "placeholder_text" => fn() -> Option<String>, "Return the current placeholder text, or `nil` if none is set.",
-            "configure" => fn(opts: mlua::Table) -> LuaWin, "Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.",
-            "row_highlights" => fn(specs: Option<mlua::Table>) -> LuaWin, "Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables. Pass nil or `{}` to clear. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.",
+            "configure" => fn(opts: mlua::Table) -> LuaWin, "Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is a dim single-line suggestion shown while the buffer is empty: `text`, `{ text, accept_keys?, dismiss_keys? }` or false (or `\"\"`) to clear. `accept_keys` (chord strings) accept it into the buffer and fire `placeholder_accepted`; `dismiss_keys` clear it and fire `placeholder_dismissed`; both default to none. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.",
+            "set_row_highlights" => fn(specs: mlua::Table) -> LuaWin, "Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.",
             "link_scroll" => fn(others: mlua::Variadic<LuaWin>) -> LuaWin, "Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.",
-            "scroll" => fn(arg: mlua::Value) -> mlua::Value, "Read or write the window's scroll state. No arg returns `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }` (`total` is the buffer's line count; `viewport` is the leaf's height; `max` is the largest valid `top`; `needs_tail_repin` means content overflows and the viewport is not already at bottom). An integer sets `scroll_top`, keeping the cursor on the same screen row, and clears the pin-to-tail flag. The literal string `\"tail\"` jumps the viewport to the buffer's tail while keeping the cursor on the same screen row, then enables tail-follow.",
+            "scroll" => fn() -> Option<mlua::Table>, "Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom.",
+            "set_scroll" => fn(top: ScrollTop) -> LuaWin, "Scroll so 1-based row `top` is the first visible row, keeping the cursor on the same screen row, and clear the pin-to-tail flag. The literal string `\"tail\"` instead jumps the viewport to the buffer's tail the same way, then enables tail-follow. Returns the handle for chaining.",
             "set_renderer" => fn(renderer: Option<LuaCallback<(LuaWin,), ()>>) -> LuaWin, "Register a retained renderer for this window, or clear it with nil. While mounted, it runs before paint after registration, `invalidate`, or a change in resolved content width or window height. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.",
             "invalidate" => fn() -> LuaWin, "Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.",
             "invalidate_after" => fn(ms: u64) -> LuaReg, "Invalidate this window after ms milliseconds. Returns a cancellable one-shot registration; timers are allocated only when requested.",
@@ -1013,12 +969,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.win.RowHighlight",
         classification: smelt_core::lua::doc::classification_for_type("smelt.win.RowHighlight"),
-        doc: "Window-owned row background highlight. Ranges use absolute visual rows and an exclusive `end`; `{ cursor = true }` follows the window cursor row. `mode` is `always` (default) or `focused`; `width` is `full` (default) or `content`.",
+        doc: "Window-owned row background highlight. A range covers the inclusive 1-based rows `first` to `last`; `{ cursor = true }` follows the window cursor row. `mode` is `always` (default) or `focused`; `width` is `full` (default) or `content`.",
         fields: vec![
-            LuaClassField { name: "start", ty: "integer".into(), optional: true, doc: "First absolute visual row to highlight (0-based). Required unless `cursor = true`." },
-            LuaClassField { name: "end", ty: "integer".into(), optional: true, doc: "Exclusive absolute visual row end. Defaults to `start + 1`." },
+            LuaClassField { name: "first", ty: "integer".into(), optional: true, doc: "First 1-based row to highlight. Required unless `cursor = true`." },
+            LuaClassField { name: "last", ty: "integer".into(), optional: true, doc: "Last 1-based row to highlight, inclusive. Defaults to `first`." },
             LuaClassField { name: "cursor", ty: "boolean".into(), optional: true, doc: "When true, highlight the current cursor row instead of a fixed range." },
-            LuaClassField { name: "hl_group", ty: "string".into(), optional: true, doc: "Theme highlight group to resolve at render time. Default `CursorLine`." },
+            LuaClassField { name: "style", ty: "smelt.Style".into(), optional: true, doc: "Shared style painted over the rows. Default `CursorLine`." },
             LuaClassField { name: "mode", ty: "\"always\"|\"focused\"".into(), optional: true, doc: "Paint always or only while the window is focused. Default `always`." },
             LuaClassField { name: "width", ty: "\"full\"|\"content\"".into(), optional: true, doc: "Paint the full window row, including gutter and padding, or only the content region. Default `full`." },
         ],
@@ -1027,9 +983,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.win.DecorationOpts",
         classification: smelt_core::lua::doc::classification_for_type("smelt.win.DecorationOpts"),
-        doc: "Options accepted by `Win:decorate(opts)`. The required `layout` is a `smelt.ui.layout` tree. `align` is one of `nw|n|ne|w|center|e|sw|s|se` and defaults to `center`. Width/height constraints use the same vocabulary as overlays but resolve against the owner window rect.",
+        doc: "Options accepted by `Win:decorate(opts)`. The required `layout` is a `smelt.ui.Node`. `align` is one of `nw|n|ne|w|center|e|sw|s|se` and defaults to `center`. Width/height constraints use the same vocabulary as overlays but resolve against the owner window rect.",
         fields: vec![
-            LuaClassField { name: "layout", ty: "smelt.ui.layout.Layout".into(), optional: false, doc: "Decoration layout tree." },
+            LuaClassField { name: "layout", ty: "smelt.ui.Node".into(), optional: false, doc: "Decoration layout tree." },
             LuaClassField { name: "align", ty: "string".into(), optional: true, doc: "Owner-relative alignment point; default `center`." },
             LuaClassField { name: "row_offset", ty: "integer".into(), optional: true, doc: "Rows to offset after alignment." },
             LuaClassField { name: "col_offset", ty: "integer".into(), optional: true, doc: "Columns to offset after alignment." },
@@ -1050,7 +1006,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     static NEW_DOC: OnceLock<String> = OnceLock::new();
     let new_doc = NEW_DOC.get_or_init(|| {
         format!(
-            "Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival: while a window of that name is open, the call returns it, now showing `buf` and declared by these options alone, with any left out back at their defaults, and keeps its view (scroll, cursor, size) when `buf` is the buffer it already shows. A Lua reload retires every window the new config does not declare again; an unnamed window is never redeclared, so each generation builds its own. `opts.surface = \"editable_text\"|\"readonly_text\"|\"selectable_text\"|\"inert\"|\"list\"|\"list_inert\"` sets the leaf interaction role. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = \"input\"` (`opts.placeholder?`) marks the window as a single-line text input; `opts.kind = \"list\"` (`opts.initial_cursor?`) marks it as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope(\"list\", actions)` replaces them. A redeclaration applies `kind` and `placeholder` too; `initial_cursor` only places a new window's cursor. `opts.scrollbar` reserves the rightmost column for an overflow scrollbar (default `{}`); pass `false` on 1-row pills / dialog chrome to reclaim that cell. `opts.pad_left` / `opts.pad_right` inset the content. `opts.scroll_past_end = true` lets overflowing content scroll until its last row is at the top; tail-follow still keeps the last row at the bottom. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding (see `Win:configure`). `Win:configure(opts)` changes these later.",
+            "Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival: while a window of that name is open, the call returns it, now showing `buf` and declared by these options alone, with any left out back at their defaults, and keeps its view (scroll, cursor, size) when `buf` is the buffer it already shows. A Lua reload retires every window the new config does not declare again; an unnamed window is never redeclared, so each generation builds its own. `opts.surface = \"editable_text\"|\"readonly_text\"|\"selectable_text\"|\"inert\"|\"list\"|\"list_inert\"` sets the leaf interaction role. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = \"list\"` marks the window as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope(\"list\", actions)` replaces them. `opts.cursor` is the 1-based row a new list starts on (default 1). A redeclaration applies `kind` too; `cursor` only places a new window's cursor. Use `smelt.input.new` for text inputs. `opts.scrollbar` reserves the rightmost column for an overflow scrollbar (default `{}`); pass `false` on 1-row pills / dialog chrome to reclaim that cell. `opts.pad_left` / `opts.pad_right` inset the content. `opts.scroll_past_end = true` lets overflowing content scroll until its last row is at the top; tail-follow still keeps the last row at the bottom. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding and `opts.placeholder` shows a dim suggestion while the buffer is empty (see `Win:configure`). `Win:configure(opts)` changes these later.",
             crate::smelt_edit::Gutters::default().scrollbar
         )
     });
@@ -1067,7 +1023,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             );
             let opts = parse_window_opts(lua, &mut reader)?;
             reader.finish()?;
-            let Some(id) = opts.open(buf.id) else {
+            let Some(id) = opts.open(buf.id, opts.kind()) else {
                 return Ok(None);
             };
             Ok(Some(LuaWin { id }))
@@ -1077,22 +1033,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum WindowKind {
-    Input,
-    List,
-}
-
 /// Parsed before any host mutation; applying options cannot call back into Lua.
 #[derive(Default)]
 pub(super) struct WindowOptions {
     pub(super) name: Option<String>,
-    kind: Option<WindowKind>,
-    placeholder: Option<String>,
-    initial_cursor: Option<u64>,
-    wrap: Option<bool>,
+    list: bool,
+    cursor: Option<u64>,
+    pub(super) placeholder: Option<Placeholder>,
+    pub(super) wrap: Option<bool>,
     scroll_past_end: Option<bool>,
-    surface: Option<crate::smelt_edit::WindowSurface>,
+    pub(super) surface: Option<crate::smelt_edit::WindowSurface>,
     cursor_line: Option<bool>,
     selection_highlight: Option<bool>,
     hide_cursor: Option<bool>,
@@ -1100,7 +1050,7 @@ pub(super) struct WindowOptions {
     line_numbers: Option<bool>,
     pad_left: Option<u16>,
     pad_right: Option<u16>,
-    scrollbar: Option<bool>,
+    pub(super) scrollbar: Option<bool>,
     style: Option<Option<smelt_core::theme::HlGroup>>,
     prefix: Option<Option<crate::smelt_edit::PadPrefix>>,
     focus: Option<Option<crate::smelt_edit::WinId>>,
@@ -1110,9 +1060,8 @@ impl WindowOptions {
     fn check_configuration(&self) -> LuaResult<()> {
         for (key, present) in [
             ("name", self.name.is_some()),
-            ("kind", self.kind.is_some()),
-            ("placeholder", self.placeholder.is_some()),
-            ("initial_cursor", self.initial_cursor.is_some()),
+            ("kind", self.list),
+            ("cursor", self.cursor.is_some()),
         ] {
             if present {
                 return Err(LuaError::external(format!(
@@ -1123,31 +1072,38 @@ impl WindowOptions {
         Ok(())
     }
 
-    pub(super) fn for_input(mut self) -> Self {
-        self.kind = Some(WindowKind::Input);
-        self.surface
-            .get_or_insert_with(crate::smelt_edit::WindowSurface::editable_text);
-        self.wrap.get_or_insert(false);
-        self.scrollbar.get_or_insert(false);
-        self
+    /// Reject the `win.new` list options an input cannot take.
+    pub(super) fn check_input(&self) -> LuaResult<()> {
+        for (key, present) in [("kind", self.list), ("cursor", self.cursor.is_some())] {
+            if present {
+                return Err(LuaError::external(format!(
+                    "input.{key}: not an input option"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The built-in kind `win.new` declares: a list when `kind = "list"`.
+    fn kind(&self) -> Option<crate::lua::ui_ops::LeafKind> {
+        self.list.then(|| crate::lua::ui_ops::LeafKind::List {
+            cursor: self.cursor.unwrap_or(1).saturating_sub(1),
+        })
     }
 
     /// Open the declared window, or redeclare the open window of the same
     /// name: it then shows `buf` and takes this declaration in full, with
     /// options left out back at their defaults, while keeping its view.
-    pub(super) fn open(&self, buf: crate::smelt_edit::BufId) -> Option<crate::smelt_edit::WinId> {
+    /// `kind` is the built-in window kind it is declared as, if any.
+    pub(super) fn open(
+        &self,
+        buf: crate::smelt_edit::BufId,
+        kind: Option<crate::lua::ui_ops::LeafKind>,
+    ) -> Option<crate::smelt_edit::WinId> {
         let name = smelt_core::lua::reg::RegistrationScope::name(self.name.clone());
         let mut declared = crate::smelt_edit::WindowConfig::lua_default();
         self.patch(&mut declared);
-        let kind = || match self.kind {
-            Some(WindowKind::Input) => Some(crate::lua::ui_ops::LeafKind::Input {
-                placeholder: self.placeholder.clone().unwrap_or_default(),
-            }),
-            Some(WindowKind::List) => Some(crate::lua::ui_ops::LeafKind::List {
-                initial_cursor: self.initial_cursor.unwrap_or(0),
-            }),
-            None => None,
-        };
+        let placeholder = self.placeholder.clone().flatten();
         // Bootstrap chunks may run before the frontend host is in scope.
         crate::lua::try_with_ui_host(|host| {
             if let Some(name) = &name {
@@ -1156,7 +1112,8 @@ impl WindowOptions {
                         ui.win_set_buf(existing, buf);
                         ui.configure_win_for_lua(existing, |config| *config = declared.clone());
                     });
-                    host.declare_leaf_kind(existing, kind(), false);
+                    host.declare_leaf_kind(existing, kind, false);
+                    host.set_placeholder(existing, placeholder);
                     return Some(existing);
                 }
             }
@@ -1176,7 +1133,10 @@ impl WindowOptions {
                     })
                     .unwrap_or(false)
                 });
-                host.declare_leaf_kind(id, kind(), true);
+                host.declare_leaf_kind(id, kind, true);
+                if placeholder.is_some() {
+                    host.set_placeholder(id, placeholder);
+                }
             }
             window
         })
@@ -1219,17 +1179,13 @@ pub(super) fn parse_window_opts(
             }
         };
     }
-    out.initial_cursor = match opts.get::<mlua::Value>("initial_cursor")? {
+    out.cursor = match opts.get::<mlua::Value>("cursor")? {
         mlua::Value::Nil => None,
-        mlua::Value::Integer(n) if n >= 0 => Some(n as u64),
-        _ => {
-            return Err(LuaError::external(
-                "win.initial_cursor: expected non-negative integer",
-            ))
-        }
+        mlua::Value::Integer(n) if n >= 1 => Some(n as u64),
+        _ => return Err(LuaError::external("win.cursor: expected positive integer")),
     };
     out.name = opts.string("name")?;
-    out.placeholder = opts.string("placeholder")?;
+    out.placeholder = parse_placeholder(lua, opts.get::<mlua::Value>("placeholder")?)?;
     out.surface = match opts.string("surface")?.as_deref() {
         None => None,
         Some("editable_text") => Some(crate::smelt_edit::WindowSurface::editable_text()),
@@ -1254,10 +1210,9 @@ pub(super) fn parse_window_opts(
             )))
         }
     };
-    out.kind = match opts.string("kind")?.as_deref() {
-        None => None,
-        Some("input") => Some(WindowKind::Input),
-        Some("list") => Some(WindowKind::List),
+    out.list = match opts.string("kind")?.as_deref() {
+        None => false,
+        Some("list") => true,
         Some(value) => {
             return Err(LuaError::external(format!(
                 "win.kind: unknown value '{value}'"

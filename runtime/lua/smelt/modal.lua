@@ -80,7 +80,7 @@ local function render_actions(buf, actions, selected, width)
     spans[i] = { start_col = start_col, end_col = col, disabled = actions[i].disabled == true }
   end
 
-  buf:lines({ line }):clear_ns(NS_ACTION_LABEL):clear_ns(NS_ACTION_DISABLED)
+  buf:set_lines({ line }):clear_ns(NS_ACTION_LABEL):clear_ns(NS_ACTION_DISABLED)
   for i, item in ipairs(spans) do
     if item.disabled then
       buf:mark(NS_ACTION_DISABLED, 1, item.start_col, { end_col = item.end_col, style = { dim = true } })
@@ -102,7 +102,7 @@ function M.open(opts)
   opts = opts or {}
   local actions = normalize_actions(opts.actions)
   local body_buf = smelt.buf.new({ readonly = true })
-  body_buf:styled(normalize_lines(opts.lines or opts.body or ""))
+  body_buf:set_lines(normalize_lines(opts.lines or opts.body or ""))
 
   local actions_buf = smelt.buf.new()
   local selected = tonumber(opts.selected or 1) or 1
@@ -123,7 +123,7 @@ function M.open(opts)
     scrollbar = false,
   })
   local spacer_buf = smelt.buf.new({ readonly = true })
-  spacer_buf:lines({ "" })
+  spacer_buf:set_lines({ "" })
   local spacer = smelt.win.new(spacer_buf, {
     surface = "readonly_text",
     hide_cursor = true,
@@ -170,11 +170,11 @@ function M.open(opts)
   })
   action_leaf:on("dismiss", close)
 
-  local layout = smelt.ui.layout.vbox({
-    { smelt.ui.layout.leaf(body), height = "fit" },
-    { smelt.ui.layout.leaf(spacer), height = 1 },
-    { smelt.ui.layout.leaf(action_leaf), height = 1 },
-  }, { padding = 1 })
+  local layout = smelt.ui.frame(smelt.ui.vbox({
+    { smelt.ui.leaf(body), height = "fit" },
+    { smelt.ui.leaf(spacer), height = 1 },
+    { smelt.ui.leaf(action_leaf), height = 1 },
+  }), { padding = 1 })
 
   layout = smelt.dialog.compose(layout, {
     title = opts.title,

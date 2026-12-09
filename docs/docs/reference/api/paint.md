@@ -23,7 +23,7 @@ Types: [`smelt.paint.Slice`](types.md#smeltpaintslice), [`smelt.paint.Ctx`](type
 
 Register `func(slice, ctx)` over the finished screen and return an `Effect` handle. It can read, recolor or move cells before the frame is sent. `ctx.cursor` follows the caret; opt-in `history` exposes `prev`, `damage` and `scrolls`. An Effect is not a layout leaf. Remove it to stop.
 
-## `smelt.paint.register`
+## `smelt.paint.new`
 
 ```lua
 fun(func: fun(arg1: smelt.paint.Slice, arg2: smelt.paint.Ctx), opts: smelt.paint.Opts?): smelt.paint.Paint
@@ -31,5 +31,5 @@ fun(func: fun(arg1: smelt.paint.Slice, arg2: smelt.paint.Ctx), opts: smelt.paint
 
 Types: [`smelt.paint.Slice`](types.md#smeltpaintslice), [`smelt.paint.Ctx`](types.md#smeltpaintctx), [`smelt.paint.Opts`](types.md#smeltpaintopts), [`smelt.paint.Paint`](types.md#smeltpaintpaint)
 
-Register `func(slice, ctx)` as a paint leaf and return its `Paint` handle. Use the handle anywhere a window id is accepted in the layout / overlay APIs; the callback runs each frame the leaf is visible, in its layer order, so the slice already holds what was painted below it. See `smelt.paint.Ctx` for what `ctx` holds.
+Create a paint leaf that runs `func(slice, ctx)` and return its `Paint` handle. Use the handle anywhere a window id is accepted in the layout / overlay APIs; the callback runs each frame the leaf is visible, in its layer order, so the slice already holds what was painted below it. See `smelt.paint.Ctx` for what `ctx` holds.
 

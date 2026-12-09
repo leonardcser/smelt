@@ -1,6 +1,6 @@
 ---
 title: "smelt.list: Lua API reference"
-description: "Picker-style virtual list widget. Lua API reference for smelt.list in smelt, the Lua-scriptable terminal coding agent."
+description: "Selectable list of arbitrary items. Lua API reference for smelt.list in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.list`
@@ -9,7 +9,7 @@ description: "Picker-style virtual list widget. Lua API reference for smelt.list
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Picker-style virtual list widget. `smelt.list.new(opts)` returns a handle that owns the buffer, current selection, and keymaps so a plugin can render a scrollable selectable list inside any window or dialog leaf. UiHost-only.
+Selectable list of arbitrary items. `smelt.list.new(opts)` returns a `smelt.list.List` that owns its buffer and list window and maps the selection to the original items, with optional filtering; place `list:win()` in a dialog or layout. UiHost-only.
 
 ## `smelt.list.nav`
 
@@ -29,13 +29,11 @@ fun(opts: smelt.list.Opts): smelt.list.List
 
 Types: [`smelt.list.Opts`](types.md#smeltlistopts), [`smelt.list.List`](types.md#smeltlistlist)
 
-Build a structured list bound to the dialog-list `opts.leaf` and its
-backing `opts.buf`. `opts.items` is the data source; `opts.render(item)`
-returns `{ text, spans?, marks }`; `opts.filter(item)` is optional and re-runs
-whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows
-when no row passes the filter. `opts.anchor = "bottom"` pads short result
-sets above the rows so filtered pickers stay pinned to the bottom of their
-viewport. The returned handle can replace items while preserving selection,
-change its filter or renderer, inspect visible/selected rows, and move its
-0-based cursor.
+Build a structured list with its own buffer and list window.
+`opts.items` is the data source; `opts.render(item)` returns
+`{ text, spans?, marks }`; `opts.filter(item)` is optional and re-runs
+whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
+row passes the filter. `opts.anchor = "bottom"` pads short result sets
+above the rows so filtered pickers stay pinned to the bottom of their
+viewport. Long rows clip instead of wrapping so each item stays one row.
 

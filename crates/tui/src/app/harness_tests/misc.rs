@@ -349,7 +349,7 @@ fn lua_paint_callback_uses_scoped_tui_host_after_ui_paint() {
     assert!(app.run_lua(
         r#"
         _G.__paint_host_seen = false
-        _G.__paint = smelt.paint.register(function(slice)
+        _G.__paint = smelt.paint.new(function(slice)
             _G.__paint_host_seen = smelt.session.id() ~= ""
             _G.__paint_size = { slice:width(), slice:height() }
             _G.__paint_set_ok, _G.__paint_set_err = pcall(function()
@@ -363,7 +363,7 @@ fn lua_paint_callback_uses_scoped_tui_host_after_ui_paint() {
             col = 0,
             width = 5,
             height = 3,
-            layout = smelt.ui.layout.leaf(_G.__paint),
+            layout = smelt.ui.leaf(_G.__paint),
         })
         "#,
     ));
@@ -393,7 +393,7 @@ fn statusline_explicit_invalidation_repaints_plugin_state() {
         r#"
         _G.__plugin_status_text = "retained status before"
         smelt.statusline.win:set_renderer(function(win)
-          win:buf():lines({ _G.__plugin_status_text })
+          win:buf():set_lines({ _G.__plugin_status_text })
         end)
         "#,
     ));
@@ -513,10 +513,10 @@ fn statusline_view_can_be_replaced_by_a_paint() {
     assert!(app.run_lua(
         r#"
         smelt.statusline:set_view(function()
-          local paint = smelt.paint.register(function(slice)
+          local paint = smelt.paint.new(function(slice)
             for y = 0, slice:height() - 1 do slice:put_str(0, y, "painted " .. y) end
           end)
-          return smelt.ui.layout.leaf(paint, { measure = { 0, 2 } })
+          return smelt.ui.leaf(paint, { size = { 0, 2 } })
         end)
         "#,
     ));
@@ -1114,7 +1114,7 @@ fn a_focused_overlay_runs_the_frame_loop_only_for_tick_handlers() {
     app.run_lua_result(
         r#"
         win = smelt.win.new(smelt.buf.new())
-        smelt.overlay.new({layout = smelt.ui.layout.leaf(win), width = 20, height = 5})
+        smelt.overlay.new({layout = smelt.ui.leaf(win), width = 20, height = 5})
         win:focus()
         "#,
     )
@@ -2864,7 +2864,7 @@ fn parallel_pending_tool_timers_refresh_live() {
     }
 
     app.render_silent();
-    assert!(app.run_lua("smelt.transcript.fold_all('open')"));
+    assert!(app.run_lua("smelt.transcript.fold('all', 'open')"));
     let initial = app.render_to_frame().text();
     assert_eq!(initial.matches("2.0s").count(), 0);
 
@@ -4241,13 +4241,17 @@ fn visual_selection_keeps_its_start_while_rows_above_get_measured() {
 
 #[test]
 fn folds_survive_the_window_moving_away_and_back() {
-    use smelt_view::transcript_buf::FoldAction;
+    use smelt_view::transcript_buf::{FoldAction, FoldActivation};
 
     let (mut app, _dir) = resumed_sparse_selection_app();
     app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
     let row = transcript_row_cursor_row(&app);
     let before = app.tui.transcript_node_at_row(row).expect("node at cursor");
-    assert!(app.tui.fold_transcript_node(before.id, FoldAction::Toggle));
+    assert!(app.tui.fold_transcript_node_at_row(
+        row,
+        FoldAction::Toggle,
+        FoldActivation::AnyNodeRow
+    ));
     app.render_silent();
     let folded = app.tui.transcript_node_at_row(row).expect("folded node");
     assert_eq!(folded.id, before.id);
@@ -5220,7 +5224,7 @@ fn tall_write_file_expands_with_enter_and_scrolls_at_deep_offsets() {
     }
     app.render_silent();
     app.focus_transcript();
-    assert!(app.run_lua("smelt.transcript.fold_all('close')"));
+    assert!(app.run_lua("smelt.transcript.fold('all', 'close')"));
     assert!(app.reveal_transcript_record_block(20, 0, true));
     app.render_silent();
     let collapsed_rows = transcript_total_rows(&app);
@@ -8587,10 +8591,10 @@ fn lua_walks_the_jump_list() {
 #[test]
 fn lua_reveal_leaves_a_jump_only_when_asked() {
     let (mut app, _) = jump_app();
-    app.run_lua("smelt.transcript.win:reveal(20)");
+    app.run_lua("smelt.transcript.win:reveal(21)");
     app.render_silent();
     assert_eq!(transcript_row_cursor_row(&app), 20);
-    app.run_lua("smelt.transcript.win:reveal(40, { jump = true })");
+    app.run_lua("smelt.transcript.win:reveal(41, { jump = true })");
     app.render_silent();
     assert_eq!(transcript_row_cursor_row(&app), 40);
     assert!(lua_jump(&mut app, "{ older = 1 }"));

@@ -26,7 +26,7 @@ local function previewer(preview, preview_buf)
   local key
   local function notice(text)
     preview:document(nil)
-    preview_buf:lines({ "  " .. text })
+    preview_buf:set_lines({ "  " .. text })
   end
   local function show(path, opts)
     opts = opts or {}
@@ -41,13 +41,13 @@ local function previewer(preview, preview_buf)
       return notice(err == "binary" and "(binary file)" or ("Preview unavailable: " .. (err or "cannot read file")))
     end
     preview:document(doc)
-    local top = 0
+    local top = 1
     if opts.line then
       -- Keep some context above the focused line.
       local height = (preview:rect() or {}).height or 0
-      top = math.max(0, opts.line - 1 - math.floor(height / 3))
+      top = math.max(1, opts.line - math.floor(height / 3))
     end
-    preview:scroll(top)
+    preview:set_scroll(top)
   end
   return show, function() key = nil end
 end
@@ -56,43 +56,35 @@ end
 -- pane on terminals wide enough for one. `spec` supplies the behaviour:
 -- `query(text)`, `move(delta)`, `selected()`, `submit()`, `close()` and an
 -- optional `layout()` run before the list paints at a new height, plus the
--- `list_width` beside the preview, the `surface` it shows on and the
--- initial query `text`.
+-- results window `list_win`, the `list_width` beside the preview, the
+-- `surface` it shows on and the initial query `text`.
 local function shell(spec)
-  local layout = smelt.ui.layout
   local ui = { closed = false }
 
-  local input_buf = smelt.buf.new()
-  input_buf:lines({ spec.text or "" })
-  local input = smelt.win.new(input_buf, {
-    surface = "editable_text", kind = "input", placeholder = spec.placeholder,
-    pad_left = 1, pad_right = 1, wrap = false, scrollbar = false,
-  })
+  local input = smelt.input.new({
+    text = spec.text, placeholder = spec.placeholder, pad_left = 1, pad_right = 1,
+  }):win()
   local count_buf = smelt.buf.new({ readonly = true })
-  count_buf:lines({ "" })
+  count_buf:set_lines({ "" })
   local count_win = smelt.win.new(count_buf, {
     surface = "inert", wrap = false, scrollbar = false,
     pad_right = 1, style = "Comment", focus_on_click = input,
   })
-  local count_size = layout.measure(6, 1)
+  local count_size = smelt.ui.sizer(6, 1)
   function ui.count(label)
     if count_buf:line(1) == label then return end
-    count_buf:lines({ label })
-    count_size:set(#label + 1, 1)
+    count_buf:set_lines({ label })
+    count_size:set_size(#label + 1, 1)
   end
 
-  ui.list_buf = smelt.buf.new()
-  ui.list_win = smelt.win.new(ui.list_buf, {
-    surface = "list_inert", kind = "list", initial_cursor = 0,
-    pad_left = 1, pad_right = 1, scrollbar = false,
-  })
+  ui.list_win = spec.list_win
   local preview_buf = smelt.buf.new({ readonly = true })
   local preview = smelt.win.new(preview_buf, {
     name = spec.name .. ".preview", surface = "selectable_text", wrap = false, scrollbar = true, gutter = "line_numbers",
   })
   local show, forget = previewer(preview, preview_buf)
   -- The preview needs room beside the list; narrower terminals show the list alone.
-  local function wants_preview() return (smelt.ui.size().width or 80) >= 100 end
+  local function wants_preview() return (smelt.terminal.size().width or 80) >= 100 end
   local show_preview = wants_preview()
   local shown = {}
   function ui.preview(path, opts)
@@ -136,7 +128,7 @@ local function shell(spec)
 
   -- Dragging the divider resizes the results and the preview; the handle
   -- outlives remounts so the chosen width survives terminal resizes.
-  local split = layout.split("horizontal", { key = "file_finder", size = spec.list_width or "40%", min_first = 30, min_second = 30 })
+  local split = smelt.ui.split("horizontal", { key = "file_finder", size = spec.list_width or "40%", min_first = 30, min_second = 30 })
   local function mount()
     -- Results and input share one frame: the input's top edge is the
     -- separator. With a preview, the split divider is the shared right edge.
@@ -149,16 +141,16 @@ local function shell(spec)
       list_edge.right = edge
       input_edge.right = edge
     end
-    local left = layout.vbox({
-      { layout.leaf(ui.list_win, { border = list_edge }), height = "fill" },
-      { layout.hbox({
-        { layout.leaf(input), width = "fill" },
-        { layout.leaf(count_win, { measure = count_size }), width = "fit" },
-      }, { border = input_edge, gap = 0 }), height = framed and 3 or 2 },
+    local left = smelt.ui.vbox({
+      { smelt.ui.frame(smelt.ui.leaf(ui.list_win), { border = list_edge }), height = "fill" },
+      { smelt.ui.frame(smelt.ui.hbox({
+        { smelt.ui.leaf(input), width = "fill" },
+        { smelt.ui.leaf(count_win, { size = count_size }), width = "fit" },
+      }, { gap = 0 }), { border = input_edge }), height = framed and 3 or 2 },
     }, { gap = 0 })
     local root = left
     if show_preview then
-      root = split:layout(left, layout.leaf(preview, framed and {
+      root = split:layout(left, smelt.ui.frame(smelt.ui.leaf(preview), framed and {
         border = { top = "Comment", bottom = "Comment", right = "Comment" },
         title = smelt.dialog.title(" preview "),
       } or {}))
@@ -195,7 +187,6 @@ local function open_files(opts)
   local ui, list, poll
 
   local function show_selected()
-    if not list then return end
     local item = list:selected()
     ui.preview(item and smelt.path.join(result_root, item.path))
   end
@@ -220,10 +211,10 @@ local function open_files(opts)
     if same and not reset then return end
     if reset or list:selected() == nil then
       list:set_items(items)
-      list:set_cursor(#items - 1)
-      ui.list_win:scroll("tail")
+      list:set_cursor(#items)
+      ui.list_win:set_scroll("tail")
     else
-      list:set_items_preserve(items, function(item) return item.path end)
+      list:set_items(items, { key = function(item) return item.path end })
     end
     show_selected()
   end
@@ -241,22 +232,24 @@ local function open_files(opts)
     displayed_query = query
   end
 
+  list = smelt.list.new({
+    surface = "list_inert",
+    items = {},
+    render = require("smelt.widgets.file_row").render,
+    anchor = "bottom",
+    empty_text = "  (no matching files)",
+  })
   ui = shell({
     name = "smelt.files",
     placeholder = tracked and "find tracked files…" or "find files…",
     surface = opts.surface,
+    list_win = list:win(),
     text = query,
     query = function(text) query = text; refilter(true) end,
     move = function(delta) list:move_cursor(delta); show_selected() end,
     selected = show_selected,
     submit = submit,
     close = function() if poll then poll:remove() end end,
-  })
-  list = smelt.list.new({
-    leaf = ui.list_win, buf = ui.list_buf, items = {},
-    render = require("smelt.widgets.file_row").render,
-    anchor = "bottom",
-    empty_text = "  (no matching files)",
   })
   poll = smelt.timer.every(100, function() if not ui.closed then refilter(false) end end)
   refilter(true)
@@ -275,12 +268,17 @@ local function open_search(opts)
   -- 1-based index of the selected match in `shown`, and its match count.
   local selected, rows = 1, 0
   local ui, poll
+  local list_buf = smelt.buf.new()
+  local list_win = smelt.win.new(list_buf, {
+    surface = "list_inert", kind = "list",
+    pad_left = 1, pad_right = 1, scrollbar = false,
+  })
 
   local function height() return (ui.list_win:rect() or {}).height or 0 end
 
   local function selected_item()
     if not shown then return nil end
-    return shown:item(ui.list_win:cursor() or 0)
+    return shown:item(ui.list_win:cursor() or 1)
   end
 
   local function show_selected()
@@ -298,10 +296,10 @@ local function open_search(opts)
     local lines = {}
     for i = 1, math.max(0, height() - 1) do lines[i] = "" end
     lines[#lines + 1] = text
-    ui.list_buf:lines(lines)
-    ui.list_buf:mark(smelt.ns("smelt.search"), #lines, 0, { end_col = #text, style = { dim = true } })
-    ui.list_win:scroll("tail")
-    ui.list_win:cursor(#lines - 1)
+    list_buf:set_lines(lines)
+    list_buf:mark(smelt.ns("smelt.search"), #lines, 0, { end_col = #text, style = { dim = true } })
+    ui.list_win:set_scroll("tail")
+    ui.list_win:set_cursor(#lines)
   end
 
   local function notice(text)
@@ -335,8 +333,8 @@ local function open_search(opts)
   -- Rows of a reversed document grow above; keep the selection and the rows
   -- on screen still.
   local function shift(added)
-    if added ~= 0 then ui.list_win:scroll(math.max(0, ui.list_win:scroll().top + added)) end
-    ui.list_win:cursor(shown:row(selected) or 0)
+    if added ~= 0 then ui.list_win:set_scroll(math.max(1, ui.list_win:scroll().top + added)) end
+    ui.list_win:set_cursor(shown:row(selected) or 1)
   end
 
   local function update()
@@ -357,8 +355,9 @@ local function open_search(opts)
       search:sync()
       shown, selected, rows, notice_text = search, 1, progress.rows, nil
       ui.list_win:document(search:document())
-      ui.list_win:scroll("tail")
-      ui.list_win:cursor(search:row(1))
+      ui.list_win:set_scroll("tail")
+      local row = search:row(1)
+      if row then ui.list_win:set_cursor(row) end
       show_selected()
     elseif progress.done then
       notice("  (no matches)")
@@ -371,7 +370,8 @@ local function open_search(opts)
   local function move(delta)
     if not shown then return end
     local index = math.max(1, math.min(rows, selected - delta))
-    ui.list_win:cursor(shown:row(index))
+    local row = shown:row(index)
+    if row then ui.list_win:set_cursor(row) end
     show_selected()
   end
 
@@ -385,6 +385,7 @@ local function open_search(opts)
     name = "smelt.search",
     placeholder = (opts.regex and "regex search " or "search ") .. (opts.tracked and "tracked files…" or "files…"),
     surface = opts.surface,
+    list_win = list_win,
     text = query,
     list_width = "55%",
     query = function(text) query = text; start(); update() end,

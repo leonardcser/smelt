@@ -19,7 +19,7 @@ use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi};
 use smelt_transcript::content::block_layout::{
     solve_hbox_widths_with_fit, BlockLayout, CodeSpec, ContentRenderSpec, GutterSpec, IrLeaf,
     LayoutIr, LineSpec, MarkdownSpec, PanelSpec, RetainedContentSpec, RetainedInlineSyntax,
-    RowPrefixSpec, RunsSpec, SeparatorSpec, StyleSpec, TextSpec,
+    RowPrefixSpec, RunsSpec, SeparatorSpec, TextSpec,
 };
 use smelt_transcript::content::builder::{
     display_width, wrapped_segments, LineBuilder, Outcome, WrappedSegmentKind,
@@ -823,16 +823,9 @@ fn render_content_spec(
     inline_options: &InlineOptions,
 ) -> u16 {
     match &spec.render {
-        ContentRenderSpec::Text { hl_group, ansi } => render_content_text_spec(
-            out,
-            spec,
-            hl_group.as_deref(),
-            *ansi,
-            width,
-            row_start,
-            row_count,
-            gutter,
-        ),
+        ContentRenderSpec::Text { style, ansi } => {
+            render_content_text_spec(out, spec, style, *ansi, width, row_start, row_count, gutter)
+        }
         ContentRenderSpec::Markdown {
             dim,
             italic,
@@ -1265,7 +1258,7 @@ fn emit_retained_plain_markdown_slice(
 fn render_content_text_spec(
     out: &mut LineBuilder,
     spec: &RetainedContentSpec,
-    hl_group: Option<&str>,
+    style: &protocol::SpanStyle,
     ansi: bool,
     width: u16,
     row_start: usize,
@@ -1280,11 +1273,10 @@ fn render_content_text_spec(
         "render:layout:render_content_text_bytes",
         spec.content.len() as u64,
     );
-    let hl = hl_group.map(intern);
     let mut rows = 0u16;
     spec.content
         .visit_text_layout_rows(width, ansi, row_start..row_end, |row| {
-            render_content_text_row(out, row, hl, ansi, gutter);
+            render_content_text_row(out, row, style, ansi, gutter);
             rows = rows.saturating_add(1);
         });
     rows
@@ -1293,7 +1285,7 @@ fn render_content_text_spec(
 fn render_content_text_row(
     out: &mut LineBuilder,
     row: smelt_transcript::transcript_content::ContentTextRow<'_>,
-    hl: Option<smelt_buffer::theme::HlGroup>,
+    style: &protocol::SpanStyle,
     ansi: bool,
     gutter: Option<&GutterSpec>,
 ) {
@@ -1306,10 +1298,7 @@ fn render_content_text_row(
     if let Some(gutter) = gutter.filter(|gutter| !gutter.styled) {
         out.print_gutter(&gutter.text);
     }
-    match hl {
-        Some(group) => out.push_hl(group),
-        None => out.push_dim(),
-    }
+    push_text_style(out, style);
     if let Some(gutter) = gutter.filter(|gutter| gutter.styled) {
         out.print_gutter(&gutter.text);
     }
@@ -1343,6 +1332,16 @@ fn render_content_text_row(
     out.newline();
 }
 
+/// Push the style a text leaf renders with: its own, or dim without one.
+fn push_text_style(out: &mut LineBuilder, style: &protocol::SpanStyle) {
+    if style.is_empty() {
+        out.push_dim();
+    } else {
+        out.save_style();
+        out.apply_span_style(style);
+    }
+}
+
 fn measure_content_text_spec(spec: &RetainedContentSpec, ansi: bool, width: u16) -> usize {
     let _perf = smelt_perf::perf::begin("render:layout:measure_content_text");
     spec.content.text_layout_rows(width, ansi)
@@ -1359,7 +1358,6 @@ fn render_text_spec(
     let _perf = smelt_perf::perf::begin("render:layout:render_text");
     smelt_perf::perf::record_value("render:layout:render_text_bytes", spec.content.len() as u64);
     smelt_perf::perf::record_value("render:layout:render_text_row_start", row_start as u64);
-    let hl = spec.hl_group.as_deref().map(intern);
     let mut seen = 0usize;
     let mut rows = 0u16;
     'outer: for line in spec.content.lines() {
@@ -1392,10 +1390,7 @@ fn render_text_spec(
                 if let Some(gutter) = gutter.filter(|g| !g.styled) {
                     out.print_gutter(&gutter.text);
                 }
-                match hl {
-                    Some(group) => out.push_hl(group),
-                    None => out.push_dim(),
-                }
+                push_text_style(out, &spec.style);
                 if let Some(gutter) = gutter.filter(|g| g.styled) {
                     out.print_gutter(&gutter.text);
                 }
@@ -1509,7 +1504,6 @@ fn render_runs_spec(
     row_count: usize,
     gutter: Option<&GutterSpec>,
 ) -> u16 {
-    let default_hl = spec.hl_group.as_deref();
     let continuation_indent = runs_continuation_indent(spec, width);
     let mut seen = 0usize;
     let mut rows = 0u16;
@@ -1542,7 +1536,7 @@ fn render_runs_spec(
                         out,
                         style,
                         &run.text,
-                        default_hl,
+                        Some(&spec.style),
                         fragment.range.clone(),
                         spec.syntax_highlights.spans(line_index, run.meta),
                     );
@@ -1581,8 +1575,12 @@ fn render_line_spec(
     if !spec.spans.is_empty() && spec.spans.iter().all(|span| !span.selectable) {
         out.exclude_from_copy();
     }
-    let default_hl = spec.hl_group.as_deref();
-    print_styled_spans(out, &spec.spans, default_hl, Some(&spec.syntax_highlights));
+    print_styled_spans(
+        out,
+        &spec.spans,
+        Some(&spec.style),
+        Some(&spec.syntax_highlights),
+    );
     out.newline();
     1
 }
@@ -2000,9 +1998,8 @@ fn render_separator_spec(
     if let Some(gutter) = gutter {
         out.print_gutter(&gutter.text);
     }
-    if spec.dim {
-        out.push_dim();
-    }
+    out.save_style();
+    out.apply_span_style(&spec.style);
     let label_width = styled_spans_width(&spec.label);
     let remaining = (width as usize).saturating_sub(label_width);
     let left = remaining / 2;
@@ -2014,9 +2011,7 @@ fn render_separator_spec(
     out.print_with_meta(&"─".repeat(left), fill_meta.clone());
     print_styled_spans(out, &spec.label, None, None);
     out.print_with_meta(&"─".repeat(right), fill_meta);
-    if spec.dim {
-        out.pop_style();
-    }
+    out.pop_style();
     out.newline();
     1
 }
@@ -2249,7 +2244,6 @@ fn render_row_prefix_runs(
     if row_count == 0 {
         return 0;
     }
-    let default_hl = spec.hl_group.as_deref();
     let rest_prefix = StyledLine::new(&prefix.rest);
     let row_end = row_start.saturating_add(row_count);
     let mut source_row = 0usize;
@@ -2285,7 +2279,7 @@ fn render_row_prefix_runs(
                         out,
                         style,
                         &run.text,
-                        default_hl,
+                        Some(&spec.style),
                         fragment.range.clone(),
                         spec.syntax_highlights.spans(line_index, run.meta),
                         max_line_cols,
@@ -2502,7 +2496,7 @@ fn styled_spans_width(spans: &[protocol::StyledSpan]) -> usize {
 fn print_styled_spans(
     out: &mut LineBuilder,
     spans: &[protocol::StyledSpan],
-    default_hl: Option<&str>,
+    base: Option<&protocol::SpanStyle>,
     syntax_highlights: Option<&RetainedInlineSyntax>,
 ) {
     let line = StyledLine::new(spans);
@@ -2514,7 +2508,7 @@ fn print_styled_spans(
             out,
             style,
             &run.text,
-            default_hl,
+            base,
             0..run.text.len(),
             syntax_highlights.and_then(|highlights| highlights.spans(0, run.meta)),
         );
@@ -2525,7 +2519,7 @@ fn print_styled_text_range_clipped(
     out: &mut LineBuilder,
     style: &protocol::StyledSpan,
     text: &str,
-    default_hl: Option<&str>,
+    base: Option<&protocol::SpanStyle>,
     range: std::ops::Range<usize>,
     syntax_highlights: Option<&[InlineSyntaxSpan]>,
     max_line_cols: u16,
@@ -2537,7 +2531,7 @@ fn print_styled_text_range_clipped(
         out,
         style,
         text,
-        default_hl,
+        base,
         start..start + keep,
         syntax_highlights,
     );
@@ -2548,7 +2542,7 @@ fn print_styled_text_range(
     out: &mut LineBuilder,
     span: &protocol::StyledSpan,
     text: &str,
-    default_hl: Option<&str>,
+    base: Option<&protocol::SpanStyle>,
     range: std::ops::Range<usize>,
     syntax_highlights: Option<&[InlineSyntaxSpan]>,
 ) {
@@ -2556,27 +2550,11 @@ fn print_styled_text_range(
     if piece.is_empty() {
         return;
     }
-    let fg_color = span.fg.as_deref().and_then(|name| out.theme().get(name).fg);
-    let bg_color = span.bg.as_deref().and_then(|name| out.theme().get(name).bg);
     out.save_style();
-    if let Some(group) = span.hl.as_deref().or(default_hl) {
-        out.set_hl(intern(group));
+    if let Some(base) = base {
+        out.apply_span_style(base);
     }
-    if let Some(c) = fg_color {
-        out.set_fg(c);
-    }
-    if let Some(c) = bg_color {
-        out.set_bg(c);
-    }
-    if span.dim {
-        out.set_dim();
-    }
-    if span.bold {
-        out.set_bold();
-    }
-    if span.italic {
-        out.set_italic();
-    }
+    out.apply_span_style(&span.style);
     match span.syntax.as_deref() {
         Some(_) if span.selectable && syntax_highlights.is_some() => {
             print_retained_inline_syntax(
@@ -2625,7 +2603,7 @@ fn print_retained_inline_syntax(
 
 mod chrome;
 use chrome::{
-    apply_style_spec, measure_ir_panel, panel_child_width, render_ir_panel, render_ir_style,
+    measure_ir_panel, panel_background, panel_child_width, render_ir_panel, render_ir_style,
 };
 
 const MAX_BOUNDED_MARKDOWN_PARSE_BYTES: usize = 64 * 1024;
@@ -3141,18 +3119,14 @@ fn measure_bounded_layout_edge_inner(
 
 fn retained_text_cap_leaf(
     child: &LayoutIr,
-) -> Option<(
-    &RetainedContentSpec,
-    Option<smelt_buffer::theme::HlGroup>,
-    bool,
-)> {
+) -> Option<(&RetainedContentSpec, &protocol::SpanStyle, bool)> {
     let BlockLayout::Leaf(IrLeaf::Content(content)) = child else {
         return None;
     };
-    let ContentRenderSpec::Text { hl_group, ansi } = &content.render else {
+    let ContentRenderSpec::Text { style, ansi } = &content.render else {
         return None;
     };
-    Some((content, hl_group.as_deref().map(intern), *ansi))
+    Some((content, style, *ansi))
 }
 
 fn measure_bounded_cap_rows(
@@ -3402,7 +3376,7 @@ fn render_retained_text_cap_edge(
     out: &mut LineBuilder,
     state: &mut CapRenderRange,
     content: &RetainedContentSpec,
-    hl: Option<smelt_buffer::theme::HlGroup>,
+    style: &protocol::SpanStyle,
     ansi: bool,
     width: u16,
     tail: bool,
@@ -3414,7 +3388,7 @@ fn render_retained_text_cap_edge(
             .content
             .visit_text_layout_tail_rows(width, ansi, count, |row| {
                 if state.includes_current() {
-                    render_content_text_row(out, row, hl, ansi, gutter);
+                    render_content_text_row(out, row, style, ansi, gutter);
                     state.written = state.written.saturating_add(1);
                 }
                 state.advance();
@@ -3424,7 +3398,7 @@ fn render_retained_text_cap_edge(
             .content
             .visit_text_layout_head_rows(width, ansi, count, |row| {
                 if state.includes_current() {
-                    render_content_text_row(out, row, hl, ansi, gutter);
+                    render_content_text_row(out, row, style, ansi, gutter);
                     state.written = state.written.saturating_add(1);
                 }
                 state.advance();
@@ -3540,19 +3514,18 @@ fn render_retained_content_edge(
     inline_options: &InlineOptions,
 ) {
     match &content.render {
-        ContentRenderSpec::Text { hl_group, ansi } => {
-            let hl = hl_group.as_deref().map(intern);
+        ContentRenderSpec::Text { style, ansi } => {
             if tail {
                 content
                     .content
                     .visit_text_layout_tail_rows(width, *ansi, count, |row| {
-                        render_content_text_row(out, row, hl, *ansi, None);
+                        render_content_text_row(out, row, style, *ansi, None);
                     });
             } else {
                 content
                     .content
                     .visit_text_layout_head_rows(width, *ansi, count, |row| {
-                        render_content_text_row(out, row, hl, *ansi, None);
+                        render_content_text_row(out, row, style, *ansi, None);
                     });
             }
         }
@@ -3656,11 +3629,11 @@ fn render_panel_edge_row(
     out: &mut LineBuilder,
     child: Option<(&Buffer, usize)>,
     child_width: u16,
-    panel_hl: smelt_buffer::theme::HlGroup,
+    panel_style: &protocol::SpanStyle,
     panel_bg: smelt_buffer::style::Color,
     padding: u16,
 ) {
-    out.set_hl(panel_hl);
+    out.apply_span_style(panel_style);
     if padding > 0 {
         out.print_with_meta(&" ".repeat(usize::from(padding)), SpanMeta::unselectable());
     }
@@ -3841,12 +3814,7 @@ fn render_bounded_layout_edge_inner(
         BlockLayout::Panel { child, spec } => {
             let padding = usize::from(spec.padding);
             let child_width = panel_child_width(width, spec.padding);
-            let panel_hl = intern(&spec.hl_group);
-            let panel_bg = out
-                .theme()
-                .resolve(panel_hl)
-                .bg
-                .unwrap_or(smelt_buffer::style::Color::Reset);
+            let panel_bg = panel_background(out, &spec.style);
             let (top_rows, child_limit, bottom_rows) = if tail {
                 let bottom = padding.min(window.row_count);
                 let child_limit = window.row_count.saturating_sub(bottom);
@@ -3885,7 +3853,7 @@ fn render_bounded_layout_edge_inner(
                 (top, child_window.row_count, bottom)
             };
             for _ in 0..top_rows {
-                render_panel_edge_row(out, None, child_width, panel_hl, panel_bg, spec.padding);
+                render_panel_edge_row(out, None, child_width, &spec.style, panel_bg, spec.padding);
             }
             if child_limit > 0 {
                 let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
@@ -3906,19 +3874,19 @@ fn render_bounded_layout_edge_inner(
                         out,
                         Some((&buf, row)),
                         child_width,
-                        panel_hl,
+                        &spec.style,
                         panel_bg,
                         spec.padding,
                     );
                 }
             }
             for _ in 0..bottom_rows {
-                render_panel_edge_row(out, None, child_width, panel_hl, panel_bg, spec.padding);
+                render_panel_edge_row(out, None, child_width, &spec.style, panel_bg, spec.padding);
             }
         }
         BlockLayout::Style { child, spec } => {
             out.save_style();
-            apply_style_spec(out, spec);
+            out.apply_span_style(spec);
             render_bounded_layout_edge_inner(
                 out,
                 child,
@@ -4324,7 +4292,7 @@ fn bounded_cap_row_is_marker(
 fn apply_outer_layout_styles(out: &mut LineBuilder, layout: &LayoutIr) {
     match layout {
         BlockLayout::Style { child, spec } => {
-            apply_style_spec(out, spec);
+            out.apply_span_style(spec);
             apply_outer_layout_styles(out, child);
         }
         BlockLayout::Refresh { child, .. } => apply_outer_layout_styles(out, child),
@@ -4438,7 +4406,7 @@ mod tests {
         BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
             content: smelt_transcript::transcript_content::TranscriptContent::from(content.into()),
             render: ContentRenderSpec::Text {
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: true,
             },
         }))
@@ -4448,7 +4416,7 @@ mod tests {
         BlockLayout::Panel {
             child: Box::new(child),
             spec: PanelSpec {
-                hl_group: "Normal".into(),
+                style: protocol::SpanStyle::group("Normal"),
                 padding,
             },
         }
@@ -4524,7 +4492,7 @@ mod tests {
                 layout: BlockLayout::Panel {
                     child: Box::new(retained_text_layout("ab")),
                     spec: PanelSpec {
-                        hl_group: "Bubble".into(),
+                        style: protocol::SpanStyle::group("Bubble"),
                         padding: 0,
                     },
                 },
@@ -4589,7 +4557,7 @@ mod tests {
             BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
                 content: content.clone(),
                 render: ContentRenderSpec::Text {
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     ansi: true,
                 },
             }))
@@ -4613,10 +4581,10 @@ mod tests {
                             styled: true,
                         },
                     }),
-                    spec: StyleSpec::default(),
+                    spec: protocol::SpanStyle::default(),
                 }),
                 spec: PanelSpec {
-                    hl_group: "Normal".into(),
+                    style: protocol::SpanStyle::group("Normal"),
                     padding: 1,
                 },
             },
@@ -4625,7 +4593,7 @@ mod tests {
                     constraint: Constraint::Length(3),
                     layout: BlockLayout::Leaf(IrLeaf::Text(TextSpec {
                         content: "log".into(),
-                        hl_group: None,
+                        style: protocol::SpanStyle::default(),
                         ansi: false,
                     })),
                     copy_owner: true,
@@ -5023,7 +4991,7 @@ mod tests {
                     text: "x".into(),
                     ..Default::default()
                 }],
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 syntax_highlights: Default::default(),
             }))),
             spec: RowPrefixSpec {
@@ -5048,11 +5016,11 @@ mod tests {
                     },
                     protocol::StyledSpan {
                         text: "x".into(),
-                        hl: Some("accent".into()),
+                        style: protocol::SpanStyle::group("accent"),
                         ..Default::default()
                     },
                 ],
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 syntax_highlights: Default::default(),
             }))),
             spec: RowPrefixSpec {
@@ -5072,7 +5040,7 @@ mod tests {
         let source = "alpha beta gamma delta\nsecond logical line";
         let layout = BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
             content: source.into(),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             ansi: false,
         }));
 
@@ -5108,7 +5076,7 @@ mod tests {
                         selectable: false,
                         ..Default::default()
                     }],
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     syntax_highlights: Default::default(),
                 })),
                 copy_owner: false,
@@ -5127,7 +5095,7 @@ mod tests {
                             })
                             .collect(),
                     ),
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     continuation_indent: 0,
                     syntax_highlights: Default::default(),
                 })),
@@ -5149,7 +5117,7 @@ mod tests {
                         text: "hidden content".into(),
                         ..Default::default()
                     }]]),
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     continuation_indent: 0,
                     syntax_highlights: Default::default(),
                 })),
@@ -5162,7 +5130,7 @@ mod tests {
                         text: "x".into(),
                         ..Default::default()
                     }],
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     syntax_highlights: Default::default(),
                 })),
                 copy_owner: false,
@@ -5215,7 +5183,7 @@ mod tests {
                     ..Default::default()
                 },
             ]]),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             continuation_indent: 7,
             syntax_highlights: Default::default(),
         }));
@@ -5245,7 +5213,7 @@ mod tests {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
                 content: content.clone(),
                 render: ContentRenderSpec::Text {
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     ansi: true,
                 },
             }))),
@@ -5352,7 +5320,7 @@ mod tests {
                     },
                 })),
             ])),
-            spec: StyleSpec {
+            spec: protocol::SpanStyle {
                 dim: true,
                 italic: true,
                 ..Default::default()
@@ -5513,7 +5481,7 @@ mod tests {
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(IrLeaf::Text(TextSpec {
                 content: "x".repeat(MAX_BOUNDED_EDGE_EXACT_BYTES + 1),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: false,
             }))),
             spec: CapSpec {
@@ -5557,7 +5525,7 @@ mod tests {
             .collect();
         let leaf = IrLeaf::Line(LineSpec {
             spans,
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             syntax_highlights: Default::default(),
         });
         assert!(!leaf_fits_exact_measure_budget(&leaf));
@@ -5566,7 +5534,7 @@ mod tests {
             lines: protocol::StyledLines(vec![(0..=MAX_BOUNDED_EDGE_EXACT_SPANS)
                 .map(|_| protocol::StyledSpan::default())
                 .collect()]),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             continuation_indent: 0,
             syntax_highlights: Default::default(),
         };
@@ -5600,13 +5568,13 @@ mod tests {
     fn transient_depth_budget_bounds_deeply_nested_caps() {
         let mut child = BlockLayout::Leaf(IrLeaf::Text(TextSpec {
             content: "payload".into(),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             ansi: false,
         }));
         for _ in 0..=MAX_BOUNDED_EDGE_DEPTH {
             child = BlockLayout::Style {
                 child: Box::new(child),
-                spec: StyleSpec::default(),
+                spec: protocol::SpanStyle::default(),
             };
         }
         assert!(!layout_fits_exact_measure_budget(
@@ -5656,7 +5624,7 @@ mod tests {
                 tail_cap(
                     BlockLayout::Style {
                         child: Box::new(retained_text_layout("one\ntwo\nthree\nfour\nfive")),
-                        spec: StyleSpec {
+                        spec: protocol::SpanStyle {
                             dim: true,
                             ..Default::default()
                         },
@@ -5671,7 +5639,7 @@ mod tests {
                     BlockLayout::Vbox(vec![
                         BlockLayout::Leaf(IrLeaf::Text(TextSpec {
                             content: "title".into(),
-                            hl_group: None,
+                            style: protocol::SpanStyle::default(),
                             ansi: false,
                         })),
                         retained_text_layout("one\ntwo\nthree\nfour\nfive"),
@@ -5770,7 +5738,7 @@ mod tests {
             child: Box::new(BlockLayout::Cap {
                 child: Box::new(BlockLayout::Style {
                     child: Box::new(retained_text_layout("one\ntwo\nthree\nfour\nfive")),
-                    spec: StyleSpec {
+                    spec: protocol::SpanStyle {
                         dim: true,
                         italic: true,
                         ..Default::default()
@@ -5858,11 +5826,11 @@ mod tests {
                 child: Box::new(BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
                     content,
                     render: ContentRenderSpec::Text {
-                        hl_group: None,
+                        style: protocol::SpanStyle::default(),
                         ansi: false,
                     },
                 }))),
-                spec: StyleSpec::default(),
+                spec: protocol::SpanStyle::default(),
             }),
             spec: GutterSpec {
                 text: "│ ".into(),
@@ -5980,7 +5948,7 @@ mod tests {
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
                 content: "head\n\n\n\ntail".into(),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: false,
             }))),
             spec: CapSpec {
@@ -6002,7 +5970,7 @@ mod tests {
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
                 content: "head\n\nmiddle\n\ntail".into(),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: false,
             }))),
             spec: CapSpec {
@@ -6036,7 +6004,10 @@ mod tests {
                 .enumerate()
                 .map(|(index, text)| protocol::StyledSpan {
                     text: (*text).into(),
-                    fg: Some(format!("style-{index}")),
+                    style: protocol::SpanStyle {
+                        fg: Some(format!("style-{index}")),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 })
                 .collect();
@@ -6054,11 +6025,11 @@ mod tests {
                 .find(|(_, run)| run.text == grapheme)
                 .and_then(|(index, _)| line.run(index))
                 .expect("complete grapheme assigned to one span");
-            assert_eq!(grapheme_style.fg.as_deref(), Some("style-0"));
+            assert_eq!(grapheme_style.style.fg.as_deref(), Some("style-0"));
 
             let layout = BlockLayout::Leaf(LayoutLeaf::Runs(RunsSpec {
                 lines: protocol::StyledLines(vec![spans]),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 continuation_indent: 0,
                 syntax_highlights: Default::default(),
             }));
@@ -6078,7 +6049,7 @@ mod tests {
                     text: text.into(),
                     ..Default::default()
                 }],
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 syntax_highlights: Default::default(),
             }))
         };
@@ -6108,7 +6079,7 @@ mod tests {
                     text: "\u{fe0f}x".into(),
                     ..Default::default()
                 }]]),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 continuation_indent: 0,
                 syntax_highlights: Default::default(),
             }))),
@@ -6132,7 +6103,7 @@ mod tests {
                     text: "\u{fe0f}x".into(),
                     ..Default::default()
                 }],
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 syntax_highlights: Default::default(),
             }))),
             spec: RowPrefixSpec {
@@ -6151,7 +6122,7 @@ mod tests {
                     text: "x".into(),
                     ..Default::default()
                 }]]),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 continuation_indent: 0,
                 syntax_highlights: Default::default(),
             }))),
@@ -6175,7 +6146,7 @@ mod tests {
                         text: "x".into(),
                         ..Default::default()
                     }]]),
-                    hl_group: None,
+                    style: protocol::SpanStyle::default(),
                     continuation_indent: 0,
                     syntax_highlights: Default::default(),
                 }))),
@@ -6203,12 +6174,18 @@ mod tests {
             vec![
                 protocol::StyledSpan {
                     text: "⌚".into(),
-                    fg: Some("first".into()),
+                    style: protocol::SpanStyle {
+                        fg: Some("first".into()),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 protocol::StyledSpan {
                     text: "\u{fe0e}".into(),
-                    fg: Some("second".into()),
+                    style: protocol::SpanStyle {
+                        fg: Some("second".into()),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             ]
@@ -6216,7 +6193,7 @@ mod tests {
 
         let line = BlockLayout::Leaf(LayoutLeaf::Line(LineSpec {
             spans: split(),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             syntax_highlights: Default::default(),
         }));
         assert_eq!(render_lines(&line, 10), vec!["⌚\u{fe0e}"]);
@@ -6228,7 +6205,7 @@ mod tests {
                     text: "x".into(),
                     ..Default::default()
                 }],
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 syntax_highlights: Default::default(),
             }))),
             spec: RowPrefixSpec {
@@ -6241,7 +6218,7 @@ mod tests {
 
         let separator = BlockLayout::Leaf(LayoutLeaf::Separator(SeparatorSpec {
             label: split(),
-            dim: false,
+            style: protocol::SpanStyle::default(),
             selectable: true,
         }));
         assert_eq!(render_lines(&separator, 1), vec!["⌚\u{fe0e}"]);
@@ -6253,7 +6230,7 @@ mod tests {
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
                 content: "one\ntwo\nthree\nfour".into(),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: false,
             }))),
             spec: CapSpec {

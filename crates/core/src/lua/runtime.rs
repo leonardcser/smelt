@@ -111,6 +111,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("label_value.lua"),
     BootstrapChunk::ui("dialogs/confirm.lua"),
     BootstrapChunk::ui("_bar.lua"),
+    BootstrapChunk::ui("banner.lua"),
     BootstrapChunk::ui("tips.lua"),
     BootstrapChunk::ui("prompt_chrome.lua"),
     BootstrapChunk::ui("statusline.lua"),
@@ -217,7 +218,10 @@ pub fn args_summary(args: &HashMap<String, serde_json::Value>) -> protocol::Styl
         }
         spans.push(protocol::StyledSpan {
             text: format!("{name} "),
-            dim: true,
+            style: protocol::SpanStyle {
+                dim: true,
+                ..Default::default()
+            },
             ..Default::default()
         });
         spans.push(match value {
@@ -2984,7 +2988,10 @@ fn render_fields_to_lua_table(
             sent_at_ms,
         } => {
             table.set("text", text.as_str())?;
-            table.set("user_lines", crate::lua::serde_to_lua(lua, user_lines)?)?;
+            table.set(
+                "user_lines",
+                crate::lua::styled_lines_to_lua(lua, user_lines)?,
+            )?;
             table.set("image_labels", crate::lua::serde_to_lua(lua, image_labels)?)?;
             table.set("sent_at_ms", *sent_at_ms)?;
         }
@@ -3052,7 +3059,7 @@ fn render_fields_to_lua_table(
                 table.set("call_id", call_id.as_str())?;
             }
             table.set("name", name.as_str())?;
-            table.set("summary", crate::lua::serde_to_lua(lua, summary)?)?;
+            table.set("summary", crate::lua::styled_lines_to_lua(lua, summary)?)?;
             table.set("summary_text", summary_text.as_str())?;
             table.set("args", args_to_lua_table(lua, args)?)?;
             table.set(
@@ -3092,7 +3099,7 @@ fn render_fields_to_lua_table(
                 table.set("background_state", *state)?;
             }
             table.set("name", name.as_str())?;
-            table.set("summary", crate::lua::serde_to_lua(lua, summary)?)?;
+            table.set("summary", crate::lua::styled_lines_to_lua(lua, summary)?)?;
             table.set("summary_text", summary_text.as_str())?;
             set_tool_presentation(lua, &table, presentation)?;
             table.set("status", *status)?;
@@ -3124,7 +3131,7 @@ fn render_fields_to_lua_table(
             table.set("command", command.as_str())?;
             table.set(
                 "command_spans",
-                crate::lua::serde_to_lua(lua, command_spans)?,
+                crate::lua::styled_line_to_lua(lua, command_spans)?,
             )?;
             set_output_metadata(&table, output)?;
         }
@@ -3296,7 +3303,7 @@ fn kept_history_to_lua(lua: &Lua, kept: &[KeptHistoryItem]) -> LuaResult<mlua::T
                 }
                 row.set("kind", "tool")?;
                 row.set("name", name.as_str())?;
-                row.set("summary", crate::lua::serde_to_lua(lua, summary)?)?;
+                row.set("summary", crate::lua::styled_lines_to_lua(lua, summary)?)?;
                 row.set("status", status.label())?;
             }
         }
@@ -3645,7 +3652,10 @@ fn user_line_spans(
         if !plain.is_empty() {
             out.push(protocol::StyledSpan {
                 text: std::mem::take(plain),
-                bold: true,
+                style: protocol::SpanStyle {
+                    bold: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             });
         }
@@ -3654,8 +3664,11 @@ fn user_line_spans(
         if !text.is_empty() {
             out.push(protocol::StyledSpan {
                 text,
-                fg: Some("SmeltAccent".into()),
-                bold: true,
+                style: protocol::SpanStyle {
+                    fg: Some("SmeltAccent".into()),
+                    bold: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             });
         }
@@ -3698,22 +3711,28 @@ fn exec_command_spans(command: &str) -> Vec<protocol::StyledSpan> {
     vec![
         protocol::StyledSpan {
             text: "!".into(),
-            fg: Some("SmeltExecPrefix".into()),
-            bold: true,
+            style: protocol::SpanStyle {
+                fg: Some("SmeltExecPrefix".into()),
+                bold: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         protocol::StyledSpan {
             text: display_safe_text(command),
-            bold: true,
+            style: protocol::SpanStyle {
+                bold: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
     ]
 }
 
-fn layout_text(content: impl Into<String>, hl_group: Option<&str>, ansi: bool) -> BlockLayout {
+fn layout_text(content: impl Into<String>, style: protocol::SpanStyle, ansi: bool) -> BlockLayout {
     BlockLayout::Leaf(LuaLeaf::Text(TextSpec {
         content: content.into(),
-        hl_group: hl_group.map(str::to_string),
+        style,
         ansi,
     }))
 }
@@ -3733,7 +3752,11 @@ fn fallback_transcript_node_layout(node: &TranscriptRenderNode) -> BlockLayout {
     };
     if let Some(content) = content {
         let Some(id) = content.content_id else {
-            return layout_text(content.content_preview.clone(), Some("ErrorMsg"), false);
+            return layout_text(
+                content.content_preview.clone(),
+                protocol::SpanStyle::group("ErrorMsg"),
+                false,
+            );
         };
         let render = if matches!(node.kind, "assistant" | "thinking") {
             ContentRenderSpec::Markdown {
@@ -3743,7 +3766,7 @@ fn fallback_transcript_node_layout(node: &TranscriptRenderNode) -> BlockLayout {
             }
         } else {
             ContentRenderSpec::Text {
-                hl_group: Some("ErrorMsg".into()),
+                style: protocol::SpanStyle::group("ErrorMsg"),
                 ansi: matches!(node.kind, "exec" | "tool"),
             }
         };
@@ -3777,7 +3800,7 @@ fn fallback_transcript_node_layout(node: &TranscriptRenderNode) -> BlockLayout {
         } => thinking_summary.as_str(),
         TranscriptRenderFields::Text { .. } | TranscriptRenderFields::Exec { .. } => node.kind,
     };
-    layout_text(text, Some("ErrorMsg"), false)
+    layout_text(text, protocol::SpanStyle::group("ErrorMsg"), false)
 }
 
 fn thinking_fallback_summary(
@@ -4256,17 +4279,16 @@ mod tests {
     }
 
     #[test]
-    fn frontend_kind_is_fixed_at_launch_and_survives_reload() {
+    fn frontend_is_fixed_at_launch_and_survives_reload() {
         let env = engine::env::RuntimeEnv::snapshot();
         let rt = LuaRuntime::new_for_runtime(&env, crate::FrontendKind::Headless, None, None, None);
 
-        let (kind, interactive): (String, bool) = rt
+        let interactive: bool = rt
             .lua
-            .load("return smelt.frontend.kind(), smelt.frontend.is_interactive()")
+            .load("return smelt.frontend.is_interactive()")
             .eval()
             .unwrap();
 
-        assert_eq!(kind, "headless");
         assert!(!interactive);
         let next = LuaShared::new(&rt.shared().session);
         assert_eq!(next.frontend(), crate::FrontendKind::Headless);
@@ -4369,12 +4391,12 @@ mod tests {
         let spans = &lines.0[0];
 
         assert_eq!(spans[0].text, "/retired-command");
-        assert_eq!(spans[0].fg.as_deref(), Some("SmeltAccent"));
+        assert_eq!(spans[0].style.fg.as_deref(), Some("SmeltAccent"));
         assert_eq!(spans[1].text, " argument");
-        assert_eq!(spans[1].fg, None);
+        assert_eq!(spans[1].style.fg, None);
 
         let normal = user_styled_lines("/retired-command argument", &[], false);
-        assert!(normal.0[0].iter().all(|span| span.fg.is_none()));
+        assert!(normal.0[0].iter().all(|span| span.style.fg.is_none()));
     }
 
     #[test]
@@ -4996,17 +5018,10 @@ mod tests {
             .lua
             .load(
                 r#"
-                local default_count = 0
-                for _ in pairs(smelt.transcript.defaults) do
-                  default_count = default_count + 1
-                end
                 return type(smelt.transcript.set_renderer) == "function"
                   and type(smelt.transcript.extend_renderer) == "function"
+                  and type(smelt.transcript.render_part) == "function"
                   and type(smelt.transcript.groups.register) == "function"
-                  and type(smelt.transcript.defaults.render) == "function"
-                  and type(smelt.transcript.defaults.render_tool_output) == "function"
-                  and default_count == 2
-                  and smelt.transcript.get_renderer() ~= nil
             "#,
             )
             .eval()

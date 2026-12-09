@@ -155,7 +155,7 @@ local state = smelt.state.get("my_plugin")
 local function open()
   local buf = smelt.buf.new({ name = "my_plugin.buf" })
   local win = smelt.win.new(buf, { name = "my_plugin.win", surface = "readonly_text" })
-  smelt.overlay.new({ name = "my_plugin.overlay", layout = smelt.ui.layout.leaf(win) })
+  smelt.overlay.new({ name = "my_plugin.overlay", layout = smelt.ui.leaf(win) })
   state.is_open = true
 end
 

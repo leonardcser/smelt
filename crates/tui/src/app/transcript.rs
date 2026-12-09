@@ -9604,24 +9604,6 @@ impl TuiApp {
         changed
     }
 
-    pub(crate) fn fold_transcript_node(
-        &mut self,
-        id: smelt_view::transcript_scene::RenderNodeId,
-        action: smelt_view::transcript_buf::FoldAction,
-    ) -> bool {
-        self.apply_pending_transcript_work();
-        self.sync_transcript_renderer_generation();
-        let width = self.transcript_width() as u16;
-        let anchors = self.capture_transcript_view_anchors(width);
-        let changed = self
-            .conversation
-            .fold_transcript_node(&self.lua, width, id, action);
-        if changed {
-            self.restore_transcript_view_anchors(width, anchors);
-        }
-        changed
-    }
-
     pub(crate) fn fold_all_transcript_nodes(
         &mut self,
         action: smelt_view::transcript_buf::FoldAction,
@@ -9707,18 +9689,6 @@ impl TuiApp {
             .materialize_transcript_block_snapshots(&self.lua, width);
         self.restore_transcript_view_anchors(width, anchors);
         snapshots
-    }
-
-    pub(crate) fn loaded_transcript_block_at_row(
-        &mut self,
-        row: crate::smelt_edit::RowIndex,
-    ) -> Option<TranscriptBlockSnapshot> {
-        self.loaded_transcript_block_snapshots()
-            .into_iter()
-            .find(|snap| {
-                let end = snap.first_row.saturating_add(snap.rows);
-                row >= snap.first_row && row < end
-            })
     }
 
     #[cfg(any(test, feature = "harness"))]

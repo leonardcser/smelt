@@ -1,6 +1,6 @@
 ---
 title: "smelt.frontend: Lua API reference"
-description: "Query which frontend is active (TUI vs headless). Lua API reference for smelt.frontend in smelt, the Lua-scriptable terminal coding agent."
+description: "Query whether the frontend can prompt a user (TUI vs headless). Lua API reference for smelt.frontend in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.frontend`
@@ -9,7 +9,7 @@ description: "Query which frontend is active (TUI vs headless). Lua API referenc
 
 **Availability:** Everywhere, including headless mode.
 
-Query which frontend is active (TUI vs headless).
+Query whether the frontend can prompt a user (TUI vs headless).
 
 ## `smelt.frontend.is_interactive`
 
@@ -18,12 +18,4 @@ fun(): boolean
 ```
 
 Return `true` when the frontend supports interactive prompts (a TTY user is present). Valid from the first line of `init.lua`.
-
-## `smelt.frontend.kind`
-
-```lua
-fun(): string
-```
-
-Return the active frontend kind (`"tui"` or `"headless"`). Valid from the first line of `init.lua`.
 

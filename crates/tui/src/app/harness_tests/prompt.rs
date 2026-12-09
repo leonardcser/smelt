@@ -76,10 +76,10 @@ fn slash_completion_stays_within_a_prompt_narrowed_by_a_sidebar() {
         local side = smelt.buf.new({ readonly = true })
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
-        side:lines(rows)
-        local ui = smelt.ui.layout
+        side:set_lines(rows)
+        local ui = smelt.ui
         local default = require("smelt.layout").compose
-        ui.set(function(state)
+        ui.set_layout(function(state)
             return ui.hbox({
                 { default(state), width = "fill" },
                 { ui.leaf(smelt.win.new(side, { surface = "list_inert" })), width = 22 },
@@ -116,9 +116,9 @@ fn prompt_picker_and_notification_stay_under_a_floating_window() {
         local game = smelt.buf.new({ readonly = true })
         local rows = {}
         for i = 1, 18 do rows[i] = "GAME" end
-        game:lines(rows)
+        game:set_lines(rows)
         smelt.overlay.new({
-            layout = smelt.ui.layout.leaf(smelt.win.new(game, { surface = "readonly_text" })),
+            layout = smelt.ui.leaf(smelt.win.new(game, { surface = "readonly_text" })),
             anchor = "screen_at",
             row = 0,
             col = 0,
@@ -154,10 +154,10 @@ fn notification_stays_within_a_prompt_narrowed_by_a_sidebar() {
         local side = smelt.buf.new({ readonly = true })
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
-        side:lines(rows)
-        local ui = smelt.ui.layout
+        side:set_lines(rows)
+        local ui = smelt.ui
         local default = require("smelt.layout").compose
-        ui.set(function(state)
+        ui.set_layout(function(state)
             return ui.hbox({
                 { default(state), width = "fill" },
                 { ui.leaf(smelt.win.new(side, { surface = "list_inert" })), width = 22 },
@@ -207,10 +207,10 @@ fn prompt_chrome_stays_right_of_a_left_sidebar() {
         local side = smelt.buf.new({ readonly = true })
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
-        side:lines(rows)
-        local ui = smelt.ui.layout
+        side:set_lines(rows)
+        local ui = smelt.ui
         local default = require("smelt.layout").compose
-        ui.set(function(state)
+        ui.set_layout(function(state)
             return ui.hbox({
                 { ui.leaf(smelt.win.new(side, { surface = "list_inert" })), width = 18 },
                 { default(state), width = "fill" },
@@ -1506,7 +1506,7 @@ fn no_op_layout_invalidation_preserves_bottom_pinned_scroll_state() {
     let before = app.transcript_window();
     let before_viewport = before.viewport.expect("transcript viewport");
 
-    assert!(app.run_lua("smelt.ui.layout.invalidate()"));
+    assert!(app.run_lua("smelt.ui.invalidate()"));
     app.render_to_frame();
 
     let after = app.transcript_window();
@@ -1819,7 +1819,7 @@ fn prompt_docked_picker_does_not_get_tail_clobbered_on_first_render() {
 
 #[test]
 fn generic_prompt_buf_setters_keep_the_prompt_editable() {
-    for setter in [r#"source("hel")"#, r#"lines({ "hel" })"#] {
+    for setter in [r#"set_source("hel")"#, r#"set_lines({ "hel" })"#] {
         let mut app = TestApp::builder().with_vim(false).build();
         assert!(app.run_lua(&format!("smelt.prompt.win:buf():{setter}")));
         app.type_text("lo");
@@ -2071,7 +2071,7 @@ fn text_changed_callbacks_do_not_repark_prompt_cursor() {
     assert!(app.run_lua(
         r#"
             smelt.prompt.win:on("text_changed", function()
-                smelt.prompt.cursor(0)
+                smelt.prompt.set_cursor(0)
             end)
             "#,
     ));
@@ -2092,7 +2092,7 @@ fn text_changed_callbacks_keep_explicit_source_edits() {
                 if not edited then
                     edited = true
                     smelt.prompt.set_text("changed")
-                    smelt.prompt.cursor(2)
+                    smelt.prompt.set_cursor(2)
                 end
             end)
         "#,
@@ -2188,21 +2188,21 @@ fn prompt_tips_do_not_rotate_while_terminal_is_unfocused() {
     assert!(app.run_lua(
         r#"
         local tips = require("smelt.tips")
-        tips.register({ id = "test.focus.a", text = "test focus tip a" })
-        tips.register({ id = "test.focus.b", text = "test focus tip b" })
+        smelt.tips.register({ id = "test.focus.a", text = "test focus tip a" })
+        smelt.tips.register({ id = "test.focus.b", text = "test focus tip b" })
         _G.smelt_tip_now = 0
         smelt.time.now_ms = function() return _G.smelt_tip_now * 1000 end
 
-        local id = tips.prompt_tip().id
-        for _ = 1, #tips.list() + 2 do
+        local id = tips._prompt_tip().id
+        for _ = 1, #smelt.tips.list() + 2 do
           if id == "test.focus.a" then break end
           _G.smelt_tip_now = _G.smelt_tip_now + 12
-          id = tips.prompt_tip().id
+          id = tips._prompt_tip().id
         end
         assert(id == "test.focus.a")
 
         _G.smelt_tip_now = _G.smelt_tip_now + 11
-        assert(tips.prompt_tip().id == "test.focus.a")
+        assert(tips._prompt_tip().id == "test.focus.a")
         "#
     ));
 
@@ -2211,7 +2211,7 @@ fn prompt_tips_do_not_rotate_while_terminal_is_unfocused() {
         r#"
         local tips = require("smelt.tips")
         _G.smelt_tip_now = _G.smelt_tip_now + 100
-        assert(tips.prompt_tip().id == "test.focus.a")
+        assert(tips._prompt_tip().id == "test.focus.a")
         "#
     ));
 
@@ -2219,9 +2219,9 @@ fn prompt_tips_do_not_rotate_while_terminal_is_unfocused() {
     assert!(app.run_lua(
         r#"
         local tips = require("smelt.tips")
-        assert(tips.prompt_tip().id == "test.focus.a")
+        assert(tips._prompt_tip().id == "test.focus.a")
         _G.smelt_tip_now = _G.smelt_tip_now + 1
-        assert(tips.prompt_tip().id == "test.focus.b")
+        assert(tips._prompt_tip().id == "test.focus.b")
         "#
     ));
 }

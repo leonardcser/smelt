@@ -60,7 +60,7 @@ app_story!(thinking_block_renders_full_markdown_when_expanded, |ctx| {
         title: None,
         content: "Plan:\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |".into(),
     });
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
 
     let frame = ctx.frame_text();
     assert!(frame.contains("fn main()"), "frame: {frame}");
@@ -81,7 +81,7 @@ app_story!(thinking_streams_table_in_tiny_deltas, |ctx| {
         });
         ctx.advance_time(16);
         ctx.frame_text();
-        ctx.run_lua("smelt.transcript.fold_all('open')");
+        ctx.run_lua("smelt.transcript.fold('all', 'open')");
         let frame = ctx.frame_text();
         let rows: Vec<&str> = frame.lines().collect();
         assert!(
@@ -93,7 +93,7 @@ app_story!(thinking_streams_table_in_tiny_deltas, |ctx| {
 
     ctx.finish_stream_reveal();
     ctx.frame_text();
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     let frame = ctx.frame_text();
     assert!(frame.contains("A") && frame.contains("B"), "frame: {frame}");
     assert!(frame.contains("1") && frame.contains("2"), "frame: {frame}");
@@ -109,7 +109,7 @@ app_story!(thinking_peek_suppresses_blank_only_omission, |ctx| {
     });
     ctx.finish_stream_reveal();
     ctx.frame_text();
-    ctx.run_lua("smelt.transcript.fold_kind('thinking', 'peek')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'peek')");
     ctx.assert_snapshot();
 });
 
@@ -129,7 +129,7 @@ app_story!(thinking_stream_title_sections, |ctx| {
     });
     ctx.finish_stream_reveal();
     ctx.frame_text();
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot();
 });
 
@@ -193,10 +193,10 @@ app_story!(reasoning_summary_titles_update_thinking_block, |ctx| {
     }
     ctx.assert_snapshot_named("peek");
 
-    ctx.run_lua("smelt.transcript.fold_kind('thinking', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_kind('thinking', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'open')");
     let frame = ctx.frame_text();
     for title in titles {
         assert!(frame.contains(title), "expanded title missing: {frame}");
@@ -338,7 +338,7 @@ app_story!(
         assert!(!hidden.contains("14:37:03"), "{hidden}");
         assert!(hidden.contains("2.4s"), "{hidden}");
         ctx.assert_snapshot_named("hidden");
-        ctx.run_lua("smelt.transcript.fold_all('open')");
+        ctx.run_lua("smelt.transcript.fold('all', 'open')");
         assert!(!ctx.frame_text().contains("14:37:03"));
         ctx.run_lua("smelt.settings.transcript.show_timestamps = true");
         assert!(ctx.frame_text().contains("14:37:03"));

@@ -240,10 +240,10 @@ impl TestApp {
     }
 
     /// Side-channel: install a placeholder on the prompt window with given
-    /// accept / dismiss chords. Mirrors what Lua's `Win:placeholder(text, opts)`
-    /// does; the dispatch path then runs on the next matching key. Without a
-    /// side channel the placeholder is reachable only through Lua, which
-    /// limits coverage of the accept/dismiss key-routing branches.
+    /// accept / dismiss chords. Mirrors what the Lua window option
+    /// `placeholder` does; the dispatch path then runs on the next matching
+    /// key. Without a side channel the placeholder is reachable only through
+    /// Lua, which limits coverage of the accept/dismiss key-routing branches.
     pub fn install_prompt_placeholder(
         &mut self,
         text: String,
@@ -273,7 +273,7 @@ impl TestApp {
 
     /// Side-channel: open a synthetic overlay via `smelt.overlay.new`.
     /// `variant % N` picks from a small fixed set spanning the new
-    /// surface area (leaf, vbox, with static measure, with keymap,
+    /// surface area (leaf, vbox, with static size, with keymap,
     /// named vs anonymous). Same-variant repeats land on the same
     /// NamedSlot name so the dedup path runs; different variants
     /// allocate fresh slots. Best-effort: a Lua failure is swallowed
@@ -287,7 +287,7 @@ impl TestApp {
             smelt.overlay.new({
                 name = "fuzz.ov.0", anchor = "screen_at", corner = "nw",
                 row = 0, col = 0, width = 20, height = 5,
-                layout = smelt.ui.layout.leaf(w),
+                layout = smelt.ui.leaf(w),
             })
             "#,
             // 1: anonymous leaf - reaped on reload
@@ -297,17 +297,17 @@ impl TestApp {
             smelt.overlay.new({
                 anchor = "screen_at", corner = "ne",
                 row = 0, col = 0, width = 15, height = 4,
-                layout = smelt.ui.layout.leaf(w),
+                layout = smelt.ui.leaf(w),
             })
             "#,
-            // 2: leaf with static measure (drives the per-leaf measure hook)
+            // 2: leaf with a static size (drives the per-leaf natural-size hook)
             r#"
             local b = smelt.buf.new({ name = "fuzz.ov.2.buf" })
             local w = smelt.win.new(b, { name = "fuzz.ov.2.win" })
             smelt.overlay.new({
                 name = "fuzz.ov.2", anchor = "screen_at", corner = "sw",
                 row = 0, col = 0, width = 25, height = 6,
-                layout = smelt.ui.layout.leaf(w, { measure = { w = 18, h = 4 } }),
+                layout = smelt.ui.leaf(w, { size = { 18, 4 } }),
             })
             "#,
             // 3: vbox of two leaves
@@ -319,9 +319,9 @@ impl TestApp {
             smelt.overlay.new({
                 name = "fuzz.ov.3", anchor = "screen_at", corner = "se",
                 row = 0, col = 0, width = 22, height = 8,
-                layout = smelt.ui.layout.vbox({
-                    { node = smelt.ui.layout.leaf(w1), height = 3 },
-                    { node = smelt.ui.layout.leaf(w2), height = 3 },
+                layout = smelt.ui.vbox({
+                    { smelt.ui.leaf(w1), height = 3 },
+                    { smelt.ui.leaf(w2), height = 3 },
                 }),
             })
             "#,
@@ -336,7 +336,7 @@ impl TestApp {
             smelt.overlay.new({
                 name = "fuzz.ov.4", anchor = "screen_at", corner = "nw",
                 row = 1, col = 1, width = 18, height = 5,
-                layout = smelt.ui.layout.leaf(w),
+                layout = smelt.ui.leaf(w),
                 scope = "fuzz.ov.4",
                 actions = { noop = function() end },
             })

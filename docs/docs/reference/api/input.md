@@ -19,5 +19,5 @@ fun(opts: table?): smelt.input.Input?
 
 Types: [`smelt.input.Input`](types.md#smeltinputinput)
 
-Create a single-line input and return an `Input` handle. Options: `text?`, `placeholder?`, plus window opts accepted by `smelt.win.new` (`name`, `pad_left`, `pad_right`, `wrap`, `scrollbar`, etc.).
+Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is `text` or `{ text, accept_keys?, dismiss_keys? }`, shown dim while the input is empty. Inputs default to `surface = "editable_text"`, `wrap = false` and `scrollbar = false`.
 

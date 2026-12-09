@@ -12,9 +12,9 @@ local paint = {}
 ---@type fun(func: fun(arg1: smelt.paint.Slice, arg2: smelt.paint.Ctx), opts: smelt.paint.FrameOpts?): smelt.paint.Effect
 paint.frame = nil
 
---- Register `func(slice, ctx)` as a paint leaf and return its `Paint` handle. Use the handle anywhere a window id is accepted in the layout / overlay APIs; the callback runs each frame the leaf is visible, in its layer order, so the slice already holds what was painted below it. See `smelt.paint.Ctx` for what `ctx` holds.
+--- Create a paint leaf that runs `func(slice, ctx)` and return its `Paint` handle. Use the handle anywhere a window id is accepted in the layout / overlay APIs; the callback runs each frame the leaf is visible, in its layer order, so the slice already holds what was painted below it. See `smelt.paint.Ctx` for what `ctx` holds.
 ---@see smelt.paint.Ctx
 ---@type fun(func: fun(arg1: smelt.paint.Slice, arg2: smelt.paint.Ctx), opts: smelt.paint.Opts?): smelt.paint.Paint
-paint.register = nil
+paint.new = nil
 
 return paint

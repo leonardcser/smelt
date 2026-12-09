@@ -1,7 +1,7 @@
 -- Curated discovery tips for obscure but useful Smelt interactions.
 --
 -- Tips are intentionally small, static Lua data. Users can add their own with
--- `require("smelt.tips").register({ id = "mine", text = "..." })`; setting
+-- `smelt.tips.register({ id = "mine", text = "..." })`; setting
 -- `smelt.settings.show_tips = false` disables both banner and prompt tips.
 
 local M = {}
@@ -64,8 +64,14 @@ local function normalize_tip(tip)
     detail = tip.detail,
     key = tip.key,
     when = tip.when,
-    placement = tip.placement or "prompt",
   }
+end
+
+local function index_tips()
+  prompt_by_id = {}
+  for i, tip in ipairs(prompt_tips) do
+    prompt_by_id[tip.id] = i
+  end
 end
 
 --- A discovery tip shown in the prompt bar.
@@ -75,23 +81,14 @@ end
 ---@field detail? string Longer explanation.
 ---@field key? string Key or key sequence the tip is about, shown beside the text.
 ---@field when? "vim_enabled"|"vim_disabled"|fun(): boolean Show the tip only while the condition holds. Defaults to always.
----@field placement? string Only `"prompt"` tips are kept for the prompt bar. Defaults to `"prompt"`.
 
---- Whether tips are shown (`smelt.settings.show_tips`).
+--- Register a prompt tip, or replace the tip with the same `id`. Returns a
+--- `Reg` whose `:remove()` drops the tip unless a later registration replaced
+--- it. Raises when `id` or `text` is not a non-empty string.
 ---@tier ui_host
----@type fun(): boolean
-function smelt.tips.enabled()
-  return tips_enabled()
-end
-
---- Register a prompt tip, or replace the tip with the same `id`. Returns the
---- tip as stored. Raises when `id` or `text` is not a non-empty string.
----@tier ui_host
----@type fun(tip: smelt.tips.Tip): smelt.tips.Tip
+---@type fun(tip: smelt.tips.Tip): smelt.Reg
 function smelt.tips.register(tip)
   tip = normalize_tip(tip)
-  if tip.placement ~= "prompt" then return tip end
-
   local idx = prompt_by_id[tip.id]
   if idx then
     prompt_tips[idx] = tip
@@ -99,7 +96,12 @@ function smelt.tips.register(tip)
     prompt_tips[#prompt_tips + 1] = tip
     prompt_by_id[tip.id] = #prompt_tips
   end
-  return tip
+  return smelt.reg.new(function()
+    local i = prompt_by_id[tip.id]
+    if not i or prompt_tips[i] ~= tip then return end
+    table.remove(prompt_tips, i)
+    index_tips()
+  end)
 end
 
 --- The registered prompt tips, in registration order.
@@ -114,14 +116,13 @@ function smelt.tips.list()
       detail = tip.detail,
       key = tip.key,
       when = tip.when,
-      placement = tip.placement,
     }
   end
   return out
 end
 
 -- Ignores show_tips: an explicit /tip should always answer.
-function M.random_tip()
+function M._random_tip()
   local visible = {}
   for _, tip in ipairs(prompt_tips) do
     if tip_visible(tip) then visible[#visible + 1] = tip end
@@ -130,7 +131,7 @@ function M.random_tip()
   return visible[math.random(#visible)]
 end
 
-function M.prompt_tip()
+function M._prompt_tip()
   if not tips_enabled() or #prompt_tips == 0 then return nil end
   local visible = {}
   local current_idx = nil
@@ -183,18 +184,18 @@ function M.prompt_tip()
   return tip
 end
 
-function M.banner_lines()
+function M._banner_lines()
   if not tips_enabled() then return nil end
-  local out = { { text = "", dim = true } }
+  local out = { { text = "", style = { dim = true } } }
   for _, text in ipairs(banner_tips) do
-    out[#out + 1] = { text = text, dim = true }
+    out[#out + 1] = { text = text, style = { dim = true } }
   end
   return out
 end
 
 local function register_all(list)
   for _, tip in ipairs(list) do
-    M.register(tip)
+    smelt.tips.register(tip)
   end
 end
 
@@ -503,10 +504,7 @@ for _, list in ipairs({
   register_all(list)
 end
 
-local ok, banner = pcall(require, "smelt.banner")
-if ok and banner and smelt.banner and smelt.banner.source then
-  -- Tips close the banner, after lines about the build.
-  smelt.banner.source("tips", M.banner_lines, { order = 100 })
-end
+-- Tips close the banner, after lines about the build.
+smelt.banner.source("tips", M._banner_lines, { order = 100 })
 
 return M

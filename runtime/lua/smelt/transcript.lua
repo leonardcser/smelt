@@ -144,29 +144,6 @@ smelt.transcript = smelt.transcript or {}
 ---@field selector smelt.transcript.GroupSelector Declarative block matcher.
 ---@field bucket? string|string[] Stable field names used to split adjacent matching runs.
 
---- Style attributes accepted on one styled title span.
----@class smelt.transcript.StyledSpanStyle
----@field hl? string Theme highlight group.
----@field fg? string Foreground color.
----@field bg? string Background color.
----@field dim? boolean Whether to dim the text.
----@field bold? boolean Whether to render bold text.
----@field italic? boolean Whether to render italic text.
-
---- One span in a styled tool title. Style attributes may be supplied directly or through `style`.
----@class smelt.transcript.StyledSpan
----@field text? string Span text. The positional field `[1]` is also accepted.
----@field style? smelt.transcript.StyledSpanStyle Nested style attributes.
----@field syntax? string Syntax language used to highlight the span text.
----@field hl? string Theme highlight group.
----@field fg? string Foreground color.
----@field bg? string Background color.
----@field dim? boolean Whether to dim the text.
----@field bold? boolean Whether to render bold text.
----@field italic? boolean Whether to render italic text.
----@field selectable? boolean Whether copied transcript text includes this span.
----@field title_suffix? boolean Whether this span is transient pending-state title metadata.
-
 --- Options passed to focused tool body and draft callbacks.
 ---@class smelt.transcript.ToolBodyOptions
 ---@field gutter? string Prefix rendered before each body line.
@@ -178,8 +155,8 @@ smelt.transcript = smelt.transcript or {}
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
----@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.transcript.StyledSpan[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
----@field title? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.transcript.StyledSpan[][]|nil Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary.
+---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
+---@field title? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.Span[][]|nil Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary.
 ---@field body? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Expanded body renderer. Return nil to suppress the body.
 ---@field draft? fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Draft body renderer. Return nil to suppress the body.
 ---@field draft_error? fun(draft: smelt.transcript.Block): string|nil Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts.
@@ -259,17 +236,9 @@ function smelt.transcript.set_renderer(renderer, opts)
   rebuild_renderer()
 end
 
---- Return a snapshot of a composed renderer. Omit `part` for `root`. Capture it
---- before replacement to wrap the previous implementation without recursion.
---- Use `render_part` for live dispatch. Unknown part names raise.
----@type fun(part?: smelt.transcript.RendererPart): (fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node)
-function smelt.transcript.get_renderer(part)
-  return renderer_part("get_renderer", part).renderer
-end
-
 --- Render a part using its current composition, including later replacements and
---- middleware. To wrap the same part, delegate with `next` or capture `get_renderer`
---- before replacement instead of recursively calling this function.
+--- middleware. To wrap the same part, use `extend_renderer` and delegate with
+--- `next` instead of recursively calling this function.
 ---@type fun(part: smelt.transcript.RendererPart, block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
 function smelt.transcript.render_part(part, block, ctx)
   return renderer_part("render_part", part).renderer(block, ctx)
@@ -385,19 +354,6 @@ function smelt.transcript.groups.register(spec)
   return smelt.reg.new(function()
     internal_transcript.__unregister_group(name, token)
   end)
-end
-
---- Return group specs in planner order: higher priority first, then registration order.
----@type fun(): smelt.transcript.GroupSpec[]
-function smelt.transcript.groups.list()
-  return internal_transcript.__groups()
-end
-
---- Current group-registry generation. Each registration or removal bumps it, and
---- grouped plans and layouts rebuild when it changes.
----@type fun(): integer
-function smelt.transcript.groups.generation()
-  return internal_transcript.__groups_generation()
 end
 
 local defaults = require("smelt.transcript.defaults")

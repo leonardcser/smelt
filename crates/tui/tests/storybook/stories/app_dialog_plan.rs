@@ -1,5 +1,5 @@
 //! Plan-mode dialogs. These stories drive the real `present_plan` tool
-//! execute callback until it yields at `smelt.dialog.open`, pinning the
+//! execute callback until it yields in `dialog:wait()`, pinning the
 //! custom review dialog users see before choosing draft/approval.
 
 use protocol::EngineEvent;

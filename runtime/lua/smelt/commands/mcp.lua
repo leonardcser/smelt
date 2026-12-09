@@ -86,7 +86,7 @@ smelt.cmd.register("mcp", function()
   smelt.spawn(function()
     local lines, marks = build_lines()
     local buf = smelt.buf.new({ readonly = true })
-    buf:lines(lines)
+    buf:set_lines(lines)
     for _, m in ipairs(marks) do
       buf:mark(m.ns, m.line, m.start_col, m.opts)
     end
@@ -103,7 +103,7 @@ smelt.cmd.register("mcp", function()
       modal  = true,
       width  = "85%",
       height = "75%",
-      layout = smelt.ui.layout.leaf(leaf, {
+      layout = smelt.ui.frame(smelt.ui.leaf(leaf), {
         border = { all = "Comment" },
         title = smelt.dialog.title(" mcp "),
       }),

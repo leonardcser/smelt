@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn render_ir_style(
     out: &mut LineBuilder,
     child: &LayoutIr,
-    spec: &StyleSpec,
+    spec: &protocol::SpanStyle,
     width: u16,
     row_start: usize,
     row_count: usize,
@@ -14,7 +14,7 @@ pub(super) fn render_ir_style(
     child_measurement: RenderMeasurement<'_>,
 ) -> u16 {
     out.save_style();
-    apply_style_spec(out, spec);
+    out.apply_span_style(spec);
     let rows = render_layout_ir_range_measured(
         out,
         child,
@@ -28,27 +28,6 @@ pub(super) fn render_ir_style(
     );
     out.pop_style();
     rows
-}
-
-pub(super) fn apply_style_spec(out: &mut LineBuilder, spec: &StyleSpec) {
-    if let Some(group) = spec.hl_group.as_deref() {
-        out.set_hl(intern(group));
-    }
-    if let Some(c) = spec.fg.as_deref().and_then(|name| out.theme().get(name).fg) {
-        out.set_fg(c);
-    }
-    if let Some(c) = spec.bg.as_deref().and_then(|name| out.theme().get(name).bg) {
-        out.set_bg(c);
-    }
-    if spec.dim {
-        out.set_dim();
-    }
-    if spec.bold {
-        out.set_bold();
-    }
-    if spec.italic {
-        out.set_italic();
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,12 +50,7 @@ pub(super) fn render_ir_panel(
     };
     let total = child_rows.saturating_add(usize::from(spec.padding.saturating_mul(2)));
     let end = row_start.saturating_add(row_count).min(total);
-    let panel_hl = intern(&spec.hl_group);
-    let panel_bg = out
-        .theme()
-        .resolve(panel_hl)
-        .bg
-        .unwrap_or(smelt_core::style::Color::Reset);
+    let panel_bg = panel_background(out, &spec.style);
     let pad_text = " ".repeat(spec.padding as usize);
     let pad_meta = SpanMeta::unselectable();
     let child_panel_start = usize::from(spec.padding);
@@ -118,7 +92,7 @@ pub(super) fn render_ir_panel(
         if let Some(gutter) = gutter {
             out.print_gutter(&gutter.text);
         }
-        out.set_hl(panel_hl);
+        out.apply_span_style(&spec.style);
         if !pad_text.is_empty() {
             out.print_with_meta(&pad_text, pad_meta.clone());
         }
@@ -158,4 +132,24 @@ pub(super) fn measure_ir_panel(
 
 pub(super) fn panel_child_width(width: u16, padding: u16) -> u16 {
     width.saturating_sub(padding.saturating_mul(2)).max(1)
+}
+
+/// The panel fill: the background of `style.bg`, else of `style.hl_group`,
+/// else the terminal default.
+pub(super) fn panel_background(
+    out: &LineBuilder,
+    style: &protocol::SpanStyle,
+) -> smelt_core::style::Color {
+    let theme = out.theme();
+    style
+        .bg
+        .as_deref()
+        .and_then(|name| theme.get(name).bg)
+        .or_else(|| {
+            style
+                .hl_group
+                .as_deref()
+                .and_then(|group| theme.resolve(intern(group)).bg)
+        })
+        .unwrap_or(smelt_core::style::Color::Reset)
 }

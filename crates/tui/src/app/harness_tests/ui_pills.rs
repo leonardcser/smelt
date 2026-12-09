@@ -60,14 +60,14 @@ fn custom_bar_press_handlers_exist_only_while_enabled() {
     app.exec_lua_entry(
         r#"
       smelt.statusline:set_view(function()
-        local l = smelt.ui.layout
+        local ui = smelt.ui
         __press_win = smelt.win.new(smelt.buf.new(), { surface = 'inert', scrollbar = false })
-        __press_paint = smelt.paint.register(function(s) s:put_str(0, 0, 'click') end)
+        __press_paint = smelt.paint.new(function(s) s:put_str(0, 0, 'click') end)
         __leaf_presses, __bar_presses = 0, 0
         __press_win:on('press', function() __leaf_presses = __leaf_presses + 1 end)
-        return l.hbox({
-          { l.leaf(__press_win, { measure = { 10, 1 } }) },
-          { l.leaf(__press_paint, { measure = { 10, 1 } }) },
+        return ui.hbox({
+          { ui.leaf(__press_win, { size = { 10, 1 } }) },
+          { ui.leaf(__press_paint, { size = { 10, 1 } }) },
         })
       end)
     "#,
@@ -107,17 +107,17 @@ fn custom_bar_press_handlers_exist_only_while_enabled() {
 #[test]
 fn failed_pill_remount_preserves_active_presentation() {
     let mut app = conversation();
-    assert!(app.run_lua("local w = smelt.transcript.win; w:scroll(w:scroll().top - 1)"));
+    assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 1)"));
     app.render_silent();
     let buffers = app.tui.ui.iter_bufs().count();
     let renderers = app.tui.lua.shared().win_renderers.lock().unwrap().len();
     app.exec_lua_entry(
         r#"
-      local bar, l = smelt.transcript.pills.bottom, smelt.ui.layout
+      local bar, ui = smelt.transcript.pills.bottom, smelt.ui
       local old = bar.win
       local factory = function()
-        __candidate_pill = smelt.paint.register(function(s) s:put_str(0, 0, 'active candidate') end)
-        return l.leaf(__candidate_pill, { measure = { 20, 1 } })
+        __candidate_pill = smelt.paint.new(function(s) s:put_str(0, 0, 'active candidate') end)
+        return ui.leaf(__candidate_pill, { size = { 20, 1 } })
       end
       bar.host_opts.width = 'invalid'
       assert(not pcall(bar.set_view, bar, factory))
@@ -147,25 +147,25 @@ fn custom_pill_subtrees_keep_navigation_and_release_owned_paints() {
     let mut app = conversation();
     app.exec_lua_entry(
         r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       __builds = 0
       smelt.transcript.pills.top:set_view(function(ctx)
         __builds = __builds + 1
-        __top_paint = smelt.paint.register(function(s)
+        __top_paint = smelt.paint.new(function(s)
           local state = ctx.state
           s:put_str(0, 0, state and state.label or "")
         end)
         local buf = smelt.buf.new()
-        buf:lines({ "previous message" })
+        buf:set_lines({ "previous message" })
         __top_button = smelt.win.new(buf, { surface = "inert", scrollbar = false })
-        return l.vbox({
-          { height = 1, l.leaf(__top_paint, { measure = { 24, 1 } }) },
-          { height = 1, l.leaf(__top_button, { measure = { 24, 1 } }) },
+        return ui.vbox({
+          { height = 1, ui.leaf(__top_paint, { size = { 24, 1 } }) },
+          { height = 1, ui.leaf(__top_button, { size = { 24, 1 } }) },
         })
       end)
       smelt.transcript.pills.bottom:set_view(function()
-        __bottom_paint = smelt.paint.register(function(s) s:put_str(0, 0, "go to tail") end)
-        return l.leaf(__bottom_paint, { measure = { 12, 1 } })
+        __bottom_paint = smelt.paint.new(function(s) s:put_str(0, 0, "go to tail") end)
+        return ui.leaf(__bottom_paint, { size = { 12, 1 } })
       end)
     "#,
     )
@@ -210,19 +210,19 @@ fn growing_custom_pill_keeps_navigation_below_current_geometry() {
     let mut app = conversation();
     app.exec_lua_entry(
         r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       smelt.transcript.pills.top:set_view(function(ctx)
-        __pill_measure = l.measure(24, 1)
-        __growing_pill = smelt.paint.register(function(s)
+        __pill_sizer = ui.sizer(24, 1)
+        __growing_pill = smelt.paint.new(function(s)
           s:put_str(0, 0, "previous message")
         end)
-        return l.leaf(__growing_pill, { measure = __pill_measure })
+        return ui.leaf(__growing_pill, { size = __pill_sizer })
       end)
     "#,
     )
     .expect("mount growing pill");
     app.render_silent();
-    assert!(app.run_lua("__pill_measure:set(24, 3)"));
+    assert!(app.run_lua("__pill_sizer:set_size(24, 3)"));
     app.render_silent();
     let (y, height) = app
         .eval_lua::<(usize, usize)>("local r = __growing_pill:rect(); return r.y, r.height")
@@ -246,16 +246,16 @@ fn rejected_pill_mount_releases_owned_leaves() {
     let mut app = conversation();
     let buffers = app.tui.ui.iter_bufs().count();
     app.exec_lua_entry(r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       for _, stop in ipairs({ true, false }) do
         local ok, err = pcall(function()
           smelt.transcript.pills.top:set_view(function(ctx)
-            __rejected_paint = smelt.paint.register(function() end)
+            __rejected_paint = smelt.paint.new(function() end)
             __rejected_window = smelt.win.new(smelt.buf.new(), { surface = "inert" })
             if stop then error("factory stopped") end
-            local split = l.split("horizontal")
-            local node = split:layout(l.leaf(__rejected_window), l.leaf(__rejected_paint, { measure = { 10, 1 } }))
-            return l.vbox({ { node }, { node } })
+            local split = ui.split("horizontal")
+            local node = split:layout(ui.leaf(__rejected_window), ui.leaf(__rejected_paint, { size = { 10, 1 } }))
+            return ui.vbox({ { node }, { node } })
           end)
         end)
         assert(not ok, "invalid pill mount accepted")
@@ -272,7 +272,7 @@ fn rejected_pill_mount_releases_owned_leaves() {
 #[test]
 fn unchanged_pill_labels_do_not_rewrite_buffers_on_scroll() {
     let mut app = conversation();
-    let scroll = "local w = smelt.transcript.win; w:scroll(w:scroll().top - 1)";
+    let scroll = "local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 1)";
     assert!(app.run_lua(scroll));
     app.render_silent();
     let ids = ["top", "bottom"].map(|kind| {
@@ -305,7 +305,7 @@ fn fitted_pill_sources_settle_height_for_their_actual_width() {
     "#,
     )
     .expect("install responsive fitted source");
-    assert!(app.run_lua("local w = smelt.transcript.win; w:scroll(w:scroll().top - 1)"));
+    assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 1)"));
     let frame = app.render_to_frame();
     assert!(
         frame.text().contains("narrow") && frame.text().contains("second"),
@@ -336,7 +336,7 @@ fn pill_sources_receive_new_view_state_when_label_is_unchanged() {
     app.render_silent();
     let before = app.eval_lua::<u64>("return __source_revision").unwrap();
     let label = app.eval_lua::<String>("return __source_label").unwrap();
-    assert!(app.run_lua("local w = smelt.transcript.win; w:scroll(w:scroll().top - 1)"));
+    assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 1)"));
     app.render_silent();
     assert_eq!(
         app.eval_lua::<String>("return __source_label").unwrap(),

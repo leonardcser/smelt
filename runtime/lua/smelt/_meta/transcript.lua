@@ -20,39 +20,15 @@ transcript.block_kind = nil
 transcript.extend_renderer = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Apply a fold action (`open` or `close`) to every current transcript render node.
+--- Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `"all"` for every render node, `{ row = n }` for the node at absolute display row `n` (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `"thinking"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(action: string): boolean
-transcript.fold_all = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Apply a fold action (`toggle`, `peek`, `open`, `close`) to the render node at absolute display row `row`. Pass `{ explicit = true }` to require a collapsed summary/elision affordance row.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(row: integer, action: string, opts: table?): boolean
-transcript.fold_at_row = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Apply a fold action (`toggle`, `peek`, `open`, or `close`) to every current block node with the given kind, e.g. `thinking`. `toggle` is aggregate: open all if any matching node is folded, otherwise close all.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(kind: string, action: string): boolean
-transcript.fold_kind = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Apply a fold action (`toggle`, `peek`, `open`, `close`) to a typed render node id returned by `node_at_row(...).node_id`.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(node_id: table, action: string): boolean
-transcript.fold_node = nil
+---@type fun(target: any, action: string): boolean
+transcript.fold = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Jump the transcript to its semantic tail and enable tail-follow mode.
 ---@type fun(): nil
 transcript.follow_tail = nil
-
---- Return a snapshot of a composed renderer. Omit `part` for `root`. Capture it
---- before replacement to wrap the previous implementation without recursion.
---- Use `render_part` for live dispatch. Unknown part names raise.
----@type fun(part?: smelt.transcript.RendererPart): (fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node)
-transcript.get_renderer = nil
 
 --- Return a copy of the current presentation policy for `name`, or nil. Mutating
 --- the returned table has no effect; re-register the tool to change its presentation.
@@ -71,11 +47,6 @@ transcript.invalidate_renderer = nil
 transcript.is_empty = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return the exact loaded transcript block containing absolute display row `row`, or nil when the row is outside a loaded block. This may materialize loaded-window block layout and returns `{ record_index, block_id, role, first_row, rows, first_line, streaming }`.
----@type fun(row: integer): table?
-transcript.loaded_block_at_row = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. While a background window load is pending, the no-callback form can return an empty table. Pass `callback` to receive the loaded window's blocks once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` is the block's position in the whole transcript but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.
 ---@type fun(callback: fun(value: table)?): table
 transcript.loaded_blocks_expensive = nil
@@ -90,11 +61,6 @@ transcript.loaded_text_expensive = nil
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(kind: string, opts: smelt.transcript.MoveBlockOpts?): boolean
 transcript.move_block = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return render-node metadata for absolute display row `row`, including `{ kind, id, node_id, block_id?, group_id?, index, first_row, rows, row_offset, view_state, explicit_fold_target }`, or nil when outside the transcript. `id`/`node_id` is a stable typed table `{ kind = "block"|"group", id = number }` accepted by `fold_node`.
----@type fun(row: integer): table?
-transcript.node_at_row = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand.
@@ -129,8 +95,8 @@ transcript.pills = nil
 transcript.register_tool = nil
 
 --- Render a part using its current composition, including later replacements and
---- middleware. To wrap the same part, delegate with `next` or capture `get_renderer`
---- before replacement instead of recursively calling this function.
+--- middleware. To wrap the same part, use `extend_renderer` and delegate with
+--- `next` instead of recursively calling this function.
 ---@type fun(part: smelt.transcript.RendererPart, block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
 transcript.render_part = nil
 

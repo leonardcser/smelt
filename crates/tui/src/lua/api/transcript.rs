@@ -378,95 +378,56 @@ impl mlua::UserData for LuaTranscriptStream {
     }
 }
 
-fn view_state_label(view_state: smelt_transcript::transcript_model::ViewState) -> &'static str {
-    match view_state {
-        smelt_transcript::transcript_model::ViewState::Expanded => "expanded",
-        smelt_transcript::transcript_model::ViewState::Peek => "peek",
-        smelt_transcript::transcript_model::ViewState::Collapsed => "collapsed",
-        smelt_transcript::transcript_model::ViewState::TrimmedHead { .. } => "trimmed_head",
-        smelt_transcript::transcript_model::ViewState::TrimmedTail { .. } => "trimmed_tail",
-    }
-}
-
-fn fold_action(action: &str) -> Option<smelt_view::transcript_buf::FoldAction> {
+fn fold_action(action: &str) -> LuaResult<smelt_view::transcript_buf::FoldAction> {
+    use smelt_view::transcript_buf::FoldAction;
     match action {
-        "toggle" => Some(smelt_view::transcript_buf::FoldAction::Toggle),
-        "peek" => Some(smelt_view::transcript_buf::FoldAction::Peek),
-        "open" => Some(smelt_view::transcript_buf::FoldAction::Open),
-        "close" => Some(smelt_view::transcript_buf::FoldAction::Close),
-        _ => None,
+        "toggle" => Ok(FoldAction::Toggle),
+        "peek" => Ok(FoldAction::Peek),
+        "open" => Ok(FoldAction::Open),
+        "close" => Ok(FoldAction::Close),
+        other => Err(mlua::Error::external(format!(
+            "smelt.transcript.fold: unknown action `{other}`; expected toggle, peek, open or close"
+        ))),
     }
 }
 
-fn node_id_table(
-    lua: &Lua,
-    id: smelt_view::transcript_scene::RenderNodeId,
-) -> LuaResult<mlua::Table> {
-    let t = lua.create_table()?;
-    match id {
-        smelt_view::transcript_scene::RenderNodeId::Block(id) => {
-            t.set("kind", "block")?;
-            t.set("type", "block")?;
-            t.set("id", id.get())?;
-            t.set("block_id", id.get())?;
-        }
-        smelt_view::transcript_scene::RenderNodeId::Group(id) => {
-            t.set("kind", "group")?;
-            t.set("type", "group")?;
-            t.set("id", id)?;
-            t.set("group_id", id)?;
-        }
-    }
-    Ok(t)
+/// What `smelt.transcript.fold` applies its action to.
+enum FoldTarget {
+    All,
+    Row {
+        row: crate::smelt_edit::RowIndex,
+        explicit: bool,
+    },
+    Kind(String),
 }
 
-fn render_node_id_from_table(
-    t: mlua::Table,
-) -> LuaResult<Option<smelt_view::transcript_scene::RenderNodeId>> {
-    let kind = t
-        .get::<String>("kind")
-        .or_else(|_| t.get::<String>("type"))
-        .ok();
-    match kind.as_deref() {
-        Some("block") => {
-            let id = t.get::<u64>("block_id").or_else(|_| t.get::<u64>("id"))?;
-            Ok(Some(smelt_view::transcript_scene::RenderNodeId::Block(
-                smelt_transcript::transcript_model::BlockId::new(id),
-            )))
-        }
-        Some("group") => {
-            let id = t.get::<u64>("group_id").or_else(|_| t.get::<u64>("id"))?;
-            Ok(Some(smelt_view::transcript_scene::RenderNodeId::Group(id)))
-        }
-        _ => Ok(None),
-    }
-}
-
-fn node_snapshot_table(
-    lua: &Lua,
-    node: smelt_view::transcript_buf::TranscriptNodeRow,
-) -> LuaResult<mlua::Table> {
-    let t = lua.create_table()?;
-    let id = node_id_table(lua, node.id)?;
-    match node.id {
-        smelt_view::transcript_scene::RenderNodeId::Block(block_id) => {
-            t.set("kind", "block")?;
-            t.set("block_id", block_id.get())?;
-        }
-        smelt_view::transcript_scene::RenderNodeId::Group(group_id) => {
-            t.set("kind", "group")?;
-            t.set("group_id", group_id)?;
+impl FoldTarget {
+    fn from_lua(value: mlua::Value) -> LuaResult<Self> {
+        let label = "smelt.transcript.fold";
+        match value {
+            mlua::Value::String(s) if s.to_str()? == "all" => Ok(Self::All),
+            mlua::Value::Table(t) => {
+                smelt_core::lua::options::validate_keys(&t, &["row", "explicit", "kind"], label)?;
+                match (
+                    t.get::<Option<crate::smelt_edit::RowIndex>>("row")?,
+                    t.get::<Option<String>>("kind")?,
+                ) {
+                    (Some(row), None) => Ok(Self::Row {
+                        row,
+                        explicit: t.get::<Option<bool>>("explicit")?.unwrap_or(false),
+                    }),
+                    (None, Some(kind)) => Ok(Self::Kind(kind)),
+                    _ => Err(mlua::Error::external(format!(
+                        "{label}: target needs exactly one of `row` or `kind`"
+                    ))),
+                }
+            }
+            other => Err(mlua::Error::external(format!(
+                "{label}: target must be \"all\", {{ row = n }} or {{ kind = name }}, got {}",
+                other.type_name()
+            ))),
         }
     }
-    t.set("id", id.clone())?;
-    t.set("node_id", id)?;
-    t.set("index", node.index)?;
-    t.set("first_row", node.first_row)?;
-    t.set("rows", node.rows)?;
-    t.set("row_offset", node.row_offset)?;
-    t.set("view_state", view_state_label(node.view_state))?;
-    t.set("explicit_fold_target", node.explicit_fold_target)?;
-    Ok(t)
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
@@ -687,18 +648,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
     m.fn_(
-        "loaded_block_at_row",
-        "Return the exact loaded transcript block containing absolute display row `row`, or nil when the row is outside a loaded block. This may materialize loaded-window block layout and returns `{ record_index, block_id, role, first_row, rows, first_line, streaming }`.",
-        &["row"],
-        |lua, row: crate::smelt_edit::RowIndex| -> LuaResult<Option<mlua::Table>> {
-            let snap = crate::lua::try_with_conversation_host(|host| {
-                host.loaded_transcript_block_at_row(row)
-            })
-            .flatten();
-            snap.map(|snap| block_snapshot_table(lua, snap)).transpose()
-        },
-    )?;
-    m.fn_(
         "view",
         "Return the latest committed transcript view, or nil before the first projection. The returned snapshot remains immutable; use `watch_view` to observe later revisions.",
         &[],
@@ -815,16 +764,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
     m.fn_(
-        "node_at_row",
-        r#"Return render-node metadata for absolute display row `row`, including `{ kind, id, node_id, block_id?, group_id?, index, first_row, rows, row_offset, view_state, explicit_fold_target }`, or nil when outside the transcript. `id`/`node_id` is a stable typed table `{ kind = "block"|"group", id = number }` accepted by `fold_node`."#,
-        &["row"],
-        |lua, row: crate::smelt_edit::RowIndex| -> LuaResult<Option<mlua::Table>> {
-            let snap =
-                crate::lua::try_with_conversation_host(|host| host.transcript_node_at_row(row)).flatten();
-            snap.map(|node| node_snapshot_table(lua, node)).transpose()
-        },
-    )?;
-    m.fn_(
         "output_at_row",
         r#"Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand."#,
         &["row"],
@@ -848,71 +787,26 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
     m.live_only_fn(
-        "fold_at_row",
-        "Apply a fold action (`toggle`, `peek`, `open`, `close`) to the render node at absolute display row `row`. Pass `{ explicit = true }` to require a collapsed summary/elision affordance row.",
-        &["row", "action", "opts"],
-        |_, (row, action, opts): (crate::smelt_edit::RowIndex, String, Option<mlua::Table>)| -> LuaResult<bool> {
-            let Some(action) = fold_action(action.as_str()) else {
-                return Ok(false);
-            };
-            let explicit = opts
-                .as_ref()
-                .and_then(|t| t.get::<bool>("explicit").ok())
-                .unwrap_or(false);
-            let activation = if explicit {
-                smelt_view::transcript_buf::FoldActivation::ExplicitTargetOnly
-            } else {
-                smelt_view::transcript_buf::FoldActivation::AnyNodeRow
-            };
-            Ok(crate::lua::try_with_conversation_host(|host| {
-                host.fold_transcript_node_at_row(row, action, activation)
+        "fold",
+        "Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `\"all\"` for every render node, `{ row = n }` for the node at absolute display row `n` (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `\"thinking\"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.",
+        &["target", "action"],
+        |_, (target, action): (mlua::Value, String)| -> LuaResult<bool> {
+            use smelt_view::transcript_buf::FoldActivation;
+            let target = FoldTarget::from_lua(target)?;
+            let action = fold_action(&action)?;
+            Ok(crate::lua::try_with_conversation_host(|host| match target {
+                FoldTarget::All => host.fold_all_transcript_nodes(action),
+                FoldTarget::Row { row, explicit } => {
+                    let activation = if explicit {
+                        FoldActivation::ExplicitTargetOnly
+                    } else {
+                        FoldActivation::AnyNodeRow
+                    };
+                    host.fold_transcript_node_at_row(row, action, activation)
+                }
+                FoldTarget::Kind(kind) => host.fold_transcript_block_kind(&kind, action),
             })
             .unwrap_or(false))
-        },
-    )?;
-    m.live_only_fn(
-        "fold_node",
-        "Apply a fold action (`toggle`, `peek`, `open`, `close`) to a typed render node id returned by `node_at_row(...).node_id`.",
-        &["node_id", "action"],
-        |_, (node_id, action): (mlua::Table, String)| -> LuaResult<bool> {
-            let Some(id) = render_node_id_from_table(node_id)? else {
-                return Ok(false);
-            };
-            let Some(action) = fold_action(action.as_str()) else {
-                return Ok(false);
-            };
-            Ok(crate::lua::try_with_conversation_host(|host| host.fold_transcript_node(id, action))
-                .unwrap_or(false))
-        },
-    )?;
-    m.live_only_fn(
-        "fold_all",
-        "Apply a fold action (`open` or `close`) to every current transcript render node.",
-        &["action"],
-        |_, action: String| -> LuaResult<bool> {
-            let action = match action.as_str() {
-                "open" => smelt_view::transcript_buf::FoldAction::Open,
-                "close" => smelt_view::transcript_buf::FoldAction::Close,
-                _ => return Ok(false),
-            };
-            Ok(crate::lua::try_with_conversation_host(|host| {
-                host.fold_all_transcript_nodes(action)
-            })
-            .unwrap_or(false))
-        },
-    )?;
-    m.live_only_fn(
-        "fold_kind",
-        "Apply a fold action (`toggle`, `peek`, `open`, or `close`) to every current block node with the given kind, e.g. `thinking`. `toggle` is aggregate: open all if any matching node is folded, otherwise close all.",
-        &["kind", "action"],
-        |_, (kind, action): (String, String)| -> LuaResult<bool> {
-            let Some(action) = fold_action(action.as_str()) else {
-                return Ok(false);
-            };
-            Ok(crate::lua::try_with_conversation_host(|host| {
-                host.fold_transcript_block_kind(&kind, action)
-            })
-                .unwrap_or(false))
         },
     )?;
     Ok(())

@@ -8,7 +8,7 @@
 ---@class smelt.text
 local text = {}
 
---- Force `s` to occupy exactly `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), pad when too short (with `opts.fill`, default `" "`). `opts.align` is `"left"` (default), `"right"`, or `"center"`. Use this for fixed-width UI slots - handles multi-byte and wide chars correctly so the result is always exactly `width` cells wide regardless of content.
+--- Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), and pad when too short (with `opts.fill`, default `" "`) so the result is exactly `width` cells. `opts.align` is `"left"` (default), `"right"`, or `"center"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.
 ---@type fun(s: string, width: integer, opts: table?): string
 text.fit = nil
 
@@ -37,14 +37,10 @@ text.sanitize_utf8 = nil
 ---@type fun(s: string): string
 text.slugify = nil
 
---- Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. Passing a string third argument appends it as a suffix when truncation happens. Passing an opts table enables `{ keep = "head"|"tail", prefix?, suffix? }`; use `{ keep = "tail" }` for recent-message snippets. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
+--- Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = "head"|"tail", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = "tail" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
+---@see smelt.text.fit
 ---@type fun(s: string, max_bytes: integer, opts: any?): string
 text.truncate = nil
-
---- Return `s` shortened to at most `width` display cells, appending `opts.suffix` (default `"…"`) when truncation happens. Unlike `smelt.text.fit`, this does not pad short strings.
----@see smelt.text.fit
----@type fun(s: string, width: integer, opts: table?): string
-text.truncate_cells = nil
 
 --- Return the visual column count of `s`. Lua's `#s` counts bytes; use this for sizing extmark ranges or computing column offsets so multi-byte and wide characters land correctly.
 ---@type fun(s: string): integer

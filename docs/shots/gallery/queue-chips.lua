@@ -4,13 +4,13 @@ local COLORS = { { 130, 150, 255 }, { 250, 160, 90 }, { 140, 210, 110 }, { 200, 
 local queue = smelt.prompt.queue
 
 queue:add("queued", function(ctx)
-  local queued = smelt.prompt.queued_rows()
+  local queued = smelt.prompt.queued()
   if #queued == 0 then return nil end
   local runs, room = {}, ctx.width
   for i, row in ipairs(queued) do
     local color = COLORS[(i - 1) % #COLORS + 1]
     local text = (row.text or ""):gsub("%s+", " ")
-    text = smelt.text.truncate_cells(text, math.min(28, room - 8))
+    text = smelt.text.fit(text, math.min(28, room - 8), { pad = false })
     local chip = {
       { text = " " .. i .. " ", style = { fg = { 18, 18, 26 }, bg = color, bold = true } },
       { text = " " .. text .. " ", style = { fg = color, bg = { 36, 37, 48 } } },

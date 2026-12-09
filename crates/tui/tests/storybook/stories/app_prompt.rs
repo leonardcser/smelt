@@ -326,20 +326,18 @@ app_story!(prompt_picker_with_queue_stash_and_notification, |ctx| {
 });
 
 app_story!(prompt_centered_picker_with_notification, |ctx| {
-    // Generic `smelt.picker.open` uses the dialog z-plane. If it overlaps a
+    // A centered `smelt.picker.new` uses the dialog z-plane. If it overlaps a
     // toast, the centered picker stays above the notification.
     ctx.set_viewport(50, 8);
     ctx.run_lua(
         r#"
-      smelt.spawn(function()
-        smelt.picker.open({
-          items = {
-            { label = "alpha", description = "first" },
-            { label = "beta", description = "second" },
-            { label = "gamma", description = "third" },
-          },
-        })
-      end)
+      smelt.picker.new({
+        items = {
+          { label = "alpha", description = "first" },
+          { label = "beta", description = "second" },
+          { label = "gamma", description = "third" },
+        },
+      })
     "#,
     );
     ctx.pump_lua();

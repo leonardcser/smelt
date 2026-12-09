@@ -1,6 +1,6 @@
 ---
 title: "smelt.ui: Lua API reference"
-description: "Screen-composition primitives: main layout composer and per-window renderer registration. Lua API reference for smelt.ui in smelt, the Lua-scriptable terminal coding agent."
+description: "Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer. Lua API reference for smelt.ui in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.ui`
@@ -9,15 +9,95 @@ description: "Screen-composition primitives: main layout composer and per-window
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Screen-composition primitives: main layout composer and per-window renderer registration.
+Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
 
-## `smelt.ui.size`
+## `smelt.ui.frame`
 
 ```lua
-fun(): smelt.ui.Size
+fun(node: smelt.ui.Node, opts: table?): smelt.ui.Node
 ```
 
-Types: [`smelt.ui.Size`](types.md#smeltuisize)
+Wrap a subtree in a border, title and padding. `opts` accepts `border`, `title` and `padding` (uniform inner inset on all sides, inside any border). Title spans with an `id` fire the framed window's `press` event with `title = id` when the frame directly wraps a leaf. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
 
-Return the current terminal size as `{ width, height }` in cells. Useful for choosing between compact and wide overlay layouts without relying on any particular window's current rect.
+## `smelt.ui.hbox`
+
+```lua
+fun(items: table, opts: table?): smelt.ui.Node
+```
+
+Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
+
+## `smelt.ui.invalidate`
+
+```lua
+fun(): nil
+```
+
+**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
+
+Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.
+
+## `smelt.ui.leaf`
+
+```lua
+fun(win_or_paint: any, opts: table?): smelt.ui.Node
+```
+
+Wrap a Win or Paint handle into a leaf node. `opts.size` sets the leaf's natural size: a `{w, h}` table for a fixed size or a `smelt.ui.sizer(...)` handle the plugin can update live. Without it, windows report their content size and paints report none. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
+
+## `smelt.ui.leaves`
+
+```lua
+fun(node: smelt.ui.Node): (smelt.win.Win | smelt.paint.Paint)[]
+```
+
+Types: [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.paint.Paint`](types.md#smeltpaintpaint)
+
+Return a node's live Win and Paint handles in declaration order, without duplicates. Frames are not leaves. Useful for wiring interaction and invalidation across a composed view.
+
+## `smelt.ui.measure`
+
+```lua
+fun(node: smelt.ui.Node, width: integer, height: integer): integer, integer
+```
+
+Measure a node against a width and height budget and return its natural width and height, using the same natural sizes, window wrapping and frames as the compositor. Does not paint or run retained renderers. Give Paint leaves a `size`; a Paint without one has no natural size.
+
+## `smelt.ui.set_layout`
+
+```lua
+fun(composer: function?): nil
+```
+
+**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
+
+Register the retained main layout composer. The callback receives a state table (`term_w`, `term_h`, `prompt_input_rows`, plus `dialog` while a root dialog is active) and returns a node built from `smelt.ui.vbox`, `hbox`, `frame` and `leaf`. `state.dialog` is an opaque transcript-dialog stage with host-owned sizing and expansion behavior. While a root dialog is active, the returned tree must include the current stage exactly once and no retained dialog stages from earlier calls; otherwise the host uses the safe transcript-dialog-statusline fallback. Passing `nil` clears the composer and reverts to the engine's hardcoded layout. The tree is retained until dimensions change or `smelt.ui.invalidate()` is called.
+
+## `smelt.ui.sizer`
+
+```lua
+fun(w: integer?, h: integer?): smelt.ui.Sizer
+```
+
+Types: [`smelt.ui.Sizer`](types.md#smeltuisizer)
+
+Create a shareable natural-size handle for `smelt.ui.leaf(target, { size = sizer })`. The initial size is `(w, h)`, default `(0, 0)`. `sizer:set_size(w, h)` resizes every leaf using it on the next frame; `sizer:size()` returns the current size.
+
+## `smelt.ui.split`
+
+```lua
+fun(axis: string, opts: smelt.ui.SplitOpts?): smelt.ui.Split
+```
+
+Types: [`smelt.ui.SplitOpts`](types.md#smeltuisplitopts), [`smelt.ui.Split`](types.md#smeltuisplit)
+
+Create a retained split handle independent of its children. `axis` is `"horizontal"` (side by side) or `"vertical"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize("width" | "height", delta)` targets the nearest enclosing split on that axis.
+
+## `smelt.ui.vbox`
+
+```lua
+fun(items: table, opts: table?): smelt.ui.Node
+```
+
+Vertical container. `items` is an array of `{ node, height = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
 

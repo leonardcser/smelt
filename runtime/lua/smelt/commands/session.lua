@@ -163,11 +163,10 @@ end
 smelt.cmd.register("session", function()
   local info = smelt.session.info()
   local styled, plain = session_lines(info)
-  smelt.dialog.viewer({
+  smelt.dialog.new({
     title = "session",
-    styled = styled,
-    wrap = false,
     max_height = "70%",
+    panels = { { smelt.dialog.text({ lines = styled, interactive = true, wrap = false }) } },
     scope = "session.info",
     actions = {
       copy_id = function()

@@ -1,6 +1,6 @@
 ---
 title: "smelt.picker: Lua API reference"
-description: "Picker facade. Lua API reference for smelt.picker in smelt, the Lua-scriptable terminal coding agent."
+description: "Pickers: choose one item from a list. Lua API reference for smelt.picker in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.picker`
@@ -9,29 +9,18 @@ description: "Picker facade. Lua API reference for smelt.picker in smelt, the Lu
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Picker facade. Use `smelt.picker.open(opts)` for normal yielding selection and `smelt.picker.new(opts)` only when directly managing a non-blocking picker handle.
+Pickers: choose one item from a list. `smelt.picker.new(spec)` opens a picker and returns a `smelt.picker.Picker`; `picker:wait()` yields for the choice. UiHost-only.
 
 ## `smelt.picker.new`
 
 ```lua
-fun(opts: smelt.picker.NewOpts): smelt.picker.Picker
+fun(spec: smelt.picker.Spec): smelt.picker.Picker
 ```
 
-Types: [`smelt.picker.NewOpts`](types.md#smeltpickernewopts), [`smelt.picker.Picker`](types.md#smeltpickerpicker)
+Types: [`smelt.picker.Spec`](types.md#smeltpickerspec), [`smelt.picker.Picker`](types.md#smeltpickerpicker)
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
-Open a picker overlay and return a non-blocking `Picker` userdata for direct lifecycle and keybinding control. Prefer `smelt.picker.open(opts)` for normal selection.
-
-## `smelt.picker.open`
-
-```lua
-fun(opts: smelt.picker.OpenOpts): smelt.picker.OpenResult?
-```
-
-Types: [`smelt.picker.OpenOpts`](types.md#smeltpickeropenopts), [`smelt.picker.OpenResult`](types.md#smeltpickeropenresult)
-
-Open a picker and yield until the user accepts or dismisses. Static pickers
-use any low-level placement. Prompt-docked pickers additionally support
-fuzzy ranking, async providers, lazy items, and persistent `on_enter`.
+Open a picker and return it at once; `picker:wait()` yields for the
+choice. Static pickers use any placement. Prompt-docked pickers filter on
+the prompt text and additionally support fuzzy ranking, async providers,
+lazy items, and persistent `on_enter`.
 

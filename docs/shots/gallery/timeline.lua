@@ -18,7 +18,7 @@ transcript.extend_renderer("timeline", function(next, block, ctx)
     glyph, hl = "◆", "SmeltSuccess"
   end
   return L.row_prefix(next(block, ctx), {
-    first = { { text = " " .. glyph .. " ", hl = hl, bold = true, selectable = false } },
-    rest = { { text = " │ ", hl = "Comment", selectable = false } },
+    first = { { text = " " .. glyph .. " ", style = { hl_group = hl, bold = true }, selectable = false } },
+    rest = { { text = " │ ", style = "Comment", selectable = false } },
   })
 end)

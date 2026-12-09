@@ -43,9 +43,9 @@ smelt.transcript.register_tool("chart", {
       local eighths = top > 0 and math.floor((bar.value or 0) / top * WIDTH * 8 + 0.5) or 0
       local fill = ("█"):rep(eighths // 8) .. EIGHTHS[eighths % 8 + 1]
       rows[#rows + 1] = L.line({
-        { text = "  " .. smelt.text.fit(bar.label or "", pad) .. "  ", hl = "Comment" },
-        { text = fill, hl = COLORS[(i - 1) % #COLORS + 1] },
-        { text = " " .. tostring(bar.value), bold = true },
+        { text = "  " .. smelt.text.fit(bar.label or "", pad) .. "  ", style = "Comment" },
+        { text = fill, style = COLORS[(i - 1) % #COLORS + 1] },
+        { text = " " .. tostring(bar.value), style = { bold = true } },
       })
     end
     return L.vbox(rows)

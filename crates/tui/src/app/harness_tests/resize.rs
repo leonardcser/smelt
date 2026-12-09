@@ -41,23 +41,23 @@ fn chord(app: &mut TestApp, key: char) {
 fn open(app: &mut TestApp, placement: &str) {
     app.set_terminal_size(140, 44);
     app.run_lua_result(r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         local function window(name)
             local buf = smelt.buf.new()
-            buf:lines({'one', 'two', 'three', 'four', 'five'})
+            buf:set_lines({'one', 'two', 'three', 'four', 'five'})
             return smelt.win.new(buf, { name = name, surface = 'readonly_text', vim_enabled = true, wrap = false })
         end
         a, b, c = window('resize.a'), window('resize.b'), window('resize.c')
-        split_layout = layout.hsplit(layout.leaf(a),
-            layout.vsplit(layout.leaf(b), layout.leaf(c), { size = '50%', min_first = 4, min_second = 5 }),
-            { size = 40, min_first = 15, min_second = 18 })
-        local windows = layout.windows(split_layout)
-        assert(#windows == 3 and windows[1] == a and windows[3] == c and windows[1] ~= c)
+        local inner = ui.split('vertical', { size = '50%', min_first = 4, min_second = 5 })
+        split_layout = ui.split('horizontal', { size = 40, min_first = 15, min_second = 18 })
+            :layout(ui.leaf(a), inner:layout(ui.leaf(b), ui.leaf(c)))
+        local leaves = ui.leaves(split_layout)
+        assert(#leaves == 3 and leaves[1] == a and leaves[3] == c and leaves[1] ~= c)
     "#).unwrap();
     match placement {
-        "root" => app.run_lua_result("smelt.ui.layout.set(function() return split_layout end)").unwrap(),
+        "root" => app.run_lua_result("smelt.ui.set_layout(function() return split_layout end)").unwrap(),
         "overlay" => app.run_lua_result("surface = smelt.overlay.new({layout = split_layout, anchor = 'center', width = 120, height = 30, border = 'none'})").unwrap(),
-        "dialog" => app.run_lua_result("surface = smelt.dialog.new({layout = split_layout, height = 28, focus = a})").unwrap(),
+        "dialog" => app.run_lua_result("surface = smelt.dialog.new({panels = {{split_layout}}, height = 28, focus = a})").unwrap(),
         _ => unreachable!(),
     }
     drive_lua_tasks(app);
@@ -150,26 +150,22 @@ fn split_layout_resolution_storage_scales_linearly() {
 }
 
 #[test]
-fn retained_splits_reject_invalid_minima_misplaced_options_and_duplicate_mounts() {
+fn retained_splits_reject_invalid_minima_and_duplicate_mounts() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         local a = smelt.win.new(smelt.buf.new())
         local b = smelt.win.new(smelt.buf.new())
         local c = smelt.win.new(smelt.buf.new())
         for _, value in ipairs({-1, 65536, 1.5, '2'}) do
-            assert(not pcall(layout.split, 'horizontal', {min_first = value}))
-            assert(not pcall(layout.hsplit, layout.leaf(a), layout.leaf(b), {min_second = value}))
+            assert(not pcall(ui.split, 'horizontal', {min_first = value}))
+            assert(not pcall(ui.split, 'horizontal', {min_second = value}))
         end
-        for _, options in ipairs({{border = 'none'}, {padding = 1}, {title = 'title'}}) do
-            assert(not pcall(layout.split, 'horizontal', options))
-        end
-        local split = layout.split('horizontal', {min_first = 0, min_second = 65535})
-        assert(not pcall(function() split:layout(layout.leaf(a), layout.leaf(b), {size = 20}) end))
-        local duplicate = layout.hsplit(split:layout(layout.leaf(a), layout.leaf(b)),
-            split:layout(layout.leaf(a), layout.leaf(c)))
-        assert(#layout.windows(duplicate) == 3)
+        local split = ui.split('horizontal', {min_first = 0, min_second = 65535})
+        local duplicate = ui.split('horizontal'):layout(split:layout(ui.leaf(a), ui.leaf(b)),
+            split:layout(ui.leaf(a), ui.leaf(c)))
+        assert(#ui.leaves(duplicate) == 3)
         local ok, err = pcall(smelt.overlay.new, {layout = duplicate})
         assert(not ok and tostring(err):find('only once'), tostring(err))
     "#,
@@ -181,22 +177,25 @@ fn retained_splits_reject_invalid_minima_misplaced_options_and_duplicate_mounts(
 fn retained_splits_reject_cross_surface_mounts_and_allow_named_refresh() {
     for placement in ["overlay", "root", "dialog", "decoration"] {
         let mut app = TestApp::builder().build();
-        app.run_lua_result(r#"
-            layout = smelt.ui.layout
+        app.run_lua_result(
+            r#"
+            ui = smelt.ui
             a = smelt.win.new(smelt.buf.new())
             b = smelt.win.new(smelt.buf.new())
             c = smelt.win.new(smelt.buf.new())
             d = smelt.win.new(smelt.buf.new())
-            split = layout.split('horizontal', {size = 20})
-            function pair(first, second) return split:layout(layout.leaf(first), layout.leaf(second)) end
+            split = ui.split('horizontal', {size = 20})
+            function pair(first, second) return split:layout(ui.leaf(first), ui.leaf(second)) end
             surface = smelt.overlay.new({name = 'shared-split', layout = pair(a, b)})
             refreshed = smelt.overlay.new({name = 'shared-split', layout = pair(a, b)})
             assert(tostring(surface) == tostring(refreshed))
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         let mount = match placement {
             "overlay" => "smelt.overlay.new({layout = pair(c, d)})",
-            "root" => "smelt.ui.layout.set(function() return pair(c, d) end)",
-            "dialog" => "smelt.dialog.new({layout = pair(c, d), focus = c})",
+            "root" => "smelt.ui.set_layout(function() return pair(c, d) end)",
+            "dialog" => "smelt.dialog.new({panels = {{pair(c, d)}}, focus = c})",
             "decoration" => "a:decorate({layout = pair(c, d)})",
             _ => unreachable!(),
         };
@@ -216,7 +215,7 @@ fn retained_splits_reject_cross_surface_mounts_and_allow_named_refresh() {
                     .any(|entry| entry.full.contains("only once")),
                 "{placement}"
             );
-            app.run_lua_result("smelt.ui.layout.set(nil)").unwrap();
+            app.run_lua_result("smelt.ui.set_layout(nil)").unwrap();
         } else {
             app.run_lua_result(&format!(
                 "local ok, err = pcall(function() {mount} end); assert(not ok and tostring(err):find('only once'), tostring(err))"
@@ -232,14 +231,14 @@ fn retained_splits_reject_duplicate_mounts_inside_dialog_stages() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         local a = smelt.win.new(smelt.buf.new())
         local b = smelt.win.new(smelt.buf.new())
         local c = smelt.win.new(smelt.buf.new())
-        local split = layout.split('horizontal')
-        smelt.dialog.new({layout = split:layout(layout.leaf(a), layout.leaf(b)), focus = a})
-        smelt.ui.layout.set(function(state)
-            return split:layout(state.dialog, layout.leaf(c))
+        local split = ui.split('horizontal')
+        smelt.dialog.new({panels = {{split:layout(ui.leaf(a), ui.leaf(b))}}, focus = a})
+        smelt.ui.set_layout(function(state)
+            return split:layout(state.dialog, ui.leaf(c))
         end)
     "#,
     )
@@ -384,16 +383,16 @@ fn retained_lua_split_controls_survive_replacing_children_and_restore_preference
     let mut app = TestApp::builder().build();
     open(&mut app, "root");
     app.run_lua_result(r#"
-        local layout = smelt.ui.layout
-        retained = layout.split('horizontal', {size = 40, resize = 'cells', min_first = 15, min_second = 18,
+        local ui = smelt.ui
+        retained = ui.split('horizontal', {size = 40, resize = 'cells', min_first = 15, min_second = 18,
             divider = {normal = {fg = '#123456', bg = '#654321'}, active = {fg = '#abcdef'}}})
         child = b
-        smelt.ui.layout.set(function()
-            return retained:layout(layout.leaf(a), layout.leaf(child))
+        smelt.ui.set_layout(function()
+            return retained:layout(ui.leaf(a), ui.leaf(child))
         end)
     "#).unwrap();
     paint(&mut app);
-    app.run_lua_result("assert(retained:resize(10)); assert(retained:size() == 50); child = c; smelt.ui.layout.invalidate()")
+    app.run_lua_result("assert(retained:resize(10)); assert(retained:size() == 50); child = c; smelt.ui.invalidate()")
         .unwrap();
     paint(&mut app);
     assert_eq!(rect(&app, "resize.a").width, 50);
@@ -421,7 +420,7 @@ fn split_ratio_survives_composer_rebuild_and_terminal_resize() {
     app.run_lua_result("assert(a:resize('width', 10))").unwrap();
     paint(&mut app);
     let initial = rect(&app, "resize.a");
-    app.run_lua_result("smelt.ui.layout.invalidate()").unwrap();
+    app.run_lua_result("smelt.ui.invalidate()").unwrap();
     paint(&mut app);
     assert_eq!(rect(&app, "resize.a"), initial);
     app.set_terminal_size(30, 14);
@@ -439,7 +438,7 @@ fn window_resize_uses_overlay_bounds_without_a_split() {
     app.set_terminal_size(140, 44);
     app.run_lua_result(r#"
         a = smelt.win.new(smelt.buf.new(), {name = 'resize.a', surface = 'readonly_text'})
-        surface = smelt.overlay.new({layout = smelt.ui.layout.leaf(a), anchor = 'center', width = 60, height = 16,
+        surface = smelt.overlay.new({layout = smelt.ui.leaf(a), anchor = 'center', width = 60, height = 16,
             min_width = 30, max_width = 90, min_height = 8, max_height = 24})
         a:focus()
     "#).unwrap();
@@ -461,9 +460,9 @@ fn fit_sized_split_honors_declared_size_and_minima() {
     app.run_lua_result(r#"
         a = smelt.win.new(smelt.buf.new(), {name = 'resize.a', surface = 'readonly_text', wrap = false})
         b = smelt.win.new(smelt.buf.new(), {name = 'resize.b', surface = 'readonly_text', wrap = false})
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         surface = smelt.overlay.new({
-            layout = layout.hsplit(layout.leaf(a), layout.leaf(b), {size = 40, min_first = 15, min_second = 18}),
+            layout = ui.split('horizontal', {size = 40, min_first = 15, min_second = 18}):layout(ui.leaf(a), ui.leaf(b)),
             anchor = 'center', height = 12, border = 'none'
         })
     "#).unwrap();
@@ -482,17 +481,16 @@ fn split_options_and_dialog_composition_are_validated() {
     open(&mut app, "overlay");
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
-        local first, second = layout.leaf(a), layout.leaf(b)
+        local ui = smelt.ui
+        local first = ui.leaf(a)
         for _, size in ipairs({'fit', 'fill', 'ratio:1/0', 'min:5', -1, 65536, 1.5, '101%', 'ratio:2/1'}) do
-            assert(not pcall(layout.hsplit, first, second, {size = size}), tostring(size))
+            assert(not pcall(ui.split, 'horizontal', {size = size}), tostring(size))
         end
-        assert(not pcall(layout.hsplit, first, second, {resize = 'unknown'}))
+        assert(not pcall(ui.split, 'horizontal', {resize = 'unknown'}))
         assert(not pcall(function() a:resize('depth', 1) end))
-        assert(not pcall(smelt.dialog.new, {layout = split_layout, panels = {}}))
-        assert(not pcall(smelt.dialog.new, {layout = split_layout, bottom_panels = {}}))
-        assert(not pcall(smelt.dialog.new, {layout = layout.vbox({})}))
-        assert(#layout.windows(layout.hsplit(first, first)) == 1)
+        assert(not pcall(smelt.dialog.new, {panels = {}}))
+        assert(not pcall(smelt.dialog.new, {panels = {{ui.vbox({})}}}))
+        assert(#ui.leaves(ui.split('horizontal'):layout(first, first)) == 1)
     "#,
     )
     .unwrap();
@@ -503,12 +501,12 @@ fn composed_dialog_fits_its_body_and_resizes_without_a_matching_split() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(140, 44);
     app.run_lua_result(r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         local buf = smelt.buf.new()
-        buf:lines({'one', 'two', 'three', 'four', 'five'})
+        buf:set_lines({'one', 'two', 'three', 'four', 'five'})
         a = smelt.win.new(buf, {name = 'resize.a', surface = 'readonly_text'})
         b = smelt.win.new(smelt.buf.new(), {name = 'resize.b', surface = 'readonly_text'})
-        surface = smelt.dialog.new({layout = layout.hsplit(layout.leaf(a), layout.leaf(b)), focus = a})
+        surface = smelt.dialog.new({panels = {{ui.split('horizontal'):layout(ui.leaf(a), ui.leaf(b))}}, focus = a})
     "#).unwrap();
     drive_lua_tasks(&mut app);
     paint(&mut app);
@@ -526,9 +524,9 @@ fn fit_dialog_remeasures_when_a_parser_backed_buffer_gets_new_source() {
     app.run_lua_result(
         r#"
         notes = smelt.buf.new({mode = 'markdown', readonly = true})
-        notes:source('loading')
+        notes:set_source('loading')
         local leaf = smelt.win.new(notes, {name = 'resize.notes', surface = 'readonly_text'})
-        smelt.dialog.new({panels = {{leaf = leaf}}, focus = leaf})
+        smelt.dialog.new({panels = {{ leaf}}, focus = leaf})
     "#,
     )
     .unwrap();
@@ -536,7 +534,7 @@ fn fit_dialog_remeasures_when_a_parser_backed_buffer_gets_new_source() {
     paint(&mut app);
     assert_eq!(rect(&app, "resize.notes").height, 1);
 
-    app.run_lua_result("notes:source('- one\\n- two\\n- three\\n- four')")
+    app.run_lua_result("notes:set_source('- one\\n- two\\n- three\\n- four')")
         .unwrap();
     // The app renders one frame per change; it must already be sized right.
     app.render_silent();
@@ -549,13 +547,13 @@ fn frames_preserve_child_chrome_and_natural_size_while_stretching() {
     app.set_terminal_size(140, 44);
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         a = smelt.win.new(smelt.buf.new(), {name = 'resize.a', surface = 'readonly_text'})
-        local body = layout.frame(layout.leaf(a, {border = 'single', measure = {10, 5}}),
+        local body = ui.frame(ui.frame(ui.leaf(a, {size = {10, 5}}), {border = 'single'}),
             {border = 'single', padding = 1, title = 'frame'})
         surface = smelt.overlay.new({layout = body, anchor = 'center', border = 'none'})
         a:focus()
-        assert(#layout.windows(body) == 1)
+        assert(#ui.leaves(body) == 1)
     "#,
     )
     .unwrap();
@@ -574,10 +572,10 @@ fn fixed_cell_split_restores_user_width_after_terminal_clamping() {
     open(&mut app, "root");
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
-        local body = layout.hsplit(layout.leaf(a), layout.leaf(b),
-            {size = 40, min_first = 15, min_second = 18, resize = 'cells'})
-        smelt.ui.layout.set(function() return body end)
+        local ui = smelt.ui
+        local body = ui.split('horizontal', {size = 40, min_first = 15, min_second = 18, resize = 'cells'})
+            :layout(ui.leaf(a), ui.leaf(b))
+        smelt.ui.set_layout(function() return body end)
     "#,
     )
     .unwrap();
@@ -612,7 +610,7 @@ fn removing_a_captured_split_restores_content_dragging() {
         initial.y + 2,
     );
     assert!(app.ui_probe().capture().is_some());
-    app.run_lua_result("smelt.ui.layout.set(function() return smelt.ui.layout.leaf(a) end)")
+    app.run_lua_result("smelt.ui.set_layout(function() return smelt.ui.leaf(a) end)")
         .unwrap();
     paint(&mut app);
     assert!(app.ui_probe().capture().is_none());
@@ -648,12 +646,12 @@ fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
     open(&mut app, "root");
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         smelt.settings.splits.test_view = 30
-        keyed = layout.split('horizontal', {key = 'test_view', size = 40, resize = 'cells', min_first = 15, min_second = 18})
+        keyed = ui.split('horizontal', {key = 'test_view', size = 40, resize = 'cells', min_first = 15, min_second = 18})
         assert(keyed:size() == 30)
-        smelt.ui.layout.set(function()
-            return keyed:layout(layout.leaf(a), layout.leaf(b))
+        smelt.ui.set_layout(function()
+            return keyed:layout(ui.leaf(a), ui.leaf(b))
         end)
     "#,
     )
@@ -684,14 +682,13 @@ fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
         local saved = smelt.state.persistent('splits')
         assert(saved.test_view == 42, tostring(saved.test_view))
         smelt.settings.splits.test_view = 25
-        local reopened = smelt.ui.layout.split('horizontal', {key = 'test_view', size = 40})
+        local reopened = smelt.ui.split('horizontal', {key = 'test_view', size = 40})
         assert(reopened:size() == 42, 'dragged size wins over the configured default')
-        local other = smelt.ui.layout.split('horizontal', {key = 'other_view', size = 40})
+        local other = smelt.ui.split('horizontal', {key = 'other_view', size = 40})
         assert(other:size() == 40)
         smelt.settings.splits.bad_view = 'wide'
-        local fallback = smelt.ui.layout.split('horizontal', {key = 'bad_view', size = 40})
+        local fallback = smelt.ui.split('horizontal', {key = 'bad_view', size = 40})
         assert(fallback:size() == 40)
-        assert(not pcall(smelt.ui.layout.hsplit, smelt.ui.layout.leaf(a), smelt.ui.layout.leaf(b), {key = 'x'}))
     "#,
     )
     .unwrap();

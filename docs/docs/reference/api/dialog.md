@@ -1,6 +1,6 @@
 ---
 title: "smelt.dialog: Lua API reference"
-description: "Root-docked modal dialog primitives. Lua API reference for smelt.dialog in smelt, the Lua-scriptable terminal coding agent."
+description: "Root-docked modal dialogs. Lua API reference for smelt.dialog in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.dialog`
@@ -9,182 +9,66 @@ description: "Root-docked modal dialog primitives. Lua API reference for smelt.d
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Root-docked modal dialog primitives. UiHost-only.
+Root-docked modal dialogs. A dialog replaces the complete composer block while preserving transcript context and the statusline. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes and returns a `smelt.dialog.Dialog`; `dialog:wait()` yields for its result. `smelt.dialog.text` and `smelt.dialog.menu` build the common panel windows. UiHost-only.
 
 ## `smelt.dialog.compose`
 
 ```lua
-fun(body: smelt.ui.layout, opts?: smelt.dialog.Opts): smelt.ui.layout
+fun(body: smelt.ui.Node, spec?: smelt.dialog.Spec): smelt.ui.Node
 ```
 
-Types: [`smelt.dialog.Opts`](types.md#smeltdialogopts)
+Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec)
 
 Compose a dialog's body with its chrome. Override this ordinary Lua function
-to restyle or recompose dialogs, including built-in dialogs and dialog pickers,
-without replacing their focus, keymaps or lifecycle. The returned layout must
+to restyle or recompose dialogs, including built-in dialogs, without
+replacing their focus, keymaps or lifecycle. The returned layout must
 retain every body window; additional windows participate in the modal lifecycle.
-Overrides affect future opens. Sizes apply to the complete returned view.
-
-## `smelt.dialog.content`
-
-```lua
-fun(opts: table?): smelt.win.Win, smelt.buf.Buf
-```
-
-Types: [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.buf.Buf`](types.md#smeltbufbuf)
-
-General-purpose body leaf. Pass `opts.buf` to wrap an existing buffer
-or `opts.text` to spin up a fresh read-only one. `opts.readonly` can
-force the backing buffer's readonly flag when a caller supplies `opts.buf`.
-`opts.interactive` enables focus + vim keymaps (when the user has vim mode
-on); `opts.wrap` mirrors `smelt.win.new`. `opts.pad_left` / `opts.pad_right`
-override the dialog gutter. Returns `(leaf, buf)`.
+Overrides affect future dialogs. Sizes apply to the complete returned view.
 
 ## `smelt.dialog.current`
 
 ```lua
-fun(): table | nil
+fun(): smelt.dialog.Dialog?
 ```
 
-Return the topmost active dialog ctx (the same shape passed to
-`on_submit`/`keymap` handlers: `{ resolve, close, win, panels,
-focused_leaf }`), or `nil` if no dialog is open. Use it inside
-`leaf:key(...)` callbacks - those normally lack a path to the
-dialog's resolve handle.
+Types: [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 
-## `smelt.dialog.input`
-
-```lua
-fun(placeholder: string?, opts: table?): smelt.win.Win, smelt.buf.Buf, smelt.input.Input
-```
-
-Types: [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.buf.Buf`](types.md#smeltbufbuf), [`smelt.input.Input`](types.md#smeltinputinput)
-
-Build a line-input leaf with a fresh buffer. `placeholder` shows when the
-buffer is empty. `opts.pad_left` / `opts.pad_right` override the dialog
-gutter; `opts.wrap = true` lets long input soft-wrap across visual rows
-while preserving single-line submit semantics. Returns `(leaf, buf, input)`
-so callers can keep using the buffer directly or opt into the first-class
-input handle.
-
-## `smelt.dialog.list`
-
-```lua
-fun(buf: smelt.buf.Buf, opts: table?): smelt.win.Win
-```
-
-Types: [`smelt.buf.Buf`](types.md#smeltbufbuf), [`smelt.win.Win`](types.md#smeltwinwin)
-
-Wrap an existing `buf` as a selectable list leaf. Use when the buffer
-contents need to be mutated live (vs. the snapshot supplied to
-`smelt.dialog.menu`). `opts.surface` defaults to `"list"`; `opts.selected`
-(0-based) sets the initial cursor row. Long lines clip instead of wrapping
-so each buffer line remains one selectable row.
-
-## `smelt.dialog.markdown`
-
-```lua
-fun(text: string): smelt.win.Win, smelt.buf.Buf
-```
-
-Types: [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.buf.Buf`](types.md#smeltbufbuf)
-
-Render `text` as a non-focusable markdown leaf. Convenience wrapper
-around `smelt.dialog.content` for static narrative panels (notes,
-summaries, intros). Returns `(leaf, buf)`.
+Return the topmost open dialog, or `nil` if none is open. Use it inside
+window-level `win:key(...)` callbacks, which do not receive the dialog.
 
 ## `smelt.dialog.menu`
 
 ```lua
-fun(items: (string|smelt.dialog.MenuItem)[], opts: smelt.dialog.MenuOpts?): smelt.win.Win, table
+fun(items: (string|smelt.dialog.MenuItem)[], opts: smelt.dialog.MenuOpts?): smelt.dialog.Menu
 ```
 
-Types: [`smelt.dialog.MenuItem`](types.md#smeltdialogmenuitem), [`smelt.dialog.MenuOpts`](types.md#smeltdialogmenuopts), [`smelt.win.Win`](types.md#smeltwinwin)
+Types: [`smelt.dialog.MenuItem`](types.md#smeltdialogmenuitem), [`smelt.dialog.MenuOpts`](types.md#smeltdialogmenuopts), [`smelt.dialog.Menu`](types.md#smeltdialogmenu)
 
-Build a selectable menu and return `(leaf, controller)`. The controller uses
-1-based item indices for cursor, item replacement, and submission. By
-default, submitting resolves the active dialog with `{ index, item }`;
-`opts.on_submit` can replace that behavior.
+Build a selectable menu for a dialog panel. Place `menu:win()` in the
+dialog. Submitting an item calls `opts.on_submit(dialog, { index, item })`;
+the default resolves the dialog with `{ index, item }`.
 
 ## `smelt.dialog.new`
 
 ```lua
-fun(opts: smelt.dialog.Opts): table
+fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 ```
 
-Types: [`smelt.dialog.Opts`](types.md#smeltdialogopts)
+Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec), [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 
-Non-coroutine open. Returns `{ win, panels, close() }` synchronously.
-The consumer drives the lifecycle via `on_submit` / `on_dismiss`
-callbacks and tears down with `handle:close()`. No value flows back
-- use `smelt.dialog.open` when you need to read the result.
+Open a dialog docked in place of the composer and return it at once. Read
+its result with `dialog:wait()` inside a task, or drive it from callbacks.
 
-## `smelt.dialog.open`
+## `smelt.dialog.text`
 
 ```lua
-fun(opts: smelt.dialog.Opts): any
+fun(opts: smelt.dialog.TextOpts?): smelt.win.Win
 ```
 
-Types: [`smelt.dialog.Opts`](types.md#smeltdialogopts)
+Types: [`smelt.dialog.TextOpts`](types.md#smeltdialogtextopts), [`smelt.win.Win`](types.md#smeltwinwin)
 
-Coroutine-blocking dialog opener. Builds the root dialog from `opts.panels`
-(each `{ leaf, height }`), installs `opts.actions`, then yields the
-caller until a handler calls `ctx.resolve(value)`. Must run inside a
-`smelt.spawn` (or tool execute) frame; returns the resolved value or
-`nil` on dismiss.
-
-## `smelt.dialog.picker`
-
-```lua
-fun(opts: smelt.dialog.PickerOpts): any
-```
-
-Types: [`smelt.dialog.PickerOpts`](types.md#smeltdialogpickeropts)
-
-── Picker preset ─────────────────────────────────────────────────────
-
-`smelt.dialog.picker(opts)` is a thin wrapper that bundles the recurring
-Telescope-style shape: a single-line input on top, a non-focusable list
-below, navigation forwarded from the input to the list, Enter submits.
-Coroutine-blocking like `smelt.dialog.open`; returns the value resolved
-from `on_submit` (or `nil` on dismiss).
-
-Opts:
-  * `items`       - array of arbitrary item tables (passed to `render`).
-  * `render`      - `function(item) -> { text = ..., marks = ... }` (see
-                    `smelt.list`).
-  * `filter`      - optional predicate `function(item) -> bool` applied
-                    to every refilter; the picker re-runs it whenever
-                    the query changes (so it can close over the live
-                    query state).
-  * `placeholder` - input prompt text. Defaults to `""`.
-  * `empty_text`  - shown in the list when nothing matches.
-  * `on_open`     - `function(ctx)` fires once before the dialog blocks,
-                    after the input/list have been built. Use it to seed
-                    marks on the input buffer or to set an initial cursor
-                    row on the list.
-  * `on_query`    - `function(query, ctx)` fires on every keystroke.
-                    The default is `list:set_filter(opts.filter)`. Pass
-                    this when you want to swap the filter (e.g. rebuild
-                    it from a fresh query).
-  * `on_submit`   - `function(ctx)` fires on Enter. `ctx.item` is the
-                    highlighted row (nil when the list is empty);
-                    `ctx.list`/`ctx.input`/`ctx.input_buf` are added
-                    by the picker. Default resolves with `ctx.item`
-                    when non-nil.
-  * `scope`       - keymap scope of the dialog, default `"dialog"`. The
-                    input carries `list.nav` for the navigation keys.
-  * `actions`     - extra actions of the scope. Each receives the picker
-                    ctx with `ctx.list`, `ctx.input`, `ctx.input_buf`
-                    added.
-  * `title`, `height`, `max_height`, `min_height`, `blocks_agent` - forwarded to
-                    `smelt.dialog.open`.
-Coroutine-blocking Telescope-style picker. Stacks a single-line input
-on top of a list driven by `smelt.list.new`; navigation forwards from
-input to list, Enter resolves with the selected item. See the doc
-block above for every accepted `opts` field. Returns the
-value resolved from `on_submit` (defaults to the highlighted item) or
-`nil` on dismiss.
+Build a read-only text window for a dialog panel from plain text, markdown,
+styled lines or a live buffer.
 
 ## `smelt.dialog.title`
 
@@ -192,20 +76,7 @@ value resolved from `on_submit` (defaults to the highlighted item) or
 fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
 ```
 
-Return a title spec styled for dialog/window chrome. Use this for raw
-overlays or layout leaves that should match dialog title treatment;
-`smelt.dialog.open` applies it automatically to its own title and panels.
-
-## `smelt.dialog.viewer`
-
-```lua
-fun(opts: table): table, smelt.buf.Buf, smelt.win.Win
-```
-
-Types: [`smelt.buf.Buf`](types.md#smeltbufbuf), [`smelt.win.Win`](types.md#smeltwinwin)
-
-Open a read-only content dialog. Pass `text` for plain text, `lines` for
-plain line tables, `styled` for styled lines, or `buf` for a live buffer the
-caller will update after opening. `scope` defaults to `"dialog.viewer"`
-and `actions` implements its actions. Returns `(handle, buf, leaf)`.
+Return a title spec styled for dialog/window chrome. Use this for frames,
+raw overlays or layout leaves that should match dialog title treatment;
+`smelt.dialog.compose` applies it to the dialog title.
 

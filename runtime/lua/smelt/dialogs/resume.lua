@@ -205,27 +205,15 @@ smelt.cmd.register("resume", function()
     local resolved = false
     local overlay
 
-    local input_buf = smelt.buf.new()
-    input_buf:lines({ "" })
-    local input_leaf = smelt.win.new(input_buf, {
-      surface = "editable_text",
-      pad_left = 1, pad_right = 1, scrollbar = false, wrap = false,
-      kind = "input", placeholder = "filter sessions…",
-    })
+    local input = smelt.input.new({ pad_left = 1, pad_right = 1, placeholder = "filter sessions…" })
+    local input_leaf, input_buf = input:win(), input:buf()
 
-    local list_buf = smelt.buf.new()
-    local list_leaf = smelt.win.new(list_buf, {
-      surface = "list_inert",
-      pad_left = 1, pad_right = 1, scrollbar = false,
-      kind = "list", initial_cursor = 0,
-    })
-
-    local ui_size = smelt.ui.size()
+    local ui_size = smelt.terminal.size()
     local show_preview = (ui_size.width or 80) >= PREVIEW_MIN_TERM_WIDTH
     local preview_buf, preview_leaf
     if show_preview then
       preview_buf = smelt.buf.new({ readonly = true })
-      preview_buf:lines({ "" })
+      preview_buf:set_lines({ "" })
       preview_leaf = smelt.win.new(preview_buf, {
         surface = "selectable_text",
         pad_left = 0, pad_right = 0, wrap = false, scrollbar = true,
@@ -235,19 +223,19 @@ smelt.cmd.register("resume", function()
     local preview_timer = nil
 
     local list = smelt.list.new({
-      leaf       = list_leaf,
-      buf        = list_buf,
+      surface    = "list_inert",
       items      = visible_tree(),
       render     = make_render(now_ms),
       anchor     = "bottom",
       empty_text = "  (no matching sessions)",
     })
+    local list_leaf = list:win()
 
     local function select_bottom()
       local n = list:size()
       if n > 0 then
-        list:set_cursor(n - 1)
-        list_leaf:scroll("tail")
+        list:set_cursor(n)
+        list_leaf:set_scroll("tail")
       end
     end
 
@@ -267,8 +255,8 @@ smelt.cmd.register("resume", function()
       if not show_preview then return end
       local e = list:selected()
       if not e then
-        preview_buf:lines({ "  (no session selected)" })
-        preview_leaf:scroll(0)
+        preview_buf:set_lines({ "  (no session selected)" })
+        preview_leaf:set_scroll(1)
         return
       end
       local width, height = preview_size()
@@ -310,7 +298,7 @@ smelt.cmd.register("resume", function()
       content_query, content_matches = q, set
       local e = list:selected()
       if e and e.id ~= auto_selected_id then
-        list:set_items_preserve(visible_tree(), function(e) return e.id end)
+        list:set_items(visible_tree(), { key = function(e) return e.id end })
         schedule_preview()
       else
         refilter()
@@ -403,22 +391,22 @@ smelt.cmd.register("resume", function()
       list_edge.right = "Comment"
       input_edge.right = "Comment"
     end
-    local list_layout = smelt.ui.layout.leaf(list_leaf, {
+    local list_layout = smelt.ui.frame(smelt.ui.leaf(list_leaf), {
       border = list_edge,
       title = smelt.dialog.title(" sessions "),
     })
-    local input_layout = smelt.ui.layout.leaf(input_leaf, {
+    local input_layout = smelt.ui.frame(smelt.ui.leaf(input_leaf), {
       border = input_edge,
     })
-    local left = smelt.ui.layout.vbox({
+    local left = smelt.ui.vbox({
       { list_layout,  height = "fill" },
       { input_layout, height = 3      },
     }, { gap = 0 })
     local root = left
     if show_preview then
       -- Dragging the divider resizes the results and the preview.
-      local split = smelt.ui.layout.split("horizontal", { key = "resume", size = "40%", min_first = 30, min_second = 30 })
-      root = split:layout(left, smelt.ui.layout.leaf(preview_leaf, {
+      local split = smelt.ui.split("horizontal", { key = "resume", size = "40%", min_first = 30, min_second = 30 })
+      root = split:layout(left, smelt.ui.frame(smelt.ui.leaf(preview_leaf), {
         border = { top = "Comment", bottom = "Comment", right = "Comment" },
         title = smelt.dialog.title(" transcript "),
       }))

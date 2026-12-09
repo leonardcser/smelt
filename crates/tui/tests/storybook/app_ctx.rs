@@ -118,7 +118,7 @@ impl AppStoryCtx {
     /// viewport above it.
     pub fn expand_active_dialog_to_max_height(&mut self) {
         self.run_lua(
-            "assert(smelt.dialog.current(), 'active docked dialog exists').toggle_expanded()",
+            "assert(smelt.dialog.current(), 'active docked dialog exists'):toggle_expanded()",
         )
     }
 
@@ -719,9 +719,9 @@ impl AppStoryCtx {
 
     /// Run a slash command as if the user typed it in the cmdline.
     /// Goes through the real `smelt.cmd.run` path → command handler →
-    /// `smelt.spawn` → `smelt.dialog.open` (yielding coroutine). After
+    /// `smelt.spawn` → `dialog:wait()` (yielding coroutine). After
     /// dispatch we pump the task runtime so the spawned coroutine
-    /// progresses to its first yield (the dialog open), which is where
+    /// progresses to its first yield (the open dialog), which is where
     /// stories want to snapshot.
     pub fn run_command(&mut self, line: &str) {
         // mlua's lua-to-string round-trip: `string.format("%q", line)`
@@ -732,7 +732,7 @@ impl AppStoryCtx {
         self.run_lua(&snippet);
         // The handler ran synchronously and called `smelt.spawn`, which
         // enqueued a coroutine on the task runtime. Pump the runtime to
-        // run it until it yields at `smelt.dialog.open`.
+        // run it until it yields in `dialog:wait()`.
         self.app.settle_lua();
     }
 

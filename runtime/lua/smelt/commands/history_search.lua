@@ -37,11 +37,11 @@ local function open()
   saved_text = smelt.prompt.text()
   smelt.spawn(function()
     local ok, r = pcall(function()
-      return smelt.picker.open({
+      return smelt.picker.new({
         items = build_items(entries),
         placement = "prompt_docked",
         rank = rank_history,
-      })
+      }):wait()
     end)
     if ok and r and r.action == "enter" then
       smelt.prompt.set_text(r.item._entry or "")

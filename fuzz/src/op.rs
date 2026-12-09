@@ -376,7 +376,7 @@ pub enum FuzzOp {
         variant: u8,
     },
     /// Side channel: clear the prompt placeholder (extmark + opts). Mirrors
-    /// `clear_placeholder` so scenarios can drop a placeholder without
+    /// `placeholder = false` so scenarios can drop a placeholder without
     /// going through accept / dismiss.
     ClearPlaceholder,
     /// Side channel: emit `EngineAskResponse` with the smallest pending ask

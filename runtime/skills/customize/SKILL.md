@@ -383,7 +383,7 @@ end
 A one-row prompt: `smelt.prompt.top:configure({ visible = false })` and
 `smelt.prompt.bottom:configure({ visible = false })`.
 `smelt.prompt.node({ input_rows, max_rows })` returns the whole prompt block
-for a custom `smelt.ui.layout.set` composer.
+for a custom `smelt.ui.set_layout` composer.
 
 ### Customize jump pills
 
@@ -666,7 +666,6 @@ Use the generated Lua API reference for complete signatures and types.
 
 - `smelt.agent` - Agent-facing prompt customization for Lua plugins.
 - `smelt.auth` - Authenticated provider helpers.
-- `smelt.banner` - Startup banner extension point.
 - `smelt.build` - Compile-time build identity and version metadata for plugins.
 - `smelt.builtins` - Opt out of bundled `smelt.<dotted>` modules.
 - `smelt.cli` - Declare and read CLI flags and subcommands from Lua.
@@ -675,7 +674,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.document` - Indexed read-only documents shared by native data providers and Lua-created windows.
 - `smelt.events` - Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`.
 - `smelt.files` - Workspace file search.
-- `smelt.frontend` - Query which frontend is active (TUI vs headless).
+- `smelt.frontend` - Query whether the frontend can prompt a user (TUI vs headless).
 - `smelt.fs` - Sync filesystem primitives.
 - `smelt.fs.file_state` - Cached file-state tracker used by tools to detect external modifications between reads and writes.
 - `smelt.fuzzy` - Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
@@ -712,34 +711,31 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.time` - Clock reads, parsing and formatting.
 - `smelt.timer` - One-shot and recurring timer callbacks.
 - `smelt.tools` - Register, patch, call, and list plugin tools for the engine.
-- `smelt.transcript.defaults` - Bundled default transcript entry points for rendering semantic blocks and raw tool output.
 - `smelt.transcript.groups` - Declarative transcript display grouping.
 - `smelt.trust` - Query and mutate the per-project content trust store.
 
 ### UiHost tier
 
+- `smelt.banner` - Startup banner extension point.
 - `smelt.bar` - Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - `smelt.buf` - Buffer handle constructor.
 - `smelt.confirm` - Confirm dialog primitives - preview dispatch and choice resolution.
-- `smelt.dialog` - Root-docked modal dialog primitives.
+- `smelt.dialog` - Root-docked modal dialogs.
 - `smelt.history` - Prompt history entries and search.
 - `smelt.input` - Single-line input handle constructor.
 - `smelt.inspect` - Local session introspection web UI.
-- `smelt.list` - Picker-style virtual list widget.
+- `smelt.list` - Selectable list of arbitrary items.
 - `smelt.metrics` - Usage ledger access.
 - `smelt.notify` - Status-area toasts.
 - `smelt.overlay` - Overlay handle constructor.
 - `smelt.paint` - Register Lua callbacks against custom paint regions.
-- `smelt.picker` - Picker facade.
-- `smelt.render` - Paint text / markdown / syntax-highlighted code / split diffs into a `Buf`.
-- `smelt.search` - Search controls for the active UI session.
+- `smelt.picker` - Pickers: choose one item from a list.
 - `smelt.session` - Current session metadata, message reads, turns, rewind, and saved session management.
 - `smelt.style` - Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - `smelt.terminal` - Terminal integration helpers.
 - `smelt.tips` - Discovery tips shown in the prompt bar and banner.
-- `smelt.ui` - Screen-composition primitives: main layout composer and per-window renderer registration.
-- `smelt.ui.layout` - Composable layout-tree primitives for the retained main TUI layout.
-- `smelt.vim` - Read and write the vim mode of the focused vim-enabled surface.
+- `smelt.ui` - Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
+- `smelt.vim` - Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
 - `smelt.win` - Window handle constructor.
 - `smelt.work` - Push background work-state tokens.
 - `smelt.worktree` - Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.

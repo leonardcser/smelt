@@ -17,13 +17,6 @@ pub enum FrontendKind {
 }
 
 impl FrontendKind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            FrontendKind::Tui => "tui",
-            FrontendKind::Headless => "headless",
-        }
-    }
-
     /// `true` for `Tui`; `false` for headless.
     pub(crate) fn is_interactive(self) -> bool {
         matches!(self, FrontendKind::Tui)

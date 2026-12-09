@@ -48,4 +48,8 @@ terminal.run = nil
 ---@type fun(title: string?): boolean
 terminal.set_title = nil
 
+--- Return the current terminal size as `{ width, height }` in cells. Useful for choosing between compact and wide overlay layouts without relying on any particular window's current rect.
+---@type fun(): smelt.terminal.Size
+terminal.size = nil
+
 return terminal

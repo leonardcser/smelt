@@ -126,26 +126,26 @@ local function show_logs(job)
     if out.pid ~= nil then
       job.pid = out.pid
     end
-    meta_buf:styled(meta_lines(job, out, meta_width))
-    log_buf:lines(log_lines(job, out))
+    meta_buf:set_lines(meta_lines(job, out, meta_width))
+    log_buf:set_lines(log_lines(job, out))
   end
   refresh()
 
-  local meta_leaf = smelt.dialog.content({ buf = meta_buf, interactive = false, wrap = false })
+  local meta_leaf = smelt.dialog.text({ buf = meta_buf, wrap = false })
   meta_leaf:on("resized", function(ctx)
     meta_width = (ctx and ctx.content_width) or meta_leaf:content_width() or meta_width
     refresh()
   end)
-  local log_leaf = smelt.dialog.content({ buf = log_buf, interactive = true })
-  log_leaf:scroll("tail")
+  local log_leaf = smelt.dialog.text({ buf = log_buf, interactive = true })
+  log_leaf:set_scroll("tail")
   local timer = smelt.timer.every(1000, refresh)
 
-  smelt.dialog.open({
+  smelt.dialog.new({
     title  = "ps " .. tostring(job.id or ""),
     height = DIALOG_HEIGHT,
     panels = {
-      { leaf = meta_leaf, height = "fit" },
-      { leaf = log_leaf,  height = "fill" },
+      { meta_leaf, height = "fit" },
+      { log_leaf,  height = "fill" },
     },
     focus      = log_leaf,
     scope      = "ps.logs",
@@ -155,17 +155,13 @@ local function show_logs(job)
     on_close = function()
       if timer then timer:remove(); timer = nil end
     end,
-  })
+  }):wait()
 end
 
 local function open_ps()
   while true do
     local rows = smelt.process.list()
-    local buf = smelt.buf.new()
-    local leaf = smelt.dialog.list(buf)
     local list = smelt.list.new({
-      leaf = leaf,
-      buf = buf,
       items = rows,
       render = render_job,
       empty_text = "  (no jobs)",
@@ -173,13 +169,13 @@ local function open_ps()
 
     local function refresh_list()
       rows = smelt.process.list()
-      list:set_items_preserve(rows, job_key)
+      list:set_items(rows, { key = job_key })
     end
 
     local function kill_selected()
       local job = list:selected()
       if not job then return end
-      local index = list:selected_index()
+      local index = list:cursor()
       smelt.process.kill(job.id)
       for i, row in ipairs(rows) do
         if row.id == job.id then table.remove(rows, i); break end
@@ -190,24 +186,24 @@ local function open_ps()
 
 
     local timer = smelt.timer.every(1000, refresh_list)
-    local picked = smelt.dialog.open({
+    local picked = smelt.dialog.new({
       title = "ps",
       height = DIALOG_HEIGHT,
-      panels = { { leaf = leaf, height = "fill" } },
-      focus = leaf,
+      panels = { { list:win(), height = "fill" } },
+      focus = list:win(),
       scope = "ps",
       actions = {
         kill      = kill_selected,
         refresh   = refresh_list,
       },
-      on_submit = function(ctx)
+      on_submit = function(dialog)
         local job = list:selected()
-        if job then ctx.resolve(job) end
+        if job then dialog:resolve(job) end
       end,
       on_close = function()
         if timer then timer:remove(); timer = nil end
       end,
-    })
+    }):wait()
 
     if not picked then break end
     show_logs(picked)

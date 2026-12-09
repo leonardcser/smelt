@@ -24,7 +24,7 @@ app_story!(user_message_block_states, |ctx| {
     ctx.push_user_turn("Plan the parser refactor.\nKeep the API stable.\nAdd regression tests.");
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_kind('user', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'user' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 });
 
@@ -35,7 +35,7 @@ app_story!(assistant_text_block_states, |ctx| {
     });
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_kind('assistant', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'assistant' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 });
 
@@ -44,7 +44,7 @@ app_story!(code_line_block_states, |ctx| {
     ctx.push_code_line("fn parse(input: &str) -> Result<Ast>", "rust");
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_kind('code', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'code' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 });
 
@@ -53,7 +53,7 @@ app_story!(mode_block_states, |ctx| {
     ctx.push_mode_block("Plan mode enabled", "◆ ", "SmeltAccent");
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_kind('mode', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'mode' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 });
 
@@ -66,7 +66,7 @@ app_story!(process_delivery_block_states, |ctx| {
     );
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_kind('delivery', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'delivery' }, 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -78,7 +78,7 @@ app_story!(native_agent_process_failed, |ctx| {
         protocol::JobTermination::Failed,
         "error: address already in use",
     );
-    ctx.run_lua("smelt.transcript.fold_kind('delivery', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'delivery' }, 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -87,7 +87,7 @@ app_story!(exec_block_states, |ctx| {
     ctx.exec_with_output("ls -1 src", "lib.rs\nmain.rs\nparser.rs");
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_kind('exec', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'exec' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 });
 
@@ -104,13 +104,13 @@ app_story!(thinking_block_states, |ctx| {
         content: THINKING_UNTITLED.into(),
     });
 
-    ctx.run_lua("smelt.transcript.fold_kind('thinking', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_kind('thinking', 'peek')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'peek')");
     ctx.assert_snapshot_named("peek");
 
-    ctx.run_lua("smelt.transcript.fold_kind('thinking', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -119,7 +119,7 @@ app_story!(compacted_block_states, |ctx| {
     ctx.push_compacted(COMPACTED_SUMMARY);
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_kind('compacted', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'compacted' }, 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -154,7 +154,7 @@ app_story!(compacted_block_kept_states, |ctx| {
     );
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_kind('compacted', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'compacted' }, 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -164,10 +164,10 @@ app_story!(compaction_preview_block_states, |ctx| {
     ctx.finish_stream_reveal();
     ctx.assert_snapshot_named("peek");
 
-    ctx.run_lua("smelt.transcript.fold_kind('compaction_preview', 'open')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'compaction_preview' }, 'open')");
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_kind('compaction_preview', 'close')");
+    ctx.run_lua("smelt.transcript.fold({ kind = 'compaction_preview' }, 'close')");
     ctx.assert_snapshot_named("collapsed");
 });
 
@@ -198,7 +198,7 @@ app_story!(bash_long_command_header, |ctx| {
     );
     ctx.assert_snapshot_named("expanded");
 
-    ctx.run_lua("smelt.transcript.fold_all('close')");
+    ctx.run_lua("smelt.transcript.fold('all', 'close')");
     ctx.assert_snapshot_named("collapsed");
 
     ctx.run_lua(
@@ -207,7 +207,7 @@ app_story!(bash_long_command_header, |ctx| {
           limits = { tool_header_rows = 3 },
         }
         smelt.transcript.invalidate_renderer()
-        smelt.transcript.fold_all('open')
+        smelt.transcript.fold('all', 'open')
         "#,
     );
     ctx.assert_snapshot_named("expanded_capped");

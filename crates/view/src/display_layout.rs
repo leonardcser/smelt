@@ -6,7 +6,7 @@ use smelt_core::lua::runtime::{LuaRuntime, TranscriptRenderNode};
 use smelt_edit::{BufCreateOpts, BufId, Buffer, Theme};
 use smelt_transcript::content::block_layout::{
     BlockLayout, ContentRenderSpec, GutterSpec, HboxItem, IrLeaf, LayoutIr, LineSpec, LuaLeaf,
-    RetainedContentSpec, RetainedInlineSyntax, SourceViewIr, StyleSpec, TextSpec,
+    RetainedContentSpec, RetainedInlineSyntax, SourceViewIr, TextSpec,
 };
 use smelt_transcript::content::builder::{LineBuilder, Outcome};
 use smelt_transcript::content::highlight::InlineOptions;
@@ -312,7 +312,7 @@ fn earliest_delay(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 fn blank_line_layout() -> LayoutIr {
     BlockLayout::Leaf(IrLeaf::Line(LineSpec {
         spans: vec![protocol::StyledSpan::default()],
-        hl_group: None,
+        style: protocol::SpanStyle::default(),
         syntax_highlights: Default::default(),
     }))
 }
@@ -1427,10 +1427,10 @@ fn expanded_live_streaming_layout(block: &Block) -> Option<LayoutIr> {
         Block::Thinking { .. } => Some(BlockLayout::Gutter {
             child: Box::new(BlockLayout::Style {
                 child: Box::new(markdown_content_layout(content.clone(), true, true)),
-                spec: StyleSpec {
+                spec: protocol::SpanStyle {
                     dim: true,
                     italic: true,
-                    ..StyleSpec::default()
+                    ..protocol::SpanStyle::default()
                 },
             }),
             spec: GutterSpec {
@@ -1609,7 +1609,7 @@ fn compile_node_with_lua(
             CompiledLayout {
                 layout: BlockLayout::Leaf(IrLeaf::Text(TextSpec {
                     content: format!("{kind} render error"),
-                    hl_group: Some("ErrorMsg".into()),
+                    style: protocol::SpanStyle::group("ErrorMsg"),
                     ansi: false,
                 })),
                 refresh_after_ms: None,
@@ -1636,7 +1636,7 @@ fn compile_layout_ir_with_cache(
         BlockLayout::Empty => Ok(BlockLayout::Empty),
         BlockLayout::Leaf(LuaLeaf::Text(spec)) => Ok(BlockLayout::Leaf(IrLeaf::Text(TextSpec {
             content: spec.content.clone(),
-            hl_group: spec.hl_group.clone(),
+            style: spec.style.clone(),
             ansi: spec.ansi,
         }))),
         BlockLayout::Leaf(LuaLeaf::Content(spec)) => {
@@ -2351,7 +2351,7 @@ mod tests {
         let layout = BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
             content: content.clone(),
             render: ContentRenderSpec::Text {
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: false,
             },
         }));
@@ -2479,13 +2479,13 @@ mod tests {
                     syntax: Some("bash".into()),
                     ..Default::default()
                 }]]),
-                hl_group: Some("SmeltToolPending".into()),
+                style: protocol::SpanStyle::group("SmeltToolPending"),
                 continuation_indent: 0,
                 syntax_highlights: Default::default(),
             })),
             BlockLayout::Leaf(IrLeaf::Text(TextSpec {
                 content: "output line that wraps at narrow widths".into(),
-                hl_group: None,
+                style: protocol::SpanStyle::default(),
                 ansi: false,
             })),
         ]);
@@ -2529,7 +2529,7 @@ mod tests {
                 syntax: Some("bash".into()),
                 ..Default::default()
             }]]),
-            hl_group: Some("SmeltToolPending".into()),
+            style: protocol::SpanStyle::group("SmeltToolPending"),
             continuation_indent: 3,
             syntax_highlights: Default::default(),
         };
@@ -2670,7 +2670,10 @@ mod tests {
         };
         let span = |text: &str, bold: bool| protocol::StyledSpan {
             text: text.into(),
-            bold,
+            style: protocol::SpanStyle {
+                bold,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let lines = (0..200)
@@ -2686,7 +2689,7 @@ mod tests {
             .collect();
         let layout = BlockLayout::Leaf(LuaLeaf::Runs(RunsSpec {
             lines: protocol::StyledLines(lines),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             continuation_indent: 0,
             syntax_highlights: Default::default(),
         }));
@@ -2748,7 +2751,7 @@ mod tests {
         };
         let layout = BlockLayout::Leaf(IrLeaf::Text(TextSpec {
             content: format!("{}\n{}", "a".repeat(64), "b".repeat(32)),
-            hl_group: None,
+            style: protocol::SpanStyle::default(),
             ansi: false,
         }));
         let mut cache = LayoutCache::new();
@@ -2795,7 +2798,7 @@ mod tests {
                 selectable: true,
                 ..Default::default()
             }]]),
-            hl_group: Some("SmeltAccent".into()),
+            style: protocol::SpanStyle::group("SmeltAccent"),
             continuation_indent: 2,
             syntax_highlights: Default::default(),
         }));

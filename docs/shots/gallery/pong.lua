@@ -56,15 +56,14 @@ end
 local function open()
   reset()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
-  ui.paint = smelt.paint.register(draw)
-  local layout = smelt.ui.layout
+  ui.paint = smelt.paint.new(draw)
   smelt.overlay.new({
     name = "pong", title = " pong · ↑↓ ", anchor = "screen_at", corner = "ne", row = 1, col = 1,
     width = W + 2, height = H + 2, modal = false,
     -- The empty window holds focus so its keys fire; the game is a paint.
-    layout = layout.vbox({
-      { layout.leaf(ui.win), height = 0 },
-      { layout.leaf(ui.paint, { measure = { W, H } }), height = "fit" },
+    layout = smelt.ui.vbox({
+      { smelt.ui.leaf(ui.win), height = 0 },
+      { smelt.ui.leaf(ui.paint, { size = { W, H } }), height = "fit" },
     }),
   })
   local keys = { k = move(-1), ["<Up>"] = move(-1), j = move(1), ["<Down>"] = move(1) }

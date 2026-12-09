@@ -1,13 +1,12 @@
 use super::*;
 
 #[test]
-fn render_part_uses_live_composition_while_get_renderer_keeps_a_snapshot() {
+fn render_part_uses_live_composition() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 20);
     app.run_lua_result(
         r#"
         local t, l = smelt.transcript, smelt.layout
-        captured_user_content = t.get_renderer("user_content")
         t.set_renderer(function(block, ctx)
             return l.row_prefix(t.render_part("user_content", block, ctx), { first = "bubble: " })
         end, { part = "user" })
@@ -34,13 +33,6 @@ fn render_part_uses_live_composition_while_get_renderer_keeps_a_snapshot() {
         "#,
     ).unwrap();
     assert!(app.render_to_frame().text().contains("bubble: replacement"));
-    app.run_lua_result("smelt.transcript.set_renderer(captured_user_content, { part = 'user' })")
-        .unwrap();
-    let text = app.render_to_frame().text();
-    assert!(
-        text.contains("hello") && !text.contains("replacement"),
-        "{text}"
-    );
     app.run_lua_result(
         r#"
         local ok, err = pcall(smelt.transcript.render_part, "missing", {}, {})
@@ -97,7 +89,9 @@ fn unadorned_tool_headers_keep_semantic_names() {
     app.run_lua_result(
         r#"
         local t = smelt.transcript
-        t.set_renderer(t.get_renderer("tool_header_content"), { part = "tool_header" })
+        t.set_renderer(function(block, ctx)
+            return t.render_part("tool_header_content", block, ctx)
+        end, { part = "tool_header" })
     "#,
     )
     .unwrap();
@@ -127,7 +121,7 @@ fn bubble_view_reuses_user_content_without_default_panel() {
         r#"
         local t, l = smelt.transcript, smelt.layout
         t.set_renderer(function(block, ctx)
-            return l.row_prefix(t.get_renderer("user_content")(block, ctx), {
+            return l.row_prefix(t.render_part("user_content", block, ctx), {
                 first = "you: ", rest = "     ",
             })
         end, { part = "user" })
@@ -145,17 +139,17 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(60, 20);
     app.run_lua_result(r#"
-        local l = smelt.ui.layout
+        local ui = smelt.ui
         local compose = assert(smelt.dialog.compose)
         smelt.dialog.compose = function(body, opts)
-            return l.frame(body, { border = "rounded", padding = 1, title = "custom " .. (opts.title or "") })
+            return ui.frame(body, { border = "rounded", padding = 1, title = "custom " .. (opts.title or "") })
         end
         smelt.spawn(function()
-            local win = smelt.dialog.input("reusable body", { pad_left = 0, pad_right = 0 })
-            dialog_result = smelt.dialog.open({
-                title = "dialog", height = 8, panels = { { leaf = win } },
-                on_submit = function(ctx) ctx.resolve("accepted") end,
-            })
+            local win = smelt.input.new({ placeholder = "reusable body", pad_left = 0, pad_right = 0 }):win()
+            dialog_result = smelt.dialog.new({
+                title = "dialog", height = 8, panels = { { win } },
+                on_submit = function(dialog) dialog:resolve("accepted") end,
+            }):wait()
         end)
     "#).unwrap();
     drive_lua_tasks(&mut app);
@@ -163,7 +157,7 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
     assert!(frame.contains("custom dialog"), "{frame}");
     assert!(frame.contains("reusable body"), "{frame}");
     assert_eq!(
-        app.eval_lua::<u16>("return smelt.dialog.current().win:rect().height")
+        app.eval_lua::<u16>("return smelt.dialog.current():leaves()[1]:rect().height")
             .unwrap(),
         4
     );
@@ -177,42 +171,6 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
 }
 
 #[test]
-fn dialog_picker_reuses_composition_and_styled_list_rows() {
-    let mut app = TestApp::builder().with_vim(false).build();
-    app.set_terminal_size(64, 20);
-    app.run_lua_result(r#"
-        smelt.dialog.compose = function(body, opts)
-            return smelt.ui.layout.frame(body, { border = "rounded", title = "pick a view", padding = 1 })
-        end
-        smelt.spawn(function()
-            picked = smelt.dialog.picker({
-                height = 8,
-                items = { { id = 7, label = "alpha" }, { id = 9, label = "beta" } },
-                render = function(item)
-                    return { spans = {
-                        { text = "[" .. item.id .. "] ", style = "SmeltAccent" },
-                        { text = item.label, style = { bold = true } },
-                    } }
-                end,
-                on_open = function(ctx)
-                    ctx.input:configure({ pad_left = 2, prefix = "/ " })
-                end,
-            })
-        end)
-    "#).unwrap();
-    drive_lua_tasks(&mut app);
-    let frame = app.render_to_frame().text();
-    assert!(frame.contains("pick a view"), "{frame}");
-    assert!(frame.contains("[7] alpha"), "{frame}");
-    assert!(frame.contains("[9] beta"), "{frame}");
-    app.press(KeyCode::Down);
-    app.press(KeyCode::Enter);
-    drive_lua_tasks(&mut app);
-    assert_eq!(app.eval_lua::<u32>("return picked.id").unwrap(), 9);
-    app.assert_invariants();
-}
-
-#[test]
 fn picker_constructor_override_keeps_navigation_and_original_items() {
     for placement in ["center", "prompt_docked"] {
         let mut app = TestApp::builder().with_vim(false).build();
@@ -220,17 +178,17 @@ fn picker_constructor_override_keeps_navigation_and_original_items() {
         app.run_lua_result(&format!(r#"
             local new = smelt.picker.new
             smelt.theme.set("CustomPicker", {{ bg = {{ 20, 40, 60 }} }})
-            smelt.picker.new = function(opts)
-                local picker = new(opts)
+            smelt.picker.new = function(spec)
+                local picker = new(spec)
                 styled_win = picker:win()
                 styled_win:configure({{ style = "CustomPicker", pad_left = 2, selection_highlight = false }})
                 return picker
             end
             smelt.spawn(function()
-                picked = smelt.picker.open({{
+                picked = smelt.picker.new({{
                     placement = "{placement}",
                     items = {{ {{ label = "alpha", id = 7 }}, {{ label = "beta", id = 9 }} }},
-                }})
+                }}):wait()
             end)
         "#)).unwrap();
         drive_lua_tasks(&mut app);
@@ -260,14 +218,14 @@ fn invalid_dialog_composition_keeps_existing_modal_and_caller_windows() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(
         r#"
-        parent_input = smelt.dialog.input("parent")
-        parent = smelt.dialog.new({ panels = { { leaf = parent_input } } })
+        parent_input = smelt.input.new({ placeholder = "parent" }):win()
+        parent = smelt.dialog.new({ panels = { { parent_input } } })
         local compose = smelt.dialog.compose
-        smelt.dialog.compose = function() return smelt.ui.layout.vbox({}) end
-        child_input = smelt.dialog.input("child")
-        local ok, err = pcall(smelt.dialog.new, { panels = { { leaf = child_input } } })
+        smelt.dialog.compose = function() return smelt.ui.vbox({}) end
+        child_input = smelt.input.new({ placeholder = "child" }):win()
+        local ok, err = pcall(smelt.dialog.new, { panels = { { child_input } } })
         assert(not ok and tostring(err):find("retain every body window", 1, true))
-        assert(smelt.dialog.current().win == parent_input)
+        assert(smelt.dialog.current() == parent)
         assert(child_input:buf() ~= nil)
         child_input:close()
         smelt.dialog.compose = compose
@@ -286,13 +244,13 @@ fn invalid_dialog_focus_does_not_mount_partial_modal() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(
         r#"
-        local parent_input = smelt.dialog.input("parent")
-        local parent = smelt.dialog.new({ panels = { { leaf = parent_input } } })
-        local input = smelt.dialog.input("child")
-        local outside = smelt.dialog.input("outside")
-        local ok, err = pcall(smelt.dialog.new, { panels = { { leaf = input } }, focus = outside })
+        local parent_input = smelt.input.new({ placeholder = "parent" }):win()
+        local parent = smelt.dialog.new({ panels = { { parent_input } } })
+        local input = smelt.input.new({ placeholder = "child" }):win()
+        local outside = smelt.input.new({ placeholder = "outside" }):win()
+        local ok, err = pcall(smelt.dialog.new, { panels = { { input } }, focus = outside })
         assert(not ok and tostring(err):find("focus", 1, true))
-        assert(smelt.dialog.current().win == parent_input)
+        assert(smelt.dialog.current() == parent)
         assert(input:buf() ~= nil and outside:buf() ~= nil)
         input:close()
         outside:close()
@@ -309,16 +267,16 @@ fn composed_dialog_owns_extra_windows_without_changing_focus_or_submit() {
     app.run_lua_result(
         r#"
         smelt.dialog.compose = function(body)
-            extra = smelt.dialog.content({ text = "extra header", surface = "inert" })
-            return smelt.ui.layout.vbox({
-                { smelt.ui.layout.leaf(extra), height = 1 },
+            extra = smelt.dialog.text({ text = "extra header", surface = "inert" })
+            return smelt.ui.vbox({
+                { smelt.ui.leaf(extra), height = 1 },
                 { body, height = "fill" },
             })
         end
-        input = smelt.dialog.input("body")
+        input = smelt.input.new({ placeholder = "body" }):win()
         smelt.dialog.new({
-            panels = { { leaf = input } }, focus = input, height = 5,
-            on_submit = function(ctx) ctx.close() end,
+            panels = { { input } }, focus = input, height = 5,
+            on_submit = function(dialog) dialog:close() end,
         })
     "#,
     )
@@ -326,8 +284,8 @@ fn composed_dialog_owns_extra_windows_without_changing_focus_or_submit() {
     app.render_silent();
     app.run_lua_result(
         r#"
-        assert(#smelt.dialog.current().panels == 2)
-        assert(smelt.dialog.current().focused_leaf == input)
+        assert(#smelt.dialog.current():leaves() == 2)
+        assert(smelt.dialog.current():focused() == input)
         assert(extra:buf() ~= nil and input:buf() ~= nil)
     "#,
     )
@@ -350,7 +308,7 @@ fn centered_modal_reuses_dialog_chrome_and_action_behavior() {
     app.run_lua_result(
         r#"
         smelt.dialog.compose = function(body, opts)
-            return smelt.ui.layout.frame(body, { border = "rounded", title = "custom centered" })
+            return smelt.ui.frame(body, { border = "rounded", title = "custom centered" })
         end
         require("smelt.modal").open({
             lines = { "shared modal body" },
@@ -431,7 +389,9 @@ fn gallery_api_consumers() {
             app.run_lua_result(
                 r#"
                 local t = smelt.transcript
-                t.set_renderer(t.get_renderer("tool_header_content"), { part = "tool_header" })
+                t.set_renderer(function(block, ctx)
+            return t.render_part("tool_header_content", block, ctx)
+        end, { part = "tool_header" })
             "#,
             )
             .unwrap();

@@ -1630,7 +1630,7 @@ impl TuiApp {
     }
 
     /// Invoke the Lua main-layout composer if one is registered via
-    /// `smelt.ui.layout.set(fn)`. Returns `None` when no composer is
+    /// `smelt.ui.set_layout(fn)`. Returns `None` when no composer is
     /// registered, the resolved function is missing/invalid, the
     /// callback errors, or the returned userdata isn't a `LuaUiLayout`.
     /// [`Self::fallback_main_layout`] runs in any `None` case so the screen
@@ -1667,7 +1667,7 @@ impl TuiApp {
         let ud = match result {
             Ok(ud) => ud,
             Err(e) => {
-                self.record_lua_error(format!("smelt.ui.layout composer: {e}"));
+                self.record_lua_error(format!("smelt.ui.set_layout composer: {e}"));
                 return None;
             }
         };
@@ -1680,13 +1680,13 @@ impl TuiApp {
         match dialog {
             Some(_) if active_stage_count != 1 || total_stage_count != 1 => {
                 self.record_lua_error(format!(
-                    "smelt.ui.layout composer must include only the active dialog stage exactly once (found {active_stage_count} active, {total_stage_count} total); using the safe fallback layout"
+                    "smelt.ui.set_layout composer must include only the active dialog stage exactly once (found {active_stage_count} active, {total_stage_count} total); using the safe fallback layout"
                 ));
                 return None;
             }
             None if total_stage_count != 0 => {
                 self.record_lua_error(
-                    "smelt.ui.layout composer included a dialog stage when no dialog is active; using the safe fallback layout"
+                    "smelt.ui.set_layout composer included a dialog stage when no dialog is active; using the safe fallback layout"
                         .into(),
                 );
                 return None;
@@ -1696,7 +1696,7 @@ impl TuiApp {
 
         let mut window_leaves: Vec<crate::smelt_edit::WinId> = Vec::new();
         let layout = crate::lua::ui_ops::build_layout_tree(self, &node, &mut window_leaves)
-            .and_then(|(_, tree)| {
+            .and_then(|tree| {
                 crate::lua::ui_ops::validate_split_mounts(
                     &tree,
                     self.ui.layout_trees().skip(1),
@@ -1707,7 +1707,7 @@ impl TuiApp {
         match layout {
             Ok(tree) => Some(tree),
             Err(e) => {
-                self.record_lua_error(format!("smelt.ui.layout composer tree: {e}"));
+                self.record_lua_error(format!("smelt.ui.set_layout composer tree: {e}"));
                 None
             }
         }
@@ -2342,7 +2342,7 @@ mod tests {
             _G.animation_renderer_calls = 0
             smelt.prompt.top.win:set_renderer(function(win)
               _G.animation_renderer_calls = _G.animation_renderer_calls + 1
-              win:buf():lines({ tostring(smelt.signal.get("work_elapsed_ms")) })
+              win:buf():set_lines({ tostring(smelt.signal.get("work_elapsed_ms")) })
               smelt.timer.after(16, function() win:invalidate() end)
             end)
             "#,
@@ -2508,7 +2508,7 @@ mod tests {
             _G.retained_renderer_calls = 0
             win:set_renderer(function()
               _G.retained_renderer_calls = _G.retained_renderer_calls + 1
-              buf:lines({ tostring(_G.retained_renderer_calls) })
+              buf:set_lines({ tostring(_G.retained_renderer_calls) })
             end)
             _G.retained_renderer_win = win
             _G.retained_renderer_id = tonumber(tostring(win):match("(%d+)$"))
@@ -2536,8 +2536,8 @@ mod tests {
 
         app.run_lua_result(
             r#"
-            smelt.ui.layout.set(function()
-              return smelt.ui.layout.leaf(retained_renderer_win)
+            smelt.ui.set_layout(function()
+              return smelt.ui.leaf(retained_renderer_win)
             end)
             "#,
         )
@@ -2556,7 +2556,7 @@ mod tests {
         app.set_terminal_size(width + 10, height);
         app.render_silent();
         assert_eq!(app.lua_int_global("retained_renderer_calls"), Some(3));
-        app.run_lua_result("smelt.ui.layout.invalidate()").unwrap();
+        app.run_lua_result("smelt.ui.invalidate()").unwrap();
         app.render_silent();
         assert_eq!(
             app.lua_int_global("retained_renderer_calls"),
@@ -2564,13 +2564,13 @@ mod tests {
             "recomputing an unchanged layout must retain the rendered content"
         );
 
-        app.run_lua_result("smelt.ui.layout.set(nil)").unwrap();
+        app.run_lua_result("smelt.ui.set_layout(nil)").unwrap();
         app.render_silent();
         assert_eq!(app.lua_int_global("retained_renderer_calls"), Some(3));
         app.run_lua_result(
             r#"
-            smelt.ui.layout.set(function()
-                return smelt.ui.layout.leaf(retained_renderer_win)
+            smelt.ui.set_layout(function()
+                return smelt.ui.leaf(retained_renderer_win)
             end)
         "#,
         )
@@ -2588,8 +2588,8 @@ mod tests {
             smelt.prompt.aux.win:set_renderer(function()
               _G.prompt_aux_renderer_calls = _G.prompt_aux_renderer_calls + 1
             end)
-            smelt.ui.layout.set(function()
-              return smelt.ui.layout.leaf(smelt.prompt.aux.win)
+            smelt.ui.set_layout(function()
+              return smelt.ui.leaf(smelt.prompt.aux.win)
             end)
             "#,
         )
@@ -2617,7 +2617,7 @@ mod tests {
             smelt.prompt.queue.win:set_renderer(function()
               _G.prompt_queue_renderer_calls = _G.prompt_queue_renderer_calls + 1
             end)
-            smelt.ui.layout.set(function()
+            smelt.ui.set_layout(function()
               _G.prompt_queue_layout_calls = _G.prompt_queue_layout_calls + 1
               return (smelt.prompt.queue:node())
             end)
@@ -2652,9 +2652,9 @@ mod tests {
         app.run_lua_result(
             r#"
             _G.retained_layout_calls = 0
-            smelt.ui.layout.set(function()
+            smelt.ui.set_layout(function()
               _G.retained_layout_calls = _G.retained_layout_calls + 1
-              return smelt.ui.layout.leaf(smelt.transcript.win)
+              return smelt.ui.leaf(smelt.transcript.win)
             end)
             "#,
         )
@@ -2665,7 +2665,7 @@ mod tests {
         app.render_silent();
         assert_eq!(app.lua_int_global("retained_layout_calls"), Some(1));
 
-        app.run_lua_result("smelt.ui.layout.invalidate()")
+        app.run_lua_result("smelt.ui.invalidate()")
             .expect("invalidate retained main layout");
         app.render_silent();
         assert_eq!(app.lua_int_global("retained_layout_calls"), Some(2));

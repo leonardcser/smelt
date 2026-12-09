@@ -23,9 +23,9 @@ cmd.register = nil
 --- `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
 --- `on_enter`, `on_dismiss`, `stay_open`,
 --- `busy`, and `startup_ok`. With `stay_open = true`, the item producer is
---- re-evaluated after each Enter action. Returns nothing; the command lives
---- until `/reload`.
----@type fun(name: string, opts: table?): nil
+--- re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
+--- unregisters the command.
+---@type fun(name: string, opts: table?): smelt.Reg
 cmd.register_picker = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.

@@ -37,53 +37,17 @@ Add or replace named middleware around a renderer part (default `root`).
 Later extensions run first and delegate with `next(block, ctx)`. Names are
 scoped to the part. The returned `Reg` removes only this registration instance.
 
-## `smelt.transcript.fold_all`
+## `smelt.transcript.fold`
 
 ```lua
-fun(action: string): boolean
+fun(target: any, action: string): boolean
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Apply a fold action (`open` or `close`) to every current transcript render node.
-
-## `smelt.transcript.fold_at_row`
-
-```lua
-fun(row: integer, action: string, opts: table?): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Apply a fold action (`toggle`, `peek`, `open`, `close`) to the render node at absolute display row `row`. Pass `{ explicit = true }` to require a collapsed summary/elision affordance row.
-
-## `smelt.transcript.fold_kind`
-
-```lua
-fun(kind: string, action: string): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Apply a fold action (`toggle`, `peek`, `open`, or `close`) to every current block node with the given kind, e.g. `thinking`. `toggle` is aggregate: open all if any matching node is folded, otherwise close all.
-
-## `smelt.transcript.fold_node`
-
-```lua
-fun(node_id: table, action: string): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Apply a fold action (`toggle`, `peek`, `open`, `close`) to a typed render node id returned by `node_at_row(...).node_id`.
+Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `"all"` for every render node, `{ row = n }` for the node at absolute display row `n` (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `"thinking"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.
 
 ## `smelt.transcript.follow_tail`
 
@@ -94,20 +58,6 @@ fun(): nil
 **Availability:** Terminal UI only; raises in headless mode.
 
 Jump the transcript to its semantic tail and enable tail-follow mode.
-
-## `smelt.transcript.get_renderer`
-
-```lua
-fun(part?: smelt.transcript.RendererPart): (fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node)
-```
-
-Types: [`smelt.transcript.RendererPart`](types.md#smelttranscriptrendererpart), [`smelt.transcript.Block`](types.md#smelttranscriptblock), [`smelt.transcript.Context`](types.md#smelttranscriptcontext), [`smelt.layout.Node`](types.md#smeltlayoutnode)
-
-**Availability:** Everywhere, including headless mode.
-
-Return a snapshot of a composed renderer. Omit `part` for `root`. Capture it
-before replacement to wrap the previous implementation without recursion.
-Use `render_part` for live dispatch. Unknown part names raise.
 
 ## `smelt.transcript.get_tool_presentation`
 
@@ -144,16 +94,6 @@ fun(): boolean
 
 Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks_expensive()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).
 
-## `smelt.transcript.loaded_block_at_row`
-
-```lua
-fun(row: integer): table?
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return the exact loaded transcript block containing absolute display row `row`, or nil when the row is outside a loaded block. This may materialize loaded-window block layout and returns `{ record_index, block_id, role, first_row, rows, first_line, streaming }`.
-
 ## `smelt.transcript.loaded_blocks_expensive`
 
 ```lua
@@ -187,16 +127,6 @@ Types: [`smelt.transcript.MoveBlockOpts`](types.md#smelttranscriptmoveblockopts)
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Move the focused transcript cursor to the previous block, or the next with `opts.forward`, of the kind bound to `kind` by `block_kind`; vim's `[kind` and `]kind`. With no block that way the cursor stays put. Returns false when the transcript is not focused, so a keymap handler can fall through.
-
-## `smelt.transcript.node_at_row`
-
-```lua
-fun(row: integer): table?
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return render-node metadata for absolute display row `row`, including `{ kind, id, node_id, block_id?, group_id?, index, first_row, rows, row_offset, view_state, explicit_fold_target }`, or nil when outside the transcript. `id`/`node_id` is a stable typed table `{ kind = "block"|"group", id = number }` accepted by `fold_node`.
 
 ## `smelt.transcript.output_at_row`
 
@@ -272,8 +202,8 @@ Types: [`smelt.transcript.RendererPart`](types.md#smelttranscriptrendererpart), 
 **Availability:** Everywhere, including headless mode.
 
 Render a part using its current composition, including later replacements and
-middleware. To wrap the same part, delegate with `next` or capture `get_renderer`
-before replacement instead of recursively calling this function.
+middleware. To wrap the same part, use `extend_renderer` and delegate with
+`next` instead of recursively calling this function.
 
 ## `smelt.transcript.reveal`
 

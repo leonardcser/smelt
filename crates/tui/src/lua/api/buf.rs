@@ -182,87 +182,71 @@ impl mlua::UserData for LuaBuf {
                 .is_ok_and(|other| other.id == this.id))
         });
 
-        // ── source (full text): get / set ──────────────────────────
+        // ── source() / set_source(text) ────────────────────────────
+        methods.add_method("source", |_, this, ()| -> LuaResult<Option<String>> {
+            Ok(crate::lua::try_with_ui_host(|host| {
+                host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.source().to_string()))
+            })
+            .flatten())
+        });
+
         methods.add_function(
-            "source",
-            |lua, (this_ud, s): (mlua::AnyUserData, Option<String>)| -> LuaResult<mlua::Value> {
+            "set_source",
+            |_, (this_ud, text): (mlua::AnyUserData, String)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
-                match s {
-                    Some(text) => {
-                        if this.id == crate::app::PROMPT_EDIT_BUF {
-                            crate::lua::with_conversation_host(|host| {
-                                host.replace_prompt_text(text);
-                            });
-                        } else {
-                            crate::lua::with_ui_host(|host| {
-                                host.with_ui(|ui| {
-                                    if let Some(buf) = ui.buf_mut(this.id) {
-                                        buf.set_text(text);
-                                    }
-                                });
-                            });
-                        }
-                        Ok(mlua::Value::UserData(this_ud))
-                    }
-                    None => {
-                        let out = crate::lua::try_with_ui_host(|host| {
-                            host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.source().to_string()))
-                        })
-                        .flatten();
-                        Ok(match out {
-                            Some(s) => mlua::Value::String(lua.create_string(&s)?),
-                            None => mlua::Value::Nil,
-                        })
-                    }
+                if this.id == crate::app::PROMPT_EDIT_BUF {
+                    crate::lua::with_conversation_host(|host| host.replace_prompt_text(text));
+                } else {
+                    crate::lua::with_ui_host(|host| {
+                        host.with_ui(|ui| {
+                            if let Some(buf) = ui.buf_mut(this.id) {
+                                buf.set_text(text);
+                            }
+                        });
+                    });
                 }
+                Ok(this_ud)
             },
         );
 
-        // ── lines (vec<string>): get / set ─────────────────────────
+        // ── lines() / set_lines(lines) ─────────────────────────────
+        methods.add_method("lines", |_, this, ()| -> LuaResult<Option<Vec<String>>> {
+            Ok(crate::lua::try_with_ui_host(|host| {
+                host.with_ui(|ui| {
+                    ui.buf(this.id)
+                        .map(|buf| buf.lines().iter().map(|line| line.to_string()).collect())
+                })
+            })
+            .flatten())
+        });
+
         methods.add_function(
-            "lines",
+            "set_lines",
             |lua,
-             (this_ud, arr): (mlua::AnyUserData, Option<Vec<String>>)|
-             -> LuaResult<mlua::Value> {
+             (this_ud, lines): (mlua::AnyUserData, mlua::Table)|
+             -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
-                match arr {
-                    Some(lines) => {
-                        if this.id == crate::app::PROMPT_EDIT_BUF {
-                            crate::lua::with_conversation_host(|host| {
-                                host.replace_prompt_text(lines.join("\n"));
-                            });
-                        } else {
-                            crate::lua::with_ui_host(|host| {
-                                host.with_ui(|ui| {
-                                    if let Some(buf) = ui.buf_mut(this.id) {
-                                        buf.set_all_lines(lines);
-                                    }
-                                });
-                            });
-                        }
-                        Ok(mlua::Value::UserData(this_ud))
+                match decode_lines(lua, lines)? {
+                    Lines::Plain(lines) if this.id == crate::app::PROMPT_EDIT_BUF => {
+                        crate::lua::with_conversation_host(|host| {
+                            host.replace_prompt_text(lines.join("\n"));
+                        });
                     }
-                    None => {
-                        let out: Option<Vec<String>> = crate::lua::try_with_ui_host(|host| {
-                            host.with_ui(|ui| {
-                                ui.buf(this.id).map(|buf| {
-                                    buf.lines().iter().map(|line| line.to_string()).collect()
-                                })
-                            })
-                        })
-                        .flatten();
-                        match out {
-                            Some(v) => {
-                                let t = lua.create_table()?;
-                                for (i, s) in v.into_iter().enumerate() {
-                                    t.set(i + 1, s)?;
-                                }
-                                Ok(mlua::Value::Table(t))
+                    Lines::Plain(lines) => crate::lua::with_ui_host(|host| {
+                        host.with_ui(|ui| {
+                            if let Some(buf) = ui.buf_mut(this.id) {
+                                buf.set_all_lines(lines);
                             }
-                            None => Ok(mlua::Value::Nil),
-                        }
+                        });
+                    }),
+                    Lines::Styled(_) if this.id == crate::app::PROMPT_EDIT_BUF => {
+                        return Err(LuaError::external(
+                            "buf:set_lines: the prompt buffer takes plain string lines",
+                        ));
                     }
+                    Lines::Styled(lines) => set_styled_lines(this.id, &lines),
                 }
+                Ok(this_ud)
             },
         );
 
@@ -281,43 +265,27 @@ impl mlua::UserData for LuaBuf {
             .flatten())
         });
 
-        // ── styled(spans) - set styled lines (chainable) ───────────
-        methods.add_function(
-            "styled",
-            |_,
-             (this_ud, lines): (mlua::AnyUserData, mlua::Table)|
-             -> LuaResult<mlua::AnyUserData> {
-                let this = *this_ud.borrow::<LuaBuf>()?;
-                set_styled_lines(this.id, lines)?;
-                Ok(this_ud)
-            },
-        );
+        // ── readonly() / set_readonly(flag) ────────────────────────
+        methods.add_method("readonly", |_, this, ()| -> LuaResult<bool> {
+            Ok(crate::lua::try_with_ui_host(|host| {
+                host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.readonly))
+            })
+            .flatten()
+            .unwrap_or(false))
+        });
 
-        // ── readonly: get / set ────────────────────────────────────
         methods.add_function(
-            "readonly",
-            |_, (this_ud, val): (mlua::AnyUserData, Option<bool>)| -> LuaResult<mlua::Value> {
+            "set_readonly",
+            |_, (this_ud, readonly): (mlua::AnyUserData, bool)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
-                match val {
-                    Some(ro) => {
-                        crate::lua::with_ui_host(|host| {
-                            host.with_ui(|ui| {
-                                if let Some(buf) = ui.buf_mut(this.id) {
-                                    buf.readonly = ro;
-                                }
-                            });
-                        });
-                        Ok(mlua::Value::UserData(this_ud))
-                    }
-                    None => {
-                        let out = crate::lua::try_with_ui_host(|host| {
-                            host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.readonly))
-                        })
-                        .flatten()
-                        .unwrap_or(false);
-                        Ok(mlua::Value::Boolean(out))
-                    }
-                }
+                crate::lua::with_ui_host(|host| {
+                    host.with_ui(|ui| {
+                        if let Some(buf) = ui.buf_mut(this.id) {
+                            buf.readonly = readonly;
+                        }
+                    });
+                });
+                Ok(this_ud)
             },
         );
 
@@ -330,26 +298,19 @@ impl mlua::UserData for LuaBuf {
              -> LuaResult<u64> { set_extmark(this.id, ns, row, col, opts) },
         );
 
-        // ── clear_ns(ns, start?, end?) - chainable ─────────────────
+        // ── clear_ns(ns, first?, last?) - chainable ────────────────
         methods.add_function(
             "clear_ns",
             |_,
-             (this_ud, ns, start, end_): (mlua::AnyUserData, u32, Option<i64>, Option<i64>)|
+             (this_ud, ns, first, last): (mlua::AnyUserData, u32, Option<u64>, Option<u64>)|
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
-                use smelt_core::buffer::NsId;
-                let start_line = match start {
-                    Some(n) if n > 0 => (n as usize).saturating_sub(1),
-                    _ => 0,
-                };
-                let end_line = match end_ {
-                    Some(n) if n > 0 => n as usize,
-                    _ => usize::MAX,
-                };
+                let start = first.unwrap_or(1).saturating_sub(1) as usize;
+                let end = last.map_or(usize::MAX, |last| last as usize);
                 crate::lua::with_ui_host(|host| {
                     host.with_ui(|ui| {
                         if let Some(buf) = ui.buf_mut(this.id) {
-                            buf.clear_namespace(NsId(ns), start_line, end_line);
+                            buf.clear_namespace(smelt_core::buffer::NsId(ns), start, end);
                         }
                     });
                 });
@@ -377,13 +338,15 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
         classification: smelt_core::lua::doc::classification_for_type("smelt.buf.Buf"),
         doc: "Buffer handle returned by `smelt.buf.new(opts?)`. Handles to the same buffer compare equal with `==`. Setter methods return the same handle for chaining.",
         fields: smelt_core::class_methods! {
-            "source" => fn(s: Option<String>) -> mlua::Value, "Read or write the buffer's full source. Without arg returns the source string (or `nil` if the buffer is gone). With arg replaces the source and returns the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.",
-            "lines" => fn(arr: Option<Vec<String>>) -> mlua::Value, "Read or write the buffer as a string array. Without arg returns the lines; with arg replaces all lines and returns the handle for chaining. On the built-in prompt buffer, writes are joined with `\\n` and installed through `smelt.prompt.set_text` semantics.",
+            "source" => fn() -> Option<String>, "Return the buffer's full source, or `nil` if the buffer is gone.",
+            "set_source" => fn(text: String) -> LuaBuf, "Replace the buffer's full source and return the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.",
+            "lines" => fn() -> Option<Vec<String>>, "Return the buffer's lines as strings, or `nil` if the buffer is gone.",
+            "set_lines" => fn(lines: mlua::Table) -> LuaBuf, "Replace every line and return the handle for chaining. Each line is a string or a `smelt.Span` list (`{ { text, style?, syntax? }, ... }`). The built-in prompt buffer takes string lines only; they are joined with `\\n` and installed through `smelt.prompt.set_text` semantics.",
             "line" => fn(idx: u64) -> Option<String>, "Read a single line by 1-based index. `nil` if out of range or the buffer is gone.",
-            "styled" => fn(lines: mlua::Table) -> LuaBuf, "Replace the buffer with a list of styled lines (`{ { text, style?, syntax? }, ... }`). Returns the handle for chaining.",
-            "readonly" => fn(val: Option<bool>) -> mlua::Value, "Read or write the readonly flag. With arg, returns the handle for chaining.",
+            "readonly" => fn() -> bool, "Whether UI editing operations are blocked on this buffer.",
+            "set_readonly" => fn(readonly: bool) -> LuaBuf, "Set the readonly flag and return the handle for chaining.",
             "mark" => fn(ns: u32, row: u64, col: u64, opts: Option<LuaMarkOpts>) -> u64, "Place a highlight or virt-text extmark at `(row, col)`. Row is 1-based; `col` and `opts.end_col` are byte offsets into the line, the same unit as `#s`, `string.find`, and `string.sub`. Off-boundary bytes snap to the nearest UTF-8 char boundary; out-of-range bytes clamp to the line end. Returns the new extmark id. Allocate `ns` via `smelt.ns(name)`.",
-            "clear_ns" => fn(ns: u32, start: Option<i64>, end_: Option<i64>) -> LuaBuf, "Drop every extmark owned by `ns` between `[start, end)` (1-based, exclusive end). Defaults clear the whole buffer. Returns the handle for chaining.",
+            "clear_ns" => fn(ns: u32, first: Option<u64>, last: Option<u64>) -> LuaBuf, "Drop every extmark owned by `ns` on 1-based rows `first` to `last`, inclusive. `first` defaults to 1 and `last` to the end of the buffer. Returns the handle for chaining.",
         },
     });
 
@@ -505,52 +468,75 @@ pub(super) fn create_or_open(
     Ok(buffer_id)
 }
 
-/// `buf:styled(spans)` - set a styled line list. Same semantics as the
-/// old `set_styled_lines`; lifted out so `Buf` methods stay tidy.
-fn set_styled_lines(id: crate::smelt_edit::BufId, lines: mlua::Table) -> LuaResult<()> {
-    use smelt_core::style::Style;
-    use smelt_transcript::content::builder::LineBuilder;
-    use smelt_transcript::content::highlight::print_inline_syntax;
-    struct Span {
-        text: String,
-        style: Style,
-        syntax: Option<String>,
-    }
+/// One styled span of a `buf:set_lines` line.
+struct Span {
+    text: String,
+    style: smelt_core::style::Style,
+    syntax: Option<String>,
+}
 
-    let mut decoded: Vec<Vec<Span>> = Vec::new();
-    for value in lines.sequence_values::<mlua::Value>() {
-        let value = value?;
-        let line_tbl = match value {
-            mlua::Value::Table(t) => t,
-            mlua::Value::Nil => {
-                decoded.push(Vec::new());
-                continue;
-            }
+/// The lines of a `buf:set_lines` call: all strings, or with styled spans.
+enum Lines {
+    Plain(Vec<String>),
+    Styled(Vec<Vec<Span>>),
+}
+
+/// Decode `buf:set_lines` lines. A string line is one unstyled span.
+fn decode_lines(lua: &Lua, lines: mlua::Table) -> LuaResult<Lines> {
+    let values = lines
+        .sequence_values::<mlua::Value>()
+        .collect::<LuaResult<Vec<_>>>()?;
+    if values.iter().all(mlua::Value::is_string) {
+        return values
+            .into_iter()
+            .map(|value| String::from_lua(value, lua))
+            .collect::<LuaResult<_>>()
+            .map(Lines::Plain);
+    }
+    let mut decoded = Vec::with_capacity(values.len());
+    for value in values {
+        let spans = match value {
+            mlua::Value::String(text) => vec![Span {
+                text: text.to_str()?.to_string(),
+                style: Default::default(),
+                syntax: None,
+            }],
+            mlua::Value::Table(line) => line
+                .sequence_values::<mlua::Table>()
+                .map(|span| decode_span(span?))
+                .collect::<LuaResult<_>>()?,
             other => {
-                return Err(mlua::Error::external(format!(
-                    "buf:styled: expected line to be a table of spans, got {}",
+                return Err(LuaError::external(format!(
+                    "buf:set_lines: expected each line to be a string or a span list, got {}",
                     other.type_name()
                 )));
             }
         };
-        let mut spans: Vec<Span> = Vec::new();
-        for span_val in line_tbl.sequence_values::<mlua::Table>() {
-            let span_tbl = span_val?;
-            let style = span_tbl
-                .get::<Option<LuaStyle>>("style")?
-                .as_ref()
-                .map(LuaStyle::resolve)
-                .transpose()?
-                .unwrap_or_default();
-            spans.push(Span {
-                text: span_tbl.get::<Option<String>>("text")?.unwrap_or_default(),
-                style,
-                syntax: span_tbl.get::<Option<String>>("syntax")?,
-            });
-        }
         decoded.push(spans);
     }
+    Ok(Lines::Styled(decoded))
+}
 
+fn decode_span(span: mlua::Table) -> LuaResult<Span> {
+    let mut span = smelt_core::lua::options::LuaOptions::new(span, "buf.span");
+    let decoded = Span {
+        text: span.string("text")?.unwrap_or_default(),
+        style: span
+            .get::<Option<LuaStyle>>("style")?
+            .as_ref()
+            .map(LuaStyle::resolve)
+            .transpose()?
+            .unwrap_or_default(),
+        syntax: span.string("syntax")?,
+    };
+    span.finish()?;
+    Ok(decoded)
+}
+
+/// Replace buffer `id` with styled `lines`.
+fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) {
+    use smelt_transcript::content::builder::LineBuilder;
+    use smelt_transcript::content::highlight::print_inline_syntax;
     crate::lua::with_ui_host(|host| {
         host.with_ui(|ui| {
             let theme_snap = ui.theme().clone();
@@ -559,7 +545,7 @@ fn set_styled_lines(id: crate::smelt_edit::BufId, lines: mlua::Table) -> LuaResu
                 return;
             };
             let mut sink = LineBuilder::replacing(buf, &theme_snap, width);
-            for spans in &decoded {
+            for spans in lines {
                 for span in spans {
                     sink.push(None, span.style);
                     if let Some(lang) = &span.syntax {
@@ -574,7 +560,6 @@ fn set_styled_lines(id: crate::smelt_edit::BufId, lines: mlua::Table) -> LuaResu
             sink.finish();
         })
     });
-    Ok(())
 }
 
 /// `buf:mark(ns, row, col, opts?) → extmark id`. Row is 1-based;

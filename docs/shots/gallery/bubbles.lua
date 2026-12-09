@@ -11,14 +11,14 @@ smelt.theme.set("BubbleSmelt", { fg = fg, bg = mix(bg, fg, 0.13) })
 
 -- A bubble fits its text and leaves a margin on the far side, so long ones wrap short of the edge.
 local function bubble(body, hl, right)
-  local b = { L.panel(body, { hl = hl, padding = 1 }), fit = true, copy_owner = true }
+  local b = { L.panel(body, { style = hl, padding = 1 }), fit = true, copy_owner = true }
   local margin, gap = { L.empty(), cols = 8 }, { L.empty(), weight = 1 }
   return L.hbox(right and { margin, gap, b } or { b, gap, margin })
 end
 
 transcript.set_renderer(function(block, ctx)
   local content = transcript.render_part("user_content", block, ctx)
-  return bubble(L.style(content, { hl = "BubbleYou" }), "BubbleYou", true)
+  return bubble(L.style(content, { hl_group = "BubbleYou" }), "BubbleYou", true)
 end, { part = "user" })
 
 transcript.extend_renderer("bubbles", function(next, block, ctx)

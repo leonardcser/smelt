@@ -35,7 +35,7 @@ end
 function Header:render()
   if self.closed then return end
   local o = self.o
-  local width = o.win:content_width() or smelt.ui.size().width or 80
+  local width = o.win:content_width() or smelt.terminal.size().width or 80
   local tail = o.standalone and " " or "─┐"
   local spans = { { text = o.standalone and "" or "┌", style = "Comment" } }
   local x = o.standalone and 0 or 1
@@ -57,7 +57,7 @@ function Header:render()
   local divider = o.divider()
   local start = math.max(x, divider and divider + 1 or x)
   local room = width - start - smelt.text.width(tail) - 3
-  text = text and room > 3 and (" " .. smelt.text.truncate_cells(text, room) .. " ") or ""
+  text = text and room > 3 and (" " .. smelt.text.fit(text, room, { pad = false }) .. " ") or ""
   local fill = math.max(0, width - x - smelt.text.width(text) - smelt.text.width(tail))
   local line = {}
   for column = x, x + fill - 1 do
@@ -66,7 +66,7 @@ function Header:render()
   spans[#spans + 1] = { text = table.concat(line), style = "Comment" }
   if text ~= "" then spans[#spans + 1] = { text = text, style = style } end
   spans[#spans + 1] = { text = tail, style = "Comment" }
-  o.buf:styled({ spans })
+  o.buf:set_lines({ spans })
 end
 
 -- The tab at header column `x`, if any.

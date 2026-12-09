@@ -202,7 +202,7 @@ mod tests {
         app.run_lua_result(
             r#"
             game = smelt.win.new(smelt.buf.new(), { surface = "readonly_text" })
-            smelt.overlay.new({ layout = smelt.ui.layout.leaf(game), width = 10, height = 4, modal = false })
+            smelt.overlay.new({ layout = smelt.ui.leaf(game), width = 10, height = 4, modal = false })
             game:focus()
         "#,
         )

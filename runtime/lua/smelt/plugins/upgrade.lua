@@ -220,7 +220,7 @@ local function update_view(status, err)
     for i, line in ipairs(lines) do
       styled[i] = { { text = line, style = { bold = i == 1, dim = i == 2 and not err } } }
     end
-    status_view.buf:styled(styled)
+    status_view.buf:set_lines(styled)
   end
 end
 
@@ -513,13 +513,17 @@ smelt.cmd.register("upgrade", function(args)
   if action == "status" then
     if not status_view then
       local buf = smelt.buf.new({ readonly = true })
-      buf:source("Reading upgrade status…")
-      local handle = smelt.dialog.viewer({
-        title = "upgrade status", buf = buf, interactive = false, max_height = "50%",
+      buf:set_source("Reading upgrade status…")
+      local text = smelt.dialog.text({ buf = buf })
+      smelt.dialog.new({
+        title = "upgrade status",
+        max_height = "50%",
+        panels = { { text } },
+        scope = "dialog.viewer",
       })
       local view = { buf = buf }
       status_view = view
-      handle.win:on("close", function()
+      text:on("close", function()
         if status_view == view then status_view = nil end
         follow_progress()
       end)
@@ -571,16 +575,21 @@ end
 
 smelt.cmd.register("changelog", function()
   local buf = smelt.buf.new({ mode = "markdown", readonly = true })
-  buf:source(session.notes or "_Fetching release notes…_")
-  local handle = smelt.dialog.viewer({
-    title = "changelog", buf = buf, min_height = "30%", max_height = "70%",
+  buf:set_source(session.notes or "_Fetching release notes…_")
+  local text = smelt.dialog.text({ buf = buf, interactive = true })
+  smelt.dialog.new({
+    title = "changelog",
+    min_height = "30%",
+    max_height = "70%",
+    panels = { { text } },
+    scope = "dialog.viewer",
   })
   if session.notes then return end
   local closed = false
-  handle.win:on("close", function() closed = true end)
+  text:on("close", function() closed = true end)
   smelt.spawn(function()
     local notes, err = fetch_release_notes()
     session.notes = notes
-    if not closed then buf:source(notes or ("Could not fetch release notes: " .. tostring(err))) end
+    if not closed then buf:set_source(notes or ("Could not fetch release notes: " .. tostring(err))) end
   end)
 end, { desc = "show release notes of recent smelt releases" })

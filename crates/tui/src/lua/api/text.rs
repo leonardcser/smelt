@@ -1,6 +1,5 @@
 //! `smelt.text` - terminal-cell measurement and pure text formatting.
-//! These helpers do not access live UI state. Render helpers live in
-//! `smelt.render`.
+//! These helpers do not access live UI state.
 
 use mlua::prelude::*;
 use smelt_buffer::{cell_width, text};
@@ -64,11 +63,12 @@ fn table_string(t: &mlua::Table, key: &str) -> LuaResult<Option<String>> {
 fn parse_truncate_options(opts: Option<mlua::Value>) -> LuaResult<TruncateOptions> {
     match opts {
         None | Some(mlua::Value::Nil) => Ok(TruncateOptions::default()),
-        Some(mlua::Value::String(s)) => Ok(TruncateOptions {
-            suffix: lua_string_lossy(s),
-            ..TruncateOptions::default()
-        }),
         Some(mlua::Value::Table(t)) => {
+            smelt_core::lua::options::validate_keys(
+                &t,
+                &["keep", "prefix", "suffix"],
+                "smelt.text.truncate",
+            )?;
             let keep = match table_string(&t, "keep")?.as_deref() {
                 None | Some("head") => Keep::Head,
                 Some("tail") => Keep::Tail,
@@ -86,8 +86,8 @@ fn parse_truncate_options(opts: Option<mlua::Value>) -> LuaResult<TruncateOption
         }
         Some(other) => Err(mlua::Error::FromLuaConversionError {
             from: other.type_name(),
-            to: "string or table".into(),
-            message: Some("smelt.text.truncate: opts must be a suffix string or table".into()),
+            to: "table".into(),
+            message: Some("smelt.text.truncate: opts must be a table".into()),
         }),
     }
 }
@@ -157,24 +157,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "truncate",
-        "Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. Passing a string third argument appends it as a suffix when truncation happens. Passing an opts table enables `{ keep = \"head\"|\"tail\", prefix?, suffix? }`; use `{ keep = \"tail\" }` for recent-message snippets. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.",
+        "Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = \"head\"|\"tail\", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = \"tail\" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.",
         &["s", "max_bytes", "opts"],
         |_, (s, max_bytes, opts): (mlua::LuaString, usize, Option<mlua::Value>)| -> LuaResult<String> {
             let bytes = s.as_bytes();
             let opts = parse_truncate_options(opts)?;
             Ok(truncate_bytes(bytes.as_ref(), max_bytes, &opts))
-        },
-    )?;
-    m.fn_(
-        "truncate_cells",
-        "Return `s` shortened to at most `width` display cells, appending `opts.suffix` (default `\"…\"`) when truncation happens. Unlike `smelt.text.fit`, this does not pad short strings.",
-        &["s", "width", "opts"],
-        |_, (s, width, opts): (String, usize, Option<mlua::Table>)| -> LuaResult<String> {
-            let suffix = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("suffix").ok().flatten())
-                .unwrap_or_else(|| "…".into());
-            Ok(truncate_to_cells(&s, width, &suffix))
         },
     )?;
     m.fn_(
@@ -197,17 +185,34 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "fit",
-        "Force `s` to occupy exactly `width` display cells: truncate when too long (appending `opts.suffix`, default `\"…\"`), pad when too short (with `opts.fill`, default `\" \"`). `opts.align` is `\"left\"` (default), `\"right\"`, or `\"center\"`. Use this for fixed-width UI slots - handles multi-byte and wide chars correctly so the result is always exactly `width` cells wide regardless of content.",
+        "Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `\"…\"`), and pad when too short (with `opts.fill`, default `\" \"`) so the result is exactly `width` cells. `opts.align` is `\"left\"` (default), `\"right\"`, or `\"center\"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.",
         &["s", "width", "opts"],
         |_, (s, width, opts): (String, usize, Option<mlua::Table>)| -> LuaResult<String> {
-            let opt = |key: &str, default: &str| {
-                opts.as_ref()
-                    .and_then(|t| t.get::<Option<String>>(key).ok().flatten())
-                    .unwrap_or_else(|| default.into())
+            if let Some(opts) = &opts {
+                smelt_core::lua::options::validate_keys(
+                    opts,
+                    &["align", "suffix", "fill", "pad"],
+                    "smelt.text.fit",
+                )?;
+            }
+            let opt = |key: &str, default: &str| -> LuaResult<String> {
+                Ok(match &opts {
+                    Some(t) => t.get::<Option<String>>(key)?,
+                    None => None,
+                }
+                .unwrap_or_else(|| default.into()))
             };
-            let align = opt("align", "left");
-            let suffix = opt("suffix", "…");
-            let fill = opt("fill", " ");
+            let suffix = opt("suffix", "…")?;
+            let trimmed = truncate_to_cells(&s, width, &suffix);
+            let pad = match &opts {
+                Some(t) => t.get::<Option<bool>>("pad")?.unwrap_or(true),
+                None => true,
+            };
+            if !pad {
+                return Ok(trimmed);
+            }
+            let align = opt("align", "left")?;
+            let fill = opt("fill", " ")?;
             // Zero-width fill would never close the gap; reject early.
             let fill_w = cell_width::text_width(fill.as_str());
             if fill_w == 0 {
@@ -215,7 +220,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     "smelt.text.fit: fill must have non-zero display width".into(),
                 ));
             }
-            let trimmed = truncate_to_cells(&s, width, &suffix);
             let body_width = cell_width::text_width(&trimmed);
             let gap = width.saturating_sub(body_width);
             let out = match align.as_str() {
@@ -330,16 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn lua_truncate_cells_uses_display_width_without_padding() {
+    fn lua_fit_without_padding_only_truncates() {
         let lua = Lua::new();
         let smelt = lua.create_table().unwrap();
         register(&lua, &smelt).unwrap();
         lua.globals().set("smelt", smelt).unwrap();
         let out: String = lua
-            .load("return smelt.text.truncate_cells('hello world', 8, { suffix = '…' })")
+            .load("return smelt.text.fit('hello world', 8, { pad = false }) .. '|' .. smelt.text.fit('hi', 8, { pad = false })")
             .eval()
             .unwrap();
-        assert_eq!(out, "hello w…");
+        assert_eq!(out, "hello w…|hi");
     }
 
     #[test]

@@ -17,11 +17,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         Tier::Host,
     )?;
     record_module_doc(
-        "smelt.transcript.defaults",
-        "Bundled default transcript entry points for rendering semantic blocks and raw tool output.",
-        ApiClassification::Advanced,
-    );
-    record_module_doc(
         "smelt.transcript.groups",
         "Declarative transcript display grouping. Register adjacent-run group rules while the host owns deterministic planning and the composed root renderer presents resulting group nodes.",
         ApiClassification::Supported,
@@ -43,22 +38,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .transcript_renderer_generation
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1))
-        },
-    )?;
-
-    let shared_get = Arc::clone(shared);
-    m.private_fn(
-        "__get_renderer",
-        &[],
-        move |lua, ()| -> LuaResult<Option<mlua::Function>> {
-            let slot = shared_get
-                .transcript_renderer
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let Some(handle) = slot.as_ref() else {
-                return Ok(None);
-            };
-            lua.registry_value::<mlua::Function>(&handle.key).map(Some)
         },
     )?;
 
@@ -132,23 +111,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(true)
         },
     )?;
-
-    let shared_groups = Arc::clone(shared);
-    m.private_fn("__groups", &[], move |lua, ()| -> LuaResult<mlua::Table> {
-        let registry = shared_groups
-            .transcript_groups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        super::transcript_groups::specs_to_lua(lua, registry.specs())
-    })?;
-
-    let shared_groups_generation = Arc::clone(shared);
-    m.private_fn("__groups_generation", &[], move |_, ()| -> LuaResult<u64> {
-        Ok(shared_groups_generation
-            .session
-            .transcript_groups_generation
-            .load(Ordering::Acquire))
-    })?;
 
     Ok(())
 }

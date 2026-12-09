@@ -57,14 +57,12 @@ default.
 ## `smelt.prompt.cursor`
 
 ```lua
-fun(pos: integer?): integer
+fun(): integer
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Read or write the prompt cursor as a byte offset into `text()`. Without an argument returns the current offset; with one snaps it to a char boundary and clamps to source length. Returns the resulting offset.
+Return the prompt cursor as a byte offset into `text()`.
 
 ## `smelt.prompt.has_stash`
 
@@ -91,7 +89,7 @@ modal owner.
 ## `smelt.prompt.node`
 
 ```lua
-fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.layout, integer
+fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.Node, integer
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
@@ -121,22 +119,12 @@ keeps the last row.
 ## `smelt.prompt.queued`
 
 ```lua
-fun(): string[]
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return the queued prompt text rows, including while execution is paused. Queue changes invalidate the retained top bar so waiting messages remain visible above the input.
-
-## `smelt.prompt.queued_rows`
-
-```lua
 fun(): table[]
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return queued prompt rows as `{ text, kind }` tables. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.
+Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.
 
 ## `smelt.prompt.register_completer`
 
@@ -162,6 +150,18 @@ fun(start: integer, end: integer, text: string): integer
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`. Endpoints are snapped to char boundaries and clamped to source length. The cursor lands at `start + #text`. Returns the new cursor offset.
+
+## `smelt.prompt.set_cursor`
+
+```lua
+fun(pos: integer): integer
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Move the prompt cursor to byte offset `pos` in `text()`, snapped to a character boundary and clamped to the text length. Returns the resulting offset.
 
 ## `smelt.prompt.set_resize_handle`
 

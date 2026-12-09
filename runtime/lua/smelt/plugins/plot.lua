@@ -100,14 +100,15 @@ end
 -- A row is a list of cells `{ ch, fg?, bg?, hl? }`; runs of equal style merge
 -- into one span.
 local function row_line(cells)
-  local spans, current = {}, nil
+  local spans, current, prev = {}, nil, nil
   for _, cell in ipairs(cells) do
-    if current and current.fg == cell.fg and current.bg == cell.bg and current.hl == cell.hl then
+    if prev and prev.fg == cell.fg and prev.bg == cell.bg and prev.hl == cell.hl then
       current.text = current.text .. cell.ch
     else
-      current = { text = cell.ch, fg = cell.fg, bg = cell.bg, hl = cell.hl or "Normal" }
+      current = { text = cell.ch, style = { fg = cell.fg, bg = cell.bg, hl_group = cell.hl or "Normal" } }
       spans[#spans + 1] = current
     end
+    prev = cell
   end
   return layout.line(spans)
 end
@@ -722,7 +723,7 @@ local function pixel_header(labels, cell_w, label_w, plot_w)
   end
   local row = tick_row(marks, plot_w)
   if not row:find("%S") then return nil end
-  return layout.line({ { text = string.rep(" ", label_w + 1) .. row:gsub("%s+$", ""), hl = AXIS } })
+  return layout.line({ { text = string.rep(" ", label_w + 1) .. row:gsub("%s+$", ""), style = AXIS } })
 end
 
 -- Square tiles with the value in each: one column of padding each side, and
@@ -735,7 +736,7 @@ local function heat_tiles(spec, label_w, tile_w)
   for _, label in ipairs(spec.x_labels) do
     header = header .. smelt.text.fit(label, tile_w, { align = "center", suffix = "" })
   end
-  local lines = { layout.line({ { text = header:gsub("%s+$", ""), hl = AXIS } }) }
+  local lines = { layout.line({ { text = header:gsub("%s+$", ""), style = AXIS } }) }
   for r, row in ipairs(spec.matrix) do
     for y = 1, tile_h do
       local label = y == mid and spec.labels[r] or ""
@@ -868,7 +869,7 @@ end
 -- The chart for `spec` at `width` columns, as a vertical stack of rows.
 local function render(spec, width)
   local lines = {}
-  if spec.y_label then lines[#lines + 1] = layout.line({ { text = spec.y_label, hl = AXIS } }) end
+  if spec.y_label then lines[#lines + 1] = layout.line({ { text = spec.y_label, style = AXIS } }) end
   local chart
   if spec.kind == "heatmap" then
     chart = heatmap_chart(spec, width)
@@ -879,7 +880,7 @@ local function render(spec, width)
   else
     chart = xy_chart(spec, width)
   end
-  if not chart then return layout.line(smelt.text.truncate_cells("Widen pane to see plot", width)) end
+  if not chart then return layout.line(smelt.text.fit("Widen pane to see plot", width, { pad = false })) end
   for _, line in ipairs(chart) do lines[#lines + 1] = line end
   local key = legend(spec)
   if key then lines[#lines + 1] = key end

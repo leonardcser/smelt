@@ -13,7 +13,7 @@ smelt.cmd.register("thinking", function(arg)
     smelt.notify.error("usage: /thinking [open|close|peek|toggle]")
     return
   end
-  local changed = smelt.transcript.fold_kind("thinking", action)
+  local changed = smelt.transcript.fold({ kind = "thinking" }, action)
   local label = action == "toggle" and "toggled" or action
   smelt.notify.info("thinking blocks: " .. (changed and label or "unchanged"))
 end, { desc = "set thinking block view state", args = { "open", "close", "peek", "toggle" } })

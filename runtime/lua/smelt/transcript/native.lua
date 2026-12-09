@@ -32,7 +32,7 @@ local function markdown_arg(block, name)
   return value and layout.markdown(value, { dim = true }) or nil
 end
 
-local function dim(text) return { text = text, dim = true } end
+local function dim(text) return { text = text, style = { dim = true } } end
 
 --- A body that shows `node`, and the output too when the call failed.
 local function body_with_error(block, ctx, node)
@@ -107,7 +107,7 @@ local STATUS = {
 
 local function status_span(status)
   local marker = STATUS[status] or STATUS.pending
-  return { text = marker.glyph .. " ", fg = marker.fg, dim = marker.dim }
+  return { text = marker.glyph .. " ", style = { fg = marker.fg, dim = marker.dim } }
 end
 
 -- ── agents ──────────────────────────────────────────────────────────
@@ -193,7 +193,7 @@ local function agent_compact(block, ctx)
 end
 
 local function message_summary(args)
-  local spans = { { text = "→ ", fg = "SmeltAgent" }, { text = text(args, "to") or "agent", bold = true } }
+  local spans = { { text = "→ ", style = { fg = "SmeltAgent" } }, { text = text(args, "to") or "agent", style = { bold = true } } }
   local summary = text(args, "summary")
   if summary then spans[#spans + 1] = dim("  " .. summary) end
   return { spans }
@@ -228,7 +228,7 @@ local function todo_body(block, ctx)
     local status = todo.status
     rows[#rows + 1] = {
       status_span(status),
-      { text = tostring(todo.content or ""), bold = status == "in_progress", dim = status == "completed" },
+      { text = tostring(todo.content or ""), style = { bold = status == "in_progress", dim = status == "completed" } },
     }
   end
   return body_with_error(block, ctx, #rows > 0 and layout.runs(rows) or nil)
@@ -247,14 +247,14 @@ local function task_update_summary(args)
   local status = text(args, "status")
   local spans = {}
   if status then spans[1] = status_span(status) end
-  spans[#spans + 1] = { text = "#" .. (text(args, "taskId") or "?"), bold = true }
+  spans[#spans + 1] = { text = "#" .. (text(args, "taskId") or "?"), style = { bold = true } }
   local subject = text(args, "subject")
   if subject then spans[#spans + 1] = { text = " " .. subject } end
   if status then spans[#spans + 1] = dim("  " .. status:gsub("_", " ")) end
   return { spans }
 end
 
-local function task_get_summary(args) return { { { text = "#" .. (text(args, "taskId") or "?"), bold = true } } } end
+local function task_get_summary(args) return { { { text = "#" .. (text(args, "taskId") or "?"), style = { bold = true } } } } end
 
 --- The tasks that block a task, as a dimmed span, or nil.
 local function blocked_by(task)
@@ -270,7 +270,7 @@ local function task_row(task)
   local row = {
     status_span(status),
     dim("#" .. tostring(task.id or "?") .. " "),
-    { text = tostring(task.subject or ""), bold = status == "in_progress", dim = status == "completed" },
+    { text = tostring(task.subject or ""), style = { bold = status == "in_progress", dim = status == "completed" } },
   }
   if type(task.owner) == "string" and task.owner ~= "" then row[#row + 1] = dim("  " .. task.owner) end
   row[#row + 1] = blocked_by(task)
@@ -340,7 +340,7 @@ end
 
 --- Jobs recur unless the call says otherwise, so only a one-shot job is marked.
 local function cron_create_summary(args)
-  local spans = { { text = text(args, "cron") or "?", bold = true } }
+  local spans = { { text = text(args, "cron") or "?", style = { bold = true } } }
   if (args or {}).recurring == false then spans[#spans + 1] = dim("  once") end
   return { spans }
 end
@@ -349,7 +349,7 @@ end
 --- expression. Claude Code repeats the expression when it cannot phrase it.
 local cron_create_title = with_result(nil, function(data, args)
   if type(data.humanSchedule) ~= "string" or data.humanSchedule == text(args, "cron") then return {} end
-  local spans = { { text = data.humanSchedule, bold = true }, dim("  " .. (text(args, "cron") or "")) }
+  local spans = { { text = data.humanSchedule, style = { bold = true } }, dim("  " .. (text(args, "cron") or "")) }
   if data.recurring == false then spans[#spans + 1] = dim("  once") end
   return spans
 end)
@@ -363,7 +363,7 @@ local cron_list_body = result_body(function(data)
   for _, job in ipairs(cron_jobs(data)) do
     -- A one-shot job's entry has no `recurring` field.
     rows[#rows + 1] = {
-      { text = tostring(job.humanSchedule or job.cron or "?"), bold = true },
+      { text = tostring(job.humanSchedule or job.cron or "?"), style = { bold = true } },
       dim(job.recurring == true and "  " or "  once  "),
       dim(tostring(job.id or "")),
       { text = "  " .. (first_line(job.prompt) or "") },
@@ -413,7 +413,7 @@ local function tool_search_title(block)
 end
 
 local function skill_summary(args)
-  local spans = { { text = text(args, "skill") or "skill", bold = true } }
+  local spans = { { text = text(args, "skill") or "skill", style = { bold = true } } }
   local skill_args = text(args, "args")
   if skill_args then spans[#spans + 1] = dim("  " .. skill_args) end
   return { spans }
@@ -434,7 +434,7 @@ local LSP_OPERATIONS = {
 local function lsp_summary(args)
   args = args or {}
   local operation = text(args, "operation")
-  local spans = { { text = LSP_OPERATIONS[operation] or operation or "lsp", bold = true } }
+  local spans = { { text = LSP_OPERATIONS[operation] or operation or "lsp", style = { bold = true } } }
   local query = text(args, "query")
   if operation == "workspaceSymbol" and query then
     spans[#spans + 1] = { text = " " .. query }
@@ -482,7 +482,7 @@ local function mcp_list_summary(args)
 end
 
 local function mcp_read_summary(args)
-  return { { { text = text(args, "server") or "?", bold = true }, { text = " " .. (text(args, "uri") or "") } } }
+  return { { { text = text(args, "server") or "?", style = { bold = true } }, { text = " " .. (text(args, "uri") or "") } } }
 end
 
 local function task_stop_body(block, ctx)
@@ -516,7 +516,7 @@ local function workflow_summary(args)
     name = name or script:match("name%s*:%s*['\"]([^'\"]+)['\"]")
     description = script:match("description%s*:%s*['\"]([^'\"]+)['\"]")
   end
-  local spans = { { text = name or "workflow", bold = true } }
+  local spans = { { text = name or "workflow", style = { bold = true } } }
   if description then spans[#spans + 1] = dim("  " .. description) end
   return { spans }
 end
@@ -532,7 +532,7 @@ end
 local function action_summary(key, ...)
   local targets = { ... }
   return function(args)
-    local spans = { { text = ((text(args, key) or "?"):gsub("_", " ")), bold = true } }
+    local spans = { { text = ((text(args, key) or "?"):gsub("_", " ")), style = { bold = true } } }
     for _, name in ipairs(targets) do
       local target = text(args, name)
       if target then
@@ -546,7 +546,7 @@ local function action_summary(key, ...)
 end
 
 local function send_to_project_summary(args)
-  return { { { text = "→ ", fg = "SmeltAgent" }, { text = text(args, "project_name") or "project", bold = true } } }
+  return { { { text = "→ ", style = { fg = "SmeltAgent" } }, { text = text(args, "project_name") or "project", style = { bold = true } } } }
 end
 
 local function send_to_project_body(block, ctx)
@@ -585,7 +585,7 @@ local function report_findings_body(block, ctx)
     local at = type(finding.file) == "string" and smelt.path.display(finding.file) or "?"
     if finding.line then at = at .. ":" .. tostring(finding.line) end
     rows[#rows + 1] = {
-      { text = at, fg = "SmeltAccent" },
+      { text = at, style = { fg = "SmeltAccent" } },
       { text = "  " .. (first_line(finding.short_summary) or first_line(finding.summary) or "") },
     }
   end

@@ -8,18 +8,14 @@
 ---@class smelt.tips
 local tips = {}
 
---- Whether tips are shown (`smelt.settings.show_tips`).
----@see smelt.settings.show_tips
----@type fun(): boolean
-tips.enabled = nil
-
 --- The registered prompt tips, in registration order.
 ---@type fun(): smelt.tips.Tip[]
 tips.list = nil
 
---- Register a prompt tip, or replace the tip with the same `id`. Returns the
---- tip as stored. Raises when `id` or `text` is not a non-empty string.
----@type fun(tip: smelt.tips.Tip): smelt.tips.Tip
+--- Register a prompt tip, or replace the tip with the same `id`. Returns a
+--- `Reg` whose `:remove()` drops the tip unless a later registration replaced
+--- it. Raises when `id` or `text` is not a non-empty string.
+---@type fun(tip: smelt.tips.Tip): smelt.Reg
 tips.register = nil
 
 return tips

@@ -234,7 +234,7 @@ local function paint()
 	if not ok then
 		return
 	end
-	buf:lines(lines):clear_ns(NS_HL)
+	buf:set_lines(lines):clear_ns(NS_HL)
 	for _, sp in ipairs(spans) do
 		buf:mark(NS_HL, sp.row, sp.col, { end_col = sp.end_col, style = { fg = sp.role or "Comment" } })
 	end
@@ -284,7 +284,7 @@ local function attach()
 		blocks_agent = false,
 		draggable = true,
 		resizable = true,
-		layout = smelt.ui.layout.leaf(win, { measure = { PANEL_W, PANEL_H } }),
+		layout = smelt.ui.leaf(win, { size = { PANEL_W, PANEL_H } }),
 	})
 	win:focus()
 	timer = smelt.timer.every(500, paint)

@@ -86,28 +86,29 @@ smelt.tools.register({
 
       local body = q.question or ""
       if multiple then body = body .. "\n\nSpace: toggle choices. Enter: submit. Tab: custom answer." end
-      local md_leaf = smelt.dialog.markdown(body)
+      local question = smelt.dialog.text({ markdown = body })
       -- Free-text input for a custom answer, shown below the options.
-      local other_leaf, other_buf =
-          smelt.dialog.input("press tab to add your own answer…", { wrap = true })
-      ---@cast other_leaf any
-      ---@cast other_buf any
+      local other = smelt.input.new({
+        placeholder = "press tab to add your own answer…",
+        pad_left = 1, pad_right = 1, scrollbar = false, wrap = true,
+      })
+      local other_win = other:win()
 
-      local menu_leaf, menu = smelt.dialog.menu(menu_items(), {
+      local menu = smelt.dialog.menu(menu_items(), {
         shortcuts = multiple and "select" or "submit",
-        on_submit = function(ctx)
+        on_submit = function(dialog, choice)
           if multiple then
             local labels = selected_labels()
-            if #labels == 0 then labels = { options[ctx.index].label } end
-            ctx.resolve({ labels = labels })
+            if #labels == 0 then labels = { options[choice.index].label } end
+            dialog:resolve({ labels = labels })
           else
-            ctx.resolve({ index = ctx.index })
+            dialog:resolve({ index = choice.index })
           end
         end,
       })
-      ---@cast menu_leaf any
+      local menu_win = menu:win()
       if multiple then
-        menu_leaf:key("space", function()
+        menu_win:key("space", function()
           local index = menu:cursor()
           selected[index] = not selected[index]
           menu:set_items(menu_items())
@@ -117,26 +118,26 @@ smelt.tools.register({
       -- Tab from the menu jumps into the custom input; Esc inside the
       -- input pops focus back to the menu (instead of dismissing). Enter
       -- in the input commits the custom answer when non-empty.
-      menu_leaf:key("tab", function() other_leaf:focus() end)
-      other_leaf:key("enter", function()
-        local custom = other_buf:line(1) or ""
+      menu_win:key("tab", function() other_win:focus() end)
+      other_win:key("enter", function()
+        local custom = other:text()
         if custom == "" then return end
-        smelt.dialog.current().resolve({ custom = custom })
+        smelt.dialog.current():resolve({ custom = custom })
       end)
-      other_leaf:key("esc", function() menu_leaf:focus() end)
+      other_win:key("esc", function() menu_win:focus() end)
 
-      local result = smelt.dialog.open({
+      local result = smelt.dialog.new({
         title        = title,
         blocks_agent = true,
         max_height   = "fill",
         min_height   = 0,
-        focus        = menu_leaf,
+        focus        = menu_win,
         panels = {
-          { leaf = md_leaf,    height = "fit" },
-          { leaf = menu_leaf,  height = "fit" },
-          { leaf = other_leaf, height = "fit" },
+          { question,  height = "fit" },
+          { menu_win,  height = "fit" },
+          { other_win, height = "fit" },
         },
-      })
+      }):wait()
 
       local answer
       local native_answer

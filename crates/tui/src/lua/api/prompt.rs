@@ -76,12 +76,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             .map_err(LuaError::RuntimeError)
         },
     )?;
-    m.live_only_fn(
+    m.fn_(
         "cursor",
-        "Read or write the prompt cursor as a byte offset into `text()`. Without an argument returns the current offset; with one snaps it to a char boundary and clamps to source length. Returns the resulting offset.",
+        "Return the prompt cursor as a byte offset into `text()`.",
+        &[],
+        |_, ()| -> LuaResult<i64> {
+            Ok(crate::lua::with_conversation_host(|host| {
+                host.prompt_cursor()
+            }))
+        },
+    )?;
+    m.live_only_fn(
+        "set_cursor",
+        "Move the prompt cursor to byte offset `pos` in `text()`, snapped to a character boundary and clamped to the text length. Returns the resulting offset.",
         &["pos"],
-        |_, pos: Option<i64>| -> LuaResult<i64> {
-            Ok(crate::lua::with_conversation_host(|host| host.prompt_cursor(pos)))
+        |_, pos: i64| -> LuaResult<i64> {
+            Ok(crate::lua::with_conversation_host(|host| host.set_prompt_cursor(pos)))
         },
     )?;
     m.live_only_fn(
@@ -99,16 +109,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     })?;
     m.fn_(
         "queued",
-        "Return the queued prompt text rows, including while execution is paused. Queue changes invalidate the retained top bar so waiting messages remain visible above the input.",
-        &[],
-        |_, ()| -> LuaResult<Vec<String>> {
-            Ok(crate::lua::try_with_conversation_host(|host| host.queued_prompt_texts())
-                .unwrap_or_default())
-        },
-    )?;
-    m.fn_(
-        "queued_rows",
-        "Return queued prompt rows as `{ text, kind }` tables. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
+        "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
         &[],
         |lua, ()| -> LuaResult<Vec<mlua::Table>> {
             let rows =

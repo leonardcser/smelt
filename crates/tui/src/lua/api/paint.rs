@@ -1,9 +1,9 @@
 //! `smelt.paint` bindings - register Lua callbacks against custom
 //! paint regions.
 //!
-//! `smelt.paint.register(func, opts?)` returns an opaque `Paint`
+//! `smelt.paint.new(func, opts?)` returns an opaque `Paint`
 //! userdata usable anywhere a window id is accepted in the layout / overlay
-//! APIs (`overlay item.win`, `smelt.ui.layout.leaf`). Per frame the leaf is
+//! APIs (`overlay item.win`, `smelt.ui.leaf`). Per frame the leaf is
 //! visible, the renderer calls `func(slice, ctx)` in the leaf's layer order.
 //! `smelt.paint.frame(func, opts?)` registers a callback over the whole
 //! finished screen instead, for screen-wide effects.
@@ -34,7 +34,7 @@ impl LuaType for LuaPaintSlice {
     }
 }
 
-/// Options for `smelt.paint.register`.
+/// Options for `smelt.paint.new`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.paint.Opts")]
 pub struct LuaPaintOpts {
@@ -105,7 +105,7 @@ impl From<LuaPaintEvent> for crate::smelt_edit::WinEvent {
     }
 }
 
-/// Handle returned by `smelt.paint.register`. Carries the `PaintId`
+/// Handle returned by `smelt.paint.new`. Carries the `PaintId`
 /// directly so it can stand in for a Win userdata in layout leaves,
 /// and exposes `:remove()`. The `PaintId` is intentionally not exposed
 /// to Lua - names are the stable identity surface.
@@ -227,7 +227,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.paint.Paint",
         classification: smelt_core::lua::doc::classification_for_type("smelt.paint.Paint"),
-        doc: "Opaque handle returned by `smelt.paint.register`. Usable directly in `smelt.ui.layout.leaf(handle, opts)` (it stands in for a Win in layout leaves).",
+        doc: "Opaque handle returned by `smelt.paint.new`. Usable directly in `smelt.ui.leaf(handle, opts)` (it stands in for a Win in layout leaves).",
         fields: smelt_core::class_methods! {
             "remove" => fn() -> bool, "Drop the paint callback. Returns `true` if it was still registered. Subsequent paints of this id no-op.",
             "rect" => fn() -> mlua::Value, "Return the paint leaf's current screen rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.",
@@ -250,8 +250,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     let s = shared.clone();
     m.fn_(
-        "register",
-        "Register `func(slice, ctx)` as a paint leaf and return its `Paint` handle. Use the handle anywhere a window id is accepted in the layout / overlay APIs; the callback runs each frame the leaf is visible, in its layer order, so the slice already holds what was painted below it. See `smelt.paint.Ctx` for what `ctx` holds.",
+        "new",
+        "Create a paint leaf that runs `func(slice, ctx)` and return its `Paint` handle. Use the handle anywhere a window id is accepted in the layout / overlay APIs; the callback runs each frame the leaf is visible, in its layer order, so the slice already holds what was painted below it. See `smelt.paint.Ctx` for what `ctx` holds.",
         &["func", "opts"],
         move |lua, (func, opts): (LuaCallback<(LuaPaintSlice, crate::lua::paint::PaintCtx), ()>, Option<LuaPaintOpts>)| -> LuaResult<LuaPaintReg> {
             let opts = opts.unwrap_or_default();

@@ -8,24 +8,24 @@ local function offer_context_recovery()
 	local guard = smelt.guard("session")
 	smelt.spawn(function()
 		local ok, picked = pcall(function()
-			local explanation = smelt.dialog.markdown(
-				"This model cannot compact the current history.\n\n"
-				.. "Archive and continue saves the full history locally and starts a fresh session "
-				.. "on the selected model. The old session stays available."
-			)
+			local explanation = smelt.dialog.text({
+				markdown = "This model cannot compact the current history.\n\n"
+					.. "Archive and continue saves the full history locally and starts a fresh session "
+					.. "on the selected model. The old session stays available.",
+			})
 			local choices = smelt.dialog.menu({
 				"Keep session",
 				"Retry compaction",
 				"Archive and continue",
 			})
-			return smelt.dialog.open({
+			return smelt.dialog.new({
 				title = "context limit",
 				blocks_agent = true,
-				focus = choices,
+				focus = choices:win(),
 				on_close = function() recovery_open = false end,
-				panels = { { leaf = explanation, height = "fit" } },
-				bottom_panels = { { leaf = choices, height = "fit" } },
-			})
+				panels = { { explanation, height = "fit" } },
+				bottom_panels = { { choices:win(), height = "fit" } },
+			}):wait()
 		end)
 		recovery_open = false
 		if not ok or not guard:alive() or not picked then return end

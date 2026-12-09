@@ -31,18 +31,14 @@ smelt.cmd.register("messages", function()
     local entries = smelt.messages.list()
     local body_lines = format_lines(entries)
 
-    local body_buf = smelt.buf.new({ readonly = true })
-    body_buf:lines(body_lines)
-    local body_leaf = smelt.dialog.content({ buf = body_buf, interactive = true })
-
-    smelt.dialog.open({
+    smelt.dialog.new({
       title      = string.format("messages (%d)", #entries),
       max_height = "50%",
-      panels     = { { leaf = body_leaf } },
+      panels     = { { smelt.dialog.text({ lines = body_lines, interactive = true }) } },
       scope      = "messages",
       actions    = {
-        clear = function(ctx) smelt.messages.clear(); ctx.close() end,
+        clear = function(dialog) smelt.messages.clear(); dialog:close() end,
       },
-    })
+    }):wait()
   end)
 end, { desc = "show recorded messages (errors, warnings)" })

@@ -11,14 +11,6 @@ description: "Discovery tips shown in the prompt bar and banner. Lua API referen
 
 Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`; `smelt.settings.show_tips = false` hides all tips. UiHost-only.
 
-## `smelt.tips.enabled`
-
-```lua
-fun(): boolean
-```
-
-Whether tips are shown (`smelt.settings.show_tips`).
-
 ## `smelt.tips.list`
 
 ```lua
@@ -32,11 +24,12 @@ The registered prompt tips, in registration order.
 ## `smelt.tips.register`
 
 ```lua
-fun(tip: smelt.tips.Tip): smelt.tips.Tip
+fun(tip: smelt.tips.Tip): smelt.Reg
 ```
 
-Types: [`smelt.tips.Tip`](types.md#smelttipstip)
+Types: [`smelt.tips.Tip`](types.md#smelttipstip), [`smelt.Reg`](types.md#smeltreg)
 
-Register a prompt tip, or replace the tip with the same `id`. Returns the
-tip as stored. Raises when `id` or `text` is not a non-empty string.
+Register a prompt tip, or replace the tip with the same `id`. Returns a
+`Reg` whose `:remove()` drops the tip unless a later registration replaced
+it. Raises when `id` or `text` is not a non-empty string.
 

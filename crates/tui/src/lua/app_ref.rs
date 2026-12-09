@@ -191,19 +191,18 @@ impl ConversationLuaHost<'_> {
             .replace(smelt_buffer::attachment::ATTACHMENT_MARKER, "")
     }
 
-    pub(crate) fn prompt_cursor(&mut self, position: Option<i64>) -> i64 {
-        match position {
-            Some(position) => {
-                let requested = position.max(0) as usize;
-                let context = crate::input::prompt_ctx_mut(&mut self.app.ui);
-                let snapped = smelt_buffer::text::snap_grapheme(context.buf.source(), requested);
-                context.win.set_cpos(snapped);
-                context.win.clear_selection_anchor();
-                context.win.clamp_anchors_to_source(context.buf.source());
-                snapped as i64
-            }
-            None => self.app.prompt_win().cpos() as i64,
-        }
+    pub(crate) fn prompt_cursor(&self) -> i64 {
+        self.app.prompt_win().cpos() as i64
+    }
+
+    pub(crate) fn set_prompt_cursor(&mut self, position: i64) -> i64 {
+        let requested = position.max(0) as usize;
+        let context = crate::input::prompt_ctx_mut(&mut self.app.ui);
+        let snapped = smelt_buffer::text::snap_grapheme(context.buf.source(), requested);
+        context.win.set_cpos(snapped);
+        context.win.clear_selection_anchor();
+        context.win.clamp_anchors_to_source(context.buf.source());
+        snapped as i64
     }
 
     pub(crate) fn replace_prompt_range(&mut self, start: i64, end: i64, text: &str) -> i64 {
@@ -226,10 +225,6 @@ impl ConversationLuaHost<'_> {
         };
         let _ = self.app.queue_prompt_text_changed_if_dirty();
         cursor as i64
-    }
-
-    pub(crate) fn queued_prompt_texts(&self) -> Vec<String> {
-        self.app.prompt.queued_texts()
     }
 
     pub(crate) fn queued_prompt_rows(&self) -> Vec<(String, &'static str)> {
@@ -377,13 +372,6 @@ impl ConversationLuaHost<'_> {
         self.app.transcript_visible_rows(start, count)
     }
 
-    pub(crate) fn loaded_transcript_block_at_row(
-        &mut self,
-        row: crate::smelt_edit::RowIndex,
-    ) -> Option<crate::app::transcript::TranscriptBlockSnapshot> {
-        self.app.loaded_transcript_block_at_row(row)
-    }
-
     pub(crate) fn transcript_top_inset(&self) -> crate::smelt_edit::RowIndex {
         self.app.transcript_top_inset()
     }
@@ -416,13 +404,6 @@ impl ConversationLuaHost<'_> {
         self.app.transcript_output_at_row(row)
     }
 
-    pub(crate) fn transcript_node_at_row(
-        &mut self,
-        row: crate::smelt_edit::RowIndex,
-    ) -> Option<smelt_view::transcript_buf::TranscriptNodeRow> {
-        self.app.transcript_node_at_row(row)
-    }
-
     pub(crate) fn fold_transcript_node_at_row(
         &mut self,
         row: crate::smelt_edit::RowIndex,
@@ -431,14 +412,6 @@ impl ConversationLuaHost<'_> {
     ) -> bool {
         self.app
             .fold_transcript_node_at_row(row, action, activation)
-    }
-
-    pub(crate) fn fold_transcript_node(
-        &mut self,
-        id: smelt_view::transcript_scene::RenderNodeId,
-        action: smelt_view::transcript_buf::FoldAction,
-    ) -> bool {
-        self.app.fold_transcript_node(id, action)
     }
 
     pub(crate) fn fold_all_transcript_nodes(
@@ -887,7 +860,7 @@ impl UiLuaHost<'_> {
         previous: Option<&crate::lua::api::overlay_layout::LayoutNode>,
     ) -> Result<(), String> {
         use crate::lua::api::overlay_layout::LayoutNode;
-        let (_, tree) = crate::lua::ui_ops::build_layout_tree(self.app, node, &mut Vec::new())?;
+        let tree = crate::lua::ui_ops::build_layout_tree(self.app, node, &mut Vec::new())?;
         let replaced: std::collections::HashSet<_> = previous
             .into_iter()
             .flat_map(LayoutNode::nodes)
@@ -906,7 +879,7 @@ impl UiLuaHost<'_> {
         node: &crate::lua::api::overlay_layout::LayoutNode,
         cap: (u16, u16),
     ) -> Result<(u16, u16), String> {
-        let (_, tree) = crate::lua::ui_ops::build_layout_tree(self.app, node, &mut Vec::new())?;
+        let tree = crate::lua::ui_ops::build_layout_tree(self.app, node, &mut Vec::new())?;
         Ok(self.app.ui.measure_layout(&tree, cap))
     }
 
@@ -1069,26 +1042,19 @@ impl UiLuaHost<'_> {
         removed
     }
 
+    /// Set `window`'s placeholder text and key policy, or clear it with `None`.
     pub(crate) fn set_placeholder(
         &mut self,
         window: crate::smelt_edit::WinId,
-        text: String,
-        options: crate::app::PlaceholderOpts,
+        placeholder: Option<(String, crate::app::PlaceholderOpts)>,
     ) {
-        if text.is_empty() {
-            self.app.clear_placeholder(window);
-        } else {
-            self.app.set_placeholder(window, text);
-            self.app.set_placeholder_options(window, options);
+        match placeholder {
+            Some((text, options)) => {
+                self.app.set_placeholder(window, text);
+                self.app.set_placeholder_options(window, options);
+            }
+            None => self.app.clear_placeholder(window),
         }
-    }
-
-    pub(crate) fn clear_placeholder(&mut self, window: crate::smelt_edit::WinId) {
-        self.app.clear_placeholder(window);
-    }
-
-    pub(crate) fn placeholder_text(&mut self, window: crate::smelt_edit::WinId) -> Option<String> {
-        self.app.placeholder_text(window)
     }
 
     pub(crate) fn register_window_event(

@@ -409,7 +409,7 @@ fn candidate_layout_registration_does_not_invoke_committed_composer() {
 
     assert!(app.run_lua(&format!(
         r#"
-        smelt.ui.layout.set(function()
+        smelt.ui.set_layout(function()
           error({marker:?})
         end)
         "#
@@ -442,7 +442,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
         r#"
         smelt.settings.autoupgrade = "off"
         local buffer = smelt.buf.new({ name = "phase3.transaction.buffer" })
-        buffer:source("committed")
+        buffer:set_source("committed")
         smelt.cmd.register("committed_command", function()
             _G.__committed_command_ran = true
             _G.__committed_buffer_source = buffer:source()
@@ -463,7 +463,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
         r#"
         smelt.settings.autoupgrade = "off"
         local buffer = smelt.buf.new({ name = "phase3.transaction.buffer" })
-        buffer:source("discarded")
+        buffer:set_source("discarded")
         smelt.settings.show_slug = false
         smelt.signal.new("phase3_candidate_only", 1)
         smelt.signal.on("phase3_candidate_only", function() end)
@@ -1351,14 +1351,14 @@ fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
         &init,
         r#"
         local buf = smelt.buf.new({ name = "w.buf", editable = true, undo = 5 })
-        buf:lines({ "a", "b", "c", "d", "e" })
-        buf:readonly(true)
+        buf:set_lines({ "a", "b", "c", "d", "e" })
+        buf:set_readonly(true)
         smelt.buf.new({ name = "md.buf", mode = "markdown" })
         _G.w = smelt.win.new(buf, {
             name = "w.win", wrap = false, hide_cursor = true, vim_enabled = true, prefix = "> ",
             pad_left = 2, gutter = "none", style = { fg = 1 }, focus_on_click = smelt.prompt.win,
         })
-        _G.w:row_highlights({ { start = 1, hl_group = "Visual" } })
+        _G.w:set_row_highlights({ { first = 2, style = "Visual" } })
         "#,
     )
     .unwrap();
@@ -1375,7 +1375,7 @@ fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
         assert!(!window.wrap() && window.config().hide_cursor && window.vim_enabled());
         assert!(window.config().prefix.is_some());
     }
-    app.run_lua_result("w:cursor(3)").unwrap();
+    app.run_lua_result("w:set_cursor(4)").unwrap();
     assert_eq!(app.ui_probe().win(win).unwrap().cursor_row(), 3);
 
     std::fs::write(
@@ -1426,7 +1426,7 @@ fn reload_lua_refreshes_overlay_title_from_disk() {
                         title = "{title}",
                         anchor = "screen_at", corner = "nw",
                         row = 0, col = 0, width = 40, height = 10,
-                        layout = smelt.ui.layout.leaf(win),
+                        layout = smelt.ui.leaf(win),
                     }})
                 end
                 state.open = true
@@ -1567,13 +1567,13 @@ fn reload_replaces_anonymous_lua_resources_and_keeps_named() {
             name = "mix",
             anchor = "screen_at", corner = "nw",
             row = 0, col = 0, width = 30, height = 8,
-            layout = smelt.ui.layout.leaf(named),
+            layout = smelt.ui.leaf(named),
         })
         local anonymous = smelt.win.new(smelt.buf.new(), {})
         smelt.overlay.new({
             anchor = "screen_at", corner = "se",
             row = 0, col = 0, width = 20, height = 5,
-            layout = smelt.ui.layout.leaf(anonymous),
+            layout = smelt.ui.leaf(anonymous),
         })
         smelt.win.new(smelt.buf.new(), {})
         "#,
@@ -1651,9 +1651,9 @@ fn reload_lua_retires_named_resources_not_declared_by_the_candidate() {
             col = 0,
             width = 20,
             height = 5,
-            layout = smelt.ui.layout.leaf(window),
+            layout = smelt.ui.leaf(window),
         })
-        smelt.paint.register(function() end, { name = "retired.paint" })
+        smelt.paint.new(function() end, { name = "retired.paint" })
         "#,
     )
     .unwrap();
@@ -1691,8 +1691,8 @@ fn reload_lua_preserves_named_paint_slot() {
             local function painter(_slice, _ctx) end
             -- Only the paint registered with a name keeps its id; the
             -- unnamed one is new in each generation.
-            smelt.paint.register(painter, { name = "probe.named" })
-            smelt.paint.register(painter)
+            smelt.paint.new(painter, { name = "probe.named" })
+            smelt.paint.new(painter)
             "#,
     )
     .unwrap();
@@ -1839,7 +1839,7 @@ fn reload_clears_every_lua_surface() {
                 name = "seed.ov",
                 anchor = "screen_at", corner = "nw",
                 row = 0, col = 0, width = 30, height = 8,
-                layout = smelt.ui.layout.leaf(w1),
+                layout = smelt.ui.leaf(w1),
             })
             -- Anonymous overlay: closes with its generation.
             local b2 = smelt.buf.new()
@@ -1847,7 +1847,7 @@ fn reload_clears_every_lua_surface() {
             smelt.overlay.new({
                 anchor = "screen_at", corner = "se",
                 row = 0, col = 0, width = 20, height = 5,
-                layout = smelt.ui.layout.leaf(w2),
+                layout = smelt.ui.leaf(w2),
             })
             "#,
     )
@@ -2100,12 +2100,12 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
         r#"
             smelt.cmd.register("open_modal", function()
                 smelt.spawn(function()
-                    local leaf = smelt.dialog.content({ text = "hello" })
-                    smelt.dialog.open({
+                    local leaf = smelt.dialog.text({ text = "hello" })
+                    smelt.dialog.new({
                         title = "test",
                         max_height = "50%",
-                        panels = { { leaf = leaf } },
-                    })
+                        panels = { { leaf } },
+                    }):wait()
                 end)
             end)
             "#,
@@ -2190,7 +2190,7 @@ fn reload_lua_preserves_user_size_override() {
                     anchor = "screen_at", corner = "nw",
                     row = 0, col = 0, width = 30, height = 10,
                     resizable = true,
-                    layout = smelt.ui.layout.leaf(w),
+                    layout = smelt.ui.leaf(w),
                 })
             end
             state.open = true
@@ -2906,7 +2906,7 @@ fn toasts_raised_across_a_reload_leave_the_new_generation_windows_alone() {
             name = "fresh",
             anchor = "screen_at", corner = "nw",
             row = 0, col = 0, width = 20, height = 3,
-            layout = smelt.ui.layout.leaf(win),
+            layout = smelt.ui.leaf(win),
         })
         "#,
     )
@@ -2949,7 +2949,7 @@ fn a_loading_generation_releases_callbacks_of_the_overlays_it_closes() {
         smelt.overlay.new({
             anchor = "screen_at", corner = "nw",
             row = 0, col = 0, width = 10, height = 3,
-            layout = smelt.ui.layout.leaf(win),
+            layout = smelt.ui.leaf(win),
         }):close()
         "#,
     )
@@ -2977,10 +2977,10 @@ fn named_windows_in_anonymous_overlay_and_decoration_survive_reload_with_keymaps
         smelt.overlay.new({
             anchor = "screen_at", corner = "nw",
             row = 0, col = 0, width = 20, height = 3,
-            layout = smelt.ui.layout.leaf(_G.floating),
+            layout = smelt.ui.leaf(_G.floating),
         })
         _G.decorating = counting("decorating.win")
-        smelt.transcript.win:decorate({ layout = smelt.ui.layout.leaf(_G.decorating) })
+        smelt.transcript.win:decorate({ layout = smelt.ui.leaf(_G.decorating) })
         "#,
     )
     .unwrap();

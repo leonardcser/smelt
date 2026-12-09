@@ -72,7 +72,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "dialog",
-        "Root-docked modal dialog primitives. UiHost-only.",
+        "Root-docked modal dialogs. A dialog replaces the complete composer block while preserving transcript context and the statusline. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes and returns a `smelt.dialog.Dialog`; `dialog:wait()` yields for its result. `smelt.dialog.text` and `smelt.dialog.menu` build the common panel windows. UiHost-only.",
         Tier::UiHost,
     )?;
     module.private_fn(

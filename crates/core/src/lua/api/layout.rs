@@ -3,11 +3,12 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use mlua::prelude::*;
+use protocol::SpanStyle;
 use smelt_transcript::content::block_layout::{
     BlockLayout, CapKeep, CapMarker, CapSpec, CodeSpec, Constraint, ContentDiffSpec,
     ContentRenderSpec, ContentSpec, DiffSpec, FileViewSpec, GutterSpec, HboxItem, ImageSpec,
     LineSpec, LuaLeaf, MarkdownSpec, PanelSpec, RefreshSpec, RowPrefixSpec, RunsSpec,
-    SeparatorSpec, StyleSpec, TextSpec,
+    SeparatorSpec, TextSpec,
 };
 
 pub struct LuaBlockLayout(pub BlockLayout);
@@ -90,20 +91,21 @@ fn collect_hbox_items(items: mlua::Table) -> LuaResult<Vec<HboxItem>> {
     Ok(out)
 }
 
-fn style_spec_from_opts(opts: Option<&mlua::Table>) -> LuaResult<StyleSpec> {
+/// Check `opts` keys and read its `style` field as a `smelt.Style`.
+fn opts_style(opts: Option<&mlua::Table>, keys: &[&str], name: &str) -> LuaResult<SpanStyle> {
     let Some(opts) = opts else {
-        return Ok(StyleSpec::default());
+        return Ok(SpanStyle::default());
     };
-    Ok(StyleSpec {
-        hl_group: opts
-            .get::<Option<String>>("hl_group")?
-            .or(opts.get::<Option<String>>("hl")?),
-        fg: opts.get::<Option<String>>("fg")?,
-        bg: opts.get::<Option<String>>("bg")?,
-        dim: opts.get::<Option<bool>>("dim")?.unwrap_or(false),
-        bold: opts.get::<Option<bool>>("bold")?.unwrap_or(false),
-        italic: opts.get::<Option<bool>>("italic")?.unwrap_or(false),
-    })
+    let label = format!("smelt.layout.{name}");
+    crate::lua::options::validate_keys(opts, keys, &label)?;
+    crate::lua::span_style_from_lua(opts.get("style")?, &label)
+}
+
+fn opt<T: FromLua>(opts: Option<&mlua::Table>, key: &str) -> LuaResult<Option<T>> {
+    match opts {
+        Some(opts) => opts.get::<Option<T>>(key),
+        None => Ok(None),
+    }
 }
 
 fn cap_edge_marker(value: Option<&str>) -> LuaResult<Option<CapMarker>> {
@@ -148,84 +150,55 @@ pub(super) fn register(
     )?;
     m.fn_(
         "text",
-        "Plain text layout leaf. `opts.hl_group` / `opts.hl` may name a theme group; without it, text renders dimmed. `opts.ansi = true` enables ANSI parsing. Wrapping is computed by the transcript at the current width.",
+        "Plain text layout leaf. `opts.style` is a `smelt.Style`; without it, text renders dimmed. `opts.ansi = true` enables ANSI parsing. Wrapping is computed by the transcript at the current width.",
         &["content", "opts"],
         |_, (content, opts): (String, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
-            let hl_group = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("hl_group").ok().flatten())
-                .or_else(|| opts.as_ref().and_then(|t| t.get::<Option<String>>("hl").ok().flatten()));
-            let ansi = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<bool>>("ansi").ok().flatten())
-                .unwrap_or(false);
+            let style = opts_style(opts.as_ref(), &["style", "ansi"], "text")?;
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Text(TextSpec {
                 content,
-                hl_group,
-                ansi,
+                style,
+                ansi: opt(opts.as_ref(), "ansi")?.unwrap_or(false),
             }))))
         },
     )?;
     m.fn_(
         "content",
-        "Opaque transcript content leaf. `content_id` comes from renderer metadata and is resolved by Rust without exposing the complete payload to Lua. `opts.format` is `text` (default), `markdown`, `code`, or `file`; text accepts `hl_group` / `hl` and `ansi`, Markdown accepts `dim`, `italic`, and `inline`, code accepts `lang`, and file accepts `path` plus an optional `lang` override.",
+        "Opaque transcript content leaf. `content_id` comes from renderer metadata and is resolved by Rust without exposing the complete payload to Lua. `opts.format` is `text` (default), `markdown`, `code`, or `file`; text accepts `style` (a `smelt.Style`; dimmed without it) and `ansi`, Markdown accepts `dim`, `italic`, and `inline`, code accepts `lang`, and file accepts `path` plus an optional `lang` override.",
         &["content_id", "opts"],
         |_, (content_id, opts): (u64, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
-            let format = opts
-                .as_ref()
-                .and_then(|table| table.get::<Option<String>>("format").ok().flatten())
-                .unwrap_or_else(|| "text".to_string());
-            let render = match format.as_str() {
-                "text" => {
-                    let hl_group = opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<String>>("hl_group").ok().flatten())
-                        .or_else(|| {
-                            opts.as_ref()
-                                .and_then(|table| table.get::<Option<String>>("hl").ok().flatten())
-                        });
-                    let ansi = opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<bool>>("ansi").ok().flatten())
-                        .unwrap_or(false);
-                    ContentRenderSpec::Text { hl_group, ansi }
-                }
-                "markdown" => ContentRenderSpec::Markdown {
-                    dim: opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<bool>>("dim").ok().flatten())
-                        .unwrap_or(false),
-                    italic: opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<bool>>("italic").ok().flatten())
-                        .unwrap_or(false),
-                    inline: opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<bool>>("inline").ok().flatten())
-                        .unwrap_or(false),
-                },
-                "code" => ContentRenderSpec::Code {
-                    lang: opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<String>>("lang").ok().flatten())
-                        .unwrap_or_default(),
-                    cache: Default::default(),
-                },
-                "file" => ContentRenderSpec::File {
-                    path: opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<String>>("path").ok().flatten())
-                        .unwrap_or_default(),
-                    lang: opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<String>>("lang").ok().flatten()),
-                    cache: Default::default(),
-                },
+            let opts = opts.as_ref();
+            let format = opt::<String>(opts, "format")?.unwrap_or_else(|| "text".to_string());
+            let keys: &[&str] = match format.as_str() {
+                "text" => &["format", "style", "ansi"],
+                "markdown" => &["format", "dim", "italic", "inline"],
+                "code" => &["format", "lang"],
+                "file" => &["format", "path", "lang"],
                 _ => {
                     return Err(mlua::Error::external(
                         "smelt.layout.content: opts.format must be text, markdown, code, or file",
                     ));
                 }
+            };
+            let style = opts_style(opts, keys, "content")?;
+            let render = match format.as_str() {
+                "text" => ContentRenderSpec::Text {
+                    style,
+                    ansi: opt(opts, "ansi")?.unwrap_or(false),
+                },
+                "markdown" => ContentRenderSpec::Markdown {
+                    dim: opt(opts, "dim")?.unwrap_or(false),
+                    italic: opt(opts, "italic")?.unwrap_or(false),
+                    inline: opt(opts, "inline")?.unwrap_or(false),
+                },
+                "code" => ContentRenderSpec::Code {
+                    lang: opt(opts, "lang")?.unwrap_or_default(),
+                    cache: Default::default(),
+                },
+                _ => ContentRenderSpec::File {
+                    path: opt(opts, "path")?.unwrap_or_default(),
+                    lang: opt(opts, "lang")?,
+                    cache: Default::default(),
+                },
             };
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Content(
                 ContentSpec {
@@ -277,37 +250,27 @@ pub(super) fn register(
     )?;
     m.fn_(
         "runs",
-        "Styled inline text layout leaf. `lines` is a string or styled-lines table (`{ { { text=..., syntax?, hl?, fg?, bg?, dim?, bold?, italic?, selectable?, title_suffix? }, ... }, ... }`). `opts.hl_group` / `opts.hl` supplies a default theme group for spans without `hl`; `opts.continuation_indent` indents soft-wrapped continuation rows by display columns.",
+        "Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns.",
         &["lines", "opts"],
         |_, (lines, opts): (mlua::Value, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
-            let hl_group = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("hl_group").ok().flatten())
-                .or_else(|| opts.as_ref().and_then(|t| t.get::<Option<String>>("hl").ok().flatten()));
-            let continuation_indent = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<u16>>("continuation_indent").ok().flatten())
-                .unwrap_or(0);
+            let style = opts_style(opts.as_ref(), &["style", "continuation_indent"], "runs")?;
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Runs(RunsSpec {
                 lines: crate::lua::styled_lines_from_lua(lines, "smelt.layout.runs")?,
-                hl_group,
-                continuation_indent,
+                style,
+                continuation_indent: opt(opts.as_ref(), "continuation_indent")?.unwrap_or(0),
                 syntax_highlights: Default::default(),
             }))))
         },
     )?;
     m.fn_(
         "line",
-        "Single styled line layout leaf. `spans` is a string or a one-dimensional span table; unlike `runs`, this does not wrap. A nonempty span table whose spans are all `selectable = false` is decorative: copying skips the row and its newline unless layout composition adds selectable cells or source text.",
+        "Single styled line layout leaf. `spans` is a string or a list of `smelt.Span`; unlike `runs`, this does not wrap. `opts.style` is a `smelt.Style` under every span; span styles stack on top. A nonempty span list whose spans are all `selectable = false` is decorative: copying skips the row and its newline unless layout composition adds selectable cells or source text.",
         &["spans", "opts"],
         |_, (spans, opts): (mlua::Value, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
-            let hl_group = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("hl_group").ok().flatten())
-                .or_else(|| opts.as_ref().and_then(|t| t.get::<Option<String>>("hl").ok().flatten()));
+            let style = opts_style(opts.as_ref(), &["style"], "line")?;
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Line(LineSpec {
                 spans: crate::lua::styled_line_from_lua(spans, "smelt.layout.line")?,
-                hl_group,
+                style,
                 syntax_highlights: Default::default(),
             }))))
         },
@@ -317,23 +280,19 @@ pub(super) fn register(
         "Markdown layout leaf. `opts.dim` dims all spans; `opts.italic` italicizes inline-mode spans; `opts.inline = true` preserves line-by-line inline markdown without block parsing.",
         &["content", "opts"],
         |_, (content, opts): (String, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
-            let dim = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<bool>>("dim").ok().flatten())
-                .unwrap_or(false);
-            let italic = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<bool>>("italic").ok().flatten())
-                .unwrap_or(false);
-            let inline = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<bool>>("inline").ok().flatten())
-                .unwrap_or(false);
+            let opts = opts.as_ref();
+            if let Some(opts) = opts {
+                crate::lua::options::validate_keys(
+                    opts,
+                    &["dim", "italic", "inline"],
+                    "smelt.layout.markdown",
+                )?;
+            }
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Markdown(MarkdownSpec {
                 content,
-                dim,
-                italic,
-                inline,
+                dim: opt(opts, "dim")?.unwrap_or(false),
+                italic: opt(opts, "italic")?.unwrap_or(false),
+                inline: opt(opts, "inline")?.unwrap_or(false),
             }))))
         },
     )?;
@@ -374,60 +333,57 @@ pub(super) fn register(
     )?;
     m.fn_(
         "separator",
-        "Full-width horizontal separator. `opts.label` is centered in the row and accepts the same styled span shape as `smelt.layout.line`; generated line fill is chrome and is not searchable/selectable unless `opts.selectable` is true. `opts.dim` defaults to true.",
+        "Full-width horizontal separator. `opts.label` is centered in the row and is a string or a list of `smelt.Span`; generated line fill is chrome and is not searchable/selectable unless `opts.selectable` is true. `opts.style` is a `smelt.Style` for the fill and the label; it defaults to `{ dim = true }`.",
         &["opts"],
         |_, opts: Option<mlua::Table>| -> LuaResult<LuaBlockLayout> {
-            let label = match opts.as_ref() {
-                Some(opts) => opts.get::<mlua::Value>("label")?,
-                None => mlua::Value::Nil,
+            let opts = opts.as_ref();
+            let has_style = opts.is_some_and(|t| t.contains_key("style").unwrap_or(false));
+            let style = opts_style(opts, &["label", "style", "selectable"], "separator")?;
+            let style = if has_style {
+                style
+            } else {
+                SpanStyle {
+                    dim: true,
+                    ..SpanStyle::default()
+                }
             };
-            let dim = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<bool>>("dim").ok().flatten())
-                .unwrap_or(true);
-            let selectable = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<bool>>("selectable").ok().flatten())
-                .unwrap_or(false);
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Separator(
                 SeparatorSpec {
-                    label: crate::lua::styled_line_from_lua(label, "smelt.layout.separator")?,
-                    dim,
-                    selectable,
+                    label: crate::lua::styled_line_from_lua(
+                        opt(opts, "label")?.unwrap_or(mlua::Value::Nil),
+                        "smelt.layout.separator",
+                    )?,
+                    style,
+                    selectable: opt(opts, "selectable")?.unwrap_or(false),
                 },
             ))))
         },
     )?;
     m.fn_(
         "panel",
-        "Render `child` inside a full-width background panel. `opts.hl_group` / `opts.hl` names the panel highlight group; `opts.padding` defaults to 1 cell/row.",
+        "Render `child` inside a full-width background panel. `opts.style` is a `smelt.Style` for the panel; the fill takes the background of `style.bg`, else of `style.hl_group`, else of `Normal`. `opts.padding` defaults to 1 cell/row.",
         &["child", "opts"],
         |_, (child, opts): (mlua::Value, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
             let child = layout_from_value(child, "panel")?;
-            let hl_group = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("hl_group").ok().flatten())
-                .or_else(|| opts.as_ref().and_then(|t| t.get::<Option<String>>("hl").ok().flatten()))
-                .unwrap_or_else(|| "Normal".to_string());
-            let padding = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<u16>>("padding").ok().flatten())
-                .unwrap_or(1);
+            let style = opts_style(opts.as_ref(), &["style", "padding"], "panel")?;
             Ok(LuaBlockLayout(BlockLayout::Panel {
                 child: Box::new(child),
-                spec: PanelSpec { hl_group, padding },
+                spec: PanelSpec {
+                    style,
+                    padding: opt(opts.as_ref(), "padding")?.unwrap_or(1),
+                },
             }))
         },
     )?;
     m.fn_(
         "style",
-        "Apply inherited style to a child layout. `opts.hl_group` / `opts.hl` names a theme group; `opts.fg` / `opts.bg` name theme colors; `opts.dim`, `opts.bold`, and `opts.italic` set text attributes. Child spans may override inherited fields.",
-        &["child", "opts"],
-        |_, (child, opts): (mlua::Value, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
+        "Apply an inherited `smelt.Style` to a child layout. Child spans stack their own styles on top.",
+        &["child", "style"],
+        |_, (child, style): (mlua::Value, mlua::Value)| -> LuaResult<LuaBlockLayout> {
             let child = layout_from_value(child, "style")?;
             Ok(LuaBlockLayout(BlockLayout::Style {
                 child: Box::new(child),
-                spec: style_spec_from_opts(opts.as_ref())?,
+                spec: crate::lua::span_style_from_lua(style, "smelt.layout.style")?,
             }))
         },
     )?;

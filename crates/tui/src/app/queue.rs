@@ -326,13 +326,6 @@ impl InputQueues {
             .collect()
     }
 
-    pub(crate) fn display_texts(&self) -> Vec<String> {
-        self.display_rows()
-            .into_iter()
-            .map(|row| row.text)
-            .collect()
-    }
-
     #[cfg(test)]
     pub(crate) fn display_kinds(&self) -> Vec<String> {
         self.display_rows()

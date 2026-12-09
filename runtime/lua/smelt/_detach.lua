@@ -39,8 +39,8 @@ function M.waiting_hint(block)
   local key = M.key_label()
   if not key then return nil end
   return smelt.layout.line({
-    { text = key, hl = "SmeltAccent", selectable = false },
-    { text = " to run in background", dim = true, selectable = false },
+    { text = key, style = "SmeltAccent", selectable = false },
+    { text = " to run in background", style = { dim = true }, selectable = false },
   })
 end
 

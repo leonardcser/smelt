@@ -36,8 +36,10 @@ Register a slash command `name` whose `handler` is invoked when the user runs it
 ## `smelt.cmd.register_picker`
 
 ```lua
-fun(name: string, opts: table?): nil
+fun(name: string, opts: table?): smelt.Reg
 ```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Everywhere, including headless mode.
 
@@ -47,8 +49,8 @@ one. `opts` accepts `desc`, `args`, `args_fn`, `items` (an array or producer fun
 `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
 `on_enter`, `on_dismiss`, `stay_open`,
 `busy`, and `startup_ok`. With `stay_open = true`, the item producer is
-re-evaluated after each Enter action. Returns nothing; the command lives
-until `/reload`.
+re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
+unregisters the command.
 
 ## `smelt.cmd.run`
 

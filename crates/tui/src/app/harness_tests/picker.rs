@@ -17,7 +17,7 @@ fn prompt_picker_ctrl_c_dismisses_before_idle_quit() {
             _G.prompt_picker_dismissed = false
             _G.prompt_picker_on_dismiss = 0
             smelt.spawn(function()
-                local result = smelt.picker.open({
+                local result = smelt.picker.new({
                     placement = "prompt_docked",
                     items = {
                         { label = "alpha" },
@@ -26,7 +26,7 @@ fn prompt_picker_ctrl_c_dismisses_before_idle_quit() {
                     on_dismiss = function()
                         _G.prompt_picker_on_dismiss = _G.prompt_picker_on_dismiss + 1
                     end,
-                })
+                }):wait()
                 _G.prompt_picker_dismissed = result == nil
             end)
         "#,
@@ -63,7 +63,7 @@ fn prompt_picker_esc_fires_on_dismiss() {
             _G.prompt_picker_esc_dismissed = false
             _G.prompt_picker_esc_on_dismiss = 0
             smelt.spawn(function()
-                local result = smelt.picker.open({
+                local result = smelt.picker.new({
                     placement = "prompt_docked",
                     items = {
                         { label = "alpha" },
@@ -72,7 +72,7 @@ fn prompt_picker_esc_fires_on_dismiss() {
                     on_dismiss = function()
                         _G.prompt_picker_esc_on_dismiss = _G.prompt_picker_esc_on_dismiss + 1
                     end,
-                })
+                }):wait()
                 _G.prompt_picker_esc_dismissed = result == nil
             end)
         "#,
@@ -120,7 +120,7 @@ fn floating_picker_ctrl_c_dismisses_before_idle_quit() {
             _G.floating_picker_dismissed = false
             _G.floating_picker_on_dismiss = 0
             smelt.spawn(function()
-                local result = smelt.picker.open({
+                local result = smelt.picker.new({
                     items = {
                         { label = "alpha" },
                         { label = "beta" },
@@ -129,7 +129,7 @@ fn floating_picker_ctrl_c_dismisses_before_idle_quit() {
                     on_dismiss = function()
                         _G.floating_picker_on_dismiss = _G.floating_picker_on_dismiss + 1
                     end,
-                })
+                }):wait()
                 _G.floating_picker_dismissed = result == nil
             end)
         "#,
@@ -166,13 +166,13 @@ fn floating_picker_accepts_original_string_item_and_reports_selection() {
             _G.floating_picker_selected = {}
             _G.floating_picker_result = nil
             smelt.spawn(function()
-                _G.floating_picker_result = smelt.picker.open({
+                _G.floating_picker_result = smelt.picker.new({
                     items = { "alpha", "beta" },
                     placement = "center",
                     on_select = function(item)
                         table.insert(_G.floating_picker_selected, item)
                     end,
-                })
+                }):wait()
             end)
         "#,
     ));
@@ -543,7 +543,7 @@ fn prompt_picker_custom_rank_uses_returned_indices() {
             local first = { label = 'first', payload = { value = 1 } }
             local second = { label = 'second', payload = { value = 2 } }
             smelt.spawn(function()
-                local result = smelt.picker.open({
+                local result = smelt.picker.new({
                     placement = 'prompt_docked', items = { first, second },
                     rank = function(items, query)
                         assert(items[1] == first and items[2] == second)
@@ -551,7 +551,7 @@ fn prompt_picker_custom_rank_uses_returned_indices() {
                         return query == '' and { 1, 2 } or { 2, false, 0, 99 }
                     end,
                     render = function(item) return 'custom ' .. item.payload.value end,
-                })
+                }):wait()
                 assert(result.item == second and result.index == 2)
                 rank_accepted = true
             end)

@@ -62,7 +62,7 @@ smelt.cmd.register("btw", function(args)
     local function render_waiting()
       if not waiting then return end
       waiting_frame = waiting_frame % #WAITING_FRAMES + 1
-      buf:styled({ {
+      buf:set_lines({ {
         { text = WAITING_FRAMES[waiting_frame], style = { dim = true, italic = true } },
       } })
     end
@@ -85,7 +85,11 @@ smelt.cmd.register("btw", function(args)
 
     local function show_error(kind, message)
       stream:reset()
-      smelt.render.text(buf, "error (" .. kind .. "): " .. message, { hl_group = "ErrorMsg" })
+      local lines = {}
+      for line in ("error (" .. kind .. "): " .. message .. "\n"):gmatch("([^\n]*)\n") do
+        lines[#lines + 1] = { { text = line, style = "ErrorMsg" } }
+      end
+      buf:set_lines(lines)
     end
 
     local prompt = build_question(question)
@@ -143,19 +147,19 @@ smelt.cmd.register("btw", function(args)
 
     send(nil, false)
 
-    local leaf = smelt.dialog.content({ buf = buf, interactive = true, wrap = false })
+    local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
 
-    smelt.dialog.open({
+    smelt.dialog.new({
       title      = question,
       min_height = "50%",
       max_height = "70%",
-      panels     = { { leaf = leaf, height = "fill" } },
+      panels     = { { leaf, height = "fill" } },
       on_close   = function()
         closed = true
         stop_waiting()
         stream:reset()
       end,
       scope = "dialog.view",
-    })
+    }):wait()
   end)
 end, { desc = "ask a side question", args = { "<question>" } })

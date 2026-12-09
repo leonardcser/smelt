@@ -32,9 +32,9 @@ end
 
 local function detail(info)
   return smelt.layout.runs({
-    { { text = "branch", dim = true }, { text = "  " }, { text = info.branch or "" } },
-    { { text = "base", dim = true }, { text = "    " }, { text = info.base or "" } },
-    { { text = "path", dim = true }, { text = "    " }, { text = info.path or "" } },
+    { { text = "branch", style = { dim = true } }, { text = "  " }, { text = info.branch or "" } },
+    { { text = "base", style = { dim = true } }, { text = "    " }, { text = info.base or "" } },
+    { { text = "path", style = { dim = true } }, { text = "    " }, { text = info.path or "" } },
   })
 end
 

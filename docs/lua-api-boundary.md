@@ -32,7 +32,7 @@ such as raw facade bridges, renderer and group registries, and state loading.
 | State and reload-safe work | `smelt.state`, `smelt.reg`, `smelt.timer`, `smelt.signal` | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers |
 | Async I/O and cancellation | `smelt.spawn`, `smelt.task`, `smelt.fs`, `smelt.http`, `smelt.process` | LSP startup, compact requests, and filesystem tools | raw task and process control where documented |
 | Providers, tools, and permissions | `smelt.provider`, `smelt.tools`, `smelt.permissions`, `smelt.engine` hooks | compaction and bundled edit/write/notebook tools | provider middleware and low-level tool registration |
-| Composable terminal UI | `smelt.dialog`, `smelt.input`, `smelt.list`, `smelt.picker`, `smelt.ui.layout`, `smelt.render` | confirm, picker, completer, and inspect UI | `smelt.buf`, `smelt.win`, `smelt.overlay`, `smelt.paint`, and `smelt.confirm.open` |
+| Composable terminal UI | `smelt.dialog`, `smelt.input`, `smelt.list`, `smelt.picker`, `smelt.ui` | confirm, picker, completer, and inspect UI | `smelt.buf`, `smelt.win`, `smelt.overlay`, `smelt.paint`, and `smelt.confirm.open` |
 | Transcript presentation | semantic `smelt.transcript` views, targets, renderer extensions, groups, and tool presentation | default transcript renderer and inspect views | direct buffer/window rendering primitives |
 | Session and user configuration | `smelt.settings`, `smelt.session`, `smelt.model`, `smelt.mode`, `smelt.reasoning` | bundled mode, title, predict, and compact plugins | low-level config/runtime status snapshots |
 

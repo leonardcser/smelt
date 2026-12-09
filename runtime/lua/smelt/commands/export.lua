@@ -119,13 +119,13 @@ smelt.cmd.register("export", function()
   local info = smelt.session.info()
 
   smelt.spawn(function()
-    local options_leaf = smelt.dialog.menu({ "Copy to clipboard", "Write to file" })
+    local options = smelt.dialog.menu({ "Copy to clipboard", "Write to file" })
 
-    local picked = smelt.dialog.open({
+    local picked = smelt.dialog.new({
       title  = "export",
       height = "30%",
-      panels = { { leaf = options_leaf } },
-    })
+      panels = { { options:win() } },
+    }):wait()
 
     if not picked or not picked.index then return end
 

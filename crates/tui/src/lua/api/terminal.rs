@@ -1,7 +1,8 @@
 //! `smelt.terminal` bindings - side-effectful terminal integration.
 
 use mlua::prelude::*;
-use smelt_core::lua::doc::Tier;
+use smelt_core::lua::doc::{record_class, Tier};
+use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use std::sync::Arc;
 
@@ -55,6 +56,40 @@ fn clear_terminal_title(bytes: &[u8]) -> LuaResult<bool> {
     crate::lua::try_with_platform_host(|host| host.clear_terminal_title(bytes))
         .unwrap_or(Ok(false))
         .map_err(mlua::Error::external)
+}
+
+/// Terminal size returned by `smelt.terminal.size()`.
+struct LuaTerminalSize(mlua::Table);
+
+impl LuaType for LuaTerminalSize {
+    fn lua_type() -> String {
+        record_class(LuaClassDecl {
+            name: "smelt.terminal.Size",
+            classification: smelt_core::lua::doc::classification_for_type("smelt.terminal.Size"),
+            doc: "Terminal size in cells.",
+            fields: vec![
+                LuaClassField {
+                    name: "width",
+                    ty: "integer".into(),
+                    optional: false,
+                    doc: "Terminal width in cells.",
+                },
+                LuaClassField {
+                    name: "height",
+                    ty: "integer".into(),
+                    optional: false,
+                    doc: "Terminal height in cells.",
+                },
+            ],
+        });
+        "smelt.terminal.Size".into()
+    }
+}
+
+impl IntoLua for LuaTerminalSize {
+    fn into_lua(self, _: &Lua) -> LuaResult<mlua::Value> {
+        Ok(mlua::Value::Table(self.0))
+    }
 }
 
 fn env_var(name: &str) -> Option<String> {
@@ -177,6 +212,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .unwrap_or(false);
             let seq = osc9_notification_sequence(&message, dcs_passthrough);
             write_terminal_control(seq.as_bytes())
+        },
+    )?;
+
+    m.fn_(
+        "size",
+        "Return the current terminal size as `{ width, height }` in cells. Useful for choosing between compact and wide overlay layouts without relying on any particular window's current rect.",
+        &[],
+        |lua, ()| -> LuaResult<LuaTerminalSize> {
+            let (width, height) = crate::lua::try_with_platform_host(|host| host.ui_size())
+                .unwrap_or_else(|| crossterm::terminal::size().unwrap_or((80, 24)));
+            let out = lua.create_table()?;
+            out.set("width", width)?;
+            out.set("height", height)?;
+            Ok(LuaTerminalSize(out))
         },
     )?;
 

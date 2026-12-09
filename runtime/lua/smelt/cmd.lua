@@ -35,7 +35,7 @@ local function run_picker(opts)
   smelt.prompt.set_text("")
   if opts.stay_open then
     -- The picker owns repeated actions and keeps the cursor on the acted row.
-    smelt.picker.open({
+    smelt.picker.new({
       placement  = "prompt_docked",
       items     = opts.items,
       selected  = selected,
@@ -48,7 +48,7 @@ local function run_picker(opts)
           end
         end
       end,
-    })
+    }):wait()
     safe_dismiss(opts.on_dismiss)
     return
   end
@@ -58,12 +58,12 @@ local function run_picker(opts)
     safe_dismiss(opts.on_dismiss)
     return
   end
-  local r = smelt.picker.open({
+  local r = smelt.picker.new({
     placement = "prompt_docked",
     items     = items,
     selected  = selected,
     on_select = opts.on_select,
-  })
+  }):wait()
   if not r then
     safe_dismiss(opts.on_dismiss)
     return
@@ -82,9 +82,9 @@ end
 -- `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
 -- `on_enter`, `on_dismiss`, `stay_open`,
 -- `busy`, and `startup_ok`. With `stay_open = true`, the item producer is
--- re-evaluated after each Enter action. Returns nothing; the command lives
--- until `/reload`.
----@type fun(name: string, opts: table?): nil
+-- re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
+-- unregisters the command.
+---@type fun(name: string, opts: table?): smelt.Reg
 function smelt.cmd.register_picker(name, opts)
   opts = opts or {}
 
@@ -94,7 +94,7 @@ function smelt.cmd.register_picker(name, opts)
     for i, it in ipairs(opts.items) do args[i] = it.label end
   end
 
-  smelt.cmd.register(name, function(arg)
+  return smelt.cmd.register(name, function(arg)
     if arg and arg ~= "" then
       if opts.apply then opts.apply(arg) end
       return

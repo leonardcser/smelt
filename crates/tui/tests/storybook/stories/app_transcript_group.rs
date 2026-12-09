@@ -61,7 +61,7 @@ app_story!(explore_tool_group_states, |ctx| {
     );
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -125,7 +125,7 @@ app_story!(lsp_tool_group_states, |ctx| {
     );
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -151,7 +151,7 @@ app_story!(web_tool_group_states, |ctx| {
     );
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -203,7 +203,7 @@ app_story!(monitor_event_states, |ctx| {
     ctx.assert_snapshot_named("single");
     ctx.monitor_event("watch log", "tests passed");
     ctx.assert_snapshot_named("collapsed");
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot_named("expanded");
 });
 
@@ -218,6 +218,6 @@ app_story!(background_process_group_states, |ctx| {
     ctx.push_background_process_completed("4212", None, "");
     ctx.assert_snapshot_named("collapsed");
 
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot_named("expanded");
 });

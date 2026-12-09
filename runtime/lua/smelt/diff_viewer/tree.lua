@@ -20,11 +20,11 @@ local M = {}
 -- between sections; the cursor then steps over it, away from the row shown
 -- before.
 function M.cursor_row(v, files)
-  local row = v.sidebar:cursor() or 0
-  local last = files.tree:document():row_count() - 1
-  if not files.tree:node(row) and row > 0 and row < last then
-    row = row + (row >= (files.row or 0) and 1 or -1)
-    v.sidebar:cursor(row)
+  local row = v.sidebar:cursor() or 1
+  local last = files.tree:document():row_count()
+  if not files.tree:node(row) and row > 1 and row < last then
+    row = row + (row >= (files.row or 1) and 1 or -1)
+    v.sidebar:set_cursor(row)
   end
   return row
 end
@@ -43,7 +43,7 @@ end
 function M.show(v, files, index)
   preview.show_file(v, files, index)
   files.row = files.tree:file_row(index, true)
-  v.sidebar:cursor(files.row)
+  if files.row then v.sidebar:set_cursor(files.row) end
 end
 
 -- The sidebar follows the file the preview reads. Folded folders stay folded.
@@ -54,7 +54,7 @@ function M.follow(v, files)
   local row = files.tree:visible_file_row(index)
   if row then
     files.row = row
-    v.sidebar:cursor(row)
+    v.sidebar:set_cursor(row)
   end
 end
 
@@ -71,7 +71,7 @@ function M.toggle(v, files, row)
   local toggled = files.tree:toggle(row)
   if toggled then
     files.row = toggled
-    v.sidebar:cursor(toggled)
+    v.sidebar:set_cursor(toggled)
   end
 end
 
@@ -80,7 +80,7 @@ end
 function M.step(v, files, delta)
   local count = files.diff:file_count()
   if count == 0 then return end
-  local node = v.focus == "files" and files.tree:node(v.sidebar:cursor() or 0)
+  local node = v.focus == "files" and files.tree:node(v.sidebar:cursor() or 1)
   local index
   local commits = node and (node.section == "unpushed" or node.section == "unpulled")
   if node and not node.index and not commits then
@@ -102,7 +102,7 @@ function M.range(v, files)
     return files.file, files.file, files.diff:file(files.file).section
   end
   local selection = v.sidebar:selection()
-  local from = selection and selection.first or (v.sidebar:cursor() or 0)
+  local from = selection and selection.first or (v.sidebar:cursor() or 1)
   local to = selection and selection.last or from
   local first, last
   for row = from, to do

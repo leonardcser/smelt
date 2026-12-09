@@ -2157,7 +2157,7 @@ fn run_tall_write_sample(line_count: usize) -> TallWriteSample {
     let win = app.tui.transcript_win_mut();
     win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
-    assert!(app.run_lua("smelt.transcript.fold_all('close')"));
+    assert!(app.run_lua("smelt.transcript.fold('all', 'close')"));
     app.type_char('G');
     app.render_silent();
 

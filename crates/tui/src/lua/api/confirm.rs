@@ -3,11 +3,9 @@
 //!
 //! The Lua side owns dialog orchestration (mount the root dialog, attach
 //! keymaps, route Submit / Dismiss) and composes the title / summary /
-//! preview buffers itself via `buf:styled`,
-//! `smelt.render.syntax`, and friends. The request payload (tool name /
-//! args / access)
-//! flows through the `confirm_requested` signal, so the dialog reads it
-//! once via `smelt.signal.get("confirm_requested")` instead of polling
+//! preview buffers itself through `smelt.buf`. The request payload (tool
+//! name / args / access) flows through the `confirm_requested` signal, so
+//! the dialog reads it once via `smelt.signal.get("confirm_requested")` instead of polling
 //! Rust by handle. Rust exposes:
 //!
 //! - `__render_preview` - dispatches to the tool's `preview` callback.

@@ -11,25 +11,6 @@ description: "Declarative transcript display grouping. Lua API reference for sme
 
 Declarative transcript display grouping. Register adjacent-run group rules while the host owns deterministic planning and the composed root renderer presents resulting group nodes.
 
-## `smelt.transcript.groups.generation`
-
-```lua
-fun(): integer
-```
-
-Current group-registry generation. Each registration or removal bumps it, and
-grouped plans and layouts rebuild when it changes.
-
-## `smelt.transcript.groups.list`
-
-```lua
-fun(): smelt.transcript.GroupSpec[]
-```
-
-Types: [`smelt.transcript.GroupSpec`](types.md#smelttranscriptgroupspec)
-
-Return group specs in planner order: higher priority first, then registration order.
-
 ## `smelt.transcript.groups.register`
 
 ```lua

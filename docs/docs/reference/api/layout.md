@@ -41,7 +41,7 @@ fun(content_id: integer, opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Opaque transcript content leaf. `content_id` comes from renderer metadata and is resolved by Rust without exposing the complete payload to Lua. `opts.format` is `text` (default), `markdown`, `code`, or `file`; text accepts `hl_group` / `hl` and `ansi`, Markdown accepts `dim`, `italic`, and `inline`, code accepts `lang`, and file accepts `path` plus an optional `lang` override.
+Opaque transcript content leaf. `content_id` comes from renderer metadata and is resolved by Rust without exposing the complete payload to Lua. `opts.format` is `text` (default), `markdown`, `code`, or `file`; text accepts `style` (a `smelt.Style`; dimmed without it) and `ansi`, Markdown accepts `dim`, `italic`, and `inline`, code accepts `lang`, and file accepts `path` plus an optional `lang` override.
 
 ## `smelt.layout.content_diff`
 
@@ -131,7 +131,7 @@ fun(spans: any, opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Single styled line layout leaf. `spans` is a string or a one-dimensional span table; unlike `runs`, this does not wrap. A nonempty span table whose spans are all `selectable = false` is decorative: copying skips the row and its newline unless layout composition adds selectable cells or source text.
+Single styled line layout leaf. `spans` is a string or a list of `smelt.Span`; unlike `runs`, this does not wrap. `opts.style` is a `smelt.Style` under every span; span styles stack on top. A nonempty span list whose spans are all `selectable = false` is decorative: copying skips the row and its newline unless layout composition adds selectable cells or source text.
 
 ## `smelt.layout.markdown`
 
@@ -151,7 +151,7 @@ fun(child: any, opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Render `child` inside a full-width background panel. `opts.hl_group` / `opts.hl` names the panel highlight group; `opts.padding` defaults to 1 cell/row.
+Render `child` inside a full-width background panel. `opts.style` is a `smelt.Style` for the panel; the fill takes the background of `style.bg`, else of `style.hl_group`, else of `Normal`. `opts.padding` defaults to 1 cell/row.
 
 ## `smelt.layout.refresh`
 
@@ -181,7 +181,7 @@ fun(lines: any, opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Styled inline text layout leaf. `lines` is a string or styled-lines table (`{ { { text=..., syntax?, hl?, fg?, bg?, dim?, bold?, italic?, selectable?, title_suffix? }, ... }, ... }`). `opts.hl_group` / `opts.hl` supplies a default theme group for spans without `hl`; `opts.continuation_indent` indents soft-wrapped continuation rows by display columns.
+Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns.
 
 ## `smelt.layout.separator`
 
@@ -191,17 +191,17 @@ fun(opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Full-width horizontal separator. `opts.label` is centered in the row and accepts the same styled span shape as `smelt.layout.line`; generated line fill is chrome and is not searchable/selectable unless `opts.selectable` is true. `opts.dim` defaults to true.
+Full-width horizontal separator. `opts.label` is centered in the row and is a string or a list of `smelt.Span`; generated line fill is chrome and is not searchable/selectable unless `opts.selectable` is true. `opts.style` is a `smelt.Style` for the fill and the label; it defaults to `{ dim = true }`.
 
 ## `smelt.layout.style`
 
 ```lua
-fun(child: any, opts: table?): smelt.layout.Node
+fun(child: any, style: any): smelt.layout.Node
 ```
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Apply inherited style to a child layout. `opts.hl_group` / `opts.hl` names a theme group; `opts.fg` / `opts.bg` name theme colors; `opts.dim`, `opts.bold`, and `opts.italic` set text attributes. Child spans may override inherited fields.
+Apply an inherited `smelt.Style` to a child layout. Child spans stack their own styles on top.
 
 ## `smelt.layout.text`
 
@@ -211,7 +211,7 @@ fun(content: string, opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Plain text layout leaf. `opts.hl_group` / `opts.hl` may name a theme group; without it, text renders dimmed. `opts.ansi = true` enables ANSI parsing. Wrapping is computed by the transcript at the current width.
+Plain text layout leaf. `opts.style` is a `smelt.Style`; without it, text renders dimmed. `opts.ansi = true` enables ANSI parsing. Wrapping is computed by the transcript at the current width.
 
 ## `smelt.layout.vbox`
 

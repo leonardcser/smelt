@@ -167,7 +167,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 				local text = trim(content_text(msg.content))
 				if text ~= "" and not is_checkpoint_summary(text) then
 					local limit = math.min(RECENT_USER_MESSAGE_MAX_BYTES, remaining)
-					local clipped = host.truncate(text, limit, "\n[truncated]")
+					local clipped = host.truncate(text, limit, { suffix = "\n[truncated]" })
 					table.insert(selected, 1, clipped)
 					remaining = remaining - #clipped
 				end

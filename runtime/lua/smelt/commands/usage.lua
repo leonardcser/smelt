@@ -274,7 +274,7 @@ local function render_dialog(buf, entry, title, supported)
     lines[#lines + 1] = text_row(title .. ": " .. entry.error, ERR)
   end
   lines[#lines + 1] = blank()
-  buf:styled(lines)
+  buf:set_lines(lines)
 end
 
 -- ── Command handler ────────────────────────────────────────────────────
@@ -295,7 +295,7 @@ local function open_usage()
   local key = provider and usage_key(provider, api_base)
 
   local buf = smelt.buf.new({ readonly = true })
-  local content_leaf = smelt.dialog.content({ buf = buf, wrap = false })
+  local content_leaf = smelt.dialog.text({ buf = buf, wrap = false })
 
   local callback
   local closed = false
@@ -397,29 +397,28 @@ local function open_usage()
     return actions
   end
 
-  local actions_leaf, actions_ctrl = smelt.dialog.menu(usage_actions(), {
-    on_submit = function(ctx)
-      local action = ctx.item and ctx.item.action
+  local actions_menu = smelt.dialog.menu(usage_actions(), {
+    on_submit = function(_, choice)
+      local action = choice.item.action
       if action == "refresh" then
         refresh_usage()
       elseif action == "redeem" then
-        open_reset_confirmation(ctx.item.choice)
+        open_reset_confirmation(choice.item.choice)
       end
     end,
   })
 
-  local handle = smelt.dialog.new({
+  smelt.dialog.new({
     title = "usage",
-    wrap = false,
     max_height = "50%",
     min_height = 0,
     panels = {
-      { leaf = content_leaf, height = "fit" },
+      { content_leaf, height = "fit" },
     },
     bottom_panels = {
-      { leaf = actions_leaf, height = "fit", border = { style = "dashed", top = "Comment" } },
+      { smelt.ui.frame(smelt.ui.leaf(actions_menu:win()), { border = { style = "dashed", top = "Comment" } }), height = "fit" },
     },
-    focus = actions_leaf,
+    focus = actions_menu:win(),
     scope = "dialog.view",
   })
 
@@ -427,7 +426,7 @@ local function open_usage()
     if closed then return end
     if entry and entry.report then shown_credits = entry.report.reset_credits end
     render_dialog(buf, entry, title, provider ~= nil)
-    if actions_ctrl then actions_ctrl:set_items(usage_actions()) end
+    actions_menu:set_items(usage_actions())
   end
 
   if key then cache.subscribe(key, callback) end
@@ -438,7 +437,7 @@ local function open_usage()
     sync_scope()
     cache.prefetch(key, fetch)
   end)
-  handle.win:on("close", function()
+  content_leaf:on("close", function()
     closed = true
     if timer then timer:remove() end
     if key then cache.unsubscribe(key, callback) end

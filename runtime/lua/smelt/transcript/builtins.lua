@@ -56,8 +56,8 @@ local function tool_group_header(group, ctx)
     status = aggregate_status(group),
     called_at_ms = latest_group_call_time(group),
     summary = { {
-      { text = "×" .. tostring(count), dim = true, selectable = false },
-      { text = suffix, hl = suffix ~= "" and "ErrorMsg" or nil, selectable = false },
+      { text = "×" .. tostring(count), style = { dim = true }, selectable = false },
+      { text = suffix, style = suffix ~= "" and "ErrorMsg" or nil, selectable = false },
     } },
   }, { __index = group })
   return smelt.transcript.render_part("tool_header", header, ctx)
@@ -121,11 +121,11 @@ local function render_compact_group_list(group, label)
   local lines = {}
   local start = math.max(1, #children - max + 1)
   if start > 1 then
-    lines[#lines + 1] = { { text = "… " .. tostring(start - 1) .. " above", dim = true, selectable = false } }
+    lines[#lines + 1] = { { text = "… " .. tostring(start - 1) .. " above", style = { dim = true }, selectable = false } }
   end
   for i = start, #children do
     local child = children[i]
-    local span = { text = tostring(label(child)), hl = child_status_hl(child) }
+    local span = { text = tostring(label(child)), style = child_status_hl(child) }
     lines[#lines + 1] = { span }
   end
   if #lines == 0 then return layout.empty() end
@@ -202,7 +202,7 @@ for _, entry in ipairs(DELIVERY_GROUPS) do DELIVERY_GROUP_RUNS[entry.name] = ent
 local function render_delivery_group(run, group, ctx)
   if group.view_state == "expanded" then return defaults.render_group_children(group, ctx) end
   local text, hl = M.delivery_summary(run, defaults.group_children(group), group.child_count)
-  return layout.runs({ { { text = text, fg = hl, italic = true } } })
+  return layout.runs({ { { text = text, style = { fg = hl, italic = true } } } })
 end
 
 function M.render(group, ctx)

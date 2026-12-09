@@ -133,28 +133,25 @@ end
 function M.open()
   if active then active() end
   local parent_id = smelt.session.info().id
-  local layout = smelt.ui.layout
+  local ui = smelt.ui
   local closed, detail = false, false
   local overlay, timer, layout_key, restore_error, close
   local rows, records, rows_key = {}, {}, nil
   local function window(surface)
     local buf = smelt.buf.new({ readonly = true })
-    local list_leaf = surface == "list"
     local win = smelt.win.new(buf, {
       surface = surface, vim_enabled = surface == "readonly_text",
       wrap = false, scrollbar = surface == "readonly_text", pad_left = 1, pad_right = 1,
-      kind = list_leaf and "list" or nil, initial_cursor = list_leaf and 0 or nil,
-      hide_cursor = list_leaf,
     })
     return win, buf
   end
-  local sidebar, sidebar_buf = window("list")
   local preview, preview_buf = window("readonly_text")
   local problem, problem_buf = window("selectable_text")
-  preview_buf:lines({ "Select an agent to view its transcript." })
-  local split = layout.split("horizontal", { key = "agent_view", size = 34, min_first = 24, min_second = 32 })
+  preview_buf:set_lines({ "Select an agent to view its transcript." })
+  local split = ui.split("horizontal", { key = "agent_view", size = 34, min_first = 24, min_second = 32 })
+  local sidebar
   local list = smelt.list.new({
-    leaf = sidebar, buf = sidebar_buf, items = rows, empty_text = "(no subagents)",
+    items = rows, empty_text = "(no subagents)", hide_cursor = true,
     render = function(run)
       local marker = MARKERS[run.status] or MARKERS.queued
       local head = run.tree_prefix .. marker.glyph .. " "
@@ -177,7 +174,8 @@ function M.open()
       return { text = text, marks = marks }
     end,
   })
-  local function narrow() return (smelt.ui.size().width or 80) < 90 end
+  sidebar = list:win()
+  local function narrow() return (smelt.terminal.size().width or 80) < 90 end
   -- Problems the transcript cannot show. The transcript preview already ends
   -- with the agent's own error.
   local function problem_text()
@@ -193,19 +191,19 @@ function M.open()
     local sidebar_title = list_title(rows)
     local issue = problem_text()
     local issue_line = issue and (issue:gsub("%s+", " ")) or ""
-    problem_buf:lines({ issue_line })
+    problem_buf:set_lines({ issue_line })
     problem_buf:clear_ns(PROBLEM_NS)
     if issue then problem_buf:mark(PROBLEM_NS, 1, 0, { end_col = #issue_line, style = "ErrorMsg" }) end
     local compact = narrow()
     local key = table.concat({ title, sidebar_title, tostring(issue ~= nil), tostring(compact), tostring(detail) }, "\0")
     if key == layout_key then return end
     layout_key = key
-    local left = layout.leaf(sidebar, { border = compact and { all = "Comment" } or { top = "Comment", bottom = "Comment", left = "Comment" }, title = smelt.dialog.title(sidebar_title) })
-    local transcript = layout.leaf(preview)
+    local left = ui.frame(ui.leaf(sidebar), { border = compact and { all = "Comment" } or { top = "Comment", bottom = "Comment", left = "Comment" }, title = smelt.dialog.title(sidebar_title) })
+    local transcript = ui.leaf(preview)
     if issue then
-      transcript = layout.vbox({ { layout.leaf(problem), height = 1 }, { transcript, height = "fill" } })
+      transcript = ui.vbox({ { ui.leaf(problem), height = 1 }, { transcript, height = "fill" } })
     end
-    local right = layout.frame(transcript, { border = (compact or detail) and { all = "Comment" } or { top = "Comment", bottom = "Comment", right = "Comment" }, title = smelt.dialog.title(title) })
+    local right = ui.frame(transcript, { border = (compact or detail) and { all = "Comment" } or { top = "Comment", bottom = "Comment", right = "Comment" }, title = smelt.dialog.title(title) })
     local tree = detail and right or compact and left or split:layout(left, right)
     if not overlay then
       opts.layout = tree
@@ -222,9 +220,9 @@ function M.open()
     local ok, result = pcall(smelt.session.render_preview_into, run.session_id, {
       buf = preview_buf, win = preview, width = preview:content_width() or 80, height = rect.height,
     })
-    if not ok then preview_buf:lines({ "Transcript unavailable:", tostring(result) })
-    elseif not result or result.status == "pending" then preview_buf:lines({ "Loading transcript..." })
-    elseif result.status == "ready" and result.total_rows == 0 then preview_buf:lines({ "Waiting for the first response..." }) end
+    if not ok then preview_buf:set_lines({ "Transcript unavailable:", tostring(result) })
+    elseif not result or result.status == "pending" then preview_buf:set_lines({ "Loading transcript..." })
+    elseif result.status == "ready" and result.total_rows == 0 then preview_buf:set_lines({ "Waiting for the first response..." }) end
   end
   local function update()
     draw()
@@ -255,7 +253,7 @@ function M.open()
     local next_key = smelt.json.encode(keys)
     if next_key ~= rows_key then
       rows_key = next_key
-      list:set_items_preserve(rows, function(run) return run.id end)
+      list:set_items(rows, { key = function(run) return run.id end })
     end
     update()
   end

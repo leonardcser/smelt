@@ -5,44 +5,30 @@
 -- content, use `smelt.overlay` directly.
 --
 -- The dialog primitive does not know what's inside it. Consumers build their own
--- buffers and leaves (using the helpers below or `smelt.win.new` directly) and pass
--- the leaves in `opts.panels`. Dialog handles only:
+-- windows (with `smelt.dialog.text`, `smelt.dialog.menu`, `smelt.input.new`,
+-- `smelt.list.new` or `smelt.win.new`) and pass them, or `smelt.ui` nodes
+-- holding them, in `spec.panels`. A dialog handles only:
 --   1. Mounting the panel tree in the root composer with a top border.
 --   2. Setting and containing focus.
 --   3. Putting the dialog in a keymap scope and implementing its actions.
---   4. Bridging Submit/Dismiss/Tick events to user callbacks.
---   5. Coroutine lifecycle: `open(opts)` blocks until `ctx.resolve(v)` is called.
+--   4. Bridging Submit/Dismiss events to callbacks.
+--   5. Its result: `dialog:wait()` yields until `dialog:resolve(value)`.
 --
 -- Keys (important):
---   - A dialog belongs to the keymap scope `opts.scope` (default `"dialog"`)
---     and implements `opts.actions`, so its keys work whichever panel has
+--   - A dialog belongs to the keymap scope `spec.scope` (default `"dialog"`)
+--     and implements `spec.actions`, so its keys work whichever panel has
 --     focus and users can rebind them. Declare the scope with
 --     `smelt.keymap.scope(name, { extends = "dialog", ... })` to keep the
 --     built-in `close` and `expand` actions; `<C-o>` runs `expand`.
 --   - `"dialog.view"` adds `q` to close for read-only dialogs, and
 --     `"dialog.viewer"` also closes on `?`.
---   - To bind a key on one panel only, use `leaf:key(key, fn)` after `new`
---     returns. Example: the confirm dialog binds `tab` only on the options
---     leaf (jump into the reason input) and `esc` only on the reason leaf
---     (pop focus back to the options leaf instead of dismissing the dialog).
+--   - To bind a key on one panel only, use `win:key(key, fn)`. Example: the
+--     confirm dialog binds `tab` only on the options window (jump into the
+--     reason input) and `esc` only on the reason input (pop focus back to the
+--     options instead of dismissing the dialog).
 --
--- Buffer helpers:
---   smelt.dialog.input(placeholder, opts)   -> leaf, buf, input  (line input; opts.wrap soft-wraps)
---   smelt.dialog.menu(items, opts)          -> leaf, ctrl (numbered selectable list)
---   smelt.dialog.list(buf, opts)            -> leaf       (existing buffer as a list)
---   smelt.dialog.markdown(text)             -> leaf, buf  (markdown-rendered content)
---   smelt.dialog.content(opts)              -> leaf, buf  (plain content; opts.text or opts.buf)
---   smelt.dialog.viewer(opts)               -> handle, buf, leaf  (read-only content dialog)
---
--- Dialog context (active dialog introspection):
---   smelt.dialog.current()                  -> ctx | nil  (resolve/close/panels/focused_leaf)
---
--- Callable from any handler running while the dialog is open - including
--- leaf-level `leaf:key(...)` callbacks, which normally don't see the
--- dialog's resolve handle. Nested dialogs stack; `current()` always
--- returns the topmost.
-
-local M = {}
+-- Nested dialogs stack; `smelt.dialog.current()` returns the topmost, so
+-- window-level `win:key(...)` callbacks can reach the dialog they run in.
 
 smelt.dialog = smelt.dialog or {}
 
@@ -73,112 +59,91 @@ smelt.keymap.scope("dialog.viewer", {
   keys = { { "n", "?", "close" } },
 })
 
--- Stack of active dialog contexts. Pushed by `setup_lifecycle` at open
--- time, popped on resolve. `smelt.dialog.current()` returns the topmost
--- ctx so nested dialogs (e.g. confirm-on-top-of-picker) don't shadow each
--- other.
+-- Open dialogs, oldest first. `smelt.dialog.current()` returns the last so
+-- nested dialogs (e.g. confirm-on-top-of-picker) don't shadow each other.
 local dialog_stack = {}
 
---- Return the topmost active dialog ctx (the same shape passed to
---- `on_submit`/`keymap` handlers: `{ resolve, close, win, panels,
---- focused_leaf }`), or `nil` if no dialog is open. Use it inside
---- `leaf:key(...)` callbacks - those normally lack a path to the
---- dialog's resolve handle.
----@type fun(): table | nil
+--- Return the topmost open dialog, or `nil` if none is open. Use it inside
+--- window-level `win:key(...)` callbacks, which do not receive the dialog.
+---@type fun(): smelt.dialog.Dialog?
 function smelt.dialog.current()
   return dialog_stack[#dialog_stack]
 end
 
--- ── Buffer/leaf builders ──────────────────────────────────────────────
+-- ── Leaf constructors ─────────────────────────────────────────────────
 --
--- Most helpers add a one-cell gutter on the left and right so labels,
--- menus, and inputs never sit flush against the frame. Content leaves can
--- opt out for full-width previews, where padding would steal columns and
--- create horizontal overflow.
+-- Leaves add a one-cell gutter on the left and right so labels, menus, and
+-- text never sit flush against the frame. Text leaves can opt out for
+-- full-width previews, where padding would steal columns and create
+-- horizontal overflow.
 --
--- Scrollbars: buffer-viewer leaves (`markdown`, `content`) inherit the default
--- `scrollbar = true` from `smelt.win.new` so a thumb appears when content
--- overflows. Cursor-driven leaves (`input`, `options`, `list`) opt out - the
--- selection cursor and key nav already convey position.
+-- Scrollbars: text leaves inherit the default `scrollbar = true` from
+-- `smelt.win.new` so a thumb appears when content overflows. Menus opt out -
+-- the selection cursor and key nav already convey position.
 
 local GUTTER = 1
 
---- One body panel inside a dialog. `leaf` is the win/leaf built by one of
---- the `smelt.dialog.*` helpers; `height` follows the same grammar as
---- `smelt.dialog.open` (integer cells, `"N%"`, `"fill"`, `"fit"`).
----@class smelt.dialog.Panel
----@field leaf smelt.win.Win A leaf returned by `smelt.dialog.input/options/list/markdown/content`.
----@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`.
-
---- Options accepted by `smelt.dialog.open` / `smelt.dialog.new`.
---- Dialogs fit their content by default while preserving transcript context.
---- Sizes describe the complete composed view, including chrome, just like overlays.
---- Pick one of `height` or `max_height`; setting both raises.
----@class smelt.dialog.Opts
----@field title? string Title rendered in the chrome row.
----@field panels? smelt.dialog.Panel[] Ordered list of body panels. Mutually exclusive with `layout`.
----@field layout? smelt.ui.layout Composable body layout, including nested resizable splits. Window leaves are discovered automatically. Mutually exclusive with `panels` and `bottom_panels`.
----@field bottom_panels? smelt.dialog.Panel[] Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`.
----@field bottom_gap? integer Minimum blank rows between `panels` and `bottom_panels` (default 0).
----@field focus? smelt.win.Win Leaf that should receive initial focus.
----@field height? any Fixed total view size, including chrome: integer cells, `"N%"`, `"fill"`, or `"fit"`.
----@field max_height? any Maximum root-layout height while fitting content.
----@field min_height? any Minimum root-layout height while fitting content.
----@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
----@field border? table Top border style override; defaults to `{ top = "SmeltAccent" }`.
----@field resizable? boolean Set `false` to disable the default top-edge resize handle.
----@field scope? string Keymap scope of the dialog, default `"dialog"`. Use `"dialog.view"` for read-only dialogs that close on `q`, or a scope declared with `smelt.keymap.scope` that extends one of them.
----@field actions? table<string, fun(ctx: any): any> Actions of the dialog's scope by name. Each receives the dialog ctx (`resolve`, `close`, `panels`, `focused_leaf`, ...); returning `false` passes the key on. `close` and `expand` are built in.
----@field on_submit? fun(ctx: any): any Handler invoked on Enter. Without a handler, Enter leaves the dialog open.
----@field on_dismiss? fun(): nil Handler invoked when the dialog is dismissed.
----@field on_close? fun(ctx: any): nil Handler invoked once whenever the dialog resolves or closes.
-
---- Options accepted by `smelt.dialog.picker`. Layered on top of
---- `smelt.dialog.Opts`; only the picker-specific fields are listed.
----@class smelt.dialog.PickerOpts
----@field items? any[] | fun(): any[] Eager item table or a lazy producer; re-evaluated by `on_query`.
----@field render fun(item: any): table Per-item `{ text, marks }` table - see `smelt.list.new`.
----@field filter? fun(item: any): boolean Predicate applied during `set_filter` / `refresh`.
----@field placeholder? string Input placeholder; defaults to `""`.
----@field empty_text? string Shown in the list when nothing matches.
----@field on_open? fun(ctx: any): nil Fires once after the input/list have been built.
----@field on_query? fun(query: string, ctx: any): nil Fires on every keystroke; default re-applies `filter`.
----@field on_submit? fun(ctx: any): any Fires on Enter. `ctx.item` is the highlighted row; defaults to resolving with `ctx.item` when non-nil.
----@field on_dismiss? fun(): nil Fires when the dialog is dismissed.
----@field scope? string Keymap scope of the picker dialog, default `"dialog"`. Navigation keys come from the `list.nav` scope of its input.
----@field actions? table<string, fun(ctx: any): any> Extra actions of the picker's scope. Each receives the picker ctx with `list`, `input` and `input_buf`.
----@field title? string Forwarded to `smelt.dialog.open`.
----@field height? any Forwarded to `smelt.dialog.open`.
----@field max_height? any Forwarded to `smelt.dialog.open`.
----@field min_height? any Forwarded to `smelt.dialog.open`.
----@field blocks_agent? boolean Forwarded to `smelt.dialog.open`.
-
--- Build a line-input leaf with a fresh buffer. `placeholder` shows when the
--- buffer is empty. `opts.pad_left` / `opts.pad_right` override the dialog
--- gutter; `opts.wrap = true` lets long input soft-wrap across visual rows
--- while preserving single-line submit semantics. Returns `(leaf, buf, input)`
--- so callers can keep using the buffer directly or opt into the first-class
--- input handle.
----@type fun(placeholder: string?, opts: table?): smelt.win.Win, smelt.buf.Buf, smelt.input.Input
-function smelt.dialog.input(placeholder, opts)
-  opts = opts or {}
-  local input = smelt.input.new({
-    placeholder = placeholder or "",
-    pad_left = opts.pad_left or GUTTER,
-    pad_right = opts.pad_right or GUTTER,
-    scrollbar = false,
-    wrap = opts.wrap == true,
-  })
-  return input:win(), input:buf(), input
+local function split_lines(text)
+  if text == "" then return { "" } end
+  local out = {}
+  for line in tostring(text):gmatch("([^\n]*)\n?") do
+    if line == "" and #out > 0 and out[#out] == "" then break end
+    table.insert(out, line)
+  end
+  if #out == 0 then out = { "" } end
+  return out
 end
 
--- ── Menu primitive ─────────────────────────────────────────────────────
+--- Options accepted by `smelt.dialog.text`. Give one content source: `text`,
+--- `markdown`, `lines` or `buf`.
+---@class smelt.dialog.TextOpts
+---@field text? string Plain text; newlines split rows.
+---@field markdown? string Markdown source, rendered.
+---@field lines? (string|smelt.Span[])[] Rows as strings or styled span lists, as `buf:set_lines` takes them.
+---@field buf? smelt.buf.Buf Live buffer the caller keeps updating.
+---@field interactive? boolean Focusable with vim keys (when vim mode is on). Defaults to `false`.
+---@field wrap? boolean Soft-wrap long rows. Defaults to `true`; pass `false` for pre-styled content at its intrinsic width.
+---@field surface? string Window surface. Defaults to `"readonly_text"` when interactive, else `"selectable_text"`.
+---@field pad_left? integer Left padding in cells. Defaults to the 1-cell dialog gutter.
+---@field pad_right? integer Right padding in cells. Defaults to the 1-cell dialog gutter.
+
+--- Build a read-only text window for a dialog panel from plain text, markdown,
+--- styled lines or a live buffer.
+---@type fun(opts: smelt.dialog.TextOpts?): smelt.win.Win
+function smelt.dialog.text(opts)
+  opts = opts or {}
+  local buf = opts.buf
+  if not buf then
+    if opts.markdown ~= nil then
+      buf = smelt.buf.new({ mode = "markdown", readonly = true })
+      buf:set_source(opts.markdown)
+    else
+      buf = smelt.buf.new({ readonly = true })
+      if opts.lines then
+        buf:set_lines(opts.lines)
+      elseif opts.text and opts.text ~= "" then
+        buf:set_lines(split_lines(opts.text))
+      end
+    end
+  end
+  local interactive = opts.interactive == true
+  local surface = opts.surface
+  if surface == nil then surface = interactive and "readonly_text" or "selectable_text" end
+  return smelt.win.new(buf, {
+    surface     = surface,
+    vim_enabled = (interactive and smelt.settings.vim) and true or false,
+    pad_left    = opts.pad_left or GUTTER,
+    pad_right   = opts.pad_right or GUTTER,
+    wrap        = opts.wrap,
+  })
+end
+
+-- ── Menu ──────────────────────────────────────────────────────────────
 --
--- `smelt.dialog.menu(items, opts)` builds a selectable list leaf shaped
--- for a small, fixed set of choices: dim ` N. ` numbering, optional
--- description row per item (rendered dim under the label), digit-key
--- shortcuts (`1`..`9`), and a controller that talks in **1-based item
--- indices** so callers never have to compute a row stride.
+-- `smelt.dialog.menu(items, opts)` builds a selectable list shaped for a
+-- small, fixed set of choices: dim ` N. ` numbering, optional description
+-- row per item (rendered dim under the label), digit-key shortcuts
+-- (`1`..`9`), and 1-based item indices so callers never compute a row stride.
 --
 -- Items may be strings (label-only) or `{ label, description?, key? }`
 -- tables. If any item has a non-empty description every item includes
@@ -187,26 +152,12 @@ end
 --
 -- Shortcuts (`opts.shortcuts`, default `"submit"`):
 --   * `"submit"` - pressing the item's digit moves the cursor to it AND
---                  fires the submit path (same as Enter on that row).
+--                  submits it (same as Enter on that row).
 --   * `"select"` - digit moves the cursor; Enter still submits.
 --   * `false`   - no digit handling; consumers can install their own.
 --
--- Submit path: by default the menu resolves the active dialog with
--- `{ index = i, item = items[i] }`. Override via `opts.on_submit(ctx)`
--- - `ctx` exposes the standard dialog handles (`resolve`, `close`,
--- `win`, `panels`, `focused_leaf`) plus `ctx.index` (1-based) and
--- `ctx.item` for the selection - to map to a caller-specific payload
--- (e.g. confirm's `decisions[idx]`) or to defer (focus a sibling leaf
--- instead of resolving).
---
--- Returned `ctrl` exposes 1-based selection helpers:
---   ctrl:cursor()         -- currently selected enabled index (1-based)
---   ctrl:cursor(i)        -- set selection (1-based; clamped, skips disabled items)
---   ctrl:item()           -- currently selected item table
---   ctrl:items()          -- normalized item list
---   ctrl:set_items(items) -- replace items and keep selection on an enabled row
---   ctrl:size()           -- number of items
---   ctrl:submit()         -- trigger the submit path programmatically
+-- Submitting calls `opts.on_submit(dialog, { index, item })` with the open
+-- dialog; the default resolves it with `{ index, item }`.
 
 local NS_MENU_NUM      = smelt.ns("smelt.dialog.menu.num")
 local NS_MENU_SELECTED = smelt.ns("smelt.dialog.menu.selected")
@@ -266,7 +217,7 @@ local function render_menu(buf, items, has_descriptions, numbered, width)
     }
   end
 
-  buf:lines(rendered):clear_ns(NS_MENU_NUM):clear_ns(NS_MENU_SELECTED):clear_ns(NS_MENU_DESC):clear_ns(NS_MENU_DISABLED)
+  buf:set_lines(rendered):clear_ns(NS_MENU_NUM):clear_ns(NS_MENU_SELECTED):clear_ns(NS_MENU_DESC):clear_ns(NS_MENU_DISABLED)
   for i, m in ipairs(meta) do
     local item = items[i] or {}
     if item.disabled then
@@ -320,6 +271,11 @@ end
 ---@field key? string Optional chord that triggers this item (defaults to its 1-based index for items 1..9).
 ---@field disabled? boolean Render dimmed and skip selection/submission when true.
 
+--- Selection passed to `smelt.dialog.MenuOpts.on_submit`.
+---@class smelt.dialog.MenuChoice
+---@field index integer 1-based index of the submitted item.
+---@field item smelt.dialog.MenuItem The submitted item.
+
 --- Options accepted by `smelt.dialog.menu`.
 ---@class smelt.dialog.MenuOpts
 ---@field selected? integer 1-based starting cursor (default 1).
@@ -327,13 +283,24 @@ end
 ---@field numbered? boolean Show the dim ` N. ` prefix (default true).
 ---@field wrap? boolean Wrap long labels/descriptions to the menu width (default true). Set false to clip long rows.
 ---@field wrap_width? integer Optional pre-layout width hint. Mounted menus use their resolved content width.
----@field on_submit? fun(ctx: any): any Override the submit path. `ctx` carries the dialog handles plus `ctx.index` (1-based) and `ctx.item`. Default resolves the active dialog with `{ index, item }`.
+---@field on_submit? fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`.
 
--- Build a selectable menu and return `(leaf, controller)`. The controller uses
--- 1-based item indices for cursor, item replacement, and submission. By
--- default, submitting resolves the active dialog with `{ index, item }`;
--- `opts.on_submit` can replace that behavior.
----@type fun(items: (string|smelt.dialog.MenuItem)[], opts: smelt.dialog.MenuOpts?): smelt.win.Win, table
+--- Selectable menu returned by `smelt.dialog.menu`. Indices are 1-based item
+--- indices; disabled items are skipped.
+---@class smelt.dialog.Menu
+---@field win fun(self: smelt.dialog.Menu): smelt.win.Win Return the menu window, to place in a dialog panel.
+---@field cursor fun(self: smelt.dialog.Menu): integer Return the selected item index.
+---@field set_cursor fun(self: smelt.dialog.Menu, index: integer): smelt.dialog.Menu Select an item (clamped, skips disabled items). Returns the menu.
+---@field selected fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem Return the selected item.
+---@field items fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem[] Return the normalized items.
+---@field set_items fun(self: smelt.dialog.Menu, items: (string|smelt.dialog.MenuItem)[]): smelt.dialog.Menu Replace the items, keeping the selection on an enabled item. Returns the menu.
+---@field size fun(self: smelt.dialog.Menu): integer Return the number of items.
+---@field submit fun(self: smelt.dialog.Menu) Submit the selected item, as Enter does.
+
+--- Build a selectable menu for a dialog panel. Place `menu:win()` in the
+--- dialog. Submitting an item calls `opts.on_submit(dialog, { index, item })`;
+--- the default resolves the dialog with `{ index, item }`.
+---@type fun(items: (string|smelt.dialog.MenuItem)[], opts: smelt.dialog.MenuOpts?): smelt.dialog.Menu
 function smelt.dialog.menu(items, opts)
   opts = opts or {}
   local normalized, has_descriptions = normalize_items(items)
@@ -352,11 +319,11 @@ function smelt.dialog.menu(items, opts)
 
   local function row_of(i)
     local m = menu_meta[i]
-    if m and m.label_row then return m.label_row - 1 end
-    return i - 1
+    if m and m.label_row then return m.label_row end
+    return i
   end
   local function index_of_row(r)
-    local row = (r or 0) + 1
+    local row = r or 1
     for i, m in ipairs(menu_meta) do
       if row >= m.label_row and row <= m.last_row then return i end
     end
@@ -392,31 +359,31 @@ function smelt.dialog.menu(items, opts)
   end
   render_current(initial_wrap_width)
 
-  local leaf = smelt.win.new(buf, {
-    surface       = "list",
-    pad_left       = GUTTER,
-    pad_right      = GUTTER,
-    scrollbar      = false,
-    kind           = "list",
+  local win = smelt.win.new(buf, {
+    surface   = "list",
+    pad_left  = GUTTER,
+    pad_right = GUTTER,
+    scrollbar = false,
+    kind      = "list",
     -- Menu metadata already accounts for every rendered row. Soft wrapping
     -- would introduce visual rows that selection and highlights cannot track.
-    wrap           = false,
-    initial_cursor = row_of(selected),
+    wrap      = false,
+    cursor    = row_of(selected),
   })
 
   local function place_cursor(index)
     local row = row_of(index)
     local item = menu_meta[index]
     local continuation_rows = item and (item.last_row - item.label_row) or 0
-    leaf:cursor(row)
-    leaf:reveal(row, { cursor = false, bottom_padding = continuation_rows })
+    win:set_cursor(row)
+    win:reveal(row, { cursor = false, bottom_padding = continuation_rows })
   end
 
   local function sync_highlight()
     buf:clear_ns(NS_MENU_SELECTED)
     local m = menu_meta[selected]
     if not m then
-      leaf:row_highlights({})
+      win:set_row_highlights({})
       return
     end
     for _, span in ipairs(m.label_spans or {}) do
@@ -427,12 +394,12 @@ function smelt.dialog.menu(items, opts)
         })
       end
     end
-    leaf:row_highlights({ {
-      start    = m.label_row - 1,
-      ["end"]  = m.label_last_row,
-      hl_group = "CursorLine",
-      mode     = "always",
-      width    = "full",
+    win:set_row_highlights({ {
+      first = m.label_row,
+      last  = m.label_last_row,
+      style = "CursorLine",
+      mode  = "always",
+      width = "full",
     } })
   end
   sync_highlight()
@@ -447,14 +414,14 @@ function smelt.dialog.menu(items, opts)
   -- Read the current row, not the event payload: queued events may precede
   -- a reflow or a newer selection change.
   local function sync_selection()
-    local row = leaf:cursor() or 0
+    local row = win:cursor() or 1
     local index = index_of_row(row)
     if index ~= selected or row ~= row_of(selected) then select(index) end
   end
-  leaf:on("selection_changed", sync_selection)
+  win:on("selection_changed", sync_selection)
 
-  leaf:set_renderer(function()
-    local width = leaf:content_width()
+  win:set_renderer(function()
+    local width = win:content_width()
     if width == nil then return end
     sync_selection()
     if wrap and width ~= rendered_width then
@@ -464,85 +431,67 @@ function smelt.dialog.menu(items, opts)
     place_cursor(selected)
   end)
 
-  local function sync_menu(next_items)
+  local menu = {}
+  function menu:win() return win end
+  function menu:cursor()
+    sync_selection()
+    return selected
+  end
+  function menu:set_cursor(index)
+    select(index)
+    return self
+  end
+  function menu:selected() return normalized[self:cursor()] end
+  function menu:items() return normalized end
+  function menu:set_items(next_items)
     sync_selection()
     local next_has_descriptions
     normalized, next_has_descriptions = normalize_items(next_items)
     if #normalized == 0 then normalized = { { label = "" } } end
     has_descriptions = next_has_descriptions
     item_count = #normalized
-    render_current(wrap and leaf:content_width() or nil)
+    render_current(wrap and win:content_width() or nil)
     select(selected)
-  end
-
-  local ctrl = {}
-  function ctrl:cursor(i)
-    if i == nil then
-      sync_selection()
-      return selected
-    end
-    select(i)
     return self
   end
-  function ctrl:item() return normalized[self:cursor()] end
-  function ctrl:items() return normalized end
-  function ctrl:set_items(next_items)
-    sync_menu(next_items)
-    return self
-  end
-  function ctrl:size() return item_count end
+  function menu:size() return item_count end
 
-  local function default_on_submit(ctx)
-    if ctx.resolve then
-      ctx.resolve({ index = ctx.index, item = ctx.item })
-    end
+  local function default_on_submit(dialog, choice)
+    if dialog then dialog:resolve(choice) end
   end
 
-  -- Builds the submit ctx by layering `index`/`item` over the active
-  -- dialog's ctx so handlers get one consistent shape (matches
-  -- `dialog.open`'s `on_submit(ctx)` argument).
   local function submit_at(i)
     if i < 1 or i > item_count or not enabled(i) then return end
     select(i)
-    local dlg = smelt.dialog.current() or {}
-    local ctx = {
-      win          = dlg.win,
-      panels       = dlg.panels,
-      focused_leaf = dlg.focused_leaf,
-      resolve      = dlg.resolve,
-      close        = dlg.close,
-      index        = i,
-      item         = normalized[i],
-    }
     local handler = opts.on_submit or default_on_submit
-    local ok, err = pcall(handler, ctx)
+    local ok, err = pcall(handler, smelt.dialog.current(), { index = i, item = normalized[i] })
     if not ok then report_callback_error("menu submit", err) end
   end
 
-  function ctrl:submit()
+  function menu:submit()
     -- Reject disabled cursor targets before normalizing an external write.
-    if not enabled(index_of_row(leaf:cursor() or 0)) then return end
+    if not enabled(index_of_row(win:cursor() or 1)) then return end
     sync_selection()
     submit_at(selected)
   end
 
   local function move(units)
-    local target = ctrl:cursor() + units
+    local target = menu:cursor() + units
     if target < 1 then target = 1 end
     if target > item_count then target = item_count end
     select(target, units < 0 and -1 or 1)
   end
   -- The menu is a `list` that skips disabled items.
   local actions = smelt.list.nav(move)
-  actions.first  = function() ctrl:cursor(1) end
-  actions.last   = function() ctrl:cursor(item_count) end
-  actions.submit = function() ctrl:submit() end
-  leaf:scope("list", actions)
+  actions.first  = function() menu:set_cursor(1) end
+  actions.last   = function() menu:set_cursor(item_count) end
+  actions.submit = function() menu:submit() end
+  win:scope("list", actions)
 
   -- Digit shortcuts. `key = "X"` on an item overrides its digit binding;
   -- without an override items 1..9 use their 1-based index. Bindings live
-  -- on the leaf (tier 1a) so typing digits into a sibling input leaf
-  -- still inserts the character.
+  -- on the window so typing digits into a sibling input still inserts the
+  -- character.
   if shortcuts then
     local function chord_for(i, item)
       if item.key and item.key ~= "" then return item.key end
@@ -553,133 +502,18 @@ function smelt.dialog.menu(items, opts)
       local chord = chord_for(i, item)
       if chord then
         if shortcuts == "submit" then
-          leaf:key(chord, function() submit_at(i) end)
+          win:key(chord, function() submit_at(i) end)
         else
-          leaf:key(chord, function() ctrl:cursor(i) end)
+          win:key(chord, function() menu:set_cursor(i) end)
         end
       end
     end
   end
 
-  return leaf, ctrl
+  return menu
 end
 
--- Wrap an existing `buf` as a selectable list leaf. Use when the buffer
--- contents need to be mutated live (vs. the snapshot supplied to
--- `smelt.dialog.menu`). `opts.surface` defaults to `"list"`; `opts.selected`
--- (0-based) sets the initial cursor row. Long lines clip instead of wrapping
--- so each buffer line remains one selectable row.
----@type fun(buf: smelt.buf.Buf, opts: table?): smelt.win.Win
-function smelt.dialog.list(buf, opts)
-  opts = opts or {}
-  local surface = opts.surface or "list"
-  local leaf = smelt.win.new(buf, {
-    surface = surface,
-    pad_left = GUTTER, pad_right = GUTTER, scrollbar = false,
-    kind = "list", wrap = false,
-    initial_cursor = opts.selected or 0,
-  })
-  return leaf
-end
-
-local function split_lines(text)
-  if text == "" then return { "" } end
-  local out = {}
-  for line in tostring(text):gmatch("([^\n]*)\n?") do
-    if line == "" and #out > 0 and out[#out] == "" then break end
-    table.insert(out, line)
-  end
-  if #out == 0 then out = { "" } end
-  return out
-end
-
--- Render `text` as a non-focusable markdown leaf. Convenience wrapper
--- around `smelt.dialog.content` for static narrative panels (notes,
--- summaries, intros). Returns `(leaf, buf)`.
----@type fun(text: string): smelt.win.Win, smelt.buf.Buf
-function smelt.dialog.markdown(text)
-  local buf = smelt.buf.new({ mode = "markdown" })
-  buf:source(text or "")
-  local leaf = smelt.win.new(buf, {
-    surface = "selectable_text",
-    pad_left = GUTTER, pad_right = GUTTER,
-  })
-  return leaf, buf
-end
-
--- General-purpose body leaf. Pass `opts.buf` to wrap an existing buffer
--- or `opts.text` to spin up a fresh read-only one. `opts.readonly` can
--- force the backing buffer's readonly flag when a caller supplies `opts.buf`.
--- `opts.interactive` enables focus + vim keymaps (when the user has vim mode
--- on); `opts.wrap` mirrors `smelt.win.new`. `opts.pad_left` / `opts.pad_right`
--- override the dialog gutter. Returns `(leaf, buf)`.
----@type fun(opts: table?): smelt.win.Win, smelt.buf.Buf
-function smelt.dialog.content(opts)
-  opts = opts or {}
-  local buf = opts.buf
-  if not buf then
-    buf = smelt.buf.new({ readonly = true })
-    if opts.text and opts.text ~= "" then
-      buf:lines(split_lines(opts.text))
-    end
-  end
-  if opts.readonly ~= nil then
-    buf:readonly(opts.readonly and true or false)
-  end
-  local surface = opts.surface
-  if surface == nil then surface = opts.interactive and "readonly_text" or "selectable_text" end
-  -- `wrap` defaults to true (matches `smelt.win.new`); pass `wrap = false` to
-  -- show pre-styled content (e.g. via `buf:styled(...)`) at its
-  -- intrinsic width without soft-wrapping the row.
-  local leaf = smelt.win.new(buf, {
-    surface     = surface,
-    vim_enabled = (opts.interactive and smelt.settings.vim) and true or false,
-    pad_left    = opts.pad_left or GUTTER,
-    pad_right   = opts.pad_right or GUTTER,
-    wrap        = opts.wrap,
-  })
-  return leaf, buf
-end
-
---- Open a read-only content dialog. Pass `text` for plain text, `lines` for
---- plain line tables, `styled` for styled lines, or `buf` for a live buffer the
---- caller will update after opening. `scope` defaults to `"dialog.viewer"`
---- and `actions` implements its actions. Returns `(handle, buf, leaf)`.
----@type fun(opts: table): table, smelt.buf.Buf, smelt.win.Win
-function smelt.dialog.viewer(opts)
-  opts = opts or {}
-  local buf = opts.buf or smelt.buf.new({ readonly = true })
-  if opts.styled then
-    buf:styled(opts.styled)
-  elseif opts.lines then
-    buf:lines(opts.lines)
-  elseif opts.text ~= nil then
-    buf:lines(split_lines(opts.text or ""))
-  end
-
-  local leaf = smelt.dialog.content({
-    buf         = buf,
-    interactive = opts.interactive ~= false,
-    wrap        = opts.wrap,
-    surface     = opts.surface,
-  })
-
-  local panel = { leaf = leaf, height = opts.panel_height }
-  local max_height = opts.max_height
-  if opts.height == nil and max_height == nil then max_height = "50%" end
-  local handle = smelt.dialog.new({
-    title      = opts.title,
-    height     = opts.height,
-    max_height = max_height,
-    min_height = opts.min_height,
-    panels     = { panel },
-    scope      = opts.scope or "dialog.viewer",
-    actions    = opts.actions,
-  })
-  return handle, buf, leaf
-end
-
--- ── Dialog root-layout wrapper ───────────────────────────────────────
+-- ── Chrome ────────────────────────────────────────────────────────────
 
 local function copy_title_span(span)
   if type(span) == "string" then
@@ -692,9 +526,9 @@ local function copy_title_span(span)
   return out
 end
 
---- Return a title spec styled for dialog/window chrome. Use this for raw
---- overlays or layout leaves that should match dialog title treatment;
---- `smelt.dialog.open` applies it automatically to its own title and panels.
+--- Return a title spec styled for dialog/window chrome. Use this for frames,
+--- raw overlays or layout leaves that should match dialog title treatment;
+--- `smelt.dialog.compose` applies it to the dialog title.
 ---@type fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
 function smelt.dialog.title(title, opts)
   opts = opts or {}
@@ -724,17 +558,120 @@ function smelt.dialog.title(title, opts)
 end
 
 --- Compose a dialog's body with its chrome. Override this ordinary Lua function
---- to restyle or recompose dialogs, including built-in dialogs and dialog pickers,
---- without replacing their focus, keymaps or lifecycle. The returned layout must
+--- to restyle or recompose dialogs, including built-in dialogs, without
+--- replacing their focus, keymaps or lifecycle. The returned layout must
 --- retain every body window; additional windows participate in the modal lifecycle.
---- Overrides affect future opens. Sizes apply to the complete returned view.
----@type fun(body: smelt.ui.layout, opts?: smelt.dialog.Opts): smelt.ui.layout
-function smelt.dialog.compose(body, opts)
-  opts = opts or {}
-  return smelt.ui.layout.frame(body, {
-    border = opts.border or { top = "SmeltAccent" },
-    title = smelt.dialog.title(opts.title, { pad = true }),
+--- Overrides affect future dialogs. Sizes apply to the complete returned view.
+---@type fun(body: smelt.ui.Node, spec?: smelt.dialog.Spec): smelt.ui.Node
+function smelt.dialog.compose(body, spec)
+  spec = spec or {}
+  return smelt.ui.frame(body, {
+    border = spec.border or { top = "SmeltAccent" },
+    title = smelt.dialog.title(spec.title, { pad = true }),
   })
+end
+
+-- ── Dialog ────────────────────────────────────────────────────────────
+
+--- One body panel inside a dialog: `{ win_or_node, height? }`. The first
+--- element is a window or a `smelt.ui` node; wrap it in `smelt.ui.frame` for a
+--- border or title.
+---@class smelt.dialog.Panel
+---@field [1] smelt.win.Win|smelt.ui.Node Panel content.
+---@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size.
+
+--- Options accepted by `smelt.dialog.new`.
+--- Dialogs fit their content by default while preserving transcript context.
+--- Sizes describe the complete composed view, including chrome, just like overlays.
+--- Pick one of `height` or `max_height`; setting both raises.
+---@class smelt.dialog.Spec
+---@field title? string|table Title rendered in the chrome row.
+---@field panels? smelt.dialog.Panel[] Ordered body panels.
+---@field bottom_panels? smelt.dialog.Panel[] Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`.
+---@field bottom_gap? integer Minimum blank rows between `panels` and `bottom_panels` (default 0).
+---@field focus? smelt.win.Win Window that receives initial focus. Defaults to the first focusable window.
+---@field height? any Fixed total view size, including chrome: integer cells, `"N%"`, `"fill"`, or `"fit"`.
+---@field max_height? any Maximum root-layout height while fitting content.
+---@field min_height? any Minimum root-layout height while fitting content.
+---@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
+---@field border? table Top border style override passed to `smelt.dialog.compose`; defaults to `{ top = "SmeltAccent" }`.
+---@field resizable? boolean Set `false` to disable the default top-edge resize handle.
+---@field scope? string Keymap scope of the dialog, default `"dialog"`. Use `"dialog.view"` for read-only dialogs that close on `q`, `"dialog.viewer"` to also close on `?`, or a scope declared with `smelt.keymap.scope` that extends one of them.
+---@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close` and `expand` are built in.
+---@field on_submit? fun(dialog: smelt.dialog.Dialog, event: table?): any Called on Enter in any panel. Without it, Enter leaves the dialog open.
+---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
+---@field on_close? fun(dialog: smelt.dialog.Dialog): any Called once when the dialog resolves or closes.
+
+--- An open dialog returned by `smelt.dialog.new`.
+---@class smelt.dialog.Dialog
+---@field wait fun(self: smelt.dialog.Dialog): any Yield until the dialog resolves and return its value (`nil` when closed). Returns at once if it already resolved. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the dialog.
+---@field resolve fun(self: smelt.dialog.Dialog, value: any) Close the dialog and hand `value` to `wait()`. Later calls do nothing.
+---@field close fun(self: smelt.dialog.Dialog) Close the dialog; `wait()` returns `nil`.
+---@field toggle_expanded fun(self: smelt.dialog.Dialog) Toggle the expanded dialog layout.
+---@field leaves fun(self: smelt.dialog.Dialog): smelt.win.Win[] Return the dialog's windows in layout order.
+---@field focused fun(self: smelt.dialog.Dialog): smelt.win.Win? Return the dialog window that has, or last had, focus.
+
+local Dialog = {}
+Dialog.__index = Dialog
+
+function Dialog:resolve(value)
+  if self._resolved then return end
+  self._resolved = true
+  self._value = value
+  if type(self._spec.on_close) == "function" then
+    local ok, err = pcall(self._spec.on_close, self)
+    if not ok then report_callback_error("on_close", err) end
+  end
+  -- Nested dialogs can resolve out of order; remove only this one.
+  for i = #dialog_stack, 1, -1 do
+    if dialog_stack[i] == self then
+      table.remove(dialog_stack, i)
+      break
+    end
+  end
+  self._host:close()
+  local waiters = self._waiters
+  self._waiters = {}
+  for _, id in ipairs(waiters) do smelt.task.resume(id, value) end
+end
+
+function Dialog:close()
+  self:resolve(nil)
+end
+
+function Dialog:wait()
+  if self._resolved then return self._value end
+  if not coroutine.isyieldable() then
+    error("smelt.dialog.Dialog:wait: call from inside smelt.spawn(fn) or tool.execute", 2)
+  end
+  local id = __smelt_internal.task.alloc()
+  self._waiters[#self._waiters + 1] = id
+  local ok, result = pcall(__smelt_internal.task.wait, id, { interactive = true })
+  if not ok then
+    self:close()
+    error(result, 0)
+  end
+  return result
+end
+
+function Dialog:toggle_expanded()
+  self._host:toggle_expanded()
+end
+
+function Dialog:leaves()
+  local out = {}
+  for i, win in ipairs(self._leaves) do out[i] = win end
+  return out
+end
+
+function Dialog:focused()
+  for _, win in ipairs(self._leaves) do
+    if win:focused() then
+      self._focused = win
+      return win
+    end
+  end
+  return self._focused
 end
 
 local function contains_window(windows, win)
@@ -744,399 +681,152 @@ local function contains_window(windows, win)
   return false
 end
 
-local function compose_dialog(body, opts)
-  local required = smelt.ui.layout.windows(body)
-  if #required == 0 then error("smelt.dialog: body must contain a window", 3) end
-  local view = smelt.dialog.compose(body, opts)
-  local leaves = smelt.ui.layout.windows(view)
-  for _, win in ipairs(required) do
-    if not contains_window(leaves, win) then
-      error("smelt.dialog.compose: view must retain every body window", 3)
-    end
+-- The node's window leaves. Paint leaves cannot take focus, so they take no
+-- part in the dialog lifecycle.
+local function windows(node)
+  local out = {}
+  for _, leaf in ipairs(smelt.ui.leaves(node)) do
+    if leaf.focus then out[#out + 1] = leaf end
   end
-  return leaves, view, opts.height or "fit"
+  return out
 end
 
-local function build_dialog(opts)
-  if opts.height ~= nil and opts.max_height ~= nil then
-    error("smelt.dialog: use `height` (fixed) or `max_height` (fit to content), not both", 3)
-  end
-  local fit_mode = opts.max_height ~= nil or opts.height == nil
-  local default_panel_height = fit_mode and "fit" or nil
+-- A panel's content as a node: windows become leaves, nodes pass through.
+local function panel_node(content)
+  local ok, node = pcall(smelt.ui.leaf, content)
+  if ok then return node end
+  return content
+end
 
-  local top_panels = opts.panels or {}
-  local bottom_panels = opts.bottom_panels or {}
-  if opts.layout ~= nil then
-    if opts.panels ~= nil or opts.bottom_panels ~= nil then
-      error("smelt.dialog: use `layout` or `panels`, not both", 3)
-    end
-    return compose_dialog(opts.layout, opts)
-  end
+local function build_body(spec)
+  local top_panels = spec.panels or {}
+  local bottom_panels = spec.bottom_panels or {}
   if #top_panels == 0 and #bottom_panels == 0 then
     error("smelt.dialog: panels or bottom_panels must be non-empty", 3)
   end
+  local lone = top_panels[1] or bottom_panels[1]
+  if #top_panels + #bottom_panels == 1 and type(lone) == "table" and lone[1] ~= nil and lone.height == nil then
+    return panel_node(lone[1])
+  end
+  local fit_mode = spec.max_height ~= nil or spec.height == nil
+  local default_panel_height = fit_mode and "fit" or nil
 
-  local function build_layout_items(panels, start_index)
-    local layout_items = {}
-    for i, p in ipairs(panels) do
-      if type(p) ~= "table" or p.leaf == nil then
-        error("smelt.dialog: panel " .. (start_index + i - 1) .. " requires a `leaf`", 3)
+  local function items(panels, start_index)
+    local out = {}
+    for i, panel in ipairs(panels) do
+      if type(panel) ~= "table" or panel[1] == nil then
+        error("smelt.dialog: panel " .. (start_index + i - 1) .. " requires a window or node", 3)
       end
-      local leaf_node = smelt.ui.layout.leaf(p.leaf, {
-        border              = p.border,
-        title               = smelt.dialog.title(p.title),
-        collapse_when_empty = p.collapse_when_empty or false,
-      })
-      layout_items[i] = { leaf_node, height = p.height or default_panel_height }
-    end
-    return layout_items
-  end
-
-  local top_items = build_layout_items(top_panels, 1)
-  local bottom_items = build_layout_items(bottom_panels, #top_panels + 1)
-
-  local layout
-  if #top_items > 0 and #bottom_items > 0 then
-    layout = smelt.ui.layout.vbox({
-      { smelt.ui.layout.vbox(top_items),    height = "fit" },
-      { smelt.ui.layout.vbox(bottom_items), height = "fit" },
-    }, { gap = opts.bottom_gap or 0, justify = "space-between" })
-  else
-    layout = smelt.ui.layout.vbox(#top_items > 0 and top_items or bottom_items)
-  end
-
-  return compose_dialog(layout, opts)
-end
-
--- Wire dialog-level keymaps, focus, events, and the resolve handle. Shared between
--- `open` (coroutine) and `new` (sync).
-local function setup_lifecycle(opts, leaves, layout, height, resolve_fn)
-  local root = leaves[1]
-
-  -- Shared dialog ctx. `focused_leaf` is mutated live by the focus event
-  -- handlers below so callbacks always read the current value. Exposed via
-  -- `smelt.dialog.current()` and as the `ctx` arg to `opts.actions` /
-  -- `on_submit` handlers.
-  local ctx = {
-    win          = root,
-    panels       = leaves,
-    focused_leaf = opts.focus,
-  }
-
-  local make_ctx
-  local resolved = false
-  local function resolve(value)
-    if resolved then return end
-    resolved = true
-    if type(opts.on_close) == "function" then
-      local ok, err = pcall(opts.on_close, make_ctx())
-      if not ok then report_callback_error("on_close", err) end
-    end
-    -- Pop our entry off the dialog stack. We scan the stack from the top
-    -- in case nested dialogs resolve out of order (a child dialog closes
-    -- last) - only remove our own entry.
-    for i = #dialog_stack, 1, -1 do
-      if dialog_stack[i] == ctx then
-        table.remove(dialog_stack, i)
-        break
-      end
-    end
-    ctx.host:close()
-    resolve_fn(value)
-  end
-  ctx.resolve = resolve
-  ctx.close   = function() resolve(nil) end
-
-  -- Reject bad options before the host opens: closing a half-built dialog
-  -- would destroy the caller's panels and leave the previous dialog covered.
-  if opts.focus ~= nil and not contains_window(leaves, opts.focus) then
-    error("smelt.dialog: focus must be a window handle in the composed view", 4)
-  end
-  local scope = opts.scope or "dialog"
-  if type(scope) ~= "string" or scope == "" then
-    error("smelt.dialog: scope must be a non-empty string", 4)
-  end
-  local actions = {
-    close  = function() ctx.close() end,
-    expand = function() ctx.toggle_expanded() end,
-  }
-  for name, fn in pairs(opts.actions or {}) do
-    if type(name) ~= "string" or type(fn) ~= "function" then
-      error("smelt.dialog: actions must map names to functions", 4)
-    end
-    actions[name] = function(raw_ctx)
-      local ok, result = pcall(fn, make_ctx(raw_ctx))
-      if not ok then
-        report_callback_error("action " .. name, result)
-        return
-      end
-      return result
-    end
-  end
-
-  -- Build a ctx for user callbacks. Raw event fields (`text`, `index`, `code`,
-  -- `mods`, `leaf`) flow through unchanged; the shared dialog ctx is layered
-  -- underneath so callbacks see `resolve`, `close`, `panels`, `focused_leaf`.
-  make_ctx = function(raw_ctx)
-    local out = {
-      win          = ctx.win,
-      panels       = ctx.panels,
-      focused_leaf = ctx.focused_leaf,
-      resolve         = ctx.resolve,
-      close           = ctx.close,
-      toggle_expanded = ctx.toggle_expanded,
-    }
-    if type(raw_ctx) == "table" then
-      for k, v in pairs(raw_ctx) do out[k] = v end
+      out[i] = { panel_node(panel[1]), height = panel.height or default_panel_height }
     end
     return out
   end
 
-  for _, leaf in ipairs(leaves) do
-    leaf:on("focus", function()
-      ctx.focused_leaf = leaf
-    end)
+  local top_items = items(top_panels, 1)
+  local bottom_items = items(bottom_panels, #top_panels + 1)
+  if #top_items > 0 and #bottom_items > 0 then
+    return smelt.ui.vbox({
+      { smelt.ui.vbox(top_items),    height = "fit" },
+      { smelt.ui.vbox(bottom_items), height = "fit" },
+    }, { gap = spec.bottom_gap or 0, justify = "space-between" })
   end
-
-  -- Events fire on the leaf that emits them (no implicit bubbling), so dialog-wide
-  -- handlers register on every leaf to catch events from any panel.
-  local function register_on_all(event_name, handler)
-    for _, leaf in ipairs(leaves) do
-      leaf:on(event_name, handler)
-    end
-  end
-
-  -- Submit: fires `opts.on_submit` if provided. With no handler, the dialog stays
-  -- open - Enter doing nothing is easier to diagnose than Enter mysteriously
-  -- closing. Esc/Ctrl-C still dismisses via the Dismiss event below.
-  if type(opts.on_submit) == "function" then
-    register_on_all("submit", function(raw_ctx)
-      local ok, err = pcall(opts.on_submit, make_ctx(raw_ctx))
-      if not ok then report_callback_error("on_submit", err) end
-    end)
-  end
-
-  -- Dismiss: Esc / Ctrl-C / outside-modal click. Defaults to resolve(nil).
-  register_on_all("dismiss", function(raw_ctx)
-    if type(opts.on_dismiss) == "function" then
-      local ok, err = pcall(opts.on_dismiss, make_ctx(raw_ctx))
-      if not ok then report_callback_error("on_dismiss", err) end
-    else
-      resolve(nil)
-    end
-  end)
-
-  if type(opts.on_tick) == "function" then
-    register_on_all("tick", function(raw_ctx)
-      local ok, err = pcall(opts.on_tick, make_ctx(raw_ctx))
-      if not ok then report_callback_error("on_tick", err) end
-    end)
-  end
-
-  if type(opts.on_event) == "table" then
-    for event_name, fn in pairs(opts.on_event) do
-      if type(fn) == "function" then
-        register_on_all(event_name, function(raw_ctx)
-          local ok, err = pcall(fn, make_ctx(raw_ctx))
-          if not ok then report_callback_error("on_event[" .. event_name .. "]", err) end
-        end)
-      end
-    end
-  end
-
-  ctx.host = __smelt_internal.dialog.__open({
-    layout = layout,
-    height = height,
-    min_height = opts.min_height,
-    max_height = opts.max_height,
-    blocks_agent = opts.blocks_agent or false,
-    resizable = opts.resizable ~= false,
-  })
-  ctx.toggle_expanded = function() ctx.host:toggle_expanded() end
-  table.insert(dialog_stack, ctx)
-
-  -- Explicit focus override; otherwise the modal host focuses the first
-  -- focusable leaf after mounting the dialog in the root layout.
-  if opts.focus then opts.focus:focus() end
-
-  -- The modal owns the dialog's scope, so its keys work in every panel.
-  ctx.host:scope(scope, actions)
-
-  return resolve, root
+  return smelt.ui.vbox(#top_items > 0 and top_items or bottom_items)
 end
 
--- Coroutine-blocking dialog opener. Builds the root dialog from `opts.panels`
--- (each `{ leaf, height }`), installs `opts.actions`, then yields the
--- caller until a handler calls `ctx.resolve(value)`. Must run inside a
--- `smelt.spawn` (or tool execute) frame; returns the resolved value or
--- `nil` on dismiss.
----@type fun(opts: smelt.dialog.Opts): any
-function smelt.dialog.open(opts)
-  if not coroutine.isyieldable() then
-    error("smelt.dialog.open: call from inside smelt.spawn(fn) or tool.execute", 2)
-  end
-  if type(opts) ~= "table" then
-    error("smelt.dialog.open: expected table of options", 2)
-  end
-
-  local leaves, layout, height = build_dialog(opts)
-  local resolve
-  local ok, result = pcall(smelt.task.external, function(id)
-    resolve = setup_lifecycle(opts, leaves, layout, height, function(value)
-      smelt.task.resume(id, value)
-    end)
-  end, { interactive = true })
-  if not ok then
-    if resolve then resolve(nil) end
-    error(result, 0)
-  end
-  return result
-end
-
--- ── Picker preset ─────────────────────────────────────────────────────
---
--- `smelt.dialog.picker(opts)` is a thin wrapper that bundles the recurring
--- Telescope-style shape: a single-line input on top, a non-focusable list
--- below, navigation forwarded from the input to the list, Enter submits.
--- Coroutine-blocking like `smelt.dialog.open`; returns the value resolved
--- from `on_submit` (or `nil` on dismiss).
---
--- Opts:
---   * `items`       - array of arbitrary item tables (passed to `render`).
---   * `render`      - `function(item) -> { text = ..., marks = ... }` (see
---                     `smelt.list`).
---   * `filter`      - optional predicate `function(item) -> bool` applied
---                     to every refilter; the picker re-runs it whenever
---                     the query changes (so it can close over the live
---                     query state).
---   * `placeholder` - input prompt text. Defaults to `""`.
---   * `empty_text`  - shown in the list when nothing matches.
---   * `on_open`     - `function(ctx)` fires once before the dialog blocks,
---                     after the input/list have been built. Use it to seed
---                     marks on the input buffer or to set an initial cursor
---                     row on the list.
---   * `on_query`    - `function(query, ctx)` fires on every keystroke.
---                     The default is `list:set_filter(opts.filter)`. Pass
---                     this when you want to swap the filter (e.g. rebuild
---                     it from a fresh query).
---   * `on_submit`   - `function(ctx)` fires on Enter. `ctx.item` is the
---                     highlighted row (nil when the list is empty);
---                     `ctx.list`/`ctx.input`/`ctx.input_buf` are added
---                     by the picker. Default resolves with `ctx.item`
---                     when non-nil.
---   * `scope`       - keymap scope of the dialog, default `"dialog"`. The
---                     input carries `list.nav` for the navigation keys.
---   * `actions`     - extra actions of the scope. Each receives the picker
---                     ctx with `ctx.list`, `ctx.input`, `ctx.input_buf`
---                     added.
---   * `title`, `height`, `max_height`, `min_height`, `blocks_agent` - forwarded to
---                     `smelt.dialog.open`.
-
--- Coroutine-blocking Telescope-style picker. Stacks a single-line input
--- on top of a list driven by `smelt.list.new`; navigation forwards from
--- input to list, Enter resolves with the selected item. See the doc
--- block above for every accepted `opts` field. Returns the
--- value resolved from `on_submit` (defaults to the highlighted item) or
--- `nil` on dismiss.
----@type fun(opts: smelt.dialog.PickerOpts): any
-function smelt.dialog.picker(opts)
-  if not coroutine.isyieldable() then
-    error("smelt.dialog.picker: call from inside smelt.spawn(fn) or tool.execute", 2)
-  end
-  if type(opts) ~= "table" then
-    error("smelt.dialog.picker: expected table of options", 2)
-  end
-  if type(opts.render) ~= "function" then
-    error("smelt.dialog.picker: opts.render must be a function", 2)
-  end
-
-  local input_leaf, input_buf = smelt.dialog.input(opts.placeholder or "")
-  local list_buf  = smelt.buf.new()
-  local list_leaf = smelt.dialog.list(list_buf, { surface = "list_inert" })
-
-  local list = smelt.list.new({
-    leaf       = list_leaf,
-    buf        = list_buf,
-    items      = opts.items or {},
-    render     = opts.render,
-    filter     = opts.filter,
-    empty_text = opts.empty_text or "  (no matches)",
-  })
-
-  local function augment(ctx)
-    ctx.list      = list
-    ctx.input     = input_leaf
-    ctx.input_buf = input_buf
-    return ctx
-  end
-
-  if type(opts.on_open) == "function" then
-    opts.on_open(augment({}))
-  end
-
-  input_leaf:on("text_changed", function(raw)
-    local query = (raw and raw.text) or ""
-    if type(opts.on_query) == "function" then
-      opts.on_query(query, augment({ text = query }))
-    elseif opts.filter ~= nil then
-      list:set_filter(opts.filter)
-    end
-  end)
-
-  input_leaf:scope("list.nav", smelt.list.nav(function(delta) list:move_cursor(delta) end))
-
-  local actions = {}
-  for name, fn in pairs(opts.actions or {}) do
-    actions[name] = function(ctx) return fn(augment(ctx)) end
-  end
-
-  local on_submit
-  if type(opts.on_submit) == "function" then
-    on_submit = function(ctx)
-      ctx.item = list:selected()
-      return opts.on_submit(augment(ctx))
-    end
-  else
-    on_submit = function(ctx)
-      local item = list:selected()
-      if item ~= nil then ctx.resolve(item) end
-    end
-  end
-
-  return smelt.dialog.open({
-    title        = opts.title,
-    height       = opts.height,
-    max_height   = opts.max_height,
-    min_height   = opts.min_height,
-    blocks_agent = opts.blocks_agent,
-    panels = {
-      { leaf = input_leaf, height = 1      },
-      { leaf = list_leaf,  height = "fill" },
-    },
-    focus     = input_leaf,
-    scope     = opts.scope,
-    actions   = actions,
-    on_submit = on_submit,
-    on_dismiss = opts.on_dismiss,
-  })
-end
-
--- Non-coroutine open. Returns `{ win, panels, close() }` synchronously.
--- The consumer drives the lifecycle via `on_submit` / `on_dismiss`
--- callbacks and tears down with `handle:close()`. No value flows back
--- - use `smelt.dialog.open` when you need to read the result.
----@type fun(opts: smelt.dialog.Opts): table
-function smelt.dialog.new(opts)
-  if type(opts) ~= "table" then
+--- Open a dialog docked in place of the composer and return it at once. Read
+--- its result with `dialog:wait()` inside a task, or drive it from callbacks.
+---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
+function smelt.dialog.new(spec)
+  if type(spec) ~= "table" then
     error("smelt.dialog.new: expected table of options", 2)
   end
-  local leaves, layout, height = build_dialog(opts)
-  local resolve, root = setup_lifecycle(opts, leaves, layout, height, function(_) end)
-  return {
-    win    = root,
-    panels = leaves,
-    close  = function() resolve(nil) end,
-  }
-end
+  if spec.height ~= nil and spec.max_height ~= nil then
+    error("smelt.dialog: use `height` (fixed) or `max_height` (fit to content), not both", 2)
+  end
 
-return M
+  local body = build_body(spec)
+  local required = windows(body)
+  if #required == 0 then error("smelt.dialog: body must contain a window", 2) end
+  local view = smelt.dialog.compose(body, spec)
+  local leaves = windows(view)
+  for _, win in ipairs(required) do
+    if not contains_window(leaves, win) then
+      error("smelt.dialog.compose: view must retain every body window", 2)
+    end
+  end
+
+  -- Reject bad options before the host opens: closing a half-built dialog
+  -- would destroy the caller's panels and leave the previous dialog covered.
+  if spec.focus ~= nil and not contains_window(leaves, spec.focus) then
+    error("smelt.dialog: focus must be a window handle in the composed view", 2)
+  end
+  local scope = spec.scope or "dialog"
+  if type(scope) ~= "string" or scope == "" then
+    error("smelt.dialog: scope must be a non-empty string", 2)
+  end
+  for name, fn in pairs(spec.actions or {}) do
+    if type(name) ~= "string" or type(fn) ~= "function" then
+      error("smelt.dialog: actions must map names to functions", 2)
+    end
+  end
+
+  local dialog = setmetatable({
+    _spec     = spec,
+    _leaves   = leaves,
+    _focused  = spec.focus,
+    _resolved = false,
+    _waiters  = {},
+  }, Dialog)
+
+  local function call(event, fn, ...)
+    local ok, result = pcall(fn, dialog, ...)
+    if not ok then
+      report_callback_error(event, result)
+      return
+    end
+    return result
+  end
+
+  local actions = {
+    close  = function() dialog:close() end,
+    expand = function() dialog:toggle_expanded() end,
+  }
+  for name, fn in pairs(spec.actions or {}) do
+    actions[name] = function(event) return call("action " .. name, fn, event) end
+  end
+
+  -- Events fire on the window that emits them (no implicit bubbling), so
+  -- dialog-wide handlers register on every window.
+  for _, win in ipairs(leaves) do
+    win:on("focus", function() dialog._focused = win end)
+    if type(spec.on_submit) == "function" then
+      win:on("submit", function(event) call("on_submit", spec.on_submit, event) end)
+    end
+    win:on("dismiss", function()
+      if type(spec.on_dismiss) == "function" then
+        call("on_dismiss", spec.on_dismiss)
+      else
+        dialog:close()
+      end
+    end)
+  end
+
+  dialog._host = __smelt_internal.dialog.__open({
+    layout = view,
+    height = spec.height or "fit",
+    min_height = spec.min_height,
+    max_height = spec.max_height,
+    blocks_agent = spec.blocks_agent or false,
+    resizable = spec.resizable ~= false,
+  })
+  table.insert(dialog_stack, dialog)
+
+  -- Explicit focus override; otherwise the modal host focuses the first
+  -- focusable window after mounting the dialog in the root layout.
+  if spec.focus then spec.focus:focus() end
+
+  -- The modal owns the dialog's scope, so its keys work in every panel.
+  dialog._host:scope(scope, actions)
+
+  return dialog
+end

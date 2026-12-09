@@ -693,7 +693,7 @@ fn compact_command_preserves_kept_tool_presentations() {
             error: None,
         });
         app.drive_lua_tasks();
-        assert!(app.run_lua(r#"smelt.transcript.fold_kind('compacted', 'open')"#));
+        assert!(app.run_lua(r#"smelt.transcript.fold({ kind = 'compacted' }, 'open')"#));
         let frame = app.render_to_frame().text();
         assert!(frame.contains(expected), "{name}: {frame}");
         let history = app.conversation_probe().transcript().history();
@@ -714,7 +714,7 @@ fn compact_command_preserves_kept_tool_presentations() {
         app.save_session_and_flush();
         let session_id = app.session_snapshot().id.clone();
         assert!(app.resume_session(&session_id));
-        assert!(app.run_lua(r#"smelt.transcript.fold_kind('compacted', 'open')"#));
+        assert!(app.run_lua(r#"smelt.transcript.fold({ kind = 'compacted' }, 'open')"#));
         let resumed_frame = app.render_to_frame().text();
         assert!(
             resumed_frame.contains(expected),

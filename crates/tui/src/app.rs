@@ -680,8 +680,8 @@ impl PromptWorkState {
     }
 }
 
-/// Per-window dispatch policy for a placeholder. Set via Lua's
-/// `Win:placeholder(text, opts)`; the dispatcher consults it on key events.
+/// Per-window dispatch policy for a placeholder. Set via the Lua window
+/// option `placeholder`; the dispatcher consults it on key events.
 #[derive(Default, Clone)]
 pub struct PlaceholderOpts {
     pub accept_keys: Vec<crate::smelt_edit::KeyBind>,

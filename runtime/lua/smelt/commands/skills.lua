@@ -34,7 +34,7 @@ smelt.cmd.register("skills", function()
   smelt.spawn(function()
     local lines, dim_ranges = build_lines()
     local buf = smelt.buf.new({ readonly = true })
-    buf:lines(lines)
+    buf:set_lines(lines)
     for i, range in ipairs(dim_ranges) do
       if range.finish > range.start then
         buf:mark(NS_DIM, i, range.start, { end_col = range.finish, style = { dim = true } })
@@ -53,7 +53,7 @@ smelt.cmd.register("skills", function()
       modal  = true,
       width  = "85%",
       height = "75%",
-      layout = smelt.ui.layout.leaf(leaf, {
+      layout = smelt.ui.frame(smelt.ui.leaf(leaf), {
         border = { all = "Comment" },
         title = smelt.dialog.title(" skills "),
       }),

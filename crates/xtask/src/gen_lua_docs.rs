@@ -131,7 +131,7 @@ fn run_inner() -> std::io::Result<()> {
     // Bundled Lua chunks (every entry in `BOOTSTRAP_CHUNKS`) are part
     // of the public API surface. Each file can contribute three doc
     // artifacts in one pass:
-    //   * functions (smelt.sleep, smelt.dialog.open, smelt.cmd.register_picker, …)
+    //   * functions (smelt.sleep, smelt.dialog.new, smelt.cmd.register_picker, …)
     //   * `---@class smelt.X.Y` opts records
     //   * `---@alias smelt.X.Y …` string-literal unions
     // Rust-registered items always take precedence on collision so a
@@ -842,7 +842,6 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.terminal",
             "smelt.theme",
             "smelt.ui",
-            "smelt.ui.layout",
             "smelt.vim",
             "smelt.win",
         ],
@@ -852,9 +851,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
         &[
             "smelt.diff",
             "smelt.document",
-            "smelt.render",
             "smelt.transcript",
-            "smelt.transcript.defaults",
             "smelt.transcript.groups",
         ],
     ),
@@ -872,7 +869,6 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.os",
             "smelt.path",
             "smelt.process",
-            "smelt.search",
             "smelt.shell",
         ],
     ),

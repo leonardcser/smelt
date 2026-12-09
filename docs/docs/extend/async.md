@@ -5,7 +5,7 @@ description: "Wait, sleep, spawn processes, search and watch files from a smelt 
 
 # Tasks and I/O
 
-Anything that waits (`smelt.sleep`, `smelt.dialog.open`, `smelt.picker.open`,
+Anything that waits (`smelt.sleep`, `dialog:wait()`, `picker:wait()`,
 `smelt.tools.call`, `smelt.task.external`) must run in a coroutine. While it waits,
 smelt keeps rendering and handling input.
 
@@ -18,8 +18,8 @@ smelt keeps rendering and handling input.
 ```lua
 smelt.cmd.register("ps", function()
   smelt.spawn(function()
-    local result = smelt.dialog.open({ ... })
-    if result.action == "approve" then ... end
+    local result = smelt.dialog.new({ ... }):wait()
+    if result == "approve" then ... end
   end)
 end)
 ```

@@ -810,7 +810,7 @@ fn background_process_output_mouse_focus_and_enter_expand_beyond_preview_limit()
         "expanded output must not be capped"
     );
 
-    assert!(app.run_lua("smelt.transcript.fold_kind('delivery', 'peek')"));
+    assert!(app.run_lua("smelt.transcript.fold({ kind = 'delivery' }, 'peek')"));
     let peek = app.render_to_frame().text();
     assert!(peek.contains("line 29: café"), "{peek}");
     assert!(!peek.contains("line 00: café"), "{peek}");

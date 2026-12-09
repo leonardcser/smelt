@@ -204,12 +204,12 @@ function M.cover(paint, on_close)
   for _, key in ipairs({ "<Up>", "<Down>", "<Left>", "<Right>", "<Tab>", "<BS>", "<C-c>" }) do
     input:win():key(key, close)
   end
-  local layout = smelt.ui.layout
+  local ui = smelt.ui
   overlay = smelt.overlay.new({
     anchor = "screen_at", row = 0, col = 0, width = "100%", height = "100%", border = "none", z = 300,
-    layout = layout.vbox({
-      { layout.leaf(input:win()), height = 0 },
-      { layout.leaf(paint), height = "fill" },
+    layout = ui.vbox({
+      { ui.leaf(input:win()), height = 0 },
+      { ui.leaf(paint), height = "fill" },
     }),
   })
   input:win():focus()

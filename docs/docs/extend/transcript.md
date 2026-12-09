@@ -16,7 +16,7 @@ Use the smallest change that fits:
 | Render a part's current composition | `smelt.transcript.render_part` |
 | Group adjacent related blocks | `smelt.transcript.groups.register` |
 
-These renderers return `smelt.layout` nodes, not the `smelt.ui.layout` window
+These renderers return `smelt.layout` nodes, not the `smelt.ui` window
 trees used by [dialogs and overlays](ui.md). See the
 [transcript reference](../reference/api/transcript.md) for signatures.
 
@@ -54,14 +54,14 @@ smelt.transcript.register_tool("present_plan", {
 
 ## Renderer parts
 
-`set_renderer`, `get_renderer` and `extend_renderer` target the root block
+`set_renderer` and `extend_renderer` target the root block
 renderer by default. Pass `part` to change a stage such as `"user"`, `"thinking"`
 or `"tool_header"`. Tool header changes also apply to grouped tool headers.
 See [`RendererOptions`](../reference/api/types.md#smelttranscriptrendereroptions)
 for supported part names.
 
 `render_part(name, block, ctx)` uses the current composition, including later
-middleware. `get_renderer(name)` captures the composition at the time of the call.
+middleware.
 
 Semantic content is separate from chrome. `tool_header_content` keeps the tool
 name, provider namespace, summary, duration, timestamps and row limits. Add a
@@ -73,7 +73,7 @@ local transcript, layout = smelt.transcript, smelt.layout
 local chrome = transcript.extend_renderer("my.tool-marker", function(_, tool, ctx)
   local content = transcript.render_part("tool_header_content", tool, ctx)
   return layout.row_prefix(content, {
-    first = { { text = "◆ ", hl = "SmeltAccent", selectable = false } },
+    first = { { text = "◆ ", style = "SmeltAccent", selectable = false } },
     rest = { { text = "  ", selectable = false } },
   })
 end, { part = "tool_header" })
@@ -97,15 +97,15 @@ timestamp. Reuse it in a bubble view:
 local transcript, layout = smelt.transcript, smelt.layout
 transcript.set_renderer(function(block, ctx)
   local content = transcript.render_part("user_content", block, ctx)
-  return layout.panel(content, { hl = "SmeltUserBg", padding = 1 })
+  return layout.panel(content, { style = "SmeltUserBg", padding = 1 })
 end, { part = "user" })
 ```
 
 Middleware delegates with `next(block, ctx)`; later registrations run first.
 Names are scoped to the part. Replacing a base keeps its middleware. A `Reg`
 removes only its own registration, not a newer replacement with the same name.
-To wrap a base with `set_renderer`, capture `get_renderer` first so the new
-renderer does not call itself.
+To wrap a part, use `extend_renderer` and call `next`; a `set_renderer` that
+calls `render_part` on its own part recurses.
 
 ### Invalidation
 

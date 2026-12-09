@@ -19,7 +19,7 @@ Terminal-cell measurement and pure text formatting.
 fun(s: string, width: integer, opts: table?): string
 ```
 
-Force `s` to occupy exactly `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), pad when too short (with `opts.fill`, default `" "`). `opts.align` is `"left"` (default), `"right"`, or `"center"`. Use this for fixed-width UI slots - handles multi-byte and wide chars correctly so the result is always exactly `width` cells wide regardless of content.
+Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), and pad when too short (with `opts.fill`, default `" "`) so the result is exactly `width` cells. `opts.align` is `"left"` (default), `"right"`, or `"center"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.
 
 ## `smelt.text.format_cost`
 
@@ -75,15 +75,7 @@ Lowercase `s`, replace non-alphanumeric runs with `-`, drop empty segments. Same
 fun(s: string, max_bytes: integer, opts: any?): string
 ```
 
-Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. Passing a string third argument appends it as a suffix when truncation happens. Passing an opts table enables `{ keep = "head"|"tail", prefix?, suffix? }`; use `{ keep = "tail" }` for recent-message snippets. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
-
-## `smelt.text.truncate_cells`
-
-```lua
-fun(s: string, width: integer, opts: table?): string
-```
-
-Return `s` shortened to at most `width` display cells, appending `opts.suffix` (default `"…"`) when truncation happens. Unlike `smelt.text.fit`, this does not pad short strings.
+Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = "head"|"tail", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = "tail" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
 
 ## `smelt.text.width`
 

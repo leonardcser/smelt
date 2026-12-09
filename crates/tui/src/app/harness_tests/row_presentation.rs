@@ -95,7 +95,7 @@ fn picker_renderers_preserve_original_items_for_floating_and_prompt_pickers() {
             local other = {{ label = 'unrelated candidate', id = 'other' }}
             smelt.theme.set('Directory', {{ fg = '#123456', bold = true, italic = true }})
             smelt.spawn(function()
-                local result = smelt.picker.open({{
+                local result = smelt.picker.new({{
                     placement = '{placement}', items = {{ original, other }},
                     render = function(item)
                         assert(item == original or item == other)
@@ -103,7 +103,7 @@ fn picker_renderers_preserve_original_items_for_floating_and_prompt_pickers() {
                         return {{ label = 'custom ' .. item.id, prefix = 'folder ', prefix_style = 'Directory' }}
                     end,
                     on_select = function(item) assert(item == original) end,
-                }})
+                }}):wait()
                 assert(result.item == original and result.index == 1)
                 assert(original.label == 'original candidate' and original.prefix == nil)
                 render_accepted = true
@@ -140,10 +140,10 @@ fn prompt_picker_preserves_duplicate_string_index() {
     app.run_lua_result(
         r#"
         smelt.spawn(function()
-            local result = smelt.picker.open({
+            local result = smelt.picker.new({
                 placement = 'prompt_docked', items = { 'duplicate', 'duplicate' }, selected = 2,
                 render = function(item) assert(type(item) == 'string'); return item end,
-            })
+            }):wait()
             assert(result.item == 'duplicate' and result.index == 2)
             string_accepted = true
         end)

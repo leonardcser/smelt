@@ -200,7 +200,7 @@ local function picker_bindings(self)
     local n = #self.view
     if n == 0 then return end
     self.selected = ((self.selected - 1 + delta) % n) + 1
-    self.picker:selected(self.selected - 1)
+    self.picker:set_selected(self.selected)
     fire_on_select()
   end
 
@@ -218,7 +218,7 @@ end
 
 local function activate_current(spec, anchor, view, items, result, query_key)
   cancel_pending_open()
-  local picker = smelt.picker.new({
+  local picker = __smelt_internal.picker.open({
     items     = prepare_picker_items(view, spec),
     placement = "prompt_docked",
   })
@@ -315,7 +315,7 @@ local function apply_provider_result(cur, view, result, next_query_key, old_key)
   ensure_poll(cur)
 
   cur.selected = provider.select_row(cur.view, old_key, preserve)
-  cur.picker:items(prepare_picker_items(cur.view, cur.spec), cur.selected - 1)
+  cur.picker:set_items(prepare_picker_items(cur.view, cur.spec), cur.selected)
   fire_on_select()
 end
 
@@ -341,7 +341,7 @@ local function refilter_body()
     cur.view = rank_items(cur.items, query)
     cur.query_key = next_query_key
     cur.selected = provider.select_row(cur.view, old_key, preserve)
-    cur.picker:items(prepare_picker_items(cur.view, cur.spec), cur.selected - 1)
+    cur.picker:set_items(prepare_picker_items(cur.view, cur.spec), cur.selected)
     fire_on_select()
   end
 end

@@ -18,7 +18,7 @@ end
 
 local function open()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
-  ui.paint = smelt.paint.register(function(s)
+  ui.paint = smelt.paint.new(function(s)
     local x = 0
     for ch in smelt.time.format(smelt.time.now_ms(), "%H:%M:%S"):gmatch(".") do
       for row, line in ipairs(FONT[ch]) do s:put_str(x, row - 1, line, { fg = { 255, 140, 66 } }) end
@@ -26,13 +26,12 @@ local function open()
     end
     ui.paint:invalidate_after(1000)
   end)
-  local layout = smelt.ui.layout
   smelt.overlay.new({
     name = "bigclock", anchor = "center", width = 27, height = 5, border = "none", modal = false,
     -- The empty window holds focus so its keys fire; the clock is a paint.
-    layout = layout.vbox({
-      { layout.leaf(ui.win), height = 0 },
-      { layout.leaf(ui.paint, { measure = { 27, 5 } }), height = "fit" },
+    layout = smelt.ui.vbox({
+      { smelt.ui.leaf(ui.win), height = 0 },
+      { smelt.ui.leaf(ui.paint, { size = { 27, 5 } }), height = "fit" },
     }),
   })
   for _, key in ipairs({ "q", "<Esc>", "<C-c>" }) do ui.win:key(key, close) end

@@ -72,8 +72,8 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
         agent_list_refreshes = 0
         smelt.list.new = function(opts)
             local list = new_list(opts)
-            local replace = list.set_items_preserve
-            function list:set_items_preserve(...)
+            local replace = list.set_items
+            function list:set_items(...)
                 agent_list_refreshes = agent_list_refreshes + 1
                 return replace(self, ...)
             end

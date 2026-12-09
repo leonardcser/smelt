@@ -73,6 +73,16 @@ fn tree_section(name: &str) -> LuaResult<smelt_transcript::diff::tree::TreeSecti
     }
 }
 
+/// The 0-based display row of 1-based Lua `row`; `None` for row 0.
+fn row_index(row: u64) -> Option<u64> {
+    row.checked_sub(1)
+}
+
+/// The 1-based Lua row of 0-based display `row`.
+fn lua_row(row: u64) -> u64 {
+    row + 1
+}
+
 struct LuaDiffTree(Arc<smelt_transcript::diff::tree::DiffTree>);
 
 impl LuaType for LuaDiffTree {
@@ -89,7 +99,7 @@ impl mlua::UserData for LuaDiffTree {
             Ok(())
         });
         methods.add_method("commit_row", |_, this, id: String| {
-            Ok(this.0.commit_row(&id))
+            Ok(this.0.commit_row(&id).map(lua_row))
         });
         methods.add_method("commits", |_, this, ()| Ok(this.0.commit_ids()));
         methods.add_method("commit_totals", |_, this, totals: mlua::Table| {
@@ -105,33 +115,41 @@ impl mlua::UserData for LuaDiffTree {
             Ok(())
         });
         methods.add_method("section_row", |_, this, name: String| {
-            Ok(this.0.section_row(tree_section(&name)?))
+            Ok(this.0.section_row(tree_section(&name)?).map(lua_row))
         });
         methods.add_method("collapsed", |_, this, ()| Ok(this.0.collapsed()));
         methods.add_method(
             "restore_group",
             |_, this, (previous, row): (LuaAnyUserData, u64)| {
                 let previous = previous.borrow::<LuaDiffTree>()?;
-                Ok(this.0.restore_group(&previous.0, row))
+                Ok(row_index(row)
+                    .and_then(|row| this.0.restore_group(&previous.0, row))
+                    .map(lua_row))
             },
         );
-        methods.add_method("toggle", |_, this, row: u64| Ok(this.0.toggle(row)));
+        methods.add_method("toggle", |_, this, row: u64| {
+            Ok(row_index(row)
+                .and_then(|row| this.0.toggle(row))
+                .map(lua_row))
+        });
         methods.add_method(
             "file_row",
             |_, this, (index, reveal): (usize, Option<bool>)| {
                 Ok(index
                     .checked_sub(1)
-                    .and_then(|index| this.0.file_row(index, reveal.unwrap_or(false))))
+                    .and_then(|index| this.0.file_row(index, reveal.unwrap_or(false)))
+                    .map(lua_row))
             },
         );
         methods.add_method("visible_file_row", |_, this, index: usize| {
             Ok(index
                 .checked_sub(1)
-                .and_then(|index| this.0.visible_file_row(index)))
+                .and_then(|index| this.0.visible_file_row(index))
+                .map(lua_row))
         });
         methods.add_method("node", |lua, this, row: u64| {
-            this.0
-                .node(row)
+            row_index(row)
+                .and_then(|row| this.0.node(row))
                 .map(|node| {
                     let value = lua.create_table()?;
                     value.set("index", node.file.map(|file| file + 1))?;
@@ -143,7 +161,7 @@ impl mlua::UserData for LuaDiffTree {
                     }
                     value.set("first", node.first + 1)?;
                     value.set("last", node.end)?;
-                    value.set("parent", node.parent)?;
+                    value.set("parent", node.parent.map(lua_row))?;
                     value.set("children", node.children)?;
                     value.set("section", node.section.name())?;
                     value.set("group", node.group)?;
@@ -215,21 +233,31 @@ impl mlua::UserData for LuaDiff {
         methods.add_method("file_row", |_, this, index: usize| {
             Ok(index
                 .checked_sub(1)
-                .and_then(|index| this.0.file_row(index)))
+                .and_then(|index| this.0.file_row(index))
+                .map(lua_row))
         });
         methods.add_method("file_at", |_, this, row: u64| {
-            Ok(this.0.file_at(row).map(|index| index + 1))
+            Ok(row_index(row)
+                .and_then(|row| this.0.file_at(row))
+                .map(|index| index + 1))
         });
         methods.add_method("hunk", |_, this, (row, forward): (u64, bool)| {
-            Ok(this.0.hunk(row, forward))
+            Ok(row_index(row)
+                .and_then(|row| this.0.hunk(row, forward))
+                .map(lua_row))
         });
         methods.add_method("toggle_fold", |_, this, row: u64| {
-            Ok(this.0.toggle_fold(row))
+            Ok(row_index(row)
+                .and_then(|row| this.0.toggle_fold(row))
+                .map(lua_row))
         });
         methods.add_method(
             "restore",
             |_, this, (previous, cursor, top): (LuaDiff, u64, u64)| {
-                Ok(this.0.restore(&previous.0, cursor, top))
+                let (cursor, top) =
+                    this.0
+                        .restore(&previous.0, cursor.saturating_sub(1), top.saturating_sub(1));
+                Ok((cursor.map(lua_row), top.map(lua_row)))
             },
         );
     }
@@ -451,7 +479,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.diff.TreeNode",
         classification: crate::lua::doc::classification_for_type("smelt.diff.TreeNode"),
-        doc: "Metadata for one visible file-tree row. File indices are one-based and tree rows are zero-based.",
+        doc: "Metadata for one visible file-tree row. File indices and tree rows are 1-based.",
         fields: vec![
             LuaClassField { name: "index", ty: "integer".into(), optional: true, doc: "File index, or nil for a directory or commit." },
             LuaClassField { name: "commit", ty: "{ id: string, subject: string }".into(), optional: true, doc: "The commit an unpushed or unpulled row lists." },
@@ -486,7 +514,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.diff.Diff",
         classification: crate::lua::doc::classification_for_type("smelt.diff.Diff"),
-        doc: "Indexed unified patch with a continuous foldable row projection. File indices are one-based; display rows are zero-based. No patch line tables cross into Lua.",
+        doc: "Indexed unified patch with a continuous foldable row projection. File indices and display rows are 1-based. No patch line tables cross into Lua.",
         fields: vec![
             LuaClassField { name: "document", ty: "fun(self: smelt.diff.Diff): smelt.document.Document".into(), optional: false, doc: "Row source for `win:document`. Native storage is shared, not copied." },
             LuaClassField { name: "view", ty: "fun(self: smelt.diff.Diff): smelt.diff.Diff".into(), optional: false, doc: "Create an independent view, initially preserving the current folds. Shares immutable patch storage, metadata and syntax caches, not subsequent fold changes. Each attached window submits independent syntax demand." },
@@ -862,6 +890,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
               (id, diff, first, last, action): (u64, LuaDiff, u64, u64, String)|
               -> LuaResult<LuaDiffJob> {
             let action = change_action(&action)?;
+            let (first, last) = (first.saturating_sub(1), last.saturating_sub(1));
             let selection = diff.0.selection(first.min(last)..=first.max(last));
             start_change(
                 &index_shared,

@@ -11,7 +11,7 @@ use smelt_transcript::transcript_model::Block;
 /// completer cannot open, even late, and take the Enter that submits it.
 fn set_prompt(app: &mut TestApp, text: &str) {
     assert!(app.run_lua(&format!(
-        "smelt.prompt.set_text({text:?}); smelt.prompt.cursor(0)"
+        "smelt.prompt.set_text({text:?}); smelt.prompt.set_cursor(0)"
     )));
 }
 
@@ -3269,9 +3269,9 @@ fn session_switch_dismisses_suspended_ownership_conflict_notification() {
     reader.load_session_by_id(&owned_session_id);
     assert!(reader.run_lua(
         r#"
-        local leaf = smelt.dialog.content({ text = "Review this action" })
+        local leaf = smelt.dialog.text({ text = "Review this action" })
         smelt.dialog.new({
-          panels = { { leaf = leaf, height = "fit" } },
+          panels = { { leaf, height = "fit" } },
           blocks_agent = true,
         })
         "#,
@@ -3780,7 +3780,7 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
             .len(),
         "resumed marker should remain at its completion position"
     );
-    assert!(reloaded.run_lua("smelt.transcript.fold_kind('compacted', 'open')"));
+    assert!(reloaded.run_lua("smelt.transcript.fold({ kind = 'compacted' }, 'open')"));
     assert!(
         reloaded.render_to_frame().text().contains(SUMMARY),
         "resumed compacted marker should remain expandable"

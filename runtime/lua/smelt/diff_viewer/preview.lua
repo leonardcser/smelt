@@ -25,7 +25,7 @@ function M.notice(v, text, hint, key)
   if hint and (not width or smelt.text.width(text .. "  " .. hint) <= width) then
     line[2] = { text = "  " .. hint, style = { dim = true } }
   end
-  v.preview_buf:styled({ line })
+  v.preview_buf:set_lines({ line })
 end
 
 -- Show `diff` from its top, unless the pane shows it for `key` already.
@@ -34,8 +34,8 @@ function M.show_diff(v, diff, key)
   if v.shown == key and v.shown_diff == diff then return end
   v.shown, v.shown_diff = key, diff
   v.preview:document(diff:document())
-  v.preview:scroll(0)
-  v.preview:cursor(0)
+  v.preview:set_scroll(1)
+  v.preview:set_cursor(1)
 end
 
 -- Show file `index` of the file set `files` from its start: its header row
@@ -48,8 +48,10 @@ function M.show_file(v, files, index)
   end
   files.file = index
   local row = files.diff:file_row(index)
-  v.preview:scroll(row)
-  v.preview:cursor(row)
+  if row then
+    v.preview:set_scroll(row)
+    v.preview:set_cursor(row)
+  end
   v.preview:pan(-((v.preview:scroll() or {}).left or 0))
 end
 
@@ -57,7 +59,7 @@ end
 function M.file(v, files)
   if v.shown ~= files or v.shown_diff ~= files.diff then return end
   local scroll = v.preview:scroll()
-  if scroll then return files.diff:file_at(math.max(scroll.top, v.preview:cursor() or 0)) end
+  if scroll then return files.diff:file_at(math.max(scroll.top, v.preview:cursor() or 1)) end
 end
 
 -- What loads for the pane: `{ key, open }`, or nil.

@@ -22,11 +22,11 @@ fn motion_redraws(app: &mut TestApp, x: u16, y: u16) -> bool {
 fn overlay_paint(app: &mut TestApp, body: &str, opts: &str) {
     assert!(app.run_lua(&format!(
         r#"
-        _G.__paint = smelt.paint.register(function(slice, ctx) {body} end, {opts})
+        _G.__paint = smelt.paint.new(function(slice, ctx) {body} end, {opts})
         smelt.overlay.new({{
             anchor = "screen_at", corner = "nw", row = 2, col = 4,
             width = 6, height = 2, border = "none", modal = false,
-            layout = smelt.ui.layout.leaf(_G.__paint),
+            layout = smelt.ui.leaf(_G.__paint),
         }})
         "#
     )));
@@ -134,7 +134,7 @@ fn frame_effect_cannot_be_placed_in_a_layout() {
         r#"
         _G.__calls = 0
         local fx = smelt.paint.frame(function() _G.__calls = _G.__calls + 1 end)
-        local ok = pcall(function() smelt.ui.layout.leaf(fx) end)
+        local ok = pcall(function() smelt.ui.leaf(fx) end)
         assert(not ok, "a frame effect is not a leaf")
         assert(fx.rect == nil and fx.on == nil)
         "#
@@ -151,10 +151,10 @@ fn leaf_paint_reads_and_restyles_what_is_under_it() {
     app.set_terminal_size(40, 12);
     assert!(app.run_lua(
         r#"
-        _G.__under = smelt.paint.register(function(slice)
+        _G.__under = smelt.paint.new(function(slice)
             slice:put_str(0, 0, "abc", { bg = { 9, 9, 9 } })
         end)
-        _G.__over = smelt.paint.register(function(slice)
+        _G.__over = smelt.paint.new(function(slice)
             _G.__seen = slice:get(1, 0).ch
             slice:patch_style(0, 0, 3, 1, { bold = true })
         end)
@@ -163,7 +163,7 @@ fn leaf_paint_reads_and_restyles_what_is_under_it() {
                 anchor = "screen_at", corner = "nw", row = 0, col = 0,
                 width = 3, height = 1, border = "none", modal = false, z = 100 + i,
                 transparent = i == 2,
-                layout = smelt.ui.layout.leaf(paint),
+                layout = smelt.ui.leaf(paint),
             })
         end
         "#
@@ -454,9 +454,9 @@ fn any_window_that_scrolls_is_reported_and_taken_out_of_damage() {
         local buf = smelt.buf.new()
         local lines = {}
         for i = 1, 60 do lines[i] = "line " .. i end
-        buf:lines(lines)
+        buf:set_lines(lines)
         float = smelt.win.new(buf, { surface = 'readonly_text', wrap = false })
-        smelt.overlay.new({ layout = smelt.ui.layout.leaf(float), anchor = 'center',
+        smelt.overlay.new({ layout = smelt.ui.leaf(float), anchor = 'center',
           width = 30, height = 10, border = 'none' })
         smelt.paint.frame(function(_, ctx)
           local inside = 0
@@ -473,7 +473,7 @@ fn any_window_that_scrolls_is_reported_and_taken_out_of_damage() {
     ));
     app.render_silent();
     app.render_silent();
-    assert!(app.run_lua("float:scroll(3)"));
+    assert!(app.run_lua("float:set_scroll(4)"));
     app.render_silent();
 
     let last = app.eval_lua::<mlua::Table>("return _G.__last").unwrap();
@@ -966,7 +966,7 @@ fn every_color_argument_rejects_unknown_theme_groups() {
         .eval_lua::<String>(
             r#"
             local buf = smelt.buf.new()
-            buf:lines({ "hello" })
+            buf:set_lines({ "hello" })
             local calls = {
               rgb = function() return smelt.theme.rgb("Coment") end,
               mark = function() return buf:mark(1, 1, 0, { end_col = 2, style = { fg = "Coment" } }) end,

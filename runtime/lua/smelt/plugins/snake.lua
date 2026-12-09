@@ -131,7 +131,6 @@ end
 show = function()
   local title = (" snake %d · best %d "):format(game.score, session.best or 0)
   if game.dead then title = title .. "· game over " end
-  local layout = smelt.ui.layout
   smelt.overlay.new({
     name = "smelt.snake",
     title = title,
@@ -139,9 +138,9 @@ show = function()
     anchor = "screen_at", corner = "ne", row = 1, col = 0,
     width = W + 2, height = H // 2 + 2,
     -- The empty window holds focus so the scope's keys fire; the board is a paint.
-    layout = layout.vbox({
-      { layout.leaf(ui.win), height = 0 },
-      { layout.leaf(ui.paint, { measure = { W, H // 2 } }), height = "fit" },
+    layout = smelt.ui.vbox({
+      { smelt.ui.leaf(ui.win), height = 0 },
+      { smelt.ui.leaf(ui.paint, { size = { W, H // 2 } }), height = "fit" },
     }),
     modal = false,
     draggable = true,
@@ -158,7 +157,7 @@ local function open()
   math.randomseed(smelt.time.now_ms())
   new_game()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
-  ui.paint = smelt.paint.register(paint, { name = "smelt.snake.paint" })
+  ui.paint = smelt.paint.new(paint, { name = "smelt.snake.paint" })
   show()
   ui.win:focus()
   ui.timer = smelt.timer.every(TICK_MS, tick)

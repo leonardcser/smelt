@@ -62,7 +62,7 @@ impl ArbValue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ArbLayout {
     /// Single leaf wrapping a tracked win by index.
-    Leaf { win_idx: u8, with_measure: bool },
+    Leaf { win_idx: u8, with_size: bool },
     /// Two leaves stacked vertically.
     Vbox { a: u8, b: u8 },
     /// Two leaves side by side.
@@ -74,7 +74,7 @@ impl<'a> Arbitrary<'a> for ArbLayout {
         match u.int_in_range(0u8..=99)? {
             0..=59 => Ok(ArbLayout::Leaf {
                 win_idx: u.arbitrary()?,
-                with_measure: u.arbitrary()?,
+                with_size: u.arbitrary()?,
             }),
             60..=79 => Ok(ArbLayout::Vbox {
                 a: u.arbitrary()?,
@@ -128,7 +128,7 @@ pub enum LuaOp {
     /// generation must survive unchanged and candidate resources must not leak.
     FailedReload,
 
-    /// `smelt.paint.register(fn, { name = ... })`. `body_kind` picks
+    /// `smelt.paint.new(fn, { name = ... })`. `body_kind` picks
     /// a small body (no-op, write one cell, write a row) - the body
     /// itself only matters when the overlay actually renders.
     PaintRegister {
@@ -260,8 +260,8 @@ impl LuaOp {
                 name_slot,
                 body_kind,
             } => match name_slot {
-                Some(n) => format!("paint.register (name slot {n}, body {body_kind})"),
-                None => format!("paint.register (anon, body {body_kind})"),
+                Some(n) => format!("paint.new (name slot {n}, body {body_kind})"),
+                None => format!("paint.new (anon, body {body_kind})"),
             },
             StateSet { slot, key, .. } => format!("state.set slot={slot} key={key:?}"),
             StateGet { slot, key } => format!("state.get slot={slot} key={key:?}"),
@@ -548,33 +548,30 @@ fn emit_win_new(out: &mut String, buf_idx: u8, name_slot: Option<u8>) {
 
 fn emit_layout(out: &mut String, layout: &ArbLayout) {
     match layout {
-        ArbLayout::Leaf {
-            win_idx,
-            with_measure,
-        } => {
+        ArbLayout::Leaf { win_idx, with_size } => {
             out.push_str(&format!(
-                "smelt.ui.layout.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]",
+                "smelt.ui.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]",
                 win_idx
             ));
-            if *with_measure {
-                out.push_str(", { measure = { 18, 4 } }");
+            if *with_size {
+                out.push_str(", { size = { 18, 4 } }");
             }
             out.push(')');
         }
         ArbLayout::Vbox { a, b } => {
             out.push_str(&format!(
-                "smelt.ui.layout.vbox({{ \
-                    {{ smelt.ui.layout.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), height = 3 }}, \
-                    {{ smelt.ui.layout.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), height = 3 }} \
+                "smelt.ui.vbox({{ \
+                    {{ smelt.ui.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), height = 3 }}, \
+                    {{ smelt.ui.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), height = 3 }} \
                 }})",
                 a, b
             ));
         }
         ArbLayout::Hbox { a, b } => {
             out.push_str(&format!(
-                "smelt.ui.layout.hbox({{ \
-                    {{ smelt.ui.layout.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), width = 8 }}, \
-                    {{ smelt.ui.layout.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), width = 8 }} \
+                "smelt.ui.hbox({{ \
+                    {{ smelt.ui.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), width = 8 }}, \
+                    {{ smelt.ui.leaf(__fuzz.wins[({} % math.max(1, #__fuzz.wins)) + 1]), width = 8 }} \
                 }})",
                 a, b
             ));
@@ -649,7 +646,7 @@ fn emit_paint_register(out: &mut String, name_slot: Option<u8>, body_kind: u8) {
         None => out.push_str("nil"),
     }
     out.push('\n');
-    out.push_str("  local ok, v = pcall(smelt.paint.register, body, opts)\n");
+    out.push_str("  local ok, v = pcall(smelt.paint.new, body, opts)\n");
     out.push_str("  if ok and v then __fuzz.paints[#__fuzz.paints+1] = v end\nend)()\n");
 }
 
@@ -823,13 +820,13 @@ fn emit_api_recipe(out: &mut String, kind: u8) {
             r#"assert(pcall(function()
   local b = smelt.buf.new({ name = "fuzz.recipe.buf" })
   local w = smelt.win.new(b, { name = "fuzz.recipe.win" })
-  local p = smelt.paint.register(function(slice, _ctx)
+  local p = smelt.paint.new(function(slice, _ctx)
     if slice and slice.put then slice:put(0, 0, "r", nil) end
   end, { name = "fuzz.recipe.paint" })
   local ov = smelt.overlay.new({
     name = "fuzz.recipe.overlay",
     anchor = "screen_at", corner = "nw", row = 1, col = 1, width = 12, height = 3,
-    layout = smelt.ui.layout.leaf(w),
+    layout = smelt.ui.leaf(w),
     keymaps = { { key = "<C-r>", on_press = function() smelt.state.get("fuzz.recipe").hit = true end } },
   })
   if p and p.rect then p:rect() end
@@ -1126,7 +1123,7 @@ mod tests {
                 LuaOp::OverlayNew {
                     layout: ArbLayout::Leaf {
                         win_idx: 0,
-                        with_measure: true,
+                        with_size: true,
                     },
                     name_slot: None,
                     keymap_count: 1,

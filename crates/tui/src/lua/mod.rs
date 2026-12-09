@@ -1846,7 +1846,7 @@ mod tests {
             .load(
                 r#"
                 return smelt.layout.style(smelt.layout.text("styled"), {
-                  hl = "SmeltAccent",
+                  hl_group = "SmeltAccent",
                   fg = "SmeltAccent",
                   bg = "SmeltUserBg",
                   dim = true,
@@ -2105,9 +2105,9 @@ mod tests {
             .load(
                 r#"
                 header_reg = smelt.transcript.extend_renderer("test.chrome", function(_, block, ctx)
-                    local content = smelt.transcript.get_renderer("tool_header_content")(block, ctx)
+                    local content = smelt.transcript.render_part("tool_header_content", block, ctx)
                     return smelt.layout.row_prefix(content, {
-                        first = { { text = "界 ", hl = "SmeltAccent", selectable = false } },
+                        first = { { text = "界 ", style = "SmeltAccent", selectable = false } },
                         rest = "   ",
                     })
                 end, { part = "tool_header" })
@@ -2121,10 +2121,9 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(
-                    smelt.transcript.get_renderer("tool_header_content"),
-                    { part = "tool_header" }
-                )
+                smelt.transcript.set_renderer(function(block, ctx)
+                    return smelt.transcript.render_part("tool_header_content", block, ctx)
+                end, { part = "tool_header" })
                 "#,
             )
             .exec()
@@ -2283,7 +2282,7 @@ mod tests {
         };
         let name: Vec<_> = spec.first[..2]
             .iter()
-            .map(|span| (span.text.as_str(), span.italic))
+            .map(|span| (span.text.as_str(), span.style.italic))
             .collect();
         assert_eq!(name, [("claude-code/", true), ("ToolSearch", false)]);
     }
@@ -2962,7 +2961,7 @@ mod tests {
                 assert(not pcall(t.set_renderer, function() return l.empty() end, opts))
                 assert(not pcall(t.extend_renderer, "same", wrap("bad"), opts))
             end
-            assert(not pcall(t.get_renderer, "typo"))
+            assert(not pcall(t.render_part, "typo", {}, {}))
         "#,
             )
             .exec()
@@ -3319,20 +3318,6 @@ mod tests {
             rt.tool_summary("summary_context", &args).as_plain_text(),
             "final"
         );
-    }
-
-    #[test]
-    fn dialog_open_outside_task_errors() {
-        // Calling `smelt.dialog.open` outside a yieldable coroutine
-        // (the runtime file's first guard) must raise. With plugins
-        // loaded the Lua wrapper is in place; `isyieldable()` is false
-        // at the top level, so the call errors before reaching the
-        // Rust `_open` binding.
-        let mut rt = LuaRuntime::new();
-        rt.load_autoload();
-        assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
-        let res: LuaResult<()> = rt.lua.load("smelt.dialog.open({panels = {}})").exec();
-        assert!(res.is_err());
     }
 
     #[test]
@@ -4284,14 +4269,14 @@ mod tests {
             smelt.buf.new = function(opts)
               assert(opts.readonly)
               return {
-                source = function() end,
-                styled = function() _G.status_updates = (_G.status_updates or 0) + 1 end,
+                set_source = function() end,
+                set_lines = function() _G.status_updates = (_G.status_updates or 0) + 1 end,
               }
             end
-            smelt.dialog.viewer = function(opts)
-              assert(opts.title == "upgrade status")
-              return { win = { on = function(_, event, fn) assert(event == "close"); _G.close_status = fn end } }
+            smelt.dialog.text = function()
+              return { on = function(_, event, fn) assert(event == "close"); _G.close_status = fn end }
             end
+            smelt.dialog.new = function(spec) assert(spec.title == "upgrade status") end
             _G.cli.status = status_report('{"operation_id":"worker","running":true,"stage":"building","channel":"unstable","target":"main@abc1234","activity":"Compiling smelt-tui"}')
         "#,
         );

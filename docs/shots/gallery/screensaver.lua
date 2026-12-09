@@ -55,7 +55,7 @@ local function status()
   return smelt.time.format(smelt.time.now_ms(), "%H:%M"), DIM
 end
 
-paint = smelt.paint.register(function(s)
+paint = smelt.paint.new(function(s)
   local w, h = s:width(), s:height()
   local now = smelt.time.monotonic_ms() / 1000
   if not fig or now - fig.at > DRAW + HOLD then figure(now) end

@@ -28,14 +28,13 @@ end
 
 local function open()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
-  ui.paint = smelt.paint.register(draw)
-  local layout = smelt.ui.layout
+  ui.paint = smelt.paint.new(draw)
   smelt.overlay.new({
     name = "whichkey", title = " ctrl+space ", anchor = "screen_at", corner = "se", row = 4, col = 2,
     width = 34, height = #KEYS + 2, modal = false,
-    layout = layout.vbox({
-      { layout.leaf(ui.win), height = 0 },
-      { layout.leaf(ui.paint, { measure = { 32, #KEYS } }), height = "fit" },
+    layout = smelt.ui.vbox({
+      { smelt.ui.leaf(ui.win), height = 0 },
+      { smelt.ui.leaf(ui.paint, { size = { 32, #KEYS } }), height = "fit" },
     }),
   })
   for _, key in ipairs({ "<Esc>", "q", "<C-c>" }) do ui.win:key(key, close) end

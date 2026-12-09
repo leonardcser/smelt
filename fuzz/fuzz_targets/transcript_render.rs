@@ -326,37 +326,17 @@ fn transcript_probe(app: &mut TestApp, kind: u8, row: u16, count: u8) {
             "#
         ),
         1 => format!(
-            r#"
-            local node = smelt.transcript.node_at_row({row})
-            if node ~= nil then
-              assert(type(node) == "table", "node_at_row() returned a non-table node")
-              assert(type(node.first_row) == "number", "node is missing first_row")
-              assert(type(node.rows) == "number", "node is missing rows")
-              assert(node.rows >= 0, "node has negative rows")
-              assert(node.first_row <= {row} and {row} < node.first_row + math.max(node.rows, 1), "node does not contain requested row")
-            end
-            "#
+            "assert(type(smelt.transcript.fold({{ row = {row}, explicit = true }}, 'toggle')) == \"boolean\")"
         ),
-        2 => format!(
-            r#"
-            local block = smelt.transcript.loaded_block_at_row({row})
-            if block ~= nil then
-              assert(type(block) == "table", "loaded_block_at_row() returned a non-table block")
-              assert(type(block.first_row) == "number", "block is missing first_row")
-              assert(type(block.rows) == "number", "block is missing rows")
-              assert(block.rows >= 0, "block has negative rows")
-              assert(block.first_row <= {row} and {row} < block.first_row + math.max(block.rows, 1), "block does not contain requested row")
-            end
-            "#
-        ),
+        2 => "smelt.transcript.fold('all', 'close')".to_string(),
         3 => block_snapshot_probe("loaded_blocks_expensive"),
         4 => block_snapshot_probe("visible_blocks"),
         5 => "assert(type(smelt.transcript.loaded_text_expensive()) == \"string\")".to_string(),
-        6 => format!("assert(type(smelt.transcript.fold_at_row({row}, 'toggle')) == \"boolean\")"),
-        7 => "assert(type(smelt.transcript.fold_kind('thinking', 'toggle')) == \"boolean\")"
+        6 => format!("assert(type(smelt.transcript.fold({{ row = {row} }}, 'toggle')) == \"boolean\")"),
+        7 => "assert(type(smelt.transcript.fold({ kind = 'thinking' }, 'toggle')) == \"boolean\")"
             .to_string(),
-        8 => "smelt.transcript.fold_all('open')".to_string(),
-        _ => format!("smelt.transcript.win:reveal({row}, {{ top_padding = 1 }})"),
+        8 => "smelt.transcript.fold('all', 'open')".to_string(),
+        _ => format!("smelt.transcript.win:reveal({row} + 1, {{ top_padding = 1 }})"),
     };
     app.run_lua_result(&snippet)
         .unwrap_or_else(|error| panic!("transcript probe failed: {error}\n{snippet}"));

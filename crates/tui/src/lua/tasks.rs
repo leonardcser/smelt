@@ -133,11 +133,11 @@ fn populate_payload_table(
             Ok(())
         }
         crate::smelt_edit::Payload::Scroll { top, follow } => {
-            table.set("top", *top)?;
+            table.set("top", *top + 1)?;
             table.set("follow", *follow)?;
             Ok(())
         }
-        crate::smelt_edit::Payload::Cursor { row } => table.set("row", *row),
+        crate::smelt_edit::Payload::Cursor { row } => table.set("row", *row + 1),
         crate::smelt_edit::Payload::Rect {
             x,
             y,

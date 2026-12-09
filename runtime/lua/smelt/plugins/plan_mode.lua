@@ -268,29 +268,28 @@ local function register_present_plan()
         { label = "approve and apply", action = "apply" },
       }
 
-      local md_leaf      = smelt.dialog.markdown(plan)
-      local options_leaf = smelt.dialog.menu(options, {
-        on_submit = function(ctx)
-          ctx.resolve(ctx.item and ctx.item.action or nil)
+      local choices = smelt.dialog.menu(options, {
+        on_submit = function(dialog, choice)
+          dialog:resolve(choice.item.action)
         end,
       })
 
-      local action = smelt.dialog.open({
+      local action = smelt.dialog.new({
         title = {
           { text = "plan", style = { fg = plan_mode_fg(), bold = true } },
         },
         border       = { top = "SmeltModePlan" },
         blocks_agent = true,
-        focus        = options_leaf,
+        focus        = choices:win(),
         min_height   = 0,
         max_height   = "fill",
         panels = {
-          { leaf = md_leaf, height = "fit" },
+          { smelt.dialog.text({ markdown = plan }), height = "fit" },
         },
         bottom_panels = {
-          { leaf = options_leaf, height = "fit", border = { style = "dashed", top = "Comment" } },
+          { smelt.ui.frame(smelt.ui.leaf(choices:win()), { border = { style = "dashed", top = "Comment" } }), height = "fit" },
         },
-      })
+      }):wait()
 
       if action == nil then
         return { content = "plan dismissed; continue discussing or call present_plan again when ready", is_error = true }

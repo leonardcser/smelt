@@ -9,7 +9,7 @@ smelt.transcript.register_tool("show_ansi", {
   body = function(block)
     local fields = block.output and block.output.content_fields
     if not (fields and fields.ansi) then return nil end
-    local text = smelt.layout.content(fields.ansi.content_id, { format = "text", ansi = true, hl_group = "Normal" })
+    local text = smelt.layout.content(fields.ansi.content_id, { format = "text", ansi = true, style = "Normal" })
     return smelt.layout.gutter(text, { text = "  " })
   end,
 })

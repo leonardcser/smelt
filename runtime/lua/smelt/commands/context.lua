@@ -43,7 +43,7 @@ smelt.cmd.register("context", function()
     groups[#groups + 1] = { name = "Free", bytes = math.max(0, capacity - total), style = DIM, free = true }
   end
 
-  local width = math.max(20, math.min(60, smelt.ui.size().width - 4))
+  local width = math.max(20, math.min(60, smelt.terminal.size().width - 4))
   local columns, rows = math.floor(width / 2), 8
   local cells = columns * rows
   local heading = "~" .. fmt(total)
@@ -88,9 +88,10 @@ smelt.cmd.register("context", function()
   end
   if #line > 0 then lines[#lines + 1] = line end
 
-  smelt.dialog.viewer({
+  smelt.dialog.new({
     title = "context",
-    styled = lines,
     max_height = "85%",
+    panels = { { smelt.dialog.text({ lines = lines, interactive = true }) } },
+    scope = "dialog.viewer",
   })
 end, { desc = "show context usage as a colored grid" })

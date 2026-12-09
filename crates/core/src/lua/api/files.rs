@@ -90,7 +90,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_class(LuaClassDecl {
         name: "smelt.files.Grep",
         classification: crate::lua::doc::classification_for_type("smelt.files.Grep"),
-        doc: "A running content search from `smelt.files.grep`. Rows are zero-based. The search stops on `cancel` or when collected.",
+        doc: "A running content search from `smelt.files.grep`. Rows are 1-based. The search stops on `cancel` or when collected.",
         fields: vec![
             LuaClassField { name: "document", ty: "fun(self: smelt.files.Grep): smelt.document.Document".into(), optional: false, doc: "Row source for `win:document`: one `path:line:column: text` row per matching line, with syntax colours and highlighted matches. Grows while the search runs." },
             LuaClassField { name: "progress", ty: "fun(self: smelt.files.Grep): { rows: integer, total: integer, files_searched: integer, files_total: integer, done: boolean, indexing: boolean, version: integer }".into(), optional: false, doc: "Search progress. `rows` are kept lines, `total` all matching lines. `indexing` means the file index was still being built when the search started. `version` changes with any other field." },
@@ -204,7 +204,7 @@ impl mlua::UserData for LuaGrep {
             Ok(table)
         });
         methods.add_method("item", |lua, this, row: usize| {
-            let Some(index) = this.search.match_at(row) else {
+            let Some(index) = row.checked_sub(1).and_then(|row| this.search.match_at(row)) else {
                 return Ok(None);
             };
             let Some(found) = this
@@ -224,7 +224,8 @@ impl mlua::UserData for LuaGrep {
         methods.add_method("row", |_, this, index: usize| {
             Ok(index
                 .checked_sub(1)
-                .and_then(|index| this.search.row_of(index)))
+                .and_then(|index| this.search.row_of(index))
+                .map(|row| row + 1))
         });
         methods.add_method("fill", |_, this, rows: usize| Ok(this.search.fill(rows)));
         methods.add_method("root", |_, this, ()| {

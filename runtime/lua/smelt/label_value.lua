@@ -68,7 +68,7 @@ local function wrap_plain_line(line, width)
 end
 
 function M.initial_dialog_width(default_width)
-  local ok, size = pcall(function() return smelt.ui.size() end)
+  local ok, size = pcall(function() return smelt.terminal.size() end)
   if ok and type(size) == "table" and tonumber(size.width) then
     return math.max(1, tonumber(size.width) - 2)
   end

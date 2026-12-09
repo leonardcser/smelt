@@ -2345,7 +2345,7 @@ fn native_window_focus_observers_follow_keyboard_and_mouse_without_duplicates() 
         focus_events = {}
         local function pane(name)
             local buf = smelt.buf.new()
-            buf:lines({name})
+            buf:set_lines({name})
             local win = smelt.win.new(buf, {name = name, surface = 'readonly_text'})
             win:on('focus', function() table.insert(focus_events, name .. ':focus') end)
             win:on('blur', function() table.insert(focus_events, name .. ':blur') end)
@@ -2353,9 +2353,9 @@ fn native_window_focus_observers_follow_keyboard_and_mouse_without_duplicates() 
         end
         focus_left, focus_right = pane('focus.left'), pane('focus.right')
         smelt.overlay.new({width = '90%', height = '80%', modal = true,
-            layout = smelt.ui.layout.hbox({
-                {smelt.ui.layout.leaf(focus_left), width = '50%'},
-                {smelt.ui.layout.leaf(focus_right), width = 'fill'},
+            layout = smelt.ui.hbox({
+                {smelt.ui.leaf(focus_left), width = '50%'},
+                {smelt.ui.leaf(focus_right), width = 'fill'},
             })})
         focus_left:focus()
     "#,
@@ -2785,7 +2785,7 @@ fn native_document_windows_share_storage_not_viewports_and_detach_cleanly() {
         left:document(source)
         right:document(source)
         smelt.overlay.new({ width = '90%', height = '80%', modal = true,
-            layout = smelt.ui.layout.hbox({ { smelt.ui.layout.leaf(left), width = '50%' }, { smelt.ui.layout.leaf(right), width = 'fill' } }) })
+            layout = smelt.ui.hbox({ { smelt.ui.leaf(left), width = '50%' }, { smelt.ui.leaf(right), width = 'fill' } }) })
         left:focus()
     "#).unwrap();
     app.render_silent();
@@ -2800,13 +2800,15 @@ fn native_document_windows_share_storage_not_viewports_and_detach_cleanly() {
     assert!(frame.contains("last"), "{frame}");
     assert_eq!(app.ui_probe().win(right).unwrap().scroll_top(), 0);
     assert!(app.ui_probe().win(left).unwrap().scroll_top() > 80);
-    app.run_lua_result("right:cursor(99)").unwrap();
+    app.run_lua_result("right:set_cursor(100)").unwrap();
     app.render_silent();
     assert_eq!(app.ui_probe().win(right).unwrap().cursor_abs_row(), 99);
     app.run_lua_result("right:move_cursor(-90)").unwrap();
     app.render_silent();
     assert_eq!(app.ui_probe().win(right).unwrap().cursor_abs_row(), 9);
-    assert!(app.run_lua("left:document(nil); left:buf():lines({'detached'}); left:cursor(0)"));
+    assert!(
+        app.run_lua("left:document(nil); left:buf():set_lines({'detached'}); left:set_cursor(1)")
+    );
     let frame = app.render_to_frame().text();
     assert!(frame.contains("detached"), "{frame}");
     assert!(app.ui_probe().win(left).unwrap().row_source().is_none());
@@ -2989,8 +2991,8 @@ fn diff_ctrl_j_k_show_prefetched_syntax_on_the_first_neighbor_frame() {
                 .. string.rep('+let value = compute(42, "hello");\n', 300)
         end
         local diff = smelt.diff.parse(patch)
-        first_source_row = diff:file_row(1) + 2
-        last_source_row = diff:file_row(3) + 2
+        first_source_row = diff:file_row(1) + 1
+        last_source_row = diff:file_row(3) + 1
         smelt.git.diff = function() return {diff = diff} end
         smelt.cmd.run('diff')
     "#,
@@ -3247,14 +3249,14 @@ fn native_documents_do_not_overwrite_a_shared_backing_buffer() {
     app.set_terminal_size(100, 24);
     app.run_lua_result(r#"
         shared = smelt.buf.new()
-        shared:lines({'original buffer'})
+        shared:set_lines({'original buffer'})
         left = smelt.win.new(shared, {name = 'doc.left', vim_enabled = true})
         right = smelt.win.new(shared, {name = 'doc.right', vim_enabled = true})
         local source = smelt.document.text('first row\n' .. string.rep('middle\n', 100) .. 'last row')
         left:document(source)
         right:document(source)
         smelt.overlay.new({width = 90, height = 18, modal = true,
-            layout = smelt.ui.layout.hsplit(smelt.ui.layout.leaf(left), smelt.ui.layout.leaf(right))})
+            layout = smelt.ui.split('horizontal'):layout(smelt.ui.leaf(left), smelt.ui.leaf(right))})
         left:focus()
     "#).unwrap();
     app.render_silent();
@@ -3359,11 +3361,11 @@ fn native_view_demand_tracks_mounts_and_copy_uses_each_window_width() {
     app.run_lua_result(r#"
         left = smelt.win.new(smelt.buf.new(), {name = 'doc.left', gutter = 'line_numbers'})
         right = smelt.win.new(smelt.buf.new(), {name = 'doc.right', gutter = 'line_numbers'})
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         function mount(mode)
-            local body = mode == 'right' and layout.leaf(right)
-                or mode == 'zero' and layout.vbox({{layout.leaf(left), height = 0}, {layout.leaf(right), height = 'fill'}})
-                or layout.hsplit(layout.leaf(left), layout.leaf(right), {size = 25})
+            local body = mode == 'right' and ui.leaf(right)
+                or mode == 'zero' and ui.vbox({{ui.leaf(left), height = 0}, {ui.leaf(right), height = 'fill'}})
+                or ui.split('horizontal', {size = 25}):layout(ui.leaf(left), ui.leaf(right))
             surface = smelt.overlay.new({name = 'documents', width = 90, height = 18, layout = body})
         end
         mount('both')
@@ -3445,8 +3447,8 @@ fn diff_tree_handles_have_independent_folds_and_widths() {
         left:document(tree_left:document())
         right:document(tree_right:document())
         smelt.overlay.new({width = 100, height = 18, modal = true,
-            layout = smelt.ui.layout.hsplit(smelt.ui.layout.leaf(left), smelt.ui.layout.leaf(right), {size = 30})})
-        tree_left:toggle(1)
+            layout = smelt.ui.split('horizontal', {size = 30}):layout(smelt.ui.leaf(left), smelt.ui.leaf(right))})
+        tree_left:toggle(2)
     "#).unwrap();
     let frame = app.render_to_frame().text();
     assert_eq!(
@@ -4390,21 +4392,21 @@ fn native_document_scroll_writes_use_rows_added_since_the_last_paint() {
     app.run_lua_result(
         r#"
         list = smelt.win.new(smelt.buf.new(), { name = 'doc.list', surface = 'list_inert', kind = 'list' })
-        smelt.overlay.new({ name = 'documents', width = 60, height = 12, layout = smelt.ui.layout.leaf(list) })
+        smelt.overlay.new({ name = 'documents', width = 60, height = 12, layout = smelt.ui.leaf(list) })
         "#,
     )
     .unwrap();
     let win = app.ui_probe().named_win("doc.list").unwrap();
     let source = Arc::new(Growing(AtomicU64::new(50)));
     app.tui.ui.set_window_document(win, Some(source.clone()));
-    app.run_lua_result("list:cursor(49)").unwrap();
+    app.run_lua_result("list:set_cursor(50)").unwrap();
     app.render_silent();
     let bottom = app.ui_probe().win(win).unwrap().scroll_top();
     assert!(bottom > 0);
     // Rows arrive above; a scroll written before the next repaint reaches
     // them instead of stopping at the last painted length.
     source.0.store(60, Ordering::Release);
-    app.run_lua_result(&format!("list:scroll({})", bottom + 10))
+    app.run_lua_result(&format!("list:set_scroll({})", bottom + 11))
         .unwrap();
     app.render_silent();
     assert_eq!(app.ui_probe().win(win).unwrap().scroll_top(), bottom + 10);

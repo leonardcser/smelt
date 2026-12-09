@@ -590,7 +590,7 @@ impl TestApp {
         let baseline = self.tui.lua.core_shared().lua_handles_live();
         let failing_candidate = r#"
             local buffer = smelt.buf.new({ name = "fuzz.failed.buffer" })
-            buffer:source("discarded")
+            buffer:set_source("discarded")
             smelt.cmd.register("fuzz.failed", function() end)
             smelt.signal.new("fuzz.failed.signal", 1)
             smelt.signal.on("fuzz.failed.signal", function() end)

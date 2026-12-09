@@ -17,7 +17,7 @@ fn user_bindings_override_and_hide_inherited_dialog_keys() {
         r#"
         smelt.keymap.set("n", "x", "close", { scope = "dialog.view" })
         smelt.keymap.unset("n", "q", { scope = "dialog.view" })
-        smelt.dialog.viewer({ title = "viewer", text = "read only" })
+        smelt.dialog.new({ title = "viewer", panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })
         "#
     ));
     assert_eq!(
@@ -49,7 +49,7 @@ fn overlay_scopes_run_chords_and_pass_declined_keys_outward() {
         smelt.keymap.set("", "<F8>", function() _G.global_hits = (_G.global_hits or 0) + 1 end)
         local win = smelt.win.new(smelt.buf.new({ readonly = true }), { surface = "readonly_text" })
         smelt.overlay.new({
-          layout = smelt.ui.layout.leaf(win),
+          layout = smelt.ui.leaf(win),
           modal = true,
           scope = "test.chords",
           actions = {
@@ -86,11 +86,11 @@ fn normal_mode_scope_keys_stay_out_of_text_inputs() {
           actions = { hit = "Count hits" },
           keys = { { "n", "x", "hit" }, { "", "<C-y>", "hit" } },
         })
-        local leaf, buf = smelt.dialog.input("type")
-        _G.input_buf = buf
+        local input = smelt.input.new({ placeholder = "type" })
+        _G.input_buf = input:buf()
         smelt.dialog.new({
-          panels = { { leaf = leaf } },
-          focus = leaf,
+          panels = { { input:win() } },
+          focus = input:win(),
           scope = "test.input",
           actions = { hit = function() _G.hits = (_G.hits or 0) + 1 end },
         })
@@ -110,7 +110,7 @@ fn normal_mode_scope_keys_stay_out_of_text_inputs() {
 #[test]
 fn keymap_run_invokes_the_focused_scope_action() {
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua(r#"smelt.dialog.viewer({ title = "viewer", text = "read only" })"#));
+    assert!(app.run_lua(r#"smelt.dialog.new({ title = "viewer", panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })"#));
     assert!(app
         .eval_lua::<bool>(r#"return smelt.keymap.run("close")"#)
         .unwrap());
@@ -250,10 +250,10 @@ fn lists_navigate_through_the_list_scope() {
     assert!(app.run_lua(
         r#"
         local buf = smelt.buf.new()
-        buf:lines({ "one", "two", "three" })
+        buf:set_lines({ "one", "two", "three" })
         _G.list_win = smelt.win.new(buf, { kind = "list" })
         list_win:on("submit", function(ctx) _G.submitted = ctx.index end)
-        smelt.overlay.new({ layout = smelt.ui.layout.leaf(list_win), modal = true })
+        smelt.overlay.new({ layout = smelt.ui.leaf(list_win), modal = true })
         list_win:focus()
         "#
     ));
@@ -269,9 +269,9 @@ fn lists_navigate_through_the_list_scope() {
         smelt.keymap.set("", "<C-x>", "first", { scope = "list" })
         list_win:close()
         local menu = smelt.dialog.menu({ "a", "b", "c" }, {
-          on_submit = function(ctx) _G.picked = ctx.index end,
+          on_submit = function(_, choice) _G.picked = choice.index end,
         })
-        smelt.dialog.new({ panels = { { leaf = menu } } })
+        smelt.dialog.new({ panels = { { menu:win() } } })
         "#
     ));
     app.render_silent();
@@ -293,7 +293,7 @@ fn unclaimed_esc_closes_a_modal_overlay_with_its_windows() {
         body:on("dismiss", function()
           _G.dismissed_open = (_G.dismissed_open or 0) + (body:content_width() and 1 or 0)
         end)
-        smelt.overlay.new({ layout = smelt.ui.layout.leaf(body), modal = true })
+        smelt.overlay.new({ layout = smelt.ui.leaf(body), modal = true })
         body:focus()
     "#;
     assert!(app.run_lua(open));
@@ -325,7 +325,7 @@ fn overlay_scope_esc_wins_over_a_vim_insert_prompt() {
         })
         local win = smelt.win.new(smelt.buf.new({ readonly = true }), { surface = "readonly_text" })
         smelt.overlay.new({
-          layout = smelt.ui.layout.leaf(win),
+          layout = smelt.ui.leaf(win),
           modal = true,
           scope = "test.esc",
           actions = { back = function() _G.backs = (_G.backs or 0) + 1 end },
@@ -349,7 +349,7 @@ fn focused_decoration_window_keeps_keys_across_frames() {
         _G.hits = 0
         probe = smelt.win.new(smelt.buf.new(), { name = "probe.win" })
         probe:key("x", function() _G.hits = _G.hits + 1 end)
-        smelt.transcript.win:decorate({ layout = smelt.ui.layout.leaf(probe) })
+        smelt.transcript.win:decorate({ layout = smelt.ui.leaf(probe) })
         "#,
     )
     .unwrap();

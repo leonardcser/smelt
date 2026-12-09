@@ -17,7 +17,7 @@ local function draw()
     face = "( -.-)"
     above = ({ "    z ", "   z  ", "  Z   " })[frame % 3 + 1]
   end
-  buf:lines({ above, [[ /\_/\]], face, " > ^ <" })
+  buf:set_lines({ above, [[ /\_/\]], face, " > ^ <" })
 end
 
 draw()
@@ -25,7 +25,7 @@ local win = smelt.win.new(buf, { surface = "inert", scrollbar = false })
 smelt.overlay.new({
   name = "cat", anchor = "screen_at", corner = "se",
   row = 4, col = 2, modal = false, border = "none",
-  layout = smelt.ui.layout.leaf(win, { measure = { 7, 4 } }),
+  layout = smelt.ui.leaf(win, { size = { 7, 4 } }),
 })
 smelt.timer.every(900, function()
   frame = frame + 1

@@ -1,5 +1,4 @@
 smelt.transcript = smelt.transcript or {}
-smelt.transcript.defaults = {}
 
 local M = {}
 
@@ -181,7 +180,7 @@ function M.render_tool_summary(block, ctx, presentation)
   if no_detail then return header end
   local detail_layout = detail
   if type(detail) == "string" then
-    detail_layout = layout.runs({ { { text = detail, dim = true } } })
+    detail_layout = layout.runs({ { { text = detail, style = { dim = true } } } })
   end
   return layout.vbox({
     header,
@@ -296,7 +295,7 @@ function M.render_tool_header_content(block, ctx)
   local duration = status ~= "confirm" and elapsed_text(elapsed_ms) or nil
   if duration then
     local first = lines[1] or {}
-    first[#first + 1] = { text = "  " .. duration, selectable = false, dim = true }
+    first[#first + 1] = { text = "  " .. duration, selectable = false, style = { dim = true } }
     lines[1] = first
   end
 
@@ -306,7 +305,7 @@ function M.render_tool_header_content(block, ctx)
     header = layout.hbox({
       { header, weight = 1, copy_owner = true },
       {
-        layout.line({ { text = "  " .. called_at, selectable = false, dim = true } }),
+        layout.line({ { text = "  " .. called_at, selectable = false, style = { dim = true } } }),
         fit = true,
       },
     })
@@ -341,10 +340,10 @@ function M.render_tool_header(block, ctx)
   if block.background_state == "running" then
     hl = tool_presentation(block).background_hl or "SmeltProcess"
   end
-  local marker = { text = "*", hl = hl }
+  local marker = { text = "*", style = hl }
   return layout.row_prefix(smelt.transcript.render_part("tool_header_content", block, ctx), {
-    first = { marker, { text = " ", dim = true } },
-    rest = { { text = "  ", selectable = false, dim = true } },
+    first = { marker, { text = " ", style = { dim = true } } },
+    rest = { { text = "  ", selectable = false, style = { dim = true } } },
   })
 end
 
@@ -369,7 +368,7 @@ end
 local function span_text(span)
   if type(span) == "string" then return span end
   if type(span) ~= "table" then return tostring(span or "") end
-  return span.text or span[1] or ""
+  return span.text or ""
 end
 
 local function has_text(spans)
@@ -420,10 +419,10 @@ function tool_header_prefix(block, tail, has_summary)
   -- A provider's native tools arrive as `provider/Name`; smelt names never hold `/`.
   local provider, name = tool_name:match("^([^/]+/)(.+)$")
   if provider then
-    spans[#spans + 1] = { text = provider, dim = true, italic = true }
-    spans[#spans + 1] = { text = name, dim = true }
+    spans[#spans + 1] = { text = provider, style = { dim = true, italic = true } }
+    spans[#spans + 1] = { text = name, style = { dim = true } }
   else
-    spans[#spans + 1] = { text = tool_name, dim = true }
+    spans[#spans + 1] = { text = tool_name, style = { dim = true } }
   end
   if tail then spans[#spans + 1] = { text = " ", selectable = has_summary } end
   return spans
@@ -432,7 +431,7 @@ end
 --- Indent for the header rows after the first, as wide as the first row's prefix.
 function tool_header_rest_prefix(block, tail)
   local width = display_width((block.name or "tool") .. (tail and " " or ""))
-  return { { text = string.rep(" ", width), selectable = false, dim = true } }
+  return { { text = string.rep(" ", width), selectable = false, style = { dim = true } } }
 end
 
 function tool_header_lines(block, status)
@@ -447,7 +446,6 @@ function tool_header_lines(block, status)
       local text = span_text(span):gsub("^%s+", ""):gsub("%s+$", "")
       if status == "pending" and text ~= "" then
         span.text = text
-        span[1] = nil
         trailing[#trailing + 1] = span
       end
     end
@@ -462,13 +460,15 @@ function tool_header_lines(block, status)
   local tail = has_summary or #suffix > 0
   if #suffix > 0 then
     if has_summary then
-      first[#first + 1] = { text = "  ", selectable = false, dim = true }
+      first[#first + 1] = { text = "  ", selectable = false, style = { dim = true } }
     end
     for i, span in ipairs(suffix) do
-      if i > 1 then first[#first + 1] = { text = " ", selectable = false, dim = true } end
+      if i > 1 then first[#first + 1] = { text = " ", selectable = false, style = { dim = true } } end
       local copy = copy_span(span)
       copy.selectable = false
-      if copy.dim == nil then copy.dim = true end
+      local style = type(copy.style) == "table" and copy_table(copy.style) or { hl_group = copy.style }
+      if style.dim == nil then style.dim = true end
+      copy.style = style
       first[#first + 1] = copy
     end
   end
@@ -530,7 +530,7 @@ function M.render_tool_body(block, ctx, opts, presentation)
     local draft_error = not block.native and presentation.draft_error and presentation.draft_error(block)
     if draft_error then
       return layout.gutter(
-        layout.text(draft_error, { hl_group = "ErrorMsg" }),
+        layout.text(draft_error, { style = "ErrorMsg" }),
         { text = opts.gutter or "  " }
       )
     end
@@ -585,22 +585,15 @@ function M.render_tool_output_tail(output, ctx, opts)
   local limits = ctx.limits or {}
   local is_error = output and output.is_error == true
   local rows = opts.rows or limits.tool_output_rows or 20
-  local hl = opts.hl or opts.hl_group
-  if not hl and is_error then hl = "ErrorMsg" end
+  local style = opts.style or (is_error and "ErrorMsg" or nil)
+  local lang = not style and output_syntax(output) or nil
 
   local body
   if output and output.content_id then
-    body = layout.content(output.content_id, {
-      format = output_syntax(output) and not hl and "code" or "text",
-      lang = output_syntax(output),
-      hl_group = hl,
-      ansi = true,
-    })
+    body = layout.content(output.content_id, lang and { format = "code", lang = lang }
+      or { format = "text", style = style, ansi = true })
   else
-    body = layout.text((output and output.content_preview) or "", {
-      hl_group = hl,
-      ansi = true,
-    })
+    body = layout.text((output and output.content_preview) or "", { style = style, ansi = true })
   end
 
   return layout.cap(
@@ -632,14 +625,14 @@ function M.render_user(block, ctx)
   local text = smelt.transcript.render_part("user_content", block, ctx)
   local timestamp, refresh_after = M.timestamp(block.sent_at_ms, ctx and ctx.now_ms)
   if not timestamp then
-    return layout.panel(text, { hl = "SmeltUserBg", padding = 1 })
+    return layout.panel(text, { style = "SmeltUserBg", padding = 1 })
   end
 
   local empty = layout.line({})
   local header = layout.hbox({
     { empty, weight = 1 },
     {
-      layout.line({ { text = timestamp, hl = "SmeltUserTimestamp", selectable = false } }),
+      layout.line({ { text = timestamp, style = "SmeltUserTimestamp", selectable = false } }),
       fit = true,
       copy_owner = true,
     },
@@ -649,7 +642,7 @@ function M.render_user(block, ctx)
     { text, weight = 1, copy_owner = true },
     { empty, cols = 1 },
   })
-  local panel = layout.panel(layout.vbox({ header, body, empty }), { hl = "SmeltUserBg", padding = 0 })
+  local panel = layout.panel(layout.vbox({ header, body, empty }), { style = "SmeltUserBg", padding = 0 })
   if refresh_after then panel = layout.refresh(panel, { after_ms = refresh_after }) end
   return panel
 end
@@ -676,7 +669,6 @@ function M.render_llm_markdown_tail(content, ctx, opts)
   local markdown_opts = opts.markdown or {
     dim = opts.dim,
     italic = opts.italic,
-    hl_group = opts.hl or opts.hl_group,
   }
   return layout.cap(
     M.render_llm_markdown(content, markdown_opts),
@@ -783,12 +775,12 @@ function M.render_exec(block, ctx)
   ctx = ctx or {}
   local items = {}
   local command_spans = block.command_spans or {
-    { text = "!", fg = "SmeltExecPrefix", bold = true },
-    { text = block.command or "", bold = true },
+    { text = "!", style = { fg = "SmeltExecPrefix", bold = true } },
+    { text = block.command or "", style = { bold = true } },
   }
   items[#items + 1] = layout.panel(
     layout.runs({ command_spans }),
-    { hl = "SmeltUserBg", padding = 1 }
+    { style = "SmeltUserBg", padding = 1 }
   )
   if block.output_id then
     local limits = ctx.limits or {}
@@ -814,8 +806,8 @@ function M.render_mode(block, ctx)
   local _ = ctx
   local hl = block.hl_group or "SmeltModeDefault"
   return layout.line({
-    { text = block.icon or "", fg = hl },
-    { text = block.text or "", fg = hl, italic = true },
+    { text = block.icon or "", style = { fg = hl } },
+    { text = block.text or "", style = { fg = hl, italic = true } },
   })
 end
 
@@ -835,10 +827,10 @@ end
 function M.render_delivery(block, ctx)
   local hl = M.delivery_hl(block.run, block.failed)
   local header = layout.runs({ block.source and block.source ~= "" and {
-    { text = block.source_before or "", fg = hl, italic = true },
-    { text = block.source, fg = hl, italic = true, bold = true },
-    { text = block.source_after or "", fg = hl, italic = true },
-  } or { { text = block.text or "", fg = hl, italic = true } } })
+    { text = block.source_before or "", style = { fg = hl, italic = true } },
+    { text = block.source, style = { fg = hl, italic = true, bold = true } },
+    { text = block.source_after or "", style = { fg = hl, italic = true } },
+  } or { { text = block.text or "", style = { fg = hl, italic = true } } } })
   if not block.output_id then return header end
   if ctx and ctx.view_state == "collapsed" then
     local count = block.output_lines or 0
@@ -846,7 +838,7 @@ function M.render_delivery(block, ctx)
       header,
       layout.gutter(layout.line({ {
         text = tostring(count) .. (count == 1 and " line" or " lines"),
-        dim = true,
+        style = { dim = true },
         selectable = false,
       } }), { text = "  " }),
     })
@@ -867,7 +859,7 @@ function M.render_delivery(block, ctx)
 end
 
 local function render_compaction_summary(label, block, ctx)
-  local separator = layout.separator({ label = label, dim = true, selectable = true })
+  local separator = layout.separator({ label = label, style = { dim = true }, selectable = true })
   if ctx and ctx.view_state == "collapsed" then return separator end
 
   local items = { separator }
@@ -961,18 +953,6 @@ function M.render_group_children(group, ctx)
   local _ = group
   local _ctx = ctx
   return layout.group_children()
-end
-
---- Dispatch a semantic block through its composed renderer part, without root middleware.
----@type fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
-function smelt.transcript.defaults.render(block, ctx)
-  return M.render(block, ctx)
-end
-
---- Render raw tool output with the default gutter and rendered-row cap.
----@type fun(output: smelt.transcript.ToolOutput?, ctx: smelt.transcript.Context?, opts: table?): smelt.layout.Node
-function smelt.transcript.defaults.render_tool_output(output, ctx, opts)
-  return M.render_tool_output(output, ctx, opts)
 end
 
 package.loaded["smelt.transcript.defaults"] = M

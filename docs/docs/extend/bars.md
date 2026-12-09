@@ -124,28 +124,29 @@ window with `smelt.prompt.set_resize_handle(win, enabled)`.
 ## Replace a bar with a layout
 
 Use `set_view(factory)` when items are not enough. The factory returns a measured
-`smelt.ui.layout` tree. Create fresh leaves inside it; the bar owns their
+`smelt.ui` node tree. Create fresh leaves inside it; the bar owns their
 resources, timers and subscriptions, and releases them on replacement or
 teardown. Names are local to the view. Keep shared buffers outside the factory.
 
 ```lua
 smelt.statusline:set_view(function(ctx)
-  local paint = smelt.paint.register(function(slice, frame)
+  local paint = smelt.paint.new(function(slice, frame)
     for x = 0, slice:width() - 1 do
       local hue = (x * 4 + frame.now_ms // 20) % 256
       slice:set(x, 0, " ", { bg = { hue, 80, 255 - hue } })
     end
     ctx.invalidate_after(33)
   end)
-  return smelt.ui.layout.leaf(paint, { measure = { 0, 1 } })
+  return smelt.ui.leaf(paint, { size = { 0, 1 } })
 end)
 ```
 
 Failed construction keeps the current view. Open dialogs and overlays from
 event handlers, not during construction. `ctx.width` is the construction
 budget; use the paint slice's width when drawing. Paint leaves need an explicit
-`measure`; windows measure their content. Natural size includes borders and
-padding. `smelt.ui.layout.size(node, width, height)` measures without drawing.
+`size`; windows measure their content. A frame's natural size includes its
+border and padding. `smelt.ui.measure(node, width, height)` measures without
+drawing.
 Pass `nil` to `set_view` to restore sources. See [Paint](paint.md) for drawing
 and animation.
 
@@ -158,9 +159,9 @@ local tabs = smelt.bar.new({ name = "tabs", bg = "SmeltStatusBg", min_rows = 0 }
 tabs:add("sessions", function() return { text = " main " } end)
 
 local default = require("smelt.layout").compose
-smelt.ui.layout.set(function(state)
+smelt.ui.set_layout(function(state)
   local node = tabs:node()
-  return smelt.ui.layout.vbox({
+  return smelt.ui.vbox({
     { height = "fit", node },
     { height = "fill", default(state) },
   })
@@ -192,10 +193,10 @@ Their custom-view context stays live and exposes `{ label, target, view }` in
 
 ```lua
 smelt.transcript.pills.top:set_view(function(ctx)
-  local paint = smelt.paint.register(function(slice)
+  local paint = smelt.paint.new(function(slice)
     slice:put_str(0, 0, " ↑ " .. ctx.state.label, "SmeltAccent")
   end)
-  return smelt.ui.layout.leaf(paint, { measure = { 40, 1 } })
+  return smelt.ui.leaf(paint, { size = { 40, 1 } })
 end)
 ```
 

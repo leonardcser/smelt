@@ -8,10 +8,6 @@
 ---@class smelt.image
 local image = {}
 
---- Encode raw `bytes` as a base64 `data:` URL with the given `mime` type.
----@type fun(bytes: string, mime: string): string
-image.data_url_from_bytes = nil
-
 --- Decode an image off the main thread into a small display copy for
 --- `smelt.layout.image`. Returns `{ data, width, height }` with the source
 --- dimensions, or `(nil, err)` when the file cannot be read or decoded.

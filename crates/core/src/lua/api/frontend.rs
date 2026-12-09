@@ -11,17 +11,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "frontend",
-        "Query which frontend is active (TUI vs headless).",
+        "Query whether the frontend can prompt a user (TUI vs headless).",
         Tier::Host,
     )?;
-    let kind_shared = Arc::clone(shared);
-    m.fn_(
-        "kind",
-        "Return the active frontend kind (`\"tui\"` or `\"headless\"`). Valid from the first line of `init.lua`.",
-        &[],
-        move |_, ()| -> LuaResult<String> { Ok(kind_shared.frontend().as_str().to_string()) },
-    )?;
-
     let interactive_shared = Arc::clone(shared);
     m.fn_(
         "is_interactive",

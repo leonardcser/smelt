@@ -30,16 +30,16 @@ smelt.cmd.register("rewind", function(args)
       if #cursors > 0 then add("(newer turns)", "newer") end
       add("(current)", "current")
 
-      local leaf = smelt.dialog.menu(items, {
+      local menu = smelt.dialog.menu(items, {
         selected = #items,
         wrap = true,
         -- Digits only move the cursor. Enter confirms a destructive rewind.
         shortcuts = "select",
       })
-      local picked = smelt.dialog.open({
+      local picked = smelt.dialog.new({
         title = "rewind", max_height = "100%", min_height = 0,
-        panels = { { leaf = leaf } },
-      })
+        panels = { { menu:win() } },
+      }):wait()
       if not picked or not picked.index or not guard:alive() then return end
       local action = actions[picked.index]
       if action == "older" then

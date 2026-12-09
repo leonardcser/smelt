@@ -269,20 +269,28 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           buf = {{
             new = function()
               local buf = {{ rows = {{}} }}
-              function buf:styled(rows) self.rows = rows end
+              function buf:set_lines(rows) self.rows = rows end
               smelt.__last_buf = buf
               return buf
             end,
           }},
+          ui = {{
+            leaf = function(win) return win end,
+            frame = function(node) return node end,
+          }},
           dialog = {{
-            content = function(opts) return {{ buf = opts.buf, on = function() end }} end,
+            text = function(opts)
+              return {{ buf = opts.buf, on = function(_, event, fn) if event == "close" then smelt.__close = fn end end }}
+            end,
             menu = function(items, opts)
-              smelt.__actions, smelt.__submit = items, opts.on_submit
-              return {{ on = function() end }}, {{ set_items = function(_, value) smelt.__actions = value end }}
+              smelt.__actions = items
+              smelt.__submit = function(choice) return opts.on_submit(nil, choice) end
+              return {{
+                win = function() return {{ on = function() end }} end,
+                set_items = function(_, value) smelt.__actions = value end,
+              }}
             end,
-            new = function()
-              return {{ win = {{ on = function(_, event, fn) smelt.__close = fn end }} }}
-            end,
+            new = function() end,
           }},
         }}
         smelt.auth.usage_scope = function() return "test-account" end
@@ -826,9 +834,9 @@ fn worktree_command_fixture(list: &str) -> mlua::Lua {
             end,
           }},
           picker = {{
-            open = function(opts)
-              picked_items = opts.items
-              return {{ action = "enter", item = opts.items[_G.pick] }}
+            new = function(spec)
+              picked_items = spec.items
+              return {{ wait = function() return {{ action = "enter", item = spec.items[_G.pick] }} end }}
             end,
           }},
           cmd = {{ register = function(name, fn) if name == "worktree" then worktree_command = fn end end }},
@@ -929,26 +937,26 @@ fn dialog_menu_disabled_items_are_not_selectable_or_submittable() {
             new = function()
               next_buf_id = next_buf_id + 1
               local buf = { id = next_buf_id, rows = {}, marks = {} }
-              function buf:lines(rows) self.rows = rows; return self end
+              function buf:set_lines(rows) self.rows = rows; return self end
               function buf:clear_ns() return self end
               function buf:mark(ns, row, col, opts)
                 self.marks[#self.marks + 1] = { ns = ns, row = row, col = col, opts = opts }
                 return self
               end
-              function buf:styled(rows) self.rows = rows; return self end
-              function buf:source(text) self.text = text; return self end
-              function buf:readonly() return self end
+              function buf:set_source(text) self.text = text; return self end
+              function buf:set_readonly() return self end
               return buf
             end,
           },
           win = {
             new = function(buf, opts)
-              local leaf = { buf = buf, opts = opts or {}, keys = {}, cursor_row = (opts and opts.initial_cursor) or 0 }
+              local leaf = { buf = buf, opts = opts or {}, keys = {}, cursor_row = (opts and opts.cursor) or 1 }
               function leaf:key(key, fn) self.keys[key] = fn end
               function leaf:scope(name, actions) self.scope_name, self.actions = name, actions end
-              function leaf:cursor(row)
-                if row == nil then return self.cursor_row end
+              function leaf:cursor() return self.cursor_row end
+              function leaf:set_cursor(row)
                 self.cursor_row = row
+                return self
               end
               function leaf:reveal(row, opts)
                 self.revealed_row = row
@@ -958,7 +966,7 @@ fn dialog_menu_disabled_items_are_not_selectable_or_submittable() {
               function leaf:on() end
               function leaf:set_renderer(fn) self.renderer = fn end
               function leaf:content_width() return 80 end
-              function leaf:row_highlights(specs) self.highlights = specs; return self end
+              function leaf:set_row_highlights(specs) self.highlights = specs; return self end
               function leaf:focus() end
               function leaf:close() end
               last_leaf = leaf
@@ -984,18 +992,19 @@ fn dialog_menu_disabled_items_are_not_selectable_or_submittable() {
         .load(
             r#"
             local submitted = {}
-            local leaf, ctrl = smelt.dialog.menu({
+            local menu = smelt.dialog.menu({
               { label = "Refresh" },
               { label = "Redeem reset", disabled = true },
               { label = "Cancel" },
             }, {
-              on_submit = function(ctx) submitted[#submitted + 1] = ctx.index end,
+              on_submit = function(_, choice) submitted[#submitted + 1] = choice.index end,
             })
+            local leaf = menu:win()
 
-            ctrl:cursor(2)
-            local cursor_skips_disabled = ctrl:cursor()
+            menu:set_cursor(2)
+            local cursor_skips_disabled = menu:cursor()
 
-            leaf:cursor(1)
+            leaf:set_cursor(2)
             leaf.actions.submit()
             local after_disabled_enter = #submitted
 
@@ -1430,7 +1439,7 @@ fn structured_tool_output_uses_shared_code_content() {
         r#"
         smelt = {
           transcript = { defaults = {} },
-          text = { truncate_cells = function(text) return text end },
+          text = { fit = function(text) return text end },
           layout = {
             text = function(content, opts)
               return { kind = "text", content = content, opts = opts or {} }
@@ -1531,7 +1540,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
               for _ in utf8.codes(text or "") do n = n + 1 end
               return n
             end,
-            truncate_cells = function(text, width, opts)
+            fit = function(text, width, opts)
               text = text or ""
               width = math.max(width or 0, 0)
               local chars = {}
@@ -1544,9 +1553,6 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
               out[#out + 1] = suffix
               return table.concat(out)
             end,
-            fit = function(text, width, opts)
-              return smelt.text.truncate_cells(text, width, opts)
-            end,
             format_tokens = function(value) return tostring(value) end,
             format_cost = function(value) return string.format("$%.2f", value) end,
             format_duration = function(value) return tostring(value) .. "s" end,
@@ -1554,19 +1560,16 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           notify = { error = function(msg) table.insert(_G.__notified_errors, msg) end },
           reg = { new = function(fn) return { remove = fn } end },
           events = { on = function() end },
+          terminal = { size = function() return { width = 60, height = 24 } end },
           ui = {
-            size = function() return { width = 60, height = 24 } end,
-            layout = {
-              invalidate = function() end,
-              measure = function() return { set = function() end } end,
-              leaf = function(win) return { leaf = win } end,
-              vbox = function(children) return { vbox = children } end,
-            },
+            invalidate = function() end,
+            sizer = function() return { set_size = function() end } end,
+            leaf = function(win) return { leaf = win } end,
+            vbox = function(children) return { vbox = children } end,
           },
           prompt = {
             set_resize_handle = function() end,
             win = { on = function() end },
-            queued_rows = function() return {} end,
             queued = function() return {} end,
             has_stash = function() return false end,
             text = function() return "" end,
@@ -1579,7 +1582,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             new = function()
               next_buf_id = next_buf_id + 1
               local b = { id = next_buf_id, _lines = {}, _marks = {} }
-              function b:lines(lines) self._lines = lines end
+              function b:set_lines(lines) self._lines = lines end
               function b:clear_ns() self._marks = {} end
               function b:mark(ns, row, start_col, opts)
                 local style = opts.style or {}
@@ -1612,8 +1615,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           },
         }
         package.loaded["smelt.tips"] = {
-          enabled = function() return false end,
-          prompt_tip = function() return nil end,
+          _prompt_tip = function() return nil end,
         }
         "#,
     )
@@ -1661,7 +1663,7 @@ fn prompt_queue_previews_are_single_line_before_truncation() {
         }) do
           for _, kind in ipairs({ "turn", "request" }) do
             local row = { text = case[1], kind = kind }
-            smelt.prompt.queued_rows = function() return { row } end
+            smelt.prompt.queued = function() return { row } end
             smelt.prompt.queue:invalidate()
             for width = 1, 60 do
               queue.content_width = function() return width end
@@ -1671,7 +1673,7 @@ fn prompt_queue_previews_are_single_line_before_truncation() {
               local full = (kind == "request" and "» " or "› ") .. case[2]
               local expected = full
               if smelt.text.width(full) > width then
-                expected = smelt.text.truncate_cells(full, width, { suffix = "…" })
+                expected = smelt.text.fit(full, width, { pad = false })
               end
               expected = expected .. string.rep(" ", width - smelt.text.width(expected))
               assert(lines[1] == expected, lines[1] .. " vs " .. expected)
@@ -1695,7 +1697,7 @@ fn prompt_queue_keeps_the_stash_marker_when_rows_run_short() {
     lua.load(
         r#"
         smelt.prompt.has_stash = function() return true end
-        smelt.prompt.queued_rows = function() return {{ text = "first" }, { text = "second" }} end
+        smelt.prompt.queued = function() return {{ text = "first" }, { text = "second" }} end
         smelt.prompt.queue:invalidate()
         local queue = assert(smelt.__wins["smelt.prompt.queue"])
         local expected = {
@@ -1724,8 +1726,7 @@ fn prompt_tip_hides_while_stashed_even_when_the_queue_drops_the_marker() {
     lua.load(
         r#"
         local tips = package.loaded["smelt.tips"]
-        tips.enabled = function() return true end
-        tips.prompt_tip = function() return { key = "ctrl+s", text = "stash the prompt" } end
+        tips._prompt_tip = function() return { key = "ctrl+s", text = "stash the prompt" } end
         local get = smelt.signal.get
         smelt.signal.get = function(name)
           if name == "work_state" then return "idle" end
@@ -2008,7 +2009,7 @@ fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
         smelt = {
           text = {
             width = function(s) return #s end,
-            truncate_cells = function(s, width)
+            fit = function(s, width)
               if #s <= width then return s end
               return s:sub(1, width - 1) .. "…"
             end,
@@ -2024,7 +2025,7 @@ fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
             end,
           },
           paint = {
-            register = function()
+            new = function()
               return {
                 on = function(_, event, handler)
                   paint_handlers[event] = handler
@@ -2032,17 +2033,15 @@ fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
               }
             end,
           },
+          terminal = { size = function() return { width = 80, height = 24 } end },
           ui = {
-            size = function() return { width = 80, height = 24 } end,
-            layout = {
-              vbox = function(items) return items end,
-              leaf = function(target, opts) return { target = target, opts = opts } end,
-            },
+            vbox = function(items) return items end,
+            leaf = function(target, opts) return { target = target, opts = opts } end,
           },
           buf = {
             new = function()
               return {
-                lines = function(_, lines) banner_lines = lines end,
+                set_lines = function(_, lines) banner_lines = lines end,
                 clear_ns = function() end,
                 mark = function() end,
               }
@@ -2100,12 +2099,12 @@ fn banner_labels_stay_single_line_with_ellipsis_across_resizes() {
         r#"
         smelt.banner.source("upgrade", function() return string.rep("v", 100) end)
         smelt.banner.refresh()
-        assert(banner_layout[2][1].opts.measure[1] == 64)
+        assert(banner_layout[2][1].opts.size[1] == 64)
         assert(banner_lines[2] == string.rep("v", 63) .. "…")
 
         banner_width = 30
         banner_resize()
-        assert(banner_layout[2][1].opts.measure[1] == 30)
+        assert(banner_layout[2][1].opts.size[1] == 30)
         assert(banner_lines[2] == string.rep("v", 29) .. "…")
 
         banner_width = 80
@@ -2342,7 +2341,7 @@ fn scroll_pills_use_committed_transcript_views() {
     );
     assert!(!SCROLL_PILLS_LUA.contains("signal.on("));
     assert!(!SCROLL_PILLS_LUA.contains("transcript_navigation_generation"));
-    assert!(!SCROLL_PILLS_LUA.contains(":scroll("));
+    assert!(!SCROLL_PILLS_LUA.contains(":set_scroll("));
 }
 
 fn install_scroll_pills_fixture(lua: &mlua::Lua) {
@@ -2397,7 +2396,7 @@ fn install_scroll_pills_fixture(lua: &mlua::Lua) {
           buf = {
             new = function()
               return {
-                lines = function() end,
+                set_lines = function() end,
                 clear_ns = function() end,
                 mark = function() end,
               }
@@ -2431,13 +2430,11 @@ fn install_scroll_pills_fixture(lua: &mlua::Lua) {
               }
             end,
           },
+          terminal = { size = function() return { width = 30, height = 5 } end },
           ui = {
-            size = function() return { width = 30, height = 5 } end,
-            layout = {
-              leaf = function() return {} end,
-              invalidate = function() end,
-              measure = function() return { set = function() end } end,
-            },
+            leaf = function() return {} end,
+            invalidate = function() end,
+            sizer = function() return { set_size = function() end } end,
           },
           transcript = {
             top_inset = function(rows) top_inset = rows end,

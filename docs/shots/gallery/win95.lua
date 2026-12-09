@@ -8,10 +8,10 @@ spec.groups.SmeltStatusBg = { bg = SILVER }
 smelt.theme.apply(spec)
 
 smelt.headerline:set_view(function()
-  local layout = smelt.ui.layout
+  local ui = smelt.ui
   local function region(text, style)
     local buf = smelt.buf.new()
-    buf:lines({ text })
+    buf:set_lines({ text })
     return smelt.win.new(buf, { surface = "inert", scrollbar = false, wrap = false, style = style })
   end
   local title = region(" ▣ " .. smelt.path.basename(smelt.os.cwd()) .. " - smelt", { fg = WHITE, bg = NAVY, bold = true })
@@ -20,10 +20,10 @@ smelt.headerline:set_view(function()
   close:on("press", function(event)
     if event.button == "left" then smelt.quit() end
   end)
-  return layout.hbox({
-    { layout.leaf(title), width = "fill" },
-    { layout.leaf(buttons), width = "fit" },
-    { layout.leaf(close), width = "fit" },
+  return ui.hbox({
+    { ui.leaf(title), width = "fill" },
+    { ui.leaf(buttons), width = "fit" },
+    { ui.leaf(close), width = "fit" },
   })
 end)
 smelt.statusline:clear()

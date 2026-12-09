@@ -583,6 +583,27 @@ impl<'a> LineBuilder<'a> {
         self.cur_style.underline = true;
     }
 
+    /// Layer a theme-relative span style over the current style: `hl_group`
+    /// replaces the group, `fg`/`bg` take that axis from the named groups,
+    /// and set flags stack on.
+    pub fn apply_span_style(&mut self, style: &protocol::SpanStyle) {
+        if let Some(group) = style.hl_group.as_deref() {
+            self.set_hl(crate::theme::intern(group));
+        }
+        if let Some(c) = style.fg.as_deref().and_then(|name| self.theme.get(name).fg) {
+            self.set_fg(c);
+        }
+        if let Some(c) = style.bg.as_deref().and_then(|name| self.theme.get(name).bg) {
+            self.set_bg(c);
+        }
+        self.cur_style.bold |= style.bold;
+        self.cur_style.dim |= style.dim;
+        self.cur_style.italic |= style.italic;
+        self.cur_style.underline |= style.underline;
+        self.cur_style.crossedout |= style.crossedout;
+        self.cur_style.reverse |= style.reverse;
+    }
+
     pub fn set_dim_italic(&mut self) {
         self.cur_style.dim = true;
         self.cur_style.italic = true;

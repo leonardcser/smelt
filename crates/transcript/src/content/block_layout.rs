@@ -37,10 +37,11 @@ pub struct FileViewSpec {
 }
 
 /// Plain text layout leaf. Wrapping is computed at measurement/render time.
+/// An empty `style` renders the text dimmed.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TextSpec {
     pub content: String,
-    pub hl_group: Option<String>,
+    pub style: protocol::SpanStyle,
     pub ansi: bool,
 }
 
@@ -102,7 +103,8 @@ impl RetainedInlineSyntax {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunsSpec {
     pub lines: protocol::StyledLines,
-    pub hl_group: Option<String>,
+    /// Base style under every span; span styles stack on top.
+    pub style: protocol::SpanStyle,
     #[serde(default)]
     pub continuation_indent: u16,
     /// Theme-specific syntax ranges retained only in compiled display IR.
@@ -114,7 +116,8 @@ pub struct RunsSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LineSpec {
     pub spans: Vec<protocol::StyledSpan>,
-    pub hl_group: Option<String>,
+    /// Base style under every span; span styles stack on top.
+    pub style: protocol::SpanStyle,
     /// Theme-specific syntax ranges retained only in compiled display IR.
     #[serde(skip)]
     pub syntax_highlights: RetainedInlineSyntax,
@@ -135,7 +138,7 @@ pub struct MarkdownSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ContentRenderSpec {
     Text {
-        hl_group: Option<String>,
+        style: protocol::SpanStyle,
         ansi: bool,
     },
     Markdown {
@@ -192,7 +195,8 @@ pub struct CodeSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SeparatorSpec {
     pub label: Vec<protocol::StyledSpan>,
-    pub dim: bool,
+    /// Style of the line fill and the label.
+    pub style: protocol::SpanStyle,
     #[serde(default)]
     pub selectable: bool,
 }
@@ -218,23 +222,12 @@ pub struct RetainedImageSpec {
     pub max_rows: Option<u16>,
 }
 
-/// Full-width background panel wrapper.
+/// Full-width background panel wrapper. The panel fill takes the background
+/// of `style.bg`, else of `style.hl_group`, else of `Normal`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PanelSpec {
-    pub hl_group: String,
+    pub style: protocol::SpanStyle,
     pub padding: u16,
-}
-
-/// Inherited style wrapper. Fields are merged into the current renderer style
-/// before rendering descendants; more specific child spans may override them.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct StyleSpec {
-    pub hl_group: Option<String>,
-    pub fg: Option<String>,
-    pub bg: Option<String>,
-    pub dim: bool,
-    pub bold: bool,
-    pub italic: bool,
 }
 
 /// Serializable source-view render directive.
@@ -367,7 +360,7 @@ pub enum BlockLayout<L = LuaLeaf> {
     },
     Style {
         child: Box<BlockLayout<L>>,
-        spec: StyleSpec,
+        spec: protocol::SpanStyle,
     },
     Cap {
         child: Box<BlockLayout<L>>,
@@ -419,12 +412,11 @@ fn layout_dynamic_bytes(layout: &LayoutIr) -> usize {
             .saturating_add(styled_spans_bytes(&spec.first, spec.first.capacity()))
             .saturating_add(styled_spans_bytes(&spec.rest, spec.rest.capacity())),
         BlockLayout::Panel { child, spec } => {
-            boxed_layout_bytes(child).saturating_add(spec.hl_group.capacity())
+            boxed_layout_bytes(child).saturating_add(spec.style.dynamic_retained_bytes())
         }
-        BlockLayout::Style { child, spec } => boxed_layout_bytes(child)
-            .saturating_add(optional_string_bytes(&spec.hl_group))
-            .saturating_add(optional_string_bytes(&spec.fg))
-            .saturating_add(optional_string_bytes(&spec.bg)),
+        BlockLayout::Style { child, spec } => {
+            boxed_layout_bytes(child).saturating_add(spec.dynamic_retained_bytes())
+        }
         BlockLayout::Cap { child, .. } | BlockLayout::Refresh { child, .. } => {
             boxed_layout_bytes(child)
         }
@@ -440,9 +432,9 @@ fn leaf_dynamic_bytes(leaf: &LayoutLeaf) -> usize {
         LayoutLeaf::Text(spec) => spec
             .content
             .capacity()
-            .saturating_add(optional_string_bytes(&spec.hl_group)),
+            .saturating_add(spec.style.dynamic_retained_bytes()),
         LayoutLeaf::Content(spec) => match &spec.render {
-            ContentRenderSpec::Text { hl_group, .. } => optional_string_bytes(hl_group),
+            ContentRenderSpec::Text { style, .. } => style.dynamic_retained_bytes(),
             ContentRenderSpec::Markdown { .. } => 0,
             ContentRenderSpec::Code { lang, cache } => {
                 lang.capacity().saturating_add(cache.retained_bytes())
@@ -453,14 +445,15 @@ fn leaf_dynamic_bytes(leaf: &LayoutLeaf) -> usize {
                 .saturating_add(cache.retained_bytes()),
         },
         LayoutLeaf::Runs(spec) => styled_lines_bytes(&spec.lines)
-            .saturating_add(optional_string_bytes(&spec.hl_group))
+            .saturating_add(spec.style.dynamic_retained_bytes())
             .saturating_add(spec.syntax_highlights.retained_bytes()),
         LayoutLeaf::Line(spec) => styled_spans_bytes(&spec.spans, spec.spans.capacity())
-            .saturating_add(optional_string_bytes(&spec.hl_group))
+            .saturating_add(spec.style.dynamic_retained_bytes())
             .saturating_add(spec.syntax_highlights.retained_bytes()),
         LayoutLeaf::Markdown(spec) => spec.content.capacity(),
         LayoutLeaf::Code(spec) => spec.content.capacity().saturating_add(spec.lang.capacity()),
-        LayoutLeaf::Separator(spec) => styled_spans_bytes(&spec.label, spec.label.capacity()),
+        LayoutLeaf::Separator(spec) => styled_spans_bytes(&spec.label, spec.label.capacity())
+            .saturating_add(spec.style.dynamic_retained_bytes()),
         LayoutLeaf::Image(spec) => spec.label.capacity().saturating_add(spec.source.capacity()),
         LayoutLeaf::SourceView(source_view) => source_view
             .retained_bytes()
@@ -485,16 +478,12 @@ fn styled_lines_bytes(lines: &protocol::StyledLines) -> usize {
 fn styled_spans_bytes(spans: &[protocol::StyledSpan], capacity: usize) -> usize {
     capacity
         .saturating_mul(std::mem::size_of::<protocol::StyledSpan>())
-        .saturating_add(spans.iter().map(styled_span_dynamic_bytes).sum())
-}
-
-fn styled_span_dynamic_bytes(span: &protocol::StyledSpan) -> usize {
-    span.text
-        .capacity()
-        .saturating_add(optional_string_bytes(&span.syntax))
-        .saturating_add(optional_string_bytes(&span.hl))
-        .saturating_add(optional_string_bytes(&span.fg))
-        .saturating_add(optional_string_bytes(&span.bg))
+        .saturating_add(
+            spans
+                .iter()
+                .map(protocol::StyledSpan::dynamic_retained_bytes)
+                .sum(),
+        )
 }
 
 fn optional_string_bytes(value: &Option<String>) -> usize {

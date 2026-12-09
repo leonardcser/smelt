@@ -97,7 +97,7 @@ fn shared_source_subscriptions_outlive_their_first_factory() {
       smelt.signal.new('bar.scoped.shared', 0)
       bar:set_view(function()
         bar:add('scoped', { signals = { 'bar.scoped.shared' }, render = function() return { text = 'temporary' } end })
-        return smelt.ui.layout.vbox({})
+        return smelt.ui.vbox({})
       end)
       bar:add('persistent', {
         signals = { 'bar.scoped.shared' },
@@ -117,21 +117,21 @@ fn owned_layout_cleanup_preserves_existing_resources() {
     app.exec_lua_entry(
         r#"
       __existing = smelt.win.new(smelt.buf.new(), { surface = "inert" })
-      __existing_paint = smelt.paint.register(function() end)
+      __existing_paint = smelt.paint.new(function() end)
     "#,
     )
     .expect("create unrelated resources");
     let buffers = app.tui.ui.iter_bufs().count();
     app.exec_lua_entry(
         r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       smelt.statusline:set_view(function(ctx)
         assert(ctx.state ~= nil)
         __owned = smelt.win.new(smelt.buf.new(), { surface = "inert" })
-        __owned_paint = smelt.paint.register(function() end)
-        return l.hbox({ { l.leaf(__owned) }, { l.leaf(__owned_paint) } })
+        __owned_paint = smelt.paint.new(function() end)
+        return ui.hbox({ { ui.leaf(__owned) }, { ui.leaf(__owned_paint) } })
       end)
-      assert(#l.leaves(smelt.statusline:node()) == 2)
+      assert(#ui.leaves(smelt.statusline:node()) == 2)
       smelt.statusline:set_view(nil)
       assert(__owned:buf() == nil and not __owned_paint:invalidate())
       assert(__existing:buf() ~= nil and __existing_paint:invalidate())
@@ -159,7 +159,7 @@ fn layout_owners_do_not_retain_existing_registry_capacity() {
     app.exec_lua_entry(
         r#"
       for _, bar in ipairs(__empty_bars) do
-        bar:set_view(function() return smelt.ui.layout.vbox({}) end)
+        bar:set_view(function() return smelt.ui.vbox({}) end)
       end
     "#,
     )
@@ -272,20 +272,20 @@ fn shared_styles_work_across_ui_surfaces() {
     app.exec_lua_entry(r##"
       local style = { hl_group = "Comment", fg = "#123456", bold = true, underline = true }
       local buf = smelt.buf.new()
-      buf:lines({ "mark" })
+      buf:set_lines({ "mark" })
       buf:mark(1, 1, 0, { end_col = 4, style = style })
-      buf:styled({ { { text = "styled", style = style } } })
+      buf:set_lines({ { { text = "styled", style = style } } })
       local win = smelt.win.new(buf, { scrollbar = false, style = style, prefix = { first = "> ", style = style } })
       smelt.statusline:clear()
       smelt.statusline:add("style", function() return { text = "bar", style = style } end)
-      local p = smelt.paint.register(function(s)
+      local p = smelt.paint.new(function(s)
         s:put_str(0, 0, "paint", style)
         s:map(function() return { style = { italic = true } } end)
       end)
-      local layout = smelt.ui.layout
+      local ui = smelt.ui
       smelt.overlay.new({ anchor = "center", modal = false, width = 20, height = 5,
         title = { { text = " title ", style = style } },
-        layout = layout.vbox({ { height = 1, layout.leaf(win) }, { height = 1, layout.leaf(p) } }),
+        layout = ui.vbox({ { height = 1, ui.leaf(win) }, { height = 1, ui.leaf(p) } }),
       })
       for _, bad in ipairs({ { boldd = true }, { bold = "yes" }, { hl_group = "MissingStyle" } }) do
         assert(not pcall(smelt.style.resolve, bad))
@@ -335,15 +335,54 @@ fn expired_paint_slice_cannot_alias_another_callback() {
 }
 
 #[test]
+fn frame_title_span_id_presses_the_framed_window() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 24);
+    assert!(app.run_lua(
+        r#"
+      local win = smelt.win.new(smelt.buf.new(), { surface = "inert" })
+      win:on("press", function(event) __pressed = event.title end)
+      smelt.overlay.new({
+        anchor = "screen_at", corner = "nw", row = 2, col = 2, width = 30, height = 5,
+        border = "none", modal = false,
+        layout = smelt.ui.frame(smelt.ui.leaf(win), {
+          border = "single",
+          title = { { text = " body " }, { text = "[close]", id = "close" } },
+        }),
+      })
+    "#
+    ));
+    let frame = app.render_to_frame().text();
+    let (row, line) = frame
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("[close]"))
+        .expect("framed title");
+    let column = line[..line.find("[close]").unwrap()].chars().count() as u16 + 1;
+    use crossterm::event::{MouseButton, MouseEventKind};
+    app.mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        (column, row as u16),
+    );
+    app.mouse(MouseEventKind::Up(MouseButton::Left), (column, row as u16));
+    assert_eq!(
+        app.eval_lua::<Option<String>>("return __pressed")
+            .unwrap()
+            .as_deref(),
+        Some("close")
+    );
+}
+
+#[test]
 fn replacement_bar_view_measures_its_own_chrome() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 24);
     assert!(app.run_lua(
         r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       smelt.statusline:set_view(function()
-        local p = smelt.paint.register(function(s) s:put_str(0, 0, "measured view") end)
-        return l.frame(l.leaf(p, { measure = { 20, 2 } }), { border = "single", padding = 1 })
+        local p = smelt.paint.new(function(s) s:put_str(0, 0, "measured view") end)
+        return ui.frame(ui.leaf(p, { size = { 20, 2 } }), { border = "single", padding = 1 })
       end)
       assert(smelt.statusline:rows() == 6)
     "#
@@ -393,13 +432,13 @@ fn width_dependent_bar_height_is_correct_on_the_first_frame() {
     assert!(app.render_to_frame().text().contains("wide bar"));
     assert!(app.run_lua(
         r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       local default = require("smelt.layout").compose
       local side = smelt.win.new(smelt.buf.new(), { surface = "inert" })
       __views = {}
       smelt.transcript.watch_view(function(view) __views[#__views + 1] = view.viewport.height end)
-      l.set(function(state)
-        return l.hbox({ { width = "fill", default(state) }, { width = 30, l.leaf(side) } })
+      ui.set_layout(function(state)
+        return ui.hbox({ { width = "fill", default(state) }, { width = 30, ui.leaf(side) } })
       end)
     "#
     ));
@@ -430,9 +469,9 @@ fn non_converging_layout_is_bounded_and_reported() {
       __passes, __view_calls = 0, 0
       smelt.transcript.watch_view(function() __view_calls = __view_calls + 1 end)
       local default = require("smelt.layout").compose
-      smelt.ui.layout.set(function(state)
+      smelt.ui.set_layout(function(state)
         __passes = __passes + 1
-        smelt.ui.layout.invalidate()
+        smelt.ui.invalidate()
         return default(state)
       end)
     "#,
@@ -515,10 +554,10 @@ fn restored_bar_view_renders_current_source_content() {
     assert!(app.render_to_frame().text().contains("before replacement"));
     assert!(app.run_lua(
         r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       smelt.statusline:set_view(function()
-        local p = smelt.paint.register(function(s) s:put_str(0, 0, "custom view") end)
-        return l.leaf(p, { measure = { 0, 1 } })
+        local p = smelt.paint.new(function(s) s:put_str(0, 0, "custom view") end)
+        return ui.leaf(p, { size = { 0, 1 } })
       end)
       __label = "after replacement"
     "#
@@ -543,7 +582,7 @@ fn input_constructor_preserves_caller_options() {
       assert(input:text() == "hello")
       assert(opts.name == "preserved.input" and opts.text == "hello" and opts.pad_left == 2)
       assert(opts.kind == nil and opts.surface == nil and opts.wrap == nil)
-      assert(opts.scrollbar == nil and opts.placeholder == nil and opts.buf_name == nil)
+      assert(opts.scrollbar == nil and opts.placeholder == nil)
     "#,
     )
     .expect("preserve caller options");
@@ -582,15 +621,15 @@ fn rejected_input_options_do_not_allocate_resources() {
 fn view_factories_own_nested_resources_and_registrations() {
     let mut app = TestApp::builder().build();
     app.exec_lua_entry(r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       __external_buf = smelt.buf.new({ name = 'view.shared' })
-      __external_buf:lines({ 'keep me' })
+      __external_buf:set_lines({ 'keep me' })
       __external_win = smelt.win.new(__external_buf, { name = 'view.shared' })
-      __external_paint = smelt.paint.register(function() end, { name = 'view.shared' })
+      __external_paint = smelt.paint.new(function() end, { name = 'view.shared' })
       smelt.signal.new('view.scope.test', 0)
       local function factory()
         __scoped_buf = smelt.buf.new({ name = 'view.shared' })
-        __scoped_buf:lines({ 'temporary' })
+        __scoped_buf:set_lines({ 'temporary' })
         assert(__scoped_buf ~= __external_buf)
         assert(smelt.buf.new({ name = 'view.shared' }) == __scoped_buf)
         __scoped_win = smelt.win.new(__external_buf, { name = 'view.shared', surface = 'inert' })
@@ -599,10 +638,10 @@ fn view_factories_own_nested_resources_and_registrations() {
         __signal = smelt.signal.on('view.scope.test', function() error('expired view subscription fired') end)
         local nested = smelt.bar.new({ name = 'nested.view' })
         nested:set_view(function()
-          __scoped_paint = smelt.paint.register(function(s) s:put_str(0, 0, 'nested view') end, { name = 'view.shared' })
-          return l.leaf(__scoped_paint, { measure = { 20, 1 } })
+          __scoped_paint = smelt.paint.new(function(s) s:put_str(0, 0, 'nested view') end, { name = 'view.shared' })
+          return ui.leaf(__scoped_paint, { size = { 20, 1 } })
         end)
-        return l.hbox({ { nested:node() }, { l.leaf(__scoped_win) } })
+        return ui.hbox({ { nested:node() }, { ui.leaf(__scoped_win) } })
       end
       smelt.statusline:set_view(factory)
     "#).expect("construct nested owned view");
@@ -624,14 +663,14 @@ fn rejected_view_factory_preserves_active_view_and_cancels_work() {
     let mut app = TestApp::builder().build();
     let renderers = app.tui.lua.shared().win_renderers.lock().unwrap().len();
     app.exec_lua_entry(r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       smelt.statusline:set_view(function()
-        __active_view = smelt.paint.register(function(s) s:put_str(0, 0, 'active view') end)
-        return l.leaf(__active_view, { measure = { 20, 1 } })
+        __active_view = smelt.paint.new(function(s) s:put_str(0, 0, 'active view') end)
+        return ui.leaf(__active_view, { size = { 20, 1 } })
       end)
       local function rejected()
         __failed_timer = smelt.timer.after(60000, function() end)
-        __failed_paint = smelt.paint.register(function() end)
+        __failed_paint = smelt.paint.new(function() end)
         local win = smelt.win.new(smelt.buf.new())
         win:set_renderer(function() end)
         error('reject view')
@@ -639,7 +678,7 @@ fn rejected_view_factory_preserves_active_view_and_cancels_work() {
       assert(not pcall(smelt.statusline.set_view, smelt.statusline, rejected))
       assert(not __failed_timer:remove() and not __failed_paint:invalidate())
       assert(__active_view:invalidate())
-      assert(not pcall(smelt.statusline.set_view, smelt.statusline, function() return l.leaf(smelt.prompt.win) end))
+      assert(not pcall(smelt.statusline.set_view, smelt.statusline, function() return ui.leaf(smelt.prompt.win) end))
       assert(smelt.prompt.win:buf() ~= nil)
     "#).expect("reject construction atomically");
     assert_eq!(
@@ -655,18 +694,18 @@ fn overlay_reservations_combine_geometry_with_numeric_minimum() {
     app.set_terminal_size(80, 24);
     app.render_silent();
     app.exec_lua_entry(r#"
-      local l = smelt.ui.layout
+      local ui = smelt.ui
       local function reserve(height, offset, target)
         local win = smelt.win.new(smelt.buf.new(), { surface = 'inert', scrollbar = false })
         return smelt.overlay.new({ anchor = 'win', target = target or smelt.transcript.win,
           attach = 'nw', row_offset = offset, width = 20, height = height,
-          reserve = true, modal = false, border = 'none', layout = l.leaf(win) })
+          reserve = true, modal = false, border = 'none', layout = ui.leaf(win) })
       end
       smelt.transcript.top_inset(2)
       __reserve_a = reserve(2, 0)
       __reserve_b = reserve(3, 1)
       __reserve_other = reserve(8, 0, smelt.prompt.win)
-      assert(not pcall(smelt.overlay.new, { anchor = 'center', reserve = true, layout = l.vbox({}) }))
+      assert(not pcall(smelt.overlay.new, { anchor = 'center', reserve = true, layout = ui.vbox({}) }))
     "#).expect("mount overlapping reservations");
     app.render_silent();
     assert_eq!(app.tui.transcript_top_inset(), 4);
@@ -686,8 +725,8 @@ fn closed_view_renderers_do_not_accumulate_across_frames() {
             r#"
           smelt.statusline:set_view(function()
             local win = smelt.win.new(smelt.buf.new(), { surface = 'inert', scrollbar = false })
-            win:set_renderer(function() win:buf():lines({ 'temporary renderer' }) end)
-            return smelt.ui.layout.leaf(win, { measure = { 20, 1 } })
+            win:set_renderer(function() win:buf():set_lines({ 'temporary renderer' }) end)
+            return smelt.ui.leaf(win, { size = { 20, 1 } })
           end)
         "#,
         )
@@ -709,7 +748,7 @@ fn closing_view_during_render_skips_remaining_closed_renderers() {
         r#"
       __renderer_calls = 0
       smelt.statusline:set_view(function()
-        local l = smelt.ui.layout
+        local ui = smelt.ui
         local children = {}
         for i = 1, 2 do
           local win = smelt.win.new(smelt.buf.new(), { surface = 'inert', scrollbar = false })
@@ -717,9 +756,9 @@ fn closing_view_during_render_skips_remaining_closed_renderers() {
             __renderer_calls = __renderer_calls + 1
             smelt.statusline:set_view(nil)
           end)
-          children[i] = { l.leaf(win, { measure = { 10, 1 } }) }
+          children[i] = { ui.leaf(win, { size = { 10, 1 } }) }
         end
-        return l.hbox(children)
+        return ui.hbox(children)
       end)
     "#,
     )
@@ -738,9 +777,9 @@ fn window_delayed_invalidation_uses_cancellable_timer() {
         __delayed_win = smelt.win.new(smelt.buf.new(), { surface = 'inert', scrollbar = false })
         __delayed_win:set_renderer(function()
           __window_renders = __window_renders + 1
-          __delayed_win:buf():lines({ 'timer renderer' })
+          __delayed_win:buf():set_lines({ 'timer renderer' })
         end)
-        return smelt.ui.layout.leaf(__delayed_win, { measure = { 20, 1 } })
+        return smelt.ui.leaf(__delayed_win, { size = { 20, 1 } })
       end)
     "#,
     )
@@ -770,20 +809,20 @@ fn replacement_views_can_reuse_their_retained_split() {
     let mut app = TestApp::builder().build();
     app.exec_lua_entry(
         r#"
-      local l = smelt.ui.layout
-      __retained_split = l.split('horizontal')
+      local ui = smelt.ui
+      __retained_split = ui.split('horizontal')
       __split_view = function()
         local a, b = smelt.buf.new(), smelt.buf.new()
-        a:lines({ 'retained split' }); b:lines({ 'second pane' })
+        a:set_lines({ 'retained split' }); b:set_lines({ 'second pane' })
         __split_a = smelt.win.new(a, { surface = 'inert', scrollbar = false })
         __split_b = smelt.win.new(b, { surface = 'inert', scrollbar = false })
-        return __retained_split:layout(l.leaf(__split_a), l.leaf(__split_b))
+        return __retained_split:layout(ui.leaf(__split_a), ui.leaf(__split_b))
       end
       smelt.statusline:set_view(__split_view)
-      __unrelated_split = l.split('horizontal')
+      __unrelated_split = ui.split('horizontal')
       local default = require('smelt.layout').compose
-      l.set(function(state)
-        return __unrelated_split:layout(default(state), l.vbox({}))
+      ui.set_layout(function(state)
+        return __unrelated_split:layout(default(state), ui.vbox({}))
       end)
     "#,
     )
@@ -793,9 +832,9 @@ fn replacement_views_can_reuse_their_retained_split() {
       local old = __split_a
       smelt.statusline:set_view(__split_view)
       assert(old:buf() == nil and __split_a:buf() ~= nil)
-      local l, active = smelt.ui.layout, __split_a
+      local ui, active = smelt.ui, __split_a
       local function leaf()
-        return l.leaf(smelt.win.new(smelt.buf.new(), { surface = 'inert' }))
+        return ui.leaf(smelt.win.new(smelt.buf.new(), { surface = 'inert' }))
       end
       local function rejects(factory)
         local ok, err = pcall(function() smelt.statusline:set_view(factory) end)
@@ -804,7 +843,7 @@ fn replacement_views_can_reuse_their_retained_split() {
       end
       rejects(function() return __unrelated_split:layout(leaf(), leaf()) end)
       rejects(function()
-        return l.hbox({
+        return ui.hbox({
           { __retained_split:layout(leaf(), leaf()) },
           { __retained_split:layout(leaf(), leaf()) },
         })
@@ -822,8 +861,8 @@ fn rejected_view_factory_removes_decorations_on_external_windows() {
         r#"
       local ok = pcall(function()
         smelt.statusline:set_view(function()
-          local paint = smelt.paint.register(function() end)
-          smelt.prompt.win:decorate({ layout = smelt.ui.layout.leaf(paint) })
+          local paint = smelt.paint.new(function() end)
+          smelt.prompt.win:decorate({ layout = smelt.ui.leaf(paint) })
           error('reject decorated view')
         end)
       end)
@@ -835,10 +874,10 @@ fn rejected_view_factory_removes_decorations_on_external_windows() {
     app.exec_lua_entry(
         r#"
       smelt.statusline:set_view(function()
-        local l = smelt.ui.layout
-        local paint = smelt.paint.register(function() end)
-        smelt.prompt.win:decorate({ layout = l.leaf(paint) })
-        return l.vbox({})
+        local ui = smelt.ui
+        local paint = smelt.paint.new(function() end)
+        smelt.prompt.win:decorate({ layout = ui.leaf(paint) })
+        return ui.vbox({})
       end)
     "#,
     )
@@ -855,15 +894,15 @@ fn view_factories_cannot_open_dialogs() {
         r#"
       local ok, err = pcall(function()
         smelt.statusline:set_view(function()
-          local panel = smelt.dialog.content({ text = 'unexpected dialog' })
-          smelt.dialog.new({ layout = smelt.ui.layout.leaf(panel) })
+          local panel = smelt.dialog.text({ text = 'unexpected dialog' })
+          smelt.dialog.new({ panels = { { panel } } })
           error('reject dialog view')
         end)
       end)
       assert(not ok and tostring(err):find('open dialogs outside construction'), tostring(err))
       assert(smelt.dialog.current() == nil, 'dialog escaped rejected view construction')
-      local panel = smelt.dialog.content({ text = 'normal dialog' })
-      local dialog = smelt.dialog.new({ layout = smelt.ui.layout.leaf(panel) })
+      local panel = smelt.dialog.text({ text = 'normal dialog' })
+      local dialog = smelt.dialog.new({ panels = { { panel } } })
       assert(smelt.dialog.current() ~= nil)
       dialog:close()
       assert(smelt.dialog.current() == nil)
@@ -908,16 +947,20 @@ fn close_handlers_run_once_after_the_window_is_removed() {
           return win
         end
         local leaf = watched("leaf")
-        smelt.overlay.new({ layout = smelt.ui.layout.leaf(leaf), modal = false })
+        smelt.overlay.new({ layout = smelt.ui.leaf(leaf), modal = false })
         leaf:close()
         local first, second = watched("first"), watched("second")
-        _G.pair = smelt.overlay.new({ layout = smelt.ui.layout.vbox({
-          { smelt.ui.layout.leaf(first), height = 1 },
-          { smelt.ui.layout.leaf(second), height = 1 },
+        _G.pair = smelt.overlay.new({ layout = smelt.ui.vbox({
+          { smelt.ui.leaf(first), height = 1 },
+          { smelt.ui.leaf(second), height = 1 },
         }), modal = false })
         pair:close()
-        _G.viewer = smelt.dialog.viewer({ title = "viewer", text = "read only" })
-        viewer.win:on("close", function() closed[#closed + 1] = "dialog" end)
+        smelt.dialog.new({
+          title = "viewer",
+          panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } },
+          scope = "dialog.viewer",
+          on_close = function() closed[#closed + 1] = "dialog" end,
+        })
         "#
     ));
     app.settle_lua();
@@ -937,23 +980,23 @@ fn named_window_reuse_shows_the_buffer_it_is_given() {
     assert!(app.run_lua(
         r#"
         local first = smelt.buf.new()
-        first:lines({ "one", "two", "three" })
+        first:set_lines({ "one", "two", "three" })
         _G.win = smelt.win.new(first, { name = "test.reuse" })
-        smelt.overlay.new({ layout = smelt.ui.layout.leaf(win), modal = false })
-        win:cursor(2)
+        smelt.overlay.new({ layout = smelt.ui.leaf(win), modal = false })
+        win:set_cursor(3)
         _G.same = smelt.win.new(first, { name = "test.reuse" })
         _G.kept_row = same:cursor()
         _G.second = smelt.buf.new()
-        second:lines({ "fresh" })
+        second:set_lines({ "fresh" })
         _G.again = smelt.win.new(second, { name = "test.reuse" })
         "#
     ));
     assert!(app
         .eval_lua::<bool>("return same == win and again == win")
         .unwrap());
-    assert_eq!(app.eval_lua::<i64>("return kept_row").unwrap(), 2);
+    assert_eq!(app.eval_lua::<i64>("return kept_row").unwrap(), 3);
     assert!(app
-        .eval_lua::<bool>("return again:buf() == second and again:cursor() == 0")
+        .eval_lua::<bool>("return again:buf() == second and again:cursor() == 1")
         .unwrap());
 }
 
@@ -963,11 +1006,11 @@ fn overlay_set_layout_keeps_the_frame_and_never_reopens_a_closed_overlay() {
     app.set_terminal_size(80, 20);
     app.run_lua_result(
         r#"
-        local layout = smelt.ui.layout
+        local ui = smelt.ui
         local function leaf(text)
           local buf = smelt.buf.new({ readonly = true })
-          buf:lines({ text })
-          return layout.leaf(smelt.win.new(buf, { scrollbar = false }))
+          buf:set_lines({ text })
+          return ui.leaf(smelt.win.new(buf, { scrollbar = false }))
         end
         layout_overlay = smelt.overlay.new({ anchor = "center", width = 30, height = 5,
           title = " FRAME_TITLE ", layout = leaf("FIRST_LAYOUT") })
@@ -1002,7 +1045,7 @@ fn named_overlay_open_refreshes_title_in_place() {
                 corner = "ne",
                 row = 0, col = 0,
                 width = 44, height = 14,
-                layout = smelt.ui.layout.leaf(win),
+                layout = smelt.ui.leaf(win),
             })
             "#,
     )
@@ -1030,7 +1073,7 @@ fn named_overlay_open_refreshes_title_in_place() {
                 corner = "ne",
                 row = 0, col = 0,
                 width = 44, height = 14,
-                layout = smelt.ui.layout.leaf(win),
+                layout = smelt.ui.leaf(win),
             })
             "#,
     )
@@ -1092,7 +1135,7 @@ fn named_overlay_refresh_replaces_layout_structure() {
                 name = "ov",
                 anchor = "screen_at", corner = "nw",
                 row = 0, col = 0, width = 40, height = 10,
-                layout = smelt.ui.layout.leaf(win),
+                layout = smelt.ui.leaf(win),
             })
             "#,
     )
@@ -1116,9 +1159,9 @@ fn named_overlay_refresh_replaces_layout_structure() {
                 name = "ov",
                 anchor = "screen_at", corner = "nw",
                 row = 0, col = 0, width = 40, height = 10,
-                layout = smelt.ui.layout.vbox({
-                    { smelt.ui.layout.leaf(w1), height = "fill" },
-                    { smelt.ui.layout.leaf(w2), height = "fill" },
+                layout = smelt.ui.vbox({
+                    { smelt.ui.leaf(w1), height = "fill" },
+                    { smelt.ui.leaf(w2), height = "fill" },
                 }),
             })
             "#,
@@ -1131,4 +1174,22 @@ fn named_overlay_refresh_replaces_layout_structure() {
         .map(|ov| ov.layout.leaves_in_order().len())
         .unwrap_or(0);
     assert_eq!(leaves_after, 2, "layout should be swapped to 2-leaf vbox");
+}
+
+#[test]
+fn dialog_body_may_mix_windows_and_paints() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+      local ui = smelt.ui
+      local win = smelt.win.new(smelt.buf.new(), {})
+      local paint = smelt.paint.new(function(s) s:put_str(0, 0, "painted rule") end)
+      smelt.dialog.new({ panels = {
+        { win, height = 1 },
+        { ui.leaf(paint, { size = { 12, 1 } }), height = 1 },
+      }, focus = win })
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("painted rule"));
 }

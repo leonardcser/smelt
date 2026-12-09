@@ -60,7 +60,7 @@ app_story!(bash_permission_preserves_reasoning_context, |ctx| {
         title: None,
         content: "I need to inspect the generated fixtures before choosing an implementation.\n\nThe temporary directory should reveal whether reusable outputs already exist.".into(),
     });
-    ctx.run_lua("smelt.transcript.fold_all('open')");
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     open_bash_permission_dialog(ctx, true);
     ctx.assert_snapshot();
 });

@@ -269,7 +269,77 @@ pub fn lua_to_serde<T: serde::de::DeserializeOwned>(lua: &Lua, value: &mlua::Val
     serde_json::from_value(value::to_json(lua, value).ok()?).ok()
 }
 
-/// Decode a Lua value into one styled line.
+/// Project styled lines to Lua as a list of lines, each a list of
+/// `smelt.Span` tables - the shape [`styled_lines_from_lua`] reads back.
+pub(crate) fn styled_lines_to_lua(
+    lua: &Lua,
+    lines: &protocol::StyledLines,
+) -> LuaResult<mlua::Table> {
+    let out = lua.create_table_with_capacity(lines.0.len(), 0)?;
+    for line in &lines.0 {
+        out.raw_push(styled_line_to_lua(lua, line)?)?;
+    }
+    Ok(out)
+}
+
+/// Project one styled line to Lua as a list of `smelt.Span` tables.
+pub(crate) fn styled_line_to_lua(
+    lua: &Lua,
+    spans: &[protocol::StyledSpan],
+) -> LuaResult<mlua::Table> {
+    let out = lua.create_table_with_capacity(spans.len(), 0)?;
+    for span in spans {
+        out.raw_push(styled_span_to_lua(lua, span)?)?;
+    }
+    Ok(out)
+}
+
+fn styled_span_to_lua(lua: &Lua, span: &protocol::StyledSpan) -> LuaResult<mlua::Table> {
+    let out = lua.create_table_with_capacity(0, 2)?;
+    out.set("text", span.text.as_str())?;
+    if let Some(syntax) = &span.syntax {
+        out.set("syntax", syntax.as_str())?;
+    }
+    if !span.style.is_empty() {
+        out.set("style", span_style_to_lua(lua, &span.style)?)?;
+    }
+    if !span.selectable {
+        out.set("selectable", false)?;
+    }
+    if span.title_suffix {
+        out.set("title_suffix", true)?;
+    }
+    Ok(out)
+}
+
+fn span_style_to_lua(lua: &Lua, style: &protocol::SpanStyle) -> LuaResult<mlua::Table> {
+    let out = lua.create_table()?;
+    for (key, value) in [
+        ("hl_group", &style.hl_group),
+        ("fg", &style.fg),
+        ("bg", &style.bg),
+    ] {
+        if let Some(value) = value {
+            out.set(key, value.as_str())?;
+        }
+    }
+    for (key, value) in [
+        ("bold", style.bold),
+        ("dim", style.dim),
+        ("italic", style.italic),
+        ("underline", style.underline),
+        ("crossedout", style.crossedout),
+        ("reverse", style.reverse),
+    ] {
+        if value {
+            out.set(key, true)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Decode a Lua line - a string or a list of `smelt.Span` tables - into
+/// styled spans.
 pub(crate) fn styled_line_from_lua(
     value: mlua::Value,
     label: &str,
@@ -280,112 +350,173 @@ pub(crate) fn styled_line_from_lua(
             text: s.to_string_lossy(),
             ..Default::default()
         }]),
-        mlua::Value::Table(line_table) => {
-            let mut spans = Vec::new();
-            for span in line_table.sequence_values::<mlua::Value>() {
+        mlua::Value::Table(line) => {
+            let len = sequence_len(&line, label, "a line (list of spans)")?;
+            let mut spans = Vec::with_capacity(len);
+            for span in line.sequence_values::<mlua::Value>() {
                 spans.push(styled_span_from_lua(span?, label)?);
             }
             Ok(spans)
         }
         other => Err(mlua::Error::external(format!(
-            "{label}: expected styled line, got {}",
+            "{label}: expected a string or a list of spans, got {}",
             other.type_name()
         ))),
     }
 }
 
 /// Decode a Lua value into the styled-lines shape shared by tool summaries,
-/// transcript blocks, and `smelt.layout.runs`.
+/// transcript blocks, and `smelt.layout.runs`: a string, or a list of lines.
 pub(crate) fn styled_lines_from_lua(
     value: mlua::Value,
     label: &str,
 ) -> LuaResult<protocol::StyledLines> {
-    use protocol::{StyledLines, StyledSpan};
+    use protocol::StyledLines;
 
     match value {
         mlua::Value::Nil => Ok(StyledLines::empty()),
         mlua::Value::String(s) => Ok(StyledLines::from_plain(s.to_string_lossy())),
-        mlua::Value::Table(lines_table) => {
-            let mut lines = Vec::new();
-            for line in lines_table.sequence_values::<mlua::Value>() {
-                let line = line?;
-                match line {
-                    mlua::Value::Nil => lines.push(Vec::new()),
-                    mlua::Value::String(s) => lines.push(vec![StyledSpan {
-                        text: s.to_string_lossy(),
-                        ..Default::default()
-                    }]),
-                    mlua::Value::Table(t) => {
-                        let mut spans = Vec::new();
-                        for span in t.sequence_values::<mlua::Value>() {
-                            spans.push(styled_span_from_lua(span?, label)?);
-                        }
-                        lines.push(spans);
-                    }
-                    other => {
-                        return Err(mlua::Error::external(format!(
-                            "{label}: expected line table or string, got {}",
-                            other.type_name()
-                        )));
-                    }
-                }
+        mlua::Value::Table(lines) => {
+            let len = sequence_len(&lines, label, "a list of lines")?;
+            let mut out = Vec::with_capacity(len);
+            for line in lines.sequence_values::<mlua::Value>() {
+                out.push(styled_line_from_lua(line?, label)?);
             }
-            Ok(StyledLines(lines))
+            Ok(StyledLines(out))
         }
         other => Err(mlua::Error::external(format!(
-            "{label}: expected styled lines, got {}",
+            "{label}: expected a string or a list of lines, got {}",
             other.type_name()
         ))),
     }
 }
 
-fn styled_span_from_lua(span: mlua::Value, label: &str) -> LuaResult<protocol::StyledSpan> {
-    use protocol::StyledSpan;
-
-    let span_table = match span {
-        mlua::Value::String(s) => {
-            return Ok(StyledSpan {
-                text: s.to_string_lossy(),
-                ..Default::default()
-            })
+/// The length of a pure sequence. A table with other keys (such as a lone
+/// span where a list is expected) raises instead of reading as empty.
+fn sequence_len(table: &mlua::Table, label: &str, expected: &str) -> LuaResult<usize> {
+    let len = table.raw_len();
+    for pair in table.pairs::<mlua::Value, mlua::Value>() {
+        let (key, _) = pair?;
+        if !matches!(key, mlua::Value::Integer(i) if i >= 1 && i as usize <= len) {
+            return Err(mlua::Error::external(format!(
+                "{label}: expected {expected}, got a table with key {key:?}"
+            )));
         }
-        mlua::Value::Table(t) => t,
+    }
+    Ok(len)
+}
+
+fn styled_span_from_lua(span: mlua::Value, label: &str) -> LuaResult<protocol::StyledSpan> {
+    let mlua::Value::Table(span) = span else {
+        return Err(mlua::Error::external(format!(
+            "{label}: expected a span table {{ text = ..., style? }}, got {}",
+            span.type_name()
+        )));
+    };
+    options::validate_keys(
+        &span,
+        &["text", "style", "syntax", "selectable", "title_suffix"],
+        &format!("{label} span"),
+    )?;
+    Ok(protocol::StyledSpan {
+        text: span.get::<Option<String>>("text")?.unwrap_or_default(),
+        syntax: span.get::<Option<String>>("syntax")?,
+        style: span_style_from_lua(span.get("style")?, label)?,
+        selectable: span.get::<Option<bool>>("selectable")?.unwrap_or(true),
+        title_suffix: span.get::<Option<bool>>("title_suffix")?.unwrap_or(false),
+    })
+}
+
+/// Decode a Lua `smelt.Style` - a theme group name or a style table - for
+/// transcript content. Unknown keys raise. Colors must name theme groups:
+/// transcript styles stay theme-relative so they follow theme changes.
+pub(crate) fn span_style_from_lua(
+    value: mlua::Value,
+    label: &str,
+) -> LuaResult<protocol::SpanStyle> {
+    let table = match value {
+        mlua::Value::Nil => return Ok(protocol::SpanStyle::default()),
+        mlua::Value::String(name) => {
+            return Ok(protocol::SpanStyle::group(name.to_str()?.to_string()))
+        }
+        mlua::Value::Table(table) => table,
         other => {
             return Err(mlua::Error::external(format!(
-                "{label}: expected span table or string, got {}",
+                "{label}: style: expected a theme group or a style table, got {}",
                 other.type_name()
             )))
         }
     };
-    let style = span_table.get::<Option<mlua::Table>>("style")?;
-    let mut out = StyledSpan {
-        text: span_table
-            .get::<Option<String>>("text")?
-            .or_else(|| span_table.get::<Option<String>>(1).ok().flatten())
-            .unwrap_or_default(),
-        syntax: span_table.get::<Option<String>>("syntax")?,
-        hl: span_table.get::<Option<String>>("hl")?,
-        fg: span_table.get::<Option<String>>("fg")?,
-        bg: span_table.get::<Option<String>>("bg")?,
-        dim: span_table.get::<Option<bool>>("dim")?.unwrap_or(false),
-        bold: span_table.get::<Option<bool>>("bold")?.unwrap_or(false),
-        italic: span_table.get::<Option<bool>>("italic")?.unwrap_or(false),
-        selectable: span_table
-            .get::<Option<bool>>("selectable")?
-            .unwrap_or(true),
-        title_suffix: span_table
-            .get::<Option<bool>>("title_suffix")?
-            .unwrap_or(false),
-    };
-    if let Some(style) = style {
-        out.hl = out.hl.or(style.get::<Option<String>>("hl")?);
-        out.fg = out.fg.or(style.get::<Option<String>>("fg")?);
-        out.bg = out.bg.or(style.get::<Option<String>>("bg")?);
-        out.dim |= style.get::<Option<bool>>("dim")?.unwrap_or(false);
-        out.bold |= style.get::<Option<bool>>("bold")?.unwrap_or(false);
-        out.italic |= style.get::<Option<bool>>("italic")?.unwrap_or(false);
+    let mut style = protocol::SpanStyle::default();
+    for pair in table.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = pair?;
+        let name = match &key {
+            mlua::Value::String(name) => name.to_str()?.to_string(),
+            _ => {
+                return Err(mlua::Error::external(format!(
+                    "{label}: style: unknown option {key:?}"
+                )))
+            }
+        };
+        let flag = match name.as_str() {
+            "hl_group" => {
+                let mlua::Value::String(group) = value else {
+                    return Err(mlua::Error::external(format!(
+                        "{label}: style.hl_group: expected string, got {}",
+                        value.type_name()
+                    )));
+                };
+                style.hl_group = Some(group.to_str()?.to_string());
+                continue;
+            }
+            "fg" => {
+                style.fg = Some(theme_color(value, label, "fg")?);
+                continue;
+            }
+            "bg" => {
+                style.bg = Some(theme_color(value, label, "bg")?);
+                continue;
+            }
+            "bold" => &mut style.bold,
+            "dim" => &mut style.dim,
+            "italic" => &mut style.italic,
+            "underline" => &mut style.underline,
+            "crossedout" => &mut style.crossedout,
+            "reverse" => &mut style.reverse,
+            _ => {
+                return Err(mlua::Error::external(format!(
+                    "{label}: style: unknown option {key:?}"
+                )))
+            }
+        };
+        let mlua::Value::Boolean(value) = value else {
+            return Err(mlua::Error::external(format!(
+                "{label}: style.{name}: expected boolean, got {}",
+                value.type_name()
+            )));
+        };
+        *flag = value;
     }
-    Ok(out)
+    Ok(style)
+}
+
+/// A transcript color: the name of a theme group, which starts with an
+/// uppercase letter (`Comment`, `SmeltAccent`).
+fn theme_color(value: mlua::Value, label: &str, field: &str) -> LuaResult<String> {
+    if let mlua::Value::String(name) = &value {
+        let name = name.to_str()?;
+        if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Ok(name.to_string());
+        }
+        return Err(mlua::Error::external(format!(
+            "{label}: style.{field}: transcript colors are theme group names such as \"Comment\", got '{}'; define a group with smelt.theme.set for other colors",
+            &*name
+        )));
+    }
+    Err(mlua::Error::external(format!(
+        "{label}: style.{field}: transcript colors are theme group names such as \"Comment\", got {}; define a group with smelt.theme.set for other colors",
+        value.type_name()
+    )))
 }
 
 #[cfg(test)]

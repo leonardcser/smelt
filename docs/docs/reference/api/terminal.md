@@ -91,3 +91,13 @@ fun(title: string?): boolean
 
 Set the terminal window/tab title using OSC 0. Pass nil to clear it. Control characters are stripped from titles before writing.
 
+## `smelt.terminal.size`
+
+```lua
+fun(): smelt.terminal.Size
+```
+
+Types: [`smelt.terminal.Size`](types.md#smeltterminalsize)
+
+Return the current terminal size as `{ width, height }` in cells. Useful for choosing between compact and wide overlay layouts without relying on any particular window's current rect.
+

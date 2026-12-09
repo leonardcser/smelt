@@ -27,9 +27,8 @@ prompt.aux = nil
 ---@type smelt.bar.Bar
 prompt.bottom = nil
 
---- Read or write the prompt cursor as a byte offset into `text()`. Without an argument returns the current offset; with one snaps it to a char boundary and clamps to source length. Returns the resulting offset.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(pos: integer?): integer
+--- Return the prompt cursor as a byte offset into `text()`.
+---@type fun(): integer
 prompt.cursor = nil
 
 --- Return whether the prompt currently holds a stashed input snapshot (Ctrl+S). The top-bar renderer uses this to surface a `◌ Stashed (ctrl+s to unstash)` row.
@@ -49,7 +48,7 @@ prompt.is_modal = nil
 --- `opts.input_rows` is the input's wanted height (default 1). With
 --- `opts.max_rows`, the block fits in that many rows: the input shrinks first
 --- (to one row), then the queue folds, keeping at least one row.
----@type fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.layout, integer
+---@type fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.Node, integer
 prompt.node = nil
 
 --- Queued messages and the stash marker, between the auxiliary bar and the
@@ -59,13 +58,9 @@ prompt.node = nil
 ---@type smelt.bar.Bar
 prompt.queue = nil
 
---- Return the queued prompt text rows, including while execution is paused. Queue changes invalidate the retained top bar so waiting messages remain visible above the input.
----@type fun(): string[]
-prompt.queued = nil
-
---- Return queued prompt rows as `{ text, kind }` tables. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.
+--- Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.
 ---@type fun(): table[]
-prompt.queued_rows = nil
+prompt.queued = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
 --- Register a completer spec. Returns a `Reg` whose `:remove()` unregisters the
@@ -77,6 +72,11 @@ prompt.register_completer = nil
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(start: integer, end: integer, text: string): integer
 prompt.replace_range = nil
+
+--- Move the prompt cursor to byte offset `pos` in `text()`, snapped to a character boundary and clamped to the text length. Returns the resulting offset.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(pos: integer): integer
+prompt.set_cursor = nil
 
 --- Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer, and lasts for the Lua generation that set it.
 ---@type fun(win: smelt.win.Win, enabled: boolean?): nil

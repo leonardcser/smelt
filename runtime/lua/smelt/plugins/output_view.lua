@@ -15,8 +15,13 @@ function M.open(row)
   local output = smelt.transcript.output_at_row(row)
   if not output then return false end
   local buf = smelt.buf.new({ readonly = true, mode = output.mode })
-  buf:source(output.text)
-  smelt.dialog.viewer({ title = output.title, buf = buf, max_height = "80%" })
+  buf:set_source(output.text)
+  smelt.dialog.new({
+    title = output.title,
+    max_height = "80%",
+    panels = { { smelt.dialog.text({ buf = buf, interactive = true }) } },
+    scope = "dialog.viewer",
+  })
   return true
 end
 

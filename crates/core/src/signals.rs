@@ -693,68 +693,6 @@ pub fn builtin_event_names() -> Vec<&'static str> {
     builtin_names(SignalKind::Event)
 }
 
-/// Project a `StyledLines` payload into the same shape Lua sees from
-/// `buf:styled` - a sequence of lines, each a sequence
-/// of `{ text, syntax?, selectable?, title_suffix?, style? = { hl?, dim?, bold?, italic?, fg?, bg? } }`
-/// span tables. Empty lines come through as `{}`.
-fn styled_lines_to_lua(lua: &mlua::Lua, sl: &protocol::StyledLines) -> mlua::Value {
-    let Ok(out) = lua.create_table() else {
-        return mlua::Value::Nil;
-    };
-    for (i, line) in sl.0.iter().enumerate() {
-        let Ok(line_tbl) = lua.create_table() else {
-            continue;
-        };
-        for (j, span) in line.iter().enumerate() {
-            let Ok(span_tbl) = lua.create_table() else {
-                continue;
-            };
-            let _ = span_tbl.set("text", span.text.as_str());
-            if let Some(s) = &span.syntax {
-                let _ = span_tbl.set("syntax", s.as_str());
-            }
-            let needs_style = span.hl.is_some()
-                || span.fg.is_some()
-                || span.bg.is_some()
-                || span.dim
-                || span.bold
-                || span.italic;
-            if needs_style {
-                if let Ok(style_tbl) = lua.create_table() {
-                    if let Some(h) = &span.hl {
-                        let _ = style_tbl.set("hl", h.as_str());
-                    }
-                    if let Some(f) = &span.fg {
-                        let _ = style_tbl.set("fg", f.as_str());
-                    }
-                    if let Some(b) = &span.bg {
-                        let _ = style_tbl.set("bg", b.as_str());
-                    }
-                    if span.dim {
-                        let _ = style_tbl.set("dim", true);
-                    }
-                    if span.bold {
-                        let _ = style_tbl.set("bold", true);
-                    }
-                    if span.italic {
-                        let _ = style_tbl.set("italic", true);
-                    }
-                    let _ = span_tbl.set("style", style_tbl);
-                }
-            }
-            if !span.selectable {
-                let _ = span_tbl.set("selectable", false);
-            }
-            if span.title_suffix {
-                let _ = span_tbl.set("title_suffix", true);
-            }
-            let _ = line_tbl.set(j + 1, span_tbl);
-        }
-        let _ = out.set(i + 1, line_tbl);
-    }
-    mlua::Value::Table(out)
-}
-
 /// Register projectors and declare all built-in signals with their initial values.
 pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     let mut signals = Signals::new();
@@ -946,7 +884,11 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         };
         let _ = t.set("handle_id", r.handle_id);
         let _ = t.set("tool_name", r.tool_name.as_str());
-        let _ = t.set("summary", styled_lines_to_lua(lua, &r.summary));
+        let _ = t.set(
+            "summary",
+            crate::lua::styled_lines_to_lua(lua, &r.summary)
+                .map_or(mlua::Value::Nil, mlua::Value::Table),
+        );
         let _ = t.set("access", r.access.as_str());
         let _ = t.set("path", r.path.as_deref());
         let _ = t.set("intent", r.intent);

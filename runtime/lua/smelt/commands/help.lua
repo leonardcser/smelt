@@ -305,7 +305,7 @@ local function toggle()
     -- Global Lua bindings that describe themselves, from plugins and config.
     local global = binding_entries("", mode)
     if #global > 0 then sections[#sections + 1] = { title = "more keys", entries = global } end
-    local size = smelt.ui.size()
+    local size = smelt.terminal.size()
     local width = overlay_content_width(size.width)
 
     local buf = smelt.buf.new({ readonly = true })
@@ -320,7 +320,7 @@ local function toggle()
     local function paint()
       local content_width = leaf:content_width() or width
       local lines, marks = build_layout(sections, content_width)
-      buf:lines(lines):clear_ns(NS_HELP)
+      buf:set_lines(lines):clear_ns(NS_HELP)
       for _, mark in ipairs(marks) do
         local opts = { style = mark.opts, end_col = mark.end_col }
         buf:mark(NS_HELP, mark.row, mark.col, opts)
@@ -336,7 +336,7 @@ local function toggle()
       modal  = true,
       width  = "85%",
       height = "75%",
-      layout = smelt.ui.layout.leaf(leaf, {
+      layout = smelt.ui.frame(smelt.ui.leaf(leaf), {
         border = { all = "Comment" },
         title = smelt.dialog.title({
           { text = " help ", style = { bold = true } },

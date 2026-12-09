@@ -10,7 +10,7 @@
 local prompt = smelt.prompt.win
 
 local function clear_prediction()
-  prompt:clear_placeholder()
+  prompt:configure({ placeholder = false })
 end
 
 local SYSTEM = "You predict the next message a developer will type to their coding assistant. "
@@ -89,11 +89,11 @@ local function predict()
     on_response = function(response, err)
       if err then return end
       local content = (response and response.content) or ""
-      -- Keep only the first line; `Win:placeholder` rejects newlines and
+      -- Keep only the first line; placeholders reject newlines and
       -- the prompt only renders a single line of ghost text anyway.
       local text = (content:match("[^\n]+") or ""):match("^%s*(.-)%s*$")
       if text ~= "" and not has_queued_messages() then
-        prompt:placeholder(text, { accept_keys = { "tab" } })
+        prompt:configure({ placeholder = { text = text, accept_keys = { "tab" }, dismiss_keys = { "esc", "c-c" } } })
       end
     end,
   })
@@ -104,7 +104,7 @@ smelt.events.on("turn_end", function(payload)
     return
   end
 
-  prompt:clear_placeholder()
+  clear_prediction()
 
   if has_queued_messages() then
     return

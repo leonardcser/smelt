@@ -11,14 +11,6 @@ description: "Image file detection and base64 data-URL loading. Lua API referenc
 
 Image file detection and base64 data-URL loading.
 
-## `smelt.image.data_url_from_bytes`
-
-```lua
-fun(bytes: string, mime: string): string
-```
-
-Encode raw `bytes` as a base64 `data:` URL with the given `mime` type.
-
 ## `smelt.image.display_snapshot_async`
 
 ```lua

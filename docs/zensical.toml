@@ -104,16 +104,13 @@ nav = [
       { "`smelt.terminal`" = "reference/api/terminal.md" },
       { "`smelt.theme`" = "reference/api/theme.md" },
       { "`smelt.ui`" = "reference/api/ui.md" },
-      { "`smelt.ui.layout`" = "reference/api/ui_layout.md" },
       { "`smelt.vim`" = "reference/api/vim.md" },
       { "`smelt.win`" = "reference/api/win.md" },
     ]},
     { "Transcript and documents" = [
       { "`smelt.diff`" = "reference/api/diff.md" },
       { "`smelt.document`" = "reference/api/document.md" },
-      { "`smelt.render`" = "reference/api/render.md" },
       { "`smelt.transcript`" = "reference/api/transcript.md" },
-      { "`smelt.transcript.defaults`" = "reference/api/transcript_defaults.md" },
       { "`smelt.transcript.groups`" = "reference/api/transcript_groups.md" },
     ]},
     { "Files and system" = [
@@ -128,7 +125,6 @@ nav = [
       { "`smelt.os`" = "reference/api/os.md" },
       { "`smelt.path`" = "reference/api/path.md" },
       { "`smelt.process`" = "reference/api/process.md" },
-      { "`smelt.search`" = "reference/api/search.md" },
       { "`smelt.shell`" = "reference/api/shell.md" },
     ]},
     { "Utilities" = [

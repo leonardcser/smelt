@@ -1,5 +1,5 @@
 smelt.cmd.register("tip", function()
-  local tip = require("smelt.tips").random_tip()
+  local tip = require("smelt.tips")._random_tip()
   if not tip then
     smelt.notify.info("No tips available")
     return

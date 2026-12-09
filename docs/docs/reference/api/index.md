@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 85 namespace(s), 438 function(s), 126 class(es), 17 alias(es).
+**Coverage:** 81 namespace(s), 412 function(s), 124 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -57,34 +57,31 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 ## User interface
 
-- [`smelt.banner`](banner.md): Startup banner extension point.
+- [`smelt.banner`](banner.md) (UI only): Startup banner extension point.
 - [`smelt.bar`](bar.md) (UI only): Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - [`smelt.buf`](buf.md) (UI only): Buffer handle constructor. Advanced.
 - [`smelt.clipboard`](clipboard.md): Read and write the system clipboard.
 - [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch and choice resolution. 1 advanced function(s).
-- [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialog primitives.
+- [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialogs.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
 - [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display. Advanced.
 - [`smelt.notify`](notify.md) (UI only): Status-area toasts.
 - [`smelt.overlay`](overlay.md) (UI only): Overlay handle constructor. Advanced.
 - [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions. Advanced.
-- [`smelt.picker`](picker.md) (UI only): Picker facade. 1 advanced function(s).
+- [`smelt.picker`](picker.md) (UI only): Pickers: choose one item from a list.
 - [`smelt.prompt`](prompt.md) (some UI only): The main editable input surface: win handle, text get/set, and cursor control.
 - [`smelt.style`](style.md) (UI only): Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - [`smelt.terminal`](terminal.md) (UI only): Terminal integration helpers.
 - [`smelt.theme`](theme.md) (some UI only): List bundled colorschemes, or apply, read, and override the active one.
-- [`smelt.ui`](ui.md) (UI only): Screen-composition primitives: main layout composer and per-window renderer registration.
-- [`smelt.ui.layout`](ui_layout.md) (UI only): Composable layout-tree primitives for the retained main TUI layout. Advanced.
-- [`smelt.vim`](vim.md) (UI only): Read and write the vim mode of the focused vim-enabled surface.
+- [`smelt.ui`](ui.md) (UI only): Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer. 2 advanced function(s).
+- [`smelt.vim`](vim.md) (UI only): Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
 - [`smelt.win`](win.md) (UI only): Window handle constructor. Advanced.
 
 ## Transcript and documents
 
 - [`smelt.diff`](diff.md): Compact unified-patch indexing, metadata and expandable context folds. Advanced.
 - [`smelt.document`](document.md): Indexed read-only documents shared by native data providers and Lua-created windows. Advanced.
-- [`smelt.render`](render.md) (UI only): Paint text / markdown / syntax-highlighted code / split diffs into a `Buf`. Advanced.
 - [`smelt.transcript`](transcript.md) (some UI only): Transcript display policy and rendered transcript inspection.
-- [`smelt.transcript.defaults`](transcript_defaults.md): Bundled default transcript entry points for rendering semantic blocks and raw tool output. Advanced.
 - [`smelt.transcript.groups`](transcript_groups.md): Declarative transcript display grouping.
 
 ## Files and system
@@ -100,19 +97,18 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.os`](os.md): Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.
-- [`smelt.search`](search.md) (UI only): Search controls for the active UI session.
 - [`smelt.shell`](shell.md): Shell command quoting, splitting and interactive/background-operator validators.
 
 ## Utilities
 
 - [`smelt.build`](build.md): Compile-time build identity and version metadata for plugins.
-- [`smelt.frontend`](frontend.md): Query which frontend is active (TUI vs headless).
+- [`smelt.frontend`](frontend.md): Query whether the frontend can prompt a user (TUI vs headless).
 - [`smelt.fuzzy`](fuzzy.md): Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
 - [`smelt.html`](html.md): HTML parsing: title extraction, link scraping, to_text, to_markdown, DDG results.
 - [`smelt.image`](image.md): Image file detection and base64 data-URL loading.
 - [`smelt.inspect`](inspect.md) (UI only): Local session introspection web UI. Advanced.
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
-- [`smelt.list`](list.md) (UI only): Picker-style virtual list widget.
+- [`smelt.list`](list.md) (UI only): Selectable list of arbitrary items.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.
 - [`smelt.metrics`](metrics.md) (UI only): Usage ledger access.
 - [`smelt.parse`](parse.md): Pure parsers: frontmatter extraction from markdown documents.

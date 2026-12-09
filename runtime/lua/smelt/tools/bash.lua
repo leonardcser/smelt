@@ -178,7 +178,7 @@ smelt.tools.register(__smelt_internal.tools.with_watchdog({
     required = { "command" },
   },
   -- `summary` doubles as both the transcript header and the confirm dialog body.
-  -- Returning styled-lines (same shape as `buf:styled(lines)`) lets us
+  -- Returning styled-lines (same shape as `buf:set_lines(lines)`) lets us
   -- syntax-highlight the command without the renderer hard-coding bash.
   summary = function(args)
     local cmd = args.command or ""
@@ -192,7 +192,7 @@ smelt.tools.register(__smelt_internal.tools.with_watchdog({
       if #lines == 0 then
         -- The permission dialog says the command will run in the background.
         spans[#spans + 1] = background
-            and { text = "background", fg = "SmeltProcess", selectable = false, title_suffix = true }
+            and { text = "background", style = { fg = "SmeltProcess" }, selectable = false, title_suffix = true }
           or {
             text = "(timeout: " .. format_timeout(timeout_ms) .. ")",
             selectable = false,

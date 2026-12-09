@@ -80,11 +80,10 @@ local function show_status()
   plain[#plain + 1] = usage()
   plain[#plain + 1] = "/wt <name> [-b <ref>]"
 
-  smelt.dialog.viewer({
+  smelt.dialog.new({
     title = "worktree",
-    styled = lines,
-    wrap = false,
     max_height = "70%",
+    panels = { { smelt.dialog.text({ lines = lines, interactive = true, wrap = false }) } },
     scope = "worktree.status",
     actions = {
       copy = function()
@@ -184,10 +183,10 @@ local function switch_to(path)
 end
 
 local function open_picker()
-  local result = smelt.picker.open({
+  local result = smelt.picker.new({
     items = picker_items(),
     placement = "prompt_docked",
-  })
+  }):wait()
   if not result or result.action ~= "enter" then return end
 
   local item = result.item or {}
@@ -195,7 +194,7 @@ local function open_picker()
     switch_to(item.path)
   elseif item.action == "create" then
     smelt.prompt.set_text("/worktree ")
-    smelt.prompt.cursor(#"/worktree " + 1)
+    smelt.prompt.set_cursor(#"/worktree " + 1)
   elseif item.action == "status" then
     show_status()
   end

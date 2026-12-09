@@ -104,7 +104,7 @@ end
 
 -- What the sidebar cursor is on, in terms that survive a new snapshot.
 function Status:selection()
-  local node = self.tree and self.tree:node(self.sidebar:cursor() or 0)
+  local node = self.tree and self.tree:node(self.sidebar:cursor() or 1)
   if not node then return {} end
   if node.index then return { file = node.index, diff = self.diff } end
   if node.commit then return { commit = node.commit.id } end
@@ -150,7 +150,7 @@ function Status:reading(diff)
   local old = self.diff
   if not (old and self.shown == self and self.shown_diff == old) then return nil end
   local view = self.preview:scroll() or {}
-  local cursor, top = self.preview:cursor() or 0, view.top or 0
+  local cursor, top = self.preview:cursor() or 1, view.top or 1
   local at = old:file_at(math.max(cursor, top))
   if not at then return nil end
   local new_cursor, new_top = diff:restore(old, cursor, top)
@@ -178,7 +178,7 @@ function Status:place_cursor(keep, old_tree, row)
     if not index then target = self.tree:section_row(section) end
   end
   if index then target = self.tree:file_row(index, true) end
-  return target or 0, index
+  return target or 1, index
 end
 
 -- Scroll the sidebar so its old top row, row `top` of `old_tree`, stays on
@@ -187,8 +187,8 @@ end
 function Status:keep_scroll(old_tree, old, top, offset, row)
   local height = (self.sidebar:rect() or {}).height or 1
   local first = self:locate(old_tree, old, top)
-  if not first or row < first or row >= first + height then first = math.max(0, row - offset) end
-  self.sidebar:scroll(first)
+  if not first or row < first or row >= first + height then first = math.max(1, row - offset) end
+  self.sidebar:set_scroll(first)
 end
 
 -- Show file `index`, or what sidebar row `row` names, in the new snapshot.
@@ -210,8 +210,8 @@ function Status:resume(reading, row, index)
   if not reading then return end
   local file = self.diff:file(shown)
   if file.section == reading.file.section and file.key == reading.file.key then
-    if reading.top then self.preview:scroll(reading.top) end
-    if reading.cursor then self.preview:cursor(reading.cursor) end
+    if reading.top then self.preview:set_scroll(reading.top) end
+    if reading.cursor then self.preview:set_cursor(reading.cursor) end
   end
   -- Reading on keeps the pan, as the patch columns stay where they were.
   self.preview:pan(reading.left)
@@ -222,7 +222,7 @@ end
 function Status:install(snapshot)
   local diff, old, old_tree = snapshot.diff, self.diff, self.tree
   local keep = self:selection()
-  local row = self.sidebar:cursor() or 0
+  local row = self.sidebar:cursor() or 1
   local scroll = old_tree and self.sidebar:scroll()
   local reading = self:reading(diff)
   self.diff, self.tracking, self.stale, self.file = diff, snapshot, false, nil
@@ -233,7 +233,7 @@ function Status:install(snapshot)
   local target, index = self:place_cursor(keep, old_tree, row)
   -- Scroll first: setting the scroll keeps the cursor on its screen row.
   if scroll then self:keep_scroll(old_tree, old, scroll.top, row - scroll.top, target) end
-  self.sidebar:cursor(target)
+  self.sidebar:set_cursor(target)
   self.row = target
   self:resume(reading, target, index)
 end
@@ -298,7 +298,7 @@ function Status:change(action)
   if self.focus == "preview" then
     if self.shown ~= self then return end
     local selection = self.preview:selection()
-    local cursor = self.preview:cursor() or 0
+    local cursor = self.preview:cursor() or 1
     rows = { first = selection and selection.first or cursor, last = selection and selection.last or cursor }
     first, last = diff:file_at(rows.first), diff:file_at(rows.last)
     if not first or not last then return end

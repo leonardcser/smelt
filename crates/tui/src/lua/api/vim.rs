@@ -1,4 +1,4 @@
-//! `smelt.vim` bindings - read and write the focused-pane `VimMode`.
+//! `smelt.vim` bindings - the focused-pane `VimMode` and `/` search highlights.
 
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
@@ -34,7 +34,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "vim",
-        "Read and write the vim mode of the focused vim-enabled surface. UiHost-only.",
+        "Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. UiHost-only.",
         Tier::UiHost,
     )?;
     m.fn_(
@@ -55,6 +55,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, mode: LuaVimMode| -> LuaResult<()> {
             let target = mode.into();
             crate::lua::with_agent_host(|host| host.set_focused_vim_mode(target));
+            Ok(())
+        },
+    )?;
+    m.live_only_fn(
+        "clear_search",
+        "End the active `/` or `?` search and remove its highlights from the searched window, like `:nohlsearch`.",
+        &[],
+        |_, ()| -> LuaResult<()> {
+            crate::lua::with_ui_host(|host| host.clear_search());
             Ok(())
         },
     )?;

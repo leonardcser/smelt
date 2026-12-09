@@ -11,12 +11,12 @@ Build UI from three primitives:
 | --------- | ---- |
 | `smelt.buf` | Text, styled spans and marks |
 | `smelt.win` | A buffer's view, input behavior and window options |
-| `smelt.ui.layout` | Window arrangement, frames, padding and resizable splits |
+| `smelt.ui` | Window arrangement, frames, padding and resizable splits |
 
 Mount the layout in an overlay or dialog, or place it in the main screen.
 Pickers add selection and filtering to these building blocks. All UI operations
-here require the terminal interface. Blocking `open` calls must run in a
-[coroutine](async.md#where-you-can-wait).
+here require the terminal interface. Waiting for a dialog or picker result with
+`:wait()` must run in a [coroutine](async.md#where-you-can-wait).
 
 Line-number gutters use at least four digit columns. Unnumbered content reserves
 no line-number space.
@@ -30,7 +30,7 @@ same style value: a theme-group name or a `smelt.Style` table. A table can use
 ```lua
 local style = { hl_group = "Comment", fg = "#88bbff", underline = true }
 local buf = smelt.buf.new()
-buf:styled({ { { text = "info", style = style } } })
+buf:set_lines({ { { text = "info", style = style } } })
 local win = smelt.win.new(buf, { style = style, surface = "inert" })
 ```
 
@@ -65,7 +65,7 @@ smelt.overlay.new({
   height    = 14,
   modal     = false,
   draggable = true,
-  layout    = smelt.ui.layout.leaf(win),
+  layout    = smelt.ui.leaf(win),
 })
 ```
 
@@ -85,12 +85,56 @@ cells, a percentage string like `"50%"`, or `"fill"`.
 
 ## Dialogs
 
-For a modal with a markdown panel, an option list and a text input,
-`smelt.dialog.open` is the higher-level API and returns the user's choice. The
-bundled dialogs in
+A dialog docks in place of the prompt and keeps the transcript visible.
+`smelt.dialog.new(spec)` opens one at once and returns a `smelt.dialog.Dialog`;
+`dialog:wait()` yields until a callback calls `dialog:resolve(value)` and
+returns that value, or `nil` when the user dismisses the dialog.
+
+`spec.panels` stacks the body: each entry is `{ win_or_node, height? }`, a window
+or a `smelt.ui` node. Build the windows with these constructors:
+
+| Constructor | Window |
+| ----------- | ------ |
+| `smelt.dialog.text(opts)` | Read-only `text`, `markdown`, styled `lines` or a live `buf` |
+| `smelt.dialog.menu(items, opts)` | Numbered choices; `menu:win()` is the window |
+| `smelt.input.new(opts)` | Single-line text input; `input:win()` is the window |
+| `smelt.list.new(opts)` | Filterable list of any items; `list:win()` is the window |
+
+```lua
+smelt.spawn(function()
+  local choices = smelt.dialog.menu({ "Keep", "Discard" })
+  local picked = smelt.dialog.new({
+    title = "unsaved notes",
+    panels = {
+      { smelt.dialog.text({ markdown = "You have **unsaved** notes." }) },
+      { choices:win() },
+    },
+    focus = choices:win(),
+  }):wait()
+  if picked then smelt.log.info("chose " .. picked.item.label) end
+end)
+```
+
+A menu resolves its dialog with `{ index, item }` by default; pass
+`on_submit(dialog, choice)` to map the choice yourself. `spec.on_submit(dialog,
+event)` runs on Enter in any panel, and `spec.on_dismiss(dialog)` on Esc (it
+closes the dialog by default). Wrap a panel in `smelt.ui.frame` for a border or
+title. Inside a window's own `win:key(...)` callback, `smelt.dialog.current()`
+returns the open dialog. The bundled dialogs in
 [`runtime/lua/smelt/dialogs/`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/dialogs)
-(`confirm`, `resume`, `rewind`) are the reference
-implementations.
+(`confirm`, `resume`, `rewind`) are the reference implementations.
+
+For a read-only viewer that closes on `q` or `?`, use the `"dialog.viewer"`
+scope:
+
+```lua
+smelt.dialog.new({
+  title = "notes",
+  max_height = "50%",
+  panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } },
+  scope = "dialog.viewer",
+})
+```
 
 Dialog height is either `height = "N%"` (fixed) or `max_height = "N%"` (shrink
 to fit, capped). With neither, the dialog fits its content. Setting both is an
@@ -106,7 +150,7 @@ to change presentation while keeping focus, keyboard handling and lifecycle:
 local default = smelt.dialog.compose
 smelt.dialog.compose = function(body, opts)
   opts = opts or {}
-  return smelt.ui.layout.frame(body, {
+  return smelt.ui.frame(body, {
     border = "rounded",
     title = opts.title,
     padding = 1,
@@ -115,28 +159,29 @@ end
 -- smelt.dialog.compose = default restores the bundled presentation.
 ```
 
-This applies to future root dialogs, dialog pickers and the bundled centered
-action modals. Keep every body window in the result so its behavior stays
-connected; added windows join a root dialog's modal lifecycle. Return `body`
-unchanged for a borderless dialog. Use `win:configure`, buffer styling and list
-row renderers to style the leaves themselves. The helpers `dialog.input`,
-`dialog.menu` and `dialog.content` are ordinary Lua functions too: they can be
-wrapped to configure the windows they create without copying their behavior.
+This applies to future root dialogs and the bundled centered action modals.
+Keep every body window in the result so its behavior stays connected; added
+windows join a root dialog's modal lifecycle. Return `body` unchanged for a
+borderless dialog. Use `win:configure`, buffer styling and list row renderers to
+style the windows themselves. `smelt.dialog.text` and `smelt.dialog.menu` are
+ordinary Lua functions too: they can be wrapped to configure the windows they
+create without copying their behavior.
 
 ## Layouts and resizable splits
 
-Compose windows with `hbox`, `vbox` and `leaf` nodes. `hsplit(first, second,
-opts)` puts two subtrees side by side and `vsplit` stacks them, each with a
-draggable divider.
+Compose windows with `smelt.ui.hbox`, `vbox` and `leaf` nodes.
+`smelt.ui.split(axis, opts)` creates a split with a draggable divider, and
+`split:layout(first, second)` places two subtrees in it. A `"horizontal"` split
+puts them side by side; a `"vertical"` split stacks them.
 
 ```lua
-local layout = smelt.ui.layout
+local ui = smelt.ui
 local files = smelt.win.new(smelt.buf.new(), { surface = "list_inert" })
 local changes = smelt.win.new(smelt.buf.new(), { surface = "readonly_text" })
-local body = layout.hsplit(layout.leaf(files), layout.leaf(changes), {
+local body = ui.split("horizontal", {
   size = 34, min_first = 26, min_second = 32,
-})
-smelt.dialog.new({ layout = body, height = 20, focus = files })
+}):layout(ui.leaf(files), ui.leaf(changes))
+smelt.dialog.new({ panels = { { body } }, height = 20, focus = files })
 ```
 
 The same `body` works in `smelt.overlay.new({ layout = body })`. `size` is the
@@ -144,12 +189,12 @@ first pane's initial extent in cells, a percentage, or `ratio:N/M` (default
 `"50%"`). By default a user-resized split keeps its ratio when the terminal
 changes; pass `resize = "cells"` to keep a fixed width instead.
 
-If you rebuild the layout from a composer function, create the split once with
-`layout.split("horizontal", opts)` and call `split:layout(first, second)` inside
-the composer, so the user's chosen size is kept. `split:size()` and
+If you rebuild the layout from a composer function, create the split once and
+call `split:layout(first, second)` inside the composer, so the user's chosen
+size is kept. `split:size()` and
 `split:set_size()` save and restore it.
 
-Pass `key = "my_view"` to `layout.split` to remember the user's size across
+Pass `key = "my_view"` to `smelt.ui.split` to remember the user's size across
 sessions. The split starts at the size the user last dragged it to, then at
 `smelt.settings.splits.my_view`, then at `size`. Built-in views use the keys
 `diff`, `agent_view`, `file_finder` and `resume`:
@@ -161,8 +206,9 @@ smelt.settings.splits = { diff = 50, file_finder = "30%" }
 Dragged sizes are stored in `~/.local/state/smelt/plugins/splits.json`. Delete
 a key there to return that view to its default.
 
-`layout.frame(body, { border = "single", padding = 1, title = "details" })` adds
-chrome around any subtree.
+`smelt.ui.frame(body, { border = "single", padding = 1, title = "details" })`
+adds chrome around any subtree. Frames are the only source of borders, titles
+and padding; leaves, boxes and splits take none.
 
 `win:resize("width", 4)` and `win:resize("height", -1)` resize the nearest split
 (or the containing overlay), and `win:equalize()` balances splits. The built-in
@@ -171,11 +217,12 @@ windows, `Ctrl-W w` / `W` (or `p`) cycle focus and `Ctrl-W h`/`j`/`k`/`l` move
 to the nearest window on that side. With no window that way, focus returns to
 the pane under the overlay.
 
-A layout-leaf title span with an `id` is a button: pressing it fires the framed
-window's `press` event with `title = id`, so tabs can live in the border:
+When a frame directly wraps a leaf, a title span with an `id` is a button:
+pressing it fires the framed window's `press` event with `title = id`, so tabs
+can live in the border:
 
 ```lua
-local leaf = smelt.ui.layout.leaf(list, {
+local tabs = smelt.ui.frame(smelt.ui.leaf(list), {
   border = { all = "Comment" },
   title = { { text = " Files ", id = "files" }, { text = " Log ", id = "log" } },
 })
@@ -184,23 +231,23 @@ list:on("press", function(event)
 end)
 ```
 
-`smelt.dialog.new` and `smelt.dialog.open` accept either a composed `layout` or
-the simpler `panels` / `bottom_panels` recipe, not both.
+A dialog with one panel and no `height` on it uses that panel as its whole
+body, so a composed layout fills the dialog.
 
 ### The main screen
 
-`smelt.ui.layout.set(fn)` replaces the composer for the whole screen. The
+`smelt.ui.set_layout(fn)` replaces the composer for the whole screen. The
 default one is `require("smelt.layout").compose`, so a plugin can wrap it
 rather than rebuild it, for example to put a sidebar beside everything:
 
 ```lua
-local layout = smelt.ui.layout
+local ui = smelt.ui
 local default = require("smelt.layout").compose
 local side = smelt.win.new(smelt.buf.new(), { surface = "list_inert" })
-layout.set(function(state)
-  return layout.hbox({
+ui.set_layout(function(state)
+  return ui.hbox({
     { default(state), width = "fill" },
-    { layout.leaf(side, { border = "rounded", title = " notes " }), width = 30 },
+    { ui.frame(ui.leaf(side), { border = "rounded", title = " notes " }), width = 30 },
   })
 end)
 ```
@@ -220,7 +267,7 @@ smelt.spawn(function()
   win:document(snapshot.diff:document())
   smelt.overlay.new({
     anchor = "center", width = "90%", height = "80%", modal = true,
-    layout = smelt.ui.layout.leaf(win),
+    layout = smelt.ui.leaf(win),
   })
   win:focus()
 end)
@@ -244,22 +291,26 @@ shows the full pattern with a file tree, folding and refresh.
 
 ## Pickers
 
-`smelt.picker.open(opts)` asks the user to choose one item. Items are strings or
+`smelt.picker.new(spec)` asks the user to choose one item. Items are strings or
 `{ label, description, prefix_style, search_terms }` records. With `placement =
-"prompt_docked"` the prompt filters them using `smelt.fuzzy.rank`. It returns
+"prompt_docked"` the prompt filters them using `smelt.fuzzy.rank`. It opens at
+once and returns a `smelt.picker.Picker`; `picker:wait()` returns
 `{ index, item, action }`, or `nil` when dismissed.
 
 ```lua
 smelt.spawn(function()
-  local choice = smelt.picker.open({
+  local choice = smelt.picker.new({
     items = { "first", "second", "third" },
     placement = "prompt_docked",
-  })
+  }):wait()
   if choice then smelt.log.info("picked " .. choice.item) end
 end)
 ```
 
-Pass `render(item)` to `smelt.picker.open` or a completer specification to return
+`smelt.cmd.register_picker(name, spec)` registers a slash command that opens a
+prompt-docked picker and returns a `Reg` that removes the command.
+
+Pass `render(item)` to `smelt.picker.new` or a completer specification to return
 a display string or a picker row (`label`, `description`, `prefix`, and styles).
 Filtering, selection callbacks and acceptance still use the original items.
 
@@ -271,23 +322,44 @@ returned by `picker:win()`:
 
 ```lua
 local new = smelt.picker.new
-smelt.picker.new = function(opts)
-  local picker = new(opts)
-  picker:win():configure({ style = { bg = "#112233" }, pad_left = 2 })
+smelt.picker.new = function(spec)
+  local picker = new(spec)
+  local win = picker:win()
+  if win then win:configure({ style = { bg = "#112233" }, pad_left = 2 }) end
   return picker
 end
 ```
 
 The existing controller still owns selection, filtering, async providers and
 accept/dismiss handling. Do not rewrite its backing buffer: the native picker
-materializes rows as its view scrolls.
+materializes rows as its view scrolls. `picker:win()` is `nil` while a
+provider's first rows load.
 
-For a different picker frontend, `smelt.dialog.picker` composes the existing
-input, list and dialog primitives. Its `render(item)` callback accepts the same
-`{ text, marks }` or `{ spans }` row format as `smelt.list.new`. Its `on_open(ctx)`
-exposes `ctx.input`, `ctx.input_buf` and `ctx.list` for window customization.
-It uses `smelt.dialog.compose` for chrome. Build from `smelt.input`,
-`smelt.list`, windows and layouts when neither picker fits.
+For a different picker frontend, put an input and a list in a dialog. The
+list's `render(item)` returns a `{ text, marks }` or `{ spans }` row, and
+`smelt.list.nav` drives it from the input:
+
+```lua
+local input = smelt.input.new({ placeholder = "filter", pad_left = 1, pad_right = 1 })
+local query = ""
+local list = smelt.list.new({
+  surface = "list_inert",
+  items = { "alpha", "beta", "gamma" },
+  render = function(item) return { text = item } end,
+  filter = function(item) return item:find(query, 1, true) ~= nil end,
+})
+input:win():on("text_changed", function(event)
+  query = event.text or ""
+  list:refresh()
+end)
+input:win():scope("list.nav", smelt.list.nav(function(delta) list:move_cursor(delta) end))
+smelt.dialog.new({
+  panels = { { input:win(), height = 1 }, { list:win(), height = "fill" } },
+  focus = input:win(),
+  height = 10,
+  on_submit = function(dialog) dialog:resolve(list:selected()) end,
+})
+```
 
 ## Window events and marks
 

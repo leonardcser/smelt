@@ -1,6 +1,6 @@
 ---
 title: "smelt.vim: Lua API reference"
-description: "Read and write the vim mode of the focused vim-enabled surface. Lua API reference for smelt.vim in smelt, the Lua-scriptable terminal coding agent."
+description: "Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. Lua API reference for smelt.vim in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.vim`
@@ -9,7 +9,17 @@ description: "Read and write the vim mode of the focused vim-enabled surface. Lu
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Read and write the vim mode of the focused vim-enabled surface. UiHost-only.
+Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. UiHost-only.
+
+## `smelt.vim.clear_search`
+
+```lua
+fun(): nil
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+End the active `/` or `?` search and remove its highlights from the searched window, like `:nohlsearch`.
 
 ## `smelt.vim.mode`
 

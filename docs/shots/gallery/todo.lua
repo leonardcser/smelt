@@ -46,12 +46,10 @@ smelt.transcript.register_tool("todo", {
     for _, item in ipairs(tool.args.items or {}) do
       local mark = MARKS[item.status] or MARKS.todo
       rows[#rows + 1] = L.line({
-        { text = "  " .. mark[1] .. " ", hl = mark[2], bold = true, selectable = false },
+        { text = "  " .. mark[1] .. " ", style = { hl_group = mark[2], bold = true }, selectable = false },
         {
           text = item.text,
-          hl = item.status == "todo" and "TodoWaiting" or nil,
-          dim = item.status == "done",
-          bold = item.status == "active",
+          style = { hl_group = item.status == "todo" and "TodoWaiting" or nil, dim = item.status == "done", bold = item.status == "active" },
         },
       })
     end

@@ -55,7 +55,7 @@ local function render_bash_header(buf, tool_name, command, desc, width)
     plain[#plain + 1] = desc
   end
 
-  buf:lines(plain)
+  buf:set_lines(plain)
      :clear_ns(NS_HEADER_TOOL)
      :clear_ns(NS_HEADER_DESC)
   buf:mark(NS_HEADER_TOOL, 1, 0, { end_col = #tool_name, style = "SmeltAccent" })
@@ -88,7 +88,7 @@ local function render_label_value_header(buf, tool_name, summary_lines, desc, wi
     if type(desc) == "string" and desc ~= "" then
       lines[#lines + 1] = { { text = desc, style = { dim = true } } }
     end
-    buf:styled(lines)
+    buf:set_lines(lines)
     return
   end
 
@@ -111,7 +111,7 @@ local function render_label_value_header(buf, tool_name, summary_lines, desc, wi
     lines[#lines + 1] = { { text = desc, style = { dim = true } } }
   end
 
-  buf:styled(lines)
+  buf:set_lines(lines)
 end
 
 -- Compose the body header: `tool_name: ` followed by the tool's
@@ -153,25 +153,28 @@ function smelt.confirm.open(handle_id)
 
   local labels, decisions = build_options(req)
 
-  local header_leaf  = smelt.dialog.content({ buf = header_buf, wrap = true })
+  local header_leaf = smelt.dialog.text({ buf = header_buf })
   header_leaf:on("resized", function(ctx)
     render_header(header_buf, req, (ctx and ctx.content_width) or header_leaf:content_width())
   end)
-  local preview_leaf = smelt.dialog.content({
-    buf         = preview_buf,
-    surface     = "selectable_text",
-    readonly    = true,
-    wrap        = false,
-    pad_left    = 0,
-    pad_right   = 0,
+  local preview_leaf = smelt.dialog.text({
+    buf       = preview_buf,
+    wrap      = false,
+    pad_left  = 0,
+    pad_right = 0,
   })
-  local allow_leaf, allow_buf = smelt.dialog.content({ wrap = false })
-  allow_buf:styled({ { { text = question(req), style = { dim = true } } } })
+  local allow_leaf = smelt.dialog.text({
+    lines = { { { text = question(req), style = { dim = true } } } },
+    wrap  = false,
+  })
 
   -- Reason input is built first so the options menu's on_submit can read
-  -- its buffer when the user dismisses with text already typed.
-  local reason_leaf, reason_buf =
-      smelt.dialog.input("press tab to add a reason…", { pad_left = 2, wrap = true })
+  -- its text when the user dismisses with text already typed.
+  local reason = smelt.input.new({
+    placeholder = "press tab to add a reason…",
+    pad_left = 2, pad_right = 1, scrollbar = false, wrap = true,
+  })
+  local reason_leaf = reason:win()
   local typed_reason = false
   reason_leaf:on("text_changed", function() typed_reason = true end)
 
@@ -184,22 +187,28 @@ function smelt.confirm.open(handle_id)
 
   local function current_reason()
     if not typed_reason then return nil end
-    local line = reason_buf:line(1) or ""
+    local line = reason:text()
     if line == "" then return nil end
     return line
   end
 
-  local options_leaf, options_ctrl = smelt.dialog.menu(labels, {
+  local options = smelt.dialog.menu(labels, {
     wrap = true,
-    on_submit = function(ctx)
-      close_with(ctx.index, current_reason())
-      ctx.close()
+    on_submit = function(dialog, choice)
+      close_with(choice.index, current_reason())
+      dialog:close()
     end,
   })
+  local options_leaf = options:win()
 
   -- Empty 1-row spacer panel that visually separates the options list from
   -- the reason input.
-  local spacer_leaf = smelt.dialog.content({ text = "", wrap = false })
+  local spacer_leaf = smelt.dialog.text({ text = "", wrap = false })
+
+  local preview = smelt.ui.leaf(preview_leaf)
+  if has_preview then
+    preview = smelt.ui.frame(preview, { border = { style = "dashed", top = "Comment", bottom = "Comment" } })
+  end
 
   local resolved_reg
   local handle = smelt.dialog.new({
@@ -210,24 +219,23 @@ function smelt.confirm.open(handle_id)
     max_height   = "fill",
     min_height   = 0,
     panels = {
-      { leaf = header_leaf,  height = "fit"                              },
-      { leaf = preview_leaf, height = "fit", collapse_when_empty = true,
-        border = has_preview and { style = "dashed", top = "Comment", bottom = "Comment" } or nil },
+      { header_leaf, height = "fit" },
+      { preview,     height = "fit" },
     },
     bottom_panels = {
-      { leaf = allow_leaf,   height = "fit"                              },
-      { leaf = options_leaf, height = "fit"                              },
-      { leaf = spacer_leaf,  height = "fit"                              },
-      { leaf = reason_leaf,  height = "fit", collapse_when_empty = true  },
+      { allow_leaf,   height = "fit" },
+      { options_leaf, height = "fit" },
+      { spacer_leaf,  height = "fit" },
+      { reason_leaf,  height = "fit" },
     },
     focus = options_leaf,
     scope = "confirm",
     actions = {
       cycle_mode = function() smelt.mode.cycle() end,
     },
-    on_dismiss = function(ctx)
+    on_dismiss = function(dialog)
       close_with(2, nil) -- "no" is always option 2
-      ctx.close()
+      dialog:close()
     end,
   })
 
@@ -240,7 +248,7 @@ function smelt.confirm.open(handle_id)
   -- input would only ever do the configured action.
   options_leaf:key("tab", function() reason_leaf:focus() end)
   reason_leaf:key("esc", function() options_leaf:focus() end)
-  reason_leaf:key("enter", function() options_ctrl:submit() end)
+  reason_leaf:key("enter", function() options:submit() end)
 
   resolved_reg = smelt.events.on("confirm_resolved", function(event)
     if event.handle_id == handle_id then

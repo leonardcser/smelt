@@ -67,12 +67,14 @@ local RULE_MIN_CELLS = 4
 ---@field render fun(ctx: smelt.bar.Context): smelt.bar.Item|smelt.bar.Item[]|nil Render for the destination's size and scheduler.
 ---@field signals? (string|{ [1]: string, [2]: fun(value: any): any })[] Signals that invalidate the destination. A pair adds a display-value projection, so insignificant changes do not repaint.
 
---- Styled text for buffer lines, titles and bar runs.
+--- Styled text for buffer lines, titles, bar runs, transcript layout and tool summaries.
 ---@class smelt.Span
 ---@field text string Text to show.
 ---@field style? smelt.Style|string Highlight applied to the text.
 ---@field selectable? boolean Include the text in drag-copy. Defaults to the item's setting.
 ---@field id? string Layout-leaf border titles only: pressing the span fires the framed window's `press` event with `title = id`.
+---@field syntax? string Buffer lines, transcript layout and tool summaries only: highlight the text as this language.
+---@field title_suffix? boolean Tool summaries only: transient pending-state metadata shown after the live timer.
 
 -- ── rows ────────────────────────────────────────────────────────────
 
@@ -148,7 +150,7 @@ local function write_rows(buf, rows, ns)
   for i, row in ipairs(rows) do
     lines[i] = row.text
   end
-  buf:lines(lines)
+  buf:set_lines(lines)
   buf:clear_ns(ns)
   for i, row in ipairs(rows) do
     for _, hl in ipairs(row.highlights or {}) do
@@ -601,8 +603,8 @@ local LOOK = {
 ---@field invalidate_after fun(self: smelt.bar.Bar, ms: integer) Repaint after `ms` milliseconds. An animated source asks for its next frame on every paint; the earliest pending request wins.
 ---@field rows fun(self: smelt.bar.Bar): integer Rows the bar wants: 0 while hidden, the view rows when a view replaces it, 1 for a rule, otherwise one per distinct item `row` and at least `min_rows`.
 ---@field highlight fun(self: smelt.bar.Bar, style: smelt.Style|string?) Paint the rule and the separators with `style` until called with nil, for example while the bar is dragged. The look stays as configured.
----@field node fun(self: smelt.bar.Bar): smelt.ui.layout, integer The bar's layout node and rows, for layout composers.
----@field set_view fun(self: smelt.bar.Bar, factory: (fun(ctx: smelt.bar.Context): smelt.ui.layout)?) Build a measured replacement view with fresh leaves. The bar releases its resources and registrations on replacement or host teardown; failed construction preserves the current view. Names inside a factory are local to that view. Give Paint leaves a measure. nil restores source rendering.
+---@field node fun(self: smelt.bar.Bar): smelt.ui.Node, integer The bar's layout node and rows, for layout composers.
+---@field set_view fun(self: smelt.bar.Bar, factory: (fun(ctx: smelt.bar.Context): smelt.ui.Node)?) Build a measured replacement view with fresh leaves. The bar releases its resources and registrations on replacement or host teardown; failed construction preserves the current view. Names inside a factory are local to that view. Give Paint leaves a size. nil restores source rendering.
 
 local Bar = {}
 Bar.__index = Bar
@@ -674,7 +676,7 @@ end
 -- the items for a bar that gets fewer rows than it wants, cached apart so the
 -- full set that `rows()` measures stays valid.
 local function items_of(bar, width, rows)
-  width = width or bar.items_width or smelt.ui.size().width
+  width = width or bar.items_width or smelt.terminal.size().width
   if not bar.items or bar.items_width ~= width then
     bar.items, bar.items_width, bar.folded = collect(bar, width), width, nil
     bar.item_rows = rows_of(bar.items)
@@ -690,8 +692,8 @@ function Bar:rows()
   if not self.visible or (self.hosted and not self.host_opts) then return 0 end
   local view = self.presentation
   if view and view.owner then
-    local size = smelt.ui.size()
-    return select(2, smelt.ui.layout.size(view.node, self.hosted and self.context.width or (self.items_width or size.width), size.height))
+    local size = smelt.terminal.size()
+    return select(2, smelt.ui.measure(view.node, self.hosted and self.context.width or (self.items_width or size.width), size.height))
   end
   if self.layout == "rule" then return 1 end
   items_of(self, self.items_width)
@@ -707,9 +709,9 @@ end
 -- `invalidate` compares against.
 function Bar:node()
   local view = self.presentation
-  if not view then return smelt.ui.layout.vbox({}), 0 end
+  if not view then return smelt.ui.vbox({}), 0 end
   self.shown_rows = self:rows()
-  if not view.owner and not self.hosted then view.measure:set(0, self.shown_rows) end
+  if not view.owner and not self.hosted then view.sizer:set_size(0, self.shown_rows) end
   return view.node, self.shown_rows
 end
 
@@ -732,9 +734,9 @@ end
 
 local function build_view(bar, factory)
   local leaves
-  local node, owner = __smelt_internal.ui.layout.build_view(function(ctx)
+  local node, owner = __smelt_internal.ui.build_view(function(ctx)
     local node = factory(ctx)
-    leaves = smelt.ui.layout.leaves(node)
+    leaves = smelt.ui.leaves(node)
     return node
   end, bar.context, bar.presentation and bar.presentation.node)
   return { node = node, owner = owner, leaves = leaves }
@@ -753,7 +755,7 @@ function Bar:set_view(factory)
   if self.hosted and (not self.host_opts or not self.visible) then
     self.view_factory = factory
   else
-    if not self.hosted then self.context.width = self.items_width or smelt.ui.size().width end
+    if not self.hosted then self.context.width = self.items_width or smelt.terminal.size().width end
     local candidate = factory and build_view(self, factory) or self.source_view or self:_default_view()
     local ok, overlay = pcall(function()
       self:_wire_press(candidate)
@@ -766,7 +768,7 @@ function Bar:set_view(factory)
     release_view(self, previous)
   end
   self:invalidate()
-  smelt.ui.layout.invalidate()
+  smelt.ui.invalidate()
 end
 
 -- Overlay hosts only supply navigation state and placement. Presentation and
@@ -833,7 +835,7 @@ function Bar:invalidate()
   -- The height follows the items, so relayout in the same frame when the row
   -- count changes.
   if self.shown_rows and self:rows() ~= self.shown_rows then
-    smelt.ui.layout.invalidate()
+    smelt.ui.invalidate()
   end
 end
 
@@ -985,7 +987,7 @@ function Bar:configure(config)
   if config.on_press ~= nil then self:_wire_press() end
   if self.hosted then self:_remount() end
   self:invalidate()
-  smelt.ui.layout.invalidate()
+  smelt.ui.invalidate()
 end
 
 function Bar:reset(key)
@@ -997,7 +999,7 @@ function Bar:reset(key)
   if key == nil then self:set_view(nil) end
   if self.hosted then self:_remount() end
   self:invalidate()
-  smelt.ui.layout.invalidate()
+  smelt.ui.invalidate()
 end
 
 function Bar:config()
@@ -1065,7 +1067,7 @@ function Bar:_measure_default(view)
   local width = self:_natural_width()
   items_of(self, width)
   local rows = self.layout == "rule" and 1 or math.max(self.min_rows, #self.item_rows)
-  view.measure:set(width, rows)
+  view.sizer:set_size(width, rows)
 end
 
 function Bar:_wire_press(view)
@@ -1087,8 +1089,8 @@ function Bar:_default_view()
   local buf = smelt.buf.new({ name = self.hosted and self.name .. ".buf" or self.name })
   local win = smelt.win.new(buf, win_opts)
   if not win then return nil end
-  local measure = smelt.ui.layout.measure(0, self.min_rows)
-  local view = { win = win, measure = measure, leaves = { win }, node = smelt.ui.layout.leaf(win, { measure = measure }) }
+  local sizer = smelt.ui.sizer(0, self.min_rows)
+  local view = { win = win, sizer = sizer, leaves = { win }, node = smelt.ui.leaf(win, { size = sizer }) }
   if self.hosted then self:_measure_default(view) end
   local ns = smelt.ns(self.name)
   win:set_renderer(function()
@@ -1096,7 +1098,7 @@ function Bar:_default_view()
     local rows = layout_rows(self, win:content_width() or self.context.width, height)
     write_rows(buf, rows, ns)
     place_paints(self, rows, win)
-    if self.shown_rows and self:rows() ~= self.shown_rows then smelt.ui.layout.invalidate() end
+    if self.shown_rows and self:rows() ~= self.shown_rows then smelt.ui.invalidate() end
   end)
   return view
 end
@@ -1113,7 +1115,7 @@ local function new_bar(opts, hosted)
     name = opts.name,
     hosted = hosted,
     win_opts = opts.win_opts or {},
-    context = { state = {}, width = smelt.ui.size().width },
+    context = { state = {}, width = smelt.terminal.size().width },
     min_rows = opts.min_rows or 1,
     defaults = defaults,
     sources = {}, -- ordered { name, handler } pairs

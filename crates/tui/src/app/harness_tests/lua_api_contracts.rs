@@ -180,25 +180,6 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
             smelt.perf.set_enabled(false)
             assert(smelt.perf.snapshot().enabled == false)
             assert(type(smelt.metrics.entries()) == "table")
-
-            local b = smelt.buf.new({ name = "coverage.render.text" })
-            smelt.render.text(b, "alpha\nbeta", { width = 20, hl_group = "Normal" })
-            assert(b:line(1) == "alpha")
-            assert(b:line(2) == "beta")
-
-            local md = smelt.buf.new({ name = "coverage.render.markdown" })
-            smelt.render.markdown(md, "# Title")
-            assert(type(md:line(1)) == "string")
-
-            local code = smelt.buf.new({ name = "coverage.render.syntax" })
-            smelt.render.syntax(code, { content = "fn main() {}", lang = "rust" })
-            assert(type(code:line(1)) == "string")
-
-            local left = smelt.buf.new({ name = "coverage.render.diff.left" })
-            local right = smelt.buf.new({ name = "coverage.render.diff.right" })
-            smelt.render.diff_split(left, right, { old = "one\ntwo", new = "one\nthree", lang = "text" })
-            assert(left:line(1) ~= nil)
-            assert(right:line(1) ~= nil)
         "##,
     ));
 }
@@ -231,11 +212,11 @@ fn lua_buf_win_overlay_contracts_are_available() {
             local buf = smelt.buf.new({ name = "coverage.contract.buf", readonly = true, editable = true })
             assert(tostring(buf):find("Buf#", 1, true) == 1, "buf tostring")
             assert(buf:readonly() == true, "initial readonly")
-            assert(buf:readonly(false) == buf, "readonly setter chain")
+            assert(buf:set_readonly(false) == buf, "readonly setter chain")
             assert(buf:readonly() == false, "readonly setter value")
-            assert(buf:source("alpha\nβeta") == buf, "source setter chain")
+            assert(buf:set_source("alpha\nβeta") == buf, "source setter chain")
             assert(buf:source() == "alpha\nβeta", "source getter")
-            assert(buf:lines({ "one", "two" }) == buf, "lines setter chain")
+            assert(buf:set_lines({ "one", "two" }) == buf, "lines setter chain")
             local lines = buf:lines()
             assert(#lines == 2, "line count")
             assert(lines[1] == "one", "first line")
@@ -245,7 +226,7 @@ fn lua_buf_win_overlay_contracts_are_available() {
             local mark_id = buf:mark(ns, 1, 1, { end_row = 1, end_col = 3, style = "Normal" })
             assert(type(mark_id) == "number", "mark id")
             assert(buf:clear_ns(ns) == buf, "clear ns chain")
-            assert(buf:styled({
+            assert(buf:set_lines({
                 { { text = "styled", style = { bold = true, fg = { 255, 0, 0 } } } },
             }) == buf, "styled chain")
             assert(type(buf:line(1)) == "string", "styled line")
@@ -258,16 +239,14 @@ fn lua_buf_win_overlay_contracts_are_available() {
             })
             assert(tostring(win):find("Win#", 1, true) == 1)
             assert(win:buf():source() == buf:source())
-            assert(win:cursor(1) == win)
+            assert(win:set_cursor(2) == win)
             assert(type(win:cursor()) == "number")
             assert(win:move_cursor(-1) == win)
-            assert(win:placeholder("ghost", { accept_keys = { "tab" }, dismiss_keys = { "esc" } }) == win)
-            assert(win:placeholder_text() == "ghost")
-            win:clear_placeholder()
-            assert(win:placeholder_text() == nil)
+            assert(win:configure({ placeholder = { text = "ghost", accept_keys = { "tab" }, dismiss_keys = { "esc" } } }) == win)
+            assert(win:configure({ placeholder = false }) == win)
             assert(type(win:scroll()) == "table")
-            assert(win:scroll(0) == win)
-            assert(win:scroll("tail") == win)
+            assert(win:set_scroll(1) == win)
+            assert(win:set_scroll("tail") == win)
             local key_win = smelt.prompt.win
             local win_reg = key_win:key("x", function() error("removed keymap fired") end)
             assert(win_reg:remove() == true)
@@ -277,16 +256,16 @@ fn lua_buf_win_overlay_contracts_are_available() {
             end)
             key_win:focus()
 
-            local measure = smelt.ui.layout.measure(12, 3)
-            local mw, mh = measure:get()
-            assert(mw == 12 and mh == 3)
-            measure:set(14, 4)
-            mw, mh = measure:get()
-            assert(mw == 14 and mh == 4)
+            local sizer = smelt.ui.sizer(12, 3)
+            local sw, sh = sizer:size()
+            assert(sw == 12 and sh == 3)
+            sizer:set_size(14, 4)
+            sw, sh = sizer:size()
+            assert(sw == 14 and sh == 4)
 
-            local layout = smelt.ui.layout.vbox({
-                { smelt.ui.layout.leaf(win, { measure = measure, title = "Leaf" }), height = "fill" },
-            }, { gap = 0, title = "VBox" })
+            local layout = smelt.ui.frame(smelt.ui.vbox({
+                { smelt.ui.frame(smelt.ui.leaf(win, { size = sizer }), { title = "Leaf" }), height = "fill" },
+            }, { gap = 0 }), { title = "VBox" })
             local overlay = smelt.overlay.new({
                 name = "coverage.contract.overlay",
                 title = "Coverage Overlay",
@@ -325,7 +304,7 @@ fn lua_prompt_text_theme_work_keymap_and_vim_contracts_are_available() {
         r##"
             smelt.prompt.set_text("aéz")
             assert(smelt.prompt.text() == "aéz", "prompt text roundtrip")
-            assert(smelt.prompt.cursor(999) == #"aéz", "prompt cursor clamps")
+            assert(smelt.prompt.set_cursor(999) == #"aéz", "prompt cursor clamps")
             assert(smelt.prompt.replace_range(1, 3, "X") == 2, "prompt replace cursor")
             assert(smelt.prompt.text() == "aXz", "prompt replace snaps utf8 range")
             assert(type(smelt.prompt.win) == "userdata", "prompt win")
@@ -386,27 +365,21 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
 
     app.run_lua_result(
         r#"
-            local size = smelt.ui.size()
+            local size = smelt.terminal.size()
             assert(type(size.width) == "number" and type(size.height) == "number", "ui size")
             assert(type(smelt.transcript.win) == "userdata", "transcript win")
             assert(type(smelt.transcript.win) == "userdata", "transcript constant")
             assert(type(smelt.prompt.win) == "userdata", "prompt constant")
 
             local picker = smelt.picker.new({
-                title = "Coverage Picker",
                 items = {
                     "one",
                     { label = "two", description = "second" },
                 },
             })
-            assert(tostring(picker):find("Picker#", 1, true) == 1, "picker tostring")
             assert(type(picker:win()) == "userdata", "picker win")
-            assert(picker:selected() == 0, "picker initial selected")
-            assert(picker:move(1) == picker, "picker move chain")
-            assert(picker:selected() == 1, "picker moved")
-            assert(picker:items({ "replacement" }, 0) == picker, "picker items chain")
-            assert(picker:selected() == 0, "picker selected reset")
             picker:close()
+            assert(picker:win() == nil, "closed picker has no window")
 
             smelt.permissions.allow({ tool = "bash" }, "write")
             assert(smelt.permissions.allowed({ tool = "bash" }, "read"), "approval covers lower access")

@@ -45,12 +45,12 @@ paint = smelt.paint.frame(function(s)
   local y = 1
   for i = #toasts, math.max(1, #toasts - 4), -1 do
     local t = toasts[i]
-    local text = " " .. t.mark .. " " .. t.title .. "  " .. smelt.text.truncate_cells(t.detail, 22) .. " "
+    local text = " " .. t.mark .. " " .. t.title .. "  " .. smelt.text.fit(t.detail, 22, { pad = false }) .. " "
     local w = smelt.text.width(text)
     local x = s:width() - 1 - math.floor((w + 1) * shown(now - t.born))
     local col = s:put_str(x, y, " " .. t.mark .. " ", { fg = MARKS[t.mark] or DIM, bg = CARD, bold = true })
     col = s:put_str(col, y, t.title, { fg = TEXT, bg = CARD })
-    s:put_str(col, y, "  " .. smelt.text.truncate_cells(t.detail, 22) .. " ", { fg = DIM, bg = CARD })
+    s:put_str(col, y, "  " .. smelt.text.fit(t.detail, 22, { pad = false }) .. " ", { fg = DIM, bg = CARD })
     y = y + 2
   end
   if #toasts > 0 then paint:invalidate_after(16) end

@@ -25,9 +25,9 @@ for kind, spec in pairs(KINDS) do
 end
 
 transcript.extend_renderer("panels", function(next, block, ctx)
-  return L.panel(next(block, ctx), { hl = GROUP[block.name] or "PanelOther", padding = 1 })
+  return L.panel(next(block, ctx), { style = GROUP[block.name] or "PanelOther", padding = 1 })
 end, { part = "tool" })
 
 transcript.extend_renderer("panels", function(next, block, ctx)
-  return L.panel(next(block, ctx), { hl = "PanelRead", padding = 1 })
+  return L.panel(next(block, ctx), { style = "PanelRead", padding = 1 })
 end, { part = "group" })

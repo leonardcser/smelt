@@ -1,7 +1,7 @@
 //! `smelt.overlay` - Overlay handle. UiHost-only.
 //!
 //! `smelt.overlay.new(opts)` opens an overlay rendered from `opts.layout`
-//! (a `smelt.ui.layout` userdata tree) and returns an `Overlay`
+//! (a `smelt.ui.Node` tree) and returns an `Overlay`
 //! userdata. `opts.name` opts the overlay into hot-reload survival.
 //! `opts.scope` puts the overlay in a keymap scope, whose bindings fire when
 //! any leaf of the overlay holds focus, with `opts.actions` implementing it.
@@ -19,9 +19,9 @@ impl LuaType for LuaOverlayNewOpts {
         record_class(LuaClassDecl {
             name: "smelt.overlay.NewOpts",
             classification: smelt_core::lua::doc::classification_for_type("smelt.overlay.NewOpts"),
-            doc: "Options for `smelt.overlay.new(opts)`. The overlay body comes from a `smelt.ui.layout` tree.",
+            doc: "Options for `smelt.overlay.new(opts)`. The overlay body comes from a `smelt.ui.Node` tree.",
             fields: vec![
-                LuaClassField { name: "layout", ty: "smelt.ui.layout".into(), optional: false, doc: "Layout tree to render inside the overlay." },
+                LuaClassField { name: "layout", ty: "smelt.ui.Node".into(), optional: false, doc: "Layout tree to render inside the overlay." },
                 LuaClassField { name: "name", ty: "string".into(), optional: true, doc: "Stable name used to hot-reload this overlay in place." },
                 LuaClassField { name: "title", ty: "string | smelt.Span | (string | smelt.Span)[]".into(), optional: true, doc: "Optional title rendered in the overlay border." },
                 LuaClassField { name: "border", ty: "table".into(), optional: true, doc: "Border style override; parsed with the shared border vocabulary." },
@@ -123,8 +123,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "overlay",
-        "Overlay handle constructor. `smelt.overlay.new(opts)` opens an overlay from `opts.layout` (a `smelt.ui.layout` userdata) and returns an `Overlay` userdata. \
-`opts.name` opts the overlay into hot-reload survival. `opts.width` and `opts.height` size the overlay rect (per axis) using the same constraint vocabulary as `layout.vbox`/`hbox` slots - integer cells, `\"N%\"`, `\"fit\"` (default; read the layout's natural size), `\"fill\"`, `\"max:N\"`, etc. `opts.max_width`/`opts.max_height` cap the resolved size from above; `opts.min_width`/`opts.min_height` floor it from below - pair either with `\"fit\"` to express \"shrink to content, clamped between floor and cap\". `opts.draggable` accepts a boolean or `smelt.overlay.DragConfig`; `true` enables title drag plus inert-body drag. `opts.resizable` accepts a boolean or `smelt.overlay.ResizeConfig`; `true` enables floating-safe left/right/bottom handles without stealing the title row. `opts.scope` names the overlay's keymap scope and `opts.actions` implements its actions. UiHost-only.",
+        "Overlay handle constructor. `smelt.overlay.new(opts)` opens an overlay from `opts.layout` (a `smelt.ui.Node`) and returns an `Overlay` userdata. \
+`opts.name` opts the overlay into hot-reload survival. `opts.width` and `opts.height` size the overlay rect (per axis) using the same constraint vocabulary as `smelt.ui.vbox`/`hbox` slots - integer cells, `\"N%\"`, `\"fit\"` (default; read the layout's natural size), `\"fill\"`, `\"max:N\"`, etc. `opts.max_width`/`opts.max_height` cap the resolved size from above; `opts.min_width`/`opts.min_height` floor it from below - pair either with `\"fit\"` to express \"shrink to content, clamped between floor and cap\". `opts.draggable` accepts a boolean or `smelt.overlay.DragConfig`; `true` enables title drag plus inert-body drag. `opts.resizable` accepts a boolean or `smelt.overlay.ResizeConfig`; `true` enables floating-safe left/right/bottom handles without stealing the title row. `opts.scope` names the overlay's keymap scope and `opts.actions` implements its actions. UiHost-only.",
         Tier::UiHost,
     )?;
 
@@ -192,7 +192,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         doc: "Overlay handle returned by `smelt.overlay.new(opts)`.",
         fields: smelt_core::class_methods! {
             "rect" => fn() -> Option<mlua::Table>, "Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.",
-            "set_layout" => fn(layout: super::overlay_layout::LuaUiLayout) -> bool, "Show `layout` (a `smelt.ui.layout` userdata) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.",
+            "set_layout" => fn(layout: super::overlay_layout::LuaUiLayout) -> bool, "Show `layout` (a `smelt.ui.Node`) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.",
             "close" => fn() -> (), "Close the overlay. No-op if already closed.",
             "scope" => fn(name: String, actions: Option<mlua::Table>) -> (), "Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.",
         },
@@ -200,7 +200,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     m.fn_(
         "new",
-        "Open an overlay rendered from `opts.layout` (a `smelt.ui.layout` userdata) and return an `Overlay` userdata. `opts.name` opts the overlay into hot-reload survival. `opts.width` and `opts.height` size the overlay rect (per axis) using the same constraint vocabulary as `layout.vbox`/`hbox` slots - integer cells, `\"N%\"`, `\"fit\"` (default; read the layout's natural size), `\"fill\"`, `\"max:N\"`, etc. `opts.max_width`/`opts.max_height` cap the resolved size from above; `opts.min_width`/`opts.min_height` floor it from below - pair either with `\"fit\"` to express \"shrink to content, clamped between floor and cap\". `opts.draggable` accepts a boolean or `smelt.overlay.DragConfig`; `opts.resizable` accepts a boolean or `smelt.overlay.ResizeConfig`. `opts.scope` names the overlay's keymap scope and `opts.actions` implements its actions.",
+        "Open an overlay rendered from `opts.layout` (a `smelt.ui.Node`) and return an `Overlay` userdata. `opts.name` opts the overlay into hot-reload survival. `opts.width` and `opts.height` size the overlay rect (per axis) using the same constraint vocabulary as `smelt.ui.vbox`/`hbox` slots - integer cells, `\"N%\"`, `\"fit\"` (default; read the layout's natural size), `\"fill\"`, `\"max:N\"`, etc. `opts.max_width`/`opts.max_height` cap the resolved size from above; `opts.min_width`/`opts.min_height` floor it from below - pair either with `\"fit\"` to express \"shrink to content, clamped between floor and cap\". `opts.draggable` accepts a boolean or `smelt.overlay.DragConfig`; `opts.resizable` accepts a boolean or `smelt.overlay.ResizeConfig`. `opts.scope` names the overlay's keymap scope and `opts.actions` implements its actions.",
         &["opts"],
         |lua, (opts,): (LuaOverlayNewOpts,)| -> LuaResult<LuaOverlay> {
             if smelt_core::lua::reg::RegistrationScope::active() {

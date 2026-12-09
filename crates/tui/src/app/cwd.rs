@@ -974,7 +974,7 @@ mod tests {
             execution_mode: protocol::ToolExecutionMode::Sequential,
         };
         app.start_turn(1);
-        assert!(app.run_lua(r#"smelt.dialog.viewer({ title = "viewer", text = "read only" })"#));
+        assert!(app.run_lua(r#"smelt.dialog.new({ title = "viewer", panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })"#));
         assert!(app.state().active_modal.is_some());
 
         app.tui

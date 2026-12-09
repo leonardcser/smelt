@@ -383,8 +383,13 @@ impl PromptRuntime {
         self.queues.display_rows()
     }
 
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn queued_texts(&self) -> Vec<String> {
-        self.queues.display_texts()
+        self.queues
+            .display_rows()
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
     }
 
     #[cfg(test)]

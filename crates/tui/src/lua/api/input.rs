@@ -175,17 +175,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let shared = shared.clone();
     m.fn_(
         "new",
-        "Create a single-line input and return an `Input` handle. Options: `text?`, `placeholder?`, plus window opts accepted by `smelt.win.new` (`name`, `pad_left`, `pad_right`, `wrap`, `scrollbar`, etc.).",
+        "Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is `text` or `{ text, accept_keys?, dismiss_keys? }`, shown dim while the input is empty. Inputs default to `surface = \"editable_text\"`, `wrap = false` and `scrollbar = false`.",
         &["opts"],
         move |lua, opts: Option<mlua::Table>| -> LuaResult<Option<LuaInput>> {
             let mut opts = smelt_core::lua::options::LuaOptions::new(opts.map_or_else(|| lua.create_table(), Ok)?, "input");
             let text = opts.string("text")?.unwrap_or_default();
-            let buf_name = opts.string("buf_name")?;
-            let window_opts = super::win::parse_window_opts(lua, &mut opts)?.for_input();
+            let mut window_opts = super::win::parse_window_opts(lua, &mut opts)?;
+            window_opts.check_input()?;
+            window_opts
+                .surface
+                .get_or_insert_with(crate::smelt_edit::WindowSurface::editable_text);
+            window_opts.wrap.get_or_insert(false);
+            window_opts.scrollbar.get_or_insert(false);
             opts.finish()?;
             let buf_opts = lua.create_table()?;
-            if let Some(name) = window_opts.name.as_ref().map(|name| format!("{name}.buf")).or(buf_name) {
-                buf_opts.set("name", name)?;
+            if let Some(name) = &window_opts.name {
+                buf_opts.set("name", format!("{name}.buf"))?;
             }
             buf_opts.set("editable", true)?;
             let buf = super::buf::create_or_open(&shared, Some(&buf_opts))?;
@@ -200,7 +205,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     }
                 });
             });
-            let win = window_opts.open(buf);
+            let win = window_opts.open(buf, Some(crate::lua::ui_ops::LeafKind::Input));
             Ok(win.map(|win| LuaInput { win }))
         },
     )?;

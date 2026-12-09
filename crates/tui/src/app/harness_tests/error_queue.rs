@@ -592,7 +592,7 @@ fn quota_pause_blocks_idle_dispatch_and_keeps_both_queue_stages_visible() {
     assert_eq!(app.state().queued_inputs.len(), 2);
     assert!(app.run_lua(
         r#"
-        local rows = smelt.prompt.queued_rows()
+        local rows = smelt.prompt.queued()
         assert(#rows == 2)
         assert(rows[1].kind == "request" and rows[1].text == "steer after recovery")
         assert(rows[2].kind == "turn" and rows[2].text == "next turn")

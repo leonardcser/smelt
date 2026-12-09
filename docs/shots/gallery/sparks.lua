@@ -1,6 +1,6 @@
 -- Sparks fly from the prompt as you type.
 local bits = {}
-local paint = smelt.paint.register(function(s)
+local paint = smelt.paint.new(function(s)
   for _, b in ipairs(bits) do
     local x, y = math.floor(b[1]), math.floor(b[2])
     if x >= 0 and x < s:width() and y >= 0 and y < s:height() then
@@ -11,10 +11,10 @@ local paint = smelt.paint.register(function(s)
 end)
 smelt.overlay.new({
   anchor = "screen_at", row = 0, col = 0, width = "100%", height = "100%",
-  layout = smelt.ui.layout.leaf(paint), border = "none", transparent = true, z = 200,
+  layout = smelt.ui.leaf(paint), border = "none", transparent = true, z = 200,
 })
 smelt.prompt.win:on("text_changed", function()
-  local size = smelt.ui.size()
+  local size = smelt.terminal.size()
   local x = 2 + smelt.text.width(smelt.prompt.text()) % (size.width - 4)
   for _ = 1, 6 do
     bits[#bits + 1] = { x, size.height - 3, (math.random() - 0.5) * 1.6, -math.random() * 1.2 - 0.3, 14 }

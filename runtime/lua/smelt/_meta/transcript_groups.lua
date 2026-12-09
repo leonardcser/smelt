@@ -8,15 +8,6 @@
 ---@class smelt.transcript.groups
 local transcript_groups = {}
 
---- Current group-registry generation. Each registration or removal bumps it, and
---- grouped plans and layouts rebuild when it changes.
----@type fun(): integer
-transcript_groups.generation = nil
-
---- Return group specs in planner order: higher priority first, then registration order.
----@type fun(): smelt.transcript.GroupSpec[]
-transcript_groups.list = nil
-
 --- Register or replace a declarative transcript group type. This only declares
 --- planning metadata; Rust owns deterministic adjacent-run planning and the
 --- composed root transcript renderer presents resulting group nodes.

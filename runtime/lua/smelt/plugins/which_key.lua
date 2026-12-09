@@ -147,11 +147,11 @@ end
 local function fit(term)
 	local w, h = natural_size(state.entries, term)
 	if state.term and state.term.width == term.width and state.term.height == term.height then
-		local cur_w, cur_h = state.size:get()
+		local cur_w, cur_h = state.size:size()
 		w, h = math.max(w, cur_w), math.max(h, cur_h)
 	end
 	state.term = { width = term.width, height = term.height }
-	state.size:set(w, h)
+	state.size:set_size(w, h)
 end
 
 local function draw(slice, ctx)
@@ -178,7 +178,7 @@ local function draw(slice, ctx)
 			local entry = list[i]
 			local y = HEADER_ROWS + i - col.first
 			slice:put_str(x + col.key_w - entry.key_w, y, entry.label, STYLE.key)
-			local desc = smelt.text.truncate_cells(entry.desc, col.desc_w)
+			local desc = smelt.text.fit(entry.desc, col.desc_w, { pad = false })
 			slice:put_str(x + col.key_w + 2, y, desc, entry.group and STYLE.group or nil)
 		end
 		x = x + col.key_w + 2 + col.desc_w + GAP
@@ -208,8 +208,8 @@ end
 
 local function open()
 	local cfg = opts()
-	state.size = smelt.ui.layout.measure(1, 1)
-	state.paint = smelt.paint.register(draw, { name = "smelt.which_key.paint" })
+	state.size = smelt.ui.sizer(1, 1)
+	state.paint = smelt.paint.new(draw, { name = "smelt.which_key.paint" })
 	state.overlay = smelt.overlay.new({
 		name = "which_key",
 		anchor = "screen_at",
@@ -221,7 +221,7 @@ local function open()
 		blocks_agent = false,
 		draggable = true,
 		resizable = true,
-		layout = smelt.ui.layout.leaf(state.paint, { measure = state.size }),
+		layout = smelt.ui.leaf(state.paint, { size = state.size }),
 	})
 end
 
@@ -237,7 +237,7 @@ local function update(pending)
 	end
 	state.entries = list
 	state.label = smelt.keymap.label(pending) or pending
-	fit(smelt.ui.size())
+	fit(smelt.terminal.size())
 	state.paint:invalidate()
 end
 

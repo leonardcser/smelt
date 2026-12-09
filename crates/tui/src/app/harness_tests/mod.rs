@@ -135,8 +135,8 @@ fn stub_btw_ui(app: &mut TestApp) {
         r#"
             smelt.buf.new = function()
               return {
-                source = function() end,
-                styled = function() end,
+                set_source = function() end,
+                set_lines = function() end,
               }
             end
             smelt.transcript.stream = function()
@@ -146,8 +146,8 @@ fn stub_btw_ui(app: &mut TestApp) {
                 reset = function() end,
               }
             end
-            smelt.dialog.content = function() return {} end
-            smelt.dialog.open = function() end
+            smelt.dialog.text = function() return {} end
+            smelt.dialog.new = function() return { wait = function() end } end
             "#,
     )
     .expect("stub /btw ui");

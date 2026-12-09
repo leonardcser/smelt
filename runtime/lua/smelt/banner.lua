@@ -138,7 +138,7 @@ end
 -- registration order. Each source returns one of:
 --   * nil                                - contribute nothing
 --   * string                             - one dim line
---   * { text, dim?, style_group?, suffix? } - one styled entry; `suffix` is
+--   * { text?, style?, suffix? }         - one styled entry; `suffix` is
 --                                          appended to the version row
 --   * { entry, entry, ... }              - multiple styled entries
 -- Returns a `Reg` whose `:remove()` drops the source.
@@ -171,8 +171,7 @@ function M.collect_subtitles()
 		if entry.text then
 			lines[#lines + 1] = {
 				text = tostring(entry.text),
-				dim = entry.dim ~= false,
-				style_group = entry.style_group,
+				style = entry.style or { dim = true },
 			}
 		end
 	end
@@ -200,8 +199,7 @@ smelt.banner = smelt.banner or {}
 --- A subtitle line under the banner logo.
 ---@class smelt.banner.Subtitle
 ---@field text? string Line text. Omit it to contribute only a `suffix`.
----@field dim? boolean Render dimmed. Defaults to true.
----@field style_group? string Highlight group applied to the line.
+---@field style? smelt.Style|string Style of the line. Defaults to dim.
 ---@field suffix? string Text appended to the version row, e.g. `"→ v0.7.0 · /upgrade"`. Suffixes from several sources join in source order.
 
 --- Add a named source of banner subtitle lines. `fn` runs whenever the banner is

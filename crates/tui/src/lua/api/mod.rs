@@ -18,8 +18,6 @@ pub(crate) mod overlay_layout;
 mod paint;
 mod picker;
 mod prompt;
-mod render;
-mod search;
 mod session;
 mod settings;
 pub(crate) mod terminal;
@@ -147,11 +145,6 @@ impl LuaRuntime {
             ApiClassification::Supported,
         );
         record_module_doc(
-            "smelt.dialog",
-            "Root-docked modal builders. A dialog replaces the complete composer block while preserving transcript context and the statusline; convenience entry points (`smelt.dialog.input`, `.list`, `.picker`, `.markdown`) wrap common panel shapes. UiHost-only.",
-            ApiClassification::Supported,
-        );
-        record_module_doc(
             "smelt.input",
             "First-class single-line input widget. `smelt.input.new(opts)` returns a handle with `:win()`, `:buf()`, `:text()`, `:set_text()`, `:on()`, and `:key()`; editing keys and paste use the shared line-input core. UiHost-only.",
             ApiClassification::Supported,
@@ -173,7 +166,7 @@ impl LuaRuntime {
         );
         record_module_doc(
             "smelt.list",
-            "Picker-style virtual list widget. `smelt.list.new(opts)` returns a handle that owns the buffer, current selection, and keymaps so a plugin can render a scrollable selectable list inside any window or dialog leaf. UiHost-only.",
+            "Selectable list of arbitrary items. `smelt.list.new(opts)` returns a `smelt.list.List` that owns its buffer and list window and maps the selection to the original items, with optional filtering; place `list:win()` in a dialog or layout. UiHost-only.",
             ApiClassification::Supported,
         );
 
@@ -200,8 +193,6 @@ impl LuaRuntime {
         confirm::register(lua, &smelt, shared)?;
         layout::register(lua, &smelt, shared)?;
         paint::register(lua, &smelt, shared)?;
-        render::register(lua, &smelt)?;
-        search::register(lua, &smelt)?;
         inspect::register(lua, &smelt)?;
         history::register(lua, &smelt)?;
         input::register(lua, &smelt, shared)?;

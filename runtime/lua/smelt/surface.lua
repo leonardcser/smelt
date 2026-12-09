@@ -29,7 +29,7 @@ end
 
 --- Columns the tool's overlay gets.
 function M:width()
-  local width = smelt.ui.size().width or 80
+  local width = smelt.terminal.size().width or 80
   return self.standalone and width or math.floor(width * self.width_share)
 end
 

@@ -1,158 +1,199 @@
--- Implements `smelt.picker.open(opts)`. Navigation, selection, and
--- Enter/Esc resolution live here; Rust provides the float window.
+-- Implements `smelt.picker.new(spec)`. Navigation, selection, and
+-- Enter/Esc resolution live here and in `prompt_picker.lua`; Rust provides
+-- the overlay window.
 --
 -- Selection is the buffer cursor, so wheel-scroll naturally pans the list
 -- while the highlight tracks the cursor's screen row - same model as the
 -- resume/rewind dialogs.
 
-__smelt_internal.picker = __smelt_internal.picker or {}
+local internal = __smelt_internal.picker
+local picker_rows = require("smelt.widgets.picker_rows")
 
-local function new_picker_lifecycle(picker, opts)
-  local task_id = __smelt_internal.task.alloc()
-  local registrations = {}
-  local finished = false
-  local lifecycle = {}
-
-  function lifecycle:add(registration)
-    if registration then registrations[#registrations + 1] = registration end
-    return registration
-  end
-
-  function lifecycle:remove(registration)
-    if not registration then return end
-    for i = #registrations, 1, -1 do
-      if registrations[i] == registration then
-        table.remove(registrations, i)
-        break
-      end
-    end
-    registration:remove()
-  end
-
-  function lifecycle:call(name, callback, ...)
-    if type(callback) ~= "function" then return true end
-    local ok, err = pcall(callback, ...)
-    if not ok then smelt.notify.error("picker " .. name .. ": " .. tostring(err)) end
-    return ok
-  end
-
-  local function teardown()
-    for i = #registrations, 1, -1 do registrations[i]:remove() end
-    picker:close()
-  end
-
-  local function finish(result, after_close)
-    if finished then return false end
-    finished = true
-    teardown()
-    if after_close then after_close() end
-    smelt.task.resume(task_id, result)
-    return true
-  end
-
-  function lifecycle:close(result)
-    return finish(result)
-  end
-
-  function lifecycle:dismiss()
-    return finish(nil, function()
-      lifecycle:call("on_dismiss", opts.on_dismiss)
-    end)
-  end
-
-  function lifecycle:wait()
-    return __smelt_internal.task.wait(task_id, { interactive = true })
-  end
-
-  return lifecycle
-end
-
-__smelt_internal.picker.new_lifecycle = new_picker_lifecycle
-
---- Accepted value returned by `smelt.picker.open`; dismissal returns `nil`.
----@class smelt.picker.OpenResult
+--- Accepted value returned by `picker:wait()`; dismissal returns `nil`.
+---@class smelt.picker.Result
 ---@field index integer 1-based accepted item index.
----@field item any Original item from `opts.items`.
+---@field item any Original item from `spec.items`.
 ---@field action "enter"|"tab" Accept action. Floating pickers return `"enter"`.
 
--- Open a picker and yield until the user accepts or dismisses. Static pickers
--- use any low-level placement. Prompt-docked pickers additionally support
--- fuzzy ranking, async providers, lazy items, and persistent `on_enter`.
----@type fun(opts: smelt.picker.OpenOpts): smelt.picker.OpenResult?
-function smelt.picker.open(opts)
+--- An open picker returned by `smelt.picker.new`.
+---@class smelt.picker.Picker
+---@field wait fun(self: smelt.picker.Picker): smelt.picker.Result? Yield until the user accepts or dismisses and return the choice (`nil` when dismissed or closed). Returns at once if the picker already finished. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the picker.
+---@field close fun(self: smelt.picker.Picker) Close the picker; `wait()` returns `nil`. Does not call `on_dismiss`.
+---@field win fun(self: smelt.picker.Picker): smelt.win.Win? Return the picker window, to restyle it with `win:configure`. `nil` while a provider's first rows load or after the picker finished. Do not rewrite its buffer: the native picker materializes rows as its view scrolls.
+
+local Picker = {}
+Picker.__index = Picker
+
+function Picker:wait()
+  if self._finished then return self._result end
   if not coroutine.isyieldable() then
-    error("smelt.picker.open: call from inside smelt.spawn(fn) or tool.execute", 2)
+    error("smelt.picker.Picker:wait: call from inside smelt.spawn(fn) or tool.execute", 2)
   end
-  if type(opts) ~= "table" then
-    error("smelt.picker.open: expected table of options", 2)
+  local id = __smelt_internal.task.alloc()
+  self._waiters[#self._waiters + 1] = id
+  local ok, result = pcall(__smelt_internal.task.wait, id, { interactive = true })
+  if not ok then
+    self:close()
+    error(result, 0)
   end
+  return result
+end
 
-  if opts.render ~= nil and type(opts.render) ~= "function" then
-    error("smelt.picker.open: opts.render must be a function", 2)
-  end
+function Picker:close()
+  self:_finish(nil)
+end
 
-  local uses_prompt = opts.placement == "prompt_docked"
-    or opts.provider ~= nil
-    or opts.rank ~= nil
-    or opts.on_enter ~= nil
-    or type(opts.items) == "function"
-  if uses_prompt then
-    if opts.placement ~= nil and opts.placement ~= "prompt_docked" then
-      error("smelt.picker.open: providers, ranking, and persistent pickers require prompt_docked placement", 2)
+function Picker:win()
+  if self._finished or not self._handle then return nil end
+  return self._handle:win()
+end
+
+-- Track a registration torn down when the picker finishes.
+function Picker:_add(registration)
+  if registration then self._regs[#self._regs + 1] = registration end
+  return registration
+end
+
+function Picker:_remove(registration)
+  if not registration then return end
+  for i = #self._regs, 1, -1 do
+    if self._regs[i] == registration then
+      table.remove(self._regs, i)
+      break
     end
-    return __smelt_internal.picker.open_prompt(opts)
   end
+  registration:remove()
+end
 
-  if type(opts.items) ~= "table" or #opts.items == 0 then
-    error("smelt.picker.open: opts.items must be a non-empty table", 2)
-  end
-  local items = opts.items
-  local picker = smelt.picker.new({
-    items = opts.render and require("smelt.widgets.picker_rows")(items, opts) or items,
-    placement = opts.placement,
+-- Run a spec callback, reporting errors. Returns whether it succeeded.
+function Picker:_call(name, callback, ...)
+  if type(callback) ~= "function" then return true end
+  local ok, err = pcall(callback, ...)
+  if not ok then smelt.notify.error("picker " .. name .. ": " .. tostring(err)) end
+  return ok
+end
+
+function Picker:_finish(result, after_close)
+  if self._finished then return false end
+  self._finished = true
+  self._result = result
+  for i = #self._regs, 1, -1 do self._regs[i]:remove() end
+  self._regs = {}
+  if self._handle then self._handle:close() end
+  if after_close then after_close() end
+  local waiters = self._waiters
+  self._waiters = {}
+  for _, id in ipairs(waiters) do smelt.task.resume(id, result) end
+  return true
+end
+
+function Picker:_dismiss()
+  return self:_finish(nil, function()
+    self:_call("on_dismiss", self._spec.on_dismiss)
+  end)
+end
+
+local function open_static(picker, spec)
+  local items = spec.items
+  local handle = internal.open({
+    items = spec.render and picker_rows(items, spec) or items,
+    placement = spec.placement,
   })
-  if not picker then return nil end
-  picker:selected(math.max(1, math.min(#items, math.floor(tonumber(opts.selected) or 1))) - 1)
-  local win = picker:win()
-  local lifecycle = new_picker_lifecycle(picker, opts)
+  picker._handle = handle
+  handle:set_selected(math.max(1, math.min(#items, math.floor(tonumber(spec.selected) or 1))))
+  local win = handle:win()
 
   local function selected_item()
-    local idx = picker:selected()
-    if idx == nil then return nil, nil end
-    return idx, items[idx + 1]
+    local index = handle:selected()
+    if index == nil then return nil, nil end
+    return index, items[index]
   end
 
   local function fire_on_select()
     local _, item = selected_item()
-    if item ~= nil then lifecycle:call("on_select", opts.on_select, item) end
+    if item ~= nil then picker:_call("on_select", spec.on_select, item) end
   end
 
   local function nav(delta)
     return function()
-      picker:move(delta)
+      handle:move(delta)
       fire_on_select()
     end
   end
 
-  lifecycle:add(win:key("up",   nav(-1)))
-  lifecycle:add(win:key("down", nav(1)))
-  lifecycle:add(win:key("c-k",  nav(-1)))
-  lifecycle:add(win:key("c-j",  nav(1)))
-  lifecycle:add(win:key("c-p",  nav(-1)))
-  lifecycle:add(win:key("c-n",  nav(1)))
+  picker:_add(win:key("up",   nav(-1)))
+  picker:_add(win:key("down", nav(1)))
+  picker:_add(win:key("c-k",  nav(-1)))
+  picker:_add(win:key("c-j",  nav(1)))
+  picker:_add(win:key("c-p",  nav(-1)))
+  picker:_add(win:key("c-n",  nav(1)))
 
-  lifecycle:add(win:key("enter", function()
-    local idx, item = selected_item()
-    lifecycle:close(idx and {
-      action = "enter",
-      index = idx + 1,
-      item = item,
-    } or nil)
+  picker:_add(win:key("enter", function()
+    local index, item = selected_item()
+    picker:_finish(index and { action = "enter", index = index, item = item } or nil)
   end))
 
-  lifecycle:add(win:key("esc", function() lifecycle:dismiss() end))
-  lifecycle:add(win:key("c-c", function() lifecycle:dismiss() end))
+  picker:_add(win:key("esc", function() picker:_dismiss() end))
+  picker:_add(win:key("c-c", function() picker:_dismiss() end))
 
   fire_on_select()
-  return lifecycle:wait()
+end
+
+--- Options accepted by `smelt.picker.new`. Static floating pickers accept
+--- `items` and `placement`. Prompt-docked pickers also support ranking,
+--- providers, and persistent `on_enter` handling.
+---@class smelt.picker.Spec
+---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
+---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
+---@field provider? fun(query: string, limit: integer): table Async provider returning `{ items, searching?, scanning?, message?, status? }`.
+---@field limit? integer Maximum rows requested from `provider`; defaults to 200.
+---@field poll_ms? integer Refresh interval while provider returns `{ scanning = true }` or `{ searching = true }`.
+---@field loading_message? string Row shown while a provider loads; defaults to `"searching…"`.
+---@field loading_delay_ms? integer Delay before showing an initial loading row when there are no stale rows to keep.
+---@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
+---@field selected? integer Initial selected row (1-based, clamped); defaults to 1.
+---@field on_select? fun(item: string|smelt.picker.Item): nil Fires on every cursor move.
+---@field render? fun(item: any): string|smelt.picker.Item Format a display row without changing the original item passed to callbacks. Not called for loading/error rows.
+---@field on_enter? fun(item: string|smelt.picker.Item, index: integer): nil Persistent-mode accept handler: Enter calls it and the picker stays open.
+---@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Rank the original items. Return 1-based indices in display order; invalid indices are ignored.
+---@field on_dismiss? fun(): nil Fires on Esc/Ctrl-C.
+
+--- Open a picker and return it at once; `picker:wait()` yields for the
+--- choice. Static pickers use any placement. Prompt-docked pickers filter on
+--- the prompt text and additionally support fuzzy ranking, async providers,
+--- lazy items, and persistent `on_enter`.
+---@type fun(spec: smelt.picker.Spec): smelt.picker.Picker
+function smelt.picker.new(spec)
+  if type(spec) ~= "table" then
+    error("smelt.picker.new: expected table of options", 2)
+  end
+  if spec.render ~= nil and type(spec.render) ~= "function" then
+    error("smelt.picker.new: spec.render must be a function", 2)
+  end
+
+  local picker = setmetatable({
+    _spec     = spec,
+    _regs     = {},
+    _waiters  = {},
+    _finished = false,
+  }, Picker)
+
+  local uses_prompt = spec.placement == "prompt_docked"
+    or spec.provider ~= nil
+    or spec.rank ~= nil
+    or spec.on_enter ~= nil
+    or type(spec.items) == "function"
+  if uses_prompt then
+    if spec.placement ~= nil and spec.placement ~= "prompt_docked" then
+      error("smelt.picker.new: providers, ranking, and persistent pickers require prompt_docked placement", 2)
+    end
+    internal.open_prompt(picker, spec)
+    return picker
+  end
+
+  if type(spec.items) ~= "table" or #spec.items == 0 then
+    error("smelt.picker.new: spec.items must be a non-empty table", 2)
+  end
+  open_static(picker, spec)
+  return picker
 end

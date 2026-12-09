@@ -42,7 +42,7 @@ local repository = require("smelt.diff_viewer.repository")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
 
-local layout = smelt.ui.layout
+local ui = smelt.ui
 
 local VIEWS = { "status", "branch", "history" }
 local TABS = {
@@ -136,7 +136,7 @@ function Viewer:activate(v)
     v:activate()
     return
   end
-  local row = v.sidebar:cursor() or 0
+  local row = v.sidebar:cursor() or 1
   local node = files.tree:node(row)
   if not node then return end
   if node.children then
@@ -149,12 +149,12 @@ end
 function Viewer:collapse(v)
   local files = v:files()
   if not files then return end
-  local row = v.sidebar:cursor() or 0
+  local row = v.sidebar:cursor() or 1
   local node = files.tree:node(row)
   if node and node.children and node.expanded then
     tree.toggle(v, files, row)
   elseif node and node.parent then
-    v.sidebar:cursor(node.parent)
+    v.sidebar:set_cursor(node.parent)
     v:select()
   else
     v:back()
@@ -163,12 +163,12 @@ end
 
 function Viewer:expand(v)
   local files = v:files()
-  local row = v.sidebar:cursor() or 0
+  local row = v.sidebar:cursor() or 1
   local node = files and files.tree:node(row)
   if node and node.children and not node.expanded then
     tree.toggle(v, files, row)
   elseif node and node.children then
-    v.sidebar:cursor(row + 1)
+    v.sidebar:set_cursor(row + 1)
     v:select()
   else
     self:activate(v)
@@ -178,19 +178,19 @@ end
 function Viewer:hunk(forward)
   local v = self:current()
   if not v.shown_diff then return end
-  local row = v.shown_diff:hunk(v.preview:cursor() or 0, forward)
+  local row = v.shown_diff:hunk(v.preview:cursor() or 1, forward)
   if not row then return end
-  v.preview:scroll(row)
-  v.preview:cursor(row)
+  v.preview:set_scroll(row)
+  v.preview:set_cursor(row)
   self:focus_pane(v, "preview")
 end
 
 function Viewer:fold(v)
   if not v.shown_diff then return end
-  local row = v.shown_diff:toggle_fold(v.preview:cursor() or 0)
+  local row = v.shown_diff:toggle_fold(v.preview:cursor() or 1)
   if not row then return end
-  v.preview:scroll(row)
-  v.preview:cursor(row)
+  v.preview:set_scroll(row)
+  v.preview:set_cursor(row)
   self:follow(v)
 end
 
@@ -199,7 +199,7 @@ end
 function Viewer:copy()
   local v = self:current()
   local selection = v.focus == "files" and v.sidebar:selection()
-  local from = selection and selection.first or (v.sidebar:cursor() or 0)
+  local from = selection and selection.first or (v.sidebar:cursor() or 1)
   local to = selection and selection.last or from
   local lines = {}
   for row = from, to do
@@ -305,17 +305,17 @@ function Viewer:render()
   if self.closed then return end
   local v = self:current()
   local shown = {}
-  local function leaf(win, o)
+  local function leaf(win)
     shown[win] = true
-    return layout.leaf(win, o)
+    return ui.leaf(win)
   end
   -- The split draws the only divider.
   local files = leaf(v.sidebar)
   local detail = leaf(v.preview)
   if v.info then
-    detail = layout.vbox({
+    detail = ui.vbox({
       { leaf(v.info), height = 3 },
-      { leaf(v.preview, { border = { top = "Comment" } }), height = "fill" },
+      { ui.frame(leaf(v.preview), { border = { top = "Comment" } }), height = "fill" },
     })
   end
   local body = files
@@ -330,7 +330,7 @@ function Viewer:render()
   end
   local rows = { { body, height = "fill" } }
   if self.query then
-    rows[#rows + 1] = { leaf(self.input, { border = { top = "Comment" },
+    rows[#rows + 1] = { ui.frame(leaf(self.input), { border = { top = "Comment" },
       title = smelt.dialog.title(self.query == "base" and " comparison base " or " revision ") }), height = 2 }
   end
   -- Windows left out of the layout close, so hidden ones stay as empty rows.
@@ -344,14 +344,14 @@ function Viewer:render()
   for _, win in pairs(hidden) do
     if not shown[win] then
       shown[win] = true
-      rows[#rows + 1] = { layout.leaf(win), height = 0 }
+      rows[#rows + 1] = { ui.leaf(win), height = 0 }
     end
   end
-  local content = layout.vbox(rows)
+  local content = ui.vbox(rows)
   if not self.standalone then
-    content = layout.frame(content, { border = { left = "Comment", right = "Comment", bottom = "Comment" } })
+    content = ui.frame(content, { border = { left = "Comment", right = "Comment", bottom = "Comment" } })
   end
-  local root = layout.vbox({ { leaf(self.header_win), height = 1 }, { content, height = "fill" } })
+  local root = ui.vbox({ { leaf(self.header_win), height = 1 }, { content, height = "fill" } })
   self.overlay = self.surface:overlay({
     name = "smelt.diff", anchor = "center", border = "none",
     layout = root, scope = "diff", actions = self.actions,
@@ -383,23 +383,24 @@ end
 
 function Viewer:edit_query(purpose)
   self.query = purpose
-  self.input_buf:lines({ purpose == "base" and (self.views.branch.base or self.base or "") or "" })
-  self.input:placeholder(purpose == "base" and "Comparison base (Enter)" or "Commit ID or revision (Enter)",
-    { dismiss_keys = {} })
+  self.query_input:set_text(purpose == "base" and (self.views.branch.base or self.base or "") or "")
+  self.input:configure({
+    placeholder = purpose == "base" and "Comparison base (Enter)" or "Commit ID or revision (Enter)",
+  })
   self:render()
   self.input:focus()
 end
 
 function Viewer:close_query()
   self.query = nil
-  self.input_buf:lines({ "" })
+  self.query_input:set_text("")
   self:render()
   local v = self:current()
   self:focus_pane(v, v.focus)
 end
 
 function Viewer:submit_query()
-  local value = (self.input_buf:line(1) or ""):match("^%s*(.-)%s*$")
+  local value = self.query_input:text():match("^%s*(.-)%s*$")
   if value == "" then return end
   local purpose = self.query
   self:close_query()
@@ -558,7 +559,7 @@ function M.open(opts)
   self.scope = #self.paths > 0 and ("-- " .. table.concat(self.paths, " ")) or nil
   -- Line totals by commit ID, shared by the views. They never change.
   self.stats = {}
-  self.split = layout.split("horizontal", { key = "diff", size = 42, min_first = 26, min_second = 32 })
+  self.split = ui.split("horizontal", { key = "diff", size = 42, min_first = 26, min_second = 32 })
 
   self.views = {}
   for _, name in ipairs(VIEWS) do
@@ -587,10 +588,11 @@ function M.open(opts)
     surface = "inert", pad_left = 0, pad_right = 0, scrollbar = false,
     style = self.standalone and { bg = "SmeltStatusBg" } or nil,
   })
-  self.input, self.input_buf = window("revision", {
-    surface = "editable_text", kind = "input", vim_enabled = false, pad_left = 1,
+  self.query_input = smelt.input.new({
+    name = "smelt.diff.revision", vim_enabled = false, pad_left = 1,
     placeholder = "Commit ID or revision (Enter)",
   })
+  self.input = self.query_input:win()
   self.header = Header.new({
     win = self.header_win, buf = self.header_buf, standalone = self.standalone, tabs = TABS,
     current = function() return self.current_name end,
@@ -610,7 +612,7 @@ function M.open(opts)
   for _, name in ipairs({ "branch", "history" }) do
     local v = self.views[name]
     v:render()
-    v.info_buf:lines({ "" })
+    v.info_buf:set_lines({ "" })
     preview.notice(v, "Loading")
   end
   preview.notice(self.views.status, "Loading")

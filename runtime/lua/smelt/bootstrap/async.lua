@@ -378,7 +378,7 @@ local function change_hunks(name, diff, first, last, action)
 end
 
 --- Stage, unstage, or toggle the hunks that rows `first` to `last` of a Git
---- snapshot's document select, as fugitive does in a diff. Rows are 0-based
+--- snapshot's document select, as fugitive does in a diff. Rows are 1-based
 --- and inclusive. A row in a hunk, a change with the context the document
 --- first shows around it, selects the hunk, even after folds are expanded; a
 --- file header row selects the whole file; other unchanged rows select
