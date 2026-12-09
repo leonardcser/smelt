@@ -16,7 +16,7 @@ fn is_fold_key(code: KeyCode) -> bool {
 }
 
 impl TuiApp {
-    fn transcript_cursor_row(&self) -> Option<crate::smelt_edit::RowIndex> {
+    pub(super) fn transcript_cursor_row(&self) -> Option<crate::smelt_edit::RowIndex> {
         let win = self.transcript_win();
         if let Some(pos) = win.row_cursor() {
             return Some(pos.row);

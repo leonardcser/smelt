@@ -116,9 +116,9 @@ impl LuaType for LuaBufNewOpts {
                 },
                 LuaClassField {
                     name: "mode",
-                    ty: "\"plain\"|\"markdown\"|\"md\"|\"code\"".into(),
+                    ty: "\"plain\"|\"ansi\"|\"markdown\"|\"md\"|\"code\"".into(),
                     optional: true,
-                                        doc: "Attach a parser-backed renderer to the buffer.",
+                                        doc: "Attach a parser-backed renderer to the buffer. `ansi` renders terminal output, turning its ANSI color and style escapes into styles.",
                 },
                 LuaClassField {
                     name: "lang",

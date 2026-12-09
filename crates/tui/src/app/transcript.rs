@@ -9341,6 +9341,14 @@ mod document_tests {
 mod adapters;
 pub(crate) use adapters::{ResumePreviewCache, TranscriptDisplayDocument};
 
+/// The complete output of a transcript block, for reading it in full.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TranscriptOutput {
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) format: smelt_transcript::transcript_model::OutputFormat,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TranscriptBlockSnapshot {
     pub(crate) record_index: usize,
@@ -9532,6 +9540,26 @@ impl TuiApp {
         let width = self.transcript_width() as u16;
         self.conversation
             .transcript_node_metadata_at_row(&self.lua, width, row)
+    }
+
+    /// The complete output of the block at display row `row`, or of the block
+    /// under the transcript cursor without a row.
+    pub(crate) fn transcript_output_at_row(
+        &mut self,
+        row: Option<crate::smelt_edit::RowIndex>,
+    ) -> Option<TranscriptOutput> {
+        let row = row.or_else(|| self.transcript_cursor_row())?;
+        let smelt_view::transcript_scene::RenderNodeId::Block(id) =
+            self.transcript_node_at_row(row)?.id
+        else {
+            return None;
+        };
+        let output = self.conversation.transcript_block_output(id)?;
+        Some(TranscriptOutput {
+            title: output.title,
+            text: output.content.snapshot(),
+            format: output.format,
+        })
     }
 
     pub(crate) fn fold_transcript_node_at_row(

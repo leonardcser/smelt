@@ -484,3 +484,26 @@ fn fold_keys_work_while_compaction_preview_is_streaming() {
     assert_eq!(reopened.id, preview.id);
     assert_eq!(reopened.view_state, ViewState::Expanded);
 }
+
+#[test]
+fn o_opens_the_full_output_of_the_block_under_the_cursor() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(80, 40);
+    assert!(app.run_lua("smelt.settings.transcript = { limits = { tool_output_rows = 3 } }"));
+    app.start_turn(1);
+    let output = (0..20)
+        .map(|n| format!("\x1b[32mline {n:02}\x1b[0m\n"))
+        .collect::<String>();
+    finish_tool(&mut app, "call-1", "bash", &output);
+    let transcript = app.render_to_frame().text();
+    assert!(!transcript.contains("line 00"), "{transcript}");
+
+    focus_transcript_in_normal_mode(&mut app);
+    app.type_char('O');
+    let frame = app.render_to_frame().text();
+    for line in ["line 00", "line 10", "line 19"] {
+        assert!(frame.contains(line), "{line} missing:\n{frame}");
+    }
+    assert!(!frame.contains("\x1b["), "{frame}");
+    assert!(frame.contains("bash"), "{frame}");
+}

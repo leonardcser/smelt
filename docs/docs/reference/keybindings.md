@@ -217,6 +217,7 @@ keys do nothing there.
 | --- | ------ |
 | `Ctrl+C` | Go back to the prompt |
 | `Enter` | Fold or unfold the block (vim: `za` `zo` `zc` `zR` `zM`) |
+| `O` | Open the block's full output: a tool's result, an agent's report or a background job's output |
 | `Ctrl+click` (vim: `gf`) | Open the link, email address or file path under the pointer |
 | `[` / `]` plus a kind | Previous / next block: `[[` any, `[u` user message, `[a` assistant message, `[t` tool call |
 | `Alt+Up` / `Alt+Down` | Previous / next block |

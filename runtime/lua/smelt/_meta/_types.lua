@@ -167,7 +167,7 @@
 ---@field readonly? boolean When true, UI editing operations cannot mutate the buffer.
 ---@field editable? boolean Enable undo history for plugin-managed editable buffers.
 ---@field undo? integer Undo history entry limit when `editable = true` (defaults to 100).
----@field mode? "plain"|"markdown"|"md"|"code" Attach a parser-backed renderer to the buffer.
+---@field mode? "plain"|"ansi"|"markdown"|"md"|"code" Attach a parser-backed renderer to the buffer. `ansi` renders terminal output, turning its ANSI color and style escapes into styles.
 ---@field lang? string Syntax language token required by `mode = "code"`.
 ---@field diff_base? string When `mode = "code"`, render the buffer source as an inline diff against this base text.
 

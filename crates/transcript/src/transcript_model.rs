@@ -145,6 +145,23 @@ impl ToolOutput {
 
 pub type ToolOutputRef = Box<ToolOutput>;
 
+/// How a block's output reads: terminal text that may carry ANSI styles, or
+/// Markdown an agent wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputFormat {
+    Ansi,
+    Markdown,
+}
+
+/// The complete output of a block, as [`BlockHistory::block_output`] finds it.
+#[derive(Debug)]
+pub struct BlockOutput<'a> {
+    /// What produced the output, in one line.
+    pub title: String,
+    pub content: &'a TranscriptContent,
+    pub format: OutputFormat,
+}
+
 /// Typed updates to the mutable state of a committed tool call.
 ///
 /// Elapsed synchronization is animation state. It remains observable to renderers
@@ -3276,6 +3293,54 @@ impl BlockHistory {
     /// What delivery block `id` delivers.
     pub fn delivery_event(&self, id: BlockId) -> Option<&protocol::DeliveryEvent> {
         self.block(id)?.delivery_event()
+    }
+
+    /// The complete output block `id` carries: a finished tool call's result,
+    /// or its report when it has one, a shell command's output, or what a
+    /// delivery brings. `None` for blocks without output.
+    pub fn block_output(&self, id: BlockId) -> Option<BlockOutput<'_>> {
+        match self.block(id)? {
+            Block::ToolCall { name, summary, .. } => {
+                let output = self.tool_state(id)?.output.as_deref()?;
+                let report = output
+                    .content_fields
+                    .iter()
+                    .find(|field| field.name == "report" && !output.is_error);
+                let summary = summary.as_plain_text();
+                let title = match summary.lines().next() {
+                    Some(line) if !line.is_empty() => format!("{name} {line}"),
+                    _ => name.clone(),
+                };
+                Some(BlockOutput {
+                    title,
+                    content: report.map_or(&output.content, |field| &field.content),
+                    format: if report.is_some() {
+                        OutputFormat::Markdown
+                    } else {
+                        OutputFormat::Ansi
+                    },
+                })
+            }
+            Block::Exec { command, output } => Some(BlockOutput {
+                title: format!("!{command}"),
+                content: output,
+                format: OutputFormat::Ansi,
+            }),
+            Block::Delivery {
+                text,
+                event,
+                body: Some(body),
+            } => Some(BlockOutput {
+                title: text.clone(),
+                content: body,
+                format: if event.run() == protocol::history::DeliveryRun::Agent {
+                    OutputFormat::Markdown
+                } else {
+                    OutputFormat::Ansi
+                },
+            }),
+            _ => None,
+        }
     }
 
     pub fn arg_field(&self, id: BlockId, arg: &str) -> Option<&serde_json::Value> {

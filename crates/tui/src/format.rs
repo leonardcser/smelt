@@ -8,6 +8,7 @@
 use crate::smelt_edit::{Buffer, BufferParser};
 use std::sync::Arc;
 
+use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi_with_state, AnsiState};
 use smelt_transcript::content::builder::render_into as render_into_buffer;
 use smelt_transcript::content::builder::{wrapped_segments, LineBuilder};
 use smelt_transcript::content::highlight::{
@@ -19,6 +20,8 @@ use smelt_transcript::content::highlight::{
 pub(crate) enum BufFormat {
     /// Soft-wrapped plain text. Wrap continuations are marked for copy-friendly round-trips.
     Plain,
+    /// Soft-wrapped terminal output whose ANSI SGR escapes become styles.
+    Ansi,
     /// CommonMark-ish markdown with syntax-highlighted code blocks.
     Markdown,
     /// Syntax-highlighted source code. `lang` is a syntect language/extension token
@@ -32,11 +35,12 @@ pub(crate) enum BufFormat {
 
 impl BufFormat {
     /// Resolve a mode from a Lua opts table. Recognised shapes:
-    /// - `{ mode = "plain" }` / `{ mode = "markdown" }` / `{ mode = "md" }`
+    /// - `{ mode = "plain" }` / `{ mode = "ansi" }` / `{ mode = "markdown" }` / `{ mode = "md" }`
     /// - `{ mode = "code", lang = "bash", diff_base? }`
     pub(crate) fn from_lua_spec(mode: &str, opts: &mlua::Table) -> Result<Self, String> {
         match mode {
             "plain" => Ok(Self::Plain),
+            "ansi" => Ok(Self::Ansi),
             "markdown" | "md" => Ok(Self::Markdown),
             "code" => {
                 let lang: String = opts
@@ -66,6 +70,9 @@ impl BufferParser for ModeParser {
         match &self.mode {
             BufFormat::Plain => {
                 render_into_buffer(buf, width, &theme, |sink| render_plain(sink, source, width));
+            }
+            BufFormat::Ansi => {
+                render_into_buffer(buf, width, &theme, |sink| render_ansi(sink, source, width));
             }
             BufFormat::Markdown => {
                 render_into_buffer(buf, width, &theme, |sink| {
@@ -127,6 +134,22 @@ fn render_plain(out: &mut LineBuilder, source: &str, width: u16) {
     }
 }
 
+fn render_ansi(out: &mut LineBuilder, source: &str, width: u16) {
+    let width = width.max(1) as usize;
+    let mut state = AnsiState::default();
+    for line in source.lines() {
+        let line = line.replace('\t', "    ");
+        let (spans, ranges, boundaries) = wrap_ansi_with_state(&line, width, &mut state);
+        for (index, &(start, end)) in ranges.iter().enumerate() {
+            if index > 0 {
+                out.mark_soft_wrap_continuation();
+            }
+            emit_ansi_row(out, &spans, &boundaries, start, end);
+            out.newline();
+        }
+    }
+}
+
 /// Soft-wrap `line` to `width` columns, calling `emit` for each segment.
 /// Marks `source_text` on row 0 and `soft_wrapped` on continuations.
 fn emit_wrapped_line<F>(out: &mut LineBuilder, line: &str, width: usize, mut emit: F)
@@ -165,6 +188,20 @@ mod tests {
             Some("hello world this is a long line that must wrap")
         );
         assert!(buf.decoration_at(1).soft_wrapped);
+    }
+
+    #[test]
+    fn ansi_mode_styles_escapes_across_lines_and_wraps() {
+        let mut buf = new_buf().attach(BufFormat::Ansi.into_parser());
+        buf.set_source("\x1b[31mred\nstill red\x1b[0m plain words here".into());
+        buf.ensure_rendered_at(12);
+        assert_eq!(buf.get_line(0), Some("red"));
+        assert_eq!(buf.get_line(1), Some("still red "));
+        assert_eq!(buf.get_line(2), Some("plain words "));
+        assert!(buf.decoration_at(2).soft_wrapped);
+        assert!(!buf.highlights_at(0).is_empty());
+        assert!(!buf.highlights_at(1).is_empty());
+        assert!(buf.highlights_at(2).is_empty());
     }
 
     #[test]
@@ -222,6 +259,7 @@ mod tests {
     #[test]
     fn from_lua_spec_simple_keywords_resolve() {
         assert!(matches!(parse_mode("plain"), Ok(BufFormat::Plain)));
+        assert!(matches!(parse_mode("ansi"), Ok(BufFormat::Ansi)));
         assert!(matches!(parse_mode("markdown"), Ok(BufFormat::Markdown)));
         assert!(matches!(parse_mode("md"), Ok(BufFormat::Markdown)));
         assert!(parse_mode("unknown").is_err());

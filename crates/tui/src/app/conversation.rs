@@ -414,6 +414,14 @@ impl ConversationRuntime {
             .node_metadata_at_row(lua, width, row)
     }
 
+    /// The complete output transcript block `id` carries, if any.
+    pub(crate) fn transcript_block_output(
+        &self,
+        id: smelt_transcript::transcript_model::BlockId,
+    ) -> Option<smelt_transcript::transcript_model::BlockOutput<'_>> {
+        self.document.transcript.history().block_output(id)
+    }
+
     pub(crate) fn fold_transcript_node_at_row(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,

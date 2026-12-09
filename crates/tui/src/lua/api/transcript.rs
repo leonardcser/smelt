@@ -824,6 +824,29 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             snap.map(|node| node_snapshot_table(lua, node)).transpose()
         },
     )?;
+    m.fn_(
+        "output_at_row",
+        r#"Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand."#,
+        &["row"],
+        |lua, row: Option<crate::smelt_edit::RowIndex>| -> LuaResult<Option<mlua::Table>> {
+            let Some(output) =
+                crate::lua::try_with_conversation_host(|host| host.transcript_output_at_row(row)).flatten()
+            else {
+                return Ok(None);
+            };
+            let table = lua.create_table_with_capacity(0, 3)?;
+            table.set("title", output.title)?;
+            table.set("text", output.text)?;
+            table.set(
+                "mode",
+                match output.format {
+                    smelt_transcript::transcript_model::OutputFormat::Ansi => "ansi",
+                    smelt_transcript::transcript_model::OutputFormat::Markdown => "markdown",
+                },
+            )?;
+            Ok(Some(table))
+        },
+    )?;
     m.live_only_fn(
         "fold_at_row",
         "Apply a fold action (`toggle`, `peek`, `open`, `close`) to the render node at absolute display row `row`. Pass `{ explicit = true }` to require a collapsed summary/elision affordance row.",

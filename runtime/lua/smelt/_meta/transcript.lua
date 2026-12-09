@@ -92,6 +92,12 @@ transcript.move_block = nil
 transcript.node_at_row = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand.
+---@see smelt.buf.new
+---@type fun(row: integer?): table?
+transcript.output_at_row = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- The strip of blocks that wait to join the transcript. It takes no rows
 --- while nothing is pending. Its built-in `deliveries` source shows one row
 --- per run of pending deliveries, in the order each run first arrived.
