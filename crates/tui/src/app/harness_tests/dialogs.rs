@@ -3664,3 +3664,48 @@ fn session_approval_survives_rewind_to_start() {
     assert!(app.tool_allowed("read_file", protocol::Access::Write));
     assert!(!app.tool_allowed("read_file", protocol::Access::Full));
 }
+
+#[test]
+fn holding_the_splash_logo_burns_the_fire_until_release() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    fn logo(frame: &crate::smelt_edit::SnapshotFrame) -> Vec<String> {
+        frame
+            .rows
+            .iter()
+            .filter(|row| row.contains(['▀', '▄']))
+            .cloned()
+            .collect()
+    }
+
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 35);
+    app.animate_with_virtual_clock();
+    app.fire_launch_ready();
+    for _ in 0..200 {
+        app.advance_animation(50);
+    }
+    let resting = app.render_to_frame();
+    let y = resting
+        .rows
+        .iter()
+        .rposition(|row| row.contains('▀'))
+        .expect("splash logo on screen") as u16;
+
+    app.mouse(MouseEventKind::Down(MouseButton::Left), (50, y));
+    let mut burning = Vec::new();
+    for _ in 0..20 {
+        burning.push(logo(&app.advance_animation(50)));
+    }
+    assert!(
+        burning.iter().any(|frame| *frame != logo(&resting)),
+        "holding the logo never redrew the fire:\n{}",
+        resting.text()
+    );
+
+    app.mouse(MouseEventKind::Up(MouseButton::Left), (50, y));
+    for _ in 0..200 {
+        app.advance_animation(50);
+    }
+    assert_eq!(logo(&app.render_to_frame()), logo(&resting));
+}

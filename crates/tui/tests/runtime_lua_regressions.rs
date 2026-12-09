@@ -2036,6 +2036,7 @@ fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
                 on = function(_, event, handler)
                   paint_handlers[event] = handler
                 end,
+                invalidate = function() end,
               }
             end,
           },

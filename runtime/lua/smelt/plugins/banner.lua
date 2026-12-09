@@ -298,13 +298,22 @@ local function step_ignite(sim)
 	return rows, done
 end
 
+-- Show `pixels` as the fire, or the logo's own fire for `nil`. Paints only
+-- repaint on request, so every frame of the animation asks for one.
+local function show_fire(pixels)
+	state.fire_pixels = pixels
+	if state.paint then
+		state.paint:invalidate()
+	end
+end
+
 local function cancel_animation()
 	if state.timer then
 		state.timer:remove()
 	end
 	state.timer = nil
 	state.sim = nil
-	state.fire_pixels = nil
+	show_fire(nil)
 end
 
 local function teardown()
@@ -344,17 +353,17 @@ local function tick_animation()
 	end
 	if state.held then
 		local envelope = math.min(1, state.sim.tick / SIM_RAMP_TICKS)
-		state.fire_pixels = step_sim(state.sim, envelope)
+		show_fire(step_sim(state.sim, envelope))
 	elseif state.sim.ignite then
 		local pixels, done = step_ignite(state.sim)
-		state.fire_pixels = pixels
+		show_fire(pixels)
 		if done then
 			state.sim = nil
 			return
 		end
 	else
 		local pixels, done = step_cooldown(state.sim)
-		state.fire_pixels = done and nil or pixels
+		show_fire(not done and pixels or nil)
 		if done then
 			state.sim = nil
 			return
@@ -377,7 +386,7 @@ local function on_press()
 		state.sim = seeded_sim()
 	end
 	local envelope = math.min(1, math.max(1, state.sim.tick + 1) / SIM_RAMP_TICKS)
-	state.fire_pixels = step_sim(state.sim, envelope)
+	show_fire(step_sim(state.sim, envelope))
 	state.timer = smelt.timer.after(SIM_DELAY_MS, tick_animation)
 end
 
@@ -391,7 +400,7 @@ end
 local function start_ignite()
 	state.held = false
 	state.sim = cold_sim()
-	state.fire_pixels = step_ignite(state.sim)
+	show_fire((step_ignite(state.sim)))
 	state.timer = smelt.timer.after(state.sim.delay_ms, tick_animation)
 end
 
@@ -432,13 +441,14 @@ local function open_splash()
 	if state.decoration then
 		return
 	end
-	-- A relayout keeps the paint, so a running animation carries on.
+	-- A relayout keeps the paint, so a running animation carries on. Closing
+	-- the decoration drops the paint's event handlers, so each opening adds them.
 	if not state.paint then
 		state.fire_pixels = nil
 		state.paint = smelt.paint.new(paint_logo, { name = "smelt.banner.splash.paint" })
-		state.paint:on("press", on_press)
-		state.paint:on("release", on_release)
 	end
+	state.paint:on("press", on_press)
+	state.paint:on("release", on_release)
 	local logo_w, logo_h = banner.logo_mark_size()
 	local subtitles, version_suffix = banner.collect_subtitles()
 	local version = smelt.build.display or ""
