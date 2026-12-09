@@ -17,7 +17,7 @@ smelt.tools.register({
   paths = function() return {} end,
   summary = function() return "schedule end-of-turn reload" end,
   execute = function()
-    if smelt.engine.reload_when_idle() then
+    if smelt.reload() then
       return "reload scheduled; config changes will apply when this turn completes"
     end
     return "reload already scheduled"

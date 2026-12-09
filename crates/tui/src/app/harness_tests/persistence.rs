@@ -1574,13 +1574,11 @@ fn lua_delete_returns_actionable_error_for_malicious_id() {
     app.set_lua_string_global("DELETE_TARGET", target.to_string_lossy())
         .unwrap();
 
-    let (ok, message): (bool, String) = app
-        .eval_lua(
-            "local ok, err = pcall(function() smelt.session.delete(DELETE_TARGET) end); return ok, tostring(err)",
-        )
+    let (deleted, message): (Option<bool>, String) = app
+        .eval_lua("return smelt.session.delete(DELETE_TARGET)")
         .unwrap();
 
-    assert!(!ok);
+    assert_eq!(deleted, None);
     assert!(message.contains("invalid session id"), "{message}");
     assert!(target.exists());
 }
@@ -1780,7 +1778,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
         .unwrap();
 
     resumed
-        .run_lua_result("smelt.session.delete(SOURCE_SESSION_ID)")
+        .run_lua_result("assert(smelt.session.delete(SOURCE_SESSION_ID))")
         .expect("delete source branch through the user-facing session API");
 
     assert!(
@@ -2267,7 +2265,7 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
         assert!(app.run_lua(
             r#"assert(smelt.session.checkpoint({
                 summary = "first checkpoint",
-                first_live_message_index = 2,
+                first_live_message_index = 3,
                 tokens_before = 100,
             }))"#,
         ));
@@ -2276,7 +2274,7 @@ fn successful_compactions_remain_after_canonical_transcript_rebuild() {
         assert!(app.run_lua(
             r#"assert(smelt.session.checkpoint({
                 summary = "second checkpoint",
-                first_live_message_index = 3,
+                first_live_message_index = 4,
                 tokens_before = 120,
             }))"#,
         ));
@@ -2408,7 +2406,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
         resumed.session_snapshot().display_context_tokens(),
         Some(100)
     );
-    assert!(resumed.run_lua("assert(smelt.session.context_tokens() == 100)"));
+    assert!(resumed.run_lua("assert(smelt.session.status().context.tokens == 100)"));
     let rewound_frame = resumed.render_to_frame().text();
     assert!(
         rewound_frame.contains("100 (10%)"),
@@ -3732,9 +3730,10 @@ fn sparse_resume_compaction_keeps_completed_marker_at_tail() {
     assert!(resumed.run_lua(&format!(
         r#"assert(smelt.session.checkpoint({{
             summary = {SUMMARY:?},
-            first_live_message_index = {RETAINED_HISTORY_INDEX},
+            first_live_message_index = {},
             tokens_before = 100,
-        }}))"#
+        }}))"#,
+        RETAINED_HISTORY_INDEX + 1,
     )));
 
     let marker_index = compacted_marker_index(&resumed).expect("live compacted marker");

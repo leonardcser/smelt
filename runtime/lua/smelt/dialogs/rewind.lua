@@ -10,10 +10,10 @@ smelt.cmd.register("rewind", function(args)
     local before = nil
     while guard:alive() do
       local busy = smelt.work.busy("loading rewind turns")
-      local ok, page = pcall(smelt.session.turns_page, before)
+      local page, err = smelt.session.turns(before)
       busy:remove()
       if not guard:alive() then return end
-      if not ok then smelt.notify.error(tostring(page)); return end
+      if not page then smelt.notify.error(err); return end
       local turns = page.turns
       if #turns == 0 then
         if not quiet then smelt.notify.error("nothing to rewind") end

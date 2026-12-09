@@ -324,7 +324,7 @@ impl HeadlessApp {
                 self.core.config.mode = mode.clone();
                 self.core
                     .signals
-                    .set_dyn("agent_mode", std::rc::Rc::new(mode.as_str().to_string()));
+                    .set_dyn("mode", std::rc::Rc::new(mode.as_str().to_string()));
                 true
             }
             EngineEvent::ToolFinished { invocation_id, .. }

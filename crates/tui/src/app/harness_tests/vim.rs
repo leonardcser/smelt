@@ -95,8 +95,8 @@ fn double_esc_can_rewind_after_cancelling_quota_pause() {
         assert!(app
             .eval_lua::<bool>(
                 r#"
-                local state = smelt.engine.continuation_state()
-                return state.paused and state.error_kind == "quota" and state.token == nil
+                local state = smelt.engine.state()
+                return state.paused and state.error_kind == "quota" and state.continuation_token == nil
             "#,
             )
             .unwrap());
@@ -157,7 +157,7 @@ fn escape_unqueues_before_cancelling_or_rewinding_quota_pause() {
                     assert!(app.run_lua("smelt.engine.cancel()"));
                 }
                 let token = app
-                    .eval_lua::<Option<u64>>("return smelt.engine.continuation_state().token")
+                    .eval_lua::<Option<u64>>("return smelt.engine.state().continuation_token")
                     .unwrap();
 
                 app.type_text("steering");
@@ -195,7 +195,7 @@ fn escape_unqueues_before_cancelling_or_rewinding_quota_pause() {
                     );
                 }
                 assert_eq!(
-                    app.eval_lua::<Option<u64>>("return smelt.engine.continuation_state().token")
+                    app.eval_lua::<Option<u64>>("return smelt.engine.state().continuation_token")
                         .unwrap(),
                     token
                 );

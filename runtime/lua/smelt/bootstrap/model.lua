@@ -1,16 +1,19 @@
 if smelt and smelt.model then
   local function prefs() return smelt.state.persistent("model_preferred") end
-  -- Read or update a named model preference. With only `name`, returns the
-  -- stored model key or `nil`. Passing a second argument stores that model key;
-  -- passing `nil` explicitly clears it. Preferences survive Lua reloads through
-  -- `smelt.state.persistent("model_preferred")`.
-  ---@type fun(name: string, ...: string?): string?
-  smelt.model.preferred = function(name, ...)
-    if select("#", ...) == 0 then
-      return prefs()[name]
-    end
-    local value = ...
-    prefs()[name] = value
-    return value
+
+  --- Return the model key stored for the named preference, such as `"title"`
+  --- or `"compact"`, or `nil` when none is set.
+  ---@see smelt.model.set_preferred
+  ---@type fun(name: string): string?
+  function smelt.model.preferred(name)
+    return prefs()[name]
+  end
+
+  --- Store `key` as the model for the named preference; `nil` clears it.
+  --- Bundled plugins such as title, compact and predict read their model
+  --- with `preferred(name)`. Preferences survive Lua reloads.
+  ---@type fun(name: string, key: string?)
+  function smelt.model.set_preferred(name, key)
+    prefs()[name] = key
   end
 end

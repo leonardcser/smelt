@@ -1,6 +1,6 @@
 -- The statusline: a strip bar at the bottom of the screen.
 --
--- The built-in sources, in display order (`slug`, `vim_mode`, `agent_mode`,
+-- The built-in sources, in display order (`slug`, `vim_mode`, `mode`,
 -- `tps`, `procs`, `agents`, `permission`, `keymap`, `vim_pending`,
 -- `cursor`), read engine state from signals plus
 -- `smelt.session.status()` for values that carry pending/stale markers.
@@ -69,10 +69,10 @@ define("vim_mode", { "vim_mode" }, function()
   }
 end)
 
-define("agent_mode", { "agent_mode", "session_epoch" }, function()
+define("mode", { "mode", "session_epoch" }, function()
   local status = smelt.session.status and smelt.session.status() or {}
   local mode = status.mode or {}
-  local mode_name = mode.name or signal("agent_mode")
+  local mode_name = mode.name or signal("mode")
   if not mode_name or mode_name == "" then return nil end
   local spec = smelt.mode.get(mode_name) or {}
   return {
@@ -166,7 +166,7 @@ end)
 
 --- The strip at the bottom of the screen, a `smelt.bar.Bar`. Built-in
 --- sources, in display order: `slug` (the managed worktree name, or else the
---- session slug), `vim_mode`, `agent_mode`, `tps`, `procs`, `agents`,
+--- session slug), `vim_mode`, `mode`, `tps`, `procs`, `agents`,
 --- `permission`, `keymap`, `vim_pending` and `cursor`. Items with `row = 2`
 --- or more make it taller.
 ---@tier ui_host

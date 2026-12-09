@@ -25,11 +25,9 @@ model.config = nil
 model.list = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
---- Read or update a named model preference. With only `name`, returns the
---- stored model key or `nil`. Passing a second argument stores that model key;
---- passing `nil` explicitly clears it. Preferences survive Lua reloads through
---- `smelt.state.persistent("model_preferred")`.
----@type fun(name: string, ...: string?): string?
+--- Return the model key stored for the named preference, such as `"title"`
+--- or `"compact"`, or `nil` when none is set.
+---@type fun(name: string): string?
 model.preferred = nil
 
 --- Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `"config override"`, `"models.dev"`, or `"none"`. Prices are USD per 1M tokens.
@@ -41,13 +39,20 @@ model.pricing = nil
 ---@type fun(name: string): nil
 model.set = nil
 
+--- Enable or disable accelerated inference for the current session. `smelt.session.status().fast` reports whether the model supports it and whether it is on.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(enabled: boolean): nil
+model.set_fast = nil
+
+--- Tier: Host - Available in every runtime, including headless mode.
+--- Store `key` as the model for the named preference; `nil` clears it.
+--- Bundled plugins such as title, compact and predict read their model
+--- with `preferred(name)`. Preferences survive Lua reloads.
+---@type fun(name: string, key: string?)
+model.set_preferred = nil
+
 --- Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.
 ---@type fun(): table
 model.status = nil
-
---- Tier: Host - Available in every runtime, including headless mode.
---- Return whether the active model supports the named input modality, for example `image` or `pdf`.
----@type fun(modality: string): boolean?
-model.supports_input = nil
 
 return model

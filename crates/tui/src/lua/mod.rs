@@ -1612,10 +1612,7 @@ mod tests {
                 "return smelt.transcript.watch_view(function() end)",
                 "smelt.transcript.watch_view",
             ),
-            (
-                "return smelt.session.artifact_dir()",
-                "smelt.session.artifact_dir",
-            ),
+            ("return smelt.session.info()", "smelt.session.info"),
             ("return smelt.buf.new()", "smelt.buf.new"),
             ("return smelt.quit()", "smelt.quit"),
         ] {
@@ -3618,7 +3615,7 @@ mod tests {
                       turn = false, busy = false, modal = false, focused = false, idle_ms = 0,
                       prompt = "", queued = {{}}, signals = {{}},
                     }}
-                    smelt.engine.has_active_turn = function() return _G.idle.turn end
+                    smelt.engine.state = function() return {{ turn_active = _G.idle.turn }} end
                     smelt.work = {{ is_busy = function() return _G.idle.busy end }}
                     smelt.prompt.is_modal = function() return _G.idle.modal end
                     smelt.prompt.text = function() return _G.idle.prompt end

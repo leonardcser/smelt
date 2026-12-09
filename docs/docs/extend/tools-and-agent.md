@@ -45,7 +45,7 @@ reads (for a `"read"` tool) or changes, so smelt can check them against the
 
 `execute` returns a string (success) or `{ content, is_error }`. It runs in a
 coroutine, so it can open a [dialog](ui.md#dialogs), call another tool with
-`smelt.tools.call("name", args, parent_call_id)`, or wait for another task. See
+`smelt.tools.call("name", args, { parent_call_id = ctx.call_id })`, or wait for another task. See
 [Tasks and I/O](async.md) for waiting and cancellation.
 
 The commands a call starts with `smelt.process` or `smelt.grep` run in the
@@ -54,8 +54,8 @@ call's [sandbox](../reference/permissions.md#the-sandbox), and
 `sandbox = false` to `smelt.process.run` for a trusted helper that must run
 unconfined.
 
-Set `override = true` to replace a built-in tool with the same name, and use
-`smelt.tools.unregister(name)` to remove yours. The tools under
+Set `override = true` to replace a built-in tool with the same name. Call
+`:remove()` on the `Reg` that `register` returns to remove yours. The tools under
 [`runtime/lua/smelt/tools/`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/tools)
 show the conventions for parameters, `summary`, `access`, `paths` and
 `preflight`.
@@ -104,16 +104,14 @@ The plugin adds `language_server_status`, `outline`, `find_symbol`,
 file and project root. Read-only tools are allowed by default. `rename_symbol` is
 allowed in Read, denied in Plan, asks in Write and is allowed in Yolo.
 
-## Provider middleware
+## Response hooks
 
 Observe or rewrite assembled assistant responses:
 
 ```lua
-smelt.provider.middleware({
-  on_response = function(message)
-    -- inspect, or return a replacement assistant message
-  end,
-})
+smelt.engine.on_response(function(message)
+  -- inspect, or return a replacement assistant message
+end)
 ```
 
 Hooks run in registration order; each sees the previous replacement. The final
@@ -122,4 +120,4 @@ tool calls makes it a terminal response. If it contains neither text nor calls,
 smelt retries up to the empty-response limit, then reports an error.
 
 To observe tokens without rewriting, subscribe to `stream_delta`. See the
-[provider reference](../reference/api/provider.md) for hook options.
+[engine reference](../reference/api/engine.md) for hook options.

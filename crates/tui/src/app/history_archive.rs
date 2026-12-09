@@ -251,7 +251,7 @@ mod tests {
                 "data:image/png;base64,dGVzdA==".into(),
             )],
         )));
-        assert!(app.run_lua(r#"assert(smelt.session.checkpoint({ summary = 'CHECKPOINT_CONTEXT ' .. string.rep('☃', 3000), first_live_message_index = 300 }))"#));
+        assert!(app.run_lua(r#"assert(smelt.session.checkpoint({ summary = 'CHECKPOINT_CONTEXT ' .. string.rep('☃', 3000), first_live_message_index = 301 }))"#));
         let source = app.session_snapshot().id;
         let original = app.session_history_range(0..app.session_message_count());
         let selected = app.core_probe().config.active_model().unwrap().key.clone();

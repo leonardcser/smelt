@@ -91,7 +91,6 @@ impl BootstrapChunk {
 pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/task.lua"),
     BootstrapChunk::host("bootstrap/tools.lua"),
-    BootstrapChunk::host("bootstrap/provider.lua"),
     BootstrapChunk::host("bootstrap/reg.lua"),
     BootstrapChunk::host("bootstrap/guard.lua"),
     BootstrapChunk::host("bootstrap/cli.lua"),
@@ -105,7 +104,6 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("keymaps.lua"),
     BootstrapChunk::ui("dialog.lua"),
     BootstrapChunk::ui("list.lua"),
-    BootstrapChunk::ui("session.lua"),
     BootstrapChunk::ui("widgets/picker.lua"),
     BootstrapChunk::host_with_tier("widgets/completer.lua", crate::lua::doc::Tier::UiHost),
     BootstrapChunk::ui("widgets/prompt_picker.lua"),
@@ -4319,12 +4317,12 @@ mod tests {
     fn embedded_bytecode_keeps_chunk_name_for_tracebacks() {
         let lua = Lua::new();
         let loader = lua
-            .load(embedded_bytecode("worktree.lua").unwrap())
+            .load(embedded_bytecode("progress.lua").unwrap())
             .into_function()
             .unwrap();
         assert_eq!(
             loader.info().short_src.as_deref(),
-            Some("[string \"smelt/worktree.lua\"]")
+            Some("[string \"smelt/progress.lua\"]")
         );
         assert!(loader.info().line_defined.is_some());
     }

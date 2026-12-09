@@ -1804,7 +1804,7 @@ fn signal_and_events_apis_reject_misuse() {
         rejects(function() smelt.signal.on("plugin:typo", function() end) end, "is not declared")
 
         rejects(function() smelt.events.on("plugin:level", function() end) end, "is a state signal")
-        rejects(function() smelt.events.emit("agent_mode", "plan") end, "is a state signal")
+        rejects(function() smelt.events.emit("mode", "plan") end, "is a state signal")
         rejects(function() smelt.events.emit("turn_start", {}) end, "is a built-in event")
         rejects(function() smelt.events.emit("ready", { kind = "launch" }) end, "is a built-in event")
 
@@ -10028,4 +10028,49 @@ fn record_window_keeps_large_blocks_within_its_byte_budget() {
         "G did not show the last block"
     );
     assert_within_budget(&app, "bottom");
+}
+
+#[test]
+fn export_copies_every_message_of_a_resumed_long_session() {
+    const TURNS: usize = 150;
+    let mut app = TestApp::builder().build();
+    let mut session = app.new_session();
+    for i in 0..TURNS {
+        session
+            .history
+            .push(protocol::HistoryItem::user(protocol::Content::text(
+                format!("question {i}"),
+            )));
+        session.history.push(protocol::HistoryItem::assistant(
+            protocol::AssistantStep::terminal(
+                Some(protocol::Content::text(format!("answer {i}"))),
+                None,
+                Vec::new(),
+            ),
+        ));
+    }
+    let id = session.id.clone();
+    app.load_session(session);
+    app.save_session_and_flush();
+    assert!(app.load_session_by_id(&id));
+
+    assert!(app.run_lua("smelt.clipboard.write = function(text) _G.exported = text end"));
+    assert!(app.run_lua(r#"smelt.cmd.run("export")"#));
+    app.wait_for_lua_dialog();
+    app.press(KeyCode::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let exported = loop {
+        if let Some(text) = app
+            .eval_lua::<Option<String>>("return _G.exported")
+            .unwrap()
+        {
+            break text;
+        }
+        app.advance_lua(deadline, "export");
+    };
+
+    assert_eq!(exported.matches("## User\n").count(), TURNS);
+    assert_eq!(exported.matches("## Assistant\n").count(), TURNS);
+    assert!(exported.contains("question 0\n"));
+    assert!(exported.contains(&format!("answer {}\n", TURNS - 1)));
 }

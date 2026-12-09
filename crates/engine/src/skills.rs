@@ -180,12 +180,6 @@ impl SkillLoader {
         }
     }
 
-    pub fn names(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.skills.keys().cloned().collect();
-        out.sort();
-        out
-    }
-
     pub fn info(&self) -> Vec<SkillInfo> {
         let mut out: Vec<SkillInfo> = self
             .skills
@@ -704,12 +698,6 @@ mod tests {
         let l = loader_with(vec![]);
         let err = l.content("missing").unwrap_err();
         assert!(err.contains("none"));
-    }
-
-    #[test]
-    fn names_returns_sorted_skill_names() {
-        let l = loader_with(vec![("z", "", ""), ("a", "", ""), ("m", "", "")]);
-        assert_eq!(l.names(), vec!["a", "m", "z"]);
     }
 
     #[test]

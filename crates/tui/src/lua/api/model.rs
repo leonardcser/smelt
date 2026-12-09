@@ -118,20 +118,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
 
     host.fn_(
-        "supports_input",
-        "Return whether the active model supports the named input modality, for example `image` or `pdf`.",
-        &["modality"],
-        |_, modality: String| -> LuaResult<Option<bool>> {
-            let want = modality.to_ascii_lowercase();
-            Ok(
-                smelt_core::host::try_with_core(|core| core.config.active_model().cloned())
-                    .flatten()
-                    .map(|active| has_modality(&active.input_modalities(), &want)),
-            )
-        },
-    )?;
-
-    host.fn_(
         "capabilities",
         "Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.",
         &[],
@@ -304,6 +290,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             context_window.set("observed_revision", probe.observed_revision)?;
             out.set("context_window", context_window)?;
             Ok(out)
+        },
+    )?;
+    m.live_only_fn(
+        "set_fast",
+        "Enable or disable accelerated inference for the current session. `smelt.session.status().fast` reports whether the model supports it and whether it is on.",
+        &["enabled"],
+        |_, enabled: bool| -> LuaResult<()> {
+            crate::lua::with_session_host(|host| host.set_fast_mode(enabled));
+            Ok(())
         },
     )?;
     m.live_only_fn(

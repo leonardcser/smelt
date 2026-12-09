@@ -1,6 +1,6 @@
 ---
 title: "smelt.tools: Lua API reference"
-description: "Register, unregister, and resolve plugin tools for the engine. Lua API reference for smelt.tools in smelt, the Lua-scriptable terminal coding agent."
+description: "Register, patch, call, and list plugin tools for the engine. Lua API reference for smelt.tools in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.tools`
@@ -9,16 +9,17 @@ description: "Register, unregister, and resolve plugin tools for the engine. Lua
 
 **Availability:** Everywhere, including headless mode.
 
-Register, unregister, and resolve plugin tools for the engine.
+Register, patch, call, and list plugin tools for the engine.
 
 ## `smelt.tools.call`
 
 ```lua
-fun(name: string, args: table?, parent_call_id: string?): { content: string, is_error: boolean?, metadata: table? }
+fun(name: string, args: table?, opts?: { parent_call_id: string? }): { content: string, is_error: boolean?, metadata: table? }
 ```
 
-Call another tool from within `execute`. Pass `parent_call_id` so streamed
-output groups under the parent invocation. Returns `{ content, is_error, metadata? }`.
+Call another tool from within `execute`. Pass `opts.parent_call_id` so
+streamed output groups under the parent invocation. Returns
+`{ content, is_error, metadata? }`.
 
 ## `smelt.tools.default_summary`
 
@@ -65,12 +66,4 @@ fun(def: smelt.tools.ToolDef): smelt.Reg
 Types: [`smelt.tools.ToolDef`](types.md#smelttoolstooldef), [`smelt.Reg`](types.md#smeltreg)
 
 Register a plugin tool. See [`smelt.tools.ToolDef`](types.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Returns a `Reg` whose `:remove()` unregisters the tool.
-
-## `smelt.tools.unregister`
-
-```lua
-fun(name: string): boolean
-```
-
-Unregister a previously-registered tool by `name`. Returns `true` if a tool was removed, `false` otherwise.
 

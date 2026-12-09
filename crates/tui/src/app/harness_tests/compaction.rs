@@ -164,16 +164,14 @@ fn cache_sensitive_history() -> Vec<protocol::HistoryItem> {
 }
 
 #[test]
-fn identity_provider_middleware_preserves_model_message() {
+fn identity_response_hook_preserves_model_message() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
     assert!(app.run_lua(
         r#"
-        smelt.provider.middleware({
-            on_response = function(message)
-                return message
-            end,
-        })
+        smelt.engine.on_response(function(message)
+            return message
+        end)
         "#,
     ));
     let original = protocol::history_to_messages(&cache_sensitive_history())
@@ -187,7 +185,7 @@ fn identity_provider_middleware_preserves_model_message() {
         reply: tx,
     });
 
-    assert_eq!(rx.try_recv().expect("middleware reply"), Some(original));
+    assert_eq!(rx.try_recv().expect("response hook reply"), Some(original));
 }
 
 #[test]
@@ -199,11 +197,15 @@ fn compaction_preserves_full_model_message_prefix() {
             app.session_append_history(item);
         }
         assert!(app.run_lua(
-            r#"
-            local transcript = smelt.session.messages.list({ roles = { "user" } })
-            assert(transcript[1].content == "inspect this image")
-            "#,
+            r#"smelt.spawn(function()
+                _G.first_user = smelt.session.messages({ roles = { "user" } })[1].content
+            end)"#,
         ));
+        app.drive_lua_tasks();
+        assert_eq!(
+            app.eval_lua::<String>("return _G.first_user").unwrap(),
+            "inspect this image"
+        );
         if trigger != "manual" {
             app.start_turn(42);
         }
@@ -330,7 +332,6 @@ fn compact_command_shows_preview_before_first_delta() {
     ));
     assert!(app.run_lua(
         r#"
-        assert(smelt.session.context_tokens() == nil)
         local context = smelt.session.status().context
         assert(context.state == "recalculating")
         assert(context.tokens == 500)
@@ -801,7 +802,8 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     app.set_terminal_size(80, 24);
     assert!(app.run_bundled_lua(
         r#"
-        smelt.engine.ask_inherited({
+        smelt.engine.ask({
+            inherit = true,
             messages = { { role = "user", content = "summarize" } },
             on_delta = function(delta)
                 __smelt_internal.transcript._set_compaction_preview(delta)
@@ -966,7 +968,8 @@ fn engine_ask_delta_callbacks_can_update_compaction_preview_from_dispatch() {
     let mut app = TestApp::builder().build();
     assert!(app.run_bundled_lua(
         r#"
-        smelt.engine.ask_inherited({
+        smelt.engine.ask({
+            inherit = true,
             messages = { { role = "user", content = "summarize" } },
             on_delta = function(delta)
                 __smelt_internal.transcript._set_compaction_preview(delta)
@@ -1812,11 +1815,11 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
                 end
                 smelt.engine.on_prepare_request(pending)
                 smelt.engine.on_context_limit(pending)
-                smelt.provider.middleware({ on_response = function(message)
+                smelt.engine.on_response(function(message)
                     _G.hook_calls = _G.hook_calls + 1
                     __smelt_internal.transcript._set_compaction_preview("STALE_PREVIEW")
                     return message
-                end })
+                end)
             "#
             ));
             let (reply, mut response) = tokio::sync::oneshot::channel();

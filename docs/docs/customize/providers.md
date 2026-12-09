@@ -146,9 +146,9 @@ listed, Codex uses the main model. `compact` and `btw` always default to the
 main model, since they send the whole conversation.
 
 ```lua
-smelt.model.preferred("title", "openai/gpt-5-mini")
-smelt.model.preferred("compact", "anthropic/claude-haiku-4-5")
-smelt.model.preferred("predict", "openai/gpt-5-mini")
+smelt.model.set_preferred("title", "openai/gpt-5-mini")
+smelt.model.set_preferred("compact", "anthropic/claude-haiku-4-5")
+smelt.model.set_preferred("predict", "openai/gpt-5-mini")
 ```
 
 The model must belong to a registered provider and is resolved like `/model`.

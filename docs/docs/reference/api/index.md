@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 87 namespace(s), 460 function(s), 126 class(es), 17 alias(es).
+**Coverage:** 85 namespace(s), 438 function(s), 126 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -37,7 +37,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 - [`smelt.agent`](agent.md): Agent-facing prompt customization for Lua plugins.
 - [`smelt.auth`](auth.md): Authenticated provider helpers.
-- [`smelt.engine`](engine.md) (some UI only): LLM engine control - cancel, ask, inherited ask, submit commands, and request tool approval.
+- [`smelt.engine`](engine.md) (some UI only): LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks.
 - [`smelt.history`](history.md) (UI only): Prompt history entries and search.
 - [`smelt.lsp`](lsp.md): Generic stdio Language Server Protocol client. Advanced.
 - [`smelt.mcp`](mcp.md): Config-time MCP server registration.
@@ -45,17 +45,15 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.mode`](mode.md) (some UI only): Agent modes.
 - [`smelt.model`](model.md) (some UI only): Model selector.
 - [`smelt.permissions`](permissions.md): Decide which agent tool calls run, ask, or are denied.
-- [`smelt.provider`](provider.md): List built-in model providers and register custom ones.
+- [`smelt.provider`](provider.md): Register custom model providers and list the registered ones.
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
-- [`smelt.session`](session.md) (UI only): Current session metadata, turn list, message snapshots, rewind, and persisted session management. 8 advanced function(s).
-- [`smelt.session.messages`](session_messages.md) (UI only): Session messages.
-- [`smelt.session.slug`](session_slug.md) (UI only): Session slug.
-- [`smelt.session.title`](session_title.md) (UI only): Session title.
+- [`smelt.session`](session.md) (UI only): Current session metadata, message reads, turns, rewind, and saved session management. 5 advanced function(s).
 - [`smelt.skills`](skills.md): List and load skill content from the SkillLoader populated at startup.
 - [`smelt.tips`](tips.md) (UI only): Discovery tips shown in the prompt bar and banner.
-- [`smelt.tools`](tools.md): Register, unregister, and resolve plugin tools for the engine.
+- [`smelt.tools`](tools.md): Register, patch, call, and list plugin tools for the engine.
 - [`smelt.trust`](trust.md): Query and mutate the per-project content trust store.
+- [`smelt.worktree`](worktree.md) (UI only): Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.
 
 ## User interface
 

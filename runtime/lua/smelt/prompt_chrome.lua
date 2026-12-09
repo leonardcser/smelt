@@ -516,9 +516,6 @@ define("tokens", { "tokens_used", "session_epoch", "model", "work_state" }, func
   if not smelt.settings.show_tokens then return nil end
   local context = session_status().context or {}
   local ctx = context.tokens
-  if ctx == nil then
-    ctx = smelt.session.context_tokens()
-  end
   if not ctx then return nil end
   local window = context.window
   local stale_mark = context.marker or ""

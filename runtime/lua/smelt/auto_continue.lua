@@ -63,7 +63,7 @@ local function now_ms()
 end
 
 local function recoverable_pause(state)
-  return state.paused and state.token
+  return state.paused and state.continuation_token
     and (state.error_kind == "quota" or state.error_kind == "rate_limited")
 end
 
@@ -78,7 +78,7 @@ local function can_continue(state)
 end
 
 local function current(schedule, state)
-  return schedule and schedule.session == smelt.session.id() and schedule.token == state.token
+  return schedule and schedule.session == smelt.session.id() and schedule.token == state.continuation_token
 end
 
 -- A paused turn resumes when the provider's reset time passes. Without a
@@ -100,7 +100,7 @@ local function quota_schedule(state)
     reset_at_ms = nil
   end
   retry.reset_at_ms = reset_at_ms
-  retry.token = state.token
+  retry.token = state.continuation_token
   retry.kind = state.error_kind or "other"
   retry.awaiting_result = false
   retry.at_ms = math.max(now + AUTO_DELAY_MS, reset_at_ms or now + retry.delay_ms)
@@ -117,7 +117,7 @@ local function stop_poll()
 end
 
 local function publish_status()
-  local state = smelt.engine.continuation_state()
+  local state = smelt.engine.state()
   local scheduled_token
   if current(pending, state) and can_continue(state) then
     scheduled_token = pending.token
@@ -161,14 +161,15 @@ local function clear_pending()
 end
 
 function M.continue(continuation_token)
-  local state = smelt.engine.continuation_state()
+  local state = smelt.engine.state()
   if state.paused then
     if not can_continue(state) then return false end
     local retry = retry_state.recovery
     local tracked = continuation_token ~= nil and current(retry, state)
     -- Marked before the resume so the status never falls back to idle.
     if tracked then retry.awaiting_result, retry.output_seen = true, nil end
-    local started = continuation_token ~= nil and smelt.engine.resume_paused(continuation_token)
+    local started = continuation_token ~= nil
+      and __smelt_internal.engine.__resume_paused(continuation_token)
     if tracked then
       if started then
         retry.last_attempt_at_ms = now_ms()
@@ -186,13 +187,12 @@ function M.continue(continuation_token)
   end
   local request = auto_continue_request()
   if not request then return false end
-  if continuation_token then
-    return smelt.engine.submit_command_continuation(
-      request.name, request.body, nil, request.display, continuation_token
-    ) ~= false
-  end
-  smelt.engine.submit_command(request.name, request.body, nil, request.display)
-  return true
+  return smelt.engine.submit_command({
+    name = request.name,
+    body = request.body,
+    display = request.display,
+    continuation_token = continuation_token,
+  })
 end
 
 local function arm(delay)
@@ -201,7 +201,7 @@ local function arm(delay)
   timer = smelt.timer.after(math.max(1, math.floor(delay)), function()
     if pending ~= scheduled then return end
     timer = nil
-    local state = smelt.engine.continuation_state()
+    local state = smelt.engine.state()
     if not current(scheduled, state) or not can_continue(state) then
       clear_pending()
     elseif idle.busy_reason() or (not state.paused and #smelt.prompt.queued() > 0) then
@@ -211,7 +211,7 @@ local function arm(delay)
       arm(scheduled.at_ms - now_ms())
     elseif M.continue(scheduled.token) then
       clear_pending()
-    elseif current(scheduled, smelt.engine.continuation_state()) then
+    elseif current(scheduled, smelt.engine.state()) then
       arm(250)
     else
       clear_pending()
@@ -270,22 +270,22 @@ local function arm_poll(scheduled)
 end
 
 function M.refresh()
-  local state = smelt.engine.continuation_state()
+  local state = smelt.engine.state()
   local retry = retry_state.recovery
   local recovery
   if recoverable_pause(state) then
     recovery = quota_schedule(state)
   elseif not (retry and retry.session == smelt.session.id()
-    and retry.awaiting_result and smelt.engine.has_active_turn()) then
+    and retry.awaiting_result and state.turn_active) then
     retry_state.recovery = nil
   end
-  if not state.token or not can_continue(state) or (state.paused and not recovery) then
+  if not state.continuation_token or not can_continue(state) or (state.paused and not recovery) then
     clear_pending()
   else
     if not current(pending, state) then
       clear_pending()
       pending = recovery or {
-        token = state.token,
+        token = state.continuation_token,
         session = smelt.session.id(),
         at_ms = now_ms() + AUTO_DELAY_MS,
       }
@@ -303,16 +303,16 @@ function M.set_provider(fn)
   provider = fn
 end
 
--- `fn(state)` says whether the turn `smelt.engine.continuation_state()` reports
+-- `fn(state)` says whether the turn `smelt.engine.state()` reports
 -- as paused by a quota or rate limit may resume.
 function M.set_resume_policy(fn)
   resume_policy = fn
 end
 
 function M.schedule(continuation_token)
-  local state = smelt.engine.continuation_state()
-  if continuation_token and continuation_token ~= state.token then return end
-  if state.token or state.paused then
+  local state = smelt.engine.state()
+  if continuation_token and continuation_token ~= state.continuation_token then return end
+  if state.continuation_token or state.paused then
     M.refresh()
   elseif auto_continue_request() then
     clear_pending()
@@ -322,7 +322,7 @@ function M.schedule(continuation_token)
 end
 
 function M.schedule_quota(ev)
-  if ev and ev.continuation_token == smelt.engine.continuation_state().token then
+  if ev and ev.continuation_token == smelt.engine.state().continuation_token then
     M.refresh()
   end
 end

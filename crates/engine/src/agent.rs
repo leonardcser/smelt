@@ -966,7 +966,7 @@ struct Turn<'a> {
     dispatcher: &'a dyn ToolDispatcher,
     cmd_rx: &'a mut mpsc::UnboundedReceiver<UiCommand>,
     event_tx: &'a crate::EngineEventSender,
-    /// Host-callback sender for provider middleware and request preparation.
+    /// Host-callback sender for response hooks and request preparation.
     host_tx: &'a crate::HostCallSender,
     config: &'a mut EngineConfig,
     http_client: &'a reqwest::Client,
@@ -1095,7 +1095,7 @@ impl<'a> Turn<'a> {
         }
     }
 
-    /// Run `smelt.provider.middleware{on_response=...}` hooks against
+    /// Run `smelt.engine.on_response` hooks against
     /// the assembled assistant `Message`. Steering stays deferred until the
     /// caller commits the response, just like input received during the provider call.
     async fn apply_response_hooks(&mut self, message: Message) -> (Message, Vec<UiCommand>) {

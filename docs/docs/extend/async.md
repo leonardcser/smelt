@@ -91,6 +91,7 @@ count that time.
 ```lua
 local answer = smelt.task.external(function(id)
   smelt.engine.ask({
+    system = "Reply with a short file name.",
     question = "Name this file",
     on_response = function(response) smelt.task.resume(id, response) end,
   })

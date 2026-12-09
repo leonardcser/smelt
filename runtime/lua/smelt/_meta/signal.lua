@@ -16,7 +16,7 @@ signal.get = nil
 ---@type fun(name: smelt.signal.Name, initial: any): nil
 signal.new = nil
 
---- Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ "model", "agent_mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
+--- Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ "model", "mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
 ---@type fun(name: smelt.signal.Name|smelt.signal.Name[], handler: fun(arg1: any, arg2: any, arg3: string)): smelt.Reg
 signal.on = nil
 

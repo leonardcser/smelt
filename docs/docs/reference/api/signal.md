@@ -39,7 +39,7 @@ fun(name: smelt.signal.Name|smelt.signal.Name[], handler: fun(arg1: any, arg2: a
 
 Types: [`smelt.signal.Name`](types.md#smeltsignalname), [`smelt.Reg`](types.md#smeltreg)
 
-Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ "model", "agent_mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
+Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ "model", "mode" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.
 
 ## `smelt.signal.set`
 

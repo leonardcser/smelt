@@ -42,7 +42,7 @@ end)
 local function predict()
   local guard = smelt.guard({ "session", "history", "input" }):latest("predict")
   local history = smelt.session.conversation({ limit = 16 })
-  if not guard:alive() then return end
+  if not history or not guard:alive() then return end
 
   local user_msgs = {}
   local last_assistant = nil

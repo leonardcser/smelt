@@ -98,7 +98,7 @@ local function precompute_hay(items)
   end
 end
 
-local provider = smelt.provider
+local provider = require("smelt.widgets.provider_rows")
 
 local function result_rows(result, show_message)
   local normalized = provider.normalize(result, { show_message = show_message })
@@ -298,7 +298,7 @@ local function open_for(spec, anchor)
 end
 
 local function apply_provider_result(cur, view, result, next_query_key, old_key)
-  if __smelt_internal.provider.should_keep_stale_rows(result, view, cur.view) then
+  if provider.should_keep_stale_rows(result, view, cur.view) then
     cur.result = result
     ensure_poll(cur)
     return
@@ -314,7 +314,7 @@ local function apply_provider_result(cur, view, result, next_query_key, old_key)
   end
   ensure_poll(cur)
 
-  cur.selected = __smelt_internal.provider.select_row(cur.view, old_key, preserve)
+  cur.selected = provider.select_row(cur.view, old_key, preserve)
   cur.picker:items(prepare_picker_items(cur.view, cur.spec), cur.selected - 1)
   fire_on_select()
 end
@@ -340,7 +340,7 @@ local function refilter_body()
     local preserve = next_query_key == cur.query_key
     cur.view = rank_items(cur.items, query)
     cur.query_key = next_query_key
-    cur.selected = __smelt_internal.provider.select_row(cur.view, old_key, preserve)
+    cur.selected = provider.select_row(cur.view, old_key, preserve)
     cur.picker:items(prepare_picker_items(cur.view, cur.spec), cur.selected - 1)
     fire_on_select()
   end

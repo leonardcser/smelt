@@ -94,6 +94,11 @@ impl HeadlessCompaction {
         host.set(
             "checkpoint",
             lua.create_function(move |_, spec: Table| {
+                // Like `smelt.session.checkpoint`, the index is 1-based.
+                let first_live_message_index = spec
+                    .get::<usize>("first_live_message_index")?
+                    .checked_sub(1)
+                    .ok_or_else(|| mlua::Error::external("first_live_message_index is 1-based"))?;
                 let mut state = s.borrow_mut();
                 let before = crate::session::estimate_message_tokens(
                     &protocol::history_to_messages(&state.session.model_history()),
@@ -101,7 +106,7 @@ impl HeadlessCompaction {
                 let installed = state.session.install_context_checkpoint(
                     spec.get("kind")?,
                     spec.get("summary")?,
-                    spec.get("first_live_message_index")?,
+                    first_live_message_index,
                     spec.get("tokens_before")?,
                 );
                 if installed {

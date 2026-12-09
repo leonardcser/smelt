@@ -2,7 +2,6 @@
 -- enters a smelt-managed worktree and switches the session into it.
 
 local label_value = smelt.label_value
-local worktree = require("smelt.worktree")
 
 smelt.keymap.scope("worktree.status", {
   desc = "/worktree viewer",
@@ -31,7 +30,7 @@ local function notify_entered(info)
 end
 
 local function enter(spec)
-  local info, err = worktree.enter(spec)
+  local info, err = smelt.worktree.enter(spec)
   if not info then
     smelt.notify.error(err)
     return
@@ -96,15 +95,78 @@ local function show_status()
   })
 end
 
-local function picker_items()
-  local ok, worktrees = pcall(smelt.session.worktrees)
-  local list_error
-  if not ok then
-    list_error = tostring(worktrees)
-    worktrees = nil
+local function picker_rows(opts)
+  opts = opts or {}
+  local rows = {}
+  local cwd = opts.cwd or ""
+  local worktrees = opts.worktrees
+  local current_worktree
+
+  for _, wt in ipairs(worktrees or {}) do
+    if wt.current then
+      current_worktree = wt
+      break
+    end
   end
 
-  return worktree.picker_items({
+  rows[#rows + 1] = {
+    label = "create new...",
+    description = "type a name, then press enter",
+    search_terms = "new create worktree",
+    action = "create",
+  }
+
+  if current_worktree then
+    local name = current_worktree.name or current_worktree.branch or "current"
+    rows[#rows + 1] = {
+      label = name .. "*",
+      description = current_worktree.path or cwd,
+      search_terms = table.concat({ "current", current_worktree.name or "", current_worktree.branch or "", current_worktree.path or "" }, " "),
+      action = "status",
+      prefix_style = { fg = opts.accent },
+      label_style = { fg = opts.accent },
+    }
+  else
+    rows[#rows + 1] = {
+      label = "current",
+      description = cwd,
+      search_terms = "current " .. cwd,
+      action = "status",
+    }
+  end
+
+  if not worktrees then
+    rows[#rows + 1] = {
+      label = "could not list worktrees",
+      description = opts.list_error,
+      _synthetic = true,
+    }
+    return rows
+  end
+
+  for _, wt in ipairs(worktrees) do
+    if not wt.current then
+      local label = wt.name or wt.branch or wt.path
+      local parts = {}
+      if wt.branch and wt.branch ~= "" and wt.branch ~= label then parts[#parts + 1] = wt.branch end
+      if wt.path and wt.path ~= "" then parts[#parts + 1] = wt.path end
+      rows[#rows + 1] = {
+        label = label,
+        description = table.concat(parts, "  "),
+        search_terms = table.concat({ wt.name or "", wt.branch or "", wt.path or "" }, " "),
+        action = "switch",
+        name = wt.name,
+        path = wt.path,
+      }
+    end
+  end
+
+  return rows
+end
+
+local function picker_items()
+  local worktrees, list_error = smelt.worktree.list()
+  return picker_rows({
     cwd = smelt.os.cwd(),
     worktrees = worktrees,
     list_error = list_error,
@@ -113,9 +175,9 @@ local function picker_items()
 end
 
 local function switch_to(path)
-  local ok, err = pcall(smelt.session.switch_cwd, path)
-  if not ok then
-    smelt.notify.error(tostring(err))
+  local switched, err = smelt.session.switch_cwd(path)
+  if not switched then
+    smelt.notify.error(err)
     return
   end
   smelt.notify.info("entered worktree " .. path)

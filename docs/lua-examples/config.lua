@@ -177,8 +177,8 @@ smelt.settings.transcript = {
 -- Defaults are nil: title, predict and web_fetch use a cheaper provider model
 -- when one is known; compact and btw use the active model.
 -- Names used by bundled plugins: title, compact, predict, btw, web_fetch.
--- smelt.model.preferred("title", "openai/gpt-5-mini")
--- smelt.model.preferred("compact", "anthropic/claude-haiku-4-5")
+-- smelt.model.set_preferred("title", "openai/gpt-5-mini")
+-- smelt.model.set_preferred("compact", "anthropic/claude-haiku-4-5")
 
 -- MCP servers
 -- No MCP servers are registered by default. Uncomment to add one.

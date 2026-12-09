@@ -51,6 +51,7 @@ local function filter_items(items, query, rank, keys)
 end
 
 local picker_rows = require("smelt.widgets.picker_rows")
+local provider_rows = require("smelt.widgets.provider_rows")
 
 local function synthetic(item)
   return type(item) == "table" and item._synthetic
@@ -107,7 +108,7 @@ function __smelt_internal.picker.open_prompt(opts)
   local provider_state = nil
 
   local function read_provider(show_message)
-    local normalized = smelt.provider.normalize(provider_fn(query, limit), {
+    local normalized = provider_rows.normalize(provider_fn(query, limit), {
       show_message = show_message,
       loading_message = opts.loading_message or "searching…",
     })
@@ -176,13 +177,13 @@ function __smelt_internal.picker.open_prompt(opts)
   end
 
   local function apply_provider_result(rows, normalized, reset_to_top)
-    if __smelt_internal.provider.should_keep_stale_rows(normalized, rows, current) then
+    if provider_rows.should_keep_stale_rows(normalized, rows, current) then
       provider_state = normalized
       ensure_provider_poll()
       return
     end
 
-    local old_key = (not reset_to_top) and smelt.provider.item_key(current[selected]) or nil
+    local old_key = (not reset_to_top) and provider_rows.item_key(current[selected]) or nil
     original = rows or {}
     current, indices = original, nil
     provider_state = normalized
@@ -191,7 +192,7 @@ function __smelt_internal.picker.open_prompt(opts)
       selected = 1
     else
       local fallback = reset_to_top and 1 or math.min(selected, #current)
-      selected = __smelt_internal.provider.select_row(current, old_key, not reset_to_top, fallback)
+      selected = provider_rows.select_row(current, old_key, not reset_to_top, fallback)
     end
 
     picker:items(picker_rows(current, opts), selected - 1)
@@ -237,12 +238,12 @@ function __smelt_internal.picker.open_prompt(opts)
       return
     end
 
-    local old_key = smelt.provider.item_key(current[selected])
+    local old_key = provider_rows.item_key(current[selected])
     original = resolve_items(opts.items) or {}
     keys = not rank and search_keys(original) or nil
     query = smelt.prompt.text() or ""
     current, indices = filter_items(original, query, rank, keys)
-    selected = __smelt_internal.provider.select_row(current, old_key, true, math.max(1, math.min(selected, #current)))
+    selected = provider_rows.select_row(current, old_key, true, math.max(1, math.min(selected, #current)))
     picker:items(picker_rows(current, opts), selected - 1)
     fire_on_select()
   end

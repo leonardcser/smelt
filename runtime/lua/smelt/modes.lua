@@ -98,7 +98,7 @@ Your turn should only end with ask_user_question for clarification or present_pl
 smelt.mode.cycle = function()
   local list = smelt.mode.cycle_list()
   if not list or #list == 0 then return end
-  local nxt = next_in_cycle(list, smelt.signal.get("agent_mode"))
+  local nxt = next_in_cycle(list, smelt.signal.get("mode"))
   if nxt then smelt.mode.set(nxt) end
 end
 

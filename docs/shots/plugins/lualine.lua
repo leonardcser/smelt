@@ -32,7 +32,7 @@ smelt.statusline:clear()
 smelt.statusline:add("line", function()
   local items = {}
   local cwd = smelt.path.basename(smelt.os.cwd())
-  text(items, " " .. (smelt.signal.get("agent_mode") or "") .. " ", A, DARK, true)
+  text(items, " " .. (smelt.signal.get("mode") or "") .. " ", A, DARK, true)
   text(items, "", B, A)
   text(items, "  " .. cwd .. " ", B, FG)
   text(items, "", C, B)

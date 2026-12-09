@@ -521,8 +521,8 @@ fn default_config_lua() -> String {
     );
     lua.push_str("-- when one is known; compact and btw use the active model.\n");
     lua.push_str("-- Names used by bundled plugins: title, compact, predict, btw, web_fetch.\n");
-    lua.push_str("-- smelt.model.preferred(\"title\", \"openai/gpt-5-mini\")\n");
-    lua.push_str("-- smelt.model.preferred(\"compact\", \"anthropic/claude-haiku-4-5\")\n\n");
+    lua.push_str("-- smelt.model.set_preferred(\"title\", \"openai/gpt-5-mini\")\n");
+    lua.push_str("-- smelt.model.set_preferred(\"compact\", \"anthropic/claude-haiku-4-5\")\n\n");
 
     lua.push_str("-- MCP servers\n");
     lua.push_str("-- No MCP servers are registered by default. Uncomment to add one.\n");

@@ -7,7 +7,7 @@ pub struct ManagedUsageRow {
     pub label: String,
     pub used: i64,
     pub limit: i64,
-    #[serde(rename = "resetAt", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_at: Option<i64>,
 }
 
@@ -19,7 +19,7 @@ pub struct ManagedUsageReport {
     pub plan: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credits: Option<String>,
-    #[serde(rename = "resetCredits", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<UsageResetCredits>,
 }
 

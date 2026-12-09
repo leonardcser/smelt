@@ -1,5 +1,7 @@
 -- /files and /search: find workspace or Git-tracked files by name, or search
 -- their contents, with a source preview beside the results.
+local provider_rows = require("smelt.widgets.provider_rows")
+
 local active = false
 local FILE_LIMIT = 500
 
@@ -232,7 +234,7 @@ local function open_files(opts)
       ui.fail(result.message or "cannot search files")
       return
     end
-    if __smelt_internal.provider.should_keep_stale_rows(result, result.items, list:visible()) then return end
+    if provider_rows.should_keep_stale_rows(result, result.items, list:visible()) then return end
     result_root = result.root or cwd
     ui.count(string.format("%d / %d", result.total_matched, result.total_files))
     show(result.items, reset or displayed_query ~= query)

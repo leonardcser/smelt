@@ -2762,7 +2762,7 @@ fn diff_closing_and_reload_release_native_documents() {
             .unwrap(),
     );
     let scratch = app.ui_probe().win(preview(&app)).unwrap().buf;
-    app.exec_lua_entry("smelt.engine.reload()").unwrap();
+    app.exec_lua_entry("smelt.reload()").unwrap();
     app.wait_for_workspace();
     assert!(diff_closed(&app));
     assert!(source.upgrade().is_none(), "reloaded document retained");

@@ -9,7 +9,7 @@ description: "Opt out of bundled `smelt.<dotted>` modules. Lua API reference for
 
 **Availability:** Everywhere, including headless mode.
 
-Opt out of bundled `smelt.<dotted>` modules. Call from `early.lua` to prevent the module from auto-loading; calls made later mark the module as disabled but its body has already run. For runtime removal of an already-loaded tool, call `smelt.tools.unregister` directly; for commands, hold the `Reg` returned by `smelt.cmd.register` and call `:remove()`.
+Opt out of bundled `smelt.<dotted>` modules. Call from `early.lua` to prevent the module from auto-loading; calls made later mark the module as disabled but its body has already run. For runtime removal, hold the `Reg` returned by `smelt.tools.register` or `smelt.cmd.register` and call `:remove()`.
 
 ## `smelt.builtins.disable`
 

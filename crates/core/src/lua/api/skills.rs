@@ -17,7 +17,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let content_skills = Arc::clone(shared);
     m.fn_(
         "content",
-        "Load the skill named `name` and return `(content, nil)` on success or `(nil, err_string)` if the skill is missing or failed to load.",
+        "Load the skill named `name`. Returns its content, or `nil, err` when the skill is missing or failed to load.",
         &["name"],
         move |_, name: String| -> LuaResult<(Option<String>, Option<String>)> {
             let resolved = skill_loader(&content_skills).map(|loader| loader.content(&name));
@@ -32,27 +32,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let list_skills = Arc::clone(shared);
     m.fn_(
         "list",
-        "Return the names of every skill discovered by the loader as a Lua array. Empty when no skills are loaded.",
+        "Return every discovered skill as `{ name, description, source, location, shadowed }` rows sorted by name. `shadowed` lists the `{ source, location }` of same-named skills this one hides.",
         &[],
         move |lua, ()| -> LuaResult<mlua::Table> {
-            let names = skill_loader(&list_skills)
-                .map(|loader| loader.names())
-                .unwrap_or_default();
-            let t = lua.create_table()?;
-            for (i, n) in names.into_iter().enumerate() {
-                t.set(i + 1, n)?;
-            }
-            Ok(t)
-        },
-    )?;
-
-    let info_skills = Arc::clone(shared);
-    m.fn_(
-        "info",
-        "Return every discovered skill as `{ name, description, source, location, shadowed }` rows sorted by name.",
-        &[],
-        move |lua, ()| -> LuaResult<mlua::Table> {
-            let rows = skill_loader(&info_skills)
+            let rows = skill_loader(&list_skills)
                 .map(|loader| loader.info())
                 .unwrap_or_default();
             let t = lua.create_table()?;

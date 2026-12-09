@@ -1714,7 +1714,7 @@ local submitted, cleared = false, false
 smelt.events.on("input_submit", function() submitted = true end)
 smelt.prompt.win:on("text_changed", function()
   if submitted and smelt.prompt.text() == "" then cleared = true end
-  if cleared and not smelt.engine.has_active_turn() and smelt.prompt.text() == "first request" then
+  if cleared and not smelt.engine.state().turn_active and smelt.prompt.text() == "first request" then
     local file = assert(io.open("prompt-restored", "w"))
     file:write("ready")
     file:close()
@@ -1962,8 +1962,10 @@ smelt.provider.register("local", {{
 }})
 smelt.events.on("ready", function() smelt.model.set("local/test-model") end)
 smelt.cmd.register("quota-command", function()
-  smelt.engine.submit_command("quota-command", "original request", {{
-    model = "local/command-model", temperature = 0.3,
+  smelt.engine.submit_command({{
+    name = "quota-command",
+    body = "original request",
+    overrides = {{ model = "local/command-model", temperature = 0.3 }},
   }})
 end)
 "#,

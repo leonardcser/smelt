@@ -10,9 +10,9 @@ local function command(_, args)
     smelt.notify.error("usage: /cwd [path]")
     return
   end
-  local ok, out = pcall(smelt.session.switch_cwd, args[1])
-  if not ok then
-    smelt.notify.error(tostring(out))
+  local out, err = smelt.session.switch_cwd(args[1])
+  if not out then
+    smelt.notify.error(err)
     return
   end
   smelt.notify.info("switching to " .. out.cwd)

@@ -1,6 +1,6 @@
 ---
 title: "smelt.session: Lua API reference"
-description: "Current session metadata, turn list, message snapshots, rewind, and persisted session management. Lua API reference for smelt.session in smelt, the Lua-scriptable terminal coding agent."
+description: "Current session metadata, message reads, turns, rewind, and saved session management. Lua API reference for smelt.session in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.session`
@@ -9,15 +9,7 @@ description: "Current session metadata, turn list, message snapshots, rewind, an
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Current session metadata, turn list, message snapshots, rewind, and persisted session management. UiHost-only.
-
-## `smelt.session.artifact_dir`
-
-```lua
-fun(): string
-```
-
-Absolute path for artifacts owned by the current session, such as plans. Saved sessions keep them in `artifacts/<id>/` under the state directory. Ephemeral sessions return a temporary directory that is removed when smelt exits.
+Current session metadata, message reads, turns, rewind, and saved session management. UiHost-only.
 
 ## `smelt.session.checkpoint`
 
@@ -29,7 +21,7 @@ fun(spec: table): boolean?
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
+Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
 
 ## `smelt.session.context_breakdown`
 
@@ -51,54 +43,29 @@ fun(name: string, text: string?, opts: table?): nil
 
 Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.
 
-## `smelt.session.context_tokens`
-
-```lua
-fun(): integer?
-```
-
-Latest non-background provider-reported active-context token count, or `nil` before the first usage report and while `status().context.state` is `recalculating`. During other in-flight requests this may be the previous turn's reading until the provider sends a fresh usage update. Use `status().context` for display state and stale markers; stale counts are display-only and are not used as authoritative request baselines.
-
 ## `smelt.session.conversation`
 
 ```lua
-fun(opts?: { limit?: integer, since_index?: integer, all?: boolean }): table
+fun(opts?: { limit?: integer }): table[]?, string?
 ```
 
 Return user and assistant text from semantic history, excluding system
 messages, internal notes, and tool results. Rows are
-`{ role = 'user'|'assistant', content }`. By default reads the latest
-bounded conversation tail; pass `{ limit = n }`, `{ since_index = n }`,
-or `{ all = true }`. Reads stored rows off the UI thread. Must run in a
-yieldable task. Intended for lightweight auxiliary prompts such as input
-prediction.
+`{ role = 'user'|'assistant', content }`, oldest first. Reads the whole
+history off the UI thread; `opts.limit` keeps only the last `limit`
+rows. Must run in a yieldable task. Returns `nil, err` when stored
+history cannot be read. Intended for lightweight auxiliary prompts such
+as input prediction.
 
 ## `smelt.session.delete`
 
 ```lua
-fun(id: string): nil
+fun(id: string): boolean?, string?
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Delete the persisted session with `id`. Refuses to delete the currently active session.
-
-## `smelt.session.enter_worktree`
-
-```lua
-fun(opts: { name: string, base?: string }): table
-```
-
-Create or open a managed git worktree off the UI thread, then request a
-coherent cwd transition. Must run in `smelt.spawn`, a command, or a tool.
-`opts.name` is required and is normalized to a safe folder/branch name;
-`opts.base` defaults to main, master, or HEAD. New worktrees use
-`smelt.settings.worktree_root`, inside the repository for relative roots
-or in a per-repository bucket for absolute roots. Returns
-`{ name, branch, path, base, created, pending }`. The cwd, Lua project
-config, prompt inputs, permissions, and watcher roots commit together.
-Sequential tool results wait for the commit; concurrent cwd-changing
-model tools are rejected. Other callers commit at an idle safe point.
+Delete the saved session with `id`. Returns `true`, or `nil, err` when the session cannot be deleted, such as the current one.
 
 ## `smelt.session.fork`
 
@@ -109,24 +76,6 @@ fun(): nil
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.
-
-## `smelt.session.history`
-
-```lua
-fun(opts: table?): table
-```
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
-Return the semantic session history as compaction-safe items. Rows are `{ kind = 'system'|'user'|'assistant'|'note', ... }`; assistant rows include `invocations`, and note rows include `note_kind` plus `text`. By default this returns a bounded tail; pass `{ all = true }` for an explicit full read.
-
-## `smelt.session.history_len`
-
-```lua
-fun(): integer
-```
-
-Return the number of semantic items in the current session history without materializing them.
 
 ## `smelt.session.id`
 
@@ -142,18 +91,19 @@ Stable session id used by canonical storage and provider cache routing.
 fun(): table
 ```
 
-Return current session metadata as a table: id, title, slug, timestamps, the stored session cwd, artifact dir, ephemeral flag, parent id, history and token usage counts, and current worktree context. Live model, context and cost readings are in `status()`.
+Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.
 
 ## `smelt.session.list`
 
 ```lua
-fun(): table[]
+fun(): table[]?, string?
 ```
 
 List saved sessions other than the current one, newest first, reading
 the store off the UI thread. Must run in a yieldable task. Rows are
 `{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
 size_bytes? }`; `subtitle` is the start of the first user message.
+Returns `nil, err` when the store cannot be read.
 
 ## `smelt.session.load`
 
@@ -164,6 +114,22 @@ fun(id: string): nil
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.
+
+## `smelt.session.messages`
+
+```lua
+fun(opts?: { limit?: integer, roles?: string[], include_tool?: boolean }): table[]?, string?
+```
+
+Return transcript messages as `{ role, content?, reasoning_content?,
+tool_calls?, tool_call_id?, is_error? }` rows, oldest first, without
+hidden context notes. Reads the
+whole history off the UI thread; `opts.limit` keeps only the last
+`limit` messages. `opts.roles` keeps the listed roles and
+`opts.include_tool = false` drops tool results, both applied after
+`limit`. Must run in a yieldable task. Returns `nil, err` when stored
+history cannot be read. Use `smelt.session.model_messages()` for the
+model-visible history after a checkpoint.
 
 ## `smelt.session.model_messages`
 
@@ -218,46 +184,36 @@ Retry saving the session after a save failure. Returns true when a save was subm
 ## `smelt.session.rewind_to`
 
 ```lua
-fun(history_idx: integer?, opts: table?): nil
+fun(history_idx: integer, opts: table?): nil
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Rewind the session to a prior user turn. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `history_idx = nil` rewinds to before the first turn; `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.
+Rewind the session to the user turn at `history_idx`, a `turns()` coordinate, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.
 
 ## `smelt.session.search`
 
 ```lua
-fun(query: string): string[]
+fun(query: string): string[]?, string?
 ```
 
 Find saved sessions whose conversation text (`smelt.session.text`)
 contains `query`, ignoring case, using the full-text index off the UI
 thread. Must run in a yieldable task. Returns the matching session ids
 in no particular order; queries shorter than three characters match
-nothing.
+nothing. Returns `nil, err` when the index cannot be read.
 
-## `smelt.session.set_fast_mode`
+## `smelt.session.set_title`
 
 ```lua
-fun(enabled: boolean): nil
+fun(title: string, opts: smelt.session.SetTitleOpts?): nil
 ```
+
+Types: [`smelt.session.SetTitleOpts`](types.md#smeltsessionsettitleopts)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Enable or disable accelerated inference for the current session.
-
-## `smelt.session.set_title_for_history`
-
-```lua
-fun(title: string, slug: string, history_len: integer): nil
-```
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Set the session title and slug for a specific history length. Intended for title/session metadata plugins that compute metadata for an already-submitted turn.
+Set the session title, update the task label and save the session. Read the title and slug with `info()`. `opts.slug` defaults to one derived from the title. `opts.history_count` ties the title to that history length, the `info().history_count` read when the turn it names was submitted, so a rewind past it restores the earlier title.
 
 ## `smelt.session.status`
 
@@ -265,25 +221,17 @@ Set the session title and slug for a specific history length. Intended for title
 fun(): table
 ```
 
-Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, fast = { supported, active }, context = { state, tokens, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`; tokens are the latest display reading and can remain visible while recalculating. Markers are `*` for pending config and `?` for stale readings.
+Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, fast = { supported, active }, context = { state, tokens, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count, `nil` before the first usage report; while recalculating it keeps the previous reading for display only. Markers are `*` for pending config and `?` for stale readings.
 
 ## `smelt.session.switch_cwd`
 
 ```lua
-fun(path: string): table
+fun(path: string): table?, string?
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The returned `pending` field is true inside the Lua callback. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd, pending }`.
-
-## `smelt.session.system`
-
-```lua
-fun(): string
-```
-
-Currently-assembled system prompt sent on the next turn. Reflects the configured base prompt, skills, and instructions. Useful for auxiliary LLM calls that want to share the main turn's prompt-cache slot.
+Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The returned `pending` field is true inside the Lua callback. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd, pending }`, or `nil, err` when the path is not a usable directory.
 
 ## `smelt.session.text`
 
@@ -295,63 +243,17 @@ fun(id: string): string?
 
 Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.
 
-## `smelt.session.tree`
-
-```lua
-fun(entries: table[], opts: table?): table[]
-```
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
-Arrange a flat list of session entries (as returned by `smelt.session.list`)
-into a DFS-ordered tree by `parent_id`. Each returned entry is a shallow
-copy with tree metadata:
-  * `depth` - 0 for roots, 1 for first-level forks, ...
-  * `tree_prefix` - printable tree gutter (`├─ ` / `└─ ` with ancestors)
-  * `tree_is_last` - true when this entry is the last sibling
-  * `tree_has_children` - true when this entry has visible children
-  * `tree_sort_value` - max `opts.sort_by` value in this entry's subtree
-
-Families sort by the newest descendant, so a resumed fork pulls its root
-conversation next to it instead of leaving the root behind in strict
-root-updated order. `opts.order = "asc"` is useful for bottom-anchored lists:
-old families render first, recent families end up at the bottom, while each
-parent still renders before its children. Entries whose `parent_id` references
-an id not present in `entries` are treated as roots.
-
 ## `smelt.session.turns`
 
 ```lua
-fun(): table
+fun(before?: integer): { turns: table[], next_before: integer? }?, string?
 ```
 
-Return rewindable user turns as `{ history_idx, label }` rows where `history_idx` is the rewind coordinate and `label` is the first line of the user message.
-
-## `smelt.session.turns_page`
-
-```lua
-fun(before?: integer): table
-```
-
-Read a bounded page of rewindable user turns off the UI thread, newest
-page first and each page in chronological order. Uses the transcript
-index without decoding assistant output. Returns `{ turns, next_before? }`;
-pass `next_before` to read older turns. Must run in a yieldable task.
-
-## `smelt.session.worktree_dir`
-
-```lua
-fun(): string?
-```
-
-Directory that holds the managed worktrees smelt creates from the current cwd, following `smelt.settings.worktree_root`. Returns `nil` outside a git repository or for an invalid root.
-
-## `smelt.session.worktrees`
-
-```lua
-fun(): table
-```
-
-List managed worktrees off the UI thread. Must run in `smelt.spawn`, a
-command, or a tool. Returns sorted `{ name, branch, path, base, current }` rows.
+Read a page of rewindable user turns off the UI thread, newest page
+first and each page in chronological order. Uses the transcript index
+without decoding assistant output. Returns `{ turns, next_before? }`,
+where each turn is `{ history_idx, label }`: `history_idx` is the
+coordinate `rewind_to` takes and `label` the first line of the user
+message. Pass `next_before` to read older turns. Must run in a
+yieldable task. Returns `nil, err` when stored turns cannot be read.
 

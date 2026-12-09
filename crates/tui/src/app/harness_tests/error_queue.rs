@@ -320,7 +320,7 @@ fn clearing_a_goal_stops_only_its_own_paused_turns() {
         clear_goal(&mut app);
         quota_error(&mut app, Some(0));
         assert_eq!(
-            app.eval_lua::<Option<String>>("return smelt.engine.continuation_state().command")
+            app.eval_lua::<Option<String>>("return smelt.engine.state().command")
                 .unwrap(),
             goal_turn.then(|| "goal".to_string()),
         );
@@ -609,7 +609,8 @@ fn rewind_command_resubmits_edited_prompt_before_preserved_queue() {
             r#"
         smelt.settings.auto_continue = "off"
         smelt.cmd.register("rewind-first", function()
-            smelt.session.rewind_to(smelt.session.turns()[1].history_idx)
+            local page = assert(smelt.session.turns())
+            smelt.session.rewind_to(page.turns[1].history_idx)
         end)
     "#
         ));
@@ -751,9 +752,13 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
         create_auto_goal(&mut app, "resume scoped request");
         assert!(app.run_lua(
             r#"
-            smelt.engine.submit_command("scoped", "scoped request", {
-                model = smelt.signal.get("model"), temperature = 0.3,
-                reasoning_effort = "high",
+            smelt.engine.submit_command({
+                name = "scoped",
+                body = "scoped request",
+                overrides = {
+                    model = smelt.signal.get("model"), temperature = 0.3,
+                    reasoning_effort = "high",
+                },
             })
         "#
         ));
@@ -824,9 +829,13 @@ fn quota_resume_uses_updated_global_settings_only_without_command_overrides() {
         app.set_available_models(vec![original.clone(), alternate]);
         assert!(app.run_lua(&format!(
             r#"
-            smelt.engine.submit_command("scoped", "scoped request", {{
-                model = {scoped} and smelt.signal.get("model") or nil,
-                reasoning_effort = {scoped} and "high" or nil,
+            smelt.engine.submit_command({{
+                name = "scoped",
+                body = "scoped request",
+                overrides = {{
+                    model = {scoped} and smelt.signal.get("model") or nil,
+                    reasoning_effort = {scoped} and "high" or nil,
+                }},
             }})
         "#
         )));
@@ -904,8 +913,8 @@ fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
     assert!(app.run_lua(
         r#"
         assert(_G.quota_turn_ends == 1)
-        local state = smelt.engine.continuation_state()
-        assert(state.paused and state.error_kind == "quota" and state.token == nil)
+        local state = smelt.engine.state()
+        assert(state.paused and state.error_kind == "quota" and state.continuation_token == nil)
         assert(not smelt.work.is_busy())
     "#
     ));
@@ -1325,7 +1334,7 @@ fn session_change_invalidates_a_scheduled_quota_retry() {
     quota_error(&mut app, Some(0));
     assert!(app.run_lua("smelt.session.reset()"));
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
-    assert!(app.run_lua(r#"assert(not smelt.engine.continuation_state().paused)"#));
+    assert!(app.run_lua(r#"assert(not smelt.engine.state().paused)"#));
 }
 
 #[test]
@@ -1619,14 +1628,12 @@ fn stale_continuation_tokens_cannot_resume_quota_pauses() {
     let mut app = isolated_app();
     start_canonical_turn(&mut app);
     quota_error(&mut app, Some(0));
-    assert!(app.run_lua(
-        r#"
-        local state = smelt.engine.continuation_state()
-        assert(not smelt.engine.resume_paused(state.token + 1))
-        smelt.engine.cancel()
-        assert(not smelt.engine.resume_paused(state.token))
-    "#
-    ));
+    let token = app
+        .eval_lua::<u64>("return smelt.engine.state().continuation_token")
+        .unwrap();
+    assert!(!app.tui.resume_paused_turn(Some(token + 1)));
+    assert!(app.run_lua("smelt.engine.cancel()"));
+    assert!(!app.tui.resume_paused_turn(Some(token)));
     assert!(!app.agent_running());
 }
 
@@ -1644,7 +1651,7 @@ fn lua_reload_rebuilds_quota_schedule_without_reviving_cancelled_retries() {
         let generation = app.lua_probe().id;
         app.reload_lua();
         assert_eq!(app.lua_probe().id, generation + 1);
-        assert!(app.run_lua("assert(smelt.engine.continuation_state().paused)"));
+        assert!(app.run_lua("assert(smelt.engine.state().paused)"));
         assert!(!has_started_turn(&run_due_timers(&mut app, 5_999)));
         assert_eq!(has_started_turn(&run_due_timers(&mut app, 1)), !cancelled);
     }

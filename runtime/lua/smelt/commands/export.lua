@@ -24,10 +24,10 @@ local function file_stamp(ms)
   return smelt.time.format(ms, "%Y%m%d-%H%M%S")
 end
 
-local function default_export_path()
+local function default_export_path(info)
   local dir  = smelt.os.cwd() or "."
-  local slug = slugify(smelt.session.title.get())
-  local stamp = file_stamp(smelt.session.info().created_at_ms)
+  local slug = slugify(info.title)
+  local stamp = file_stamp(info.created_at_ms)
   local base = string.format("%s/smelt-%s-%s.md", dir, slug, stamp)
   local path = base
   local n = 2
@@ -41,11 +41,10 @@ local function default_export_path()
   return path
 end
 
-local function format_markdown()
+local function format_markdown(info, history)
   local parts = {}
-  local title = smelt.session.title.get()
-  if title and title ~= "" then
-    table.insert(parts, "# " .. title .. "\n")
+  if info.title and info.title ~= "" then
+    table.insert(parts, "# " .. info.title .. "\n")
   end
 
   local meta = {}
@@ -57,7 +56,7 @@ local function format_markdown()
   if cwd and cwd ~= "" then
     table.insert(meta, "**CWD:** `" .. cwd .. "`")
   end
-  local created = smelt.session.info().created_at_ms
+  local created = info.created_at_ms
   if created and created > 0 then
     table.insert(meta, "**Date:** " .. format_timestamp(created))
   end
@@ -66,7 +65,6 @@ local function format_markdown()
     table.insert(parts, "---\n")
   end
 
-  local history = smelt.session.messages.list()
   local tool_results = {}
   for _, msg in ipairs(history) do
     if msg.role == "tool" and msg.tool_call_id and msg.content then
@@ -109,10 +107,16 @@ local function format_markdown()
 end
 
 smelt.cmd.register("export", function()
-  if #smelt.session.messages.list() == 0 then
+  local history, err = smelt.session.messages()
+  if not history then
+    smelt.notify.error("export failed: " .. err)
+    return
+  end
+  if #history == 0 then
     smelt.notify.error("nothing to export")
     return
   end
+  local info = smelt.session.info()
 
   smelt.spawn(function()
     local options_leaf = smelt.dialog.menu({ "Copy to clipboard", "Write to file" })
@@ -125,12 +129,12 @@ smelt.cmd.register("export", function()
 
     if not picked or not picked.index then return end
 
-    local markdown = format_markdown()
+    local markdown = format_markdown(info, history)
     if picked.index == 1 then
       smelt.clipboard.write(markdown)
       smelt.notify.info("conversation copied to clipboard")
     elseif picked.index == 2 then
-      local path = default_export_path()
+      local path = default_export_path(info)
       local f, err = io.open(path, "w")
       if not f then
         smelt.notify.error("export failed: " .. (err or "unknown"))

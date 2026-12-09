@@ -2892,7 +2892,7 @@ mod tests {
             .expect("install source session id");
         let release = app.pause_persistence();
 
-        let result = app.run_lua_result("smelt.session.delete(SOURCE_SESSION_ID)");
+        let result = app.run_lua_result("assert(smelt.session.delete(SOURCE_SESSION_ID))");
 
         release.send(()).expect("resume persistence actor");
         assert!(result.is_ok(), "{result:?}");
@@ -3356,7 +3356,7 @@ mod tests {
         assert!(resumed.tui.conversation.writer_is_opening());
         let title = resumed.tui.conversation.session().title.clone();
         resumed
-            .eval_lua::<()>("smelt.session.title.set('blocked while opening')")
+            .eval_lua::<()>("smelt.session.set_title('blocked while opening')")
             .unwrap();
         assert_eq!(resumed.tui.conversation.session().title, title);
         assert!(resumed

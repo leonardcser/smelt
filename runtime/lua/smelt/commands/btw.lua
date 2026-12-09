@@ -97,7 +97,8 @@ smelt.cmd.register("btw", function(args)
     local function send(messages, retrying_after_tool_denial)
       if closed then return end
       start_waiting()
-      smelt.engine.ask_inherited({
+      smelt.engine.ask({
+        inherit = true,
         messages = messages,
         question = messages == nil and prompt or nil,
         model = smelt.model.preferred("btw") or smelt.signal.get("model"),

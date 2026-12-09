@@ -9,21 +9,23 @@
 local auth = {}
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
---- provider-neutral rows with `{ label, used, limit, resetAt? }`.
---- `resetAt` is Unix seconds, formatted by the consumer.
+--- provider-neutral rows with `{ label, used, limit, reset_at? }`.
+--- `reset_at` is Unix seconds, formatted by the consumer.
 --- Supported for `codex`, `kimi-code`, and `claude-code` (asks the installed
 --- Claude Code without a model request). Codex also reports plan and credits.
---- Codex and Claude Code report resetCredits `{ count, inventory?, options? }`:
+--- Codex and Claude Code report `reset_credits` as `{ count, inventory?, options? }`:
 --- `inventory` holds `{ expires_at? }` entries, and Claude Code lists the reset
 --- kinds to choose from as `options` of `{ id, label, description, count, expires_at? }`.
----@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, resetCredits: table? }?, string?
+---@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, reset_credits: table? }?, string?
 auth.managed_usage = nil
 
 --- Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
---- using credentials matching `usage_scope(provider)`. `credit_id` names the
---- reset option to spend when the report lists `resetCredits.options`.
---- Reuse `request_id` when retrying an uncertain outcome to avoid a second redemption.
----@type fun(provider: string, scope: string, request_id: string, credit_id: string?): string?, string?
+--- using credentials matching `opts.scope`, a `usage_scope(provider)` value.
+--- `opts.credit_id` names the reset option to spend when the report lists
+--- `reset_credits.options`. Reuse `opts.request_id` when retrying an uncertain
+--- outcome to avoid a second redemption. Returns the provider's message, or
+--- `nil, err`.
+---@type fun(provider: string, opts: { scope: string, request_id: string, credit_id: string? }): string?, string?
 auth.redeem_usage_reset = nil
 
 --- Run an authenticated request against a provider-owned endpoint using

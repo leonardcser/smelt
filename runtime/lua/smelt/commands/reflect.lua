@@ -14,7 +14,7 @@ smelt.cmd.register("reflect", function(arg)
     body = body .. "\n\n## Additional Focus\n\n" .. arg
     display = display .. " " .. arg
   end
-  smelt.engine.submit_command("reflect", body, nil, display)
+  smelt.engine.submit_command({ name = "reflect", body = body, display = display })
 end, {
   desc = "step back and rethink recent changes before moving on",
   args = { "<focus>" },

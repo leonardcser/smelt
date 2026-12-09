@@ -1,5 +1,5 @@
 //! Generic hook registry - the storage and lifecycle pattern shared by
-//! provider middleware and engine callbacks. Each
+//! engine request and response callbacks. Each
 //! registered hook gets a monotonic id from the
 //! owning registry; `off()` removes by id, so plugins composing
 //! interleaved registrations never accidentally remove each other's

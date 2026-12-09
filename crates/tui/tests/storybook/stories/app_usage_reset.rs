@@ -58,7 +58,7 @@ app_story!(usage_claude_refresh_failure, |ctx| {
           calls = calls + 1
           if calls > 1 then return nil, "usage unavailable - check your connection" end
           return { limits = {
-            { label = "5h limit", used = 42, limit = 100, resetAt = 1893456000 },
+            { label = "5h limit", used = 42, limit = 100, reset_at = 1893456000 },
             { label = "7d limit", used = 18, limit = 100 },
           } }
         end
@@ -85,13 +85,13 @@ app_story!(usage_codex_reset_action_available, |ctx| {
           assert(provider == "codex")
           return {
             plan = "plus", credits = "12",
-            resetCredits = { count = 2, inventory = {
+            reset_credits = { count = 2, inventory = {
               { expires_at = smelt.time.parse_iso8601("2030-01-31T20:08:39Z") // 1000 },
               { expires_at = smelt.time.parse_iso8601("2030-01-31T21:08:39Z") // 1000 },
             } },
             limits = {
-              { label = "5h limit", used = 82, limit = 100, resetAt = primary_reset },
-              { label = "7d limit", used = 45, limit = 100, resetAt = secondary_reset },
+              { label = "5h limit", used = 82, limit = 100, reset_at = primary_reset },
+              { label = "7d limit", used = 45, limit = 100, reset_at = secondary_reset },
             },
           }
         end
@@ -112,7 +112,7 @@ app_story!(usage_codex_redeemed_notification_after_close, |ctx| {
         local redeemed = false
         smelt.auth.managed_usage = function()
           return {
-            resetCredits = { count = redeemed and 0 or 1 },
+            reset_credits = { count = redeemed and 0 or 1 },
             limits = { { label = "5h limit", used = redeemed and 0 or 100, limit = 100 } },
           }
         end
@@ -144,12 +144,12 @@ app_story!(usage_codex_reset_expiry_groups, |ctx| {
           assert(provider == "codex")
           return {
             plan = "plus",
-            resetCredits = { count = 3, inventory = {
+            reset_credits = { count = 3, inventory = {
               { expires_at = smelt.time.parse_iso8601("2030-07-31T20:08:39Z") // 1000 },
               { expires_at = smelt.time.parse_iso8601("2030-07-31T21:08:39Z") // 1000 },
               { expires_at = smelt.time.parse_iso8601("2030-08-07T12:00:00Z") // 1000 },
             } },
-            limits = { { label = "5h limit", used = 82, limit = 100, resetAt = primary_reset } },
+            limits = { { label = "5h limit", used = 82, limit = 100, reset_at = primary_reset } },
           }
         end
         "#,
@@ -173,10 +173,10 @@ app_story!(usage_codex_reset_action_unavailable, |ctx| {
         smelt.auth.managed_usage = function(provider)
           assert(provider == "codex")
           return {
-            plan = "plus", credits = "12", resetCredits = { count = 0 },
+            plan = "plus", credits = "12", reset_credits = { count = 0 },
             limits = {
-              { label = "5h limit", used = 82, limit = 100, resetAt = primary_reset },
-              { label = "7d limit", used = 45, limit = 100, resetAt = secondary_reset },
+              { label = "5h limit", used = 82, limit = 100, reset_at = primary_reset },
+              { label = "7d limit", used = 45, limit = 100, reset_at = secondary_reset },
             },
           }
         end
@@ -205,7 +205,7 @@ app_story!(usage_claude_reset_options, |ctx| {
         smelt.auth.managed_usage = function(provider)
           assert(provider == "claude-code")
           return {
-            resetCredits = {
+            reset_credits = {
               count = 3,
               inventory = { {}, {}, { expires_at = expires } },
               options = {
@@ -218,8 +218,8 @@ app_story!(usage_claude_reset_options, |ctx| {
               },
             },
             limits = {
-              { label = "5h limit", used = 100, limit = 100, resetAt = 1893456000 },
-              { label = "7d limit", used = 64, limit = 100, resetAt = 1893888000 },
+              { label = "5h limit", used = 100, limit = 100, reset_at = 1893456000 },
+              { label = "7d limit", used = 64, limit = 100, reset_at = 1893888000 },
             },
           }
         end

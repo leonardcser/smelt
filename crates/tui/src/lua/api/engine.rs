@@ -1,4 +1,4 @@
-//! `smelt.engine` - cancel, ask, inherited ask, and submit_command for Lua-rendered turns.
+//! `smelt.engine` - engine state, cancel, auxiliary asks, command turns and request hooks.
 
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
@@ -9,12 +9,15 @@ use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::LuaShared;
 use std::sync::Arc;
 
-/// Current continuation identity and automatic-dispatch pause. Scoped to the current session.
+/// Engine state returned by `smelt.engine.state`. Scoped to the current session.
 #[derive(Debug, LuaOpts)]
-#[lua(name = "smelt.engine.ContinuationState")]
-pub struct LuaContinuationState {
-    /// Single-use identity of the latest continuable turn, if one exists.
-    pub token: Option<u64>,
+#[lua(name = "smelt.engine.State")]
+pub struct LuaEngineState {
+    /// Whether a turn is being prepared, persisted, executed or finalized.
+    pub turn_active: bool,
+    /// Single-use identity of the latest continuable turn, if one exists. A
+    /// new turn, cancellation or session change invalidates it.
+    pub continuation_token: Option<u64>,
     /// Whether automatic turn dispatch is stopped after an error or cancellation.
     pub paused: bool,
     /// Provider error kind, or `"cancelled"` after a user cancellation.
@@ -25,10 +28,11 @@ pub struct LuaContinuationState {
     pub command: Option<String>,
 }
 
-impl mlua::IntoLua for LuaContinuationState {
+impl mlua::IntoLua for LuaEngineState {
     fn into_lua(self, lua: &Lua) -> LuaResult<mlua::Value> {
         let table = lua.create_table()?;
-        table.set("token", self.token)?;
+        table.set("turn_active", self.turn_active)?;
+        table.set("continuation_token", self.continuation_token)?;
         table.set("paused", self.paused)?;
         table.set("error_kind", self.error_kind)?;
         table.set("retry_at_ms", self.retry_at_ms)?;
@@ -49,8 +53,8 @@ pub struct LuaAskMessage {
     pub content: String,
 }
 
-/// One assistant tool call returned by `smelt.engine.ask` /
-/// `smelt.engine.ask_inherited`. Matches the provider wire shape.
+/// One assistant tool call returned by `smelt.engine.ask`. Matches the
+/// provider wire shape.
 #[allow(dead_code)]
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.engine.AskToolCall")]
@@ -75,10 +79,9 @@ pub struct LuaAskFunctionCall {
     pub arguments: String,
 }
 
-/// Structured assistant reply delivered to `smelt.engine.ask` /
-/// `smelt.engine.ask_inherited` callbacks on success. The live table may
-/// also carry provider-specific `reasoning_details` blocks when the model
-/// returned them.
+/// Structured assistant reply delivered to `smelt.engine.ask` callbacks on
+/// success. The live table may also carry provider-specific
+/// `reasoning_details` blocks when the model returned them.
 #[allow(dead_code)]
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.engine.AskResponse")]
@@ -99,8 +102,6 @@ pub struct LuaAskResponseTable {
 #[derive(Default, Debug, LuaOpts)]
 #[lua(name = "smelt.engine.CommandOverrides")]
 pub struct LuaCommandOverrides {
-    /// Override the command description shown in `/help`.
-    pub description: Option<String>,
     /// Force a specific provider for this command's turn.
     pub provider: Option<String>,
     /// Force a specific model id.
@@ -132,6 +133,24 @@ impl From<LuaCommandOverrides> for smelt_core::custom_commands::CommandOverrides
             reasoning_effort: o.reasoning_effort,
         }
     }
+}
+
+/// Spec for `smelt.engine.submit_command`.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.engine.CommandSpec")]
+pub struct LuaCommandSpec {
+    /// Command id, the `/name` without the slash.
+    pub name: String,
+    /// Prompt body sent as the user message.
+    pub body: String,
+    /// Transcript label. Defaults to `name`.
+    pub display: Option<String>,
+    /// Per-turn sampling and model overrides.
+    pub overrides: Option<LuaCommandOverrides>,
+    /// Continue the most recent completed turn instead of queuing: start only
+    /// while idle and when this matches `state().continuation_token`. The work
+    /// elapsed timer then carries forward from that turn.
+    pub continuation_token: Option<u64>,
 }
 
 /// Structured JSON-output specification for `smelt.engine.ask`.
@@ -209,8 +228,13 @@ pub struct LuaPrepareContextEstimate {
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.engine.AskSpec")]
 pub struct LuaAskSpec {
-    /// System prompt sent before the conversation.
-    pub system: String,
+    /// Inherit the current session's assembled system prompt, active tool
+    /// list and reasoning effort, sharing the main turn's prompt-cache
+    /// prefix. Without `messages`, the live model-visible history is
+    /// inherited too. `system` must be omitted.
+    pub inherit: Option<bool>,
+    /// System prompt sent before the conversation. Required unless `inherit`.
+    pub system: Option<String>,
     /// Prior turns. When present, this must be a sequence of full
     /// `protocol::Message`-shaped rows such as `{ role, content?,
     /// reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?,
@@ -224,47 +248,14 @@ pub struct LuaAskSpec {
     pub model: Option<String>,
     /// JSON-schema response constraint.
     pub response_format: Option<LuaAskResponseFormat>,
-    /// Reasoning effort for the request. Provider-defined labels are accepted. When omitted, starts at `"off"` and reconciles to the selected model's advertised levels.
+    /// Reasoning effort for the request. Provider-defined labels are accepted
+    /// and must be supported by the selected model. When omitted, starts at
+    /// `"off"`, or at the session's effort with `inherit`, and reconciles to
+    /// the selected model's advertised levels.
     pub reasoning_effort: Option<String>,
     /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
-    pub guard: Option<mlua::Table>,
-    /// Surface provider retry events on the main work indicator. Intended
-    /// for foreground auxiliary work such as compaction.
-    pub visible_retries: Option<bool>,
-    /// Fires for each streamed assistant text delta when provided. The final
-    /// `on_response` still fires once with the full assistant message.
-    pub on_delta: Option<LuaCallback<(String,), ()>>,
-    /// Discard the current streamed draft before a retry or terminal failure.
-    /// Does not fire on cancellation, which preserves partial output.
-    pub on_draft_rejected: Option<LuaCallback<(), ()>>,
-    /// Fires once with `(response, err)`. On success `err` is `nil` and
-    /// `response` is a full assistant message table;
-    /// on failure `response` is `nil` and `err` is a
-    /// `smelt.engine.AskError` table.
-    pub on_response: Option<LuaCallback<(mlua::Value, Option<LuaAskErrorTable>), ()>>,
-}
-
-/// Spec for `smelt.engine.ask_inherited`.
-#[derive(Debug, LuaOpts)]
-#[lua(name = "smelt.engine.InheritedAskSpec")]
-pub struct LuaInheritedAskSpec {
-    /// Prior turns. When present, this must be a sequence of full
-    /// `protocol::Message`-shaped rows such as `{ role, content?,
-    /// reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?,
-    /// is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content.
-    /// When omitted or empty, the live model-visible history is inherited.
-    #[lua(default)]
-    pub messages: Option<mlua::Table>,
-    /// Single-shot question appended as a final user message after `messages`.
-    pub question: Option<String>,
-    /// Model reference (`"provider/model"` or a bare name resolved against
-    /// the configured providers). When `nil`, falls back to the primary model.
-    pub model: Option<String>,
-    /// JSON-schema response constraint.
-    pub response_format: Option<LuaAskResponseFormat>,
-    /// Reasoning effort override for the request. Provider-defined labels are accepted. When omitted, inherits the current session's effort and reconciles it to the selected model's advertised levels.
-    pub reasoning_effort: Option<String>,
-    /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
+    // The `bootstrap/guard.lua` wrapper consumes it before the call reaches Rust.
+    #[allow(dead_code)]
     pub guard: Option<mlua::Table>,
     /// Surface provider retry events on the main work indicator. Intended
     /// for foreground auxiliary work such as compaction.
@@ -291,12 +282,21 @@ fn parse_reasoning_effort(value: Option<String>) -> LuaResult<Option<protocol::R
         .transpose()
 }
 
+fn custom_command(spec: LuaCommandSpec) -> smelt_core::custom_commands::CustomCommand {
+    smelt_core::custom_commands::CustomCommand {
+        display: spec.display.unwrap_or_else(|| spec.name.clone()),
+        name: spec.name,
+        body: spec.body,
+        overrides: spec.overrides.map(Into::into).unwrap_or_default(),
+    }
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::supported(
         lua,
         smelt,
         "engine",
-        "LLM engine control - cancel, ask, inherited ask, submit commands, and request tool approval. UiHost-only.",
+        "LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks. UiHost-only.",
         Tier::UiHost,
     )?;
     let host = LuaMod::extend_supported(lua, m.tbl.clone(), "smelt.engine", Tier::Host);
@@ -310,14 +310,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
     m.fn_(
-        "has_active_turn",
-        "Return `true` while a turn is being prepared, persisted, executed, or finalized.",
+        "state",
+        "Return the engine state for the current session: whether a turn is active, the latest continuation token and the error pause. See `smelt.engine.State`.",
         &[],
         |_, ()| {
-            Ok(
-                crate::lua::try_with_agent_host(|host| host.turn_lifecycle_is_active())
-                    .unwrap_or(false),
-            )
+            let (turn_active, (token, pause, command)) = crate::lua::try_with_agent_host(|host| {
+                (host.turn_lifecycle_is_active(), host.continuation_state())
+            })
+            .unwrap_or_default();
+            Ok(LuaEngineState {
+                turn_active,
+                continuation_token: token,
+                paused: pause.is_some(),
+                error_kind: pause.and_then(|pause| pause.kind).map(|kind| kind.as_str().to_string()),
+                retry_at_ms: pause.and_then(|pause| pause.retry_at_ms),
+                command: pause.and(command),
+            })
         },
     )?;
     {
@@ -332,28 +340,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
-    m.fn_(
-        "continuation_state",
-        "Return the current session's continuation token and pause state. A new turn, cancellation, or session change invalidates scheduled continuations.",
-        &[],
-        |_, ()| {
-            let (token, pause, command) =
-                crate::lua::try_with_agent_host(|host| host.continuation_state()).unwrap_or_default();
-            Ok(LuaContinuationState {
-                token,
-                paused: pause.is_some(),
-                error_kind: pause.and_then(|pause| pause.kind).map(|kind| kind.as_str().to_string()),
-                retry_at_ms: pause.and_then(|pause| pause.retry_at_ms),
-                command: pause.and(command),
-            })
-        },
-    )?;
-    m.live_only_fn(
-        "resume_paused",
-        "Resume the interrupted conversation with its command-scoped overrides, without adding a user message or advancing the turn queue. Returns false if the token is stale, the session is not paused, or execution is blocked by busy work or a modal. The token must come from continuation_state; callers choose the retry timing.",
+    // Resumes the paused conversation with its command-scoped overrides,
+    // without a user message. False when the token is stale, the session is
+    // not paused, or busy work or a modal blocks execution.
+    m.private_live_only_fn(
+        "__resume_paused",
         &["token"],
         |_, token: u64| -> LuaResult<bool> {
-            Ok(crate::lua::with_agent_host(|host| host.resume_paused_turn(token)))
+            Ok(crate::lua::with_agent_host(|host| {
+                host.resume_paused_turn(token)
+            }))
         },
     )?;
     host.fn_(
@@ -390,109 +386,62 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
-    m.live_only_fn(
-        "reload",
-        "Queue a transactional Lua reload for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings, and generation-owned UI resources only after loading and runtime resolution succeed. Includes prompt inputs such as AGENTS.md, skills, and `--system-prompt`. While the agent is working, the reload waits until idle without dismissing open modals. When idle, an open modal is dismissed before the request is queued.",
-        &[],
-        |_, ()| -> LuaResult<()> {
-            crate::lua::with_agent_host(|host| host.reload_lua_now());
-            Ok(())
-        },
-    )?;
-
-    m.live_only_fn(
-        "reload_when_idle",
-        "Schedule a full config reload for the next safe idle point, including prompt inputs such as AGENTS.md, skills, and `--system-prompt`. Returns `true` when this call queued a new reload and `false` when one was already pending.",
-        &[],
-        |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::try_with_agent_host(|host| host.schedule_lua_reload()).unwrap_or(false))
-        },
-    )?;
-
+    {
+        let s = shared.clone();
+        host.fn_(
+            "on_response",
+            "Register a hook the engine calls with each assistant message once it is fully assembled, before it joins the history. `message` has the usual `{ role = \"assistant\", content?, tool_calls? }` shape; return a replacement table to change it, anything else keeps it. Hooks run in registration order, each seeing the previous replacement. Returns a `Reg` whose `:remove()` drops the hook. To observe streaming, use `smelt.events.on(\"stream_delta\", ...)`.",
+            &["hook"],
+            move |lua, hook: LuaCallback<(mlua::Value,), mlua::Value>| -> LuaResult<smelt_core::lua::reg::LuaReg> {
+                let id = s.hooks.provider_response.register(lua, hook.into_inner(), "")?;
+                Ok(s.hooks.provider_response.reg_for(id))
+            },
+        )?;
+    }
     m.live_only_fn(
         "submit_command",
-        "Start an agent turn from a Lua-defined custom command (`/name`). `display` overrides the transcript label while `name` remains the command id. Queues behind the active turn if the agent is already running. See [`smelt.engine.CommandOverrides`](types.md#smeltenginecommandoverrides) for the override shape.",
-        &["name", "body", "overrides", "display"],
-        |_,
-         (name, body, overrides, display): (
-            String,
-            String,
-            Option<LuaCommandOverrides>,
-            Option<String>,
-        )|
-         -> LuaResult<()> {
-            let parsed = overrides.map(Into::into).unwrap_or_default();
-            let command = smelt_core::custom_commands::CustomCommand {
-                display: display.unwrap_or_else(|| name.clone()),
-                name,
-                body,
-                overrides: parsed,
-            };
-            crate::lua::with_agent_host(|host| host.submit_custom_command(command));
-            Ok(())
-        },
-    )?;
-
-    m.live_only_fn(
-        "submit_command_continuation",
-        "Start an idle custom-command continuation without using the prompt queue. Returns `false` instead of queuing when a turn, compaction, or busy token is active or when `continuation_token` does not match the most recent completed turn. When it starts, the work elapsed timer carries forward from that completed turn.",
-        &["name", "body", "overrides", "display", "continuation_token"],
-        |_,
-         (name, body, overrides, display, continuation_token): (
-            String,
-            String,
-            Option<LuaCommandOverrides>,
-            Option<String>,
-            Option<u64>,
-        )|
-         -> LuaResult<bool> {
-            let Some(continuation_token) = continuation_token else {
-                return Ok(false);
-            };
-            let parsed = overrides.map(Into::into).unwrap_or_default();
-            let command = smelt_core::custom_commands::CustomCommand {
-                display: display.unwrap_or_else(|| name.clone()),
-                name,
-                body,
-                overrides: parsed,
-            };
-            Ok(crate::lua::with_agent_host(|host| {
-                host.submit_custom_command_continuation(command, continuation_token)
+        "Start an agent turn from a Lua-defined custom command (`/name`). Queues behind the active turn when the agent is already running and returns `true`. With `spec.continuation_token`, starts only while idle and when the token matches the most recent completed turn, and returns `false` otherwise instead of queuing. See `smelt.engine.CommandSpec`.",
+        &["spec"],
+        |_, spec: LuaCommandSpec| -> LuaResult<bool> {
+            let continuation_token = spec.continuation_token;
+            let command = custom_command(spec);
+            Ok(crate::lua::with_agent_host(|host| match continuation_token {
+                Some(token) => host.submit_custom_command_continuation(command, token),
+                None => {
+                    host.submit_custom_command(command);
+                    true
+                }
             }))
         },
     )?;
-
-    // smelt.engine.ask({system, messages?, question?, model?, response_format?, reasoning_effort?, on_response})
     {
         let s = shared.clone();
         m.live_only_fn(
             "ask",
-            "Run an out-of-band LLM request without touching the main turn. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` explicitly selects a known or provider-defined effort supported by that model. Omitted effort starts at `\"off\"` and reconciles to the selected model's advertised levels. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id.",
+            "Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.",
             &["spec"],
             move |lua, spec: LuaAskSpec| -> LuaResult<u64> {
-                if spec.system.is_empty() {
-                    return Err(LuaError::external(
-                        "smelt.engine.ask: `system` must be a non-empty string",
-                    ));
-                }
-
+                let inherit = spec.inherit.unwrap_or(false);
+                let system = match (inherit, spec.system) {
+                    (true, Some(_)) => {
+                        return Err(LuaError::external(
+                            "smelt.engine.ask: `system` and `inherit` are exclusive",
+                        ))
+                    }
+                    (true, None) => None,
+                    (false, Some(system)) if !system.is_empty() => Some(system),
+                    (false, _) => {
+                        return Err(LuaError::external(
+                            "smelt.engine.ask: `system` must be a non-empty string",
+                        ))
+                    }
+                };
                 let messages: Vec<protocol::Message> = spec
                     .messages
                     .as_ref()
                     .map(|table| crate::lua::api::session::lua_messages_to_protocol(lua, table))
                     .unwrap_or_default();
-
                 let reasoning_effort = parse_reasoning_effort(spec.reasoning_effort)?;
-                let (id, stream) = ask::register_callbacks(
-                    &s,
-                    lua,
-                    spec.on_response.map(LuaCallback::into_inner),
-                    spec.on_delta.map(LuaCallback::into_inner),
-                    spec.on_draft_rejected.map(LuaCallback::into_inner),
-                )?;
-
-                let system = spec.system;
-                let _guard = spec.guard;
                 let response_format = spec
                     .response_format
                     .map(|f| -> LuaResult<_> {
@@ -502,89 +451,32 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         })
                     })
                     .transpose()?;
-                let model_ref = spec.model;
-                let question = spec.question;
-                let visible_retries = spec.visible_retries.unwrap_or(false);
+                let (id, stream) = ask::register_callbacks(
+                    &s,
+                    lua,
+                    spec.on_response.map(LuaCallback::into_inner),
+                    spec.on_delta.map(LuaCallback::into_inner),
+                    spec.on_draft_rejected.map(LuaCallback::into_inner),
+                )?;
                 let request = AskRequest {
                     id,
                     messages,
-                    model: model_ref,
-                    question,
+                    model: spec.model,
+                    question: spec.question,
                     response_format,
                     reasoning_effort,
                     stream,
-                    visible_retries,
+                    visible_retries: spec.visible_retries.unwrap_or(false),
                     inherited: None,
                 };
-                let dispatch = crate::lua::try_with_agent_host(|host| {
-                    host.dispatch_engine_ask(system, request)
+                let dispatch = crate::lua::try_with_agent_host(|host| match system {
+                    Some(system) => host.dispatch_engine_ask(system, request),
+                    None => host.dispatch_inherited_engine_ask(request),
                 })
                 .unwrap_or_else(|| Err("app not initialized".into()));
                 if let Err(error) = dispatch {
                     ask::remove_callbacks(&s, id);
                     return Err(LuaError::external(format!("smelt.engine.ask: {error}")));
-                }
-                Ok(id)
-            },
-        )?;
-    }
-
-    // smelt.engine.ask_inherited({messages?, question?, model?, response_format?, reasoning_effort?, on_response})
-    {
-        let s = shared.clone();
-        m.live_only_fn(
-            "ask_inherited",
-            "Run an auxiliary LLM request that inherits the current session's assembled system prompt, active tool list, and reasoning effort. When `spec.messages` is omitted or empty, the live model-visible history is inherited exactly; otherwise the supplied full `protocol::Message` rows override the inherited history while preserving the same prompt structure. Explicit reasoning effort must be supported by the selected model; omitted effort inherits the session's effort and reconciles it to the selected model's advertised levels. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id.",
-            &["spec"],
-            move |lua, spec: LuaInheritedAskSpec| -> LuaResult<u64> {
-                let messages: Vec<protocol::Message> = spec
-                    .messages
-                    .as_ref()
-                    .map(|table| crate::lua::api::session::lua_messages_to_protocol(lua, table))
-                    .unwrap_or_default();
-
-                let reasoning_effort = parse_reasoning_effort(spec.reasoning_effort)?;
-                let (id, stream) = ask::register_callbacks(
-                    &s,
-                    lua,
-                    spec.on_response.map(LuaCallback::into_inner),
-                    spec.on_delta.map(LuaCallback::into_inner),
-                    spec.on_draft_rejected.map(LuaCallback::into_inner),
-                )?;
-
-                let _guard = spec.guard;
-                let response_format = spec
-                    .response_format
-                    .map(|f| -> LuaResult<_> {
-                        Ok(protocol::AskResponseFormat {
-                            name: f.name,
-                            schema: smelt_core::lua::value::table_to_json(lua, &f.schema)?,
-                        })
-                    })
-                    .transpose()?;
-                let model_ref = spec.model;
-                let question = spec.question;
-                let visible_retries = spec.visible_retries.unwrap_or(false);
-                let request = AskRequest {
-                    id,
-                    messages,
-                    model: model_ref,
-                    question,
-                    response_format,
-                    reasoning_effort,
-                    stream,
-                    visible_retries,
-                    inherited: None,
-                };
-                let dispatch = crate::lua::try_with_agent_host(|host| {
-                    host.dispatch_inherited_engine_ask(request)
-                })
-                .unwrap_or_else(|| Err("app not initialized".into()));
-                if let Err(error) = dispatch {
-                    ask::remove_callbacks(&s, id);
-                    return Err(LuaError::external(format!(
-                        "smelt.engine.ask_inherited: {error}"
-                    )));
                 }
                 Ok(id)
             },

@@ -7,7 +7,7 @@
 -- The system prompt carries the stable instruction; user messages are appended
 -- in the messages array. Consecutive calls share the KV cache prefix up to the
 -- last common user message.
--- Per-plugin model override: smelt.model.preferred("title", "provider/model").
+-- Per-plugin model override: smelt.model.set_preferred("title", "provider/model").
 
 local SYSTEM = [[Task: generate a concise session title and git-branch-style slug for the coding session below.
 
@@ -76,12 +76,12 @@ local function update_title(new_text)
   end
 
   local guard = smelt.guard({ "session", "history" }):latest("title")
-  local target_history_len = smelt.session.history_len()
+  local history_count = smelt.session.info().history_count
   -- Gather recent user messages without materializing the full session history.
   -- The conversation view leaves out smelt's context and mode notes, which
   -- describe the environment rather than the user's task.
-  local history = smelt.session.conversation()
-  if not guard:alive() then return end
+  local history = smelt.session.conversation({ limit = 200 })
+  if not history or not guard:alive() then return end
   local user_msgs = {}
   for _, m in ipairs(history) do
     if m.role == "user" and m.content and m.content ~= "" then
@@ -93,7 +93,7 @@ local function update_title(new_text)
   -- before or after the read above.
   if new_text and new_text ~= "" and user_msgs[#user_msgs] ~= new_text then
     table.insert(user_msgs, new_text)
-    target_history_len = target_history_len + 1
+    history_count = history_count + 1
   end
 
   -- Skip empty history.
@@ -132,7 +132,7 @@ local function update_title(new_text)
       if err then
         if err.kind == "cancelled" then return end
         local title, slug = fallback_title(trimmed)
-        smelt.session.set_title_for_history(title, slug, target_history_len)
+        smelt.session.set_title(title, { slug = slug, history_count = history_count })
         return
       end
       local parsed = parse_response((response and response.content) or "")
@@ -147,11 +147,11 @@ local function update_title(new_text)
           if #parts == 5 then break end
         end
         slug = table.concat(parts, "-")
-        smelt.session.set_title_for_history(title, slug, target_history_len)
+        smelt.session.set_title(title, { slug = slug, history_count = history_count })
         return
       end
       local title, slug = fallback_title(trimmed)
-      smelt.session.set_title_for_history(title, slug, target_history_len)
+      smelt.session.set_title(title, { slug = slug, history_count = history_count })
     end,
   })
 end

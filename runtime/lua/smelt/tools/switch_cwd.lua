@@ -34,9 +34,9 @@ smelt.tools.register({
     if path == "" then
       return { content = "path is required", is_error = true }
     end
-    local ok, out = pcall(smelt.session.switch_cwd, path)
-    if not ok then
-      return { content = tostring(out), is_error = true }
+    local out, err = smelt.session.switch_cwd(path)
+    if not out then
+      return { content = err, is_error = true }
     end
     return {
       content = "cwd: " .. out.cwd,

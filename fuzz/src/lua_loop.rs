@@ -211,7 +211,7 @@ pub enum LuaOp {
     /// path with mismatched ids surfaces here too.
     WorkBusyRelease { slot: u8 },
 
-    /// `smelt.engine.reload_when_idle()` - schedule host-owned reload from
+    /// `smelt.reload()` - schedule host-owned reload from
     /// inside a Lua chunk. The runner drains it only after the chunk returns,
     /// matching the production safe-point behavior.
     ScheduleReload,
@@ -800,7 +800,7 @@ pub fn build_snippet(ops: &[LuaOp], api_metas: &[(&str, &str)]) -> String {
             }
             LuaOp::WorkBusyRelease { slot } => emit_work_busy_release(&mut out, *slot),
             LuaOp::ScheduleReload => {
-                out.push_str("pcall(function() smelt.engine.reload_when_idle() end)\n");
+                out.push_str("pcall(function() smelt.reload() end)\n");
             }
             LuaOp::ApiRecipe { kind } => emit_api_recipe(&mut out, *kind),
         }
@@ -867,7 +867,7 @@ end))
         3 => out.push_str(
             r#"assert(pcall(function()
   local reg = smelt.work.busy("fuzz.recipe.busy")
-  smelt.engine.reload_when_idle()
+  smelt.reload()
   if reg then reg:remove() end
 end))
 "#,

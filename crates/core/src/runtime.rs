@@ -90,7 +90,7 @@ impl Core {
         let cwd = env.cwd().to_str().map(String::from).unwrap_or_default();
         let signals = signals::build_with_builtins(signals::SignalSeeds {
             vim_mode: "Insert".to_string(),
-            agent_mode: config.mode.as_str().to_string(),
+            mode: config.mode.as_str().to_string(),
             model: config.active_model().map(|model| model.key.clone()),
             reasoning: config.reasoning_effort.label().to_string(),
             cwd,

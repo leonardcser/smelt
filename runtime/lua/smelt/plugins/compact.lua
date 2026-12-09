@@ -43,7 +43,7 @@ end
 local function context_failure()
 	-- A dialog spawned by the failing request is turn-scoped and would be
 	-- cancelled when the engine aborts. Offer recovery after that turn ends.
-	if smelt.engine.has_active_turn() then
+	if smelt.engine.state().turn_active then
 		pending_recovery = smelt.guard("session")
 	else
 		offer_context_recovery()
@@ -71,14 +71,22 @@ local compact = require("smelt.compact").new({
 	notify = smelt.notify,
 	log = smelt.log.info,
 	context_failure = context_failure,
-	ask = smelt.engine.ask_inherited,
+	ask = function(spec)
+		spec.inherit = true
+		return smelt.engine.ask(spec)
+	end,
 	-- A summary carries the whole conversation forward, so it defaults to the
 	-- main model rather than the cheaper one other helpers use.
 	preferred_model = function()
 		return smelt.model.preferred("compact") or smelt.signal.get("model")
 	end,
 	messages = smelt.session.model_messages,
-	context_tokens = smelt.session.context_tokens,
+	context_tokens = function()
+		local context = smelt.session.status().context
+		if context.state == "ready" then
+			return context.tokens
+		end
+	end,
 	context_window = function()
 		return smelt.session.status().context.window
 	end,

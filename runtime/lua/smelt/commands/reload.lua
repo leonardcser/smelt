@@ -2,9 +2,9 @@
 -- active model's context-window limit without restarting smelt.
 
 smelt.cmd.register("reload", function()
-  smelt.engine.reload()
+  smelt.reload()
 end, { desc = "reload config and model context limit", busy = "run" })
 
 smelt.keymap.set("", "<F5>", function()
-  smelt.engine.reload()
+  smelt.reload()
 end)

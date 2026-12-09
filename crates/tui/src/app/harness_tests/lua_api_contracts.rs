@@ -88,16 +88,14 @@ fn lua_config_session_and_transcript_contracts_are_available() {
         r#"
             assert(type(smelt.model.config()) == "table")
 
-            assert(smelt.session.title.get() == nil)
-            smelt.session.title.set("Lua Contract Title", "lua-contract-title")
-            assert(smelt.session.title.get() == "Lua Contract Title")
-            assert(smelt.session.slug.get() == "lua-contract-title")
+            assert(smelt.session.info().title == nil)
+            smelt.session.set_title("Lua Contract Title", { slug = "lua-contract-title" })
             local info = smelt.session.info()
+            assert(info.slug == "lua-contract-title")
             assert(type(info.id) == "string")
             assert(info.id == smelt.session.id())
             assert(info.title == "Lua Contract Title")
             assert(type(info.artifact_dir) == "string")
-            assert(info.artifact_dir == smelt.session.artifact_dir())
             assert(type(info.tokens) == "table")
             assert(type(info.worktree) == "table")
 
@@ -144,9 +142,9 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
             assert(type(capabilities) == "table")
             assert(capabilities.max_tokens == nil or type(capabilities.max_tokens) == "number")
             assert(smelt.model.preferred("coverage") == nil)
-            assert(smelt.model.preferred("coverage", "test-model") == "test-model")
+            smelt.model.set_preferred("coverage", "test-model")
             assert(smelt.model.preferred("coverage") == "test-model")
-            assert(smelt.model.preferred("coverage", nil) == nil)
+            smelt.model.set_preferred("coverage", nil)
             assert(smelt.model.preferred("coverage") == nil)
 
             local original = smelt.settings.show_slug
@@ -431,13 +429,17 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             assert(last.kind == "warn" and last.summary == "logged warning", "message appended")
             assert(not pcall(smelt.messages.append, "warning", "coverage", "x"), "message kinds are strict")
 
-            assert(smelt.engine.has_active_turn() == false, "engine running")
+            local engine = smelt.engine.state()
+            assert(engine.turn_active == false and engine.paused == false, "engine idle")
             assert(type(smelt.engine.summary_prefix()) == "string", "summary prefix")
             local prep = smelt.engine.on_prepare_request(function(req, reply) reply(nil) end)
             assert(prep:remove() == true, "prepare hook remove")
             local limit = smelt.engine.on_context_limit(function(messages, reply) reply(nil) end)
             assert(limit:remove() == true, "context hook remove")
+            local response = smelt.engine.on_response(function(message) return message end)
+            assert(response:remove() == true, "response hook remove")
             assert(not pcall(function() smelt.engine.ask({ system = "" }) end), "ask validates system")
+            assert(not pcall(function() smelt.engine.ask({ inherit = true, system = "x" }) end), "inherit replaces system")
         "#,
     )
     .expect("lua picker/permissions/notify/engine/ui contracts");

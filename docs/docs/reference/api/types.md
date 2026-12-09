@@ -542,12 +542,13 @@ Spec for `smelt.engine.ask`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `system` | `string` | yes | System prompt sent before the conversation. |
+| `inherit` | `boolean` |  | Inherit the current session's assembled system prompt, active tool list and reasoning effort, sharing the main turn's prompt-cache prefix. Without `messages`, the live model-visible history is inherited too. `system` must be omitted. |
+| `system` | `string` |  | System prompt sent before the conversation. Required unless `inherit`. |
 | `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content. |
 | `question` | `string` |  | Single-shot question appended as a final user message after `messages`. |
 | `model` | `string` |  | Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model. |
 | `response_format` | [smelt.engine.AskResponseFormat](types.md#smeltengineaskresponseformat) |  | JSON-schema response constraint. |
-| `reasoning_effort` | `string` |  | Reasoning effort for the request. Provider-defined labels are accepted. When omitted, starts at `"off"` and reconciles to the selected model's advertised levels. |
+| `reasoning_effort` | `string` |  | Reasoning effort for the request. Provider-defined labels are accepted and must be supported by the selected model. When omitted, starts at `"off"`, or at the session's effort with `inherit`, and reconciles to the selected model's advertised levels. |
 | `guard` | `table` |  | Guard from `smelt.guard(...)`. No callback fires once it is dead. |
 | `visible_retries` | `boolean` |  | Surface provider retry events on the main work indicator. Intended for foreground auxiliary work such as compaction. |
 | `on_delta` | `fun(value: string)` |  | Fires for each streamed assistant text delta when provided. The final `on_response` still fires once with the full assistant message. |
@@ -562,7 +563,6 @@ Front-matter override block accepted by `smelt.engine.submit_command`. Mirrors w
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `description` | `string` |  | Override the command description shown in `/help`. |
 | `provider` | `string` |  | Force a specific provider for this command's turn. |
 | `model` | `string` |  | Force a specific model id. |
 | `temperature` | `number` |  | Sampling temperature override. |
@@ -572,38 +572,19 @@ Front-matter override block accepted by `smelt.engine.submit_command`. Mirrors w
 | `repeat_penalty` | `number` |  | Repeat-penalty override. |
 | `reasoning_effort` | `string` |  | Reasoning-effort override. Known and provider-defined string labels are accepted. |
 
-### `smelt.engine.ContinuationState`
+### `smelt.engine.CommandSpec`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
 
-Current continuation identity and automatic-dispatch pause. Scoped to the current session.
+Spec for `smelt.engine.submit_command`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `token` | `integer` |  | Single-use identity of the latest continuable turn, if one exists. |
-| `paused` | `boolean` | yes | Whether automatic turn dispatch is stopped after an error or cancellation. |
-| `error_kind` | `string` |  | Provider error kind, or `"cancelled"` after a user cancellation. |
-| `retry_at_ms` | `integer` |  | Provider-supplied reset time in Unix milliseconds, if known. |
-| `command` | `string` |  | Name of the custom command the paused turn runs for, or `nil` for a plain request. |
-
-### `smelt.engine.InheritedAskSpec`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Spec for `smelt.engine.ask_inherited`.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content. When omitted or empty, the live model-visible history is inherited. |
-| `question` | `string` |  | Single-shot question appended as a final user message after `messages`. |
-| `model` | `string` |  | Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model. |
-| `response_format` | [smelt.engine.AskResponseFormat](types.md#smeltengineaskresponseformat) |  | JSON-schema response constraint. |
-| `reasoning_effort` | `string` |  | Reasoning effort override for the request. Provider-defined labels are accepted. When omitted, inherits the current session's effort and reconciles it to the selected model's advertised levels. |
-| `guard` | `table` |  | Guard from `smelt.guard(...)`. No callback fires once it is dead. |
-| `visible_retries` | `boolean` |  | Surface provider retry events on the main work indicator. Intended for foreground auxiliary work such as compaction. |
-| `on_delta` | `fun(value: string)` |  | Fires for each streamed assistant text delta when provided. The final `on_response` still fires once with the full assistant message. |
-| `on_draft_rejected` | `fun()` |  | Discard the current streamed draft before a retry or terminal failure. Does not fire on cancellation, which preserves partial output. |
-| `on_response` | `fun(arg1: any, arg2: smelt.engine.AskError?)` |  | Fires once with `(response, err)`. On success `err` is `nil` and `response` is a full assistant message table; on failure `response` is `nil` and `err` is a `smelt.engine.AskError` table. |
+| `name` | `string` | yes | Command id, the `/name` without the slash. |
+| `body` | `string` | yes | Prompt body sent as the user message. |
+| `display` | `string` |  | Transcript label. Defaults to `name`. |
+| `overrides` | [smelt.engine.CommandOverrides](types.md#smeltenginecommandoverrides) |  | Per-turn sampling and model overrides. |
+| `continuation_token` | `integer` |  | Continue the most recent completed turn instead of queuing: start only while idle and when this matches `state().continuation_token`. The work elapsed timer then carries forward from that turn. |
 
 ### `smelt.engine.PrepareContextEstimate`
 
@@ -632,6 +613,21 @@ Request object passed to `smelt.engine.on_prepare_request`.
 | `estimated_tokens` | `integer` | yes | Conservative token estimate for the request about to be sent, including system prompt, messages, and tool definitions. |
 | `estimated_context_tokens` | `integer` | yes | Active-context estimate for auto-compaction. When a provider has reported context usage, this starts from that server-observed count and adds only local messages appended after the matching token snapshot. After a compaction checkpoint and before the next provider usage report, this starts from the checkpoint's post-compaction estimate. Before either baseline exists, it equals `estimated_tokens`. |
 | `context_estimate` | [smelt.engine.PrepareContextEstimate](types.md#smeltenginepreparecontextestimate) | yes | Structured breakdown explaining how `estimated_context_tokens` was computed. |
+
+### `smelt.engine.State`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Engine state returned by `smelt.engine.state`. Scoped to the current session.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `turn_active` | `boolean` | yes | Whether a turn is being prepared, persisted, executed or finalized. |
+| `continuation_token` | `integer` |  | Single-use identity of the latest continuable turn, if one exists. A new turn, cancellation or session change invalidates it. |
+| `paused` | `boolean` | yes | Whether automatic turn dispatch is stopped after an error or cancellation. |
+| `error_kind` | `string` |  | Provider error kind, or `"cancelled"` after a user cancellation. |
+| `retry_at_ms` | `integer` |  | Provider-supplied reset time in Unix milliseconds, if known. |
+| `command` | `string` |  | Name of the custom command the paused turn runs for, or `nil` for a plain request. |
 
 ### `smelt.files.Grep`
 
@@ -1314,18 +1310,6 @@ One model entry in a provider's `models` list. Plugin authors can pass either a 
 | `supports_fast_mode` | `boolean` |  | Whether this model supports accelerated inference. |
 | `input_modalities` | `string[]` |  | Input modalities supported by this model, for example { "text", "image", "pdf" }. |
 
-### `smelt.provider.NormalizedResult`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Provider rows and loading state returned by `smelt.provider.normalize`.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `rows` | `table[]` | yes | Rows to render after optional synthetic message insertion. |
-| `result` | `table` |  | Original provider result when the input used the provider shape. |
-| `loading` | `boolean` | yes | True while the provider is still scanning or searching. |
-
 ### `smelt.render.DiffSplitOpts`
 
 **Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
@@ -1362,6 +1346,17 @@ Options for `smelt.render.text`.
 | --- | --- | --- | --- |
 | `hl_group` | `string` |  | Highlight group applied to the whole block. When omitted, text renders dim. |
 | `width` | `integer` |  | Wrapping width in terminal cells. Defaults to the current terminal width. |
+
+### `smelt.session.SetTitleOpts`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Options for `smelt.session.set_title`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `slug` | `string` |  | Session slug. Defaults to one derived from the title. |
+| `history_count` | `integer` |  | History length the title belongs to, as `info().history_count` reported it. Defaults to the current length. |
 
 ### `smelt.theme.ColorBranch`
 
@@ -2107,7 +2102,7 @@ Variants: `"allow"` \| `"ask"` \| `"deny"`
 
 Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 
-Open alias - accepts any `string`. Well-known names: `"agent_mode"` \| `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"model"` \| `"notification_visible"` \| `"now"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"transcript_pending_revision"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
+Open alias - accepts any `string`. Well-known names: `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"mode"` \| `"model"` \| `"notification_visible"` \| `"now"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"transcript_pending_revision"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
 
 ### `smelt.theme.Layer`
 

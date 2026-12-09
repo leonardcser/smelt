@@ -14,7 +14,7 @@ smelt.cmd.register("simplify", function(arg)
     body = body .. "\n\n## Additional Focus\n\n" .. arg
     display = display .. " " .. arg
   end
-  smelt.engine.submit_command("simplify", body, nil, display)
+  smelt.engine.submit_command({ name = "simplify", body = body, display = display })
 end, {
   desc = "review changed code for reuse, quality, and efficiency",
   args = { "<focus>" },

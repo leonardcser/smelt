@@ -2707,7 +2707,7 @@ impl TuiApp {
             .publish_if_changed("work_busy", self.busy_stack.entries_snapshot());
     }
 
-    /// Publish the `model`, `agent_mode` and `reasoning` signals from config.
+    /// Publish the `model`, `mode` and `reasoning` signals from config.
     /// Call it right after changing any of them, so Lua and tool snapshots
     /// see the new value before the next frame.
     pub(crate) fn publish_selection_signals(&mut self) {
@@ -2720,7 +2720,7 @@ impl TuiApp {
         let reasoning = self.core.config.reasoning_effort.label().to_string();
         let signals = &mut self.core.signals;
         signals.publish_if_changed("model", model);
-        signals.publish_if_changed("agent_mode", mode);
+        signals.publish_if_changed("mode", mode);
         signals.publish_if_changed("reasoning", reasoning);
     }
 

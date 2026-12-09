@@ -694,7 +694,7 @@ fn bundled_btw_ask_on_claude_code_uses_the_active_model_unless_preferred() {
         app.apply_model("claude-code/opus", false);
         let _ = app.drain_engine_sends();
         if let Some(key) = preferred {
-            assert!(app.run_lua(&format!("smelt.model.preferred(\"btw\", {key:?})")));
+            assert!(app.run_lua(&format!("smelt.model.set_preferred(\"btw\", {key:?})")));
         }
 
         app.apply_lua_command("btw what changed?");
@@ -765,7 +765,7 @@ fn bundled_title_ask_on_codex_respects_the_preferred_model() {
     add_codex_gpt_5_6_sol_model(&mut app);
     add_codex_luna_models(&mut app);
     app.apply_model("codex/gpt-5.6-sol", false);
-    assert!(app.run_lua(r#"smelt.model.preferred("title", "test/test-model")"#));
+    assert!(app.run_lua(r#"smelt.model.set_preferred("title", "test/test-model")"#));
     let _ = app.drain_engine_sends();
 
     publish_input_submit(&mut app, "Name this session");
@@ -1670,7 +1670,8 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
             model = "codex/restricted-model",
             reasoning_effort = "ultra",
         })"#,
-        r#"smelt.engine.ask_inherited({
+        r#"smelt.engine.ask({
+            inherit = true,
             model = "codex/restricted-model",
             reasoning_effort = "ultra",
         })"#,
@@ -1694,7 +1695,8 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
             system = "test",
             model = "codex/restricted-model",
         })
-        smelt.engine.ask_inherited({
+        smelt.engine.ask({
+            inherit = true,
             model = "codex/restricted-model",
         })
         "#,
@@ -1728,11 +1730,12 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
 
     assert!(app.run_lua(&format!(
         r#"
-        smelt.engine.ask_inherited({{}})
-        smelt.engine.ask_inherited({{ model = {primary_key:?} }})
-        smelt.engine.ask_inherited({{ reasoning_effort = "medium" }})
-        smelt.engine.ask_inherited({{ model = "codex/restricted-model" }})
-        smelt.engine.ask_inherited({{
+        smelt.engine.ask({{ inherit = true }})
+        smelt.engine.ask({{ inherit = true, model = {primary_key:?} }})
+        smelt.engine.ask({{ inherit = true, reasoning_effort = "medium" }})
+        smelt.engine.ask({{ inherit = true, model = "codex/restricted-model" }})
+        smelt.engine.ask({{
+            inherit = true,
             model = "codex/restricted-model",
             reasoning_effort = "high",
         }})
@@ -1754,7 +1757,7 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
     assert!(app.run_lua(
         r#"
         smelt.reasoning.set("high")
-        smelt.engine.ask_inherited({ model = "codex/restricted-model" })
+        smelt.engine.ask({ inherit = true, model = "codex/restricted-model" })
         "#,
     ));
     assert_eq!(

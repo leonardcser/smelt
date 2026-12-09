@@ -44,6 +44,11 @@ smelt.ns = nil
 ---@type fun(opts: table?): nil
 smelt.quit = nil
 
+--- Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. While the agent works, the reload waits until idle and leaves open modals alone; when idle, open modals close first. Returns `true` when this call queued a new reload and `false` when one was already pending.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): boolean
+smelt.reload = nil
+
 --- Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
@@ -64,7 +69,7 @@ smelt.spawn = nil
 
 --- The strip at the bottom of the screen, a `smelt.bar.Bar`. Built-in
 --- sources, in display order: `slug` (the managed worktree name, or else the
---- session slug), `vim_mode`, `agent_mode`, `tps`, `procs`, `agents`,
+--- session slug), `vim_mode`, `mode`, `tps`, `procs`, `agents`,
 --- `permission`, `keymap`, `vim_pending` and `cursor`. Items with `row = 2`
 --- or more make it taller.
 ---@see smelt.bar.Bar

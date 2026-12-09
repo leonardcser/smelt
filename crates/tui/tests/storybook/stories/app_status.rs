@@ -171,7 +171,7 @@ app_story!(statusline_built_ins_all_visible, |ctx| {
     ctx.run_lua(
         r#"
         smelt.settings.vim = true
-        smelt.session.title.set("Fix parser", "fix-parser")
+        smelt.session.set_title("Fix parser", { slug = "fix-parser" })
         "#,
     );
     ctx.engine(EngineEvent::TokenUsage {

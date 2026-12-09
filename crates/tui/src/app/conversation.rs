@@ -2410,34 +2410,6 @@ impl ConversationRuntime {
         Ok(self.session.history[start..end].to_vec())
     }
 
-    pub(crate) fn scan_history(
-        &self,
-        range: std::ops::Range<usize>,
-        chunk_items: usize,
-        mut visit: impl FnMut(usize, &[protocol::HistoryItem]),
-    ) -> Result<(), String> {
-        if let Some(live) = &self.document.live_session {
-            return live.scan_history(range, chunk_items, visit);
-        }
-        let end = range.end.min(self.session.history.len());
-        let start = range.start.min(end);
-        smelt_perf::perf::record_value(
-            "session:history:scanned_items",
-            end.saturating_sub(start) as u64,
-        );
-        let chunk_items = chunk_items.max(1);
-        for (chunk_offset, items) in self.session.history[start..end]
-            .chunks(chunk_items)
-            .enumerate()
-        {
-            visit(
-                start.saturating_add(chunk_offset.saturating_mul(chunk_items)),
-                items,
-            );
-        }
-        Ok(())
-    }
-
     pub(crate) fn history_range_read(
         &self,
         range: std::ops::Range<usize>,
@@ -2464,21 +2436,6 @@ impl ConversationRuntime {
             max_bytes,
         )
         .map(smelt_core::session_runtime::HistoryRead::loaded)
-    }
-
-    pub(crate) fn history_tail(
-        &self,
-        max_items: usize,
-        max_bytes: Option<usize>,
-    ) -> Result<Vec<protocol::HistoryItem>, String> {
-        if let Some(live) = &self.document.live_session {
-            return live.history_tail(max_items, max_bytes);
-        }
-        smelt_core::session_runtime::bounded_history_tail(
-            &self.session.history,
-            max_items,
-            max_bytes,
-        )
     }
 
     pub(crate) fn has_resume_hint_messages(&self) -> bool {

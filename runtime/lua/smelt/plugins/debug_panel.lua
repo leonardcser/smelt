@@ -85,18 +85,20 @@ local function compose_lines(win)
 	end
 
 	local model = smelt.signal.get("model") or ""
-	local mode = smelt.signal.get("agent_mode") or ""
+	local mode = smelt.signal.get("mode") or ""
 	local reasoning = smelt.signal.get("reasoning") or ""
 	local session_status = smelt.session.status()
 	local fast = session_status.fast or {}
 
-	local ctx = smelt.session.context_tokens()
-	local window = (session_status.context or {}).window
+	local context = session_status.context or {}
+	local ctx = context.state == "ready" and context.tokens or nil
+	local window = context.window
 	local cost = session_status.cost
-	local tokens = smelt.session.info().tokens or {}
-	local history_items = smelt.session.history_len()
-	local session_id = smelt.session.id()
-	local session_title = smelt.session.title.get()
+	local info = smelt.session.info()
+	local tokens = info.tokens or {}
+	local history_items = info.history_count
+	local session_id = info.id
+	local session_title = info.title
 	local cwd = smelt.os.cwd()
 	local worktree_managed = smelt.signal.get("cwd_managed_worktree")
 	local worktree_path = smelt.signal.get("cwd_worktree_path")

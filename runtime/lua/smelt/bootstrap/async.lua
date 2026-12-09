@@ -12,95 +12,132 @@ local function external_or_err(start)
 end
 
 if smelt.session then
-  --- Read a bounded page of rewindable user turns off the UI thread, newest
-  --- page first and each page in chronological order. Uses the transcript
-  --- index without decoding assistant output. Returns `{ turns, next_before? }`;
-  --- pass `next_before` to read older turns. Must run in a yieldable task.
+  -- Read session history rows off the UI thread. Returns the rows, or nil and
+  -- an error when stored history cannot be read.
+  local function read_history(name, rows, opts)
+    require_yieldable(name)
+    local result = internal.session.__prepare_history(rows, opts)
+    if type(result) ~= "table" then
+      result = smelt.task.external(function(id) internal.session.__start_history(id, result) end)
+    end
+    if result.err then return nil, result.err end
+    return result.rows, nil
+  end
+
+  --- Return transcript messages as `{ role, content?, reasoning_content?,
+  --- tool_calls?, tool_call_id?, is_error? }` rows, oldest first, without
+  --- hidden context notes. Reads the
+  --- whole history off the UI thread; `opts.limit` keeps only the last
+  --- `limit` messages. `opts.roles` keeps the listed roles and
+  --- `opts.include_tool = false` drops tool results, both applied after
+  --- `limit`. Must run in a yieldable task. Returns `nil, err` when stored
+  --- history cannot be read. Use `smelt.session.model_messages()` for the
+  --- model-visible history after a checkpoint.
   ---@tier ui_host
-  ---@type fun(before?: integer): table
-  function smelt.session.turns_page(before)
-    local request = internal.session.__prepare_turns_page(before)
-    if type(request) == "table" then return request end
-    local result = smelt.task.external(function(id) internal.session.__start_turns_page(id, request) end)
-    if result.err then error(result.err, 2) end
-    return result.page
+  ---@type fun(opts?: { limit?: integer, roles?: string[], include_tool?: boolean }): table[]?, string?
+  function smelt.session.messages(opts)
+    return read_history("smelt.session.messages", "messages", opts)
   end
 
   --- Return user and assistant text from semantic history, excluding system
   --- messages, internal notes, and tool results. Rows are
-  --- `{ role = 'user'|'assistant', content }`. By default reads the latest
-  --- bounded conversation tail; pass `{ limit = n }`, `{ since_index = n }`,
-  --- or `{ all = true }`. Reads stored rows off the UI thread. Must run in a
-  --- yieldable task. Intended for lightweight auxiliary prompts such as input
-  --- prediction.
+  --- `{ role = 'user'|'assistant', content }`, oldest first. Reads the whole
+  --- history off the UI thread; `opts.limit` keeps only the last `limit`
+  --- rows. Must run in a yieldable task. Returns `nil, err` when stored
+  --- history cannot be read. Intended for lightweight auxiliary prompts such
+  --- as input prediction.
   ---@tier ui_host
-  ---@type fun(opts?: { limit?: integer, since_index?: integer, all?: boolean }): table
+  ---@type fun(opts?: { limit?: integer }): table[]?, string?
   function smelt.session.conversation(opts)
-    require_yieldable("smelt.session.conversation")
-    local request = internal.session.__prepare_conversation(opts)
-    if type(request) == "table" then return request end
-    local result = smelt.task.external(function(id) internal.session.__start_conversation(id, request) end)
-    if result.err then error(result.err, 2) end
-    return result.rows
+    return read_history("smelt.session.conversation", "conversation", opts)
   end
 
-  --- Create or open a managed git worktree off the UI thread, then request a
-  --- coherent cwd transition. Must run in `smelt.spawn`, a command, or a tool.
-  --- `opts.name` is required and is normalized to a safe folder/branch name;
-  --- `opts.base` defaults to main, master, or HEAD. New worktrees use
-  --- `smelt.settings.worktree_root`, inside the repository for relative roots
-  --- or in a per-repository bucket for absolute roots. Returns
-  --- `{ name, branch, path, base, created, pending }`. The cwd, Lua project
-  --- config, prompt inputs, permissions, and watcher roots commit together.
-  --- Sequential tool results wait for the commit; concurrent cwd-changing
-  --- model tools are rejected. Other callers commit at an idle safe point.
+  --- Read a page of rewindable user turns off the UI thread, newest page
+  --- first and each page in chronological order. Uses the transcript index
+  --- without decoding assistant output. Returns `{ turns, next_before? }`,
+  --- where each turn is `{ history_idx, label }`: `history_idx` is the
+  --- coordinate `rewind_to` takes and `label` the first line of the user
+  --- message. Pass `next_before` to read older turns. Must run in a
+  --- yieldable task. Returns `nil, err` when stored turns cannot be read.
+  ---@see smelt.session.rewind_to
   ---@tier ui_host
-  ---@type fun(opts: { name: string, base?: string }): table
-  function smelt.session.enter_worktree(opts)
-    local name = tostring(opts and opts.name or ""):match("^%s*(.-)%s*$")
-    if name == "" then error("name is required", 2) end
-    local result = smelt.task.external(function(id)
-      internal.session.__start_enter_worktree(id, name, opts and opts.base)
-    end)
-    if result.err then error(result.err, 2) end
-    result.pending = smelt.session.switch_cwd(result.path).pending
-    return result
+  ---@type fun(before?: integer): { turns: table[], next_before: integer? }?, string?
+  function smelt.session.turns(before)
+    require_yieldable("smelt.session.turns")
+    local request = internal.session.__prepare_turns(before)
+    if type(request) == "table" then return request, nil end
+    local result = smelt.task.external(function(id) internal.session.__start_turns(id, request) end)
+    if result.err then return nil, result.err end
+    return result.page, nil
   end
 
   --- List saved sessions other than the current one, newest first, reading
   --- the store off the UI thread. Must run in a yieldable task. Rows are
   --- `{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
   --- size_bytes? }`; `subtitle` is the start of the first user message.
+  --- Returns `nil, err` when the store cannot be read.
   ---@tier ui_host
-  ---@type fun(): table[]
+  ---@type fun(): table[]?, string?
   function smelt.session.list()
     require_yieldable("smelt.session.list")
     local result = smelt.task.external(function(id) internal.session.__start_list(id) end)
-    if result.err then error(result.err, 2) end
-    return result.entries
+    if result.err then return nil, result.err end
+    return result.entries, nil
   end
 
   --- Find saved sessions whose conversation text (`smelt.session.text`)
   --- contains `query`, ignoring case, using the full-text index off the UI
   --- thread. Must run in a yieldable task. Returns the matching session ids
   --- in no particular order; queries shorter than three characters match
-  --- nothing.
+  --- nothing. Returns `nil, err` when the index cannot be read.
   ---@tier ui_host
-  ---@type fun(query: string): string[]
+  ---@type fun(query: string): string[]?, string?
   function smelt.session.search(query)
+    require_yieldable("smelt.session.search")
     local result = smelt.task.external(function(id) internal.session.__start_search(id, query) end)
-    if result.err then error(result.err, 2) end
-    return result.ids
+    if result.err then return nil, result.err end
+    return result.ids, nil
+  end
+end
+
+if smelt.worktree then
+  --- Create or open a managed git worktree off the UI thread, then request a
+  --- coherent cwd transition. Must run in a yieldable task. `opts.name` is
+  --- required and is normalized to a safe folder and branch name;
+  --- `opts.base` defaults to main, master, or HEAD. New worktrees go in
+  --- `dir()`. Returns `{ name, branch, path, base, created, pending }`, or
+  --- `nil, err`. The cwd, Lua project config, prompt inputs, permissions,
+  --- and watcher roots commit together. Sequential tool results wait for
+  --- the commit; concurrent cwd-changing model tools are rejected. Other
+  --- callers commit at an idle safe point.
+  ---@see smelt.worktree.dir
+  ---@tier ui_host
+  ---@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean, pending: boolean }?, string?
+  function smelt.worktree.enter(opts)
+    require_yieldable("smelt.worktree.enter")
+    local name = tostring(opts and opts.name or ""):match("^%s*(.-)%s*$")
+    if name == "" then return nil, "worktree name is required" end
+    local base = tostring(opts.base or ""):match("^%s*(.-)%s*$")
+    local result = smelt.task.external(function(id)
+      internal.worktree.__start_enter(id, name, base ~= "" and base or nil)
+    end)
+    if result.err then return nil, result.err end
+    local switched, err = smelt.session.switch_cwd(result.path)
+    if not switched then return nil, err end
+    result.pending = switched.pending
+    return result, nil
   end
 
-  --- List managed worktrees off the UI thread. Must run in `smelt.spawn`, a
-  --- command, or a tool. Returns sorted `{ name, branch, path, base, current }` rows.
+  --- List managed worktrees off the UI thread, sorted by name. Must run in a
+  --- yieldable task. Rows are `{ name, branch, path, base, current }`.
+  --- Returns `nil, err` when git cannot list them.
   ---@tier ui_host
-  ---@type fun(): table
-  function smelt.session.worktrees()
-    local result = smelt.task.external(function(id) internal.session.__start_worktrees(id) end)
-    if result.err then error(result.err, 2) end
-    return result.worktrees
+  ---@type fun(): { name: string, branch: string, path: string, base: string, current: boolean }[]?, string?
+  function smelt.worktree.list()
+    require_yieldable("smelt.worktree.list")
+    local result = smelt.task.external(function(id) internal.worktree.__start_list(id) end)
+    if result.err then return nil, result.err end
+    return result.worktrees, nil
   end
 end
 
@@ -412,26 +449,28 @@ function smelt.auth.request(provider, opts)
 end
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
---- provider-neutral rows with `{ label, used, limit, resetAt? }`.
---- `resetAt` is Unix seconds, formatted by the consumer.
+--- provider-neutral rows with `{ label, used, limit, reset_at? }`.
+--- `reset_at` is Unix seconds, formatted by the consumer.
 --- Supported for `codex`, `kimi-code`, and `claude-code` (asks the installed
 --- Claude Code without a model request). Codex also reports plan and credits.
---- Codex and Claude Code report resetCredits `{ count, inventory?, options? }`:
+--- Codex and Claude Code report `reset_credits` as `{ count, inventory?, options? }`:
 --- `inventory` holds `{ expires_at? }` entries, and Claude Code lists the reset
 --- kinds to choose from as `options` of `{ id, label, description, count, expires_at? }`.
----@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, resetCredits: table? }?, string?
+---@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, reset_credits: table? }?, string?
 function smelt.auth.managed_usage(provider)
   return external_or_err(function(id) internal.auth.__start_managed_usage(id, provider) end)
 end
 
 --- Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
---- using credentials matching `usage_scope(provider)`. `credit_id` names the
---- reset option to spend when the report lists `resetCredits.options`.
---- Reuse `request_id` when retrying an uncertain outcome to avoid a second redemption.
----@type fun(provider: string, scope: string, request_id: string, credit_id: string?): string?, string?
-function smelt.auth.redeem_usage_reset(provider, scope, request_id, credit_id)
+--- using credentials matching `opts.scope`, a `usage_scope(provider)` value.
+--- `opts.credit_id` names the reset option to spend when the report lists
+--- `reset_credits.options`. Reuse `opts.request_id` when retrying an uncertain
+--- outcome to avoid a second redemption. Returns the provider's message, or
+--- `nil, err`.
+---@type fun(provider: string, opts: { scope: string, request_id: string, credit_id: string? }): string?, string?
+function smelt.auth.redeem_usage_reset(provider, opts)
   local result, err = external_or_err(function(id)
-    internal.auth.__start_redeem_usage_reset(id, provider, scope, request_id, credit_id)
+    internal.auth.__start_redeem_usage_reset(id, provider, opts.scope, opts.request_id, opts.credit_id)
   end)
   return result and result.message, err
 end

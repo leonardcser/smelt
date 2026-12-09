@@ -14,7 +14,7 @@ smelt.cmd.register("handoff", function(arg)
     body = body .. "\n\n## Additional Focus\n\n" .. arg
     display = display .. " " .. arg
   end
-  smelt.engine.submit_command("handoff", body, nil, display)
+  smelt.engine.submit_command({ name = "handoff", body = body, display = display })
 end, {
   desc = "write a continuation handoff for another agent",
   args = { "<focus>" },

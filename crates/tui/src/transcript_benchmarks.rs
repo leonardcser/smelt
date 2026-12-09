@@ -5527,7 +5527,7 @@ fn session_storage_title_save_allocations_are_bounded() {
         let original = reader.state().expect("original archived state");
         let mut head = None;
         let (sample, perf) = capture_hot_path_sample("archive_title_hot_work", checkpoints, || {
-            assert!(app.run_lua("smelt.session.title.set('bounded archive title')"));
+            assert!(app.run_lua("smelt.session.set_title('bounded archive title')"));
             head = Some(save_bench_fixture(&mut app, "archive title hot work"));
         });
         assert_eq!(head, Some(original.head));
@@ -5586,7 +5586,7 @@ fn session_storage_title_saves_do_not_grow_with_archives() {
         let initial = reader.state().expect("initial archived state");
         for save in 0..SAVES {
             let title = format!("archive growth title {save:02}");
-            assert!(app.run_lua(&format!("smelt.session.title.set({title:?})")));
+            assert!(app.run_lua(&format!("smelt.session.set_title({title:?})")));
             let head = save_bench_fixture(&mut app, "archive growth title");
             assert_eq!(head, initial.head);
             let state = reader.state().expect("saved archived state");
@@ -5678,7 +5678,7 @@ fn session_storage_title_saves_do_not_store_the_initial_message_again() {
             let title = format!("initial message title {save:02}");
             let mut head = None;
             let (sample, _) = capture_hot_path_sample("initial_message_title", 1, || {
-                assert!(app.run_lua(&format!("smelt.session.title.set({title:?})")));
+                assert!(app.run_lua(&format!("smelt.session.set_title({title:?})")));
                 head = Some(save_bench_fixture(&mut app, "initial message title"));
             });
             process_alloc_bytes += sample.process_bytes_allocated;

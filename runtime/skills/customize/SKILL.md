@@ -352,7 +352,7 @@ Use `ctx.invalidate_after(ms)` for animation. Built-ins carry their dependencies
 when moved. A wrapper calls `source.render(ctx)` and retains `source.signals`.
 For state without a signal, call `bar:invalidate()` after changing it. The canonical worked example lives at
 `$XDG_DATA_HOME/smelt/builtins/lua/smelt/statusline.lua`. Each built-in segment
-is its own source (statusline: `slug`, `vim_mode`, `agent_mode`, `tps`,
+is its own source (statusline: `slug`, `vim_mode`, `mode`, `tps`,
 `permission`, `keymap`, `procs`, `worktree`, `vim_pending`, `cursor`; prompt
 top: `pause`, `indicator`, `elapsed`, `retry`, `model`, `tokens`, `cost`):
 `bar:remove(name)` drops one, `bar:builtin(name)` returns it for wrapping, and
@@ -699,7 +699,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
 - `smelt.process` - Run subprocesses and manage contained shell jobs.
-- `smelt.provider` - List built-in model providers and register custom ones.
+- `smelt.provider` - Register custom model providers and list the registered ones.
 - `smelt.reg` - Helpers for constructing `Reg` handles.
 - `smelt.sandbox` - The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - `smelt.settings` - Metatable-backed proxy table for preferences.
@@ -711,7 +711,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.text` - Terminal-cell measurement and pure text formatting.
 - `smelt.time` - Clock reads, parsing and formatting.
 - `smelt.timer` - One-shot and recurring timer callbacks.
-- `smelt.tools` - Register, unregister, and resolve plugin tools for the engine.
+- `smelt.tools` - Register, patch, call, and list plugin tools for the engine.
 - `smelt.transcript.defaults` - Bundled default transcript entry points for rendering semantic blocks and raw tool output.
 - `smelt.transcript.groups` - Declarative transcript display grouping.
 - `smelt.trust` - Query and mutate the per-project content trust store.
@@ -733,10 +733,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.picker` - Picker facade.
 - `smelt.render` - Paint text / markdown / syntax-highlighted code / split diffs into a `Buf`.
 - `smelt.search` - Search controls for the active UI session.
-- `smelt.session` - Current session metadata, turn list, message snapshots, rewind, and persisted session management.
-- `smelt.session.messages` - Session messages.
-- `smelt.session.slug` - Session slug.
-- `smelt.session.title` - Session title.
+- `smelt.session` - Current session metadata, message reads, turns, rewind, and saved session management.
 - `smelt.style` - Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - `smelt.terminal` - Terminal integration helpers.
 - `smelt.tips` - Discovery tips shown in the prompt bar and banner.
@@ -745,12 +742,13 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.vim` - Read and write the vim mode of the focused vim-enabled surface.
 - `smelt.win` - Window handle constructor.
 - `smelt.work` - Push background work-state tokens.
+- `smelt.worktree` - Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.
 
 ### Mixed tier
 
 - `smelt` - Root smelt namespace.
 - `smelt.cmd` - Register and list slash commands.
-- `smelt.engine` - LLM engine control - cancel, ask, inherited ask, submit commands, and request tool approval.
+- `smelt.engine` - LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks.
 - `smelt.mode` - Agent modes.
 - `smelt.model` - Model selector.
 - `smelt.prompt` - The main editable input surface: win handle, text get/set, and cursor control.

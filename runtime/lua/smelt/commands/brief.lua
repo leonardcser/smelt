@@ -26,7 +26,7 @@ smelt.cmd.register("brief", function(arg)
 
   local display = "brief"
   if arg and arg ~= "" then display = display .. " " .. arg end
-  smelt.engine.submit_command("brief", body, nil, display)
+  smelt.engine.submit_command({ name = "brief", body = body, display = display })
 end, {
   desc = "summarize planned or completed changes compactly",
   args = { "[user|internal|all]", "<focus>" },

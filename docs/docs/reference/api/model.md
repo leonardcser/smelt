@@ -44,15 +44,13 @@ Return picker-visible `{ key, name, display_name?, provider, api_base, provider_
 ## `smelt.model.preferred`
 
 ```lua
-fun(name: string, ...: string?): string?
+fun(name: string): string?
 ```
 
 **Availability:** Everywhere, including headless mode.
 
-Read or update a named model preference. With only `name`, returns the
-stored model key or `nil`. Passing a second argument stores that model key;
-passing `nil` explicitly clears it. Preferences survive Lua reloads through
-`smelt.state.persistent("model_preferred")`.
+Return the model key stored for the named preference, such as `"title"`
+or `"compact"`, or `nil` when none is set.
 
 ## `smelt.model.pricing`
 
@@ -76,6 +74,30 @@ fun(name: string): nil
 
 Switch the active model by key. Errors when the name cannot be resolved.
 
+## `smelt.model.set_fast`
+
+```lua
+fun(enabled: boolean): nil
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Enable or disable accelerated inference for the current session. `smelt.session.status().fast` reports whether the model supports it and whether it is on.
+
+## `smelt.model.set_preferred`
+
+```lua
+fun(name: string, key: string?)
+```
+
+**Availability:** Everywhere, including headless mode.
+
+Store `key` as the model for the named preference; `nil` clears it.
+Bundled plugins such as title, compact and predict read their model
+with `preferred(name)`. Preferences survive Lua reloads.
+
 ## `smelt.model.status`
 
 ```lua
@@ -85,14 +107,4 @@ fun(): table
 **Availability:** Terminal UI only; raises in headless mode.
 
 Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.
-
-## `smelt.model.supports_input`
-
-```lua
-fun(modality: string): boolean?
-```
-
-**Availability:** Everywhere, including headless mode.
-
-Return whether the active model supports the named input modality, for example `image` or `pdf`.
 

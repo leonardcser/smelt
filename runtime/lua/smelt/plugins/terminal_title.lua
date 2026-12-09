@@ -15,10 +15,11 @@ local function terminal_title_enabled()
 end
 
 local function preferred_title()
-  local title = trim(smelt.session.title.get())
+  local info = smelt.session.info()
+  local title = trim(info.title)
   if title ~= "" then return title end
 
-  local slug = trim(smelt.session.slug.get())
+  local slug = trim(info.slug)
   if slug ~= "" then return slug end
 
   slug = trim(smelt.signal.get("task_label"))

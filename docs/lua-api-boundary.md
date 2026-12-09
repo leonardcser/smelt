@@ -73,8 +73,8 @@ Supported APIs aim to follow these conventions:
 - Collections and cursor positions document whether they are 0-based byte
   offsets or 1-based Lua rows/items. Buffer text mutations snap stale offsets at
   UTF-8 boundaries.
-- Omitted optional values and explicit `nil` have the same meaning unless the
-  API documents setter/clear overloads, such as `smelt.model.preferred`.
+- Omitted optional values and explicit `nil` have the same meaning unless a
+  setter documents `nil` as a clear, such as `smelt.model.set_preferred`.
 - Invalid arguments, unavailable runtime capabilities, and violated preconditions
   raise Lua errors.
 - Fallible synchronous and coroutine I/O returns `(value, nil)` on success and

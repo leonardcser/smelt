@@ -930,7 +930,7 @@ mod tests {
             app.clear_actions();
 
             assert!(app.run_lua(
-                "local ok, err = pcall(smelt.session.switch_cwd, (smelt.os.cwd())); assert(not ok and tostring(err):find('owns the pending cwd transition'))"
+                "local out, err = smelt.session.switch_cwd((smelt.os.cwd())); assert(out == nil and err:find('owns the pending cwd transition'))"
             ));
             app.type_text("input while preparing");
             assert_eq!(app.state().prompt_text, "input while preparing");

@@ -3,7 +3,7 @@
 local NS_DIM = smelt.ns("smelt.skills.dim")
 
 local function build_lines()
-  local skills = smelt.skills.info()
+  local skills = smelt.skills.list()
   if #skills == 0 then
     return { "No skills loaded." }, {}
   end

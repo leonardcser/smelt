@@ -44,7 +44,7 @@ end
 local function fresh(entry)
   if not entry.report or entry.error or entry.refreshing or entry.redeeming
       or smelt.time.monotonic_ms() - entry.fetched_at_ms >= 60000 then return false end
-  local credits = entry.report.resetCredits
+  local credits = entry.report.reset_credits
   local inventory = credits and credits.inventory
   for _, credit in ipairs(type(inventory) == "table" and inventory or {}) do
     if credit.expires_at and credit.expires_at * 1000 <= smelt.time.now_ms() then return false end
@@ -77,7 +77,7 @@ function M.refresh(key, fetch_fn)
     local ok, report, err = pcall(fetch_fn, key)
     if ok and type(report) == "table" then
       entry.report = report
-      if report.resetCredits and report.resetCredits.count == 0 then entry.request_ids = nil end
+      if report.reset_credits and report.reset_credits.count == 0 then entry.request_ids = nil end
       entry.fetched_at_ms = smelt.time.monotonic_ms()
       entry.error = nil
       entry.retry_at_ms = nil

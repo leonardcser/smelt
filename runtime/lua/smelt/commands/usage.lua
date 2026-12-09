@@ -211,7 +211,7 @@ local function usage_lines(title, report)
   local lines = { text_row(title, HEAD) }
   if report.plan then lines[#lines + 1] = row(span("  plan ", DIM), span(report.plan, VALUE)) end
   if report.credits then lines[#lines + 1] = row(span("  credits ", DIM), span(report.credits, VALUE)) end
-  add_reset_credit_lines(lines, report.resetCredits)
+  add_reset_credit_lines(lines, report.reset_credits)
   if #rows == 0 then lines[#lines + 1] = text_row("  no usage data available", DIM) end
   local rendered = {}
   for _, usage in ipairs(rows) do
@@ -222,7 +222,7 @@ local function usage_lines(title, report)
       label = usage.label,
       ratio = math.max(0, math.min(ratio, 1)),
       percent = limit > 0 and string.format("%.0f%% used", ratio * 100) or tostring(used) .. " used",
-      reset = reset_text(usage.resetAt),
+      reset = reset_text(usage.reset_at),
     }
   end
   append(lines, usage_table_lines(rendered))
@@ -323,7 +323,7 @@ local function open_usage()
 
   local function fresh_credits()
     local entry = key and cache.get(key)
-    return entry and entry.fresh and entry.report.resetCredits or nil
+    return entry and entry.fresh and entry.report.reset_credits or nil
   end
 
   -- Credits left for the choice `credit_id` names, as fresh usage reports them.
@@ -367,7 +367,11 @@ local function open_usage()
           return
         end
         cache.redeem(key, credit_id, function(request_id)
-          return smelt.auth.redeem_usage_reset(provider, scope, request_id, credit_id)
+          return smelt.auth.redeem_usage_reset(provider, {
+            scope = scope,
+            request_id = request_id,
+            credit_id = credit_id,
+          })
         end, function(message, err)
           if message then smelt.notify.info(message, "usage")
           else smelt.notify.error(err or "Reset unavailable - try again later.", "usage") end
@@ -421,7 +425,7 @@ local function open_usage()
 
   callback = function(entry)
     if closed then return end
-    if entry and entry.report then shown_credits = entry.report.resetCredits end
+    if entry and entry.report then shown_credits = entry.report.reset_credits end
     render_dialog(buf, entry, title, provider ~= nil)
     if actions_ctrl then actions_ctrl:set_items(usage_actions()) end
   end

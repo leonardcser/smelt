@@ -12,7 +12,6 @@ use smelt_core::context_estimate::PrepareContextEstimateSource;
 use smelt_core::context_estimate::{
     PrepareContextEstimate, HISTORY_DELTA_MAX_ITEMS as PREPARE_CONTEXT_HISTORY_DELTA_MAX_ITEMS,
 };
-use smelt_core::lua::{HookRegistry, LuaShared};
 use smelt_core::working::TurnPhase;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -448,9 +447,7 @@ impl TuiApp {
                     let _ = reply.send(None);
                     return;
                 }
-                let mutated = self.run_middleware_chain::<Message>(message, "on_response", |s| {
-                    &s.hooks.provider_response
-                });
+                let mutated = self.run_response_hooks(message);
                 let _ = reply.send(mutated);
             }
             HostCall::RecoverFromContextLimit {
@@ -791,28 +788,23 @@ impl TuiApp {
         }
     }
 
-    /// Snapshot a `HookRegistry`, serialize `payload` into Lua via serde,
-    /// call each hook in registration order (passing the previous hook's
-    /// returned table as input), and deserialize the final value back
-    /// into `T`. Returns `None` when no hook is registered or no hook
-    /// returned a replacement table - caller treats `None` as "no
-    /// mutation, proceed with the original payload".
-    fn run_middleware_chain<T>(
-        &mut self,
-        payload: T,
-        label: &'static str,
-        registry: impl Fn(&LuaShared) -> &Arc<HookRegistry>,
-    ) -> Option<T>
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned,
-    {
+    /// Run the `smelt.engine.on_response` hooks in registration order, each
+    /// seeing the previous hook's returned table, and deserialize the final
+    /// value. Returns `None` when no hook is registered or none returned a
+    /// replacement table, so the caller keeps the original message.
+    fn run_response_hooks(&mut self, message: Message) -> Option<Message> {
         let lua = self.lua.lua().clone();
-        let funcs = registry(self.lua.core_shared()).snapshot_for(&lua, "");
+        let funcs = self
+            .lua
+            .core_shared()
+            .hooks
+            .provider_response
+            .snapshot_for(&lua, "");
         if funcs.is_empty() {
             return None;
         }
         let shared = Arc::clone(self.lua.core_shared());
-        let current = smelt_core::lua::serde_to_lua_preserving_nulls(&lua, &payload).ok()?;
+        let current = smelt_core::lua::serde_to_lua_preserving_nulls(&lua, &message).ok()?;
         crate::lua::scope_app(self, move || {
             let mut current = current;
             let mut mutated = false;
@@ -826,12 +818,12 @@ impl TuiApp {
                     Err(error) => smelt_core::lua::LuaRuntime::record_error_with(
                         &lua,
                         &shared,
-                        format!("provider.middleware {label}: {error}"),
+                        format!("smelt.engine.on_response: {error}"),
                     ),
                 }
             }
             mutated
-                .then(|| smelt_core::lua::lua_to_serde::<T>(&lua, &current))
+                .then(|| smelt_core::lua::lua_to_serde::<Message>(&lua, &current))
                 .flatten()
         })
     }
@@ -1021,8 +1013,12 @@ mod tests {
             let callback = create_message_reply_fn(&lua, owner).unwrap();
             assert!(app.run_lua(
                 r#"
-                smelt.engine.submit_command("queued", "override body",
-                    { reasoning_effort = "high" }, "queued")
+                smelt.engine.submit_command({
+                    name = "queued",
+                    body = "override body",
+                    overrides = { reasoning_effort = "high" },
+                    display = "queued",
+                })
             "#
             ));
             app.press(KeyCode::Enter);

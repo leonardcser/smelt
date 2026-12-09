@@ -673,7 +673,7 @@ fn lua_goal_banner_uses_status_labels_and_unicode_ellipsis() {
 }
 
 #[test]
-fn lua_submit_command_continuation_carries_last_turn_elapsed_without_using_queue() {
+fn lua_command_continuation_carries_last_turn_elapsed_without_using_queue() {
     let mut app = TestApp::builder().build();
     let _ = app.drain_engine_sends();
 
@@ -693,8 +693,8 @@ fn lua_submit_command_continuation_carries_last_turn_elapsed_without_using_queue
 
     assert!(app.run_lua(&format!(
         r#"
-            assert(smelt.engine.submit_command_continuation("goal", "continue body", nil, "goal continue", {}) == false)
-            assert(smelt.engine.submit_command_continuation("goal", "continue body", nil, "goal continue", {}))
+            assert(smelt.engine.submit_command({{ name = "goal", body = "continue body", display = "goal continue", continuation_token = {} }}) == false)
+            assert(smelt.engine.submit_command({{ name = "goal", body = "continue body", display = "goal continue", continuation_token = {} }}))
         "#,
         token + 1,
         token
@@ -817,12 +817,13 @@ fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
         r#"
             require("smelt.plugins.goal")
             local goal = require("smelt.goal")
-            smelt.engine.has_active_turn = function() return _G.__goal_running == true end
-            smelt.engine.continuation_state = function() return { token = 42, paused = false } end
+            smelt.engine.state = function()
+                return { turn_active = _G.__goal_running == true, continuation_token = 42, paused = false }
+            end
             smelt.time.now_ms = function() return _G.__goal_now_ms or 0 end
-            smelt.engine.submit_command_continuation = function(name, body, _overrides, display, continuation_token)
-                _G.__goal_submit = { name = name, body = body, display = display, continuation_token = continuation_token }
-                return continuation_token == 42
+            smelt.engine.submit_command = function(spec)
+                _G.__goal_submit = spec
+                return spec.continuation_token == 42
             end
             _G.__goal_running = true
             assert(goal.create("finish <the> & goal", { auto_continue = true }))

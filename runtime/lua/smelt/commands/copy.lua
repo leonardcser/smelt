@@ -25,7 +25,8 @@ local function select_messages(opts)
   if not (smelt.session and smelt.session.conversation) then
     return nil, "/copy requires an interactive session"
   end
-  local rows = smelt.session.conversation()
+  local rows, err = smelt.session.conversation()
+  if not rows then return nil, err end
   local selected = {}
   for i = #rows, 1, -1 do
     local row = rows[i]

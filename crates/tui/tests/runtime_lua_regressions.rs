@@ -5,7 +5,7 @@ const DETACH_LUA: &str = include_str!("../../../runtime/lua/smelt/_detach.lua");
 const PROMPT_CHROME_LUA: &str = include_str!("../../../runtime/lua/smelt/prompt_chrome.lua");
 const COPY_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/copy.lua");
 const LABEL_VALUE_LUA: &str = include_str!("../../../runtime/lua/smelt/label_value.lua");
-const SESSION_LUA: &str = include_str!("../../../runtime/lua/smelt/session.lua");
+const SESSION_TREE_LUA: &str = include_str!("../../../runtime/lua/smelt/session_tree.lua");
 const BANNER_LUA: &str = include_str!("../../../runtime/lua/smelt/banner.lua");
 const BANNER_PLUGIN_LUA: &str = include_str!("../../../runtime/lua/smelt/plugins/banner.lua");
 const BASH_LUA: &str = include_str!("../../../runtime/lua/smelt/tools/bash.lua");
@@ -18,7 +18,7 @@ const NOTIFICATIONS_LUA: &str = include_str!("../../../runtime/lua/smelt/notific
 const NOTIFY_COMMAND_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/notify.lua");
 const TURN_NOTIFICATIONS_LUA: &str =
     include_str!("../../../runtime/lua/smelt/plugins/turn_notifications.lua");
-const WORKTREE_LUA: &str = include_str!("../../../runtime/lua/smelt/worktree.lua");
+const WORKTREE_COMMAND_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/worktree.lua");
 const USAGE_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/usage.lua");
 const USAGE_CACHE_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/usage/cache.lua");
 const USAGE_PROVIDER_LUA: &str = include_str!("../../../runtime/lua/smelt/usage_provider.lua");
@@ -320,7 +320,7 @@ fn usage_command_renders_codex_reset_times_in_local_time() {
             managed_usage = function(provider)
               assert(provider == "codex")
               return { limits = {
-                { label = "5h limit", used = 25, limit = 100, resetAt = 1700000000 },
+                { label = "5h limit", used = 25, limit = 100, reset_at = 1700000000 },
               } }
             end,
           },
@@ -347,7 +347,7 @@ fn usage_command_shows_the_limits_claude_code_reports() {
             managed_usage = function(provider)
               assert(provider == "claude-code")
               return { limits = {
-                { label = "5h limit", used = 42, limit = 100, resetAt = 1700000000 },
+                { label = "5h limit", used = 42, limit = 100, reset_at = 1700000000 },
                 { label = "Fable 7d limit", used = 3, limit = 100 },
               } }
             end,
@@ -537,7 +537,7 @@ fn usage_command_redeems_from_report_and_refreshes_after_mutation() {
         "codex",
         r#"{
       auth = { managed_usage = function()
-        return { resetCredits = { count = 1 }, limits = {} }
+        return { reset_credits = { count = 1 }, limits = {} }
       end },
     }"#,
     );
@@ -549,15 +549,15 @@ fn usage_command_redeems_from_report_and_refreshes_after_mutation() {
       smelt.__submit({ item = smelt.__actions[2] })
       assert(modal)
       local consumed, fetched = 0, 0
-      smelt.auth.redeem_usage_reset = function(provider, scope, request_id)
-        assert(provider == "codex" and scope == "test-account" and request_id:find("smelt-", 1, true))
+      smelt.auth.redeem_usage_reset = function(provider, opts)
+        assert(provider == "codex" and opts.scope == "test-account" and opts.request_id:find("smelt-", 1, true))
         assert(smelt.__actions[2].disabled, "redemption remained enabled in flight")
         consumed = consumed + 1
         return "Redeemed reset credit."
       end
       smelt.auth.managed_usage = function()
         fetched = fetched + 1
-        return { resetCredits = { count = 0 }, limits = {} }
+        return { reset_credits = { count = 0 }, limits = {} }
       end
       modal.on_submit("redeem")
       modal.on_submit("redeem")
@@ -575,7 +575,7 @@ fn usage_command_redeems_the_chosen_claude_code_reset() {
         "claude-code",
         r#"{
       auth = { managed_usage = function()
-        return { limits = {}, resetCredits = { count = 3, inventory = {}, options = {
+        return { limits = {}, reset_credits = { count = 3, inventory = {}, options = {
           { id = "session", label = "5h usage reset", refills = "5h limit",
             description = "Refills your 5h limit.", count = 2 },
           { id = "fable", label = "Fable reset", refills = "Fable allowance",
@@ -603,9 +603,9 @@ fn usage_command_redeems_the_chosen_claude_code_reset() {
       assert(actions[2].label == "Redeem 5h usage reset" and not actions[2].disabled)
       assert(actions[3].label == "Redeem Fable reset" and not actions[3].disabled)
       local ids = {}
-      smelt.auth.redeem_usage_reset = function(provider, scope, request_id, credit_id)
-        assert(provider == "claude-code" and scope == "test-account")
-        ids[#ids + 1] = { credit = credit_id, request = request_id }
+      smelt.auth.redeem_usage_reset = function(provider, opts)
+        assert(provider == "claude-code" and opts.scope == "test-account")
+        ids[#ids + 1] = { credit = opts.credit_id, request = opts.request_id }
         if #ids == 1 then error("lost connection") end
         return "Redeemed reset credit."
       end
@@ -649,7 +649,7 @@ fn usage_command_refreshes_visible_reports_and_stops_on_close() {
         "codex",
         r#"{
       auth = { managed_usage = function()
-        return { resetCredits = { count = 1 }, limits = {} }
+        return { reset_credits = { count = 1 }, limits = {} }
       end },
     }"#,
     );
@@ -659,7 +659,7 @@ fn usage_command_refreshes_visible_reports_and_stops_on_close() {
       smelt.spawn = function(fn) jobs[#jobs + 1] = fn end
       smelt.auth.managed_usage = function()
         calls = calls + 1
-        return { resetCredits = { count = 0 }, limits = {} }
+        return { reset_credits = { count = 0 }, limits = {} }
       end
       smelt.__now = smelt.__now + 60
       assert(smelt.__tick, "visible usage has no freshness check")()
@@ -683,7 +683,7 @@ fn usage_command_disables_expired_credits_before_cache_ttl() {
         "codex",
         r#"{
       auth = { managed_usage = function()
-        return { resetCredits = { count = 1, inventory = { { expires_at = 1700000001 } } }, limits = {} }
+        return { reset_credits = { count = 1, inventory = { { expires_at = 1700000001 } } }, limits = {} }
       end },
     }"#,
     );
@@ -708,15 +708,15 @@ fn usage_command_recovers_from_redemption_exceptions_with_same_request_id() {
         "codex",
         r#"{
       auth = { managed_usage = function()
-        return { resetCredits = { count = 2 }, limits = {} }
+        return { reset_credits = { count = 2 }, limits = {} }
       end },
     }"#,
     );
     lua.load(r#"
       local modal, requests = nil, {}
       package.loaded["smelt.modal"].open = function(opts) modal = opts end
-      smelt.auth.redeem_usage_reset = function(provider, scope, id)
-        requests[#requests + 1] = id
+      smelt.auth.redeem_usage_reset = function(provider, opts)
+        requests[#requests + 1] = opts.request_id
         if #requests == 1 then error("lost connection") end
         return "This reset request was already redeemed."
       end
@@ -770,7 +770,7 @@ fn usage_redemption_unwinds_cancellation_after_origin_dialog_closes() {
         "codex",
         r#"{
       auth = { managed_usage = function()
-        return { resetCredits = { count = 2 }, limits = {} }
+        return { reset_credits = { count = 2 }, limits = {} }
       end },
     }"#,
     );
@@ -779,8 +779,8 @@ fn usage_redemption_unwinds_cancellation_after_origin_dialog_closes() {
       local close_origin = smelt.__close
       package.loaded["smelt.modal"].open = function(opts) modal = opts end
       smelt.spawn = function(fn) jobs[#jobs + 1] = coroutine.create(fn) end
-      smelt.auth.redeem_usage_reset = function(provider, scope, id)
-        ids[#ids + 1] = id
+      smelt.auth.redeem_usage_reset = function(provider, opts)
+        ids[#ids + 1] = opts.request_id
         if #ids == 1 then
           coroutine.yield()
           error("cancelled")
@@ -805,12 +805,55 @@ fn usage_redemption_unwinds_cancellation_after_origin_dialog_closes() {
     "#).exec().expect("unwind deferred cancellation and share retry state across dialogs");
 }
 
-#[test]
-fn worktree_picker_items_mark_current_and_switch_existing_paths() {
+/// Load `/worktree` against stubs. The picker stub records its items and picks
+/// the row at `_G.pick`; notices and cwd switches are recorded too.
+fn worktree_command_fixture(list: &str) -> mlua::Lua {
     let lua = mlua::Lua::new();
-    let worktree: mlua::Table = lua.load(WORKTREE_LUA).eval().expect("load worktree module");
+    install_explicit_api_fixtures(&lua);
+    lua.load(format!(
+        r#"
+        notices, errors, switched = {{}}, {{}}, {{}}
+        smelt = {{
+          keymap = {{ scope = function() end }},
+          label_value = {{}},
+          notify = __smelt_notify_stub(notices, errors),
+          os = {{ cwd = function() return "/repo" end }},
+          worktree = {{ list = function() {list} end }},
+          session = {{
+            switch_cwd = function(path)
+              switched[#switched + 1] = path
+              return {{ cwd = path, pending = false }}
+            end,
+          }},
+          picker = {{
+            open = function(opts)
+              picked_items = opts.items
+              return {{ action = "enter", item = opts.items[_G.pick] }}
+            end,
+          }},
+          cmd = {{ register = function(name, fn) if name == "worktree" then worktree_command = fn end end }},
+        }}
+        "#
+    ))
+    .exec()
+    .expect("install worktree command stubs");
+    lua.load(WORKTREE_COMMAND_LUA)
+        .set_name("commands/worktree.lua")
+        .exec()
+        .expect("load worktree command");
+    lua
+}
 
-    let (create_action, current_label, current_desc, other_action, other_desc, other_path): (
+#[test]
+fn worktree_picker_marks_current_and_switches_to_existing_paths() {
+    let lua = worktree_command_fixture(
+        r#"return {
+          { name = "worktree-command", branch = "worktree-command", path = "/repo/.worktrees/worktree-command", current = true },
+          { name = "feature", branch = "feature", path = "/repo/.worktrees/feature", current = false },
+        }"#,
+    );
+
+    let (create_action, current_label, current_desc, other_action, other_desc, switched): (
         String,
         String,
         String,
@@ -819,45 +862,38 @@ fn worktree_picker_items_mark_current_and_switch_existing_paths() {
         String,
     ) = lua
         .load(
-            r##"
-            local worktree = ...
-            local rows = worktree.picker_items({
-              cwd = "/repo",
-              accent = "#ffaa00",
-              worktrees = {
-                { name = "worktree-command", branch = "worktree-command", path = "/repo/.worktrees/worktree-command", current = true },
-                { name = "feature", branch = "feature", path = "/repo/.worktrees/feature", current = false },
-              },
-            })
-            return rows[1].action, rows[2].label, rows[2].description, rows[3].action, rows[3].description, rows[3].path
-            "##,
+            r#"
+            _G.pick = 3
+            worktree_command("", {}, {})
+            local rows = picked_items
+            return rows[1].action, rows[2].label, rows[2].description, rows[3].action, rows[3].description, switched[1]
+            "#,
         )
-        .call(worktree)
-        .expect("build worktree picker rows");
+        .eval()
+        .expect("open worktree picker");
 
     assert_eq!(create_action, "create");
     assert_eq!(current_label, "worktree-command*");
     assert_eq!(current_desc, "/repo/.worktrees/worktree-command");
     assert_eq!(other_action, "switch");
     assert_eq!(other_desc, "/repo/.worktrees/feature");
-    assert_eq!(other_path, "/repo/.worktrees/feature");
+    assert_eq!(switched, "/repo/.worktrees/feature");
 }
 
 #[test]
-fn worktree_picker_items_include_list_error() {
-    let lua = mlua::Lua::new();
-    let worktree: mlua::Table = lua.load(WORKTREE_LUA).eval().expect("load worktree module");
+fn worktree_picker_shows_list_error() {
+    let lua = worktree_command_fixture(r#"return nil, "git failed""#);
 
     let (label, description): (String, String) = lua
         .load(
             r#"
-            local worktree = ...
-            local rows = worktree.picker_items({ cwd = "/repo", list_error = "git failed" })
-            return rows[3].label, rows[3].description
+            _G.pick = 3
+            worktree_command("", {}, {})
+            return picked_items[3].label, picked_items[3].description
             "#,
         )
-        .call(worktree)
-        .expect("build list error row");
+        .eval()
+        .expect("open worktree picker with list error");
 
     assert_eq!(label, "could not list worktrees");
     assert_eq!(description, "git failed");
@@ -1080,14 +1116,12 @@ fn copy_command_reports_invalid_arguments() {
 fn session_tree_orders_nested_forks_and_prefixes() {
     let lua = mlua::Lua::new();
     install_explicit_api_fixtures(&lua);
-    lua.load("smelt = { session = {} }")
-        .exec()
-        .expect("init smelt table");
-    lua.load(SESSION_LUA)
-        .set_name("session.lua")
-        .set_environment(bootstrap_fixture_environment(&lua, "session.lua"))
-        .exec()
-        .expect("load session helpers");
+    let tree: mlua::Function = lua
+        .load(SESSION_TREE_LUA)
+        .set_name("session_tree.lua")
+        .eval()
+        .expect("load session tree");
+    lua.globals().set("session_tree", tree).unwrap();
 
     let rows: mlua::Table = lua
         .load(
@@ -1099,7 +1133,7 @@ fn session_tree_orders_nested_forks_and_prefixes() {
               { id = "fork_b", parent_id = "root", updated_at_ms = 4, created_at_ms = 4 },
               { id = "nested", parent_id = "fork_b", updated_at_ms = 5, created_at_ms = 5 },
             }
-            local out = smelt.session.tree(entries, { order = "asc" })
+            local out = session_tree(entries, { order = "asc" })
             local rows = {}
             for i, e in ipairs(out) do
               rows[i] = (e.tree_prefix or "") .. e.id .. ":" .. tostring(e.tree_sort_value)
@@ -1539,8 +1573,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             is_modal = function() return false end,
           },
           session = {
-            context_tokens = function() return 1200 end,
-            status = function() return { context = { window = 10000 }, cost = 0.23 } end,
+            status = function() return { context = { tokens = 1200, window = 10000 }, cost = 0.23 } end,
           },
           buf = {
             new = function()
@@ -2709,8 +2742,7 @@ fn turn_notifications_are_disabled_by_default() {
           events = { on = function(name, fn) handlers[name] = fn end },
           signal = __smelt_signal_stub({}, {}),
           session = {
-            title = { get = function() return "" end },
-            slug = { get = function() return "" end },
+            info = function() return { title = "", slug = "" } end,
           },
           terminal = {
             info = function() return { term_program = "WezTerm", tmux = false } end,
@@ -2756,8 +2788,7 @@ fn turn_notifications_choose_osc9_for_supported_terminals() {
           events = { on = function(name, fn) handlers[name] = fn end },
           signal = __smelt_signal_stub({}, { task_label = "task-1" }),
           session = {
-            title = { get = function() return "Session title" end },
-            slug = { get = function() return "slug" end },
+            info = function() return { title = "Session title", slug = "slug" } end,
           },
           terminal = {
             info = function() return { term_program = "WezTerm", tmux = true } end,
@@ -2803,8 +2834,7 @@ fn turn_notifications_support_one_shot_and_session_overrides() {
           events = { on = function(name, fn) handlers[name] = fn end },
           signal = __smelt_signal_stub({}, {}),
           session = {
-            title = { get = function() return "" end },
-            slug = { get = function() return "" end },
+            info = function() return { title = "", slug = "" } end,
           },
           terminal = {
             info = function() return { term_program = "WezTerm", tmux = false } end,
@@ -2921,8 +2951,7 @@ fn turn_notifications_session_override_can_suppress_config() {
           events = { on = function(name, fn) handlers[name] = fn end },
           signal = __smelt_signal_stub({}, {}),
           session = {
-            title = { get = function() return "" end },
-            slug = { get = function() return "" end },
+            info = function() return { title = "", slug = "" } end,
           },
           terminal = {
             info = function() return { term_program = "WezTerm", tmux = false } end,
@@ -2979,8 +3008,7 @@ fn turn_notifications_fall_back_to_bel_and_skip_cancelled_or_retrying_turns() {
           events = { on = function(name, fn) handlers[name] = fn end },
           signal = __smelt_signal_stub({}, {}),
           session = {
-            title = { get = function() return "" end },
-            slug = { get = function() return "" end },
+            info = function() return { title = "", slug = "" } end,
           },
           terminal = {
             info = function() return { term = "vt100", tmux = false } end,

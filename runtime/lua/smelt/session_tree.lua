@@ -1,10 +1,3 @@
--- Lua-side helpers layered on top of the Rust `smelt.session` bindings.
---
--- Only adds pure-data utilities; the Rust side owns IO and state mutations
--- (`smelt.session.list`, `text`, `texts`, `load`, `delete`, ...).
-
-smelt.session = smelt.session or {}
-
 -- Arrange a flat list of session entries (as returned by `smelt.session.list`)
 -- into a DFS-ordered tree by `parent_id`. Each returned entry is a shallow
 -- copy with tree metadata:
@@ -20,9 +13,7 @@ smelt.session = smelt.session or {}
 -- old families render first, recent families end up at the bottom, while each
 -- parent still renders before its children. Entries whose `parent_id` references
 -- an id not present in `entries` are treated as roots.
----@advanced
----@type fun(entries: table[], opts: table?): table[]
-function smelt.session.tree(entries, opts)
+return function(entries, opts)
   opts = opts or {}
   local sort_by = opts.sort_by or "updated_at_ms"
   local order = opts.order or "desc"

@@ -63,10 +63,10 @@ fn lua_context_note_updates_named_history_notes_independently() {
 }
 
 #[test]
-fn lua_session_context_tokens_stays_visible_while_turn_history_is_ahead_of_baseline() {
+fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of_baseline() {
     let mut app = TestApp::builder().build();
 
-    assert!(app.run_lua("assert(smelt.session.context_tokens() == nil)"));
+    assert!(app.run_lua("assert(smelt.session.status().context.tokens == nil)"));
 
     let completed_history = vec![
         protocol::HistoryItem::user(protocol::Content::text("u1")),
@@ -96,7 +96,7 @@ fn lua_session_context_tokens_stays_visible_while_turn_history_is_ahead_of_basel
         meta: None,
     }));
     assert_eq!(app.context_tokens(), Some(123));
-    assert!(app.run_lua("assert(smelt.session.context_tokens() == 123)"));
+    assert!(app.run_lua("assert(smelt.session.status().context.tokens == 123)"));
 
     let mut in_flight_history = completed_history;
     in_flight_history.push(protocol::HistoryItem::user(protocol::Content::text("u2")));
@@ -108,5 +108,5 @@ fn lua_session_context_tokens_stays_visible_while_turn_history_is_ahead_of_basel
 
     assert_eq!(app.context_tokens(), None);
     assert_eq!(app.session_snapshot().display_context_tokens(), Some(123));
-    assert!(app.run_lua("assert(smelt.session.context_tokens() == 123)"));
+    assert!(app.run_lua("assert(smelt.session.status().context.tokens == 123)"));
 }

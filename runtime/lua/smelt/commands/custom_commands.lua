@@ -199,12 +199,7 @@ local function build_overrides(fm)
   if not fm then return nil end
   local out = {}
   for k, v in pairs(fm) do
-    if k == "description" then
-      local desc = frontmatter_string(v)
-      if desc then out[k] = desc end
-    elseif OVERRIDES[k] then
-      out[k] = v
-    end
+    if OVERRIDES[k] then out[k] = v end
   end
   return out
 end
@@ -227,7 +222,12 @@ local function run_custom(name, path, arg)
   if arg and arg ~= "" then
     body = body .. "\n\n" .. arg
   end
-  smelt.engine.submit_command(name, body, build_overrides(fm), command_display(name, arg))
+  smelt.engine.submit_command({
+    name = name,
+    body = body,
+    overrides = build_overrides(fm),
+    display = command_display(name, arg),
+  })
 end
 
 local M = {}

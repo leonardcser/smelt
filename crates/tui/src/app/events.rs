@@ -2691,12 +2691,11 @@ mod tests {
         assert!(app.run_lua(
             r#"
                 smelt.cmd.register("request-body", function(arg)
-                    smelt.engine.submit_command(
-                        "request-body",
-                        "expanded " .. (arg or ""),
-                        nil,
-                        "request-body " .. (arg or "")
-                    )
+                    smelt.engine.submit_command({
+                        name = "request-body",
+                        body = "expanded " .. (arg or ""),
+                        display = "request-body " .. (arg or ""),
+                    })
                 end, { busy = "queue_request" })
             "#
         ));
@@ -2930,7 +2929,7 @@ mod tests {
             let mut app = TestApp::builder().build();
             assert!(app.run_lua(&format!(
                 r#"smelt.cmd.register("follow-up", function()
-                    smelt.engine.submit_command("follow-up", "next request", nil, "follow-up")
+                    smelt.engine.submit_command({{ name = "follow-up", body = "next request", display = "follow-up" }})
                 end, {{ busy = "{busy}" }})"#
             )));
             app.start_submitted_turn("initial request");
@@ -3013,7 +3012,7 @@ mod tests {
         let mut app = TestApp::builder().build();
         app.start_turn(1);
         assert!(app.run_lua(
-            r#"smelt.engine.submit_command("queued-custom", "custom body", nil, "queued-custom")"#
+            r#"smelt.engine.submit_command({ name = "queued-custom", body = "custom body", display = "queued-custom" })"#
         ));
         assert_eq!(
             app.state().queued_inputs,
@@ -3045,12 +3044,11 @@ mod tests {
         assert!(app.run_lua(
             r#"
                 smelt.cmd.register("qbody", function(arg)
-                    smelt.engine.submit_command(
-                        "qbody",
-                        "expanded " .. (arg or ""),
-                        nil,
-                        "qbody " .. (arg or "")
-                    )
+                    smelt.engine.submit_command({
+                        name = "qbody",
+                        body = "expanded " .. (arg or ""),
+                        display = "qbody " .. (arg or ""),
+                    })
                 end, { busy = "queue_request" })
             "#
         ));
@@ -3080,12 +3078,12 @@ mod tests {
         assert!(app.run_lua(
             r#"
                 smelt.cmd.register("qoverride", function(_)
-                    smelt.engine.submit_command(
-                        "qoverride",
-                        "override body",
-                        { reasoning_effort = "high" },
-                        "qoverride"
-                    )
+                    smelt.engine.submit_command({
+                        name = "qoverride",
+                        body = "override body",
+                        overrides = { reasoning_effort = "high" },
+                        display = "qoverride",
+                    })
                 end, { busy = "queue_request" })
             "#
         ));
@@ -3118,7 +3116,7 @@ mod tests {
                     smelt.cmd.register("probe", function() _G.probe_ran = 1 end, {{
                         busy = "run",
                         busy_fn = function(arg)
-                            assert(smelt.engine.has_active_turn())
+                            assert(smelt.engine.state().turn_active)
                             assert(arg == "some arguments")
                             {body}
                         end,
@@ -3144,7 +3142,7 @@ mod tests {
             r#"
                 smelt.cmd.register("blocked", function(_)
                     _G.blocked_ran = 1
-                    smelt.engine.submit_command("blocked", "should not run", nil, "blocked")
+                    smelt.engine.submit_command({ name = "blocked", body = "should not run", display = "blocked" })
                 end, { busy = "reject" })
             "#
         ));

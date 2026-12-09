@@ -17,15 +17,7 @@ List and load skill content from the SkillLoader populated at startup. Markdown 
 fun(name: string): string?, string?
 ```
 
-Load the skill named `name` and return `(content, nil)` on success or `(nil, err_string)` if the skill is missing or failed to load.
-
-## `smelt.skills.info`
-
-```lua
-fun(): table
-```
-
-Return every discovered skill as `{ name, description, source, location, shadowed }` rows sorted by name.
+Load the skill named `name`. Returns its content, or `nil, err` when the skill is missing or failed to load.
 
 ## `smelt.skills.list`
 
@@ -33,5 +25,5 @@ Return every discovered skill as `{ name, description, source, location, shadowe
 fun(): table
 ```
 
-Return the names of every skill discovered by the loader as a Lua array. Empty when no skills are loaded.
+Return every discovered skill as `{ name, description, source, location, shadowed }` rows sorted by name. `shadowed` lists the `{ source, location }` of same-named skills this one hides.
 

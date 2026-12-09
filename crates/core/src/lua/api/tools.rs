@@ -1,4 +1,4 @@
-//! `smelt.tools` - register/unregister plugin tools and resolve their results to the engine.
+//! `smelt.tools` - register plugin tools and resolve their results to the engine.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -157,7 +157,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "tools",
-        "Register, unregister, and resolve plugin tools for the engine.",
+        "Register, patch, call, and list plugin tools for the engine.",
         Tier::Host,
     )?;
     {
@@ -325,20 +325,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     }
                     true
                 }))
-            },
-        )?;
-    }
-    {
-        let s = shared.clone();
-        m.fn_(
-            "unregister",
-            "Unregister a previously-registered tool by `name`. Returns `true` if a tool was removed, `false` otherwise.",
-            &["name"],
-            move |_, name: String| -> LuaResult<bool> {
-                Ok(s.tools
-                    .lock()
-                    .map(|mut m| m.remove(&name).is_some())
-                    .unwrap_or(false))
             },
         )?;
     }

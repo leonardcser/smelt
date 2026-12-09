@@ -728,7 +728,7 @@ fn command_timestamp_survives_queueing_and_coroutine_yields() {
             r#"
             smelt.cmd.register("delayed", function()
                 smelt.task.external(function(id) _G.command_wait_id = id end)
-                smelt.engine.submit_command("delayed", "expanded body", nil, "delayed")
+                smelt.engine.submit_command({{ name = "delayed", body = "expanded body", display = "delayed" }})
             end, {{ busy = "{behavior}" }})
         "#
         )));
@@ -2582,7 +2582,7 @@ fn statusline_built_ins_are_separate_sources() {
         .eval_lua::<String>(
             r#"
             local names = {}
-            for _, name in ipairs({ "slug", "vim_mode", "agent_mode", "tps", "permission",
+            for _, name in ipairs({ "slug", "vim_mode", "mode", "tps", "permission",
                 "keymap", "procs", "vim_pending", "cursor" }) do
               if smelt.statusline:builtin(name) then names[#names + 1] = name end
             end
@@ -2592,14 +2592,14 @@ fn statusline_built_ins_are_separate_sources() {
         .unwrap();
     assert_eq!(
         names,
-        "slug,vim_mode,agent_mode,tps,permission,keymap,procs,vim_pending,cursor"
+        "slug,vim_mode,mode,tps,permission,keymap,procs,vim_pending,cursor"
     );
     let status = |app: &mut TestApp| {
         let frame = app.render_to_frame();
         frame.rows[frame.rows.len() - 1].clone()
     };
     assert!(status(&mut app).contains("read"));
-    assert!(app.run_lua(r#"smelt.statusline:remove("agent_mode")"#));
+    assert!(app.run_lua(r#"smelt.statusline:remove("mode")"#));
     assert!(!status(&mut app).contains("read"));
     assert!(app.run_lua(
         r#"

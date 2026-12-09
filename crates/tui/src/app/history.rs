@@ -8,8 +8,6 @@ use protocol::{AgentMode, AssistantStep, Content, HistoryItem, UiCommand};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-const REWIND_HISTORY_SCAN_CHUNK_ITEMS: usize = 256;
-
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct RewindTurn {
     pub(crate) history_idx: usize,
@@ -829,11 +827,6 @@ pub(super) fn rewind_input(item: &HistoryItem) -> Option<RewindInput> {
         images,
         placement,
     })
-}
-
-fn rewind_turn(history_idx: usize, item: &HistoryItem) -> Option<RewindTurn> {
-    let label = smelt_core::session_runtime::rewind_label(item)?;
-    Some(RewindTurn { history_idx, label })
 }
 
 fn push_user_block(
@@ -2320,29 +2313,18 @@ impl TuiApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn rewind_turns(&self) -> Result<Vec<RewindTurn>, String> {
         let mut turns = Vec::new();
-        self.conversation.scan_history(
-            0..self.session_history_len(),
-            REWIND_HISTORY_SCAN_CHUNK_ITEMS,
-            |start, history| {
-                turns.extend(
-                    history
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(offset, item)| rewind_turn(start + offset, item)),
-                );
-            },
-        )?;
-        Ok(turns)
-    }
-
-    pub(crate) fn session_history_tail(
-        &self,
-        max_items: usize,
-        max_bytes: Option<usize>,
-    ) -> Result<Vec<HistoryItem>, String> {
-        self.conversation.history_tail(max_items, max_bytes)
+        let mut before = None;
+        loop {
+            let page = self.rewind_page_request(before).read()?;
+            turns.splice(0..0, page.turns);
+            match page.next_before {
+                Some(cursor) => before = Some(cursor),
+                None => return Ok(turns),
+            }
+        }
     }
 
     pub(crate) fn session_append_history(&mut self, item: HistoryItem) -> usize {
@@ -4262,21 +4244,28 @@ mod checkpoint_tests {
         std::fs::remove_file(app.tui.core.sessions.store().database_path())
             .expect("remove session database");
 
-        let error = app
-            .eval_lua::<usize>("return #smelt.session.turns()")
-            .expect_err("turn enumeration must fail as one operation");
+        app.run_lua_result(
+            r#"
+            smelt.spawn(function()
+                local page, err = smelt.session.turns()
+                turns_read = { page == nil, err or "" }
+            end)
+            "#,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app
+            .eval_lua::<Option<mlua::Table>>("return turns_read")
+            .unwrap()
+            .is_none()
+        {
+            app.advance_lua(deadline, "turn enumeration");
+        }
+        let (no_page, error): (bool, String) =
+            app.eval_lua("return turns_read[1], turns_read[2]").unwrap();
 
-        assert!(error.contains("open session"), "{error}");
-        assert!(app.tui.overlays.notification().is_some_and(|notification| {
-            notification
-                .summary
-                .contains("failed to enumerate rewindable session turns")
-                && matches!(
-                    &notification.scope,
-                    crate::app::NotificationScope::Session(session_id)
-                        if session_id == &id
-                )
-        }));
+        assert!(no_page, "turn enumeration must fail as one operation");
+        assert!(error.contains("open rewind index"), "{error}");
     }
 
     #[test]

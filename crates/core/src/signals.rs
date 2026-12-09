@@ -437,7 +437,7 @@ impl Signals {
 /// Seed values for stateful built-in signals, so plugins read correct state at startup.
 pub(crate) struct SignalSeeds {
     pub(crate) vim_mode: String,
-    pub(crate) agent_mode: String,
+    pub(crate) mode: String,
     pub(crate) model: Option<String>,
     pub(crate) reasoning: String,
     pub(crate) cwd: String,
@@ -601,7 +601,6 @@ const fn event(name: &'static str) -> BuiltinSignal {
 }
 
 pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
-    state("agent_mode"),
     state("agent_status"),
     state("auto_continue_status"),
     event("block_done"),
@@ -624,6 +623,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("input_epoch"),
     event("input_submit"),
     state("keymap_pending"),
+    state("mode"),
     state("model"),
     state("now"),
     state("notification_visible"),
@@ -964,7 +964,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     });
 
     signals.declare("vim_mode", seeds.vim_mode);
-    signals.declare("agent_mode", seeds.agent_mode);
+    signals.declare("mode", seeds.mode);
     signals.declare("auto_continue_status", None::<String>);
     signals.declare("model", seeds.model);
     signals.declare("reasoning", seeds.reasoning);
@@ -1051,7 +1051,7 @@ mod tests {
     fn builtin_signal_metadata_matches_declarations() {
         let signals = build_with_builtins(SignalSeeds {
             vim_mode: "insert".into(),
-            agent_mode: "read".into(),
+            mode: "read".into(),
             model: Some("model".into()),
             reasoning: "off".into(),
             cwd: "/tmp".into(),
@@ -1265,7 +1265,7 @@ mod tests {
         let lua = Lua::new();
         let signals = build_with_builtins(SignalSeeds {
             vim_mode: "Insert".into(),
-            agent_mode: "read".into(),
+            mode: "read".into(),
             model: Some("anthropic/claude-opus-4-7".into()),
             reasoning: "off".into(),
             cwd: "/tmp/work".into(),
@@ -1277,7 +1277,7 @@ mod tests {
         // Stateful signals with primitive projectors return their seeds.
         for (name, expected) in [
             ("vim_mode", "Insert"),
-            ("agent_mode", "read"),
+            ("mode", "read"),
             ("model", "anthropic/claude-opus-4-7"),
             ("reasoning", "off"),
             ("cwd", "/tmp/work"),
@@ -1389,7 +1389,7 @@ mod tests {
         let lua = Lua::new();
         let signals = build_with_builtins(SignalSeeds {
             vim_mode: "Insert".into(),
-            agent_mode: "read".into(),
+            mode: "read".into(),
             model: Some("m".into()),
             reasoning: "off".into(),
             cwd: "/".into(),
@@ -1529,7 +1529,7 @@ mod tests {
         let lua = Lua::new();
         let mut signals = build_with_builtins(SignalSeeds {
             vim_mode: "Insert".into(),
-            agent_mode: "read".into(),
+            mode: "read".into(),
             model: Some("m".into()),
             reasoning: "off".into(),
             cwd: "/".into(),
@@ -1540,7 +1540,7 @@ mod tests {
 
         // Subscribe to a mix of state and event built-in signals.
         for name in [
-            "agent_mode",
+            "mode",
             "turn_complete",
             "turn_error",
             "tool_start",
@@ -1554,7 +1554,7 @@ mod tests {
                 .expect("builtin signal should be declared");
         }
 
-        signals.set_dyn("agent_mode", Rc::new("write".to_string()));
+        signals.set_dyn("mode", Rc::new("write".to_string()));
         signals.emit_dyn(
             "turn_complete",
             Rc::new(TurnMeta {
@@ -1618,7 +1618,7 @@ mod tests {
             8,
             "missing signals: {:?}",
             [
-                "agent_mode",
+                "mode",
                 "turn_complete",
                 "turn_error",
                 "tool_start",
@@ -1632,7 +1632,7 @@ mod tests {
             .collect::<Vec<_>>()
         );
         for expected in [
-            "agent_mode",
+            "mode",
             "turn_complete",
             "turn_error",
             "tool_start",

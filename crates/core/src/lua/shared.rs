@@ -352,7 +352,7 @@ pub struct AskCallbacks {
 /// get a field here rather than a fresh `Mutex<Vec<HookEntry>>` on `LuaShared`.
 #[derive(Default)]
 pub struct Hooks {
-    /// `provider.middleware{on_response=...}` registry.
+    /// `smelt.engine.on_response(fn)` registry.
     pub provider_response: Arc<HookRegistry>,
     /// `smelt.engine.on_context_limit(fn)` registry. Engine consults
     /// these in registration order when a provider returns a

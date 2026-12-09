@@ -227,7 +227,6 @@ fn internal_lua_capabilities_stay_private_across_user_sources_and_reload() {
         assert(rawget(_G, "__smelt_internal") == nil)
         assert(rawget(_G, "__smelt_lifecycle_latest__") == nil)
         assert(rawget(_G, "__smelt_raw_engine_ask__") == nil)
-        assert(rawget(_G, "__smelt_raw_engine_ask_inherited__") == nil)
         assert(rawget(_G, "__smelt_raw_tools_register__") == nil)
         assert(rawget(smelt.confirm, "__resolve") == nil)
         assert(rawget(smelt.notebook, "preview_data") == nil)
@@ -1823,7 +1822,7 @@ fn reload_clears_every_lua_surface() {
                 command = { "seed-mcp" },
                 enabled = false,
             })
-            smelt.provider.middleware({ on_response = function() end })
+            smelt.engine.on_response(function() end)
 
             -- core::timers (Lua-side)
             smelt.timer.every(100000, function() end)
@@ -1941,7 +1940,7 @@ fn reload_clears_every_lua_surface() {
     );
     assert!(
         shared.hooks.provider_response.is_empty(),
-        "provider middleware cleared"
+        "response hooks cleared"
     );
     assert!(
         !app.core_probe()
@@ -2046,7 +2045,7 @@ fn scheduled_reload_waits_for_host_work_but_not_lua_work() {
     assert!(app.run_lua(r#"_G.lua_busy = smelt.work.busy("lua work")"#));
     std::fs::write(&init, "_G.reload_version = 2\n").unwrap();
 
-    assert!(app.run_lua("return smelt.engine.reload_when_idle()"));
+    assert!(app.run_lua("return smelt.reload()"));
     app.drain_idle_work();
     assert!(app.lua_transition_pending());
     assert_eq!(app.lua_int_global("reload_version"), Some(1));
@@ -2124,7 +2123,7 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
     );
 
     app.start_turn(1);
-    app.exec_lua_entry("smelt.engine.reload()").unwrap();
+    app.exec_lua_entry("smelt.reload()").unwrap();
     assert!(app.lua_transition_pending());
     app.drain_idle_work();
     assert!(app.ui_probe().active_modal().is_some());
@@ -2154,7 +2153,7 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
     assert!(app.ui_probe().active_modal().is_some());
 
     // An explicit reload while idle dismisses the modal before scheduling.
-    app.exec_lua_entry("smelt.engine.reload()")
+    app.exec_lua_entry("smelt.reload()")
         .expect("reload succeeds even with modal open");
     assert!(app.lua_transition_pending());
     assert!(app.drain_idle_work());
@@ -2268,7 +2267,7 @@ fn manual_reload_waits_for_active_turn() {
                     app.press(KeyCode::Enter);
                 }
                 "keymap" => app.press(KeyCode::F(5)),
-                "api" => app.exec_lua_entry("smelt.engine.reload()").unwrap(),
+                "api" => app.exec_lua_entry("smelt.reload()").unwrap(),
                 _ => unreachable!(),
             }
             assert!(app.lua_transition_pending(), "{entry} must queue reload");
@@ -2303,7 +2302,7 @@ fn scheduled_reload_runs_after_turn_is_idle() {
     assert_eq!(app.lua_int_global("reload_count"), Some(1));
 
     app.start_turn(1);
-    assert!(app.run_lua("return smelt.engine.reload_when_idle()"));
+    assert!(app.run_lua("return smelt.reload()"));
     assert!(app.lua_transition_pending());
     assert_eq!(app.lua_int_global("reload_count"), Some(1));
 

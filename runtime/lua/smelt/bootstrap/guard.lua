@@ -75,11 +75,10 @@ end
 -- `smelt.engine.ask({ guard = ... })` suppresses stale callbacks centrally.
 if smelt.engine and smelt.guard then
   internal.__raw_engine_ask = internal.__raw_engine_ask or smelt.engine.ask
-  internal.__raw_engine_ask_inherited = internal.__raw_engine_ask_inherited or smelt.engine.ask_inherited
   local raw_engine_ask = internal.__raw_engine_ask
-  local raw_engine_ask_inherited = internal.__raw_engine_ask_inherited
 
-  local function guarded_ask(raw, spec)
+  ---@tier ui_host
+  smelt.engine.ask = function(spec)
     if type(spec) == "table" and spec.guard then
       local guard = spec.guard
       local wrapped = {}
@@ -98,16 +97,6 @@ if smelt.engine and smelt.guard then
       end
       spec = wrapped
     end
-    return raw(spec)
-  end
-
-  ---@tier ui_host
-  smelt.engine.ask = function(spec)
-    return guarded_ask(raw_engine_ask, spec)
-  end
-
-  ---@tier ui_host
-  smelt.engine.ask_inherited = function(spec)
-    return guarded_ask(raw_engine_ask_inherited, spec)
+    return raw_engine_ask(spec)
   end
 end

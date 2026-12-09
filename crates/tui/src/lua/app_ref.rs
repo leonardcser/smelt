@@ -532,16 +532,12 @@ impl AgentLuaHost<'_> {
         self.app.turn_lifecycle_is_active()
     }
 
-    pub(crate) fn reload_lua_now(&mut self) {
+    pub(crate) fn reload_lua(&mut self) -> bool {
         if self.app.prompt_input_is_busy() {
             self.app.notify("reload queued until agent is idle".into());
         } else {
             while self.app.close_active_modal() {}
         }
-        self.app.schedule_lua_reload();
-    }
-
-    pub(crate) fn schedule_lua_reload(&mut self) -> bool {
         self.app.schedule_lua_reload()
     }
 
@@ -1323,10 +1319,6 @@ pub(crate) struct SessionLuaHost<'a> {
 }
 
 impl SessionLuaHost<'_> {
-    pub(crate) fn session_title(&self) -> Option<String> {
-        self.app.conversation.session().title.clone()
-    }
-
     pub(crate) fn set_session_title(
         &mut self,
         title: String,
@@ -1334,10 +1326,6 @@ impl SessionLuaHost<'_> {
         history_len: Option<usize>,
     ) {
         self.app.set_session_title(title, slug, history_len);
-    }
-
-    pub(crate) fn session_slug(&self) -> Option<String> {
-        self.app.conversation.session().slug.clone()
     }
 
     pub(crate) fn worktree_paths(&self) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1356,10 +1344,6 @@ impl SessionLuaHost<'_> {
 
     pub(crate) fn set_context_note(&mut self, name: String, text: Option<String>) {
         self.app.set_context_note(name, text);
-    }
-
-    pub(crate) fn system_prompt(&self) -> String {
-        self.app.assemble_system_prompt()
     }
 
     pub(crate) fn context_breakdown(&self) -> Result<serde_json::Value, String> {
@@ -1535,13 +1519,6 @@ impl SessionLuaHost<'_> {
         }
     }
 
-    pub(crate) fn session_context_tokens(&self) -> Option<u32> {
-        if self.context_recalculating() {
-            return None;
-        }
-        self.app.conversation.session().display_context_tokens()
-    }
-
     pub(crate) fn session_resume_argv(&self) -> Option<Vec<String>> {
         self.app.conversation.resume_argv()
     }
@@ -1585,10 +1562,6 @@ impl SessionLuaHost<'_> {
         self.app.conversation.session().id.clone()
     }
 
-    pub(crate) fn current_artifact_dir(&self) -> std::path::PathBuf {
-        self.app.current_artifact_dir()
-    }
-
     pub(crate) fn install_context_checkpoint(
         &mut self,
         kind: String,
@@ -1602,33 +1575,6 @@ impl SessionLuaHost<'_> {
 
     pub(crate) fn session_history_len(&self) -> usize {
         self.app.session_history_len()
-    }
-
-    pub(crate) fn session_history_range(
-        &mut self,
-        range: std::ops::Range<usize>,
-    ) -> Result<Vec<protocol::HistoryItem>, String> {
-        let result = self.app.session_history_range(range);
-        if let Err(err) = &result {
-            self.app.notify_session_error_sticky(format!(
-                "failed to read canonical session history: {err}"
-            ));
-        }
-        result
-    }
-
-    pub(crate) fn session_history_tail(
-        &mut self,
-        max_items: usize,
-        max_bytes: Option<usize>,
-    ) -> Result<Vec<protocol::HistoryItem>, String> {
-        let result = self.app.session_history_tail(max_items, max_bytes);
-        if let Err(err) = &result {
-            self.app.notify_session_error_sticky(format!(
-                "failed to read canonical session history: {err}"
-            ));
-        }
-        result
     }
 
     pub(crate) fn session_history_range_read(
@@ -1659,23 +1605,9 @@ impl SessionLuaHost<'_> {
         self.app.rewind_page_request(before)
     }
 
-    pub(crate) fn rewind_turns(&mut self) -> Result<Vec<crate::app::history::RewindTurn>, String> {
-        let result = self.app.rewind_turns();
-        if let Err(err) = &result {
-            self.app.notify_session_error_sticky(format!(
-                "failed to enumerate rewindable session turns: {err}"
-            ));
-        }
-        result
-    }
-
-    pub(crate) fn rewind_to_history(
-        &mut self,
-        history_idx: Option<usize>,
-        restore_vim_insert: bool,
-    ) {
+    pub(crate) fn rewind_to_history(&mut self, history_idx: usize, restore_vim_insert: bool) {
         self.app
-            .rewind_to_history_index(history_idx, restore_vim_insert);
+            .rewind_to_history_index(Some(history_idx), restore_vim_insert);
     }
 
     pub(crate) fn rewind_active_user_turn_if_no_output(

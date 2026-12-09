@@ -16,7 +16,7 @@ use mlua::prelude::*;
 use std::sync::Arc;
 
 /// Lua-facing string type for signal names. Renders as
-/// `string | "vim_mode" | "agent_mode" | ...` in the generated LuaCATS so
+/// `string | "vim_mode" | "mode" | ...` in the generated LuaCATS so
 /// plugin authors get autocomplete for the well-known runtime signals while
 /// custom names declared via `smelt.signal.new` still type-check.
 #[derive(Clone, Debug)]
@@ -106,7 +106,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "on",
-            "Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ \"model\", \"agent_mode\" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.",
+            "Register `handler(value, previous, name)` for signal `name`, or for each signal in a list of names: `on({ \"model\", \"mode\" }, handler)`. Returns a `Reg` whose `:remove()` drops every subscription.",
             &["name", "handler"],
             move |lua,
                   (names, handler): (OneOrMany<LuaSignalName>, SignalHandler)|

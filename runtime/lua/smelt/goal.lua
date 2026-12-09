@@ -418,28 +418,12 @@ end
 function M.continue(reason, continuation_token)
   local goal = session_goal()
   if not is_active(goal) then return false end
-  local request = {
+  return smelt.engine.submit_command({
     name = COMMAND,
     body = continuation_prompt(goal),
     display = reason == "auto" and "goal continue" or "goal",
-  }
-
-  if reason == "auto" and continuation_token then
-    return smelt.engine.submit_command_continuation(
-      request.name,
-      request.body,
-      nil,
-      request.display,
-      continuation_token
-    ) ~= false
-  end
-  smelt.engine.submit_command(
-    request.name,
-    request.body,
-    nil,
-    request.display
-  )
-  return true
+    continuation_token = reason == "auto" and continuation_token or nil,
+  })
 end
 
 function M.schedule_auto_continue(continuation_token)
@@ -453,7 +437,11 @@ end
 function M.start(text)
   local goal, err = M.create(text, { auto_continue = true })
   if not goal then return nil, err end
-  smelt.engine.submit_command(COMMAND, continuation_prompt(goal), nil, "goal " .. goal.objective)
+  smelt.engine.submit_command({
+    name = COMMAND,
+    body = continuation_prompt(goal),
+    display = "goal " .. goal.objective,
+  })
   return goal
 end
 

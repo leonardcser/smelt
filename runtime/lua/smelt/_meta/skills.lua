@@ -8,15 +8,11 @@
 ---@class smelt.skills
 local skills = {}
 
---- Load the skill named `name` and return `(content, nil)` on success or `(nil, err_string)` if the skill is missing or failed to load.
+--- Load the skill named `name`. Returns its content, or `nil, err` when the skill is missing or failed to load.
 ---@type fun(name: string): string?, string?
 skills.content = nil
 
---- Return every discovered skill as `{ name, description, source, location, shadowed }` rows sorted by name.
----@type fun(): table
-skills.info = nil
-
---- Return the names of every skill discovered by the loader as a Lua array. Empty when no skills are loaded.
+--- Return every discovered skill as `{ name, description, source, location, shadowed }` rows sorted by name. `shadowed` lists the `{ source, location }` of same-named skills this one hides.
 ---@type fun(): table
 skills.list = nil
 

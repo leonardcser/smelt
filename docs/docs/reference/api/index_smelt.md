@@ -78,6 +78,18 @@ fun(opts: table?): nil
 
 Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
 
+## `smelt.reload`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. While the agent works, the reload waits until idle and leaves open modals alone; when idle, open modals close first. Returns `true` when this call queued a new reload and `false` when one was already pending.
+
 ## `smelt.restart`
 
 ```lua
@@ -126,7 +138,7 @@ Types: [`smelt.bar.Bar`](types.md#smeltbarbar)
 
 The strip at the bottom of the screen, a `smelt.bar.Bar`. Built-in
 sources, in display order: `slug` (the managed worktree name, or else the
-session slug), `vim_mode`, `agent_mode`, `tps`, `procs`, `agents`,
+session slug), `vim_mode`, `mode`, `tps`, `procs`, `agents`,
 `permission`, `keymap`, `vim_pending` and `cursor`. Items with `row = 2`
 or more make it taller.
 

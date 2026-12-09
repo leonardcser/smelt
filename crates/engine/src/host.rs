@@ -104,7 +104,7 @@ pub enum HostCall {
         reply: oneshot::Sender<Result<protocol::ModelHistorySource, String>>,
     },
 
-    /// Run `smelt.provider.middleware{on_response=...}` hooks against
+    /// Run `smelt.engine.on_response` hooks against
     /// the assembled assistant message. `Some(msg)` replaces it before
     /// it's pushed to history; `None` keeps the original.
     ProviderResponse {

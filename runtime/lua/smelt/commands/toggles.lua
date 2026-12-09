@@ -38,7 +38,7 @@ smelt.cmd.register("fast", function(arg)
     return
   end
 
-  smelt.session.set_fast_mode(enabled)
+  smelt.model.set_fast(enabled)
   smelt.notify.info("fast mode: " .. (enabled and "on" or "off"))
 end, { desc = "toggle accelerated inference", args = { "on", "off", "toggle" } })
 

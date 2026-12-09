@@ -1,5 +1,5 @@
 //! `smelt.mode` - the agent modes. `smelt.mode.register` adds a mode,
-//! `smelt.signal.get("agent_mode")` reads the active one, `smelt.mode.set(v)` sets it
+//! `smelt.signal.get("mode")` reads the active one, `smelt.mode.set(v)` sets it
 //! in a TUI session, and `smelt.mode.cycle_list()` returns the cycle.
 
 use super::permissions::LuaAccess;
@@ -89,7 +89,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "mode",
-        "Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get(\"agent_mode\")` reads the active mode, `smelt.mode.set(v)` sets it in a TUI session, and `smelt.mode.cycle_list()` lists the cycle.",
+        "Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get(\"mode\")` reads the active mode, `smelt.mode.set(v)` sets it in a TUI session, and `smelt.mode.cycle_list()` lists the cycle.",
         Tier::Host,
     )?;
     {

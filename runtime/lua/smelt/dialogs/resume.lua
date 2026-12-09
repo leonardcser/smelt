@@ -13,6 +13,8 @@
 --     dialog opens and is cached for the dialog lifetime; until it arrives,
 --     only title matches show, and content matches merge in when it lands.
 
+local session_tree = require("smelt.session_tree")
+
 local NS_STATE = smelt.ns("smelt.resume.state")
 
 smelt.keymap.scope("resume", {
@@ -149,9 +151,12 @@ smelt.cmd.register("resume", function()
   if loading then return end
   loading = true
   smelt.spawn(function()
-    local ok, entries = pcall(smelt.session.list)
+    local entries, err = smelt.session.list()
     loading = false
-    if not ok then error(entries, 0) end
+    if not entries then
+      smelt.notify.error(err)
+      return
+    end
     if #entries == 0 then
       smelt.notify.error("no saved sessions")
       return
@@ -180,7 +185,7 @@ smelt.cmd.register("resume", function()
           table.insert(candidates, e)
         end
       end
-      if query == "" then return smelt.session.tree(candidates, { order = "asc" }) end
+      if query == "" then return session_tree(candidates, { order = "asc" }) end
 
       local hays = {}
       for i, e in ipairs(candidates) do hays[i] = title_hays[e.id] end
@@ -193,7 +198,7 @@ smelt.cmd.register("resume", function()
           table.insert(visible, e)
         end
       end
-      return smelt.session.tree(visible, { order = "asc" })
+      return session_tree(visible, { order = "asc" })
     end
 
     local task_id
@@ -323,8 +328,7 @@ smelt.cmd.register("resume", function()
       local q = query
       if q == "" then return false end
       content_search = smelt.spawn(function()
-        local ok, ids = pcall(smelt.session.search, q)
-        merge_content(q, ok and ids or {})
+        merge_content(q, smelt.session.search(q) or {})
       end)
       return true
     end
@@ -372,7 +376,11 @@ smelt.cmd.register("resume", function()
     local function delete_selected()
       local e = list:selected()
       if not e then return end
-      smelt.session.delete(e.id)
+      local deleted, err = smelt.session.delete(e.id)
+      if not deleted then
+        smelt.notify.error(err)
+        return
+      end
       for i, x in ipairs(entries) do
         if x.id == e.id then table.remove(entries, i); break end
       end

@@ -223,7 +223,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 	end
 
 	-- Async summarizer primitive shared by /compact and post-turn auto-compact.
-	-- Uses `ask_inherited` so the request shares the main turn's
+	-- Asks with `inherit` so the request shares the main turn's
 	-- system prompt and tool list. `history` may be a strict prefix of the
 	-- live model-visible conversation; when omitted the full live history is
 	-- inherited.
@@ -382,9 +382,9 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 
 	local function suffix_first_live_message_index(history, groups, suffix_start_group)
 		if suffix_start_group > #groups then
-			return #history
+			return #history + 1
 		end
-		return groups[suffix_start_group].start_idx - 1
+		return groups[suffix_start_group].start_idx
 	end
 
 	local function message_is_checkpoint_summary(msg)
@@ -430,7 +430,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 		local out = {
 			{ role = "user", content = SUMMARY_PREFIX .. "\n" .. summary },
 		}
-		for i = first_live_message_index + 1, #history do
+		for i = first_live_message_index, #history do
 			table.insert(out, history[i])
 		end
 		return out
@@ -513,7 +513,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 		-- manual retry. Leave usage unknown rather than reuse another model's count.
 		local before_tokens = host.context_tokens()
 
-		-- Summarise the original history. `ask_inherited` keeps the request
+		-- Summarise the original history. An inherited ask keeps the request
 		-- prefix byte-identical to the main turn for cache reuse.
 		local guard = host.guard()
 		summarize_by_group_boundary(

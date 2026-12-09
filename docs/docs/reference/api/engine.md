@@ -1,6 +1,6 @@
 ---
 title: "smelt.engine: Lua API reference"
-description: "LLM engine control - cancel, ask, inherited ask, submit commands, and request tool approval. Lua API reference for smelt.engine in smelt, the Lua-scriptable terminal coding agent."
+description: "LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks. Lua API reference for smelt.engine in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.engine`
@@ -9,7 +9,7 @@ description: "LLM engine control - cancel, ask, inherited ask, submit commands, 
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-LLM engine control - cancel, ask, inherited ask, submit commands, and request tool approval. UiHost-only.
+LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks. UiHost-only.
 
 ## `smelt.engine.ask`
 
@@ -23,21 +23,7 @@ Types: [`smelt.engine.AskSpec`](types.md#smeltengineaskspec)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Run an out-of-band LLM request without touching the main turn. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` explicitly selects a known or provider-defined effort supported by that model. Omitted effort starts at `"off"` and reconciles to the selected model's advertised levels. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id.
-
-## `smelt.engine.ask_inherited`
-
-```lua
-fun(spec: smelt.engine.InheritedAskSpec): integer
-```
-
-Types: [`smelt.engine.InheritedAskSpec`](types.md#smeltengineinheritedaskspec)
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Run an auxiliary LLM request that inherits the current session's assembled system prompt, active tool list, and reasoning effort. When `spec.messages` is omitted or empty, the live model-visible history is inherited exactly; otherwise the supplied full `protocol::Message` rows override the inherited history while preserving the same prompt structure. Explicit reasoning effort must be supported by the selected model; omitted effort inherits the session's effort and reconciles it to the selected model's advertised levels. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id.
+Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.
 
 ## `smelt.engine.cancel`
 
@@ -50,28 +36,6 @@ fun(): nil
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.
-
-## `smelt.engine.continuation_state`
-
-```lua
-fun(): smelt.engine.ContinuationState
-```
-
-Types: [`smelt.engine.ContinuationState`](types.md#smeltenginecontinuationstate)
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return the current session's continuation token and pause state. A new turn, cancellation, or session change invalidates scheduled continuations.
-
-## `smelt.engine.has_active_turn`
-
-```lua
-fun(): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return `true` while a turn is being prepared, persisted, executed, or finalized.
 
 ## `smelt.engine.on_context_limit`
 
@@ -97,69 +61,43 @@ Types: [`smelt.engine.PrepareRequest`](types.md#smeltenginepreparerequest), [`sm
 
 Register a hook the engine calls immediately before each provider request. `hook` receives `{ messages, estimated_tokens, estimated_context_tokens }` and a `reply` callback the hook MUST call exactly once - with `{ action = "replace", messages = messages }` (engine swaps it in before sampling), `{ action = "replace", source = "model_history" }` (engine uses the current checkpointed session model history), `{ action = "abort", message = message }` (engine aborts with that terminal error), or `nil` / `{ action = "continue" }` (engine sends the original request). `messages` is built lazily when the hook reads it. Returns a `Reg` whose `:remove()` drops the hook.
 
-## `smelt.engine.reload`
+## `smelt.engine.on_response`
 
 ```lua
-fun(): nil
+fun(hook: fun(value: any): any): smelt.Reg
 ```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Everywhere, including headless mode.
+
+Register a hook the engine calls with each assistant message once it is fully assembled, before it joins the history. `message` has the usual `{ role = "assistant", content?, tool_calls? }` shape; return a replacement table to change it, anything else keeps it. Hooks run in registration order, each seeing the previous replacement. Returns a `Reg` whose `:remove()` drops the hook. To observe streaming, use `smelt.events.on("stream_delta", ...)`.
+
+## `smelt.engine.state`
+
+```lua
+fun(): smelt.engine.State
+```
+
+Types: [`smelt.engine.State`](types.md#smeltenginestate)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Queue a transactional Lua reload for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings, and generation-owned UI resources only after loading and runtime resolution succeed. Includes prompt inputs such as AGENTS.md, skills, and `--system-prompt`. While the agent is working, the reload waits until idle without dismissing open modals. When idle, an open modal is dismissed before the request is queued.
-
-## `smelt.engine.reload_when_idle`
-
-```lua
-fun(): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Schedule a full config reload for the next safe idle point, including prompt inputs such as AGENTS.md, skills, and `--system-prompt`. Returns `true` when this call queued a new reload and `false` when one was already pending.
-
-## `smelt.engine.resume_paused`
-
-```lua
-fun(token: integer): boolean
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Resume the interrupted conversation with its command-scoped overrides, without adding a user message or advancing the turn queue. Returns false if the token is stale, the session is not paused, or execution is blocked by busy work or a modal. The token must come from continuation_state; callers choose the retry timing.
+Return the engine state for the current session: whether a turn is active, the latest continuation token and the error pause. See `smelt.engine.State`.
 
 ## `smelt.engine.submit_command`
 
 ```lua
-fun(name: string, body: string, overrides: smelt.engine.CommandOverrides?, display: string?): nil
+fun(spec: smelt.engine.CommandSpec): boolean
 ```
 
-Types: [`smelt.engine.CommandOverrides`](types.md#smeltenginecommandoverrides)
+Types: [`smelt.engine.CommandSpec`](types.md#smeltenginecommandspec)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Start an agent turn from a Lua-defined custom command (`/name`). `display` overrides the transcript label while `name` remains the command id. Queues behind the active turn if the agent is already running. See [`smelt.engine.CommandOverrides`](types.md#smeltenginecommandoverrides) for the override shape.
-
-## `smelt.engine.submit_command_continuation`
-
-```lua
-fun(name: string, body: string, overrides: smelt.engine.CommandOverrides?, display: string?, continuation_token: integer?): boolean
-```
-
-Types: [`smelt.engine.CommandOverrides`](types.md#smeltenginecommandoverrides)
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Start an idle custom-command continuation without using the prompt queue. Returns `false` instead of queuing when a turn, compaction, or busy token is active or when `continuation_token` does not match the most recent completed turn. When it starts, the work elapsed timer carries forward from that completed turn.
+Start an agent turn from a Lua-defined custom command (`/name`). Queues behind the active turn when the agent is already running and returns `true`. With `spec.continuation_token`, starts only while idle and when the token matches the most recent completed turn, and returns `false` otherwise instead of queuing. See `smelt.engine.CommandSpec`.
 
 ## `smelt.engine.summary_prefix`
 
