@@ -40,7 +40,6 @@ smelt-store = { workspace = true }
 chrono = "0.4.45"
 scoped-tls-hkt = "0.1.5"
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
-atomic-write-file = "0.3.1"
 tempfile.workspace = true
 mimalloc = "0.1.52"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }

@@ -141,7 +141,7 @@ impl StatusPublisher {
             headless: update.headless,
             updated_at_ms: unix_ms(),
         };
-        write_status_atomic(&self.path, &status)?;
+        write_status(&self.path, &status)?;
         self.last = Some(update);
         Ok(())
     }
@@ -154,6 +154,7 @@ impl StatusPublisher {
 impl Drop for StatusPublisher {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(staging_path(&self.path));
         let _ = fs::remove_file(&self.lock_path);
     }
 }
@@ -292,6 +293,7 @@ pub fn read_all_statuses() -> io::Result<Vec<PublicStatus>> {
             }
             Ok(Liveness::Exited { .. }) => {
                 let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(staging_path(&path));
                 let _ = fs::remove_file(lock_path_for_pid(pid));
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -327,7 +329,10 @@ pub(crate) fn runtime_root() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-fn write_status_atomic(path: &Path, status: &PublicStatus) -> io::Result<()> {
+/// Replaces the record by rename, so a reader never sees a partial file. The
+/// record describes a live process and means nothing after a crash, so it is
+/// not synced to disk: publishing must never stall the caller on storage.
+fn write_status(path: &Path, status: &PublicStatus) -> io::Result<()> {
     use std::io::Write;
 
     let parent = path
@@ -335,15 +340,20 @@ fn write_status_atomic(path: &Path, status: &PublicStatus) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "status path has no parent"))?;
     fs::create_dir_all(parent)?;
     let data = serde_json::to_vec(status).map_err(io::Error::other)?;
-    let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
+    let staging = staging_path(path);
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    file.write_all(&data)?;
-    file.commit()
+    options.open(&staging)?.write_all(&data)?;
+    fs::rename(&staging, path)
+}
+
+fn staging_path(path: &Path) -> PathBuf {
+    path.with_extension("tmp")
 }
 
 fn unix_ms() -> u64 {
@@ -370,7 +380,7 @@ mod tests {
     }
 
     fn write_record(pid: u32) {
-        write_status_atomic(
+        write_status(
             &status_path_for_pid(pid),
             &PublicStatus {
                 schema: SCHEMA_VERSION,
