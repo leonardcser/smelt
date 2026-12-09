@@ -1100,7 +1100,6 @@ impl TuiApp {
         if self.standalone_without_view() {
             return;
         }
-        smelt_view::display_layout::update_kitty_geometry();
         let frame_trace = self
             .frame_scheduler
             .begin_frame(self.core.clock.instant_now());

@@ -4306,6 +4306,8 @@ impl TuiApp {
                 }
 
                 Some(_) = window_change => {
+                    // A font change resizes cells without changing the grid.
+                    smelt_view::display_layout::update_kitty_geometry();
                     kitty_probe.resized(&term_replies, |bytes| {
                         matches!(self.platform.write_terminal_control(bytes), Ok(true))
                     });
