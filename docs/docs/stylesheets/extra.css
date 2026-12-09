@@ -155,13 +155,49 @@
 .md-header__inner .md-tabs {
   display: none;
 }
-.md-header__source {
-  width: max-content;
-  max-width: none;
-  margin-right: -0.15rem;
+/* After the links come the tools, most used first: search, then the color
+   scheme and the repository at the edge. */
+.md-header__inner > .md-search {
+  order: 1;
 }
-.md-header__source .md-source__repository {
+.md-header__inner > :is(.md-header__option, .md-header__source) {
+  order: 2;
+}
+/* The repository: its mark and star count on one line. The width is kept
+   for the count, which arrives late, so nothing moves when it does. */
+.md-header__inner > .md-header__source {
+  width: 3.2rem;
   max-width: none;
+  margin-inline: 0.4rem -0.15rem;
+}
+.md-header__source .md-source {
+  display: flex;
+  align-items: center;
+  height: 2.4rem;
+}
+.md-header__source .md-source__icon {
+  width: auto;
+  height: auto;
+}
+.md-header__source .md-source__icon svg {
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+.md-header__source .md-source__icon + .md-source__repository {
+  max-width: none;
+  margin: 0 0 0 0.4rem;
+  padding: 0;
+  font-size: 0;
+}
+.md-header__source .md-source__facts {
+  margin: 0;
+  font-size: 0.6rem;
+  opacity: 1;
+}
+.md-header__source .md-source__fact:not(.md-source__fact--stars) {
+  display: none;
 }
 @media screen and (min-width: 76.25em) {
   .md-header__title {
