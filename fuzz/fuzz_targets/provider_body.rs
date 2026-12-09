@@ -33,6 +33,8 @@ struct Input {
 struct ExpectedBodySchema<'a> {
     model: &'a str,
     message_count: usize,
+    /// Anthropic rejects blank text blocks, so blank messages are left out.
+    anthropic_message_count: usize,
     tool_count: usize,
     effort: ReasoningEffort,
     cache_key_chars: Option<usize>,
@@ -44,6 +46,12 @@ struct ExpectedBodySchema<'a> {
 fn run(input: Input) {
     assert_provider_helpers(&input);
     let expected_message_count = input.texts.len().min(12);
+    let expected_anthropic_message_count = input
+        .texts
+        .iter()
+        .take(12)
+        .filter(|text| !text.trim().is_empty())
+        .count();
     let expected_cache_key_chars = input.cache_key.as_ref().map(|s| s.chars().take(64).count());
     let model = if input.model.is_empty() {
         "fuzz"
@@ -126,6 +134,7 @@ fn run(input: Input) {
     let expected = ExpectedBodySchema {
         model,
         message_count: expected_message_count,
+        anthropic_message_count: expected_anthropic_message_count,
         tool_count: tools.len(),
         effort,
         cache_key_chars: expected_cache_key_chars,
@@ -157,7 +166,7 @@ fn assert_provider_body_schema(
         .expect("anthropic messages is an array");
     assert_eq!(
         anthropic_messages.len(),
-        expected.message_count,
+        expected.anthropic_message_count,
         "anthropic message count changed"
     );
     for message in anthropic_messages {
