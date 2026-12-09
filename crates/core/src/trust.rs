@@ -94,7 +94,7 @@ pub fn project_content_hash(cwd: &Path) -> Option<String> {
         return None;
     }
     let mut paths = Vec::new();
-    collect_files(&dir, &dir, &mut paths);
+    collect_files(&dir, &dir, 0, &mut paths);
     if paths.is_empty() {
         return None;
     }
@@ -111,7 +111,13 @@ pub fn project_content_hash(cwd: &Path) -> Option<String> {
     Some(smelt_text::hex_lower(&hasher.finalize()))
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+/// Directory levels walked under `.smelt/`, so a symlink cycle ends.
+const MAX_DEPTH: usize = 16;
+
+/// Collects every file the loader may read, by its path under `root`. Entries
+/// are resolved through symlinks, as the loader reads them: a link counts as
+/// the file or directory it points to.
+fn collect_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -120,19 +126,18 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        let rel = rel.to_path_buf();
-        let file_type = match entry.file_type() {
-            Ok(t) => t,
-            Err(_) => continue,
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
         };
-        if file_type.is_dir() {
-            // Recurse only into the directories we care about.
-            let name = rel.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if matches!(name, "plugins" | "commands" | "runtime") {
-                collect_files(root, &path, out);
+        if metadata.is_dir() {
+            // `runtime/` is a module tree; `plugins/` and `commands/` are flat.
+            let walked = rel.starts_with("runtime")
+                || [Path::new("plugins"), Path::new("commands")].contains(&rel);
+            if walked && depth < MAX_DEPTH {
+                collect_files(root, &path, depth + 1, out);
             }
-        } else if file_type.is_file() && relevant_file(&rel) {
-            out.push(rel);
+        } else if metadata.is_file() && relevant_file(rel) {
+            out.push(rel.to_path_buf());
         }
     }
 }
@@ -228,6 +233,36 @@ mod tests {
             project_trust_state(tmp.path()),
             TrustState::Untrusted { .. }
         ));
+    }
+
+    #[test]
+    fn runtime_modules_at_any_depth_are_part_of_the_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join(".smelt/runtime/smelt/plugins/probe.lua");
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(&module, "return 1\n").unwrap();
+        let before = project_content_hash(tmp.path()).expect("runtime module is content");
+
+        fs::write(&module, "return 2\n").unwrap();
+        assert_ne!(project_content_hash(tmp.path()), Some(before));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_files_are_hashed_by_their_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("outside.lua");
+        fs::write(&target, "return 1\n").unwrap();
+        let plugins = tmp.path().join(".smelt/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        std::os::unix::fs::symlink(&target, plugins.join("linked.lua")).unwrap();
+        let before = project_content_hash(tmp.path()).expect("linked plugin is content");
+
+        fs::write(&target, "return 2\n").unwrap();
+        assert_ne!(project_content_hash(tmp.path()), Some(before));
+
+        std::os::unix::fs::symlink(".", tmp.path().join(".smelt/runtime")).unwrap();
+        assert!(project_content_hash(tmp.path()).is_some());
     }
 
     #[test]
