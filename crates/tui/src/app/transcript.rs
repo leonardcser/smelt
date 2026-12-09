@@ -2559,8 +2559,14 @@ impl TranscriptDocument {
     }
 
     fn record_index_for_block_id(&self, block_id: BlockId) -> Option<usize> {
-        if let Some(index) = self.history().record_index(block_id) {
+        let history = self.history();
+        if let Some(index) = history.record_index(block_id) {
             return Some(index);
+        }
+        // A resident block that is never saved, such as a streaming tool
+        // draft, has no record in the store either.
+        if history.contains(block_id) && !history.is_persisted_block(block_id) {
+            return None;
         }
         self.total_count()?;
         self.stored_record_index_for_block_idx(block_id.get())
