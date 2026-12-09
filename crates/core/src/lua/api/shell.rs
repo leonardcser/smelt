@@ -3,6 +3,8 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use mlua::prelude::*;
+use std::iter::Peekable;
+use std::str::Chars;
 
 const INTERACTIVE_BINS: &[&str] = &[
     "vim", "nvim", "vi", "nano", "emacs", "pico", "less", "more", "top", "htop", "btop", "nmon",
@@ -18,13 +20,78 @@ struct Segment {
     op: Option<&'static str>,
 }
 
+/// A here-document announced on the current line; its body starts after the
+/// next newline.
+struct HereDoc {
+    delimiter: String,
+    strip_tabs: bool,
+}
+
+impl HereDoc {
+    /// Reads the delimiter word after `<<`, or `None` for a here-string
+    /// (`<<<`) and for a shift inside `$(( ))`.
+    fn read(chars: &mut Peekable<Chars>, current: &mut String) -> Option<Self> {
+        if let Some(ch) = chars.next_if_eq(&'<') {
+            current.push(ch);
+            return None;
+        }
+        if current.matches("((").count() > current.matches("))").count() {
+            return None;
+        }
+        let strip_tabs = chars.next_if_eq(&'-').is_some();
+        if strip_tabs {
+            current.push('-');
+        }
+        while let Some(ch) = chars.next_if(|ch| matches!(ch, ' ' | '\t')) {
+            current.push(ch);
+        }
+        let mut delimiter = String::new();
+        let mut quote: Option<char> = None;
+        while let Some(ch) = chars.next_if(|ch| {
+            quote.is_some() || !(ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '<' | '>'))
+        }) {
+            current.push(ch);
+            match (quote, ch) {
+                (Some(open), _) if ch == open => quote = None,
+                (None, '\'' | '"') => quote = Some(ch),
+                (None, '\\') => {}
+                _ => delimiter.push(ch),
+            }
+        }
+        (!delimiter.is_empty()).then_some(Self {
+            delimiter,
+            strip_tabs,
+        })
+    }
+
+    /// Consumes the body through its closing delimiter line. The body is data
+    /// for the command, not shell syntax.
+    fn skip_body(&self, chars: &mut Peekable<Chars>) {
+        let mut line = String::new();
+        while chars.peek().is_some() {
+            line.clear();
+            line.extend(chars.by_ref().take_while(|ch| *ch != '\n'));
+            let text = if self.strip_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                &line
+            };
+            if text == self.delimiter {
+                break;
+            }
+        }
+    }
+}
+
 /// Split a shell line at `;`, `&`, `&&`, `||`, `|`, `|&` and newlines,
-/// outside quotes. Redirections such as `2>&1` and `&>` stay in the command.
-/// This is a guard against commands that would hang, not a parser.
+/// outside quotes and here-document bodies. Redirections such as `2>&1` and
+/// `&>` stay in the command. This is a guard against commands that would
+/// hang, not a parser.
 fn split(line: &str) -> Vec<Segment> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
+    let mut here_docs: Vec<HereDoc> = Vec::new();
     let mut chars = line.chars().peekable();
     let mut push = |current: &mut String, op: Option<&'static str>| {
         let command = current.trim();
@@ -56,7 +123,18 @@ fn split(line: &str) -> Vec<Segment> {
                 current.extend(chars.next());
                 continue;
             }
-            ';' | '\n' => Some(";"),
+            '<' if chars.next_if_eq(&'<').is_some() => {
+                current.push_str("<<");
+                here_docs.extend(HereDoc::read(&mut chars, &mut current));
+                continue;
+            }
+            '\n' => {
+                for here_doc in here_docs.drain(..) {
+                    here_doc.skip_body(&mut chars);
+                }
+                Some(";")
+            }
+            ';' => Some(";"),
             '|' if chars.next_if_eq(&'|').is_some() => Some("||"),
             '|' if chars.next_if_eq(&'&').is_some() => Some("|&"),
             '|' => Some("|"),
@@ -185,6 +263,18 @@ mod tests {
         assert!(check_shell_background_operator("make 2>&1 | tail").is_none());
         assert!(check_shell_background_operator("make &> log && echo ok").is_none());
         assert!(check_shell_background_operator("echo '&'").is_none());
+    }
+
+    #[test]
+    fn here_document_bodies_are_not_shell_syntax() {
+        let script = "cat > a.rs <<'EOF' && echo ok\nfn f(x: &mut u8) {}\nvim; top &\nEOF\nls";
+        assert!(check_shell_background_operator(script).is_none());
+        assert!(check_interactive(script).is_none());
+        assert_eq!(commands(script), ["cat > a.rs <<'EOF'", "echo ok", "ls"]);
+
+        assert!(check_shell_background_operator("cat <<-END\n\ta & b\n\tEND\nsleep 9 &").is_some());
+        assert!(check_shell_background_operator("cat <<< 'a' & echo").is_some());
+        assert!(check_shell_background_operator("echo $((1 << 2))\nsleep 9 &").is_some());
     }
 
     #[test]
