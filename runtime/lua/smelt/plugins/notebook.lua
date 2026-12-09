@@ -169,7 +169,7 @@ smelt.tools.register({
       return { content = "notebook_path is required", is_error = true }
     end
     local prepared = ctx and ctx.prepared
-    local result, err = smelt.notebook.apply_edit_async(args, prepared and prepared.mtime_ms)
+    local result, err = __smelt_internal.notebook.apply_edit(args, prepared and prepared.mtime_ms)
     if not result then
       return { content = err or "notebook edit failed", is_error = true }
     end

@@ -10,7 +10,7 @@ local GIT_ENV = { GIT_TERMINAL_PROMPT = "0", GIT_EDITOR = "true" }
 local M = {}
 
 local function git(cwd, args)
-  local result, err = smelt.process.run("git", args, { cwd = cwd, env = GIT_ENV, timeout_secs = 300 })
+  local result, err = smelt.process.run("git", args, { cwd = cwd, env = GIT_ENV, timeout_ms = 300000 })
   if not result then return nil, err end
   if result.timed_out then return nil, "git " .. args[1] .. " timed out" end
   if result.exit_code ~= 0 then return nil, result.stderr ~= "" and result.stderr or result.stdout end

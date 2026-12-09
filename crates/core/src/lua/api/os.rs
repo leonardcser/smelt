@@ -69,39 +69,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         |_, ()| Ok(std::env::consts::OS),
     )?;
 
-    m.fn_(
-        "arch",
-        "Return the target CPU architecture as reported by `std::env::consts::ARCH` (e.g. `\"x86_64\"`, `\"aarch64\"`).",
-        &[],
-        |_, ()| Ok(std::env::consts::ARCH),
-    )?;
-
-    m.fn_(
-        "tempdir",
-        "Return the platform temporary directory path.",
-        &[],
-        |_, ()| Ok(std::env::temp_dir().to_string_lossy().into_owned()),
-    )?;
-
-    let home_context = Arc::clone(shared);
-    m.fn_(
-        "home",
-        "Return the runtime home directory.",
-        &[],
-        move |_, ()| Ok(home_context.runtime_home().to_string_lossy().into_owned()),
-    )?;
-
     let cwd_context = Arc::clone(shared);
     m.fn_(
         "cwd",
-        "Return the current working directory as `(path, nil)`, or `(nil, err_string)` on failure.",
+        "Return the session's working directory.",
         &[],
-        move |_, ()| {
-            Ok((
-                Some(cwd_context.evaluation_cwd().to_string_lossy().into_owned()),
-                None::<String>,
-            ))
-        },
+        move |_, ()| Ok(cwd_context.evaluation_cwd().to_string_lossy().into_owned()),
     )?;
 
     m.fn_(
@@ -113,10 +86,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Err(err) => Ok((None, Some(err.to_string()))),
         },
     )?;
-
-    m.fn_("pid", "Return the runtime process id.", &[], |_, ()| {
-        Ok(crate::host::try_with_core(|core| core.env.pid()).unwrap_or_default())
-    })?;
 
     let open_url_context = Arc::clone(shared);
     m.live_only_fn(

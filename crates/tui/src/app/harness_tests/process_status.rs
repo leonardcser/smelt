@@ -113,7 +113,6 @@ async fn public_status_waits_for_notifying_background_jobs() {
         .unwrap()
         .unwrap();
     assert_eq!(completion.id, id);
-    jobs.drain_output(&id).unwrap();
     assert_eq!(
         app.public_status_state_reason().0,
         PublicState::Waiting,

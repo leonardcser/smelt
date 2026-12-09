@@ -189,6 +189,7 @@ macro_rules! settings {
     (@effect brave_search_api_key_env) => { SettingEffect::WebSearch };
     (@effect web_fetch_render) => { SettingEffect::FutureRequests };
     (@effect web_fetch_renderer_command) => { SettingEffect::FutureRequests };
+    (@effect shell) => { SettingEffect::FutureRequests };
     (@effect autoupgrade) => { SettingEffect::Upgrade };
     (@effect autoupgrade_channel) => { SettingEffect::Upgrade };
 }
@@ -255,6 +256,11 @@ settings! {
     web_fetch_render:       String = "auto", choices: ["http", "auto", "browser"];
     /// Renderer executable used by `web_fetch`. It reads a JSON request from stdin and writes rendered HTML, status, and final URL as JSON to stdout.
     web_fetch_renderer_command: String = "";
+    /// Shell that runs the `bash` tool's commands and `smelt.process.spawn_bg`:
+    /// the program and its leading arguments, separated by spaces, such as
+    /// `/bin/zsh -fc`. The command is passed as the last argument. Empty
+    /// uses `sh -c`.
+    shell:                 String = "";
     /// Root directory for managed git worktrees. Relative paths are resolved
     /// inside the git root and contain worktrees directly; absolute paths are
     /// external roots and get a per-repository bucket. Supports leading `~`,
@@ -972,6 +978,7 @@ mod tests {
             ("brave_search_api_key_env", SettingEffect::WebSearch),
             ("web_fetch_render", SettingEffect::FutureRequests),
             ("web_fetch_renderer_command", SettingEffect::FutureRequests),
+            ("shell", SettingEffect::FutureRequests),
             ("autoupgrade", SettingEffect::Upgrade),
             ("autoupgrade_channel", SettingEffect::Upgrade),
         ];

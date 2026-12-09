@@ -605,6 +605,7 @@ Read or write via `smelt.settings.<key>` from `init.lua`. Saved Lua config reloa
 | `brave_search_api_key_env` | string | `"BRAVE_SEARCH_API_KEY"` | Environment variable containing the Brave Search API key. |
 | `web_fetch_render` | `"http"` \| `"auto"` \| `"browser"` | `"auto"` | JavaScript rendering policy for `web_fetch`: `http` never launches a browser, `auto` renders challenge and SPA-shell responses, and `browser` always renders. |
 | `web_fetch_renderer_command` | string | `""` | Renderer executable used by `web_fetch`. It reads a JSON request from stdin and writes rendered HTML, status, and final URL as JSON to stdout. |
+| `shell` | string | `""` | Shell that runs the `bash` tool's commands and `smelt.process.spawn_bg`: the program and its leading arguments, separated by spaces, such as `/bin/zsh -fc`. The command is passed as the last argument. Empty uses `sh -c`. |
 | `worktree_root` | string | `".worktrees"` | Root directory for managed git worktrees. Relative paths are resolved inside the git root and contain worktrees directly; absolute paths are external roots and get a per-repository bucket. Supports leading `~`, `$VAR`, and `${VAR}` expansion; relative roots may not escape the repo. |
 | `autoupgrade` | `"off"` \| `"notify"` \| `"install"` \| `"auto"` | `"auto"` | Autoupgrade behavior. `"off"` skips checks; `"notify"` announces updates for `/upgrade`; `"install"` installs stable releases in the background, and the next launch uses them; `"auto"` also restarts idle sessions into any newly installed version, resuming them. Source builds, the unstable channel, and unwritable install directories only notify. |
 | `autoupgrade_channel` | `"stable"` \| `"unstable"` | `"stable"` | Release channel that autoupgrade, `/upgrade`, and `smelt upgrade` without `--channel` use: `"stable"` (published GitHub releases) or `"unstable"` (`main` HEAD). Project config cannot change it. |
@@ -675,14 +676,11 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.events` - Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`.
 - `smelt.files` - Workspace file search.
 - `smelt.frontend` - Query whether the frontend can prompt a user (TUI vs headless).
-- `smelt.fs` - Sync filesystem primitives.
-- `smelt.fs.file_state` - Cached file-state tracker used by tools to detect external modifications between reads and writes.
+- `smelt.fs` - Filesystem access.
 - `smelt.fuzzy` - Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
 - `smelt.git` - Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes.
-- `smelt.grep` - Ripgrep wrapper for searching files.
-- `smelt.html` - HTML parsing: title extraction, link scraping, to_text, to_markdown, DDG results.
+- `smelt.html` - Convert HTML documents to markdown or plain text.
 - `smelt.http` - Asynchronous HTTP get/post.
-- `smelt.http.cache` - Runtime-owned HTTP response cache.
 - `smelt.image` - Image file detection and base64 data-URL loading.
 - `smelt.json` - Encode/decode JSON for Lua plugins.
 - `smelt.keymap` - Key bindings, global or per keymap scope.
@@ -691,9 +689,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.lsp` - Generic stdio Language Server Protocol client.
 - `smelt.mcp` - Config-time MCP server registration.
 - `smelt.messages` - Persistent message log with full bodies and tracebacks.
-- `smelt.notebook` - Parse and read notebook cells, apply edits, and compute preview data for the edit_notebook tool.
 - `smelt.os` - Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
-- `smelt.parse` - Pure parsers: frontmatter extraction from markdown documents.
 - `smelt.path` - Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
@@ -702,7 +698,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.reg` - Helpers for constructing `Reg` handles.
 - `smelt.sandbox` - The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - `smelt.settings` - Metatable-backed proxy table for preferences.
-- `smelt.shell` - Shell command quoting, splitting and interactive/background-operator validators.
+- `smelt.shell` - POSIX shell command quoting.
 - `smelt.signal` - Named reactive values.
 - `smelt.skills` - List and load skill content from the SkillLoader populated at startup.
 - `smelt.state` - Per-plugin state.

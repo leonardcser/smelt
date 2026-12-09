@@ -119,7 +119,7 @@ end
 local function is_spa_shell(resp)
   if not is_html_response(resp) then return false end
   local body = resp.body or ""
-  local text = smelt.html.to_text(body):gsub("%s+", " ")
+  local text = smelt.html.convert(body, { format = "text" }).content:gsub("%s+", " ")
   if #text >= 200 then return false end
   local lower = body:lower()
   return lower:find('id="root"', 1, true)
@@ -135,15 +135,16 @@ local function render_page(url, timeout)
   if command == "" then
     return nil, "browser rendering requires smelt.settings.web_fetch_renderer_command"
   end
+  local timeout_ms = math.max(1, math.floor(timeout * 1000))
   local request = smelt.json.encode({
     url = url,
-    timeout_ms = math.max(1, math.floor(timeout * 1000)),
+    timeout_ms = timeout_ms,
     max_response_bytes = MAX_RESPONSE_SIZE,
   })
   -- The renderer is the user's own command, and a browser needs to write
   -- its profile, so it runs outside the call's read sandbox.
   local result, err = smelt.process.run(command, {}, {
-    timeout_secs = timeout,
+    timeout_ms = timeout_ms,
     stdin = request,
     max_output_bytes = MAX_RENDERER_OUTPUT_SIZE,
     sandbox = false,
@@ -172,7 +173,7 @@ end
 
 local function fetch_http(url, timeout)
   return smelt.http.get(url, {
-    timeout_secs = timeout,
+    timeout_ms = math.max(1, math.floor(timeout * 1000)),
     max_redirects = 10,
     max_response_bytes = MAX_RESPONSE_SIZE,
     max_retries = 2,
@@ -202,16 +203,9 @@ local function response_content(resp, url, format)
   local is_html = is_html_response(resp)
   local title, links, content
   if is_html then
-    if format == "html" then
-      content = body
-      title = smelt.html.title(body)
-      links = smelt.html.links(body, url) or {}
-    else
-      local md = smelt.html.to_markdown(body, url)
-      title = md.title
-      links = md.links or {}
-      content = (format == "text") and smelt.html.to_text(body) or md.content
-    end
+    local doc = smelt.html.convert(body, { format = format == "text" and "text" or "markdown", base = url })
+    title, links = doc.title, doc.links
+    content = format == "html" and body or doc.content
   else
     title = nil
     links = {}
@@ -252,7 +246,7 @@ local function fetch_raw(args)
   if not req_host then return { content = "invalid URL: " .. url, is_error = true } end
 
   local cache_key = "fetch:" .. render .. ":" .. url .. ":" .. format
-  local cached = smelt.http.cache.read(cache_key)
+  local cached = __smelt_internal.http.__cache_read(cache_key)
   if cached then return cached end
 
   local resp, http_err
@@ -304,7 +298,7 @@ local function fetch_raw(args)
 
   local output, content_err = response_content(resp, url, format)
   if not output then return { content = content_err, is_error = true } end
-  smelt.http.cache.write(cache_key, output)
+  __smelt_internal.http.__cache_write(cache_key, output)
   return output
 end
 

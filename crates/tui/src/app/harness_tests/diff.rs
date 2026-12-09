@@ -2658,14 +2658,10 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
     app.run_lua_result(
         r#"
         index_actions = {}
-        local function record(kind, at)
-          return function(...)
-            table.insert(index_actions, kind .. ":" .. select(at, ...))
-            return true
-          end
+        smelt.git.index = function(_, sel, action)
+          table.insert(index_actions, (sel.files and "files" or "hunks") .. ":" .. action)
+          return true
         end
-        smelt.git.index = record("files", 3)
-        smelt.git.index_hunks = record("hunks", 4)
         "#,
     )
     .unwrap();
@@ -4117,9 +4113,7 @@ fn diff_interaction_benchmark() {
     let start = std::time::Instant::now();
     app.run_lua_result(&format!(
         r#"
-        local file = assert(io.open({:?}, 'rb'))
-        local diff = smelt.diff.parse(file:read('a'))
-        file:close()
+        local diff = smelt.diff.parse(assert(smelt.fs.read({:?})))
         smelt.git.diff = function() return {{ diff = diff }} end
         smelt.cmd.run('diff')
     "#,
@@ -4711,9 +4705,9 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
         r#"
         local index = smelt.git.index
         index_ranges = {}
-        smelt.git.index = function(diff, first, action, last)
-            index_ranges[#index_ranges + 1] = first .. "-" .. last
-            return index(diff, first, action, last)
+        smelt.git.index = function(diff, sel, action)
+            index_ranges[#index_ranges + 1] = sel.files[1] .. "-" .. sel.files[2]
+            return index(diff, sel, action)
         end
     "#,
     )

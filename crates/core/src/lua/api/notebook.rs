@@ -1,22 +1,16 @@
-//! `smelt.notebook` - parse, read, apply, and compute preview data for notebook edits.
+//! Internal notebook capabilities: read, apply, and compute preview data for notebook edits.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::value;
-use crate::notebook;
 use mlua::prelude::*;
 use std::collections::HashMap;
 
-pub(super) fn register(
-    lua: &Lua,
-    smelt: &mlua::Table,
-    shared: &std::sync::Arc<crate::lua::LuaShared>,
-) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+pub(super) fn register(lua: &Lua, shared: &std::sync::Arc<crate::lua::LuaShared>) -> LuaResult<()> {
+    let m = LuaMod::internal(
         lua,
-        smelt,
         "notebook",
-        "Parse and read notebook cells, apply edits, and compute preview data for the edit_notebook tool.",
+        "Read notebook cells, apply edits, and compute preview data for the notebook tools.",
         Tier::Host,
     )?;
     let preview_context = std::sync::Arc::clone(shared);
@@ -50,22 +44,9 @@ pub(super) fn register(
             Ok(())
         },
     )?;
-    m.fn_(
-        "is_notebook_path",
-        "Return `true` if `path` looks like a Jupyter notebook (`.ipynb` extension).",
-        &["path"],
-        |_, p: String| Ok(crate::notebook::is_notebook_path(&p)),
-    )?;
-
-    m.fn_(
-        "parse",
-        "Parse a notebook JSON string. Returns `(notebook, nil)` with `{ nbformat, nbformat_minor, cells = { { kind, id?, source, execution_count? } } }` on success, or `(nil, error)` on failure.",
-        &["json"],
-        |lua, json: String| match notebook::parse(&json) {
-            Ok(nb) => Ok((Some(notebook_to_lua(lua, &nb)?), None)),
-            Err(err) => Ok((None, Some(err.to_string()))),
-        },
-    )?;
+    m.private_fn("is_notebook_path", &["path"], |_, p: String| {
+        Ok(crate::notebook::is_notebook_path(&p))
+    })?;
 
     {
         let context = std::sync::Arc::clone(shared);
@@ -110,7 +91,7 @@ pub(super) fn register(
             &["task_id", "args", "expected_mtime_ms"],
             move |lua, (task_id, args, expected_mtime_ms): (u64, mlua::Table, Option<u64>)| -> LuaResult<()> {
                 let mut args_map = value::table_to_object(lua, &args).map_err(|e| {
-                    LuaError::RuntimeError(format!("notebook.apply_edit_async: {e}"))
+                    LuaError::RuntimeError(format!("notebook edit: {e}"))
                 })?;
                 resolve_notebook_path(&mut args_map, &context);
                 let cwd = context.evaluation_cwd();
@@ -119,7 +100,7 @@ pub(super) fn register(
                 let Some(files) = files else {
                     sink.resolve_json(
                         task_id,
-                        serde_json::json!({ "err": "notebook.apply_edit_async: no runtime host" }),
+                        serde_json::json!({ "err": "notebook edit: no runtime host" }),
                     );
                     return Ok(());
                 };
@@ -177,33 +158,4 @@ fn resolve_notebook_path(
         "notebook_path".into(),
         serde_json::Value::String(path.to_string_lossy().into_owned()),
     );
-}
-
-fn notebook_to_lua(lua: &Lua, nb: &notebook::Notebook) -> LuaResult<mlua::Table> {
-    let t = lua.create_table()?;
-    if let Some(v) = nb.format {
-        t.set("nbformat", v)?;
-    }
-    if let Some(v) = nb.format_minor {
-        t.set("nbformat_minor", v)?;
-    }
-    let cells = lua.create_table()?;
-    for (i, cell) in nb.cells.iter().enumerate() {
-        cells.set(i + 1, cell_to_lua(lua, cell)?)?;
-    }
-    t.set("cells", cells)?;
-    Ok(t)
-}
-
-fn cell_to_lua(lua: &Lua, cell: &notebook::Cell) -> LuaResult<mlua::Table> {
-    let t = lua.create_table()?;
-    t.set("kind", cell.kind.as_str())?;
-    if let Some(id) = &cell.id {
-        t.set("id", id.clone())?;
-    }
-    t.set("source", cell.source.clone())?;
-    if let Some(n) = cell.execution_count {
-        t.set("execution_count", n)?;
-    }
-    Ok(t)
 }

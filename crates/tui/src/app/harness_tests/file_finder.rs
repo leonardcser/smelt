@@ -164,9 +164,7 @@ fn standalone_search_edits_matches_and_quits_when_closed() {
         r#"
         smelt.terminal.open_editor = function(path, opts)
           opened = { path, opts.line }
-          local file = io.open(path, "a")
-          file:write("-- saved in the editor\n")
-          file:close()
+          assert(smelt.fs.write(path, smelt.fs.read(path) .. "-- saved in the editor\n"))
           return true
         end
         "#,

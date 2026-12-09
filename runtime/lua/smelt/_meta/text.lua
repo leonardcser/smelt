@@ -24,6 +24,10 @@ text.format_duration = nil
 ---@type fun(n: integer): string
 text.format_tokens = nil
 
+--- Split `---`-delimited YAML frontmatter from a markdown document. Returns `(frontmatter_table, body)`, or `(nil, content)` when no frontmatter is present.
+---@type fun(content: string): any, string
+text.frontmatter = nil
+
 --- Return the number of lines in `s`. Counts `\n` separators and adds one if the last line is unterminated; an empty string returns `0`. Matches the line count users see in a renderer that splits on `\n` without dropping the trailing partial line.
 ---@type fun(s: string): integer
 text.line_count = nil

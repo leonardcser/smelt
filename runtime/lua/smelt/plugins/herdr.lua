@@ -53,12 +53,17 @@ local function flush()
   local key = state .. "\0" .. table.concat(resume or {}, "\0")
   if key == sent then return end
   smelt.spawn(function()
-    local ok, _, err = pcall(smelt.process.capture, bin, report_args(state, resume), { timeout_secs = 5 })
+    local ok, result, err = pcall(smelt.process.run, bin, report_args(state, resume), { timeout_ms = 5000 })
     in_flight = false
     if not ok then
       -- Cancelled by a session switch; a cancelled task cannot spawn.
       smelt.timer.after(0, flush)
       return
+    end
+    if result and result.timed_out then
+      err = "timed out"
+    elseif result and result.exit_code ~= 0 then
+      err = "exited with status " .. result.exit_code .. ": " .. result.stderr
     end
     if err then
       smelt.log.warn("herdr_report_failed", { error = err })

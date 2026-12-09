@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
-use crate::lua::shared::DefaultShell;
 use crate::lua::LuaShared;
 use crate::process;
 
@@ -32,46 +31,42 @@ fn current_shell_spec(
     shared: &Arc<LuaShared>,
     opts: Option<&mlua::Table>,
 ) -> LuaResult<process::ShellSpec> {
-    let mut shell = shared
-        .default_shell
-        .lock()
-        .ok()
-        .and_then(|s| s.clone())
-        .map(|s| process::ShellSpec {
-            program: s.program,
-            args: s.args,
+    let (shell, env) = crate::host::try_with_core(|core| {
+        (
+            core.config.settings.shell.clone(),
+            core.session_control.shell_env(),
+        )
+    })
+    .unwrap_or_default();
+    let mut words = shell.split_whitespace().map(String::from);
+    let mut spec = match words.next() {
+        Some(program) => process::ShellSpec {
+            program,
+            args: words.collect(),
             ..Default::default()
-        })
-        .unwrap_or_default();
-    shell.env =
-        crate::host::try_with_core(|core| core.session_control.shell_env()).unwrap_or_default();
-    shell.sandbox = sandbox_for(shared, opts)?;
-    Ok(shell)
+        },
+        None => process::ShellSpec::default(),
+    };
+    spec.env = env;
+    spec.sandbox = sandbox_for(shared, opts)?;
+    Ok(spec)
 }
 
-fn output_table(
-    lua: &Lua,
-    result: Option<Result<process::JobOutput, String>>,
-) -> LuaResult<mlua::Table> {
-    match result {
-        Some(Ok(out)) => {
-            let t = lua.create_table()?;
-            t.set("text", out.text)?;
-            t.set("running", out.running)?;
-            if let Some(code) = out.exit_code {
-                t.set("exit_code", code)?;
-            }
-            if let Some(termination) = out.termination {
-                t.set("termination", termination.as_str())?;
-            }
-            if let Some(pid) = out.pid {
-                t.set("pid", pid)?;
-            }
-            t.set("elapsed_secs", out.elapsed_secs)?;
-            Ok(t)
-        }
-        _ => lua.create_table(),
+fn output_table(lua: &Lua, out: process::JobOutput) -> LuaResult<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("text", out.text)?;
+    t.set("running", out.running)?;
+    if let Some(code) = out.exit_code {
+        t.set("exit_code", code)?;
     }
+    if let Some(termination) = out.termination {
+        t.set("termination", termination.as_str())?;
+    }
+    if let Some(pid) = out.pid {
+        t.set("pid", pid)?;
+    }
+    t.set("elapsed_ms", out.elapsed_ms)?;
+    Ok(t)
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -84,7 +79,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.fn_(
         "list",
-        "Return running shell jobs as rows of `{ id, pid?, command, elapsed_secs }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.",
+        "Return running shell jobs as rows of `{ id, pid?, command, elapsed_ms }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let procs = crate::host::try_with_core(|core| core.processes()).unwrap_or_default();
@@ -96,15 +91,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     row.set("pid", pid)?;
                 }
                 row.set("command", p.command)?;
-                row.set("elapsed_secs", p.elapsed_secs)?;
+                row.set("elapsed_ms", p.elapsed_ms)?;
                 out.set(i + 1, row)?;
             }
             Ok(out)
         },
     )?;
     m.live_only_fn(
-        "kill",
-        "Stop the supervised shell job with `id`, or ask the native agent to stop its shell command `id`. Schedules termination asynchronously, and `list` leaves the process out at once; it returns, with an error notification, when the stop fails or gets no answer. No-op when no host is installed.",
+        "stop",
+        "Stop the shell job `id`, or ask the native agent to stop its shell command `id`. Returns at once: `list` leaves the process out, and an error notification reports a stop that fails or gets no answer. No-op when no host is installed.",
         &["id"],
         |_, id: String| -> LuaResult<()> {
             crate::host::with_core(|core| core.stop_process(id));
@@ -141,20 +136,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
-    m.live_only_fn(
-        "read_output",
-        "Drain bounded output from supervised job `id`. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted.",
-        &["id"],
-        |lua, id: String| -> LuaResult<mlua::Table> {
-            output_table(lua, crate::host::try_with_core(|core| core.jobs.drain_output(&id)))
-        },
-    )?;
     m.fn_(
         "output",
-        "Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.",
+        "Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_ms, pid? }`, or `nil, err` when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.",
         &["id"],
-        |lua, id: String| -> LuaResult<mlua::Table> {
-            output_table(lua, crate::host::try_with_core(|core| core.process_output(&id)))
+        |lua, id: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
+            let output = crate::host::try_with_core(|core| core.process_output(&id))
+                .ok_or_else(|| mlua::Error::external("process.output: app unavailable"))?;
+            match output {
+                Ok(out) => Ok((Some(output_table(lua, out)?), None)),
+                Err(error) => Ok((None, Some(error))),
+            }
         },
     )?;
     {
@@ -309,51 +301,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         )?;
     }
 
-    {
-        let s = shared.clone();
-        m.fn_(
-            "set_default_shell",
-            "Override the wrapping shell used by `spawn_bg` and the `bash` tool for string-form commands. `opts.program` is the executable (e.g. `\"/bin/zsh\"`); `opts.args` is the leading argv (e.g. `{ \"-fc\" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.",
-            &["opts"],
-            move |_, opts: Option<mlua::Table>| -> LuaResult<()> {
-                let Some(t) = opts else {
-                    if let Ok(mut slot) = s.default_shell.lock() {
-                        *slot = None;
-                    }
-                    return Ok(());
-                };
-                let program: String = t.get("program")?;
-                let args: Vec<String> = t.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
-                if let Ok(mut slot) = s.default_shell.lock() {
-                    *slot = Some(DefaultShell { program, args });
-                }
-                Ok(())
-            },
-        )?;
-    }
-    {
-        let s = shared.clone();
-        m.fn_(
-            "get_default_shell",
-            "Return the current default shell as `{ program, args }`, or `nil` when the built-in `sh -c` default is in effect.",
-            &[],
-            move |lua, ()| -> LuaResult<mlua::Value> {
-                let snapshot = s.default_shell.lock().ok().and_then(|s| s.clone());
-                let Some(spec) = snapshot else {
-                    return Ok(mlua::Value::Nil);
-                };
-                let t = lua.create_table()?;
-                t.set("program", spec.program)?;
-                let args = lua.create_table()?;
-                for (i, a) in spec.args.iter().enumerate() {
-                    args.set(i + 1, a.as_str())?;
-                }
-                t.set("args", args)?;
-                Ok(mlua::Value::Table(t))
-            },
-        )?;
-    }
-
     Ok(())
 }
 
@@ -404,8 +351,8 @@ fn parse_run_options(
         cwd,
         env,
         timeout: t
-            .get::<Option<u64>>("timeout_secs")?
-            .map(Duration::from_secs),
+            .get::<Option<u64>>("timeout_ms")?
+            .map(Duration::from_millis),
         stdin: t.get::<Option<String>>("stdin")?,
         max_output_bytes,
         sandbox: None,

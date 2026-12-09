@@ -107,18 +107,18 @@ local function is_child_plan_dir(dir, plans_dir)
 end
 
 local function create_artifact_dir(plans_dir, slug)
-  local ok, err = smelt.fs.mkdir_all(plans_dir)
+  local ok, err = smelt.fs.mkdir(plans_dir)
   if not ok then return nil, err end
 
   local base = now_stamp() .. "-" .. slug
   local dir = plans_dir .. "/" .. base
   local n = 2
-  while smelt.fs.exists(dir) do
+  while smelt.fs.stat(dir) do
     dir = plans_dir .. "/" .. base .. "-" .. n
     n = n + 1
   end
 
-  ok, err = smelt.fs.mkdir_all(dir)
+  ok, err = smelt.fs.mkdir(dir)
   if not ok then return nil, err end
   return dir
 end
@@ -154,7 +154,8 @@ local function validate_plan_path(path, plans_dir)
   if not is_child_plan_dir(artifact_dir, plans_dir) then
     return nil, nil, nil, "plan_path must be inside the current session plans directory"
   end
-  if not smelt.fs.is_file(path) then return nil, nil, nil, "plan_path does not exist" end
+  local info = smelt.fs.stat(path)
+  if not info or info.kind ~= "file" then return nil, nil, nil, "plan_path does not exist" end
 
   local manifest, manifest_err = read_manifest(artifact_dir .. "/manifest.json")
   if not manifest then return nil, nil, nil, "plan manifest is missing or invalid: " .. (manifest_err or "unknown") end

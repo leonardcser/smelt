@@ -47,15 +47,6 @@ impl OutputLimiter {
         }
     }
 
-    pub fn drain_text(&mut self) -> String {
-        let text = self.format_text();
-        self.lines.clear();
-        self.retained_bytes = 0;
-        self.total_lines = 0;
-        self.total_bytes = 0;
-        text
-    }
-
     pub fn format_text(&self) -> String {
         let body = self
             .lines
@@ -165,14 +156,5 @@ mod tests {
 
         assert!(text.ends_with("XYZ"));
         assert!(!text.ends_with("\u{301}XYZ"));
-    }
-
-    #[test]
-    fn drain_resets_buffer_counters() {
-        let mut output = OutputLimiter::new(1, 100);
-        output.push_line("one".to_string());
-        output.push_line("two".to_string());
-        assert!(output.drain_text().contains(TRUNCATION_NOTICE));
-        assert_eq!(output.format_text(), "");
     }
 }

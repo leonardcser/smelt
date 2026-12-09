@@ -36,28 +36,21 @@ pub(crate) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     std::fs::read_to_string(path)
 }
 
-pub(crate) struct LimitedRead {
-    pub content: String,
-    pub truncated: bool,
-}
-
 pub(crate) fn read_to_string_limited(
     path: impl AsRef<Path>,
     max_bytes: usize,
-) -> io::Result<LimitedRead> {
+) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.by_ref()
         .take(max_bytes.saturating_add(4) as u64)
         .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > max_bytes;
     let decoded = String::from_utf8_lossy(&bytes);
-    let content = if truncated {
+    Ok(if bytes.len() > max_bytes {
         smelt_buffer::text::grapheme_prefix(&decoded, max_bytes).to_string()
     } else {
         decoded.into_owned()
-    };
-    Ok(LimitedRead { content, truncated })
+    })
 }
 
 pub(crate) fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
@@ -65,59 +58,6 @@ pub(crate) fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
 }
 
 pub(crate) use smelt_paths::write_atomic;
-
-pub(crate) fn exists(path: impl AsRef<Path>) -> bool {
-    path.as_ref().exists()
-}
-
-pub(crate) fn is_file(path: impl AsRef<Path>) -> bool {
-    path.as_ref().is_file()
-}
-
-pub(crate) fn is_dir(path: impl AsRef<Path>) -> bool {
-    path.as_ref().is_dir()
-}
-
-/// Returns paths in OS order - callers sort if they care.
-pub(crate) fn read_dir(path: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(path)? {
-        out.push(entry?.path());
-    }
-    Ok(out)
-}
-
-pub(crate) fn mkdir(path: impl AsRef<Path>) -> io::Result<()> {
-    std::fs::create_dir(path)
-}
-
-pub(crate) fn mkdir_all(path: impl AsRef<Path>) -> io::Result<()> {
-    std::fs::create_dir_all(path)
-}
-
-pub(crate) fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
-    std::fs::remove_file(path)
-}
-
-pub(crate) fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
-    std::fs::remove_dir(path)
-}
-
-pub(crate) fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
-    std::fs::remove_dir_all(path)
-}
-
-pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-    std::fs::rename(from, to)
-}
-
-pub(crate) fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
-    std::fs::copy(from, to)
-}
-
-pub(crate) fn size(path: impl AsRef<Path>) -> io::Result<u64> {
-    Ok(std::fs::metadata(path)?.len())
-}
 
 pub(crate) struct GlobMatch {
     pub mtime: std::time::SystemTime,
@@ -296,12 +236,10 @@ mod tests {
         write(&path, "e\u{301}x").unwrap();
 
         let partial = read_to_string_limited(&path, 1).unwrap();
-        assert!(partial.truncated);
-        assert_eq!(partial.content, "");
+        assert_eq!(partial, "");
 
         let complete = read_to_string_limited(&path, "e\u{301}".len()).unwrap();
-        assert!(complete.truncated);
-        assert_eq!(complete.content, "e\u{301}");
+        assert_eq!(complete, "e\u{301}");
     }
 
     #[test]
@@ -313,13 +251,11 @@ mod tests {
             write(&path, format!("{grapheme}x")).unwrap();
             for budget in 1..grapheme.len() {
                 let read = read_to_string_limited(&path, budget).unwrap();
-                assert!(read.truncated);
-                assert_eq!(read.content, "", "{grapheme:?} at {budget} bytes");
+                assert_eq!(read, "", "{grapheme:?} at {budget} bytes");
             }
 
             let read = read_to_string_limited(&path, grapheme.len()).unwrap();
-            assert!(read.truncated);
-            assert_eq!(read.content, grapheme);
+            assert_eq!(read, grapheme);
         }
     }
 
@@ -329,12 +265,9 @@ mod tests {
         let path = tmp.path().join("invalid.txt");
         std::fs::write(&path, b"a\xffb").unwrap();
 
-        assert_eq!(read_to_string_limited(&path, 1).unwrap().content, "a");
-        assert_eq!(read_to_string_limited(&path, 2).unwrap().content, "a");
-        assert_eq!(
-            read_to_string_limited(&path, 3).unwrap().content,
-            "a\u{fffd}b"
-        );
+        assert_eq!(read_to_string_limited(&path, 1).unwrap(), "a");
+        assert_eq!(read_to_string_limited(&path, 2).unwrap(), "a");
+        assert_eq!(read_to_string_limited(&path, 3).unwrap(), "a\u{fffd}b");
     }
 
     #[test]
@@ -354,7 +287,7 @@ mod tests {
     #[test]
     fn glob_returns_empty_for_missing_literal_prefix() {
         let tmp = TempDir::new().unwrap();
-        mkdir_all(tmp.path().join("present/src")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("present/src")).unwrap();
         write(tmp.path().join("present/src/lib.rs"), "fn main() {}").unwrap();
 
         let matches = glob_with_limits(
@@ -372,7 +305,7 @@ mod tests {
     #[test]
     fn glob_matches_inside_literal_prefix() {
         let tmp = TempDir::new().unwrap();
-        mkdir_all(tmp.path().join("crates/term/src")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/term/src")).unwrap();
         write(tmp.path().join("crates/term/src/lib.rs"), "pub mod x;").unwrap();
         write(tmp.path().join("crates/term/src/lib.txt"), "nope").unwrap();
 
@@ -392,7 +325,7 @@ mod tests {
     #[test]
     fn glob_with_limits_stops_after_scan_cap() {
         let tmp = TempDir::new().unwrap();
-        mkdir_all(tmp.path().join("src")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
         write(tmp.path().join("src/a.txt"), "a").unwrap();
         write(tmp.path().join("src/b.txt"), "b").unwrap();
 
@@ -413,7 +346,7 @@ mod tests {
     #[test]
     fn glob_matches_exact_literal_file() {
         let tmp = TempDir::new().unwrap();
-        mkdir_all(tmp.path().join("src")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
         write(tmp.path().join("src/lib.rs"), "pub mod x;").unwrap();
 
         let matches = glob_with_limits("src/lib.rs", tmp.path().to_str().unwrap(), 200, None, None)
@@ -421,52 +354,6 @@ mod tests {
             .matches;
         assert_eq!(matches.len(), 1);
         assert!(Path::new(&matches[0].path).ends_with(Path::new("src/lib.rs")));
-    }
-
-    #[test]
-    fn read_write_round_trip() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("hello.txt");
-        write(&p, "hi").unwrap();
-        assert_eq!(read_to_string(&p).unwrap(), "hi");
-        assert!(exists(&p));
-        assert!(is_file(&p));
-        assert!(!is_dir(&p));
-    }
-
-    #[test]
-    fn mkdir_and_read_dir() {
-        let tmp = TempDir::new().unwrap();
-        let nested = tmp.path().join("a/b/c");
-        mkdir_all(&nested).unwrap();
-        assert!(is_dir(&nested));
-
-        write(nested.join("x.txt"), "x").unwrap();
-        write(nested.join("y.txt"), "y").unwrap();
-        let mut entries = read_dir(&nested).unwrap();
-        entries.sort();
-        assert_eq!(entries.len(), 2);
-    }
-
-    #[test]
-    fn remove_and_rename() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("a.txt");
-        write(&p, "a").unwrap();
-        let q = tmp.path().join("b.txt");
-        rename(&p, &q).unwrap();
-        assert!(!exists(&p));
-        assert!(exists(&q));
-        remove_file(&q).unwrap();
-        assert!(!exists(&q));
-    }
-
-    #[test]
-    fn size_of_file() {
-        let tmp = TempDir::new().unwrap();
-        let p = tmp.path().join("z.txt");
-        write(&p, "hello").unwrap();
-        assert_eq!(size(&p).unwrap(), 5);
     }
 }
 

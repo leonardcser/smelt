@@ -37,7 +37,7 @@ smelt.tools.register({
   execute = function(args)
     local text = args.text and decode(args.text)
     if args.path then
-      local content, err = smelt.fs.read_async(smelt.path.resolve(args.path))
+      local content, err = smelt.fs.read(smelt.path.resolve(args.path))
       if not content then return { content = tostring(err), is_error = true } end
       text = content
     end

@@ -70,7 +70,7 @@ smelt.tools.register(__smelt_internal.tools.with_watchdog({
     local path = args.path or ""
     local max = tonumber(args.max) or 200
     local timeout_ms = tonumber(args.timeout_ms) or 30000
-    local results, err = smelt.fs.glob_async(pattern, path, {
+    local results, err = smelt.fs.glob(pattern, path, {
       max = max,
       max_scanned = tonumber(args.max_scanned) or 100000,
       timeout_ms = timeout_ms,

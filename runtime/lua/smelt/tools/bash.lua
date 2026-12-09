@@ -79,11 +79,11 @@ end
 function M.execute(args, ctx)
   local command = args.command or ""
 
-  local err = smelt.shell.check_interactive(command)
+  local err = __smelt_internal.shell.__check_interactive(command)
   if err then
     return { content = err, is_error = true }
   end
-  err = smelt.shell.check_background_op(command)
+  err = __smelt_internal.shell.__check_background_op(command)
   if err then
     return { content = err, is_error = true }
   end

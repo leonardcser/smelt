@@ -6,7 +6,7 @@ use crate::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use crate::workspace_files::{
-    AcceptRequest, ItemKind, SearchRequest, SearchResponse, SearchSource, WorkspaceFilesStatus,
+    AcceptRequest, ItemKind, SearchRequest, SearchResponse, SearchSource,
 };
 use mlua::prelude::*;
 use smelt_transcript::code_search::{Pattern, Presentation, Search};
@@ -125,46 +125,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Some(Ok(())) => Ok((true, None)),
                 Some(Err(err)) => Ok((false, Some(err))),
                 None => Ok((false, Some("files.accept: no app context".to_string()))),
-            }
-        },
-    )?;
-
-    let status_context = Arc::clone(shared);
-    files.fn_(
-        "status",
-        "Return indexing status for the current workspace or `opts.cwd`: `{ root, initialized, files, scanned, scanning, watcher_ready, warmup_complete }`.",
-        &["opts"],
-        move |lua, opts: Option<mlua::Table>| -> LuaResult<mlua::Table> {
-            let cwd = field::<String>(&opts, "cwd")?
-                .map(PathBuf::from);
-            let result = crate::host::try_with_core(|core| {
-                let cwd = session_cwd(&status_context, core, cwd);
-                core.workspace_files.status(&cwd)
-            });
-            match result {
-                Some(Ok(status)) => status_to_lua(lua, status),
-                Some(Err(err)) => error_status_to_lua(lua, err),
-                None => error_status_to_lua(lua, "files.status: no app context".to_string()),
-            }
-        },
-    )?;
-
-    let rescan_context = Arc::clone(shared);
-    files.live_only_fn(
-        "rescan",
-        "Trigger an asynchronous full rescan for the current workspace or `opts.cwd`. Returns `(true, nil)` or `(false, err)`.",
-        &["opts"],
-        move |_, opts: Option<mlua::Table>| -> LuaResult<(bool, Option<String>)> {
-            let cwd = field::<String>(&opts, "cwd")?
-                .map(PathBuf::from);
-            let result = crate::host::try_with_core(|core| {
-                let cwd = session_cwd(&rescan_context, core, cwd);
-                core.workspace_files.rescan(&cwd)
-            });
-            match result {
-                Some(Ok(())) => Ok((true, None)),
-                Some(Err(err)) => Ok((false, Some(err))),
-                None => Ok((false, Some("files.rescan: no app context".to_string()))),
             }
         },
     )?;
@@ -403,29 +363,5 @@ fn error_response_to_lua(lua: &Lua, err: String) -> LuaResult<mlua::Table> {
     table.set("total_matched", 0u64)?;
     table.set("total_files", 0u64)?;
     table.set("total_dirs", 0u64)?;
-    Ok(table)
-}
-
-fn status_to_lua(lua: &Lua, status: WorkspaceFilesStatus) -> LuaResult<mlua::Table> {
-    let table = lua.create_table()?;
-    table.set("root", status.root.to_string_lossy().to_string())?;
-    table.set("initialized", status.initialized)?;
-    table.set("files", status.files as u64)?;
-    table.set("scanned", status.scanned as u64)?;
-    table.set("scanning", status.scanning)?;
-    table.set("watcher_ready", status.watcher_ready)?;
-    table.set("warmup_complete", status.warmup_complete)?;
-    Ok(table)
-}
-
-fn error_status_to_lua(lua: &Lua, err: String) -> LuaResult<mlua::Table> {
-    let table = lua.create_table()?;
-    table.set("initialized", false)?;
-    table.set("error", err)?;
-    table.set("files", 0u64)?;
-    table.set("scanned", 0u64)?;
-    table.set("scanning", false)?;
-    table.set("watcher_ready", false)?;
-    table.set("warmup_complete", false)?;
     Ok(table)
 }

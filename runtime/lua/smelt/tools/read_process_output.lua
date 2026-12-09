@@ -1,9 +1,5 @@
 -- Built-in read_process_output tool. Lets the agent inspect background bash processes.
 
-local function is_empty(t)
-  return t == nil or next(t) == nil
-end
-
 local function format_result(r)
   local text = r.text or ""
   if r.running then
@@ -50,10 +46,8 @@ smelt.tools.register({
       return { content = "missing required parameter: id", is_error = true }
     end
 
-    local r = smelt.process.output(id)
-    if is_empty(r) then
-      return { content = "no process with id '" .. id .. "'", is_error = true }
-    end
+    local r, err = smelt.process.output(id)
+    if not r then return { content = err, is_error = true } end
     return format_result(r)
   end,
 })

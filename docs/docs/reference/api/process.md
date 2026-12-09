@@ -11,18 +11,6 @@ description: "Run subprocesses and manage contained shell jobs. Lua API referenc
 
 Run subprocesses and manage contained shell jobs. Background jobs are non-blocking; foreground jobs stream bounded output and wait for completion.
 
-## `smelt.process.capture`
-
-```lua
-fun(cmd: string, args: string[]?, opts: table?): string?, string?
-```
-
-Run `cmd` like `smelt.process.run` and return its stdout without trailing
-newlines, the way shell command substitution does. Returns `(nil, err)`
-when the command cannot start, times out or exits with a non-zero status;
-`err` names the command and ends with its stderr. Accepts the same `opts`
-and must run in the same contexts as `smelt.process.run`.
-
 ## `smelt.process.detach_foreground`
 
 ```lua
@@ -33,49 +21,21 @@ fun(): boolean
 
 Stop following the most recently started detachable foreground job and leave the same supervisor-owned job running in the background. Without one, moves the native agent's foreground shell commands and agents to the background, where their transcript blocks show them at once; they return, with an error notification, when the agent refuses or does not answer. Returns true when a detach request was sent.
 
-## `smelt.process.get_default_shell`
-
-```lua
-fun(): any
-```
-
-Return the current default shell as `{ program, args }`, or `nil` when the built-in `sh -c` default is in effect.
-
-## `smelt.process.kill`
-
-```lua
-fun(id: string): nil
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Stop the supervised shell job with `id`, or ask the native agent to stop its shell command `id`. Schedules termination asynchronously, and `list` leaves the process out at once; it returns, with an error notification, when the stop fails or gets no answer. No-op when no host is installed.
-
 ## `smelt.process.list`
 
 ```lua
 fun(): table
 ```
 
-Return running shell jobs as rows of `{ id, pid?, command, elapsed_secs }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.
+Return running shell jobs as rows of `{ id, pid?, command, elapsed_ms }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.
 
 ## `smelt.process.output`
 
 ```lua
-fun(id: string): table
+fun(id: string): table?, string?
 ```
 
-Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.
-
-## `smelt.process.read_output`
-
-```lua
-fun(id: string): table
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Drain bounded output from supervised job `id`. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted.
+Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_ms, pid? }`, or `nil, err` when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.
 
 ## `smelt.process.run`
 
@@ -86,7 +46,7 @@ fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: strin
 Run `cmd` with `args` off the main thread. Yields the calling
 coroutine until the child exits; must be called from inside
 `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `cwd`, `env`,
-`timeout_secs`, `stdin`, `max_output_bytes` (default 100 KB, maximum
+`timeout_ms`, `stdin`, `max_output_bytes` (default 100 KB, maximum
 32 MB) and `sandbox`. Inside a tool call the child runs in the call's
 sandbox (see `smelt.sandbox`); `sandbox = false` runs it unconfined.
 Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
@@ -95,14 +55,6 @@ Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
 the child process is killed (SIGTERM to its process group) and
 `smelt.task.external` raises `{ kind = "cancelled" }` - same as every
 other yielding API.
-
-## `smelt.process.set_default_shell`
-
-```lua
-fun(opts: table?): nil
-```
-
-Override the wrapping shell used by `spawn_bg` and the `bash` tool for string-form commands. `opts.program` is the executable (e.g. `"/bin/zsh"`); `opts.args` is the leading argv (e.g. `{ "-fc" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.
 
 ## `smelt.process.spawn_bg`
 
@@ -121,10 +73,10 @@ called from inside `smelt.spawn(fn)` or a `tool.execute`.
 ## `smelt.process.stop`
 
 ```lua
-fun(id: string): { text: string }?, string?
+fun(id: string): nil
 ```
 
-Stop the supervised shell job `id` and return its bounded output. Yields until
-containment termination and removes the completed job. Returns `({ text },
-nil)` on success or `(nil, err)` when the job does not exist or cannot stop.
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Stop the shell job `id`, or ask the native agent to stop its shell command `id`. Returns at once: `list` leaves the process out, and an error notification reports a stop that fails or gets no answer. No-op when no host is installed.
 

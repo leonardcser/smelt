@@ -19,7 +19,7 @@ fun(url: string, opts: table?): { status: integer, final_url: string, body: stri
 
 Perform an HTTP GET against `url`. Yields the calling coroutine until the
 response lands; the runtime stays responsive throughout. `opts` accepts
-`headers`, `timeout_secs`, `max_redirects`, `max_response_bytes`, and
+`headers`, `timeout_ms`, `max_redirects`, `max_response_bytes`, and
 `max_retries`. The total timeout includes retries. `truncated` reports that
 the body limit was reached. Non-UTF-8 response bytes are base64 encoded in
 `body` and reported by `body_encoding = "base64"`. Cancellation of the parent

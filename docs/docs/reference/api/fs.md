@@ -1,6 +1,6 @@
 ---
 title: "smelt.fs: Lua API reference"
-description: "Sync filesystem primitives. Lua API reference for smelt.fs in smelt, the Lua-scriptable terminal coding agent."
+description: "Filesystem access. Lua API reference for smelt.fs in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.fs`
@@ -9,181 +9,87 @@ description: "Sync filesystem primitives. Lua API reference for smelt.fs in smel
 
 **Availability:** Everywhere, including headless mode.
 
-Sync filesystem primitives. Errors use the `(value, err_string)` convention so callers can distinguish failures without pcall.
-
-## `smelt.fs.complete_path`
-
-```lua
-fun(dir: string, prefix: string, opts: table?): table?, string?
-```
-
-List immediate filesystem completions under `dir` matching `prefix`. Directory entries are returned first, then files, case-insensitive alphabetical, capped by `opts.limit` (default 200). Hidden names are included only when `prefix` starts with `.`. `opts.insert_prefix` controls inserted text and defaults to `dir` with a trailing separator. Returns `({ items }, nil)` or `(nil, err_string)`. Items are `{ label, path, insert_text, kind, description }`.
+Filesystem access. Every function yields off the main thread inside a task (`smelt.spawn`, a tool's `execute`) and runs inline elsewhere. Failures return `nil, err`.
 
 ## `smelt.fs.copy`
 
 ```lua
-fun(from: string, to: string): integer?, string?
+fun(from: string, to: string): true?, string?
 ```
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+Copy the file `from` to `to`, replacing a file at `to`. Returns `true`,
+or `nil, err`. Raises in a module body.
 
-Copy file `from` to `to`. Returns `(bytes_copied, nil)` on success or `(nil, err_string)` on failure.
-
-## `smelt.fs.exists`
+## `smelt.fs.glob`
 
 ```lua
-fun(p: string): boolean
+fun(pattern: string, path: string?, opts: { max: integer?, max_scanned: integer?, timeout_ms: integer? }?): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
 ```
 
-Return `true` if a filesystem entry exists at `p`.
-
-## `smelt.fs.file_info_async`
-
-```lua
-fun(path: string): table?, string?
-```
-
-Return `{ is_file, len, mtime_ms }` for `path` off the main thread, or `(nil, err)`.
-
-## `smelt.fs.glob_async`
-
-```lua
-fun(pattern: string, path: string?, opts: table?): table?, string?
-```
-
-Find paths matching `pattern` under `path` off the main thread. `opts`
-accepts `max`, `max_scanned`, and `timeout_ms`. Returns a table with
-`{ paths, scanned, truncated, timed_out }` or `(nil, err)`. Inside a tool
-call, `paths` leaves out the files the call may not read.
-
-## `smelt.fs.is_dir`
-
-```lua
-fun(p: string): boolean
-```
-
-Return `true` if `p` exists and refers to a directory.
-
-## `smelt.fs.is_file`
-
-```lua
-fun(p: string): boolean
-```
-
-Return `true` if `p` exists and refers to a regular file.
+Find paths matching `pattern` under `path` (default: the session
+directory), honouring `.gitignore`, newest first. `opts` accepts `max`
+(default 200), `max_scanned` (default 100000) and `timeout_ms` (default
+30000). Returns `{ paths, scanned, truncated, scan_limit_hit, timed_out }`,
+or `nil, err`. Inside a tool call, `paths` leaves out the files the call
+may not read.
 
 ## `smelt.fs.mkdir`
 
 ```lua
-fun(p: string): boolean, string?
+fun(path: string): true?, string?
 ```
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Create directory `p` (parents must exist). Returns `(true, nil)` on success or `(false, err_string)` on failure.
-
-## `smelt.fs.mkdir_all`
-
-```lua
-fun(p: string): boolean, string?
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Create directory `p` along with any missing parent directories. Returns `(true, nil)` on success or `(false, err_string)` on failure.
-
-## `smelt.fs.mkdir_all_async`
-
-```lua
-fun(path: string): boolean, string?
-```
-
-Create `path` and parents off the main thread. Same return shape as
-`smelt.fs.mkdir_all`.
+Create directory `path` and any missing parents. An existing directory is
+not an error. Returns `true`, or `nil, err`. Raises in a module body.
 
 ## `smelt.fs.read`
 
 ```lua
-fun(p: string): string?, string?
+fun(path: string, opts: { max_bytes: integer? }?): string?, string?
 ```
 
-Read `p` into a string. Returns `(content, nil)` on success or `(nil, err_string)` on failure.
-
-## `smelt.fs.read_async`
-
-```lua
-fun(path: string): string?, string?, integer?
-```
-
-Read `path` off the main thread. Must be called from inside
-`smelt.spawn(fn)` or a `tool.execute` (anything that runs on the Lua
-task runtime). Returns `(content, nil)` on success or `(nil, err)` on
-failure - same convention as `smelt.fs.read`. Third return value is the
-file mtime in milliseconds when available.
+Read the text file at `path`. `opts.max_bytes` reads at most that many
+bytes, cut at a character boundary, and replaces invalid UTF-8; without
+it, a file that is not UTF-8 fails. Returns the text, or `nil, err`.
 
 ## `smelt.fs.read_dir`
 
 ```lua
-fun(p: string): string[]?, string?
+fun(path: string): string[]?, string?
 ```
 
-List the immediate entries of directory `p`. Returns `(entries, nil)` on success or `(nil, err_string)` on failure.
+List the full paths of the entries directly under directory `path`, in no
+particular order. Returns the paths, or `nil, err`.
 
-## `smelt.fs.read_limited`
+## `smelt.fs.remove`
 
 ```lua
-fun(p: string, max_bytes: integer): table?, string?
+fun(path: string, opts: { recursive: boolean? }?): true?, string?
 ```
 
-Read at most `max_bytes` bytes from `p`. Returns `({ content, truncated }, nil)` on success or `(nil, err_string)` on failure.
-
-## `smelt.fs.remove_dir`
-
-```lua
-fun(p: string): boolean, string?
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Delete the empty directory at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
-
-## `smelt.fs.remove_dir_all`
-
-```lua
-fun(p: string): boolean, string?
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Recursively delete the directory tree rooted at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
-
-## `smelt.fs.remove_file`
-
-```lua
-fun(p: string): boolean, string?
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Delete the file at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+Delete the file, symlink or empty directory at `path`. With
+`opts.recursive`, delete a directory and everything in it. Returns
+`true`, or `nil, err`. Raises in a module body.
 
 ## `smelt.fs.rename`
 
 ```lua
-fun(from: string, to: string): boolean, string?
+fun(from: string, to: string): true?, string?
 ```
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+Rename or move `from` to `to`, replacing a file at `to`. Returns `true`,
+or `nil, err`. Raises in a module body.
 
-Rename or move `from` to `to`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
-
-## `smelt.fs.size`
+## `smelt.fs.stat`
 
 ```lua
-fun(p: string): integer?, string?
+fun(path: string): { kind: "file"|"dir"|"other", size: integer, mtime_ms: integer }?, string?
 ```
 
-Return the size of file `p` in bytes. Returns `(size, nil)` or `(nil, err_string)` on failure.
+Describe the entry at `path`, following symlinks: `{ kind, size, mtime_ms }`
+where `kind` is `"file"`, `"dir"` or `"other"` and `mtime_ms` is Unix
+milliseconds. Returns `nil, err` when nothing is there, so
+`smelt.fs.stat(path) ~= nil` tests existence.
 
 ## `smelt.fs.watch`
 
@@ -193,7 +99,7 @@ fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: st
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
-Filesystem watcher. Calls `handler(event)` for each event, where
+Watch `path` for changes. Calls `handler(event)` for each event, where
 `event = { kind, detail?, paths }`. `kind` is one of `"create" | "modify" | "remove" | "rename" | "access" | "other" | "any"`;
 `detail` carries notify's sub-kind when one is reported (e.g. `kind = "create"` → `detail = "file" | "folder"`).
 `opts.recursive` defaults to true; set false to watch only the immediate
@@ -203,20 +109,9 @@ watcher and cancels event delivery.
 ## `smelt.fs.write`
 
 ```lua
-fun(p: string, contents: string): boolean, string?
+fun(path: string, contents: string): true?, string?
 ```
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Write `contents` to file `p`, creating it if necessary. Returns `(true, nil)` on success or `(false, err_string)` on failure.
-
-## `smelt.fs.write_async`
-
-```lua
-fun(path: string, contents: string): boolean, string?, integer?
-```
-
-Write `contents` to `path` off the main thread. Same yielding rules as
-`smelt.fs.read_async`. Returns `(true, nil, mtime_ms)` on success or
-`(false, err, nil)` on failure - mirrors `smelt.fs.write`.
+Write `contents` to the file at `path`, creating or replacing it. Returns
+`true`, or `nil, err`. Raises in a module body, while the config loads.
 

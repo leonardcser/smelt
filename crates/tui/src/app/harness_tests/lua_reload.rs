@@ -229,7 +229,7 @@ fn internal_lua_capabilities_stay_private_across_user_sources_and_reload() {
         assert(rawget(_G, "__smelt_raw_engine_ask__") == nil)
         assert(rawget(_G, "__smelt_raw_tools_register__") == nil)
         assert(rawget(smelt.confirm, "__resolve") == nil)
-        assert(rawget(smelt.notebook, "preview_data") == nil)
+        assert(smelt.notebook == nil)
         assert(rawget(smelt.session, "_rewind_active_turn_if_clean") == nil)
         assert(package.loaded.__smelt_internal == nil)
         assert(not pcall(require, "__smelt_internal"))
@@ -811,22 +811,21 @@ fn candidate_rejects_raw_lua_external_effects() {
     let mut app = TestApp::builder().with_init_lua(&init).build();
     let committed_generation = app.lua_probe().id;
 
-    for effect in [
-        format!("local f = assert(io.open({protected_lua}, 'w')); f:write('mutated'); f:close()"),
-        format!("assert(os.remove({protected_lua}))"),
-    ] {
-        std::fs::write(&protected, "preserved").unwrap();
-        std::fs::write(&init, effect).unwrap();
-        app.reload_lua();
-        assert_eq!(std::fs::read_to_string(&protected).unwrap(), "preserved");
-        assert_eq!(app.lua_probe().id, committed_generation);
-        assert!(app
-            .lua_probe()
-            .command_names_handle()
-            .lock()
-            .unwrap()
-            .contains("committed_before_raw_effect_candidate"));
-    }
+    std::fs::write(&protected, "preserved").unwrap();
+    std::fs::write(
+        &init,
+        format!("assert(os.execute('rm ' .. {protected_lua}))"),
+    )
+    .unwrap();
+    app.reload_lua();
+    assert_eq!(std::fs::read_to_string(&protected).unwrap(), "preserved");
+    assert_eq!(app.lua_probe().id, committed_generation);
+    assert!(app
+        .lua_probe()
+        .command_names_handle()
+        .lock()
+        .unwrap()
+        .contains("committed_before_raw_effect_candidate"));
 }
 
 #[test]
@@ -1741,9 +1740,8 @@ fn ready_and_unload_fire_once_per_generation_phase() {
                 if ctx.kind == "reload" then error("ready boom") end
             end)
             smelt.events.on({{ "ready", "unload" }}, function(ctx, event)
-                local f = assert(io.open({log:?}, "a"))
-                f:write(event, ":", ctx.kind, ctx.reason and (":" .. ctx.reason) or "", "\n")
-                f:close()
+                local line = event .. ":" .. ctx.kind .. (ctx.reason and (":" .. ctx.reason) or "") .. "\n"
+                assert(smelt.fs.write({log:?}, (smelt.fs.read({log:?}) or "") .. line))
             end)
             "#
     );
@@ -1812,7 +1810,7 @@ fn reload_clears_every_lua_surface() {
                 parameters = { type = "object", properties = {} },
                 execute = function() return "" end,
             })
-            smelt.process.set_default_shell({ program = "/bin/zsh", args = { "-fc" } })
+            smelt.settings.shell = "/bin/zsh -fc"
             smelt.provider.register("seed_provider", {
                 type = "openai",
                 api_base = "http://seed.invalid",
@@ -1867,7 +1865,7 @@ fn reload_clears_every_lua_surface() {
         .iter()
         .any(|row| row.chord == "<C-o>"));
     assert!(shared.tools.lock().unwrap().contains_key("seed_tool"));
-    assert!(shared.default_shell.lock().unwrap().is_some());
+    assert_eq!(app.tui.core.config.settings.shell, "/bin/zsh -fc");
     assert!(shared
         .providers
         .lock()
@@ -1918,8 +1916,8 @@ fn reload_clears_every_lua_surface() {
         "user tool cleared"
     );
     assert!(
-        committed.default_shell.lock().unwrap().is_none(),
-        "default shell cleared"
+        app.tui.core.config.settings.shell.is_empty(),
+        "shell setting reset"
     );
     assert!(
         !committed

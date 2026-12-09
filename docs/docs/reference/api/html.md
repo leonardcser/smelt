@@ -1,6 +1,6 @@
 ---
 title: "smelt.html: Lua API reference"
-description: "HTML parsing: title extraction, link scraping, to_text, to_markdown, DDG results. Lua API reference for smelt.html in smelt, the Lua-scriptable terminal coding agent."
+description: "Convert HTML documents to markdown or plain text. Lua API reference for smelt.html in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.html`
@@ -9,45 +9,13 @@ description: "HTML parsing: title extraction, link scraping, to_text, to_markdow
 
 **Availability:** Everywhere, including headless mode.
 
-HTML parsing: title extraction, link scraping, to_text, to_markdown, DDG results.
+Convert HTML documents to markdown or plain text.
 
-## `smelt.html.links`
-
-```lua
-fun(source: string, base: string?): string[]
-```
-
-Extract all anchor `href` links from `source`. When `base` is supplied, relative URLs are resolved against it.
-
-## `smelt.html.parse_ddg_results`
+## `smelt.html.convert`
 
 ```lua
-fun(source: string): table
+fun(source: string, opts: table?): table
 ```
 
-Parse a DuckDuckGo HTML results page into rows of `{ title, link, description }`.
-
-## `smelt.html.title`
-
-```lua
-fun(source: string): string?
-```
-
-Return the `<title>` text of `source`, or `nil` if no title element is present.
-
-## `smelt.html.to_markdown`
-
-```lua
-fun(source: string, base: string?): table
-```
-
-Convert `source` HTML to a `{ title, content, links }` table where `content` is markdown. Relative links resolve against `base` when supplied.
-
-## `smelt.html.to_text`
-
-```lua
-fun(source: string): string
-```
-
-Strip HTML tags from `source` and return the visible text content.
+Convert the HTML document `source` to `{ title?, content, links }`. `opts.format` is `"markdown"` (default) or `"text"` for the visible text only. `links` lists the anchor targets, resolved against `opts.base` when given.
 

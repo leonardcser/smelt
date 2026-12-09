@@ -128,6 +128,9 @@ smelt.settings.web_fetch_render = "auto"
 -- Renderer executable used by `web_fetch`. It reads a JSON request from stdin and writes rendered HTML, status, and final URL as JSON to stdout.
 smelt.settings.web_fetch_renderer_command = ""
 
+-- Shell that runs the `bash` tool's commands and `smelt.process.spawn_bg`: the program and its leading arguments, separated by spaces, such as `/bin/zsh -fc`. The command is passed as the last argument. Empty uses `sh -c`.
+smelt.settings.shell = ""
+
 -- Root directory for managed git worktrees. Relative paths are resolved inside the git root and contain worktrees directly; absolute paths are external roots and get a per-repository bucket. Supports leading `~`, `$VAR`, and `${VAR}` expansion; relative roots may not escape the repo.
 smelt.settings.worktree_root = ".worktrees"
 

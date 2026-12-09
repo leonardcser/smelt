@@ -11,7 +11,7 @@ description: "Asynchronous Git repository facts, history, read-only revision com
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, file, action, last?)` updates the selected file or inclusive range's real index entries within one section, and `git.discard(diff, file, last?)` throws away its unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.
+Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, sel, action)` updates the real index entries of the files or hunks `sel` picks within one section, and `git.discard(diff, sel)` throws away their unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.
 
 ## `smelt.git.diff`
 
@@ -38,28 +38,16 @@ compare the merge base of base/revision to revision. Revisions resolve to immuta
 ## `smelt.git.discard`
 
 ```lua
-fun(diff: smelt.diff.Diff, file: integer, last: integer?): true?, string?
+fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }): true?, string?
 ```
 
 Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
-Throw away unstaged changes to files of a Git snapshot: tracked files
-return to their staged content and new files, untracked or added with
-`git add -N`, are deleted. Staged
-changes stay. File indices are one-based; optional last selects an
-inclusive range, all in the unstaged section. Returns like
+Throw away the unstaged changes `sel` picks from a Git snapshot, chosen
+as `smelt.git.index` chooses them, all in the unstaged section: tracked
+files return to their staged content and new files, untracked or added
+with `git add -N`, are deleted. Staged changes stay. Returns like
 `smelt.git.index`.
-
-## `smelt.git.discard_hunks`
-
-```lua
-fun(diff: smelt.diff.Diff, first: integer, last: integer): true?, string?
-```
-
-Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
-
-Throw away the unstaged hunks that rows `first` to `last` select, chosen
-as `smelt.git.index_hunks` chooses them. Returns like `smelt.git.discard`.
 
 ## `smelt.git.history`
 
@@ -78,38 +66,26 @@ Pass returned `head`, `base_id` as `base`, and an accumulated `skip` for stable 
 ## `smelt.git.index`
 
 ```lua
-fun(diff: smelt.diff.Diff, file: integer, action: "stage"|"unstage"|"toggle", last: integer?): true?, string?
+fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }, action: "stage"|"unstage"|"toggle"): true?, string?
 ```
 
 Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
-Stage, unstage, or toggle files from a Git snapshot. File indices are
-one-based. Optional last selects an inclusive range within one section.
-Toggle stages unstaged entries and unstages staged entries in one operation.
-Updates the real index, never worktree contents, off the UI thread. Yields
-inside `smelt.spawn`. Returns `true`, or `nil, error` when the change did
-not report success; a cancellation or timeout may need a refresh to verify
-the repository state. Snapshots never change: load a fresh one with
+Stage, unstage, or toggle part of a Git snapshot. `sel` picks either
+files, `{ files = { first, last? } }`, or the hunks of document rows,
+`{ rows = { first, last? } }`; both are 1-based inclusive ranges within
+one section. Toggle stages unstaged entries and unstages staged entries.
+A row in a hunk, a change with the context the document first shows
+around it, selects the hunk, even after folds are expanded; a file header
+row selects the whole file; other unchanged rows select nothing. Modified
+text files change in one `git apply`, which fails without changes when
+the index moved on; new, deleted, renamed, binary and unmerged files
+change only as a whole. Updates the real index, never worktree contents,
+off the UI thread. Yields inside `smelt.spawn`. Returns `true`, or
+`nil, error` when the change did not report success or `sel` selects no
+change; a cancellation or timeout may need a refresh to verify the
+repository state. Snapshots never change: load a fresh one with
 `smelt.git.diff` to show the result.
-
-## `smelt.git.index_hunks`
-
-```lua
-fun(diff: smelt.diff.Diff, first: integer, last: integer, action: "stage"|"unstage"|"toggle"): true?, string?
-```
-
-Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
-
-Stage, unstage, or toggle the hunks that rows `first` to `last` of a Git
-snapshot's document select, as fugitive does in a diff. Rows are 1-based
-and inclusive. A row in a hunk, a change with the context the document
-first shows around it, selects the hunk, even after folds are expanded; a
-file header row selects the whole file; other unchanged rows select
-nothing. Selected changes must belong to one section. Modified text files
-change in one `git apply`, which fails without changes when the index
-moved on. New, deleted, renamed, binary and unmerged files change only as
-a whole. Returns like `smelt.git.index`; nil, error when the rows select
-no change.
 
 ## `smelt.git.repo`
 

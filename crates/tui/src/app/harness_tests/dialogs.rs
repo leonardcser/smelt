@@ -2576,7 +2576,7 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
     assert!(app.state().active_modal.is_some());
 
     assert!(app.run_lua(r#"smelt.dialog.current():resolve("draft")"#));
-    drive_lua_tasks(&mut app);
+    app.wait_for_tool_result("plan-draft");
 
     let (content, is_error) = tool_result(&app, "plan-draft").expect("present_plan result");
     assert!(!is_error, "{content}");
@@ -2673,10 +2673,11 @@ fn present_plan_existing_path_approves_without_overwriting_plan_body() {
         tool_name: "present_plan".into(),
         args,
     }));
+    app.drive_lua_tasks();
     assert!(app.state().active_modal.is_some());
 
     app.press(KeyCode::Char('2'));
-    drive_lua_tasks(&mut app);
+    app.wait_for_tool_result("plan-approve");
 
     let (content, is_error) = tool_result(&app, "plan-approve").expect("present_plan result");
     assert!(!is_error, "{content}");
@@ -2716,7 +2717,7 @@ fn present_plan_dismiss_does_not_echo_plan_body() {
     assert!(app.state().active_modal.is_some());
 
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.wait_for_tool_result("plan-dismiss");
 
     let (content, is_error) = tool_result(&app, "plan-dismiss").expect("present_plan result");
     assert!(is_error);

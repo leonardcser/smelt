@@ -51,7 +51,7 @@ impl Core {
             id: process.id.clone(),
             pid: None,
             command: process.command.clone(),
-            elapsed_secs: self.native_elapsed_secs(process),
+            elapsed_ms: self.native_elapsed_ms(process),
         }));
         processes
     }
@@ -117,7 +117,7 @@ impl Core {
             running: true,
             exit_code: None,
             termination: None,
-            elapsed_secs: self.native_elapsed_secs(process),
+            elapsed_ms: self.native_elapsed_ms(process),
             pid: None,
         })
     }
@@ -204,9 +204,8 @@ impl Core {
             .find(|process| process.id == id)
     }
 
-    fn native_elapsed_secs(&self, process: &NativeProcess) -> u64 {
+    fn native_elapsed_ms(&self, process: &NativeProcess) -> u64 {
         engine::clock::unix_time_ms(self.clock.as_ref()).saturating_sub(process.started_at_ms)
-            / 1000
     }
 
     fn send_native(&self, command: impl FnOnce(String) -> UiCommand) -> bool {

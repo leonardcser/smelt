@@ -50,7 +50,7 @@ local function search_duckduckgo(query)
   local encoded_query = urlencode(query)
   local url = "https://html.duckduckgo.com/html/?q=" .. encoded_query .. "&kl=us-en"
   local resp, err = smelt.http.get(url, {
-    timeout_secs = 20,
+    timeout_ms = 20000,
     max_redirects = 10,
     max_response_bytes = 2 * 1024 * 1024,
     max_retries = 2,
@@ -73,7 +73,7 @@ local function search_duckduckgo(query)
     return { content = "search failed: HTTP " .. resp.status, is_error = true }
   end
 
-  return format_results(smelt.html.parse_ddg_results(body))
+  return format_results(__smelt_internal.html.__parse_ddg_results(body))
 end
 
 local function brave_api_key()
@@ -93,7 +93,7 @@ local function search_brave(query)
 
   local url = "https://api.search.brave.com/res/v1/web/search?q=" .. urlencode(query)
   local resp, err = smelt.http.get(url, {
-    timeout_secs = 20,
+    timeout_ms = 20000,
     max_redirects = 3,
     max_response_bytes = 2 * 1024 * 1024,
     max_retries = 2,
@@ -182,7 +182,7 @@ smelt.tools.register({
     end
 
     local cache_key = "search:" .. provider .. ":" .. query
-    local cached = smelt.http.cache.read(cache_key)
+    local cached = __smelt_internal.http.__cache_read(cache_key)
     if cached then
       return cached
     end
@@ -194,7 +194,7 @@ smelt.tools.register({
       local brave_error = output.content
       provider = "duckduckgo"
       cache_key = "search:" .. provider .. ":" .. query
-      output = smelt.http.cache.read(cache_key) or search_duckduckgo(query)
+      output = __smelt_internal.http.__cache_read(cache_key) or search_duckduckgo(query)
       if type(output) == "table" and output.is_error then
         output.content = brave_error .. "; DuckDuckGo fallback also failed: " .. output.content
       end
@@ -203,7 +203,7 @@ smelt.tools.register({
       return output
     end
 
-    smelt.http.cache.write(cache_key, output)
+    __smelt_internal.http.__cache_write(cache_key, output)
     return output
   end,
 })

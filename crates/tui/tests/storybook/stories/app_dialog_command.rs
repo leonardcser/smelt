@@ -253,12 +253,12 @@ app_story!(ps_dialog_list_and_details_wrap_command, |ctx| {
     ctx.run_lua(
         r#"
         local command = "ls -ld /Users/leo/.dotfiles; realpath /Users/leo/.dotfiles 2>/dev/null || true; cd /Users/leo/dev/rust/smelt && cargo test -p smelt-tui"
-        local row = { id = "proc_123", pid = 4242, command = command, elapsed_secs = 125 }
+        local row = { id = "proc_123", pid = 4242, command = command, elapsed_ms = 125000 }
         smelt.process.list = function() return { row } end
         smelt.process.output = function()
-          return { text = "running tests...\n", running = true, pid = 4242, elapsed_secs = 125 }
+          return { text = "running tests...\n", running = true, pid = 4242, elapsed_ms = 125000 }
         end
-        smelt.process.kill = function() end
+        smelt.process.stop = function() end
         "#,
     );
     ctx.run_command("ps");
@@ -272,16 +272,16 @@ app_story!(ps_dialog_navigation, |ctx| {
     ctx.run_lua(
         r#"
         local rows = {
-          { id = "proc_1", command = "first command", elapsed_secs = 1 },
-          { id = "proc_2", command = "second command", elapsed_secs = 2 },
-          { id = "proc_3", command = "third command", elapsed_secs = 3 },
+          { id = "proc_1", command = "first command", elapsed_ms = 1000 },
+          { id = "proc_2", command = "second command", elapsed_ms = 2000 },
+          { id = "proc_3", command = "third command", elapsed_ms = 3000 },
         }
         smelt.process.list = function() return rows end
         smelt.process.output = function(id)
           opened_process = id
           return { text = "logs", running = true }
         end
-        smelt.process.kill = function(id)
+        smelt.process.stop = function(id)
           killed_process = id
           for i, row in ipairs(rows) do
             if row.id == id then table.remove(rows, i); break end

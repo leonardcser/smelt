@@ -991,7 +991,7 @@ pub struct JobInfo {
     pub id: String,
     pub pid: Option<u32>,
     pub command: String,
-    pub elapsed_secs: u64,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -1000,7 +1000,7 @@ pub struct JobOutput {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub termination: Option<JobTermination>,
-    pub elapsed_secs: u64,
+    pub elapsed_ms: u64,
     pub pid: Option<u32>,
 }
 
@@ -1009,14 +1009,14 @@ impl Job {
         matches!(self.lifecycle, JobLifecycle::Finished { .. })
     }
 
-    fn elapsed_secs(&self) -> u64 {
+    fn elapsed_ms(&self) -> u64 {
         let finished_at = match self.lifecycle {
             JobLifecycle::Running { .. } => Instant::now(),
             JobLifecycle::Finished { finished_at, .. } => finished_at,
         };
         finished_at
             .saturating_duration_since(self.started_at)
-            .as_secs()
+            .as_millis() as u64
     }
 
     fn finished_at(&self) -> Option<Instant> {
@@ -1098,7 +1098,7 @@ impl Job {
             running: !self.is_finished(),
             exit_code: self.exit_code(),
             termination: self.termination(),
-            elapsed_secs: self.elapsed_secs(),
+            elapsed_ms: self.elapsed_ms(),
         }
     }
 }
@@ -1574,26 +1574,6 @@ impl JobSupervisor {
         format!("proc_{sequence}")
     }
 
-    /// Drains bounded output and removes finished jobs.
-    pub fn drain_output(&self, id: &str) -> Result<JobOutput, String> {
-        let mut jobs = self.0.jobs.lock().unwrap();
-        let job = jobs
-            .get_mut(id)
-            .ok_or_else(|| format!("no process with id '{id}'"))?;
-        let output = JobOutput {
-            pid: job.pid,
-            text: job.output.drain_text(),
-            running: !job.is_finished(),
-            exit_code: job.exit_code(),
-            termination: job.termination(),
-            elapsed_secs: job.elapsed_secs(),
-        };
-        if job.is_finished() {
-            jobs.remove(id);
-        }
-        Ok(output)
-    }
-
     /// Returns bounded output without draining or removing the job.
     pub fn snapshot_output(&self, id: &str) -> Result<JobOutput, String> {
         let jobs = self.0.jobs.lock().unwrap();
@@ -1689,7 +1669,7 @@ impl JobSupervisor {
                 id: id.clone(),
                 pid: job.pid,
                 command: job.command.clone(),
-                elapsed_secs: job.elapsed_secs(),
+                elapsed_ms: job.elapsed_ms(),
             })
             .collect();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
@@ -2958,7 +2938,6 @@ mod tests {
         assert_eq!(completion.termination, JobTermination::Exited);
         assert_eq!(completion.output, "done");
         assert!(rx.try_recv().is_err());
-        let _ = supervisor.drain_output(&follower.id).unwrap();
     }
 
     #[tokio::test]
@@ -3383,7 +3362,7 @@ mod tests {
     }
 
     #[test]
-    fn job_elapsed_secs_freezes_at_finished_at() {
+    fn job_elapsed_ms_freezes_at_finished_at() {
         let supervisor = JobSupervisor::new();
         let started_at = Instant::now() - Duration::from_secs(10);
         {
@@ -3400,11 +3379,11 @@ mod tests {
             );
         }
 
-        let first = supervisor.snapshot_output("done").unwrap().elapsed_secs;
+        let first = supervisor.snapshot_output("done").unwrap().elapsed_ms;
         std::thread::sleep(Duration::from_millis(20));
-        let second = supervisor.snapshot_output("done").unwrap().elapsed_secs;
+        let second = supervisor.snapshot_output("done").unwrap().elapsed_ms;
 
-        assert_eq!(first, 3);
+        assert_eq!(first, 3000);
         assert_eq!(second, first);
     }
 
@@ -3542,7 +3521,7 @@ mod tests {
     #[test]
     fn supervisor_read_unknown_id_returns_error() {
         let r = JobSupervisor::new();
-        let err = r.drain_output("no_such_proc").unwrap_err();
+        let err = r.snapshot_output("no_such_proc").unwrap_err();
         assert!(err.contains("no_such_proc"));
     }
 
@@ -3625,43 +3604,5 @@ mod tests {
         let ids: Vec<&str> = listing.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["live"]);
         assert_eq!(r.running_count(), 1);
-    }
-
-    #[test]
-    fn job_read_drains_lines_and_removes_finished_entry() {
-        let r = JobSupervisor::new();
-        {
-            let mut map = r.0.jobs.lock().unwrap();
-            map.insert(
-                "p1".into(),
-                job_fixture(vec!["a", "b"], true, Some(0), Instant::now(), None),
-            );
-        }
-        let out = r.drain_output("p1").unwrap();
-        assert_eq!(out.text, "a\nb");
-        assert!(!out.running);
-        assert_eq!(out.exit_code, Some(0));
-        // Finished entry should be removed.
-        assert!(r.drain_output("p1").is_err());
-    }
-
-    #[test]
-    fn job_read_keeps_entry_when_still_running() {
-        let r = JobSupervisor::new();
-        {
-            let mut map = r.0.jobs.lock().unwrap();
-            map.insert(
-                "p1".into(),
-                job_fixture(vec!["a"], false, None, Instant::now(), None),
-            );
-        }
-        let out = r.drain_output("p1").unwrap();
-        assert_eq!(out.text, "a");
-        assert!(out.running);
-        assert_eq!(out.exit_code, None);
-        // Entry is still registered with drained lines.
-        let map = r.0.jobs.lock().unwrap();
-        assert!(map.get("p1").is_some());
-        assert_eq!(map.get("p1").unwrap().output.retained_lines(), 0);
     }
 }

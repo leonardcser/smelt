@@ -20,6 +20,7 @@ pub mod credentials;
 pub mod custom_commands;
 pub mod engine_client;
 pub mod file_ref;
+pub mod frontmatter;
 pub mod fs;
 pub mod fs_watch;
 pub mod fuzzy;

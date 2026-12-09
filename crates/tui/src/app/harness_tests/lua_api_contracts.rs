@@ -508,3 +508,24 @@ fn removing_spawn_reg_exposes_cancellation_and_cleans_the_task() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn lua_stdlib_leaves_files_and_processes_to_smelt() {
+    let mut app = TestApp::builder().build();
+    let present: String = app
+        .eval_lua(
+            r#"
+            local present = {}
+            for _, name in ipairs({ "io.open", "io.lines", "io.input", "io.output", "io.read",
+                "io.close", "io.popen", "io.tmpfile", "io.stdin", "os.remove", "os.rename",
+                "os.tmpname" }) do
+              local lib, key = name:match("(%w+)%.(%w+)")
+              if _G[lib][key] ~= nil then present[#present + 1] = name end
+            end
+            assert(type(io.write) == "function" and io.stdout and io.stderr)
+            return table.concat(present, ",")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(present, "");
+}

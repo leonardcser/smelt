@@ -182,6 +182,26 @@ impl<'a> LuaMod<'a> {
         Self::under(lua, smelt, name, doc, tier, ApiClassification::Advanced)
     }
 
+    /// A module for bundled code only: its functions live under
+    /// `__smelt_internal.<name>` and no public `smelt.<name>` table exists.
+    pub fn internal(
+        lua: &'a Lua,
+        name: &'static str,
+        doc: &'static str,
+        tier: Tier,
+    ) -> mlua::Result<Self> {
+        let path: &'static str = intern_path(format!("smelt.{name}"));
+        let tbl = internal_api_table(lua, path)?;
+        record_module(path, doc, Some(tier), ApiClassification::Internal);
+        Ok(Self {
+            tbl,
+            lua,
+            path,
+            tier,
+            classification: ApiClassification::Internal,
+        })
+    }
+
     /// Attach a fresh module named `name` directly under the `smelt` root.
     fn under(
         lua: &'a Lua,

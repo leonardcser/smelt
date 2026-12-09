@@ -22,6 +22,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(s.next_external_id.fetch_add(1, Ordering::Relaxed))
         })?;
     }
+    m.private_fn("in_task", &[], |_, ()| {
+        Ok(crate::lua::current_task_cancel().is_some())
+    })?;
     {
         let s = shared.clone();
         m.fn_(

@@ -8,47 +8,23 @@
 ---@class smelt.process
 local process = {}
 
---- Run `cmd` like `smelt.process.run` and return its stdout without trailing
---- newlines, the way shell command substitution does. Returns `(nil, err)`
---- when the command cannot start, times out or exits with a non-zero status;
---- `err` names the command and ends with its stderr. Accepts the same `opts`
---- and must run in the same contexts as `smelt.process.run`.
----@see smelt.process.run
----@see smelt.process.run
----@type fun(cmd: string, args: string[]?, opts: table?): string?, string?
-process.capture = nil
-
 --- Stop following the most recently started detachable foreground job and leave the same supervisor-owned job running in the background. Without one, moves the native agent's foreground shell commands and agents to the background, where their transcript blocks show them at once; they return, with an error notification, when the agent refuses or does not answer. Returns true when a detach request was sent.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 process.detach_foreground = nil
 
---- Return the current default shell as `{ program, args }`, or `nil` when the built-in `sh -c` default is in effect.
----@type fun(): any
-process.get_default_shell = nil
-
---- Stop the supervised shell job with `id`, or ask the native agent to stop its shell command `id`. Schedules termination asynchronously, and `list` leaves the process out at once; it returns, with an error notification, when the stop fails or gets no answer. No-op when no host is installed.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(id: string): nil
-process.kill = nil
-
---- Return running shell jobs as rows of `{ id, pid?, command, elapsed_secs }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.
+--- Return running shell jobs as rows of `{ id, pid?, command, elapsed_ms }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.
 ---@type fun(): table
 process.list = nil
 
---- Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.
----@type fun(id: string): table
+--- Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_ms, pid? }`, or `nil, err` when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.
+---@type fun(id: string): table?, string?
 process.output = nil
-
---- Drain bounded output from supervised job `id`. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(id: string): table
-process.read_output = nil
 
 --- Run `cmd` with `args` off the main thread. Yields the calling
 --- coroutine until the child exits; must be called from inside
 --- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `cwd`, `env`,
---- `timeout_secs`, `stdin`, `max_output_bytes` (default 100 KB, maximum
+--- `timeout_ms`, `stdin`, `max_output_bytes` (default 100 KB, maximum
 --- 32 MB) and `sandbox`. Inside a tool call the child runs in the call's
 --- sandbox (see `smelt.sandbox`); `sandbox = false` runs it unconfined.
 --- Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
@@ -62,10 +38,6 @@ process.read_output = nil
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 process.run = nil
 
---- Override the wrapping shell used by `spawn_bg` and the `bash` tool for string-form commands. `opts.program` is the executable (e.g. `"/bin/zsh"`); `opts.args` is the leading argv (e.g. `{ "-fc" }`), and the command string is appended after these. Pass `nil` (no args) to revert to the default `sh -c`.
----@type fun(opts: table?): nil
-process.set_default_shell = nil
-
 --- Spawn `command` as a contained background shell job. Yields while smelt
 --- selects and verifies the containment backend, then returns an opaque job ID.
 --- `opts.notify_on_completion` defaults to true. Set false for detached services
@@ -76,10 +48,9 @@ process.set_default_shell = nil
 ---@type fun(command: string, opts?: { notify_on_completion?: boolean, sandbox?: boolean }): string
 process.spawn_bg = nil
 
---- Stop the supervised shell job `id` and return its bounded output. Yields until
---- containment termination and removes the completed job. Returns `({ text },
---- nil)` on success or `(nil, err)` when the job does not exist or cannot stop.
----@type fun(id: string): { text: string }?, string?
+--- Stop the shell job `id`, or ask the native agent to stop its shell command `id`. Returns at once: `list` leaves the process out, and an error notification reports a stop that fails or gets no answer. No-op when no host is installed.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(id: string): nil
 process.stop = nil
 
 return process

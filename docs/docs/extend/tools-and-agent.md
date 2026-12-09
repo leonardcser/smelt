@@ -48,9 +48,9 @@ coroutine, so it can open a [dialog](ui.md#dialogs), call another tool with
 `smelt.tools.call("name", args, { parent_call_id = ctx.call_id })`, or wait for another task. See
 [Tasks and I/O](async.md) for waiting and cancellation.
 
-The commands a call starts with `smelt.process` or `smelt.grep` run in the
-call's [sandbox](../reference/permissions.md#the-sandbox), and
-`smelt.fs.glob_async` leaves out the files the call may not read. Pass
+The commands a call starts with `smelt.process` run in the call's
+[sandbox](../reference/permissions.md#the-sandbox), and `smelt.fs.glob`
+leaves out the files the call may not read. Pass
 `sandbox = false` to `smelt.process.run` for a trusted helper that must run
 unconfined.
 

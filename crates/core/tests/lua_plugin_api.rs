@@ -3,7 +3,7 @@
 //! Boots a [`LuaRuntime`] with the host-tier API registered and the
 //! bundled bootstrap chunks evaluated, then exercises the public
 //! primitives (`smelt.task.timeout/race/all`, `smelt.reg.compose`,
-//! `smelt.fs.watch`, `smelt.fs.read_async`, `smelt.process.run`,
+//! `smelt.fs.watch`, `smelt.fs.read`, `smelt.process.run`,
 //! cancellation behavior, …) end-to-end.
 //!
 //! Tests that need tokio (anything that goes through `tokio::spawn` -
@@ -1871,28 +1871,33 @@ fn task_all_preserves_input_order() {
     assert_eq!((r1.as_str(), r2.as_str(), r3.as_str()), ("a", "b", "c"));
 }
 
-// -- fs.read_async / fs.write_async -------------------------------------
+// -- fs ------------------------------------------------------------------
 
 #[tokio::test(flavor = "current_thread")]
-async fn fs_async_round_trip() {
-    let tmp = tempfile::NamedTempFile::new().expect("tmp");
-    let path = tmp.path().to_string_lossy().into_owned();
+async fn fs_operations_yield_in_tasks_and_run_inline_elsewhere() {
+    let dir = tempfile::tempdir().expect("tmp");
     let rt = fresh();
-    rt.lua.globals().set("PATH", path.clone()).unwrap();
+    rt.lua
+        .globals()
+        .set("DIR", dir.path().to_string_lossy().into_owned())
+        .unwrap();
     rt.lua
         .load(
             r#"
             smelt.spawn(function()
-                local ok = smelt.fs.write_async(PATH, "hello from async")
-                WROTE = ok
-                local content = smelt.fs.read_async(PATH)
-                CONTENT = content
+                local nested = DIR .. "/a/b"
+                assert(smelt.fs.mkdir(nested))
+                assert(smelt.fs.write(nested .. "/f.txt", "hello"))
+                CONTENT = smelt.fs.read(nested .. "/f.txt")
+                STAT = smelt.fs.stat(nested .. "/f.txt")
+                assert(smelt.fs.remove(DIR .. "/a", { recursive = true }))
+                MISSING, MISSING_ERR = smelt.fs.stat(DIR .. "/a")
                 DONE = true
             end)
             "#,
         )
         .exec()
-        .expect("spawn fs round-trip");
+        .expect("spawn fs operations");
     assert!(
         pump_until_async(&rt, 1000, |rt| rt
             .lua
@@ -1901,10 +1906,23 @@ async fn fs_async_round_trip() {
             .unwrap_or(false))
         .await
     );
-    let wrote: bool = get_global(&rt, "WROTE");
-    let content: String = get_global(&rt, "CONTENT");
-    assert!(wrote);
-    assert_eq!(content, "hello from async");
+    assert_eq!(get_global::<String>(&rt, "CONTENT"), "hello");
+    let stat: mlua::Table = get_global(&rt, "STAT");
+    assert_eq!(stat.get::<String>("kind").unwrap(), "file");
+    assert_eq!(stat.get::<u64>("size").unwrap(), 5);
+    assert!(matches!(
+        rt.lua.globals().get::<mlua::Value>("MISSING").unwrap(),
+        mlua::Value::Nil
+    ));
+    assert!(get_global::<String>(&rt, "MISSING_ERR").contains("No such file"));
+
+    std::fs::write(dir.path().join("inline.txt"), "inline").unwrap();
+    let (content, kind): (String, String) = rt
+        .lua
+        .load(r#"return smelt.fs.read(DIR .. "/inline.txt"), smelt.fs.stat(DIR).kind"#)
+        .eval()
+        .expect("inline fs reads");
+    assert_eq!((content.as_str(), kind.as_str()), ("inline", "dir"));
 }
 
 // -- process.run --------------------------------------------------
@@ -1940,39 +1958,6 @@ async fn process_run_happy_path() {
     assert_eq!(stdout.trim_end(), "hello async");
     assert_eq!(exit, 0);
     assert!(err.is_none());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn process_capture_returns_trimmed_stdout_or_failure() {
-    let rt = fresh();
-    rt.lua
-        .load(
-            r#"
-            smelt.spawn(function()
-                OUT = smelt.process.capture("sh", { "-c", "printf 'a\nb\n\n'" })
-                local failed, err = smelt.process.capture("sh", { "-c", "echo boom >&2; exit 3" })
-                FAILED = failed == nil
-                ERR = err
-                DONE = true
-            end)
-            "#,
-        )
-        .exec()
-        .expect("spawn capture");
-    assert!(
-        pump_until_async(&rt, 2000, |rt| rt
-            .lua
-            .globals()
-            .get::<bool>("DONE")
-            .unwrap_or(false))
-        .await
-    );
-    assert_eq!(get_global::<String>(&rt, "OUT"), "a\nb");
-    assert!(get_global::<bool>(&rt, "FAILED"));
-    assert_eq!(
-        get_global::<String>(&rt, "ERR"),
-        "sh exited with status 3: boom"
-    );
 }
 
 #[test]
@@ -2235,7 +2220,7 @@ fn read_process_output_tool_is_snapshot_only() {
             end
             smelt.process.output = function(id)
                 OUTPUT_ID = id
-                return { text = "partial", running = true, elapsed_secs = 12 }
+                return { text = "partial", running = true, elapsed_ms = 12000 }
             end
             "#,
         )
@@ -2318,10 +2303,10 @@ fn read_process_output_tool_reports_oom_distinctly() {
     );
 }
 
-// -- fs.complete_path -----------------------------------------------------
+// -- path completion -----------------------------------------------------
 
 #[test]
-fn fs_complete_path_filters_sorts_and_limits_entries() {
+fn path_completion_filters_sorts_and_limits_entries() {
     let dir = tempfile::tempdir().expect("tmp");
     std::fs::create_dir(dir.path().join("zeta-dir")).unwrap();
     std::fs::create_dir(dir.path().join("alpha-dir")).unwrap();
@@ -2334,17 +2319,21 @@ fn fs_complete_path_filters_sorts_and_limits_entries() {
         .globals()
         .set("DIR", dir.path().to_string_lossy().into_owned())
         .unwrap();
+    let complete =
+        smelt_core::lua::module::internal_api_function(&rt.lua, "smelt.fs", "__complete_path")
+            .unwrap();
+    rt.lua.globals().set("COMPLETE", complete).unwrap();
     rt.lua
         .load(
             r#"
-            RESULT, ERR = smelt.fs.complete_path(DIR, "", {
+            RESULT, ERR = COMPLETE(DIR, "", {
                 limit = 3,
                 insert_prefix = "~/tmp/",
             })
-            HIDDEN, HIDDEN_ERR = smelt.fs.complete_path(DIR, ".", { limit = 10 })
-            PREFIXED, PREFIXED_ERR = smelt.fs.complete_path(DIR, "aa", { limit = 10 })
-            EMPTY_LIMIT, EMPTY_LIMIT_ERR = smelt.fs.complete_path(DIR, "", { limit = 0 })
-            DEFAULT_PREFIX, DEFAULT_PREFIX_ERR = smelt.fs.complete_path(DIR, "aa", { limit = 10 })
+            HIDDEN, HIDDEN_ERR = COMPLETE(DIR, ".", { limit = 10 })
+            PREFIXED, PREFIXED_ERR = COMPLETE(DIR, "aa", { limit = 10 })
+            EMPTY_LIMIT, EMPTY_LIMIT_ERR = COMPLETE(DIR, "", { limit = 0 })
+            DEFAULT_PREFIX, DEFAULT_PREFIX_ERR = COMPLETE(DIR, "aa", { limit = 10 })
             "#,
         )
         .exec()
@@ -2446,7 +2435,7 @@ async fn fs_watch_delivers_events_until_removed() {
     assert_eq!(events_after, events_before, "no events after remove");
 }
 
-// -- smelt.grep.run -----------------------------------------------------
+// -- grep tool runner ---------------------------------------------------
 
 #[tokio::test(flavor = "current_thread")]
 async fn grep_run_files_with_matches_happy_path() {
@@ -2456,14 +2445,16 @@ async fn grep_run_files_with_matches_happy_path() {
     let dir_path = dir.path().to_string_lossy().into_owned();
     let rt = fresh();
     rt.lua.globals().set("GREP_DIR", dir_path.clone()).unwrap();
+    let internal = smelt_core::lua::module::internal_api_root(&rt.lua).unwrap();
+    rt.lua.globals().set("INTERNAL", internal).unwrap();
     rt.lua
         .load(
             r#"
             smelt.spawn(function()
-                local out, err = smelt.grep.run("needle", GREP_DIR, {
+                local out, err = INTERNAL.grep.run("needle", GREP_DIR, {
                     mode = "files_with_matches",
                     glob = "*.rs",
-                    timeout_secs = 5
+                    timeout_ms = 5000
                 })
                 RESULT = out
                 ERR = err

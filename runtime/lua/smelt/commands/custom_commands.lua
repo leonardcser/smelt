@@ -38,7 +38,7 @@ local function render_cmd_output(script, result)
 
   local attrs = {
     'command="' .. xml_escape_attr(script) .. '"',
-    'cwd="' .. xml_escape_attr(smelt.os.cwd() or "") .. '"',
+    'cwd="' .. xml_escape_attr(smelt.os.cwd()) .. '"',
     'executed_by="smelt"',
     'source="custom_command"',
   }
@@ -130,12 +130,13 @@ local function evaluate(body)
 end
 
 local function read_file(path)
-  local r = smelt.fs.read_limited(path, MAX_COMMAND_FILE_BYTES)
-  if not r then return nil end
-  if r.truncated then
-    return r.content .. "\n\n[custom command file truncated at " .. tostring(MAX_COMMAND_FILE_BYTES) .. " bytes]"
+  local info = smelt.fs.stat(path)
+  local content = info and smelt.fs.read(path, { max_bytes = MAX_COMMAND_FILE_BYTES })
+  if not content then return nil end
+  if info.size > MAX_COMMAND_FILE_BYTES then
+    return content .. "\n\n[custom command file truncated at " .. tostring(MAX_COMMAND_FILE_BYTES) .. " bytes]"
   end
-  return r.content
+  return content
 end
 
 local function first_nonempty_line(body)
@@ -163,13 +164,13 @@ end
 local function file_desc(path)
   local content = read_file(path)
   if not content then return "" end
-  local fm = smelt.parse.frontmatter(content)
+  local fm = smelt.text.frontmatter(content)
   local desc = fm and frontmatter_string(fm.description)
   if desc and desc ~= "" then
     return desc
   end
   -- Skip frontmatter manually for the body-fallback path.
-  local _, body = smelt.parse.frontmatter(content)
+  local _, body = smelt.text.frontmatter(content)
   local first = first_nonempty_line(body or content)
   if first then return trim_for_desc(first) end
   return ""
@@ -178,7 +179,7 @@ end
 local function file_overrides_existing(path)
   local content = read_file(path)
   if not content then return false end
-  local fm = smelt.parse.frontmatter(content)
+  local fm = smelt.text.frontmatter(content)
   if not fm then return false end
   local v = fm.override
   if type(v) == "boolean" then return v end
@@ -217,7 +218,7 @@ local function run_custom(name, path, arg)
     smelt.notify.error("/" .. name .. ": cannot read " .. path)
     return
   end
-  local fm, body = smelt.parse.frontmatter(content)
+  local fm, body = smelt.text.frontmatter(content)
   body = evaluate(body or "")
   if arg and arg ~= "" then
     body = body .. "\n\n" .. arg
@@ -271,7 +272,7 @@ function M.register_dir(dir)
 end
 
 function M.register_global()
-  register_dir(smelt.path.commands_dir())
+  register_dir(smelt.path.join(smelt.path.config_dir(), "commands"))
 end
 
 function M.register_project()

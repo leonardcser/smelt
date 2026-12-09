@@ -1,6 +1,6 @@
 ---
 title: "smelt.shell: Lua API reference"
-description: "Shell command quoting, splitting and interactive/background-operator validators. Lua API reference for smelt.shell in smelt, the Lua-scriptable terminal coding agent."
+description: "POSIX shell command quoting. Lua API reference for smelt.shell in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.shell`
@@ -9,23 +9,7 @@ description: "Shell command quoting, splitting and interactive/background-operat
 
 **Availability:** Everywhere, including headless mode.
 
-Shell command quoting, splitting and interactive/background-operator validators.
-
-## `smelt.shell.check_background_op`
-
-```lua
-fun(command: string): string?
-```
-
-Return a user-facing error message if `command` uses the shell `&` background operator, or `nil` otherwise.
-
-## `smelt.shell.check_interactive`
-
-```lua
-fun(command: string): string?
-```
-
-Return a user-facing error message if `command` would invoke an interactive program (editor, REPL, pager, `git -i`, etc.), or `nil` if it is safe to run non-interactively.
+POSIX shell command quoting.
 
 ## `smelt.shell.join`
 
@@ -34,12 +18,4 @@ fun(argv: string[]): string
 ```
 
 Quote `argv`, such as `{ "git", "commit", "-m", "a b" }`, into one POSIX shell command line that runs it. Raises when an argument contains a NUL byte.
-
-## `smelt.shell.split`
-
-```lua
-fun(command: string): string[]
-```
-
-Split `command` into the sequence of subcommands separated by shell operators (`;`, `&`, `&&`, `||`, `|`) outside quotes. Operators themselves are dropped.
 

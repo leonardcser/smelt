@@ -585,7 +585,7 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
             r#"
             local row = smelt.process.list()[1]
             local out = smelt.process.output(row.id)
-            return row.id, row.command, row.elapsed_secs, out.text, out.running
+            return row.id, row.command, row.elapsed_ms, out.text, out.running
             "#,
         )
         .expect("native shell row");
@@ -593,14 +593,14 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
         (id.as_str(), command.as_str(), text.as_str(), running),
         ("claude-code:task", "npm run dev", "ready\n", true)
     );
-    assert!(elapsed >= 65);
+    assert!(elapsed >= 65_000);
     assert!(app.render_to_frame().text().contains("1 proc"));
     // Looking at its output asks for the latest.
     assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::ReadNativeProcess { session_id: to, id } if *to == session_id && id == "claude-code:task")));
 
     // A stopped shell leaves the list at once.
-    assert!(app.run_lua("smelt.process.kill('claude-code:task')"));
+    assert!(app.run_lua("smelt.process.stop('claude-code:task')"));
     assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::StopNativeProcess { session_id: to, id, .. } if *to == session_id && id == "claude-code:task")));
     let rows: i64 = app.eval_lua("return #smelt.process.list()").unwrap();

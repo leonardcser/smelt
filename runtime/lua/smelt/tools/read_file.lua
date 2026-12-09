@@ -17,7 +17,7 @@ local function effective_range(args)
 end
 
 local function cached_read_range(path, offset, limit)
-  local cached = smelt.fs.file_state.get(path)
+  local cached = __smelt_internal.fs.__file_state(path)
   if not cached or not cached.read_range then
     return nil
   end
@@ -118,7 +118,7 @@ end
 local function multimodal_result(kind, path, mime, info)
   if not info then
     local info_err
-    info, info_err = smelt.fs.file_info_async(path)
+    info, info_err = __smelt_internal.fs.file_info(path)
     if not info then
       return { content = info_err or ("could not read file: " .. path), is_error = true }
     end
@@ -205,7 +205,7 @@ smelt.tools.register(__smelt_internal.tools.with_watchdog({
       return { content = "missing required parameter: file_path", is_error = true }
     end
 
-    local file_info, file_info_err = smelt.fs.file_info_async(path)
+    local file_info, file_info_err = __smelt_internal.fs.file_info(path)
     if not file_info then
       return { content = file_info_err or "could not read file", is_error = true }
     end
@@ -232,23 +232,21 @@ smelt.tools.register(__smelt_internal.tools.with_watchdog({
     local offset, limit = effective_range(args)
     local cached = cached_read_range(path, offset, limit)
 
-    if smelt.notebook.is_notebook_path(path) then
-      local rendered, render_err, raw, mtime_ms = smelt.notebook.read_async(path, offset, limit)
+    if __smelt_internal.notebook.is_notebook_path(path) then
+      local rendered, render_err, raw, mtime_ms = __smelt_internal.notebook.read(path, offset, limit)
       if not rendered then
         return { content = render_err or "could not render notebook", is_error = true }
       end
       if cached and mtime_ms and cached.mtime_ms == mtime_ms then
         return FILE_UNCHANGED_STUB
       end
-      if raw and mtime_ms then
-        smelt.fs.file_state.record_read_with_mtime(path, raw, offset, limit, mtime_ms)
-      elseif raw then
-        smelt.fs.file_state.record_read(path, raw, offset, limit)
+      if raw then
+        __smelt_internal.fs.__record_read(path, raw, offset, limit, mtime_ms)
       end
       return rendered
     end
 
-    local content, read_err, mtime_ms = smelt.fs.read_async(path)
+    local content, read_err, mtime_ms = __smelt_internal.fs.read_tracked(path)
     if not content then
       if is_binary_read_error(read_err) then
         return { content = "cannot read binary file as text: " .. path, is_error = true }
@@ -260,11 +258,7 @@ smelt.tools.register(__smelt_internal.tools.with_watchdog({
     end
 
     local formatted = format_text_window(content, offset, limit)
-    if mtime_ms then
-      smelt.fs.file_state.record_read_with_mtime(path, content, offset, limit, mtime_ms)
-    else
-      smelt.fs.file_state.record_read(path, content, offset, limit)
-    end
+    __smelt_internal.fs.__record_read(path, content, offset, limit, mtime_ms)
     if formatted == nil then
       return "offset beyond end of file"
     end

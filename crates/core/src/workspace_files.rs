@@ -278,6 +278,7 @@ struct ProjectSnapshot {
     dirs: usize,
     scanned: usize,
     scanning: bool,
+    #[cfg(test)]
     watcher_ready: bool,
     warmup_complete: bool,
     last_error: Option<String>,
@@ -325,6 +326,7 @@ pub struct SearchResponse {
     pub message: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceFilesStatus {
     pub root: PathBuf,
@@ -593,6 +595,7 @@ impl WorkspaceFiles {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn status(&mut self, cwd: &Path) -> Result<WorkspaceFilesStatus, String> {
         let root = self.workspace_root(cwd);
         self.ensure_project(&root, SearchSource::Workspace)?;
@@ -612,6 +615,7 @@ impl WorkspaceFiles {
         })
     }
 
+    #[cfg(test)]
     pub fn rescan(&mut self, cwd: &Path) -> Result<(), String> {
         let root = self.workspace_root(cwd);
         self.ensure_project(&root, SearchSource::Workspace)?;
@@ -731,6 +735,7 @@ impl ProjectSearch {
             dirs: state.dirs,
             scanned: state.scanned,
             scanning: state.scanning,
+            #[cfg(test)]
             watcher_ready: state.watch == WatchState::Watching,
             warmup_complete: state.warmup_complete,
             last_error: state.last_error.clone(),

@@ -1,4 +1,4 @@
-//! `smelt.grep` - ripgrep wrapper. `rg` exit 1 (no match) is not an error; check `exit_code`.
+//! Internal ripgrep wrapper for the grep tool. `rg` exit 1 (no match) is not an error; check `exit_code`.
 
 use crate::grep;
 use crate::lua::doc::Tier;
@@ -8,12 +8,11 @@ use mlua::prelude::*;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::supported(
+pub(super) fn register(lua: &Lua, shared: &Arc<LuaShared>) -> LuaResult<()> {
+    let m = LuaMod::internal(
         lua,
-        smelt,
         "grep",
-        "Ripgrep wrapper for searching files. Exit code 1 (no match) is not an error.",
+        "Ripgrep wrapper for the grep tool. Exit code 1 (no match) is not an error.",
         Tier::Host,
     )?;
     {
@@ -92,8 +91,8 @@ fn parse_options(opts: Option<&mlua::Table>) -> LuaResult<grep::Options> {
         file_type: t.get::<Option<String>>("type")?,
         include_ignored: t.get::<Option<bool>>("include_ignored")?.unwrap_or(false),
         timeout: t
-            .get::<Option<u64>>("timeout_secs")?
-            .map(Duration::from_secs),
+            .get::<Option<u64>>("timeout_ms")?
+            .map(Duration::from_millis),
         sandbox: None,
     })
 }

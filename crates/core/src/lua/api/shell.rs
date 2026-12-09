@@ -1,4 +1,4 @@
-//! `smelt.shell` - shell command quoting, splitting and interactive/background-operator validators.
+//! `smelt.shell` - shell command quoting, plus the bash tool's interactive and background-operator checks.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -202,7 +202,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "shell",
-        "Shell command quoting, splitting and interactive/background-operator validators.",
+        "POSIX shell command quoting.",
         Tier::Host,
     )?;
     m.fn_(
@@ -215,21 +215,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             })
         },
     )?;
-    m.fn_(
-        "split",
-        "Split `command` into the sequence of subcommands separated by shell operators (`;`, `&`, `&&`, `||`, `|`) outside quotes. Operators themselves are dropped.",
-        &["command"],
-        |_, command: String| Ok(commands(&command)),
-    )?;
-    m.fn_(
-        "check_interactive",
-        "Return a user-facing error message if `command` would invoke an interactive program (editor, REPL, pager, `git -i`, etc.), or `nil` if it is safe to run non-interactively.",
-        &["command"],
-        |_, command: String| Ok(check_interactive(&command).map(String::from)),
-    )?;
-    m.fn_(
-        "check_background_op",
-        "Return a user-facing error message if `command` uses the shell `&` background operator, or `nil` otherwise.",
+    // For the bash tool: a user-facing error when `command` would start an
+    // interactive program (editor, REPL, pager, `git -i`) or use the `&`
+    // background operator, or `nil`.
+    m.private_fn("__check_interactive", &["command"], |_, command: String| {
+        Ok(check_interactive(&command).map(String::from))
+    })?;
+    m.private_fn(
+        "__check_background_op",
         &["command"],
         |_, command: String| Ok(check_shell_background_operator(&command)),
     )?;

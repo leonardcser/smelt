@@ -280,9 +280,10 @@ end)
   `win:document(nil)` restores the original buffer.
 - Syntax highlighting arrives in the background; text and navigation work
   immediately.
-- `smelt.git.index(diff, index, action, last?)` stages or unstages one file,
-  or an inclusive range within one section (`"stage"`, `"unstage"` or `"toggle"`),
-  without touching the worktree. It returns `true` or `nil, err`; load a
+- `smelt.git.index(diff, sel, action)` stages or unstages the files
+  (`sel = { files = { first, last? } }`) or the hunks of document rows
+  (`sel = { rows = { first, last? } }`) within one section (`"stage"`,
+  `"unstage"` or `"toggle"`), without touching the worktree. It returns `true` or `nil, err`; load a
   fresh snapshot with `smelt.git.diff()` to show the result.
 
 The bundled `smelt.plugins.diff` plugin, built from

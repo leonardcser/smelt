@@ -250,16 +250,17 @@ smelt.provider.register("local", {{
 }})
 smelt.events.on("ready", function()
   smelt.model.set("local/claude-haiku-4-5")
-  local f = assert(io.open({:?}, "w")); f:write("ready"); f:close()
+  assert(smelt.fs.write({:?}, "ready"))
 end)
 smelt.keymap.set("", "<F4>", function()
   local cap = smelt.model.capabilities()
   local price = smelt.model.pricing()
   if not cap or not price then return end
-  local f = assert(io.open({:?}, "a"))
-  f:write(smelt.signal.get("model"), "\t", tostring(cap.max_tokens), "\t",
-    tostring(price.input), "\t", price.source, "\t", tostring(cap.supports_image), "\n")
-  f:close()
+  local path = {:?}
+  assert(smelt.fs.write(path, (smelt.fs.read(path) or "") .. table.concat({{
+    smelt.signal.get("model"), tostring(cap.max_tokens), tostring(price.input),
+    price.source, tostring(cap.supports_image),
+  }}, "\t") .. "\n"))
 end)
 smelt.keymap.set("", "<F5>", function() smelt.model.set("local/claude-sonnet-4-6") end)
 "#,
@@ -996,8 +997,54 @@ enum ToolProbe {
     Project,
 }
 
+/// Swap the notebook at `target` for a FIFO with the same modification time,
+/// so the read cache stays fresh while the next read blocks. The FIFO serves
+/// `content` once `release` exists, after marking `started`.
+fn slow_notebook_read(target: &Path, content: &str, started: &Path, release: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let modified = std::fs::metadata(target).unwrap().modified().unwrap();
+    std::fs::remove_file(target).unwrap();
+    let path = std::ffi::CString::new(target.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let times = [libc::timespec {
+        tv_sec: since_epoch.as_secs() as libc::time_t,
+        tv_nsec: since_epoch.subsec_nanos() as libc::c_long,
+    }; 2];
+    assert_eq!(
+        unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) },
+        0
+    );
+    let (target, content) = (target.to_path_buf(), content.to_string());
+    let (started, release) = (started.to_path_buf(), release.to_path_buf());
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut writer = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&target)
+            {
+                Ok(writer) => break writer,
+                Err(_) if Instant::now() < deadline && target.exists() => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => return,
+            }
+        };
+        std::fs::write(started, "ready").unwrap();
+        while !release.exists() && Instant::now() < deadline && target.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        writer.write_all(content.as_bytes()).unwrap();
+        writer
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    });
+}
+
 async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let create_worktree = probe == ToolProbe::Worktree;
     let notebook = probe == ToolProbe::Notebook;
     let refresh_project = probe == ToolProbe::Project;
@@ -1047,10 +1094,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
     } else if refresh_project {
         repo.join(".worktrees/other/hello.txt")
     } else if notebook {
-        let target = repo.join("probe.ipynb");
-        let path = std::ffi::CString::new(target.as_os_str().as_encoded_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        target
+        repo.join("probe.ipynb")
     } else {
         let target = repo.join("nested");
         std::fs::create_dir(&target).unwrap();
@@ -1067,35 +1111,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
     })
     .to_string();
     if notebook {
-        let target = target.clone();
-        let started = started.clone();
-        let release = release.clone();
-        let content = notebook_content.clone();
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let mut writer = loop {
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&target)
-                {
-                    Ok(writer) => break writer,
-                    Err(_) if Instant::now() < deadline && target.exists() => {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    Err(_) => return,
-                }
-            };
-            std::fs::write(started, "ready").unwrap();
-            while !release.exists() && Instant::now() < deadline && target.exists() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let modified = writer.metadata().unwrap().modified().unwrap();
-            writer.write_all(content.as_bytes()).unwrap();
-            writer
-                .set_times(std::fs::FileTimes::new().set_modified(modified))
-                .unwrap();
-        });
+        std::fs::write(&target, &notebook_content).unwrap();
     }
     let wait = "touch \"$SMELT_PROBE_STARTED\"\nwhile [ ! -f \"$SMELT_PROBE_RELEASE\" ]; do sleep 0.01; done\n";
     let wrappers = home.path().join("bin");
@@ -1136,14 +1152,26 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
     let provider = MockServer::start().await;
     let provider_git = git.clone();
     let provider_cwd = active.clone();
+    let (provider_target, provider_notebook) = (target.clone(), notebook_content.clone());
+    let (provider_started, provider_release) = (started.clone(), release.clone());
     Mock::given(method("POST"))
         .respond_with(move |request: &Request| {
             if request.url.path().ends_with("/count_tokens") {
                 return ResponseTemplate::new(200).set_body_json(serde_json::json!({ "input_tokens": 10 }));
             }
             let request: serde_json::Value = request.body_json().unwrap();
-            let call_tool = request["tools"].as_array().is_some_and(|tools| !tools.is_empty())
-                && !request["messages"].to_string().contains("tool_result");
+            let results = request["messages"].to_string().matches("\"tool_result\"").count();
+            let has_tools = request["tools"].as_array().is_some_and(|tools| !tools.is_empty());
+            // The notebook probe reads the notebook first, as a model must before editing it.
+            let (tool, args, call_id) = if notebook && results == 0 {
+                ("read_file", serde_json::json!({ "file_path": provider_target }), "call_read")
+            } else {
+                (tool, args.clone(), "call_probe")
+            };
+            let call_tool = has_tools && results < if notebook { 2 } else { 1 };
+            if notebook && call_id == "call_probe" && call_tool {
+                slow_notebook_read(&provider_target, &provider_notebook, &provider_started, &provider_release);
+            }
             let mut events = vec![serde_json::json!({
                 "type": "message_start", "message": {
                     "id": "msg_probe", "type": "message", "role": "assistant", "model": "test-model",
@@ -1157,7 +1185,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
                     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
                 }
                 events.push(serde_json::json!({ "type": "content_block_start", "index": 0,
-                    "content_block": { "type": "tool_use", "id": "call_probe", "name": tool, "input": {} } }));
+                    "content_block": { "type": "tool_use", "id": call_id, "name": tool, "input": {} } }));
                 events.push(serde_json::json!({ "type": "content_block_delta", "index": 0,
                     "delta": { "type": "input_json_delta", "partial_json": args.to_string() } }));
                 "tool_use"
@@ -1177,9 +1205,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
         })
         .mount(&provider).await;
     let notebook_setup = if notebook {
-        format!("require('smelt.plugins.notebook')\nlocal check = smelt.permissions.check\nsmelt.permissions.check = function(call) if call.tool == 'edit_notebook' then return 'ask' end return check(call) end\nsmelt.events.on('ready', function() smelt.fs.file_state.record_read({}, {}, 0, 10000) end)\n",
-            serde_json::to_string(&target.to_string_lossy()).unwrap(),
-            serde_json::to_string(&notebook_content).unwrap())
+        "require('smelt.plugins.notebook')\nlocal check = smelt.permissions.check\nsmelt.permissions.check = function(call) if call.tool == 'edit_notebook' then return 'ask' end return check(call) end\n".to_string()
     } else {
         String::new()
     };
@@ -1192,7 +1218,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
             active.display(),
             target.parent().unwrap().display()
         );
-        format!("smelt.events.on('ready', function() assert(os.execute({})); local file = assert(io.open({}, 'w')); file:write('ready'); file:close() end)\n",
+        format!("smelt.events.on('ready', function() assert(os.execute({})); assert(smelt.fs.write({}, 'ready')) end)\n",
             serde_json::to_string(&command).unwrap(), serde_json::to_string(&started.to_string_lossy()).unwrap())
     } else {
         String::new()
@@ -1209,11 +1235,10 @@ smelt.settings.vim = false
 smelt.settings.worktree_root = ".worktrees"
 smelt.events.on("turn_end", function()
   local path = {}
-  local file = assert(io.open(path .. ".tmp", "w"))
-  file:write(smelt.os.cwd(), "\n", smelt.prompt.text())
-  if {refresh_project} then file:write("\n", smelt.signal.get("branch") or "") end
-  file:close()
-  assert(os.rename(path .. ".tmp", path))
+  local text = smelt.os.cwd() .. "\n" .. smelt.prompt.text()
+  if {refresh_project} then text = text .. "\n" .. (smelt.signal.get("branch") or "") end
+  assert(smelt.fs.write(path .. ".tmp", text))
+  assert(smelt.fs.rename(path .. ".tmp", path))
 end)
 smelt.provider.register("probe", {{ type = "anthropic", api_base = "{}", api_key_env = "SMELT_PROBE_KEY", models = {{ "test-model" }} }})
 "#, serde_json::to_string(&completed.to_string_lossy()).unwrap(), provider.uri())).unwrap();
@@ -1526,13 +1551,11 @@ smelt.provider.register("local", {{
   models = {{ "test-model" }},
 }})
 smelt.cmd.register("context-probe", function()
-  local file = assert(io.open("context-window", "w"))
-  file:write(smelt.json.encode({{
+  assert(smelt.fs.write("context-window", smelt.json.encode({{
     window = smelt.session.status().context.window,
     session_id = smelt.session.id(),
     controller = smelt.model.status().context_window,
-  }}))
-  file:close()
+  }})))
 end)
 "#,
             provider.uri()
@@ -1715,21 +1738,15 @@ smelt.events.on("input_submit", function() submitted = true end)
 smelt.prompt.win:on("text_changed", function()
   if submitted and smelt.prompt.text() == "" then cleared = true end
   if cleared and not smelt.engine.state().turn_active and smelt.prompt.text() == "first request" then
-    local file = assert(io.open("prompt-restored", "w"))
-    file:write("ready")
-    file:close()
+    assert(smelt.fs.write("prompt-restored", "ready"))
   end
 end)
 smelt.events.on("stream_delta", function()
-  local file = assert(io.open("output-started", "w"))
-  file:write("ready")
-  file:close()
+  assert(smelt.fs.write("output-started", "ready"))
 end)
 smelt.events.on("turn_end", function(ev)
   if not ev.error_kind then
-    local file = assert(io.open("turn-ended", "w"))
-    file:write("ready")
-    file:close()
+    assert(smelt.fs.write("turn-ended", "ready"))
   end
 end)
 smelt.provider.register("local", {{
@@ -1946,9 +1963,7 @@ local started_background = false
 smelt.events.on("turn_end", function(ev)
   if not ev.cancelled then smelt.settings.auto_continue = "off" end
   if ev.error_kind == "quota" and ev.retry_at_ms then
-    local file = assert(io.open("quota-deadline", "w"))
-    file:write(tostring(ev.retry_at_ms))
-    file:close()
+    assert(smelt.fs.write("quota-deadline", tostring(ev.retry_at_ms)))
   end
   if ev.error_kind == "quota" and not started_background then
     started_background = true
@@ -3099,9 +3114,8 @@ smelt.tools.register({{
   access = "read",
   parameters = {{ type = "object", properties = {{ value = {{ type = "string" }} }} }},
   execute = function(args)
-    local file = assert(io.open("tool-executed", "a"))
-    file:write(args.value or "missing")
-    file:close()
+    local recorded = smelt.fs.read("tool-executed") or ""
+    assert(smelt.fs.write("tool-executed", recorded .. (args.value or "missing")))
     return {{ content = "recorded" }}
   end,
 }})

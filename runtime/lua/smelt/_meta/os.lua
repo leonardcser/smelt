@@ -8,12 +8,8 @@
 ---@class smelt.os
 local os = {}
 
---- Return the target CPU architecture as reported by `std::env::consts::ARCH` (e.g. `"x86_64"`, `"aarch64"`).
+--- Return the session's working directory.
 ---@type fun(): string
-os.arch = nil
-
---- Return the current working directory as `(path, nil)`, or `(nil, err_string)` on failure.
----@type fun(): string?, string?
 os.cwd = nil
 
 --- Return the filesystem path to the running smelt binary as `(path, nil)` on success, or `(nil, err_string)` on failure. Useful for plugins that re-exec the binary or report install location.
@@ -24,18 +20,10 @@ os.exe_path = nil
 ---@type fun(name: string): string?
 os.getenv = nil
 
---- Return the runtime home directory.
----@type fun(): string
-os.home = nil
-
 --- Open `url` in the system's default browser when the host environment can auto-open one. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `{ opened = bool, error = string?, reason = string? }`: `reason` says why auto-open is unavailable (for example over SSH or without a display), and `error` reports a rejected scheme or a launcher failure.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(url: string): table
 os.open_url = nil
-
---- Return the runtime process id.
----@type fun(): integer
-os.pid = nil
 
 --- Return the target operating system as reported by `std::env::consts::OS` (e.g. `"macos"`, `"linux"`).
 ---@type fun(): string
@@ -44,10 +32,6 @@ os.platform = nil
 --- Set the process environment variable `name` to `value`. Visible to subsequent `getenv` calls and child processes. During a config reload the change is staged and applies only when the reload commits.
 ---@type fun(name: string, value: string): nil
 os.setenv = nil
-
---- Return the platform temporary directory path.
----@type fun(): string
-os.tempdir = nil
 
 --- Remove the environment variable `name` from the process environment. During a config reload the removal is staged and applies only when the reload commits.
 ---@type fun(name: string): nil

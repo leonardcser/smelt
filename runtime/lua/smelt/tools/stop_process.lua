@@ -1,9 +1,5 @@
 -- Built-in stop_process tool. Stops a background bash process by id.
 
-local function is_empty(t)
-  return t == nil or next(t) == nil
-end
-
 local function format_output(prefix, text)
   text = text or ""
   if text == "" then
@@ -36,15 +32,13 @@ smelt.tools.register({
       return { content = "missing required parameter: id", is_error = true }
     end
 
-    local before = smelt.process.output(id)
-    if is_empty(before) then
-      return { content = "no process with id '" .. id .. "'", is_error = true }
-    end
+    local before, err = smelt.process.output(id)
+    if not before then return { content = err, is_error = true } end
     if before.running == false then
       return format_output("process already exited", before.text)
     end
 
-    local result, err = smelt.process.stop(id)
+    local result, err = __smelt_internal.process.stop_and_wait(id)
     if err then
       return { content = err, is_error = true }
     end

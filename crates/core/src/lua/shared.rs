@@ -297,9 +297,6 @@ pub struct LuaShared {
     /// Every callback-list surface, grouped under one struct so registration
     /// and cleanup use one shared pattern.
     pub hooks: Hooks,
-    /// Default shell + argv for `smelt.process.run` and the `bash` tool when no
-    /// explicit shell is given. `None` means hardcoded `sh -c`.
-    pub default_shell: Mutex<Option<DefaultShell>>,
     /// Active filesystem watchers registered through `smelt.fs.watch`. The
     /// notify-backed `WatcherEntry` keeps the OS subscription alive; dropping
     /// the entry tears it down. `next_watcher_id` mints fresh ids.
@@ -366,16 +363,6 @@ pub struct Hooks {
     /// can replace an oversized conversation before the provider sees it.
     /// Always uses `name = ""`.
     pub prepare_request: Arc<HookRegistry>,
-}
-
-/// Default shell used by `smelt.process.run` and the `bash` tool when no
-/// per-call override is provided. `program` is the executable; `args`
-/// are the leading argv slots before the command string is appended
-/// (e.g. `{ "-fc" }`, `{ "-c" }`).
-#[derive(Clone, Debug)]
-pub struct DefaultShell {
-    pub program: String,
-    pub args: Vec<String>,
 }
 
 /// Launch declarations frozen after the early phase. Every generation of the
@@ -500,7 +487,6 @@ impl LuaShared {
             cli_command_specs: Mutex::new(Vec::new()),
             cli_command: Mutex::new(None),
             hooks: Hooks::default(),
-            default_shell: Mutex::new(None),
             watchers: Mutex::new(HashMap::new()),
             next_watcher_id: AtomicU64::new(1),
             live: Arc::new(AtomicBool::new(true)),

@@ -1,43 +1,13 @@
-//! `smelt.parse` - pure parsers: `frontmatter(content) -> (table | nil, body)`.
+//! `---`-delimited YAML frontmatter in markdown documents.
 
-use crate::lua::doc::Tier;
-use crate::lua::module::LuaMod;
-use crate::lua::value;
-use mlua::prelude::*;
-
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::supported(
-        lua,
-        smelt,
-        "parse",
-        "Pure parsers: frontmatter extraction from markdown documents.",
-        Tier::Host,
-    )?;
-    m.fn_(
-        "frontmatter",
-        "Split `---`-delimited YAML frontmatter from a markdown document. Returns `(frontmatter_table, body)` or `(nil, content)` when no frontmatter is present.",
-        &["content"],
-        |lua, content: String| -> LuaResult<(mlua::Value, String)> {
-            let Some(rest) = content.strip_prefix("---") else {
-                return Ok((mlua::Value::Nil, content));
-            };
-            let Some(end) = rest.find("\n---") else {
-                return Ok((mlua::Value::Nil, content));
-            };
-            let yaml = &rest[..end];
-            let body_start = 3 + end + 4;
-            let body = if body_start < content.len() {
-                content[body_start..].to_string()
-            } else {
-                String::new()
-            };
-            let frontmatter = yaml_to_json(yaml);
-            let lua_value = value::from_json(lua, &frontmatter)?;
-            Ok((lua_value, body))
-        },
-    )?;
-
-    Ok(())
+/// Split frontmatter from `content`: the flat key/value and list fields as a
+/// JSON object, and the body after the closing `---`. `None` when `content`
+/// does not start with frontmatter.
+pub fn split(content: &str) -> Option<(serde_json::Value, &str)> {
+    let rest = content.strip_prefix("---")?;
+    let end = rest.find("\n---")?;
+    let body = content.get(3 + end + 4..).unwrap_or("");
+    Some((yaml_to_json(&rest[..end]), body))
 }
 
 fn yaml_to_json(yaml: &str) -> serde_json::Value {

@@ -568,7 +568,6 @@ pub struct ModeDeclarations {
 pub struct LuaDesiredState {
     pub config: smelt_core::config::Config,
     pub modes: ModeDeclarations,
-    pub default_shell: Option<smelt_core::lua::DefaultShell>,
 }
 
 /// VM-facing TUI runtime handle used while the owning app is mutably lent to Lua.
@@ -840,7 +839,6 @@ fn collect_desired_state(core: &smelt_core::lua::LuaRuntime) -> LuaDesiredState 
         modes: ModeDeclarations {
             cycle: core.mode_names(),
         },
-        default_shell: core.default_shell_snapshot(),
     }
 }
 
@@ -1581,26 +1579,22 @@ mod tests {
             )
             .exec()
             .expect("prompt completer declarations remain available without a terminal UI entry");
-        let (notebook_ok, notebook_error): (bool, String) = runtime
-            .lua
-            .load(
-                "local ok, err = pcall(smelt.notebook.read_async, 'missing.ipynb', 0, 1); return ok, tostring(err)",
-            )
-            .eval()
-            .expect("evaluate host notebook read precondition");
-        assert!(!notebook_ok);
+        let notebook = |name: &str| {
+            smelt_core::lua::module::internal_api_function(&runtime.lua, "smelt.notebook", name)
+                .expect("internal notebook function")
+        };
+        let notebook_error = notebook("read")
+            .call::<()>(("missing.ipynb", 0, 1))
+            .expect_err("notebook reads need a task")
+            .to_string();
         assert!(
             !notebook_error.contains("requires an active terminal UI"),
             "notebook reads must remain Host-tier: {notebook_error}"
         );
-        let (notebook_ok, notebook_error): (bool, String) = runtime
-            .lua
-            .load(
-                "local ok, err = pcall(smelt.notebook.apply_edit_async, {}); return ok, tostring(err)",
-            )
-            .eval()
-            .expect("evaluate host notebook edit precondition");
-        assert!(!notebook_ok);
+        let notebook_error = notebook("apply_edit")
+            .call::<()>(runtime.lua.create_table().unwrap())
+            .expect_err("notebook edits need a task")
+            .to_string();
         assert!(
             !notebook_error.contains("requires an active terminal UI"),
             "notebook edits must remain Host-tier: {notebook_error}"
@@ -3628,9 +3622,9 @@ mod tests {
                       _G.upgrade_watch = fn
                     end
                     _G.upgrade_lock = true
-                    smelt.fs.exists = function(path)
+                    smelt.fs.stat = function(path)
                       assert(path == "/opt/smelt/bin/.smelt-upgrade.lock", path)
-                      return _G.upgrade_lock
+                      return _G.upgrade_lock and {{ kind = "file", size = 0, mtime_ms = 0 }} or nil
                     end
                     smelt.spawn = function(fn) fn() end
                     _G.cli_calls = {{}}

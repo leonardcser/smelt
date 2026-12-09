@@ -25,16 +25,13 @@ local function file_stamp(ms)
 end
 
 local function default_export_path(info)
-  local dir  = smelt.os.cwd() or "."
+  local dir  = smelt.os.cwd()
   local slug = slugify(info.title)
   local stamp = file_stamp(info.created_at_ms)
   local base = string.format("%s/smelt-%s-%s.md", dir, slug, stamp)
   local path = base
   local n = 2
-  while true do
-    local f = io.open(path, "r")
-    if not f then break end
-    f:close()
+  while smelt.fs.stat(path) do
     path = base:gsub("%.md$", string.format("-%d.md", n))
     n = n + 1
   end
@@ -135,13 +132,11 @@ smelt.cmd.register("export", function()
       smelt.notify.info("conversation copied to clipboard")
     elseif picked.index == 2 then
       local path = default_export_path(info)
-      local f, err = io.open(path, "w")
-      if not f then
-        smelt.notify.error("export failed: " .. (err or "unknown"))
+      local ok, err = smelt.fs.write(path, markdown)
+      if not ok then
+        smelt.notify.error("export failed: " .. err)
         return
       end
-      f:write(markdown)
-      f:close()
       local name = path:match("([^/]+)$") or path
       smelt.notify.info("exported to " .. name)
     end

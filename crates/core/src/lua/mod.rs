@@ -30,10 +30,10 @@ pub use runtime::{
     LuaRuntime, PermissionCheck, PermissionTarget, ToolVisibility, OPTIONAL_PLUGINS,
 };
 pub use shared::{
-    AskCallbacks, CommandBusyBehavior, DefaultShell, Hooks, LaunchInputs, LuaResumeSink,
-    LuaSession, LuaShared, LuaWorkGuard, Phase, RegisteredCommand, RegisteredWinRenderer,
-    ToolHandles, TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector,
-    TranscriptGroupSpec, LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
+    AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaSession, LuaShared,
+    LuaWorkGuard, Phase, RegisteredCommand, RegisteredWinRenderer, ToolHandles,
+    TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector, TranscriptGroupSpec,
+    LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
 };
 pub(crate) use task::step_task_owned;
 pub use task::{

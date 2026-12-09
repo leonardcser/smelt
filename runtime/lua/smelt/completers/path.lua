@@ -61,7 +61,7 @@ local function path_token(text, cpos)
 end
 
 local function complete_path(token, limit)
-  local result, err = smelt.fs.complete_path(token.dir_path, token.prefix, {
+  local result, err = __smelt_internal.fs.__complete_path(token.dir_path, token.prefix, {
     limit = limit,
     insert_prefix = token.dir_token,
   })

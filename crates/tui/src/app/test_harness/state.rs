@@ -578,6 +578,15 @@ impl TestApp {
         self.tui.workspace.cwd()
     }
 
+    /// Record `content` as read from `path`, as `read_file` does, so edit
+    /// tools treat the file as seen.
+    pub fn record_file_read(&self, path: &str, content: &str) {
+        self.tui
+            .core
+            .files
+            .record_read(path, content.to_string(), (0, content.len()));
+    }
+
     pub fn runtime_home(&self) -> &std::path::Path {
         self.tui.core.env.home()
     }

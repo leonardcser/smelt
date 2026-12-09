@@ -23,8 +23,8 @@ smelt.keymap.scope("ps.logs", {
 })
 local label_value = smelt.label_value or require("smelt.label_value")
 
-local function format_duration(secs)
-  secs = math.max(0, tonumber(secs) or 0)
+local function format_duration(ms)
+  local secs = math.max(0, tonumber(ms) or 0) // 1000
   if secs < 60 then return string.format("%ds", secs) end
   if secs < 3600 then return string.format("%dm %02ds", secs // 60, secs % 60) end
   local h = secs // 3600
@@ -44,7 +44,7 @@ end
 
 local function render_job(job)
   local id = job.id or ""
-  local elapsed = format_duration(job.elapsed_secs)
+  local elapsed = format_duration(job.elapsed_ms)
   local meta = string.format("  %-12s %8s  ", id, elapsed)
   local command = job.command or ""
   return {
@@ -62,11 +62,7 @@ local function job_key(job)
 end
 
 local function job_output(job)
-  local out = smelt.process.output(job.id)
-  if out.text == nil then
-    return { text = nil, running = false }
-  end
-  return out
+  return smelt.process.output(job.id) or { running = false }
 end
 
 local function output_state(out)
@@ -82,7 +78,7 @@ local function meta_lines(job, out, width)
   local lines = {}
   if job.pid ~= nil then append_label_value(lines, "pid", job.pid, width) end
   append_label_value(lines, "status", output_state(out), width)
-  append_label_value(lines, "duration", format_duration(job.elapsed_secs), width)
+  append_label_value(lines, "duration", format_duration(job.elapsed_ms), width)
   append_label_value(lines, "command", job.command or "", width, { syntax = "bash" })
   lines[#lines + 1] = { { text = "" } }
   return lines
@@ -113,15 +109,15 @@ local function show_logs(job)
   local function refresh()
     for _, p in ipairs(smelt.process.list()) do
       if p.id == job.id then
-        job.elapsed_secs = p.elapsed_secs
+        job.elapsed_ms = p.elapsed_ms
         job.command = p.command
         job.pid = p.pid
         break
       end
     end
     local out = job_output(job)
-    if out.elapsed_secs ~= nil then
-      job.elapsed_secs = out.elapsed_secs
+    if out.elapsed_ms ~= nil then
+      job.elapsed_ms = out.elapsed_ms
     end
     if out.pid ~= nil then
       job.pid = out.pid
@@ -176,7 +172,7 @@ local function open_ps()
       local job = list:selected()
       if not job then return end
       local index = list:cursor()
-      smelt.process.kill(job.id)
+      smelt.process.stop(job.id)
       for i, row in ipairs(rows) do
         if row.id == job.id then table.remove(rows, i); break end
       end

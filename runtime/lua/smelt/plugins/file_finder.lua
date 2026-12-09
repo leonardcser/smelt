@@ -35,7 +35,8 @@ local function previewer(preview, preview_buf)
     if next_key == key then return end
     key = next_key
     if not path then return notice("(no file selected)") end
-    if not smelt.fs.is_file(path) then return notice("(file unavailable)") end
+    local info = smelt.fs.stat(path)
+    if not info or info.kind ~= "file" then return notice("(file unavailable)") end
     local doc, err = smelt.document.file(path, { query = opts.query, regex = opts.regex, line = opts.line })
     if not doc then
       return notice(err == "binary" and "(binary file)" or ("Preview unavailable: " .. (err or "cannot read file")))

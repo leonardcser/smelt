@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 81 namespace(s), 415 function(s), 127 class(es), 17 alias(es).
+**Coverage:** 76 namespace(s), 366 function(s), 127 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -87,31 +87,26 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 ## Files and system
 
 - [`smelt.files`](files.md): Workspace file search.
-- [`smelt.fs`](fs.md): Sync filesystem primitives.
-- [`smelt.fs.file_state`](fs_file_state.md): Cached file-state tracker used by tools to detect external modifications between reads and writes. Advanced.
+- [`smelt.fs`](fs.md): Filesystem access.
 - [`smelt.git`](git.md): Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. Advanced.
-- [`smelt.grep`](grep.md): Ripgrep wrapper for searching files.
 - [`smelt.http`](http.md): Asynchronous HTTP get/post.
-- [`smelt.http.cache`](http_cache.md): Runtime-owned HTTP response cache.
-- [`smelt.notebook`](notebook.md): Parse and read notebook cells, apply edits, and compute preview data for the edit_notebook tool. Advanced.
 - [`smelt.os`](os.md): Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.
-- [`smelt.shell`](shell.md): Shell command quoting, splitting and interactive/background-operator validators.
+- [`smelt.shell`](shell.md): POSIX shell command quoting.
 
 ## Utilities
 
 - [`smelt.build`](build.md): Compile-time build identity and version metadata for plugins.
 - [`smelt.frontend`](frontend.md): Query whether the frontend can prompt a user (TUI vs headless).
 - [`smelt.fuzzy`](fuzzy.md): Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
-- [`smelt.html`](html.md): HTML parsing: title extraction, link scraping, to_text, to_markdown, DDG results.
+- [`smelt.html`](html.md): Convert HTML documents to markdown or plain text.
 - [`smelt.image`](image.md): Image file detection and base64 data-URL loading.
 - [`smelt.inspect`](inspect.md) (UI only): Local session introspection web UI. Advanced.
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
 - [`smelt.list`](list.md) (UI only): Selectable list of arbitrary items.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.
 - [`smelt.metrics`](metrics.md) (UI only): Usage ledger access.
-- [`smelt.parse`](parse.md): Pure parsers: frontmatter extraction from markdown documents.
 - [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Advanced.
 - [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting. Advanced.
 - [`smelt.time`](time.md): Clock reads, parsing and formatting.

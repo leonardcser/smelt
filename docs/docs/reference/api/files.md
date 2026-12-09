@@ -31,16 +31,6 @@ Types: [`smelt.files.Grep`](types.md#smeltfilesgrep)
 
 Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order. Options: `{ cwd?, source?, limit?, regex?, reverse?, icons? }`. `limit` caps kept lines (default 10000); counting continues past it. `reverse` puts the first match on the last row and fills short lists with blank rows above (see `fill`). `icons = { colors?, light? }` adds file icons before paths.
 
-## `smelt.files.rescan`
-
-```lua
-fun(opts: table?): boolean, string?
-```
-
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Trigger an asynchronous full rescan for the current workspace or `opts.cwd`. Returns `(true, nil)` or `(false, err)`.
-
 ## `smelt.files.search`
 
 ```lua
@@ -48,12 +38,4 @@ fun(query: string, opts: table?): table
 ```
 
 Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. Items are `{ label, path, insert_text, kind, score }`. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).
-
-## `smelt.files.status`
-
-```lua
-fun(opts: table?): table
-```
-
-Return indexing status for the current workspace or `opts.cwd`: `{ root, initialized, files, scanned, scanning, watcher_ready, warmup_complete }`.
 

@@ -38,7 +38,7 @@ local function question(req)
   if req.intent == "read" then return "Read " .. req.path .. "?" end
   local edits_file = req.args and (req.args.file_path or req.args.notebook_path)
   if req.intent == "write" and edits_file then
-    local verb = smelt.fs.exists(edits_file) and "Edit" or "Create"
+    local verb = smelt.fs.stat(edits_file) and "Edit" or "Create"
     if req.protected then return verb .. " " .. req.path .. "?" end
     if req.access == "full" then return verb .. " outside the project?" end
     return verb .. " this file?"

@@ -130,9 +130,9 @@ local function run_rg(args)
     glob = glob_filter,
     type = file_type,
     include_ignored = pick_bool(args.include_ignored, false),
-    timeout_secs = math.max(1, math.floor(timeout_ms / 1000)),
+    timeout_ms = timeout_ms,
   }
-  return smelt.grep.run(pattern, path, opts)
+  return __smelt_internal.grep.run(pattern, path, opts)
 end
 
 local function run_grep_fallback(args)
@@ -158,8 +158,7 @@ local function run_grep_fallback(args)
   table.insert(cmd_args, pattern)
   table.insert(cmd_args, search_path)
 
-  local timeout_secs = math.max(1, math.floor(timeout_ms / 1000))
-  return smelt.process.run("grep", cmd_args, { timeout_secs = timeout_secs })
+  return smelt.process.run("grep", cmd_args, { timeout_ms = timeout_ms })
 end
 
 local function grep_collapsed_detail(block)

@@ -490,7 +490,7 @@ function M.unread_file_error(block, path_arg, noun)
   for _, field in ipairs(block.argument_fields or {}) do
     if field.name == path_arg then
       if not field.complete then return nil end
-      return smelt.fs.file_state.staleness_error((block.args or {})[path_arg] or "", noun)
+      return __smelt_internal.fs.__staleness_error((block.args or {})[path_arg] or "", noun)
     end
   end
   return nil

@@ -162,18 +162,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     let streaming_display_context = Arc::clone(shared);
-    m.fn_(
-        "display_streaming",
-        "Return a user-friendly rendering of a possibly partial path for streaming tool summaries. Absolute paths that may still collapse to the current working directory or home directory return an empty string until enough path has arrived.",
-        &["p"],
-        move |_, p: String| {
-            Ok(crate::path_display::display_path_streaming_from(
-                &p,
-                &streaming_display_context.evaluation_cwd(),
-                &streaming_display_context.runtime_home(),
-            ))
-        },
-    )?;
+    // `display` for a possibly partial path in a streaming tool summary.
+    // Absolute paths that may still collapse to the cwd or home directory
+    // return an empty string until enough path has arrived.
+    m.private_fn("__display_streaming", &["p"], move |_, p: String| {
+        Ok(crate::path_display::display_path_streaming_from(
+            &p,
+            &streaming_display_context.evaluation_cwd(),
+            &streaming_display_context.runtime_home(),
+        ))
+    })?;
 
     m.fn_(
         "config_dir",
@@ -196,20 +194,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             move |_, ()| Ok(to_string(shared.init_lua_path())),
         )?;
     }
-
-    m.fn_(
-        "commands_dir",
-        "Return the absolute path to the slash-commands directory under the runtime config root.",
-        &[],
-        |_, ()| {
-            Ok(
-                crate::host::try_with_core(|core| {
-                    to_string(core.env.config_dir().join("commands"))
-                })
-                .unwrap_or_default(),
-            )
-        },
-    )?;
 
     Ok(())
 }

@@ -109,11 +109,11 @@ fn bash_run_mode_controls_result_delivery() {
         __smelt_internal = {
           tools = { with_watchdog = function(def) return def end },
           process = { __run_streaming = function(_, _, _, opts) launch = opts end },
+          shell = { __check_interactive = function() end, __check_background_op = function() end },
         }
         smelt = {
           tools = { register = function(def) bash_tool = def end },
           transcript = { register_tool = function() end },
-          shell = { check_interactive = function() end, check_background_op = function() end },
           mode = { get = function() return { access = "full" } end },
           task = { external = function(start) start(1); return { content = "done" } end },
           process = {
@@ -186,6 +186,13 @@ fn load_web_fetch(lua: &mlua::Lua) {
     internal
         .set("tools", tools)
         .expect("install web_fetch tool capabilities");
+    let http: mlua::Table = lua
+        .load("return { __cache_read = function() return nil end, __cache_write = function() end }")
+        .eval()
+        .expect("web_fetch cache fixture");
+    internal
+        .set("http", http)
+        .expect("install web_fetch cache fixture");
     lua.load(WEB_FETCH_LUA)
         .set_name("tools/web_fetch.lua")
         .set_environment(environment)
@@ -1184,14 +1191,16 @@ fn web_search_auto_prefers_brave_with_stable_transport_options() {
               smelt.__opts = opts
               return { status = 200, body = [[{"web":{"results":[{"title":"Result","url":"https://example.com","description":"Found"}]}}]] }
             end,
-            cache = { read = function() return nil end, write = function() end },
           },
           json = {
             decode = function()
               return { web = { results = { { title = "Result", url = "https://example.com", description = "Found" } } } }
             end,
           },
-          html = { parse_ddg_results = function() return {} end },
+        }
+        __smelt_internal = {
+          http = { __cache_read = function() return nil end, __cache_write = function() end },
+          html = { __parse_ddg_results = function() return {} end },
         }
         "#,
     )
@@ -1329,14 +1338,9 @@ fn web_fetch_auto_renders_spa_shell_with_installed_browser() {
                 body = '<html><body><div id="root"></div><script src="app.js"></script></body></html>',
               }
             end,
-            cache = { read = function() return nil end, write = function() end },
           },
           html = {
-            to_text = function(source)
-              if source:find("Rendered article", 1, true) then return "Rendered article content" end
-              return ""
-            end,
-            to_markdown = function(source)
+            convert = function(source)
               local content = source:find("Rendered article", 1, true) and "Rendered article content" or ""
               return { title = "Page", links = {}, content = content }
             end,

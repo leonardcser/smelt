@@ -122,6 +122,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         Tier::Host,
     )?;
     m.fn_(
+        "frontmatter",
+        "Split `---`-delimited YAML frontmatter from a markdown document. Returns `(frontmatter_table, body)`, or `(nil, content)` when no frontmatter is present.",
+        &["content"],
+        |lua, content: String| -> LuaResult<(mlua::Value, String)> {
+            match smelt_core::frontmatter::split(&content) {
+                Some((fields, body)) => {
+                    Ok((smelt_core::lua::value::from_json(lua, &fields)?, body.to_string()))
+                }
+                None => Ok((mlua::Value::Nil, content)),
+            }
+        },
+    )?;
+    m.fn_(
         "width",
         "Return the visual column count of `s`. Lua's `#s` counts bytes; use this for sizing extmark ranges or computing column offsets so multi-byte and wide characters land correctly.",
         &["s"],

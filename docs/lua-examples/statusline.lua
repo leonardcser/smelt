@@ -10,31 +10,25 @@
 --   separated   (optional) - prefix the separator when not first in its strip
 --   align_right (optional) - push to the right strip
 
-local branch_cache = { at = 0, value = nil }
+local branch, checked_at = nil, nil
 
+-- Sources render synchronously, so refresh the branch in a task and show
+-- the last known value meanwhile.
 local function git_branch()
   local now = smelt.time.monotonic_ms()
-  if now - branch_cache.at < 2000 then return branch_cache.value end
-  branch_cache.at = now
-  local f = io.popen("git rev-parse --abbrev-ref HEAD 2>/dev/null")
-  if not f then
-    branch_cache.value = nil
-    return nil
+  if checked_at == nil or now - checked_at >= 2000 then
+    checked_at = now
+    smelt.spawn(function()
+      local repo = smelt.git.repo()
+      branch = repo and repo.branch
+    end)
   end
-  local branch = f:read("*l")
-  f:close()
-  branch_cache.value = branch
   return branch
 end
 
 smelt.statusline:add("cwd", function()
-  local cwd = os.getenv("PWD") or ""
-  local home = os.getenv("HOME") or ""
-  if home ~= "" and cwd:sub(1, #home) == home then
-    cwd = "~" .. cwd:sub(#home + 1)
-  end
   return { {
-    text = " " .. cwd .. " ",
+    text = " " .. smelt.path.display(smelt.os.cwd()) .. " ",
     style = { fg = 75, bold = true },
     priority = 0,
     truncatable = true,

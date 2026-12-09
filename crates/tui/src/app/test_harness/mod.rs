@@ -881,27 +881,23 @@ mod runtime_path_tests {
         let key = format!("runtime-cache-isolation-{}", std::process::id());
         let quoted_key = serde_json::to_string(&key).expect("quote HTTP cache key");
 
-        first
-            .run_lua_result(&format!(
-                "smelt.http.cache.write({quoted_key}, 'first runtime')"
-            ))
-            .expect("write first runtime cache");
-        second
-            .run_lua_result(&format!(
-                "smelt.http.cache.write({quoted_key}, 'second runtime')"
-            ))
-            .expect("write second runtime cache");
-
-        let first_value: String = first
-            .eval_lua(&format!(
-                "return assert(smelt.http.cache.read({quoted_key}))"
-            ))
-            .expect("read first runtime cache");
-        let second_value: String = second
-            .eval_lua(&format!(
-                "return assert(smelt.http.cache.read({quoted_key}))"
-            ))
-            .expect("read second runtime cache");
+        for (app, value) in [
+            (&mut first, "first runtime"),
+            (&mut second, "second runtime"),
+        ] {
+            assert!(app.run_bundled_lua(&format!(
+                "__smelt_internal.http.__cache_write({quoted_key}, '{value}')"
+            )));
+        }
+        let read = |app: &mut TestApp| -> String {
+            assert!(app.run_bundled_lua(&format!(
+                "_G.cached = assert(__smelt_internal.http.__cache_read({quoted_key}))"
+            )));
+            app.eval_lua("return _G.cached")
+                .expect("read runtime cache")
+        };
+        let first_value = read(&mut first);
+        let second_value = read(&mut second);
         assert_eq!(first_value, "first runtime");
         assert_eq!(second_value, "second runtime");
 
@@ -1009,8 +1005,8 @@ mod runtime_path_tests {
             let missing = app.runtime_home().join("missing.ipynb");
             let quoted_path =
                 serde_json::to_string(&missing.to_string_lossy()).expect("quote notebook path");
-            assert!(app.run_lua(&format!(
-                "smelt.spawn(function() local _, err = smelt.notebook.apply_edit_async({{ notebook_path = {quoted_path} }}); _G.notebook_error = err end)"
+            assert!(app.run_bundled_lua(&format!(
+                "smelt.spawn(function() local _, err = __smelt_internal.notebook.apply_edit({{ notebook_path = {quoted_path} }}); _G.notebook_error = err end)"
             )));
             app.drive_lua_tasks();
             let error: String = app

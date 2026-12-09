@@ -66,21 +66,15 @@ pub(super) fn register(
             },
         )?;
     }
-    let cache = http.sub(
-        "cache",
-        "Runtime-owned HTTP response cache. Plugins can stash bodies under arbitrary keys to dedupe repeat fetches across a session.",
-    )?;
+    // The web tools' response cache, keyed by request: the stored string or
+    // `nil`, and a store under `key`.
     let read_cache_root = cache_root.to_path_buf();
-    cache.fn_(
-        "read",
-        "Look up a cached HTTP response by `key`. Returns the stored string or `nil` if no entry exists.",
-        &["key"],
-        move |_, key: String| Ok(http::cache::get(&read_cache_root, &key)),
-    )?;
+    http.private_fn("__cache_read", &["key"], move |_, key: String| {
+        Ok(http::cache::get(&read_cache_root, &key))
+    })?;
     let write_cache_root = cache_root.to_path_buf();
-    cache.live_only_fn(
-        "write",
-        "Store `value` in the HTTP response cache under `key`.",
+    http.private_live_only_fn(
+        "__cache_write",
         &["key", "value"],
         move |_, (key, value): (String, String)| -> LuaResult<()> {
             http::cache::put(&write_cache_root, &key, &value);
@@ -139,8 +133,8 @@ fn parse_options(opts: Option<&mlua::Table>) -> LuaResult<http::Options> {
 
     Ok(http::Options {
         timeout: t
-            .get::<Option<u64>>("timeout_secs")?
-            .map(Duration::from_secs),
+            .get::<Option<u64>>("timeout_ms")?
+            .map(Duration::from_millis),
         max_redirects: t.get::<Option<usize>>("max_redirects")?,
         max_response_bytes: t.get::<Option<usize>>("max_response_bytes")?,
         max_retries: t.get::<Option<usize>>("max_retries")?,

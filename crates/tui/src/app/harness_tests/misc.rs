@@ -2401,17 +2401,10 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     let new_string = "println!(\"flicker-new\");";
     std::fs::write(&file, old_content).expect("write edit preview fixture");
 
-    assert!(app.run_lua(&format!(
-        "smelt.fs.file_state.record_read({}, {}, 1, 1000)",
-        serde_json::to_string(path.as_str()).unwrap(),
-        serde_json::to_string(old_content).unwrap()
-    )));
-    assert!(app
-        .eval_lua::<bool>(&format!(
-            "return smelt.fs.file_state.has({})",
-            serde_json::to_string(path.as_str()).unwrap()
-        ))
-        .unwrap());
+    app.tui
+        .core
+        .files
+        .record_read(&path, old_content.to_string(), (1, 1000));
     assert!(app
         .eval_lua::<bool>(
             "local p = smelt.transcript.get_tool_presentation('edit_file'); return p ~= nil and type(p.body) == 'function'",
@@ -2492,11 +2485,10 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     let pending_frame = app.render_to_frame().text();
     assert_edit_file_diff_visible(&pending_frame, "pending-promoted");
 
-    assert!(app.run_lua(&format!(
-        "smelt.fs.file_state.record_write({}, {})",
-        serde_json::to_string(path.as_str()).unwrap(),
-        serde_json::to_string(new_content).unwrap()
-    )));
+    app.tui
+        .core
+        .files
+        .record_write(&path, new_content.to_string());
     let after_write_frame = app.render_to_frame().text();
     assert_edit_file_diff_visible(&after_write_frame, "pending-after-file-state-write");
 
@@ -2628,18 +2620,18 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
     app.start_turn(7);
     match case.read_state {
         EditFileReadState::Unread => {}
-        EditFileReadState::Fresh => assert!(app.run_lua(&format!(
-            "smelt.fs.file_state.record_read({}, {}, 0, {})",
-            serde_json::to_string(path.as_ref()).unwrap(),
-            serde_json::to_string(case.content).unwrap(),
-            case.content.len(),
-        ))),
-        EditFileReadState::Stale => assert!(app.run_lua(&format!(
-            "smelt.fs.file_state.record_read_with_mtime({}, {}, 0, {}, 0)",
-            serde_json::to_string(path.as_ref()).unwrap(),
-            serde_json::to_string(case.content).unwrap(),
-            case.content.len(),
-        ))),
+        EditFileReadState::Fresh => {
+            app.tui
+                .core
+                .files
+                .record_read(&path, case.content.to_string(), (0, case.content.len()))
+        }
+        EditFileReadState::Stale => app.tui.core.files.record_read_with_mtime(
+            &path,
+            case.content.to_string(),
+            (0, case.content.len()),
+            0,
+        ),
     }
 
     let call_id = format!("invalid-edit-file-{}", case.name);
@@ -2812,12 +2804,10 @@ fn stale_edit_notebook_is_rejected_in_preflight() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua("require('smelt.plugins.notebook')"));
     app.start_turn(7);
-    assert!(app.run_lua(&format!(
-        "smelt.fs.file_state.record_read_with_mtime({}, {}, 0, {}, 0)",
-        serde_json::to_string(path.as_ref()).unwrap(),
-        serde_json::to_string(content).unwrap(),
-        content.len(),
-    )));
+    app.tui
+        .core
+        .files
+        .record_read_with_mtime(&path, content.to_string(), (0, content.len()), 0);
 
     let args = std::collections::HashMap::from([(
         "notebook_path".into(),
@@ -10062,4 +10052,40 @@ fn export_copies_every_message_of_a_resumed_long_session() {
     assert_eq!(exported.matches("## Assistant\n").count(), TURNS);
     assert!(exported.contains("question 0\n"));
     assert!(exported.contains(&format!("answer {}\n", TURNS - 1)));
+}
+
+#[test]
+fn export_writes_markdown_beside_earlier_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    for item in protocol::history_from_messages(vec![
+        user_message("ship the parser"),
+        assistant_message("parser shipped"),
+    ]) {
+        app.session_append_history(item);
+    }
+
+    for _ in 0..2 {
+        app.type_text("/export");
+        app.press(KeyCode::Enter);
+        app.drive_lua_tasks();
+        app.press(KeyCode::Down);
+        app.press(KeyCode::Enter);
+        app.drive_lua_tasks();
+    }
+
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names[0].ends_with("-2.md") && names[1].ends_with(".md"),
+        "{names:?}"
+    );
+    for name in &names {
+        let markdown = std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(markdown.contains("ship the parser") && markdown.contains("parser shipped"));
+    }
 }

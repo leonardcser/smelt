@@ -95,7 +95,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/guard.lua"),
     BootstrapChunk::host("bootstrap/cli.lua"),
     BootstrapChunk::host("bootstrap/async.lua"),
-    BootstrapChunk::host("bootstrap/watch.lua"),
+    BootstrapChunk::host("bootstrap/fs.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
     BootstrapChunk::host("bootstrap/model.lua"),
@@ -1001,21 +1001,13 @@ impl LuaRuntime {
         crate::lua::module::internal_api_root(&self.lua)?.raw_set("__state", value)
     }
 
-    /// Guard standard-library effects that cannot be part of candidate
-    /// evaluation. Registered direct-effect APIs enforce the same candidate
-    /// gate where the capability crosses the Rust boundary.
+    /// Drop the standard-library file, stdin and process functions `smelt.fs`
+    /// and `smelt.process` replace, leaving `io` only its writes to stdout and
+    /// stderr, and guard the remaining effects that cannot be part of
+    /// candidate evaluation. Registered direct-effect APIs enforce
+    /// the same candidate gate where the capability crosses the Rust boundary.
     fn install_candidate_stdlib_guards(&mut self) -> LuaResult<()> {
-        const STANDARD_BLOCKED_FUNCTIONS: &[&str] = &[
-            "io.output",
-            "io.popen",
-            "io.tmpfile",
-            "os.execute",
-            "os.exit",
-            "os.remove",
-            "os.rename",
-            "os.setlocale",
-            "os.tmpname",
-        ];
+        const STANDARD_BLOCKED_FUNCTIONS: &[&str] = &["os.execute", "os.exit", "os.setlocale"];
 
         let functions = self.lua.create_table()?;
         for (index, path) in STANDARD_BLOCKED_FUNCTIONS.iter().copied().enumerate() {
@@ -1063,34 +1055,16 @@ impl LuaRuntime {
                         return path_join(candidate_cwd, path)
                     end
 
-                    if os and type(os.getenv) == "function" then
+                    if os then
                         os.getenv = smelt.os.getenv
+                        os.remove, os.rename, os.tmpname = nil, nil, nil
                     end
-                    if io and type(io.open) == "function" then
-                        local original_open = io.open
-                        io.open = function(path, mode)
-                            if is_loading() then
-                                mode = mode or "r"
-                                if string.find(mode, "[wa+]") then
-                                    error("io.open is read-only while loading a Lua candidate", 2)
-                                end
-                                path = candidate_path(path)
-                            end
-                            return original_open(path, mode)
-                        end
-                    end
-                    if io and type(io.lines) == "function" then
-                        local original_lines = io.lines
-                        io.lines = function(path, ...)
-                            if path == nil then return original_lines() end
-                            return original_lines(candidate_path(path), ...)
-                        end
-                    end
-                    if io and type(io.input) == "function" then
-                        local original_input = io.input
-                        io.input = function(path)
-                            if path == nil then return original_input() end
-                            return original_input(candidate_path(path))
+                    if io then
+                        for _, name in ipairs({
+                            "close", "input", "lines", "open", "output", "popen", "read",
+                            "stdin", "tmpfile",
+                        }) do
+                            io[name] = nil
                         end
                     end
                     if type(loadfile) == "function" then
@@ -1265,14 +1239,6 @@ impl LuaRuntime {
     pub fn lsp_config_snapshot(&self) -> crate::lsp::LspConfig {
         self.shared
             .lsp_config
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-
-    pub fn default_shell_snapshot(&self) -> Option<crate::lua::DefaultShell> {
-        self.shared
-            .default_shell
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()

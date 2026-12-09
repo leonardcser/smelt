@@ -265,8 +265,8 @@ local function files_job(diff, verb, action, first, last)
   local job = { label = LABELS[verb], verb = verb }
   job.files = { diff = diff, verb = verb, action = action, first = first, last = last }
   function job.run()
-    if action == "discard" then return smelt.git.discard(diff, first, last) end
-    return smelt.git.index(diff, first, action, last)
+    if action == "discard" then return smelt.git.discard(diff, { files = { first, last } }) end
+    return smelt.git.index(diff, { files = { first, last } }, action)
   end
   function job.merge(next)
     local o = next.files
@@ -281,8 +281,8 @@ end
 -- `last` of `diff`.
 local function hunks_job(diff, verb, action, first, last)
   return { label = LABELS[verb], verb = verb, run = function()
-    if action == "discard" then return smelt.git.discard_hunks(diff, first, last) end
-    return smelt.git.index_hunks(diff, first, last, action)
+    if action == "discard" then return smelt.git.discard(diff, { rows = { first, last } }) end
+    return smelt.git.index(diff, { rows = { first, last } }, action)
   end }
 end
 

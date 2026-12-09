@@ -45,6 +45,14 @@ fun(n: integer): string
 
 Format a raw token count as `1.2k`, `3.4m`, or the bare integer for values under 1000. Useful for compact statusline / banner displays.
 
+## `smelt.text.frontmatter`
+
+```lua
+fun(content: string): any, string
+```
+
+Split `---`-delimited YAML frontmatter from a markdown document. Returns `(frontmatter_table, body)`, or `(nil, content)` when no frontmatter is present.
+
 ## `smelt.text.line_count`
 
 ```lua

@@ -1,9 +1,11 @@
-//! `smelt.fs` - sync filesystem primitives. Errors use `(value, err_string)` convention.
+//! `smelt.fs` - filesystem operations, run inline or off the main thread.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
+use crate::lua::options::validate_keys;
 use crate::lua::watchers::WatcherEntry;
 use crate::lua::LuaShared;
+use crate::permissions::{Access, PathRules};
 use mlua::prelude::*;
 use notify::RecursiveMode;
 use std::path::PathBuf;
@@ -15,92 +17,65 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "fs",
-        "Sync filesystem primitives. Errors use the `(value, err_string)` convention so callers can distinguish failures without pcall.",
+        "Filesystem access. Every function yields off the main thread inside a task (`smelt.spawn`, a tool's `execute`) and runs inline elsewhere. Failures return `nil, err`.",
         Tier::Host,
     )?;
-    let read_context = Arc::clone(shared);
-    fs.fn_(
-        "read",
-        "Read `p` into a string. Returns `(content, nil)` on success or `(nil, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::read_to_string(read_context.resolve_project_path(p)) {
-            Ok(s) => Ok((Some(s), None)),
-            Err(err) => Ok((None, Some(err.to_string()))),
-        },
-    )?;
-
-    let read_limited_context = Arc::clone(shared);
-    fs.fn_(
-        "read_limited",
-        "Read at most `max_bytes` bytes from `p`. Returns `({ content, truncated }, nil)` on success or `(nil, err_string)` on failure.",
-        &["p", "max_bytes"],
-        move |lua, (p, max_bytes): (String, usize)| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
-            match crate::fs::read_to_string_limited(read_limited_context.resolve_project_path(p), max_bytes) {
-                Ok(read) => {
-                    let t = lua.create_table()?;
-                    t.set("content", read.content)?;
-                    t.set("truncated", read.truncated)?;
-                    Ok((Some(t), None))
-                }
-                Err(err) => Ok((None, Some(err.to_string()))),
-            }
-        },
-    )?;
-
-    let write_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "write",
-        "Write `contents` to file `p`, creating it if necessary. Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["p", "contents"],
-        move |_, (p, contents): (String, mlua::LuaString)| {
-            match crate::fs::write(write_context.resolve_project_path(p), contents.as_bytes()) {
-                Ok(()) => Ok((true, None)),
-                Err(err) => Ok((false, Some(err.to_string()))),
-            }
-        },
-    )?;
-
-    let exists_context = Arc::clone(shared);
-    fs.fn_(
-        "exists",
-        "Return `true` if a filesystem entry exists at `p`.",
-        &["p"],
-        move |_, p: String| Ok(crate::fs::exists(exists_context.resolve_project_path(p))),
-    )?;
-
-    let is_file_context = Arc::clone(shared);
-    fs.fn_(
-        "is_file",
-        "Return `true` if `p` exists and refers to a regular file.",
-        &["p"],
-        move |_, p: String| Ok(crate::fs::is_file(is_file_context.resolve_project_path(p))),
-    )?;
-
-    let is_dir_context = Arc::clone(shared);
-    fs.fn_(
-        "is_dir",
-        "Return `true` if `p` exists and refers to a directory.",
-        &["p"],
-        move |_, p: String| Ok(crate::fs::is_dir(is_dir_context.resolve_project_path(p))),
-    )?;
-
-    let read_dir_context = Arc::clone(shared);
-    fs.fn_(
-        "read_dir",
-        "List the immediate entries of directory `p`. Returns `(entries, nil)` on success or `(nil, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::read_dir(read_dir_context.resolve_project_path(p)) {
-            Ok(entries) => Ok((Some(paths_to_strings(entries)), None)),
-            Err(err) => Ok((None, Some(err.to_string()))),
-        },
-    )?;
+    {
+        let s = shared.clone();
+        fs.private_fn(
+            "__query",
+            &["op", "args"],
+            move |lua, (op, args): (String, mlua::Table)| -> LuaResult<mlua::Value> {
+                let op = FsOp::parse(lua, &s, &op, &args, false)?;
+                crate::lua::value::from_json(lua, &op.run_payload())
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        fs.private_fn(
+            "__effect",
+            &["op", "args"],
+            move |lua, (op, args): (String, mlua::Table)| -> LuaResult<mlua::Value> {
+                let op = FsOp::parse(lua, &s, &op, &args, true)?;
+                crate::lua::value::from_json(lua, &op.run_payload())
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        fs.private_fn(
+            "__start_query",
+            &["task_id", "op", "args"],
+            move |lua, (task_id, op, args): (u64, String, mlua::Table)| -> LuaResult<()> {
+                let op = FsOp::parse(lua, &s, &op, &args, false)?;
+                s.resume_sink()
+                    .spawn_blocking_resolve(task_id, move || op.run_payload());
+                Ok(())
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        fs.private_fn(
+            "__start_effect",
+            &["task_id", "op", "args"],
+            move |lua, (task_id, op, args): (u64, String, mlua::Table)| -> LuaResult<()> {
+                let op = FsOp::parse(lua, &s, &op, &args, true)?;
+                s.resume_sink()
+                    .spawn_blocking_resolve(task_id, move || op.run_payload());
+                Ok(())
+            },
+        )?;
+    }
 
     let completion_context = Arc::clone(shared);
-    fs.fn_(
-        "complete_path",
-        "List immediate filesystem completions under `dir` matching `prefix`. Directory entries are returned first, then files, case-insensitive alphabetical, capped by `opts.limit` (default 200). Hidden names are included only when `prefix` starts with `.`. `opts.insert_prefix` controls inserted text and defaults to `dir` with a trailing separator. Returns `({ items }, nil)` or `(nil, err_string)`. Items are `{ label, path, insert_text, kind, description }`.",
+    fs.private_fn(
+        "__complete_path",
         &["dir", "prefix", "opts"],
-        move |lua, (dir, prefix, opts): (String, String, Option<mlua::Table>)| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
+        move |lua,
+              (dir, prefix, opts): (String, String, Option<mlua::Table>)|
+              -> LuaResult<(Option<mlua::Table>, Option<String>)> {
             let limit = opts
                 .as_ref()
                 .and_then(|t| t.get::<Option<u64>>("limit").ok().flatten())
@@ -118,128 +93,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    let mkdir_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "mkdir",
-        "Create directory `p` (parents must exist). Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::mkdir(mkdir_context.resolve_project_path(p)) {
-            Ok(()) => Ok((true, None)),
-            Err(err) => Ok((false, Some(err.to_string()))),
-        },
-    )?;
-
-    let mkdir_all_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "mkdir_all",
-        "Create directory `p` along with any missing parent directories. Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::mkdir_all(mkdir_all_context.resolve_project_path(p)) {
-            Ok(()) => Ok((true, None)),
-            Err(err) => Ok((false, Some(err.to_string()))),
-        },
-    )?;
-
-    let remove_file_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "remove_file",
-        "Delete the file at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::remove_file(remove_file_context.resolve_project_path(p)) {
-            Ok(()) => Ok((true, None)),
-            Err(err) => Ok((false, Some(err.to_string()))),
-        },
-    )?;
-
-    let remove_dir_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "remove_dir",
-        "Delete the empty directory at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::remove_dir(remove_dir_context.resolve_project_path(p)) {
-            Ok(()) => Ok((true, None)),
-            Err(err) => Ok((false, Some(err.to_string()))),
-        },
-    )?;
-
-    let remove_dir_all_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "remove_dir_all",
-        "Recursively delete the directory tree rooted at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::remove_dir_all(remove_dir_all_context.resolve_project_path(p)) {
-            Ok(()) => Ok((true, None)),
-            Err(err) => Ok((false, Some(err.to_string()))),
-        },
-    )?;
-
-    let rename_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "rename",
-        "Rename or move `from` to `to`. Returns `(true, nil)` on success or `(false, err_string)` on failure.",
-        &["from", "to"],
-        move |_, (from, to): (String, String)| {
-            match crate::fs::rename(
-                rename_context.resolve_project_path(from),
-                rename_context.resolve_project_path(to),
-            ) {
-                Ok(()) => Ok((true, None)),
-                Err(err) => Ok((false, Some(err.to_string()))),
-            }
-        },
-    )?;
-
-    let copy_context = Arc::clone(shared);
-    fs.live_only_fn(
-        "copy",
-        "Copy file `from` to `to`. Returns `(bytes_copied, nil)` on success or `(nil, err_string)` on failure.",
-        &["from", "to"],
-        move |_, (from, to): (String, String)| {
-            match crate::fs::copy(
-                copy_context.resolve_project_path(from),
-                copy_context.resolve_project_path(to),
-            ) {
-                Ok(n) => Ok((Some(n), None)),
-                Err(err) => Ok((None, Some(err.to_string()))),
-            }
-        },
-    )?;
-
-    let size_context = Arc::clone(shared);
-    fs.fn_(
-        "size",
-        "Return the size of file `p` in bytes. Returns `(size, nil)` or `(nil, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::size(size_context.resolve_project_path(p)) {
-            Ok(n) => Ok((Some(n), None)),
-            Err(err) => Ok((None, Some(err.to_string()))),
-        },
-    )?;
-
-    let file_state = fs.sub_with_classification(
-        "file_state",
-        "Cached file-state tracker used by tools to detect external modifications between reads and writes.",
-        crate::lua::doc::ApiClassification::Advanced,
-    )?;
-
-    let file_state_has_context = Arc::clone(shared);
-    file_state.fn_(
-        "has",
-        "Return `true` if the file-state cache has a recorded entry for `p`.",
-        &["p"],
-        move |_, p: String| {
-            let p = file_state_has_context.resolve_project_path(p);
-            Ok(
-                crate::host::try_with_core(|core| core.files.has(&p.to_string_lossy()))
-                    .unwrap_or(false),
-            )
-        },
-    )?;
-
     let file_state_get_context = Arc::clone(shared);
-    file_state.fn_(
-        "get",
-        "Look up the cached file-state entry for `p`. Returns `{ content, mtime_ms, read_range }` or `nil` when no entry exists.",
+    fs.private_fn(
+        "__file_state",
         &["p"],
         move |lua, p: String| -> LuaResult<mlua::Value> {
             let p = file_state_get_context.resolve_project_path(p);
@@ -251,95 +107,44 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             let row = lua.create_table()?;
             row.set("content", state.content)?;
             row.set("mtime_ms", state.mtime_ms)?;
-            match state.read_range {
-                Some((offset, limit)) => {
-                    let range = lua.create_table()?;
-                    range.set("offset", offset as u64)?;
-                    range.set("limit", limit as u64)?;
-                    row.set("read_range", range)?;
-                }
-                None => row.set("read_range", LuaNil)?,
+            if let Some((offset, limit)) = state.read_range {
+                let range = lua.create_table()?;
+                range.set("offset", offset as u64)?;
+                range.set("limit", limit as u64)?;
+                row.set("read_range", range)?;
             }
             Ok(LuaValue::Table(row))
         },
     )?;
 
     let record_read_context = Arc::clone(shared);
-    file_state.live_only_fn(
-        "record_read",
-        "Record that `p` was read at byte range `[offset, offset+limit)` with `content` so subsequent staleness checks know what the agent has seen.",
-        &["p", "content", "offset", "limit"],
-        move |_, (p, content, offset, limit): (String, String, u64, u64)| {
-            let p = record_read_context.resolve_project_path(p);
-            crate::host::try_with_core(|core| {
-                core.files.record_read(
-                    &p.to_string_lossy(),
-                    content,
-                    (offset as usize, limit as usize),
-                );
-            });
-            Ok(())
-        },
-    )?;
-
-    let record_read_with_mtime_context = Arc::clone(shared);
-    file_state.live_only_fn(
-        "record_read_with_mtime",
-        "Record that `p` was read with a caller-provided mtime in milliseconds, avoiding an extra stat call.",
+    fs.private_live_only_fn(
+        "__record_read",
         &["p", "content", "offset", "limit", "mtime_ms"],
-        move |_, (p, content, offset, limit, mtime_ms): (String, String, u64, u64, u64)| {
-            let p = record_read_with_mtime_context.resolve_project_path(p);
-            crate::host::try_with_core(|core| {
-                core.files.record_read_with_mtime(
-                    &p.to_string_lossy(),
-                    content,
-                    (offset as usize, limit as usize),
-                    mtime_ms,
-                );
-            });
-            Ok(())
-        },
-    )?;
-
-    let record_write_context = Arc::clone(shared);
-    file_state.live_only_fn(
-        "record_write",
-        "Record that `p` was written with `content` so subsequent staleness checks see the latest state.",
-        &["p", "content"],
-        move |_, (p, content): (String, String)| -> LuaResult<()> {
-            let p = record_write_context.resolve_project_path(p);
-            crate::host::try_with_core(|core| {
-                core.files.record_write(&p.to_string_lossy(), content);
+        move |_, (p, content, offset, limit, mtime_ms): (String, String, u64, u64, Option<u64>)| {
+            let p = record_read_context.resolve_project_path(p);
+            let p = p.to_string_lossy();
+            let range = (offset as usize, limit as usize);
+            crate::host::try_with_core(|core| match mtime_ms {
+                Some(mtime_ms) => core
+                    .files
+                    .record_read_with_mtime(&p, content, range, mtime_ms),
+                None => core.files.record_read(&p, content, range),
             });
             Ok(())
         },
     )?;
 
     let staleness_context = Arc::clone(shared);
-    file_state.fn_(
-        "staleness_error",
-        "Return an error message describing why the cached state of `p` is stale relative to disk, or `nil` if it is up to date. `noun` (default `\"file\"`) labels the entity in the message.",
+    fs.private_fn(
+        "__staleness_error",
         &["p", "noun"],
-        move |_, (p, noun): (String, Option<String>)| -> LuaResult<Option<String>> {
-            let noun = noun.unwrap_or_else(|| "file".into());
+        move |_, (p, noun): (String, String)| -> LuaResult<Option<String>> {
             let p = staleness_context.resolve_project_path(p);
             Ok(crate::host::try_with_core(|core| {
                 crate::fs::staleness_error(&core.files, &p.to_string_lossy(), &noun)
             })
             .flatten())
-        },
-    )?;
-
-    let mtime_context = Arc::clone(shared);
-    file_state.fn_(
-        "mtime_ms",
-        "Return the modification time of `p` in milliseconds since the UNIX epoch. Returns `(ms, nil)` or `(nil, err_string)` on failure.",
-        &["p"],
-        move |_, p: String| match crate::fs::file_mtime_ms(
-            &mtime_context.resolve_project_path(p).to_string_lossy(),
-        ) {
-            Ok(ms) => Ok((Some(ms), None)),
-            Err(err) => Ok((None, Some(err.to_string()))),
         },
     )?;
 
@@ -400,29 +205,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             let mtime_ms =
                                 crate::fs::file_mtime_ms(&path.to_string_lossy()).unwrap_or(0);
                             serde_json::json!({ "content": content, "mtime_ms": mtime_ms })
-                        }
-                        Err(err) => serde_json::json!({ "err": err.to_string() }),
-                    }
-                });
-                Ok(())
-            },
-        )?;
-    }
-
-    {
-        let s = shared.clone();
-        fs.private_live_only_fn(
-            "__start_write",
-            &["task_id", "path", "contents"],
-            move |_, (task_id, path, contents): (u64, String, mlua::LuaString)| -> LuaResult<()> {
-                let path = s.resolve_project_path(path);
-                let bytes = contents.as_bytes().to_vec();
-                s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match std::fs::write(&path, &bytes) {
-                        Ok(()) => {
-                            let mtime_ms =
-                                crate::fs::file_mtime_ms(&path.to_string_lossy()).unwrap_or(0);
-                            serde_json::json!({ "ok": true, "mtime_ms": mtime_ms })
                         }
                         Err(err) => serde_json::json!({ "err": err.to_string() }),
                     }
@@ -523,86 +305,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             "old_content": outcome.old_content,
                             "new_content": outcome.new_content,
                         }),
-                        Err(err) => serde_json::json!({ "err": err }),
-                    }
-                });
-                Ok(())
-            },
-        )?;
-    }
-
-    {
-        let s = shared.clone();
-        fs.private_live_only_fn(
-            "__start_mkdir_all",
-            &["task_id", "path"],
-            move |_, (task_id, path): (u64, String)| -> LuaResult<()> {
-                let path = s.resolve_project_path(path);
-                s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match std::fs::create_dir_all(&path) {
-                        Ok(()) => serde_json::json!({ "ok": true }),
-                        Err(err) => serde_json::json!({ "err": err.to_string() }),
-                    }
-                });
-                Ok(())
-            },
-        )?;
-    }
-
-    {
-        let s = shared.clone();
-        fs.private_fn(
-            "__start_glob",
-            &["task_id", "pattern", "path", "opts"],
-            move |_,
-                  (task_id, pattern, path, opts): (u64, String, String, Option<mlua::Table>)|
-                  -> LuaResult<()> {
-                let max = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<u64>>("max").ok().flatten())
-                    .map(|n| n as usize)
-                    .unwrap_or(200);
-                let max_scanned = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<u64>>("max_scanned").ok().flatten())
-                    .map(|n| n as usize)
-                    .unwrap_or(100_000);
-                let timeout = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<u64>>("timeout_ms").ok().flatten())
-                    .map(std::time::Duration::from_millis)
-                    .unwrap_or_else(|| std::time::Duration::from_secs(30));
-                let path = s.resolve_project_path(path);
-                // Inside a tool call, skip the files the call may not read.
-                let readable = super::sandbox::current_call(&s)?;
-                s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match crate::fs::glob_with_limits(
-                        &pattern,
-                        &path.to_string_lossy(),
-                        max,
-                        Some(max_scanned),
-                        Some(timeout),
-                    ) {
-                        Ok(mut search) => {
-                            search.matches.sort_by_key(|m| std::cmp::Reverse(m.mtime));
-                            let paths: Vec<String> = search
-                                .matches
-                                .into_iter()
-                                .map(|m| m.path)
-                                .filter(|found| {
-                                    readable.as_ref().is_none_or(|(rules, access)| {
-                                        rules.may_read(&path.join(found), *access)
-                                    })
-                                })
-                                .collect();
-                            serde_json::json!({
-                                "paths": paths,
-                                "scanned": search.scanned,
-                                "truncated": search.match_limit_hit,
-                                "scan_limit_hit": search.scan_limit_hit,
-                                "timed_out": search.timed_out,
-                            })
-                        }
                         Err(err) => serde_json::json!({ "err": err }),
                     }
                 });
@@ -714,6 +416,255 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     Ok(())
 }
 
+/// One `smelt.fs` operation, parsed on the Lua thread and run either inline or
+/// on the blocking pool. Queries only look; effects change the filesystem and
+/// are unavailable while a Lua candidate loads.
+enum FsOp {
+    Read {
+        path: PathBuf,
+        max_bytes: Option<usize>,
+    },
+    Stat {
+        path: PathBuf,
+    },
+    ReadDir {
+        path: PathBuf,
+    },
+    Glob {
+        pattern: String,
+        path: PathBuf,
+        max: usize,
+        max_scanned: usize,
+        timeout: std::time::Duration,
+        readable: Option<(PathRules, Access)>,
+    },
+    Write {
+        path: PathBuf,
+        contents: Vec<u8>,
+    },
+    Mkdir {
+        path: PathBuf,
+    },
+    Remove {
+        path: PathBuf,
+        recursive: bool,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+    },
+}
+
+impl FsOp {
+    fn parse(
+        lua: &Lua,
+        shared: &LuaShared,
+        op: &str,
+        args: &mlua::Table,
+        effect: bool,
+    ) -> LuaResult<Self> {
+        if effect {
+            crate::lua::doc::require_live(lua, &format!("smelt.fs.{op}"))?;
+        }
+        let path = |key: &str| -> LuaResult<PathBuf> {
+            Ok(shared.resolve_project_path(args.get::<String>(key)?))
+        };
+        let opts = |keys: &[&str]| -> LuaResult<Option<mlua::Table>> {
+            let opts: Option<mlua::Table> = args.get("opts")?;
+            if let Some(opts) = &opts {
+                validate_keys(opts, keys, &format!("smelt.fs.{op}"))?;
+            }
+            Ok(opts)
+        };
+        let parsed = match op {
+            "read" => {
+                let opts = opts(&["max_bytes"])?;
+                FsOp::Read {
+                    path: path("path")?,
+                    max_bytes: opts.map(|o| o.get("max_bytes")).transpose()?.flatten(),
+                }
+            }
+            "stat" => FsOp::Stat {
+                path: path("path")?,
+            },
+            "read_dir" => FsOp::ReadDir {
+                path: path("path")?,
+            },
+            "glob" => {
+                let opts = opts(&["max", "max_scanned", "timeout_ms"])?;
+                let get = |key: &str| -> LuaResult<Option<u64>> {
+                    Ok(opts.as_ref().map(|o| o.get(key)).transpose()?.flatten())
+                };
+                FsOp::Glob {
+                    pattern: args.get("pattern")?,
+                    path: shared.resolve_project_path(
+                        args.get::<Option<String>>("path")?.unwrap_or_default(),
+                    ),
+                    max: get("max")?.map_or(200, |n| n as usize),
+                    max_scanned: get("max_scanned")?.map_or(100_000, |n| n as usize),
+                    timeout: std::time::Duration::from_millis(get("timeout_ms")?.unwrap_or(30_000)),
+                    // Inside a tool call, skip the files the call may not read.
+                    readable: super::sandbox::current_call(shared)?,
+                }
+            }
+            "write" => FsOp::Write {
+                path: path("path")?,
+                contents: args.get::<mlua::LuaString>("contents")?.as_bytes().to_vec(),
+            },
+            "mkdir" => FsOp::Mkdir {
+                path: path("path")?,
+            },
+            "remove" => {
+                let opts = opts(&["recursive"])?;
+                FsOp::Remove {
+                    path: path("path")?,
+                    recursive: opts
+                        .map(|o| o.get::<Option<bool>>("recursive"))
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or(false),
+                }
+            }
+            "rename" => FsOp::Rename {
+                from: path("from")?,
+                to: path("to")?,
+            },
+            "copy" => FsOp::Copy {
+                from: path("from")?,
+                to: path("to")?,
+            },
+            _ => {
+                return Err(LuaError::external(format!(
+                    "smelt.fs: unknown operation {op:?}"
+                )))
+            }
+        };
+        if parsed.is_effect() != effect {
+            return Err(LuaError::external(format!(
+                "smelt.fs: misrouted operation {op:?}"
+            )));
+        }
+        Ok(parsed)
+    }
+
+    fn is_effect(&self) -> bool {
+        matches!(
+            self,
+            FsOp::Write { .. }
+                | FsOp::Mkdir { .. }
+                | FsOp::Remove { .. }
+                | FsOp::Rename { .. }
+                | FsOp::Copy { .. }
+        )
+    }
+
+    /// Run the operation as `{ value }` on success or `{ err }` on failure.
+    fn run_payload(self) -> serde_json::Value {
+        match self.run() {
+            Ok(value) => serde_json::json!({ "value": value }),
+            Err(err) => serde_json::json!({ "err": err }),
+        }
+    }
+
+    fn run(self) -> Result<serde_json::Value, String> {
+        let io = |err: std::io::Error| err.to_string();
+        Ok(match self {
+            FsOp::Read { path, max_bytes } => match max_bytes {
+                Some(max_bytes) => {
+                    crate::fs::read_to_string_limited(path, max_bytes).map_err(io)?
+                }
+                None => std::fs::read_to_string(path).map_err(io)?,
+            }
+            .into(),
+            FsOp::Stat { path } => {
+                let meta = std::fs::metadata(&path).map_err(io)?;
+                let kind = if meta.is_file() {
+                    "file"
+                } else if meta.is_dir() {
+                    "dir"
+                } else {
+                    "other"
+                };
+                let mtime_ms = meta.modified().map(crate::fs::system_time_ms).map_err(io)?;
+                serde_json::json!({ "kind": kind, "size": meta.len(), "mtime_ms": mtime_ms })
+            }
+            FsOp::ReadDir { path } => {
+                let mut entries = Vec::new();
+                for entry in std::fs::read_dir(path).map_err(io)? {
+                    entries.push(entry.map_err(io)?.path().to_string_lossy().into_owned());
+                }
+                entries.into()
+            }
+            FsOp::Glob {
+                pattern,
+                path,
+                max,
+                max_scanned,
+                timeout,
+                readable,
+            } => {
+                let mut search = crate::fs::glob_with_limits(
+                    &pattern,
+                    &path.to_string_lossy(),
+                    max,
+                    Some(max_scanned),
+                    Some(timeout),
+                )?;
+                search.matches.sort_by_key(|m| std::cmp::Reverse(m.mtime));
+                let paths: Vec<String> = search
+                    .matches
+                    .into_iter()
+                    .map(|m| m.path)
+                    .filter(|found| {
+                        readable.as_ref().is_none_or(|(rules, access)| {
+                            rules.may_read(&path.join(found), *access)
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "paths": paths,
+                    "scanned": search.scanned,
+                    "truncated": search.match_limit_hit,
+                    "scan_limit_hit": search.scan_limit_hit,
+                    "timed_out": search.timed_out,
+                })
+            }
+            FsOp::Write { path, contents } => {
+                std::fs::write(path, contents).map_err(io)?;
+                true.into()
+            }
+            FsOp::Mkdir { path } => {
+                std::fs::create_dir_all(path).map_err(io)?;
+                true.into()
+            }
+            FsOp::Remove { path, recursive } => {
+                let meta = std::fs::symlink_metadata(&path).map_err(io)?;
+                if !meta.is_dir() {
+                    std::fs::remove_file(path)
+                } else if recursive {
+                    std::fs::remove_dir_all(path)
+                } else {
+                    std::fs::remove_dir(path)
+                }
+                .map_err(io)?;
+                true.into()
+            }
+            FsOp::Rename { from, to } => {
+                std::fs::rename(from, to).map_err(io)?;
+                true.into()
+            }
+            FsOp::Copy { from, to } => {
+                std::fs::copy(from, to).map_err(io)?;
+                true.into()
+            }
+        })
+    }
+}
+
 fn classify_file_sample(sample: &[u8], has_more: bool) -> &'static str {
     if sample.starts_with(b"%PDF-") {
         "pdf"
@@ -822,13 +773,6 @@ fn complete_path_to_lua(lua: &Lua, rows: Vec<PathCompletionRow>) -> LuaResult<ml
     }
     table.set("items", items)?;
     Ok(table)
-}
-
-fn paths_to_strings(paths: Vec<PathBuf>) -> Vec<String> {
-    paths
-        .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
 }
 
 #[cfg(test)]

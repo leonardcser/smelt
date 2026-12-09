@@ -1195,18 +1195,7 @@ async fn custom_command_shell_output_is_marked_as_smelt_context() {
     )));
     app.type_text("/probe");
     app.press(KeyCode::Enter);
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-        app.feed_one(SourceEvent::LuaWakeup);
-        if app
-            .actions()
-            .iter()
-            .any(|action| matches!(action, Action::EngineSend(cmd) if matches!(cmd.as_ref(), protocol::UiCommand::StartTurn(_))))
-        {
-            break;
-        }
-    }
-
+    app.drive_lua_tasks();
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
     let payload = app

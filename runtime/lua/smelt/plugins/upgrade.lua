@@ -31,7 +31,7 @@
 local RELEASES_URL = "https://api.github.com/repos/leonardcser/smelt/releases?per_page=20"
 local CHECK_EVERY_MS = 3600 * 1000
 local RETRY_MS = 300 * 1000
-local REQUEST_TIMEOUT_SECS = 60
+local REQUEST_TIMEOUT_MS = 60000
 -- How long without input counts as away while the terminal keeps focus.
 local RESTART_AWAY_MS = 10 * 60 * 1000
 local RESTART_POLL_MS = 15 * 1000
@@ -90,7 +90,7 @@ local function run_cli(args)
   local argv = { "upgrade" }
   for _, arg in ipairs(args) do argv[#argv + 1] = arg end
   for _, arg in ipairs({ "--json", "--channel", channel() }) do argv[#argv + 1] = arg end
-  local result, err = smelt.process.run(session.exe, argv, { timeout_secs = REQUEST_TIMEOUT_SECS })
+  local result, err = smelt.process.run(session.exe, argv, { timeout_ms = REQUEST_TIMEOUT_MS })
   if not result then return nil, err or "failed to run smelt upgrade" end
   if result.timed_out then return nil, "smelt upgrade timed out" end
   if result.exit_code ~= 0 then
@@ -413,7 +413,7 @@ end
 -- report no status, so the startup read is skipped.
 local function upgrade_recorded()
   local dir = session.exe and session.exe:match("^(.*)[/\\]")
-  return dir ~= nil and smelt.fs.exists(dir .. "/.smelt-upgrade.lock")
+  return dir ~= nil and smelt.fs.stat(dir .. "/.smelt-upgrade.lock") ~= nil
 end
 
 -- ── restart into an installed upgrade ─────────────────────────────────
@@ -443,7 +443,7 @@ local function restart()
   restarting = true
   local result, err = smelt.process.run(session.exe,
     { "config", "check", "--config", smelt.path.init_lua() },
-    { timeout_secs = REQUEST_TIMEOUT_SECS })
+    { timeout_ms = REQUEST_TIMEOUT_MS })
   restarting = false
   if not result then return nil, err or "failed to run smelt" end
   if result.timed_out then return nil, "checking the config timed out" end
@@ -548,7 +548,7 @@ local function fetch_release_notes()
       ["Accept"] = "application/vnd.github+json",
       ["User-Agent"] = "smelt/" .. smelt.build.version,
     },
-    timeout_secs = 15,
+    timeout_ms = 15000,
   })
   if not response then return nil, err end
   if response.status ~= 200 then return nil, "github returned HTTP " .. tostring(response.status) end

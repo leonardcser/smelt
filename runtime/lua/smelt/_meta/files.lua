@@ -18,17 +18,8 @@ files.accept = nil
 ---@type fun(query: string, opts: table?): smelt.files.Grep?, string?
 files.grep = nil
 
---- Trigger an asynchronous full rescan for the current workspace or `opts.cwd`. Returns `(true, nil)` or `(false, err)`.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(opts: table?): boolean, string?
-files.rescan = nil
-
 --- Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. Items are `{ label, path, insert_text, kind, score }`. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).
 ---@type fun(query: string, opts: table?): table
 files.search = nil
-
---- Return indexing status for the current workspace or `opts.cwd`: `{ root, initialized, files, scanned, scanning, watcher_ready, warmup_complete }`.
----@type fun(opts: table?): table
-files.status = nil
 
 return files

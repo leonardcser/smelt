@@ -1,4 +1,4 @@
--- Yielding wrappers over host services: session, notebook, fs, image,
+-- Yielding wrappers over host services: session, notebook, image,
 -- process, git, http, auth and grep. Each yields the calling task until the
 -- host resolves the request.
 
@@ -139,52 +139,6 @@ if smelt.worktree then
   end
 end
 
--- Read `path` off the main thread. Must be called from inside
--- `smelt.spawn(fn)` or a `tool.execute` (anything that runs on the Lua
--- task runtime). Returns `(content, nil)` on success or `(nil, err)` on
--- failure - same convention as `smelt.fs.read`. Third return value is the
--- file mtime in milliseconds when available.
----@type fun(path: string): string?, string?, integer?
-function smelt.fs.read_async(path)
-  local result = smelt.task.external(function(id) internal.fs.__start_read(id, path) end)
-  if result.content ~= nil then return result.content, nil, result.mtime_ms end
-  return nil, result.err, nil
-end
-
--- Return `{ is_file, len, mtime_ms }` for `path` off the main thread, or `(nil, err)`.
----@type fun(path: string): table?, string?
-function smelt.fs.file_info_async(path)
-  return external_or_err(function(id) internal.fs.__start_file_info(id, path) end)
-end
-
--- Write `contents` to `path` off the main thread. Same yielding rules as
--- `smelt.fs.read_async`. Returns `(true, nil, mtime_ms)` on success or
--- `(false, err, nil)` on failure - mirrors `smelt.fs.write`.
----@type fun(path: string, contents: string): boolean, string?, integer?
-function smelt.fs.write_async(path, contents)
-  local result = smelt.task.external(function(id) internal.fs.__start_write(id, path, contents) end)
-  if result.ok then return true, nil, result.mtime_ms end
-  return false, result.err, nil
-end
-
--- Create `path` and parents off the main thread. Same return shape as
--- `smelt.fs.mkdir_all`.
----@type fun(path: string): boolean, string?
-function smelt.fs.mkdir_all_async(path)
-  local result = smelt.task.external(function(id) internal.fs.__start_mkdir_all(id, path) end)
-  if result.ok then return true, nil end
-  return false, result.err
-end
-
--- Find paths matching `pattern` under `path` off the main thread. `opts`
--- accepts `max`, `max_scanned`, and `timeout_ms`. Returns a table with
--- `{ paths, scanned, truncated, timed_out }` or `(nil, err)`. Inside a tool
--- call, `paths` leaves out the files the call may not read.
----@type fun(pattern: string, path: string?, opts: table?): table?, string?
-function smelt.fs.glob_async(pattern, path, opts)
-  return external_or_err(function(id) internal.fs.__start_glob(id, pattern, path or "", opts or {}) end)
-end
-
 -- Read and base64-encode a file as a `data:` URL off the main thread. Without
 -- `mime`, the MIME type is sniffed from the image bytes, falling back to the
 -- file extension. Returns `(url, nil)` or `(nil, err)`.
@@ -209,32 +163,27 @@ function smelt.image.display_snapshot_async(path)
   return nil, result.err
 end
 
-if smelt.notebook then
-  -- Render the Jupyter notebook at `path` off the main thread as cell-by-cell
-  -- text starting at `offset` for at most `limit` cells, matching the output
-  -- of the built-in `read_file` tool. Returns `(text, nil, raw_json, mtime_ms)`
-  -- on success or `(nil, err)` on failure.
-  ---@type fun(path: string, offset: integer, limit: integer): string?, string?, string?, integer?
-  function smelt.notebook.read_async(path, offset, limit)
-    local result = smelt.task.external(function(id)
-      internal.notebook.__start_read(id, path, offset, limit)
-    end)
-    if result.content ~= nil then return result.content, nil, result.raw, result.mtime_ms end
-    return nil, result.err, nil, nil
-  end
+-- Render the Jupyter notebook at `path` off the main thread as cell-by-cell
+-- text starting at `offset` for at most `limit` cells, matching the output of
+-- the `read_file` tool. Returns `text, nil, raw_json, mtime_ms` or `nil, err`.
+function internal.notebook.read(path, offset, limit)
+  local result = smelt.task.external(function(id)
+    internal.notebook.__start_read(id, path, offset, limit)
+  end)
+  if result.content ~= nil then return result.content, nil, result.raw, result.mtime_ms end
+  return nil, result.err
+end
 
-  -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
-  -- the main thread and persist the new file under the per-path advisory lock.
-  -- Returns `({ message, metadata }, nil)` on success or `(nil, err)`.
-  -- `expected_mtime_ms` rejects writes if the notebook changed after preparation.
-  ---@type fun(args: table, expected_mtime_ms?: integer): table?, string?
-  function smelt.notebook.apply_edit_async(args, expected_mtime_ms)
-    local result = smelt.task.external(function(id)
-      internal.notebook.__start_apply_edit(id, args or {}, expected_mtime_ms)
-    end)
-    if result.err ~= nil then return nil, result.err end
-    return { message = result.message, metadata = result.metadata }, nil
-  end
+-- Apply a notebook edit (cell insert/replace/delete) described by `args` off
+-- the main thread and persist the new file under the per-path advisory lock.
+-- Returns `{ message, metadata }` or `nil, err`. `expected_mtime_ms` rejects
+-- the write if the notebook changed after preparation.
+function internal.notebook.apply_edit(args, expected_mtime_ms)
+  local result = smelt.task.external(function(id)
+    internal.notebook.__start_apply_edit(id, args or {}, expected_mtime_ms)
+  end)
+  if result.err ~= nil then return nil, result.err end
+  return { message = result.message, metadata = result.metadata }, nil
 end
 
 -- Spawn `command` as a contained background shell job. Yields while smelt
@@ -256,7 +205,7 @@ end
 -- Run `cmd` with `args` off the main thread. Yields the calling
 -- coroutine until the child exits; must be called from inside
 -- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `cwd`, `env`,
--- `timeout_secs`, `stdin`, `max_output_bytes` (default 100 KB, maximum
+-- `timeout_ms`, `stdin`, `max_output_bytes` (default 100 KB, maximum
 -- 32 MB) and `sandbox`. Inside a tool call the child runs in the call's
 -- sandbox (see `smelt.sandbox`); `sandbox = false` runs it unconfined.
 -- Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
@@ -268,25 +217,6 @@ end
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 function smelt.process.run(cmd, args, opts)
   return external_or_err(function(id) internal.process.__start_run(id, cmd, args, opts) end)
-end
-
--- Run `cmd` like `smelt.process.run` and return its stdout without trailing
--- newlines, the way shell command substitution does. Returns `(nil, err)`
--- when the command cannot start, times out or exits with a non-zero status;
--- `err` names the command and ends with its stderr. Accepts the same `opts`
--- and must run in the same contexts as `smelt.process.run`.
----@type fun(cmd: string, args: string[]?, opts: table?): string?, string?
-function smelt.process.capture(cmd, args, opts)
-  local result, err = smelt.process.run(cmd, args, opts)
-  if not result then return nil, cmd .. ": " .. err end
-  if result.timed_out then return nil, cmd .. " timed out" end
-  if result.exit_code ~= 0 then
-    local message = cmd .. " exited with status " .. result.exit_code
-    local stderr = result.stderr:gsub("%s+$", "")
-    if stderr ~= "" then message = message .. ": " .. stderr end
-    return nil, message
-  end
-  return (result.stdout:gsub("[\r\n]+$", "")), nil
 end
 
 --- Load separate unstaged (index to worktree) and staged (HEAD to index) changes
@@ -335,66 +265,54 @@ function smelt.git.history(opts)
   return job:take()
 end
 
--- Start a file change job and wait for its outcome.
-local function change(name, diff, file, action, last)
+-- Apply `action` to the files or rows `sel` picks from `diff`, off the UI
+-- thread, and return its outcome.
+local function change(name, diff, sel, action)
   require_yieldable(name)
+  if type(sel) ~= "table" or (sel.files == nil) == (sel.rows == nil) then
+    error(name .. ": sel must be { files = { first, last? } } or { rows = { first, last? } }", 3)
+  end
+  local range = sel.files or sel.rows
+  local first, last = range[1], range[2] or range[1]
   local job
-  smelt.task.external(function(id) job = internal.git.__start_change(id, diff, file, action, last) end)
+  smelt.task.external(function(id)
+    if sel.files then
+      job = internal.git.__start_change(id, diff, first, action, last)
+    else
+      job = internal.git.__start_hunk_change(id, diff, first, last, action)
+    end
+  end)
   return job:take()
 end
 
---- Stage, unstage, or toggle files from a Git snapshot. File indices are
---- one-based. Optional last selects an inclusive range within one section.
---- Toggle stages unstaged entries and unstages staged entries in one operation.
---- Updates the real index, never worktree contents, off the UI thread. Yields
---- inside `smelt.spawn`. Returns `true`, or `nil, error` when the change did
---- not report success; a cancellation or timeout may need a refresh to verify
---- the repository state. Snapshots never change: load a fresh one with
+--- Stage, unstage, or toggle part of a Git snapshot. `sel` picks either
+--- files, `{ files = { first, last? } }`, or the hunks of document rows,
+--- `{ rows = { first, last? } }`; both are 1-based inclusive ranges within
+--- one section. Toggle stages unstaged entries and unstages staged entries.
+--- A row in a hunk, a change with the context the document first shows
+--- around it, selects the hunk, even after folds are expanded; a file header
+--- row selects the whole file; other unchanged rows select nothing. Modified
+--- text files change in one `git apply`, which fails without changes when
+--- the index moved on; new, deleted, renamed, binary and unmerged files
+--- change only as a whole. Updates the real index, never worktree contents,
+--- off the UI thread. Yields inside `smelt.spawn`. Returns `true`, or
+--- `nil, error` when the change did not report success or `sel` selects no
+--- change; a cancellation or timeout may need a refresh to verify the
+--- repository state. Snapshots never change: load a fresh one with
 --- `smelt.git.diff` to show the result.
----@type fun(diff: smelt.diff.Diff, file: integer, action: "stage"|"unstage"|"toggle", last: integer?): true?, string?
-function smelt.git.index(diff, file, action, last)
-  return change("smelt.git.index", diff, file, action, last)
+---@type fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }, action: "stage"|"unstage"|"toggle"): true?, string?
+function smelt.git.index(diff, sel, action)
+  return change("smelt.git.index", diff, sel, action)
 end
 
---- Throw away unstaged changes to files of a Git snapshot: tracked files
---- return to their staged content and new files, untracked or added with
---- `git add -N`, are deleted. Staged
---- changes stay. File indices are one-based; optional last selects an
---- inclusive range, all in the unstaged section. Returns like
+--- Throw away the unstaged changes `sel` picks from a Git snapshot, chosen
+--- as `smelt.git.index` chooses them, all in the unstaged section: tracked
+--- files return to their staged content and new files, untracked or added
+--- with `git add -N`, are deleted. Staged changes stay. Returns like
 --- `smelt.git.index`.
----@type fun(diff: smelt.diff.Diff, file: integer, last: integer?): true?, string?
-function smelt.git.discard(diff, file, last)
-  return change("smelt.git.discard", diff, file, "discard", last)
-end
-
--- Start a hunk change job and wait for its outcome.
-local function change_hunks(name, diff, first, last, action)
-  require_yieldable(name)
-  local job
-  smelt.task.external(function(id) job = internal.git.__start_hunk_change(id, diff, first, last, action) end)
-  return job:take()
-end
-
---- Stage, unstage, or toggle the hunks that rows `first` to `last` of a Git
---- snapshot's document select, as fugitive does in a diff. Rows are 1-based
---- and inclusive. A row in a hunk, a change with the context the document
---- first shows around it, selects the hunk, even after folds are expanded; a
---- file header row selects the whole file; other unchanged rows select
---- nothing. Selected changes must belong to one section. Modified text files
---- change in one `git apply`, which fails without changes when the index
---- moved on. New, deleted, renamed, binary and unmerged files change only as
---- a whole. Returns like `smelt.git.index`; nil, error when the rows select
---- no change.
----@type fun(diff: smelt.diff.Diff, first: integer, last: integer, action: "stage"|"unstage"|"toggle"): true?, string?
-function smelt.git.index_hunks(diff, first, last, action)
-  return change_hunks("smelt.git.index_hunks", diff, first, last, action)
-end
-
---- Throw away the unstaged hunks that rows `first` to `last` select, chosen
---- as `smelt.git.index_hunks` chooses them. Returns like `smelt.git.discard`.
----@type fun(diff: smelt.diff.Diff, first: integer, last: integer): true?, string?
-function smelt.git.discard_hunks(diff, first, last)
-  return change_hunks("smelt.git.discard_hunks", diff, first, last, "discard")
+---@type fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }): true?, string?
+function smelt.git.discard(diff, sel)
+  return change("smelt.git.discard", diff, sel, "discard")
 end
 
 --- Line totals of commits against their first parent, keyed by full commit ID:
@@ -410,17 +328,17 @@ function smelt.git.stats(opts)
   return job:take()
 end
 
--- Stop the supervised shell job `id` and return its bounded output. Yields until
--- containment termination and removes the completed job. Returns `({ text },
--- nil)` on success or `(nil, err)` when the job does not exist or cannot stop.
----@type fun(id: string): { text: string }?, string?
-function smelt.process.stop(id)
+-- Stop the supervised shell job `id`, for the `stop_process` tool. Yields
+-- until containment termination and removes the completed job. Returns
+-- `{ text }` with its bounded output, or `nil, err` when the job does not
+-- exist or cannot stop.
+function internal.process.stop_and_wait(id)
   return external_or_err(function(task_id) internal.process.__start_stop(task_id, id) end)
 end
 
 -- Perform an HTTP GET against `url`. Yields the calling coroutine until the
 -- response lands; the runtime stays responsive throughout. `opts` accepts
--- `headers`, `timeout_secs`, `max_redirects`, `max_response_bytes`, and
+-- `headers`, `timeout_ms`, `max_redirects`, `max_response_bytes`, and
 -- `max_retries`. The total timeout includes retries. `truncated` reports that
 -- the body limit was reached. Non-UTF-8 response bytes are base64 encoded in
 -- `body` and reported by `body_encoding = "base64"`. Cancellation of the parent
@@ -476,16 +394,14 @@ end
 
 -- Run ripgrep with `pattern` over `path` off the main thread. Yields the
 -- calling coroutine until the child exits; must be called from inside
--- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts the same fields
--- as the underlying `smelt.grep` namespace (`mode`,
+-- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `mode`,
 -- `case_insensitive`, `multiline`, `line_numbers`, `before_context`,
 -- `after_context`, `context`, `glob`, `type`, `include_ignored`,
--- `timeout_secs`). Returns
+-- `timeout_ms`. Returns
 -- `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
 -- `(nil, err)` on spawn failure. Cancellation kills the child (SIGKILL)
 -- and `smelt.task.external` raises `{ kind = "cancelled" }`. Exit code 1 (no match)
 -- is not an error - inspect `exit_code` on the result.
----@type fun(pattern: string, path: string, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
-function smelt.grep.run(pattern, path, opts)
+function internal.grep.run(pattern, path, opts)
   return external_or_err(function(id) internal.grep.__start_run(id, pattern, path, opts) end)
 end

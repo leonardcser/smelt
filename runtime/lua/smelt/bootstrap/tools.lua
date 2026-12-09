@@ -25,7 +25,7 @@ function smelt.tools.path_summary(path, ctx, opts)
   if ctx == nil or ctx.final then
     shown = smelt.path.display(path)
   else
-    shown = smelt.path.display_streaming(path)
+    shown = internal.path.__display_streaming(path)
   end
   if shown == "" then return "" end
   return (opts.prefix or "") .. shown .. (opts.suffix or "")

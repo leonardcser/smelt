@@ -87,7 +87,7 @@ smelt.tools.register({
     if path == "" then
       return { content = "missing required parameter: file_path", is_error = true }
     end
-    if smelt.notebook.is_notebook_path(path) then
+    if __smelt_internal.notebook.is_notebook_path(path) then
       return {
         content = "cannot use write_file on a Jupyter notebook; use edit_notebook instead",
         is_error = true,
