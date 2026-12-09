@@ -186,6 +186,34 @@ struct Cache {
     window: Option<Window>,
     stacks: Vec<Vec<Scope>>,
     ids: HashMap<Vec<Scope>, usize>,
+    colors: StackColors,
+}
+
+/// The foreground of each cached stack, by id, in one syntax theme. Painting
+/// reads colours from here instead of resolving the stacks of every request.
+#[derive(Default)]
+struct StackColors {
+    theme: Option<&'static syntect::highlighting::Theme>,
+    by_id: Vec<Color>,
+}
+
+impl StackColors {
+    /// Covers every stack in `stacks` in the syntax theme of `theme`.
+    fn sync(&mut self, stacks: &[Vec<Scope>], theme: &crate::theme::Theme) -> &[Color] {
+        let syntax_theme = syntax_theme(theme);
+        if !self
+            .theme
+            .is_some_and(|current| std::ptr::eq(current, syntax_theme))
+        {
+            self.theme = Some(syntax_theme);
+            self.by_id.clear();
+        }
+        if self.by_id.len() < stacks.len() {
+            let missing = stack_colors(&stacks[self.by_id.len()..], theme);
+            self.by_id.extend(missing);
+        }
+        &self.by_id
+    }
 }
 
 /// Syntax colours for random line ranges of one source. Keep one per source
@@ -245,9 +273,27 @@ impl SourceHighlighter {
         range: Range<usize>,
         theme: &crate::theme::Theme,
     ) -> Vec<Vec<InlineSyntaxSpan>> {
-        self.scopes(source, range, &mut || false)
-            .unwrap_or_default()
-            .spans(theme)
+        let range = range.start.min(source.line_count())..range.end.min(source.line_count());
+        if range.is_empty() || self.syntax.is_plain() {
+            return self
+                .scopes(source, range, &mut || false)
+                .unwrap_or_default()
+                .spans(theme);
+        }
+        let mut cache = self.cache.borrow_mut();
+        self.parse(&mut cache, source, range.clone(), &mut || false);
+        let Cache {
+            window,
+            stacks,
+            colors,
+            ..
+        } = &mut *cache;
+        let window = window.as_ref().unwrap();
+        let colors = colors.sync(stacks, theme);
+        window.lines[range.start - window.start..range.end - window.start]
+            .iter()
+            .map(|runs| colored_spans(runs, colors))
+            .collect()
     }
 
     /// Scopes of each line in `range`, or `None` if `cancel` stopped the
@@ -322,12 +368,14 @@ impl SourceHighlighter {
             }
             cache.key = key;
         }
-        let start = sync_start(source, range.start);
-        let reusable = cache
-            .window
-            .as_ref()
-            .is_some_and(|window| window.start <= range.start && start <= window.end());
+        // A request that starts inside the window continues its parse. Only a
+        // request past its end needs the sync point, which costs a scan.
+        let reusable = cache.window.as_ref().is_some_and(|window| {
+            window.start <= range.start
+                && (range.start <= window.end() || sync_start(source, range.start) <= window.end())
+        });
         if !reusable {
+            let start = sync_start(source, range.start);
             cache.window = Some(Window::new(self.syntax, start));
         }
         let Cache {
@@ -337,10 +385,12 @@ impl SourceHighlighter {
             ..
         } = cache;
         let window = window.as_mut().unwrap();
+        let parsed_from = window.end();
         let mut text = String::new();
         while window.end() < range.end {
             let index = window.end();
             if index.is_multiple_of(CANCEL_CHECK_LINES) && cancel() {
+                record_parsed_lines(window.end() - parsed_from);
                 return false;
             }
             if index.is_multiple_of(CHECKPOINT_LINES) {
@@ -380,10 +430,17 @@ impl SourceHighlighter {
             });
             window.lines.push(runs);
         }
+        record_parsed_lines(window.end() - parsed_from);
         if window.lines.len() > MAX_WINDOW_LINES {
             window.trim_front(range.start.min(window.end() - MAX_WINDOW_LINES));
         }
         true
+    }
+}
+
+fn record_parsed_lines(lines: usize) {
+    if lines > 0 {
+        smelt_perf::perf::record_value("highlight:parsed_lines", lines as u64);
     }
 }
 
@@ -421,25 +478,71 @@ impl ScopedLines {
         let colors = stack_colors(&self.stacks, theme);
         self.lines
             .iter()
-            .map(|runs| {
-                let mut start = 0;
-                span_list(runs.iter().map(|&(end, id)| {
-                    let span = (start..end, colors[id]);
-                    start = end;
-                    span
-                }))
-            })
+            .map(|runs| colored_spans(runs, &colors))
             .collect()
     }
 }
 
+/// The spans of one line's runs, with `colors` indexed by stack id.
+fn colored_spans(runs: &LineRuns, colors: &[Color]) -> Vec<InlineSyntaxSpan> {
+    let mut start = 0;
+    span_list(runs.iter().map(|&(end, id)| {
+        let span = (start..end, colors[id]);
+        start = end;
+        span
+    }))
+}
+
+/// Foregrounds of one syntax theme, resolved once per scope stack. Building
+/// a syntect highlighter and matching a stack against every theme rule costs
+/// far more than tokenizing the line, and sources repeat a few hundred stacks.
+struct Palette {
+    theme: &'static syntect::highlighting::Theme,
+    highlighter: Highlighter<'static>,
+    colors: HashMap<Vec<Scope>, Color>,
+}
+
+impl Palette {
+    /// Distinct stacks kept before starting over; far above what real sources
+    /// produce, so it only bounds adversarial input.
+    const MAX_STACKS: usize = 1 << 14;
+
+    fn new(theme: &'static syntect::highlighting::Theme) -> Self {
+        Self {
+            theme,
+            highlighter: Highlighter::new(theme),
+            colors: HashMap::new(),
+        }
+    }
+
+    fn color(&mut self, stack: &[Scope]) -> Color {
+        if let Some(color) = self.colors.get(stack) {
+            return *color;
+        }
+        if self.colors.len() >= Self::MAX_STACKS {
+            self.colors.clear();
+        }
+        let color = syntax_color(self.highlighter.style_for_stack(stack).foreground);
+        self.colors.insert(stack.to_vec(), color);
+        color
+    }
+}
+
+thread_local! {
+    /// The palette of the syntax theme this thread last painted with.
+    static PALETTE: RefCell<Option<Palette>> = const { RefCell::new(None) };
+}
+
 /// The foreground of each scope stack in the active syntax theme.
 pub(crate) fn stack_colors(stacks: &[Vec<Scope>], theme: &crate::theme::Theme) -> Vec<Color> {
-    let highlighter = Highlighter::new(syntax_theme(theme));
-    stacks
-        .iter()
-        .map(|stack| syntax_color(highlighter.style_for_stack(stack).foreground))
-        .collect()
+    let syntax_theme = syntax_theme(theme);
+    PALETTE.with_borrow_mut(|palette| {
+        let palette = match palette {
+            Some(palette) if std::ptr::eq(palette.theme, syntax_theme) => palette,
+            _ => palette.insert(Palette::new(syntax_theme)),
+        };
+        stacks.iter().map(|stack| palette.color(stack)).collect()
+    })
 }
 
 /// A syntax theme colour as a terminal colour. Themes made for terminals
