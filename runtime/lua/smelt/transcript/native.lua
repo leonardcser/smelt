@@ -171,7 +171,7 @@ local function agent_body(block, ctx)
   elseif has_output(output) then
     local report = not output.is_error and output.content_fields and output.content_fields.report
     if report then
-      rest = layout.content(report.content_id, { format = "markdown" })
+      rest = layout.content(report.content_id, { format = "markdown", dim = true })
     else
       rest = defaults.render_tool_output_tail(output, ctx)
     end
@@ -201,7 +201,7 @@ end
 
 local function message_body(block, ctx)
   local message = text(block.args, "message")
-  return body_with_error(block, ctx, message and layout.markdown(message, {}) or nil)
+  return body_with_error(block, ctx, message and layout.markdown(message, { dim = true }) or nil)
 end
 
 -- ── task list ───────────────────────────────────────────────────────
@@ -552,7 +552,7 @@ end
 local function send_to_project_body(block, ctx)
   local proposal = (block.args or {}).proposal
   local message = type(proposal) == "table" and text(proposal, "summary")
-  return body_with_error(block, ctx, message and layout.markdown(message, {}) or nil)
+  return body_with_error(block, ctx, message and layout.markdown(message, { dim = true }) or nil)
 end
 
 local function power_shell_summary(args)
