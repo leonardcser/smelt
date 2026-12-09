@@ -1,7 +1,5 @@
 //! `flowchart` and `graph` diagrams.
 
-use std::collections::HashMap;
-
 use crate::canvas::Stroke;
 use crate::graph::{Dir, Edge, Graph, Marker, Shape};
 use crate::text::label_lines;
@@ -25,8 +23,8 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
     };
     let mut g = Graph::new(dir);
     g.title = doc.title.clone();
-    let mut subgraphs: HashMap<String, Vec<String>> = HashMap::new();
-    let mut depth = 0usize;
+    // Open subgraphs with the nodes mentioned directly inside each.
+    let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
     for line in &doc.lines {
         for stmt in split_top(line, ';') {
             let stmt = stmt.trim();
@@ -35,12 +33,13 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
             }
             if let Some(rest) = keyword(stmt, "subgraph") {
                 let (id, title) = subgraph_header(rest);
-                subgraphs.insert(id, title);
-                depth += 1;
+                let parent = open.last().map(|&(c, _)| c);
+                open.push((g.add_cluster(&id, Some(title), parent)?, Vec::new()));
                 continue;
             }
             if stmt == "end" {
-                depth = depth.checked_sub(1).ok_or_else(|| syntax(stmt))?;
+                let (c, mentioned) = open.pop().ok_or_else(|| syntax(stmt))?;
+                claim(&mut g, c, &mentioned);
                 continue;
             }
             if IGNORED.iter().any(|k| keyword(stmt, k).is_some()) || stmt.starts_with("accDescr") {
@@ -50,15 +49,22 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
             if parser.chain().is_err() {
                 return Err(parser.fatal.take().unwrap_or_else(|| syntax(stmt)));
             }
+            if let Some((_, mentioned)) = open.last_mut() {
+                mentioned.extend(parser.mentioned);
+            }
         }
     }
-    for node in &mut g.nodes {
-        let untouched = node.sections[0].lines == label_lines(&node.id);
-        if let Some(title) = subgraphs.get(&node.id).filter(|_| untouched) {
-            node.set_label(title.clone());
-        }
+    while let Some((c, mentioned)) = open.pop() {
+        claim(&mut g, c, &mentioned);
     }
     Ok(g)
+}
+
+/// Puts the mentioned nodes that no inner subgraph took into cluster `c`.
+fn claim(g: &mut Graph, c: usize, mentioned: &[usize]) {
+    for &n in mentioned {
+        g.nodes[n].cluster.get_or_insert(c);
+    }
 }
 
 fn subgraph_header(rest: &str) -> (String, Vec<String>) {
@@ -83,6 +89,8 @@ struct Parser<'a, 'g> {
     s: &'a str,
     i: usize,
     g: &'g mut Graph,
+    /// Nodes the statement refers to.
+    mentioned: Vec<usize>,
     /// Error that must not be reported as a syntax error.
     fatal: Option<Error>,
 }
@@ -95,6 +103,7 @@ impl<'a, 'g> Parser<'a, 'g> {
             s,
             i: 0,
             g,
+            mentioned: Vec::new(),
             fatal: None,
         }
     }
@@ -197,6 +206,7 @@ impl<'a, 'g> Parser<'a, 'g> {
             return Err(());
         }
         let idx = self.g.node(id).map_err(|e| self.fatal = Some(e))?;
+        self.mentioned.push(idx);
         if let Some((shape, label)) = self.shape(id)? {
             let node = &mut self.g.nodes[idx];
             node.shape = shape;
@@ -499,11 +509,36 @@ mod tests {
                 "B Circle [\"Ring\"]",
                 "C Diamond [\"Ok?\"]",
                 "D Cylinder [\"DB\"]",
-                "S Rect [\"Storage\"]",
+                "S Rect [\"S\"]",
                 "E Slanted(['╲', '┐', '╱', '┘']) [\"Flag\"]",
             ]
         );
+        assert_eq!(g.clusters[0].title, Some(vec!["Storage".to_string()]));
+        assert_eq!(g.nodes[3].cluster, Some(0));
         assert_eq!(g.edges.len(), 4);
+    }
+
+    #[test]
+    fn inner_subgraph_claims_shared_nodes() {
+        let g = graph(
+            "flowchart TD\nsubgraph Outer\nA --> B\nsubgraph Inner\nB --> C\nend\nend\nsubgraph Empty\nend\nC --> Empty",
+        );
+        let ids = |c: Option<usize>| c.map(|c| g.clusters[c].id.as_str());
+        let placed: Vec<_> = g
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), ids(n.cluster)))
+            .collect();
+        assert_eq!(
+            placed,
+            vec![
+                ("A", Some("Outer")),
+                ("B", Some("Inner")),
+                ("C", Some("Inner")),
+                ("Empty", None),
+            ]
+        );
+        assert_eq!(g.clusters[1].parent, Some(0));
     }
 
     #[test]

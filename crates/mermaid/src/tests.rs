@@ -45,6 +45,38 @@ const FLOW_FANOUT: &str = "flowchart TD
   X[Lonely]
   F -- loop back --> F";
 
+const FLOW_SUBGRAPHS: &str = "flowchart TD
+  User((User)) --> UI
+  subgraph Frontend
+    UI[Web UI] --> Store[State store]
+  end
+  subgraph Backend[Backend services]
+    API[API server] --> DB[(Postgres)]
+    API --> Cache[(Redis)]
+    subgraph Workers
+      Queue --> Job[Job runner]
+    end
+    API --> Queue
+  end
+  Store --> API
+  Job --> DB
+  Backend --> Audit[Audit log]";
+
+const FLOW_SUBGRAPHS_LR: &str = "flowchart LR
+  subgraph Client
+    CLI[smelt CLI] --> TUI
+  end
+  subgraph Engine
+    Agent --> Tools
+    Agent --> LLM[Provider API]
+  end
+  subgraph Storage
+    DB[(SQLite)]
+  end
+  TUI --> Agent
+  Tools --> DB
+  Agent --> DB";
+
 const SEQUENCE: &str = r#"sequenceDiagram
     autonumber
     actor Buyer
@@ -132,6 +164,38 @@ const PIE: &str = "pie showData title Pets adopted
     \"Cats\" : 85.5
     \"Rats\" : 15";
 
+const GIT: &str = r#"gitGraph
+  commit id: "init"
+  branch develop
+  checkout develop
+  commit id: "dev work"
+  branch "feature/login" order: 3
+  commit id: "login form" tag: "wip"
+  checkout main
+  commit id: "hotfix" type: HIGHLIGHT
+  checkout develop
+  merge feature/login
+  checkout main
+  merge develop tag: "v1.0"
+  cherry-pick id: "dev work"
+  commit msg: "Revert flag" type: REVERSE"#;
+
+const GANTT: &str = "gantt
+  title Release plan
+  dateFormat YYYY-MM-DD
+  excludes weekends
+  section Design
+    Research          :done, r1, 2024-01-01, 7d
+    Mockups           :active, m1, after r1, 10d
+  section Build
+    Backend API       :crit, b1, 2024-01-10, 3w
+    Frontend          :f1, after m1, 2w
+    Integration tests :after b1 f1, 5d
+  section Launch
+    Beta              :milestone, beta, 2024-02-20, 0d
+    Launch prep       :2024-02-19, until beta
+    Docs              :2d";
+
 const MINDMAP: &str = "mindmap
   root((Mermaid))
     Origins
@@ -148,11 +212,15 @@ const ALL: &[(&str, &str)] = &[
     ("flowchart_rl", FLOW_RL),
     ("flowchart_bt", FLOW_BT),
     ("flowchart_fanout", FLOW_FANOUT),
+    ("flowchart_subgraphs", FLOW_SUBGRAPHS),
+    ("flowchart_subgraphs_lr", FLOW_SUBGRAPHS_LR),
     ("sequence", SEQUENCE),
     ("state", STATE),
     ("class", CLASS),
     ("er", ER),
     ("pie", PIE),
+    ("git", GIT),
+    ("gantt", GANTT),
     ("mindmap", MINDMAP),
 ];
 
@@ -200,8 +268,8 @@ fn every_prefix_renders_or_fails_cleanly() {
 #[test]
 fn rejects_unknown_and_malformed_sources() {
     assert_eq!(
-        render("gantt\n  title Plan", 80),
-        Err(Error::Unsupported("gantt".into()))
+        render("quadrantChart\n  title Plan", 80),
+        Err(Error::Unsupported("quadrantChart".into()))
     );
     assert!(matches!(render("", 80), Err(Error::Syntax(_))));
     assert!(matches!(

@@ -170,6 +170,24 @@ pub(crate) fn wrap_lines(lines: &[String], max: usize) -> Vec<String> {
     lines.iter().flat_map(|l| wrap(l, max)).collect()
 }
 
+/// Shortens `s` to at most `max` cells, ending in `…` when cut.
+pub(crate) fn truncate(s: &str, max: usize) -> String {
+    if width(s) <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        if width(&out) + char_width(c) + 1 > max {
+            break;
+        }
+        out.push(c);
+    }
+    if max > 0 {
+        out.push('…');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

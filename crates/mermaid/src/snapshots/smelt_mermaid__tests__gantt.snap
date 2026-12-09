@@ -1,0 +1,20 @@
+---
+source: crates/mermaid/src/tests.rs
+expression: out
+---
+Release plan
+
+                    Jan 1   Jan 8   Jan 15  Jan 22  Jan 29  Feb 5   Feb 12  Feb 19
+Design
+  Research          ░░░░░░░░
+  Mockups                   ▓▓▓▓▓▓▓▓▓▓▓
+Build
+  ! Backend API               ████████████████████████
+  Frontend                             ████████████████
+  Integration tests                                    ██████
+Launch
+  Beta                                                                       ◆
+  Launch prep                                                               █
+  Docs                                                                       ███
+
+░ done   ▓ active   █ planned   ◆ milestone   ! critical

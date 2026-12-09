@@ -1,0 +1,14 @@
+---
+source: crates/mermaid/src/tests.rs
+expression: out
+---
+main  develop  feature/login
+
+●─────┐                       init
+│     ●────────┐              dev work
+│     │        ●              login form  [wip]
+■     │        │              hotfix
+│     ◉────────┘
+◉─────┘                       [v1.0]
+●                             cherry-pick dev work
+×                             Revert flag

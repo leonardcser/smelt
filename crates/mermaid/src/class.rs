@@ -21,7 +21,8 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
     g.title = doc.title.clone();
     let mut members: Vec<Members> = Vec::new();
     let mut body: Option<usize> = None;
-    let mut namespaces = 0usize;
+    // Open namespaces, innermost last.
+    let mut namespaces: Vec<usize> = Vec::new();
     for line in &doc.lines {
         let line = line.trim_end_matches(';').trim();
         if line.is_empty() {
@@ -36,7 +37,7 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
             continue;
         }
         if line == "}" {
-            namespaces = namespaces.checked_sub(1).ok_or_else(|| syntax(line))?;
+            namespaces.pop().ok_or_else(|| syntax(line))?;
             continue;
         }
         if let Some(d) = keyword(line, "direction") {
@@ -46,8 +47,10 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
         if IGNORED.iter().any(|k| keyword(line, k).is_some()) || line.starts_with("accDescr") {
             continue;
         }
-        if keyword(line, "namespace").is_some() {
-            namespaces += 1;
+        if let Some(rest) = keyword(line, "namespace") {
+            let name = rest.trim_end_matches('{').trim();
+            let parent = namespaces.last().copied();
+            namespaces.push(g.add_cluster(name, Some(label_lines(name)), parent)?);
             continue;
         }
         if let Some(rest) = keyword(line, "class") {
@@ -56,6 +59,9 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
                 None => (rest, false),
             };
             let i = class(&mut g, &mut members, decl)?;
+            if let Some(&c) = namespaces.last() {
+                g.nodes[i].cluster.get_or_insert(c);
+            }
             if open {
                 body = Some(i);
             }
@@ -85,7 +91,7 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
         }
         class(&mut g, &mut members, line)?;
     }
-    if body.is_some() || namespaces > 0 {
+    if body.is_some() || !namespaces.is_empty() {
         return Err(Error::Syntax("unclosed block".into()));
     }
     for (i, m) in members.into_iter().enumerate() {

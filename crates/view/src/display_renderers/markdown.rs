@@ -3843,7 +3843,7 @@ mod tests {
 
     #[test]
     fn markdown_mermaid_fence_keeps_source_when_unsupported() {
-        let md = "```mermaid\ngantt\n  title Plan\n```";
+        let md = "```mermaid\nquadrantChart\n  title Plan\n```";
         let block = render_test(80, |sink| {
             render_markdown_inner(sink, md, 80, "", false, None);
         });

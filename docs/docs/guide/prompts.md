@@ -102,10 +102,11 @@ copies its path, and copying an equation copies its LaTeX source. If graphics do
 not show, see
 [Troubleshooting](troubleshooting.md#images-or-math-show-as-blocks-or-text).
 
-A `mermaid` code block in an answer is drawn as a diagram: flowcharts, sequence,
-class, state and ER diagrams, pie charts and mind maps. Diagrams are text, so
-they work in any terminal. A diagram that is still streaming, too wide or of an
-unsupported type stays as source. Copying it copies its Mermaid source.
+A `mermaid` code block in an answer is drawn as a diagram: flowcharts with
+subgraphs, sequence, class, state, ER and git graph diagrams, gantt and pie
+charts, and mind maps. Diagrams are text, so they work in any terminal. A
+diagram that is still streaming, too wide or of an unsupported type stays as
+source. Copying it copies its Mermaid source.
 
 ## Run a shell command yourself
 

@@ -181,6 +181,15 @@ impl Canvas {
         self.put(r, b, glyphs.corners[3]);
     }
 
+    /// First column in `from..to` that starts `len` cells of plain
+    /// horizontal line on row `y`, with nothing crossing them.
+    pub(crate) fn plain_run(&self, y: usize, from: usize, to: usize, len: usize) -> Option<usize> {
+        let row = self.cells.get(y)?;
+        let plain =
+            |x: usize| matches!(row.get(x), Some(Cell::Line { mask, .. }) if *mask == LEFT | RIGHT);
+        (from..to.saturating_sub(len) + 1).find(|&x| (x..x + len).all(plain))
+    }
+
     pub(crate) fn clear_rect(&mut self, x: usize, y: usize, w: usize, h: usize) {
         for row in self.cells.iter_mut().skip(y).take(h) {
             for cell in row.iter_mut().skip(x).take(w) {

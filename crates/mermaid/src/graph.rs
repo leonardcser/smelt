@@ -14,6 +14,11 @@
 
 use std::collections::HashMap;
 
+mod cluster;
+
+pub(crate) use cluster::Cluster;
+use cluster::ClusterRows;
+
 use crate::canvas::{Canvas, Frame, Stroke, DOWN, LEFT, RIGHT, ROUNDED, SQUARE, UP};
 use crate::text::{self, width};
 use crate::Error;
@@ -107,6 +112,8 @@ pub(crate) struct Node {
     pub id: String,
     pub shape: Shape,
     pub sections: Vec<Section>,
+    /// Innermost cluster that contains the node.
+    pub cluster: Option<usize>,
 }
 
 impl Node {
@@ -176,11 +183,13 @@ impl Edge {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Graph {
     pub dir: Dir,
     pub title: Option<String>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    pub clusters: Vec<Cluster>,
     index: HashMap<String, usize>,
 }
 
@@ -196,6 +205,7 @@ impl Graph {
             title: None,
             nodes: Vec::new(),
             edges: Vec::new(),
+            clusters: Vec::new(),
             index: HashMap::new(),
         }
     }
@@ -221,6 +231,7 @@ impl Graph {
                 lines: text::label_lines(id),
                 align: Align::Center,
             }],
+            cluster: None,
         });
         self.index.insert(id.to_string(), i);
         Ok(i)
@@ -237,7 +248,9 @@ impl Graph {
     /// Renders within `max_width` columns, wrapping labels and turning
     /// horizontal layouts vertical before giving up.
     pub(crate) fn render(&self, max_width: usize) -> Result<String, Error> {
-        if self.nodes.is_empty() {
+        let g = self.folded();
+        let g = g.as_ref();
+        if g.nodes.is_empty() {
             return Err(Error::Syntax("diagram has no nodes".into()));
         }
         let mut attempts = vec![(self.dir, 28), (self.dir, 16)];
@@ -246,7 +259,7 @@ impl Graph {
         }
         attempts.push((self.dir.turned(), 10));
         for (dir, wrap) in attempts {
-            let body = Layout::new(self, dir, wrap)?.draw();
+            let body = Layout::new(g, dir, wrap)?.draw();
             if body.lines().all(|l| width(l) <= max_width) {
                 return Ok(match &self.title {
                     Some(title) => {
@@ -266,12 +279,16 @@ enum Kind {
     Real(usize),
     Dummy,
     Label(usize),
+    /// The low (0) or high (1) cross side of a cluster's box.
+    Border(usize, usize),
 }
 
-/// A node in the layered graph: a real node, a dummy on a long edge, or an
-/// edge label.
+/// A node in the layered graph: a real node, a dummy on a long edge, an
+/// edge label, or one rank's piece of a cluster's side.
 struct LNode {
     kind: Kind,
+    /// Innermost cluster the node lies in. A border lies in its cluster.
+    cluster: Option<usize>,
     rank: usize,
     along: usize,
     cross: usize,
@@ -288,7 +305,7 @@ impl LNode {
 
     fn fixed_pin(&self, real: &[RealBox]) -> Option<usize> {
         match self.kind {
-            Kind::Dummy => Some(self.pos),
+            Kind::Dummy | Kind::Border(..) => Some(self.pos),
             Kind::Label(_) => Some(self.pos + self.cross / 2),
             Kind::Real(i) if real[i].dot => Some(self.pos),
             Kind::Real(_) => None,
@@ -324,7 +341,9 @@ struct Chain {
 
 struct Channel {
     start: usize,
-    top_pad: usize,
+    /// Rows before the tracks: the tail marker row and closing cluster
+    /// borders.
+    head: usize,
     lead: usize,
 }
 
@@ -342,6 +361,13 @@ struct Layout<'g> {
     channels: Vec<Channel>,
     ups: Vec<Vec<usize>>,
     downs: Vec<Vec<usize>>,
+    /// Single-line cluster titles.
+    titles: Vec<String>,
+    /// First and last rank each cluster covers.
+    spans: Vec<(usize, usize)>,
+    cluster_rows: Vec<ClusterRows>,
+    /// Lowest cross position for each cluster's high side.
+    title_floor: Vec<usize>,
     along_total: usize,
     cross_total: usize,
 }
@@ -366,6 +392,16 @@ impl<'g> Layout<'g> {
             channels: Vec::new(),
             ups: Vec::new(),
             downs: Vec::new(),
+            titles: g
+                .clusters
+                .iter()
+                .map(|c| {
+                    text::truncate(&c.title.as_deref().unwrap_or_default().join(" "), 2 * wrap)
+                })
+                .collect(),
+            spans: Vec::new(),
+            cluster_rows: vec![ClusterRows::default(); g.clusters.len()],
+            title_floor: vec![0; g.clusters.len()],
             along_total: 0,
             cross_total: 0,
         };
@@ -373,11 +409,16 @@ impl<'g> Layout<'g> {
         let reversed = lay.break_cycles();
         let ranks = lay.rank(&reversed);
         lay.build_chains(&ranks, &reversed)?;
+        lay.add_borders()?;
         lay.size_nodes();
         (lay.ups, lay.downs) = lay.adjacency();
         lay.order();
         lay.place();
         lay.assign_pins();
+        if lay.make_title_room() {
+            lay.align_borders();
+            lay.assign_pins();
+        }
         lay.straighten();
         lay.assign_pins();
         lay.route();
@@ -422,6 +463,7 @@ impl<'g> Layout<'g> {
             });
             self.nodes.push(LNode {
                 kind: Kind::Real(i),
+                cluster: node.cluster,
                 rank: 0,
                 along: 0,
                 cross: 0,
@@ -538,12 +580,18 @@ impl<'g> Layout<'g> {
         rank
     }
 
-    fn add_lnode(&mut self, kind: Kind, rank: usize) -> Result<usize, Error> {
+    fn add_lnode(
+        &mut self,
+        kind: Kind,
+        cluster: Option<usize>,
+        rank: usize,
+    ) -> Result<usize, Error> {
         if self.nodes.len() > self.g.nodes.len() + MAX_DUMMIES {
             return Err(Error::TooLarge);
         }
         self.nodes.push(LNode {
             kind,
+            cluster,
             rank,
             along: 0,
             cross: 1,
@@ -575,6 +623,7 @@ impl<'g> Layout<'g> {
                 }
                 m
             });
+            let cluster = self.common_cluster(self.nodes[u].cluster, self.nodes[v].cluster);
             let mut nodes = vec![u];
             for r in ru + 1..rv {
                 let kind = if Some(r) == label_rank {
@@ -582,7 +631,7 @@ impl<'g> Layout<'g> {
                 } else {
                     Kind::Dummy
                 };
-                nodes.push(self.add_lnode(kind, r)?);
+                nodes.push(self.add_lnode(kind, cluster, r)?);
             }
             nodes.push(v);
             self.chains.push(Some(Chain {
@@ -707,6 +756,7 @@ impl<'g> Layout<'g> {
             }
         };
         reindex(&self.layers, &mut index);
+        self.group(&mut index);
         let mut best = self.layers.clone();
         let mut best_cost = self.crossings(&downs, &index);
         for sweep in 0..12 {
@@ -736,6 +786,7 @@ impl<'g> Layout<'g> {
                     index[n] = i;
                 }
             }
+            self.group(&mut index);
             self.transpose(&ups, &downs, &mut index);
             let cost = self.crossings(&downs, &index);
             if cost < best_cost {
@@ -806,7 +857,10 @@ impl<'g> Layout<'g> {
             for r in 0..self.layers.len() {
                 for i in 1..self.layers[r].len() {
                     let (u, v) = (self.layers[r][i - 1], self.layers[r][i]);
-                    if pair_cost(v, u, index) < pair_cost(u, v, index) {
+                    let border = |n: usize| matches!(self.nodes[n].kind, Kind::Border(..));
+                    let same_group =
+                        self.nodes[u].cluster == self.nodes[v].cluster && !border(u) && !border(v);
+                    if same_group && pair_cost(v, u, index) < pair_cost(u, v, index) {
                         self.layers[r].swap(i - 1, i);
                         index[u] = i;
                         index[v] = i - 1;
@@ -820,8 +874,17 @@ impl<'g> Layout<'g> {
         }
     }
 
+    /// Space between neighbors `a` and `b` in one layer. A cluster side
+    /// keeps one blank column from its contents, or no blank row when the
+    /// sides are rows and the neighbor is a box.
     fn gap(&self, a: usize, b: usize) -> usize {
-        let real = |n: usize| !matches!(self.nodes[n].kind, Kind::Dummy);
+        let kind = |n: usize| self.nodes[n].kind;
+        let border = |n: usize| matches!(kind(n), Kind::Border(..));
+        if border(a) || border(b) {
+            let boxed = |n: usize| matches!(kind(n), Kind::Real(_) | Kind::Border(..));
+            return usize::from(self.vertical() || !(boxed(a) && boxed(b)));
+        }
+        let real = |n: usize| !matches!(kind(n), Kind::Dummy);
         match (self.vertical(), real(a) && real(b)) {
             (true, true) => 3,
             _ => 1,
@@ -867,12 +930,7 @@ impl<'g> Layout<'g> {
         for (n, node) in self.nodes.iter_mut().enumerate() {
             node.pos = (x[n] - min).round() as usize;
         }
-        self.cross_total = self
-            .nodes
-            .iter()
-            .map(|n| n.pos + n.cross + n.extra)
-            .max()
-            .unwrap_or(0);
+        self.align_borders();
     }
 
     fn place_layer(&self, r: usize, nbrs: &[Vec<usize>], snap: bool, x: &mut [f64]) {
@@ -908,6 +966,7 @@ impl<'g> Layout<'g> {
             let weight = match self.nodes[n].kind {
                 Kind::Dummy => 4.0,
                 Kind::Label(_) => 2.0,
+                Kind::Border(..) => 0.25,
                 Kind::Real(_) if cs.is_empty() => 0.5,
                 Kind::Real(_) => 1.0,
             };
@@ -1126,12 +1185,18 @@ impl<'g> Layout<'g> {
 
     /// Assigns tracks in every channel and computes along coordinates.
     fn route(&mut self) {
+        self.cross_total = self
+            .nodes
+            .iter()
+            .map(|n| n.pos + n.cross + n.extra)
+            .max()
+            .unwrap_or(0);
         let ranks = self.layers.len();
         let mut by_channel: Vec<Vec<usize>> = vec![Vec::new(); ranks];
         for (i, s) in self.segs.iter().enumerate() {
             by_channel[self.nodes[s.upper].rank].push(i);
         }
-        let mut at = 0;
+        let mut at = self.open_band(0, 0);
         for (r, segs) in by_channel.iter().enumerate() {
             let layer_along = self.layers[r]
                 .iter()
@@ -1148,6 +1213,7 @@ impl<'g> Layout<'g> {
             }
             at += layer_along;
             if r + 1 == ranks {
+                at = self.close_band(r, at);
                 break;
             }
             let tracks = self.assign_tracks(segs);
@@ -1164,12 +1230,14 @@ impl<'g> Layout<'g> {
                 (false, _, _) => 1,
             };
             let base = (2 * lead + tracks).max(min_base);
+            let start = at;
+            at = self.close_band(r, at + top_pad);
             self.channels.push(Channel {
-                start: at,
-                top_pad,
+                start,
+                head: at - start,
                 lead,
             });
-            at += top_pad + base + bottom_pad;
+            at = self.open_band(r + 1, at + base) + bottom_pad;
         }
         self.along_total = at;
     }
@@ -1278,6 +1346,7 @@ impl<'g> Layout<'g> {
     fn draw(&self) -> String {
         let (w, h) = self.screen_size();
         let mut canvas = Canvas::new(w.max(1), h.max(1));
+        let clusters = self.draw_cluster_frames(&mut canvas);
         for i in 0..self.g.nodes.len() {
             self.draw_node(&mut canvas, i);
         }
@@ -1289,6 +1358,7 @@ impl<'g> Layout<'g> {
         for i in 0..self.g.nodes.len() {
             self.draw_loops(&mut canvas, i);
         }
+        self.draw_cluster_titles(&mut canvas, &clusters);
         for n in self.g.nodes.len()..self.nodes.len() {
             if let Kind::Label(e) = self.nodes[n].kind {
                 let node = &self.nodes[n];
@@ -1372,7 +1442,7 @@ impl<'g> Layout<'g> {
         for s in &segs {
             if let Some(t) = s.track {
                 let ch = &self.channels[self.nodes[s.upper].rank];
-                let row = ch.start + ch.top_pad + ch.lead + t;
+                let row = ch.start + ch.head + ch.lead + t;
                 points.push((row, s.pin_u));
                 points.push((row, s.pin_l));
             }

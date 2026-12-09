@@ -1,10 +1,7 @@
 //! `stateDiagram` and `stateDiagram-v2`.
 //!
-//! Composite states are flattened: the composite becomes a state whose
-//! dotted edge points at the first inner state, and each composite gets its
-//! own end marker.
+//! Composite states become clusters with their own start and end markers.
 
-use crate::canvas::Stroke;
 use crate::graph::{Align, Dir, Edge, Graph, Section, Shape};
 use crate::text::label_lines;
 use crate::{keyword, syntax, Document, Error};
@@ -16,7 +13,8 @@ const IGNORED: &[&str] = &[
 pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
     let mut g = Graph::new(Dir::TD);
     g.title = doc.title.clone();
-    let mut scopes: Vec<String> = Vec::new();
+    // Open composite states: id and cluster.
+    let mut scopes: Vec<(String, usize)> = Vec::new();
     let mut in_note = false;
     for line in &doc.lines {
         let line = line.trim_end_matches(';').trim();
@@ -51,24 +49,22 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
                 Some((t, l)) => (t, label_lines(l)),
                 None => (rhs, Vec::new()),
             };
-            let scope = scopes.last().cloned();
-            let (from, inner_start) = endpoint(&mut g, lhs, scope.as_deref(), true)?;
-            let (to, _) = endpoint(&mut g, target, scope.as_deref(), false)?;
+            let scope = scopes.last().map(|(id, c)| (id.as_str(), *c));
+            let from = endpoint(&mut g, lhs, scope, true)?;
+            let to = endpoint(&mut g, target, scope, false)?;
             let mut edge = Edge::new(from, to);
             edge.label = label;
-            if inner_start {
-                edge.stroke = Stroke::Dotted;
-            }
             g.add_edge(edge)?;
             continue;
         }
+        let scope = scopes.last().map(|&(_, c)| c);
         if let Some((id, desc)) = line.split_once(':') {
-            let i = state(&mut g, id)?;
+            let i = state(&mut g, id, scope)?;
             describe(&mut g, i, desc);
             continue;
         }
         if valid_id(line) {
-            state(&mut g, line)?;
+            state(&mut g, line, scope)?;
             continue;
         }
         return Err(syntax(line));
@@ -90,12 +86,13 @@ fn clean_id(s: &str) -> &str {
     s.split(":::").next().unwrap_or(s).trim()
 }
 
-fn state(g: &mut Graph, id: &str) -> Result<usize, Error> {
+/// Resolves state `id`, creating it inside `scope` when it is new.
+fn state(g: &mut Graph, id: &str, scope: Option<usize>) -> Result<usize, Error> {
     let id = clean_id(id);
     if !valid_id(id) {
         return Err(syntax(id));
     }
-    let i = g.node(id)?;
+    let i = scoped(g, id, scope)?;
     if g.nodes[i].shape == Shape::Rect {
         g.nodes[i].shape = Shape::Round;
     }
@@ -114,37 +111,43 @@ fn describe(g: &mut Graph, i: usize, desc: &str) {
     }
 }
 
+/// Returns the node with `id`, creating it inside `scope` when it is new.
+fn scoped(g: &mut Graph, id: &str, scope: Option<usize>) -> Result<usize, Error> {
+    let fresh = g.find(id).is_none();
+    let i = g.node(id)?;
+    if fresh {
+        g.nodes[i].cluster = scope;
+    }
+    Ok(i)
+}
+
 /// Resolves a transition endpoint. `[*]` is the scope's start when it is
-/// the source and the scope's end when it is the target. Returns whether
-/// the endpoint is a composite's own start.
+/// the source and the scope's end when it is the target.
 fn endpoint(
     g: &mut Graph,
     raw: &str,
-    scope: Option<&str>,
+    scope: Option<(&str, usize)>,
     source: bool,
-) -> Result<(usize, bool), Error> {
+) -> Result<usize, Error> {
     let raw = clean_id(raw);
+    let cluster = scope.map(|(_, c)| c);
     if raw != "[*]" {
-        return Ok((state(g, raw)?, false));
+        return state(g, raw, cluster);
     }
-    match (scope, source) {
-        (Some(composite), true) => Ok((g.find(composite).ok_or_else(|| syntax(raw))?, true)),
-        (scope, _) => {
-            let (key, glyph) = if source {
-                ("start", '●')
-            } else {
-                ("end", '◉')
-            };
-            let id = format!("\u{0}{key}:{}", scope.unwrap_or(""));
-            let i = g.node(&id)?;
-            g.nodes[i].shape = Shape::Dot(glyph);
-            Ok((i, false))
-        }
-    }
+    let (key, glyph) = if source {
+        ("start", '●')
+    } else {
+        ("end", '◉')
+    };
+    let id = format!("\u{0}{key}:{}", scope.map_or("", |(id, _)| id));
+    let i = scoped(g, &id, cluster)?;
+    g.nodes[i].shape = Shape::Dot(glyph);
+    Ok(i)
 }
 
 /// `state` statements: aliases, composites and pseudo-states.
-fn declare(g: &mut Graph, scopes: &mut Vec<String>, rest: &str) -> Result<(), Error> {
+fn declare(g: &mut Graph, scopes: &mut Vec<(String, usize)>, rest: &str) -> Result<(), Error> {
+    let scope = scopes.last().map(|&(_, c)| c);
     let rest = rest.trim();
     let (rest, composite) = match rest.strip_suffix('{') {
         Some(r) => (r.trim(), true),
@@ -153,11 +156,11 @@ fn declare(g: &mut Graph, scopes: &mut Vec<String>, rest: &str) -> Result<(), Er
     let id = if let Some(quoted) = rest.strip_prefix('"') {
         let (desc, after) = quoted.split_once('"').ok_or_else(|| syntax(rest))?;
         let id = keyword(after.trim(), "as").ok_or_else(|| syntax(rest))?;
-        let i = state(g, id)?;
+        let i = state(g, id, scope)?;
         g.nodes[i].set_label(label_lines(desc));
         id.to_string()
     } else if let Some((id, kind)) = rest.split_once("<<") {
-        let i = state(g, id)?;
+        let i = state(g, id, scope)?;
         let kind = kind.trim_end_matches(">>").trim();
         g.nodes[i].shape = match kind {
             "choice" => Shape::Dot('◇'),
@@ -166,19 +169,21 @@ fn declare(g: &mut Graph, scopes: &mut Vec<String>, rest: &str) -> Result<(), Er
         };
         id.trim().to_string()
     } else if let Some((id, desc)) = rest.split_once(':') {
-        let i = state(g, id)?;
+        let i = state(g, id, scope)?;
         describe(g, i, desc);
         id.trim().to_string()
     } else if let Some((id, alias)) = rest.split_once(" as ") {
-        let i = state(g, alias)?;
+        let i = state(g, alias, scope)?;
         g.nodes[i].set_label(label_lines(id));
         alias.trim().to_string()
     } else {
-        state(g, rest)?;
+        state(g, rest, scope)?;
         rest.to_string()
     };
     if composite {
-        scopes.push(clean_id(&id).to_string());
+        let id = clean_id(&id).to_string();
+        let c = g.add_cluster(&id, None, scope)?;
+        scopes.push((id, c));
     }
     Ok(())
 }

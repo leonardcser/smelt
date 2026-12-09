@@ -4,7 +4,7 @@ version = "0.0.0-dev"
 edition = "2021"
 rust-version.workspace = true
 publish = false
-description = "Mermaid diagram renderer that draws flowchart, sequence, state, class, ER, pie and mindmap diagrams as Unicode text."
+description = "Mermaid diagram renderer that draws flowchart, sequence, state, class, ER, git, gantt, pie and mindmap diagrams as Unicode text."
 license = "MIT"
 repository = "https://github.com/leonardcser/smelt"
 

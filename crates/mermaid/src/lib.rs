@@ -1,13 +1,16 @@
 //! Renders Mermaid diagrams as Unicode box-drawing text.
 //!
-//! Supports flowcharts, sequence, state, class and entity-relationship
-//! diagrams, pie charts and mindmaps. [`render`] fails instead of producing
-//! a partial diagram, so callers can fall back to showing the source.
+//! Supports flowcharts with subgraphs, sequence, state, class,
+//! entity-relationship and git graph diagrams, gantt and pie charts, and
+//! mindmaps. [`render`] fails instead of producing a partial diagram, so
+//! callers can fall back to showing the source.
 
 mod canvas;
 mod class;
 mod er;
 mod flowchart;
+mod gantt;
+mod gitgraph;
 mod graph;
 mod mindmap;
 mod pie;
@@ -61,6 +64,8 @@ pub fn render(source: &str, max_width: usize) -> Result<String, Error> {
         "classDiagram" | "classDiagram-v2" => class::parse(&doc)?.render(max_width)?,
         "erDiagram" => er::parse(&doc)?.render(max_width)?,
         "pie" => pie::render(&doc, max_width)?,
+        "gantt" => gantt::render(&doc, max_width)?,
+        "gitGraph" | "gitGraph:" => gitgraph::render(&doc, max_width)?,
         "mindmap" => mindmap::render(&doc, max_width)?,
         other => return Err(Error::Unsupported(other.to_string())),
     };
