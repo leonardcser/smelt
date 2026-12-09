@@ -4497,11 +4497,31 @@ fn register_module_searcher_with_roots(
         ))?))
     })?;
 
+    // Resolve right after `package.preload`, ahead of Lua's file searchers: a
+    // bundled module must never be shadowed by a file that happens to sit on
+    // `package.path`.
     let package: mlua::Table = lua.globals().get("package")?;
     let searchers: mlua::Table = package.get("searchers")?;
-    let len = searchers.raw_len();
-    searchers.raw_set(len + 1, searcher)?;
+    for index in (2..=searchers.raw_len()).rev() {
+        searchers.raw_set(index + 1, searchers.raw_get::<mlua::Value>(index)?)?;
+    }
+    searchers.raw_set(2, searcher)?;
+    for key in ["path", "cpath"] {
+        let templates: String = package.get(key)?;
+        package.set(key, absolute_search_templates(&templates))?;
+    }
     Ok(())
+}
+
+/// Drops the relative entries of a `package.path` style template list. Lua's
+/// defaults include `./?.lua` and `./?.so`, which would load code from whatever
+/// directory smelt was launched in.
+fn absolute_search_templates(templates: &str) -> String {
+    templates
+        .split(';')
+        .filter(|template| std::path::Path::new(template).is_absolute())
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Wrap a Lua loader function so its body runs inside a fresh private scope
@@ -5814,6 +5834,39 @@ mod tests {
 
         let module: mlua::Table = lua.load("return require('example_plugin')").eval().unwrap();
         assert_eq!(module.get::<String>("tag").unwrap(), "user-module");
+    }
+
+    #[test]
+    fn overlay_roots_resolve_before_package_path_which_has_no_relative_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let overlay = tmp.path().join("overlay");
+        let on_path = tmp.path().join("on_path");
+        for (dir, tag) in [(&overlay, "overlay"), (&on_path, "path")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("shared.lua"), format!("return '{tag}'\n")).unwrap();
+        }
+        std::fs::write(on_path.join("only_path.lua"), "return 'path'\n").unwrap();
+
+        let lua = Lua::new();
+        register_module_searcher_with_roots(&lua, vec![overlay], None, None).unwrap();
+        let package: mlua::Table = lua.globals().get("package").unwrap();
+        for key in ["path", "cpath"] {
+            let templates: String = package.get(key).unwrap();
+            assert!(
+                templates
+                    .split(';')
+                    .all(|template| std::path::Path::new(template).is_absolute()),
+                "package.{key} searches relative to the launch directory: {templates}"
+            );
+        }
+        package
+            .set("path", format!("{}/?.lua", on_path.display()))
+            .unwrap();
+
+        let shared: String = lua.load("return require('shared')").eval().unwrap();
+        assert_eq!(shared, "overlay");
+        let only_path: String = lua.load("return require('only_path')").eval().unwrap();
+        assert_eq!(only_path, "path");
     }
 
     #[test]
