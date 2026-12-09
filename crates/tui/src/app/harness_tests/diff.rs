@@ -3678,6 +3678,7 @@ async fn diff_loading_benchmark() {
         );
         println!("real Git diff {count} rows {file_count} files tracked={tracked}: usable={usable:?} first_syntax={highlighted:?}");
         let win = preview(&app);
+        focus_pane(&mut app, win);
         for (key, action) in [('s', "stage"), ('u', "unstage")] {
             if key == 'u' {
                 app.type_char('G');
@@ -3793,6 +3794,7 @@ fn diff_viewer_benchmark() {
         let load = start.elapsed();
         let win = preview(&app);
         let sidebar = sidebar(&app);
+        focus_pane(&mut app, win);
         let total = app
             .ui_probe()
             .win(win)
