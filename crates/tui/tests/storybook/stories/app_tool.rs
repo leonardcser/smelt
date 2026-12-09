@@ -1051,6 +1051,47 @@ app_story!(background_calls_show_their_work_state, |ctx| {
     ctx.assert_snapshot();
 });
 
+app_story!(native_agent_calls_show_their_prompt_when_expanded, |ctx| {
+    ctx.set_viewport(78, 30);
+    ctx.tool_call_with_display_content(
+        "claude-code/Agent",
+        &[
+            ("description", json!("Find the parser bug")),
+            ("subagent_type", json!("Explore")),
+            (
+                "prompt",
+                json!("Find where `parse_header` drops the last byte.\n\n- Check `src/parser.rs`\n- Report the line"),
+            ),
+        ],
+        "The bug is in `src/parser.rs:42`.",
+        json!({"tokens": 18_400, "tool_uses": 6}),
+        &[(
+            "report",
+            "The bug is in `src/parser.rs:42`: the range ends at `len - 1`.",
+        )],
+        Some(21_000),
+    );
+    ctx.tool_call_with_metadata(
+        "claude-code/Agent",
+        &[
+            ("description", json!("Review diff")),
+            ("subagent_type", json!("fork")),
+            (
+                "prompt",
+                json!("Review the staged diff for correctness bugs."),
+            ),
+            ("run_in_background", json!(true)),
+        ],
+        "Async agent launched successfully.",
+        json!({"background": true, "background_id": "claude-code:a1"}),
+        Some(30),
+    );
+    ctx.assert_snapshot_named("collapsed");
+
+    ctx.run_lua("smelt.transcript.fold_kind('tool', 'open')");
+    ctx.assert_snapshot_named("expanded");
+});
+
 app_story!(native_task_tools, |ctx| {
     ctx.set_viewport(78, 28);
     ctx.tool_call(

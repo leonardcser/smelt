@@ -137,33 +137,57 @@ local function agent_usage(block)
   return table.concat(parts, " · ")
 end
 
-local function agent_body(block, ctx)
-  local output = block.output
-  if block.status == "pending" or block.status == "confirm" or block.status == "drafting" then
-    -- What the agent works on, as Claude Code reports it.
-    local items = {}
-    if output then items[#items + 1] = defaults.render_tool_output_tail(output, ctx, { rows = 4 }) end
-    items[#items + 1] = detach.waiting_hint(block)
-    if #items == 0 then return nil end
-    return layout.vbox(items)
+--- Whether `output` holds anything to show.
+local function has_output(output)
+  return type(output) == "table" and (output.content_id ~= nil or (output.content_preview or "") ~= "")
+end
+
+local function running(block)
+  return block.status == "pending" or block.status == "confirm" or block.status == "drafting"
+end
+
+--- What the agent works on, as Claude Code reports it, in its last `rows` rows,
+--- then how to stop waiting for it.
+local function agent_progress(block, ctx, rows)
+  local items = {}
+  if has_output(block.output) then
+    items[#items + 1] = defaults.render_tool_output_tail(block.output, ctx, { rows = rows })
   end
-  if not output then return nil end
-  local report = not output.is_error and output.content_fields and output.content_fields.report
-  if not report then return defaults.render_tool_output_tail(output, ctx) end
-  local items = {
-    layout.cap(layout.content(report.content_id, { format = "markdown" }), {
-      rows = (ctx and ctx.limits and ctx.limits.tool_output_rows) or 20,
-      keep = "head",
-      marker = "below",
-    }),
-  }
-  local usage = agent_usage(block)
-  if usage then items[#items + 1] = layout.runs({ { dim(usage) } }) end
+  items[#items + 1] = detach.waiting_hint(block)
+  if #items == 0 then return nil end
   return layout.vbox(items)
 end
 
-local function agent_compact(block)
-  if block.status == "pending" then return detach.waiting_hint(block) end
+--- The agent's instructions, then its progress while it runs or its report
+--- once it ends, in full.
+local function agent_body(block, ctx)
+  local items = {}
+  local prompt = markdown_arg(block, "prompt")
+  if prompt then items[#items + 1] = prompt end
+  local output = block.output
+  local rest
+  if running(block) then
+    rest = agent_progress(block, ctx, 4)
+  elseif has_output(output) then
+    local report = not output.is_error and output.content_fields and output.content_fields.report
+    if report then
+      rest = layout.content(report.content_id, { format = "markdown" })
+    else
+      rest = defaults.render_tool_output_tail(output, ctx)
+    end
+  end
+  if rest then
+    if prompt then items[#items + 1] = layout.line({}) end
+    items[#items + 1] = rest
+  end
+  local usage = not running(block) and agent_usage(block)
+  if usage then items[#items + 1] = layout.runs({ { dim(usage) } }) end
+  if #items == 0 then return nil end
+  return layout.vbox(items)
+end
+
+local function agent_compact(block, ctx)
+  if block.status == "pending" then return agent_progress(block, ctx, 1) end
   if block.status ~= "ok" then return nil end
   return agent_usage(block)
 end
@@ -609,11 +633,25 @@ M.presentations = {
   ReportFindings = { summary = report_findings_summary, body = report_findings_body },
 }
 
---- Register the presentations for the native tools of a provider named `provider`.
+-- Native tools whose calls start collapsed to their header.
+M.collapsed = { "Agent", "Task" }
+
+--- Register the presentations for the native tools of a provider named
+--- `provider`, and start the calls of `M.collapsed` collapsed unless the
+--- user's settings say otherwise.
 ---@type fun(provider: string)
 function M.register(provider)
   for name, presentation in pairs(M.presentations) do
     smelt.transcript.register_tool(provider .. "/" .. name, presentation)
+  end
+  local transcript = smelt.settings and smelt.settings.transcript
+  if type(transcript) ~= "table" then return end
+  if type(transcript.view) ~= "table" then transcript.view = {} end
+  if type(transcript.view.tools) ~= "table" then transcript.view.tools = {} end
+  local tools = transcript.view.tools
+  for _, name in ipairs(M.collapsed) do
+    local tool = provider .. "/" .. name
+    if tools[tool] == nil then tools[tool] = "collapsed" end
   end
 end
 

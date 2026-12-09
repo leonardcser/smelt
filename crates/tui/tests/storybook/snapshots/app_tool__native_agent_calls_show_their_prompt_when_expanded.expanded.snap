@@ -1,0 +1,34 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* claude-code/Agent Find the parser bug  Explore                     14:37:03
+  Find where parse_header drops the last byte.
+  - Check src/parser.rs
+  - Report the line
+
+  The bug is in src/parser.rs:42: the range ends at len - 1.
+  18.4k tokens · 6 tool uses
+
+* claude-code/Agent Review diff  fork                                14:37:03
+  Review the staged diff for correctness bugs.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─ ● … ────────────────────────────────────────────────────────────────────────
+
+──────────────────────────────────────────────────────────────────────────────
+ ○ read                                                               1:1 100%

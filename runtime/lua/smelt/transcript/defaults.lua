@@ -200,7 +200,15 @@ function M.render_tool_full(block, ctx, presentation)
   end
   local items = {}
   items[#items + 1] = render_tool_header(block, ctx, presentation)
-  if M.in_background(block) then return layout.vbox(items) end
+  if M.in_background(block) then
+    -- The launch note stays with the model, so only what the body shows of
+    -- the call itself remains.
+    if presentation.body then
+      local body = M.render_tool_body(setmetatable({ output = false }, { __index = block }), ctx, nil, presentation)
+      if body then items[#items + 1] = body end
+    end
+    return layout.vbox(items)
+  end
 
   if block.user_message and block.user_message ~= "" then
     items[#items + 1] = layout.gutter(
