@@ -8,6 +8,35 @@
   display: none;
 }
 
+/* The landing page is the same in every version, so it has no selector. */
+body:has(.home) .md-version {
+  display: none;
+}
+
+/* With the section links in the header row, extra.css hides the title that
+   holds the selector. Show only the selector there, after the links: they
+   take the free space, so its late arrival moves nothing, and it stays put
+   when the page title would replace it on scroll. */
+@media screen and (min-width: 76.25em) {
+  body:not(:has(.home)) .md-header__title:has(.md-version) {
+    display: block;
+    flex: none;
+    margin-inline: 0.4rem;
+  }
+  .md-header__title:has(.md-version) > .md-header__ellipsis {
+    display: flex;
+  }
+  .md-header__title:has(.md-version) .md-header__topic:first-child {
+    position: static;
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  .md-header__title:has(.md-version) .md-header__topic + .md-header__topic {
+    display: none;
+  }
+}
+
 /* The theme spaces the selector for a site name before it; with the name
    gone it sits by the logo, sized like the section links, as a pill that
    shows it can be clicked. The theme's spacing rules name the direction, so
