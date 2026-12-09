@@ -2305,6 +2305,63 @@ fn confirm_top_border_drag_resizes_dialog() {
 }
 
 #[test]
+fn top_border_drag_ignores_dialog_min_and_max_height() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    fn drag(app: &mut TestApp, from: u16, to: u16) {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+                kind,
+                row: if matches!(kind, MouseEventKind::Down(_)) {
+                    from
+                } else {
+                    to
+                },
+                column: 10,
+                modifiers: KeyModifiers::empty(),
+            })));
+        }
+        app.render_silent();
+    }
+
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local leaf = smelt.dialog.content({ text = "Tall dialog" })
+        smelt.dialog.new({
+          min_height = "50%",
+          max_height = "60%",
+          panels = { { leaf = leaf, height = "fill" } },
+        })
+        "#
+    ));
+    app.render_silent();
+
+    let dialog = app.active_docked_dialog().expect("active dialog");
+    let rect = |app: &TestApp| {
+        app.ui_probe()
+            .docked_surface(dialog)
+            .and_then(crate::smelt_edit::DockedSurface::resolved_rect)
+            .expect("dialog rect")
+    };
+    let opened = rect(&app);
+    assert_eq!(opened.height, 12);
+
+    drag(&mut app, opened.y, opened.bottom());
+    let shrunk = rect(&app);
+    assert_eq!(shrunk.height, 1);
+
+    drag(&mut app, shrunk.y, 2);
+    let grown = rect(&app);
+    assert_eq!(grown.y, 2);
+    assert!(grown.height > 15, "{grown:?}");
+}
+
+#[test]
 fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 

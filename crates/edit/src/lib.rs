@@ -494,6 +494,7 @@ pub struct Ui {
 #[derive(Clone, Copy, Debug)]
 pub struct DockedSurfaceConfig {
     pub height: Constraint,
+    /// Bounds for automatic sizing. A manual resize ignores both.
     pub min_height: Option<Constraint>,
     pub max_height: Option<Constraint>,
     pub resize: ResizeConfig,
@@ -1460,15 +1461,16 @@ impl Ui {
         }
         let term = self.surface.terminal_size();
         self.render_docked_surface_leaves(id)?;
+        if let Some(height) = surface.height_override {
+            return Some(Constraint::Length(height.clamp(1, term.1.max(1))));
+        }
         let sizer = UiLeafSizer {
             wins: &self.wins,
             bufs: &self.bufs,
         };
         let natural = surface.layout.natural_size_with(term, &sizer).1;
-        let mut height = surface
-            .height_override
-            .unwrap_or_else(|| resolve_constraint(surface.height, term.1, natural));
-        if surface.height_override.is_none() && surface.height == Constraint::Fit {
+        let mut height = resolve_constraint(surface.height, term.1, natural);
+        if surface.height == Constraint::Fit {
             height = height.min(term.1.saturating_sub(surface.fit_reserved_rows).max(1));
         }
         if let Some(max_height) = surface.max_height {
@@ -3569,26 +3571,9 @@ impl Ui {
     }
 
     fn docked_surface_resize_bounds(&self, id: ContainerId) -> Option<(u16, u16, u16, u16)> {
-        let surface = self.docked_surface(id)?;
+        self.docked_surface(id)?;
         let term = self.surface.terminal_size();
-        let sizer = UiLeafSizer {
-            wins: &self.wins,
-            bufs: &self.bufs,
-        };
-        let natural = surface.layout.natural_size_with(term, &sizer).1;
-        let min_height = surface
-            .min_height
-            .map(|constraint| resolve_constraint(constraint, term.1, natural))
-            .unwrap_or(1)
-            .max(1)
-            .min(term.1.max(1));
-        let max_height = surface
-            .max_height
-            .map(|constraint| resolve_constraint(constraint, term.1, natural))
-            .unwrap_or(term.1)
-            .max(min_height)
-            .min(term.1.max(1));
-        Some((1, term.0.max(1), min_height, max_height))
+        Some((1, term.0.max(1), 1, term.1.max(1)))
     }
 
     fn start_scrollbar_drag(&mut self, owner: WinId, row: u16) {
