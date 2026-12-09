@@ -16,6 +16,8 @@ mod error_queue;
 mod file_finder;
 mod gallery;
 mod goal;
+// The fake `herdr` binary is a shell script.
+#[cfg(unix)]
 mod herdr;
 mod keymaps;
 mod layout;
