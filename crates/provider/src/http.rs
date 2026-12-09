@@ -30,32 +30,50 @@ pub fn client() -> reqwest::Client {
 #[allow(clippy::disallowed_methods)]
 pub fn client_builder() -> reqwest::ClientBuilder {
     install_crypto_provider();
-    with_fallback_roots(reqwest::Client::builder())
+    with_trust_roots(reqwest::Client::builder())
 }
 
-/// Trusts Mozilla's root set when the system has no CA bundle, as in minimal
-/// container images. Systems with a bundle keep their own trust decisions.
+/// Hands every client the same parsed root set, so the system CA bundle is
+/// read from disk once per process instead of once per client.
 #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
-fn with_fallback_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    static SYSTEM_HAS_ROOTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let has_roots = *SYSTEM_HAS_ROOTS
-        .get_or_init(|| !rustls_native_certs::load_native_certs().certs.is_empty());
-    if has_roots {
-        return builder;
-    }
-    builder.tls_certs_merge(bundled_roots())
+fn with_trust_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    static ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> = std::sync::OnceLock::new();
+    builder.tls_certs_only(ROOTS.get_or_init(trust_roots).iter().cloned())
 }
 
+/// Other platforms verify through the operating system, which holds the roots.
 #[cfg(not(all(unix, not(target_os = "android"), not(target_vendor = "apple"))))]
-fn with_fallback_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+fn with_trust_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     builder
 }
 
+/// The system CA bundle, or Mozilla's root set when the system has none, as
+/// in minimal container images. Systems with a bundle keep their own trust
+/// decisions.
 #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
-fn bundled_roots() -> impl Iterator<Item = reqwest::Certificate> {
-    webpki_root_certs::TLS_SERVER_ROOT_CERTS
-        .iter()
+fn trust_roots() -> Vec<reqwest::Certificate> {
+    let system = usable_roots(rustls_native_certs::load_native_certs().certs.iter());
+    if system.is_empty() {
+        usable_roots(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter())
+    } else {
+        system
+    }
+}
+
+/// Keeps the certificates that can anchor a chain. A bundle may hold entries
+/// the verifier rejects, and one of them must not fail every client build.
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
+fn usable_roots<'a>(
+    certs: impl Iterator<Item = &'a rustls::pki_types::CertificateDer<'a>>,
+) -> Vec<reqwest::Certificate> {
+    certs
+        .filter(|der| {
+            rustls::RootCertStore::empty()
+                .add((*der).clone().into_owned())
+                .is_ok()
+        })
         .filter_map(|der| reqwest::Certificate::from_der(der).ok())
+        .collect()
 }
 
 #[cfg(all(test, unix, not(target_os = "android"), not(target_vendor = "apple")))]
@@ -64,16 +82,21 @@ mod tests {
 
     #[test]
     fn bundled_roots_parse_and_build_a_client() {
-        assert_eq!(
-            bundled_roots().count(),
-            webpki_root_certs::TLS_SERVER_ROOT_CERTS.len()
-        );
+        let roots = usable_roots(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter());
+        assert_eq!(roots.len(), webpki_root_certs::TLS_SERVER_ROOT_CERTS.len());
         install_crypto_provider();
         #[allow(clippy::disallowed_methods)]
         let builder = reqwest::Client::builder();
         builder
-            .tls_certs_merge(bundled_roots())
+            .tls_certs_only(roots)
             .build()
             .expect("client with bundled roots");
+    }
+
+    #[test]
+    fn unusable_certificates_are_left_out_of_the_root_set() {
+        let garbage = rustls::pki_types::CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x01]);
+        let good = &webpki_root_certs::TLS_SERVER_ROOT_CERTS[0];
+        assert_eq!(usable_roots([&garbage, good].into_iter()).len(), 1);
     }
 }
