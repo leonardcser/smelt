@@ -14,8 +14,6 @@ pub(crate) struct SessionStatusSnapshot {
     pub(crate) mode_pending: bool,
     pub(crate) reasoning: String,
     pub(crate) reasoning_pending: bool,
-    pub(crate) fast_supported: bool,
-    pub(crate) fast_active: bool,
     pub(crate) context_state: &'static str,
     pub(crate) context_tokens: Option<u32>,
     pub(crate) context_window: Option<u32>,
@@ -506,11 +504,6 @@ impl AgentLuaHost<'_> {
     }
 
     pub(crate) fn reload_lua(&mut self) -> bool {
-        if self.app.prompt_input_is_busy() {
-            self.app.notify("reload queued until agent is idle".into());
-        } else {
-            while self.app.close_active_modal() {}
-        }
         self.app.schedule_lua_reload()
     }
 
@@ -1153,6 +1146,11 @@ impl UiLuaHost<'_> {
         self.app.close_docked_dialog(dialog);
     }
 
+    /// Close every modal, docked dialogs and modal overlays alike.
+    pub(crate) fn close_modals(&mut self) {
+        while self.app.close_active_modal() {}
+    }
+
     pub(crate) fn toggle_docked_dialog_expanded(&mut self, dialog: crate::smelt_edit::ContainerId) {
         self.app.toggle_docked_dialog_expanded(dialog);
     }
@@ -1301,10 +1299,7 @@ impl SessionLuaHost<'_> {
         )
     }
 
-    pub(crate) fn change_cwd(
-        &mut self,
-        path: std::path::PathBuf,
-    ) -> Result<(String, bool), String> {
+    pub(crate) fn change_cwd(&mut self, path: std::path::PathBuf) -> Result<String, String> {
         self.app.change_cwd(path)
     }
 
@@ -1456,6 +1451,11 @@ impl SessionLuaHost<'_> {
         self.app.set_fast_mode(enabled);
     }
 
+    /// Whether the active model supports fast mode, and whether it is on.
+    pub(crate) fn fast_mode(&self) -> (bool, bool) {
+        (self.app.fast_mode_supported(), self.app.fast_mode_active())
+    }
+
     fn context_recalculating(&self) -> bool {
         self.app.working.is_compacting() || self.app.busy_stack.context_recalculating()
     }
@@ -1471,8 +1471,6 @@ impl SessionLuaHost<'_> {
             mode_pending: self.app.mode_pending(),
             reasoning: self.app.core.config.reasoning_effort.label().to_owned(),
             reasoning_pending: self.app.reasoning_effort_pending(),
-            fast_supported: self.app.fast_mode_supported(),
-            fast_active: self.app.fast_mode_active(),
             context_state: if context_recalculating {
                 "recalculating"
             } else {

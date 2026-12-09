@@ -26,6 +26,6 @@ as the underlying `smelt.grep` namespace (`mode`,
 `timeout_secs`). Returns
 `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
 `(nil, err)` on spawn failure. Cancellation kills the child (SIGKILL)
-and `smelt.task.external` raises `cancelled`. Exit code 1 (no match)
+and `smelt.task.external` raises `{ kind = "cancelled" }`. Exit code 1 (no match)
 is not an error - inspect `exit_code` on the result.
 

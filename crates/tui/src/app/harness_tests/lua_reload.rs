@@ -1875,7 +1875,7 @@ fn reload_clears_every_lua_surface() {
         .iter()
         .any(|p| p.name.as_deref() == Some("seed_provider")));
     assert!(shared.mcp_configs.lock().unwrap().contains_key("seed_mcp"));
-    assert!(!shared.hooks.provider_response.is_empty());
+    assert!(!shared.hooks.response.is_empty());
     let seeded_generation = app.lua_probe().id;
     assert!(app
         .core_probe()
@@ -1938,10 +1938,7 @@ fn reload_clears_every_lua_surface() {
             .contains_key("seed_mcp"),
         "MCP registry cleared"
     );
-    assert!(
-        shared.hooks.provider_response.is_empty(),
-        "response hooks cleared"
-    );
+    assert!(shared.hooks.response.is_empty(), "response hooks cleared");
     assert!(
         !app.core_probe()
             .timers
@@ -1999,7 +1996,7 @@ fn lua_generation_swap_keeps_host_toast_and_attachment_preview() {
 
     app.set_lua_string_global("__cwd_target", target.path().to_string_lossy().into_owned())
         .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__cwd_target).pending == true)"));
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     app.render_silent();
@@ -2092,7 +2089,7 @@ fn reload_lua_cancels_in_flight_tasks() {
 }
 
 #[tokio::test]
-async fn reload_lua_via_engine_dismisses_open_modal() {
+async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     std::fs::write(
@@ -2152,16 +2149,33 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
     app.drive_lua_tasks();
     assert!(app.ui_probe().active_modal().is_some());
 
-    // An explicit reload while idle dismisses the modal before scheduling.
-    app.exec_lua_entry("smelt.reload()")
-        .expect("reload succeeds even with modal open");
+    // A reload requested from Lua, as the `smelt_reload` tool does, leaves
+    // the user's dialog open and waits for it.
+    app.exec_lua_entry("smelt.reload()").unwrap();
+    app.drain_idle_work();
+    assert!(
+        app.ui_probe().active_modal().is_some(),
+        "a Lua reload must not close the dialog"
+    );
     assert!(app.lua_transition_pending());
-    assert!(app.drain_idle_work());
+    app.press(KeyCode::Esc);
+    app.drain_idle_work();
+    app.wait_for_workspace();
+    assert!(!app.lua_transition_pending());
+
+    // `/reload` is the user asking: while idle it closes the dialog first.
+    app.apply_lua_command("open_modal");
+    app.drive_lua_tasks();
+    assert!(app.ui_probe().active_modal().is_some());
+    app.apply_lua_command("reload");
+    app.drive_lua_tasks();
+    app.drain_idle_work();
     app.wait_for_workspace();
     assert!(
         app.ui_probe().active_modal().is_none(),
-        "modal must be dismissed after reload"
+        "/reload must dismiss the dialog"
     );
+    assert!(!app.lua_transition_pending());
 
     // Reload should have re-registered the command - reopen works.
     {
@@ -2275,10 +2289,15 @@ fn manual_reload_waits_for_active_turn() {
             assert!(app.agent_running());
             assert_eq!(app.lua_int_global("reload_version"), Some(1));
             assert!(app.state().queued_inputs.is_empty());
-            assert_eq!(
-                app.overlays_probe().notification().unwrap().summary,
-                "reload queued until agent is idle"
-            );
+            let notice = app
+                .overlays_probe()
+                .notification()
+                .map(|notification| notification.summary.clone());
+            if entry == "api" {
+                assert_eq!(notice, None, "smelt.reload() schedules silently");
+            } else {
+                assert_eq!(notice.as_deref(), Some("reload queued until agent is idle"));
+            }
         }
 
         app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {

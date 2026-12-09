@@ -496,7 +496,6 @@ fn annotate_cwd_metadata(
     let Some(serde_json::Value::Object(fields)) = metadata else {
         return;
     };
-    fields.insert("pending".into(), serde_json::Value::Bool(false));
     fields.insert("cwd_committed".into(), serde_json::Value::Bool(committed));
     if let Some(error) = error {
         fields.insert(

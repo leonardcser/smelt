@@ -318,7 +318,8 @@ impl ResolvedSettings {
 /// Startup defaults for new sessions, set from Lua via `smelt.settings.defaults`.
 /// Each field is the "no recent memory" fallback: the last-used pick
 /// (when `smelt.settings.remember` keeps it) and CLI flags both win.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct DefaultsConfig {
     /// Starting model reference (`"provider/model"` or bare model name).
     pub model: Option<String>,
@@ -332,7 +333,8 @@ pub struct DefaultsConfig {
 /// flip any to `false` from init.lua via `smelt.settings.remember`
 /// to make that key always start from `smelt.settings.defaults` regardless of
 /// what the user picked in the previous session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RememberConfig {
     pub model: bool,
     pub mode: bool,

@@ -52,10 +52,10 @@ fun(opts?: { limit?: integer }): table[]?, string?
 Return user and assistant text from semantic history, excluding system
 messages, internal notes, and tool results. Rows are
 `{ role = 'user'|'assistant', content }`, oldest first. Reads the whole
-history off the UI thread; `opts.limit` keeps only the last `limit`
-rows. Must run in a yieldable task. Returns `nil, err` when stored
-history cannot be read. Intended for lightweight auxiliary prompts such
-as input prediction.
+history off the UI thread; `opts.limit` returns only the last `limit`
+rows, found within the newest 1 MiB of history. Must run in a yieldable
+task. Returns `nil, err` when stored history cannot be read. Intended
+for lightweight auxiliary prompts such as input prediction.
 
 ## `smelt.session.delete`
 
@@ -118,18 +118,17 @@ Request a UI switch to saved session `id`. Reads and prepares persisted state in
 ## `smelt.session.messages`
 
 ```lua
-fun(opts?: { limit?: integer, roles?: string[], include_tool?: boolean }): table[]?, string?
+fun(opts?: { limit?: integer }): table[]?, string?
 ```
 
 Return transcript messages as `{ role, content?, reasoning_content?,
 tool_calls?, tool_call_id?, is_error? }` rows, oldest first, without
-hidden context notes. Reads the
-whole history off the UI thread; `opts.limit` keeps only the last
-`limit` messages. `opts.roles` keeps the listed roles and
-`opts.include_tool = false` drops tool results, both applied after
-`limit`. Must run in a yieldable task. Returns `nil, err` when stored
-history cannot be read. Use `smelt.session.model_messages()` for the
-model-visible history after a checkpoint.
+hidden context notes. Reads the whole history off the UI thread;
+`opts.limit` returns only the last `limit` messages, found within the
+newest 1 MiB of history. Must run in a yieldable task. Returns
+`nil, err` when stored history cannot be read. Use
+`smelt.session.model_messages()` for the model-visible history after a
+checkpoint.
 
 ## `smelt.session.model_messages`
 
@@ -221,7 +220,7 @@ Set the session title, update the task label and save the session. Read the titl
 fun(): table
 ```
 
-Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, fast = { supported, active }, context = { state, tokens, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count, `nil` before the first usage report; while recalculating it keeps the previous reading for display only. Markers are `*` for pending config and `?` for stale readings.
+Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, context = { state, tokens?, previous_tokens?, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count while `ready`, and `nil` before the first usage report. While recalculating, `tokens` is `nil` and `previous_tokens` keeps the last reading for display. Markers are `*` for pending config and `?` for stale readings.
 
 ## `smelt.session.switch_cwd`
 
@@ -231,7 +230,7 @@ fun(path: string): table?, string?
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The returned `pending` field is true inside the Lua callback. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd, pending }`, or `nil, err` when the path is not a usable directory.
+Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The transition is pending when this returns. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd }`, the resolved target, or `nil, err` when the path is not a usable directory.
 
 ## `smelt.session.text`
 

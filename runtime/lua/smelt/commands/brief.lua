@@ -1,7 +1,5 @@
 -- Built-in /brief command.
 
-local skills = require("smelt.skills")
-
 local function parse_arg(arg)
   arg = arg or ""
   local scope, focus = arg:match("^(%S+)%s*(.*)$")
@@ -12,7 +10,7 @@ local function parse_arg(arg)
 end
 
 smelt.cmd.register("brief", function(arg)
-  local body, err = skills.body("brief")
+  local body, err = smelt.skills.body("brief")
   if not body then
     smelt.notify.error(err or "brief skill not found")
     return

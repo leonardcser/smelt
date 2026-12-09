@@ -17,15 +17,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let content_skills = Arc::clone(shared);
     m.fn_(
         "content",
-        "Load the skill named `name`. Returns its content, or `nil, err` when the skill is missing or failed to load.",
+        "Load the skill named `name` as the model sees it: the body wrapped in a `<skill>` tag with notes such as bundled files. Returns the text, or `nil, err` when the skill is missing or failed to load.",
         &["name"],
         move |_, name: String| -> LuaResult<(Option<String>, Option<String>)> {
-            let resolved = skill_loader(&content_skills).map(|loader| loader.content(&name));
-            match resolved {
-                Some(Ok(content)) => Ok((Some(content), None)),
-                Some(Err(msg)) => Ok((None, Some(msg))),
-                None => Ok((None, Some("no skills loaded".to_string()))),
-            }
+            Ok(skill_text(&content_skills, |loader| loader.content(&name)))
+        },
+    )?;
+    let body_skills = Arc::clone(shared);
+    m.fn_(
+        "body",
+        "Return the plain markdown body of the skill named `name`, without frontmatter or the `<skill>` wrapper, such as a command that submits a skill as its prompt needs. Returns `nil, err` when the skill is missing.",
+        &["name"],
+        move |_, name: String| -> LuaResult<(Option<String>, Option<String>)> {
+            Ok(skill_text(&body_skills, |loader| loader.body(&name)))
         },
     )?;
 
@@ -60,6 +64,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     Ok(())
+}
+
+fn skill_text(
+    shared: &LuaShared,
+    read: impl FnOnce(&engine::SkillLoader) -> Result<String, String>,
+) -> (Option<String>, Option<String>) {
+    match skill_loader(shared).map(|loader| read(&loader)) {
+        Some(Ok(text)) => (Some(text), None),
+        Some(Err(msg)) => (None, Some(msg)),
+        None => (None, Some("no skills loaded".to_string())),
+    }
 }
 
 fn skill_loader(shared: &LuaShared) -> Option<Arc<engine::SkillLoader>> {

@@ -1,9 +1,7 @@
 -- Built-in /reflect command.
 
-local skills = require("smelt.skills")
-
 smelt.cmd.register("reflect", function(arg)
-  local body, err = skills.body("reflect")
+  local body, err = smelt.skills.body("reflect")
   if not body then
     smelt.notify.error(err or "reflect skill not found")
     return

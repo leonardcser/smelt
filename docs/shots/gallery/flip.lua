@@ -69,4 +69,4 @@ end
 
 smelt.cmd.register("flip", turn_over, { desc = "turn the screen upside down, or back" })
 
-if smelt.time.format(smelt.time.now_ms(), "%m-%d") == "04-01" then smelt.timer.after(1200, turn_over) end
+if smelt.time.format("%m-%d") == "04-01" then smelt.timer.after(1200, turn_over) end

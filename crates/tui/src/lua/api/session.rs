@@ -57,8 +57,9 @@ pub struct SetTitleOpts {
     pub history_count: Option<usize>,
 }
 
-/// Byte cap on the history a `conversation({ limit })` read scans.
-const CONVERSATION_TAIL_MAX_BYTES: usize = 1024 * 1024;
+/// Byte cap on the history a `messages` or `conversation` read with a
+/// `limit` scans back through.
+const HISTORY_TAIL_MAX_BYTES: usize = 1024 * 1024;
 
 /// A saved session as `smelt.session.list` returns it.
 #[derive(serde::Serialize)]
@@ -245,12 +246,10 @@ impl From<protocol::Message> for MessageRow {
 }
 
 /// The rows a session history read returns.
+#[derive(Clone, Copy)]
 enum HistoryRows {
     Conversation,
-    Messages {
-        roles: Option<std::collections::HashSet<String>>,
-        include_tool: bool,
-    },
+    Messages,
 }
 
 /// A `smelt.session.messages` or `conversation` read, run off the UI thread
@@ -268,10 +267,7 @@ impl HistoryRequest {
             HistoryRows::Conversation => {
                 serde_json::to_value(conversation_rows(&history, self.limit))
             }
-            HistoryRows::Messages {
-                roles,
-                include_tool,
-            } => {
+            HistoryRows::Messages => {
                 let transcript: Vec<_> = history
                     .into_iter()
                     .filter(|item| !matches!(item, protocol::HistoryItem::Note(_)))
@@ -280,16 +276,7 @@ impl HistoryRequest {
                 if let Some(limit) = self.limit {
                     messages.drain(..messages.len().saturating_sub(limit));
                 }
-                let rows: Vec<MessageRow> = messages
-                    .into_iter()
-                    .filter(|m| include_tool || !matches!(m.role, protocol::Role::Tool))
-                    .filter(|m| {
-                        roles
-                            .as_ref()
-                            .is_none_or(|roles| roles.contains(role_name(&m.role)))
-                    })
-                    .map(MessageRow::from)
-                    .collect();
+                let rows: Vec<MessageRow> = messages.into_iter().map(MessageRow::from).collect();
                 serde_json::to_value(rows)
             }
         };
@@ -299,6 +286,37 @@ impl HistoryRequest {
 
 struct HistoryTask(Option<HistoryRequest>);
 impl mlua::UserData for HistoryTask {}
+
+/// Capture a history read for `rows`. A read with `opts.limit` scans back
+/// through at most `HISTORY_TAIL_MAX_BYTES` of history and keeps the last
+/// `limit` rows; without one it reads the whole history. Returns the result
+/// when it needs no storage, else a request for `__start_history`.
+fn prepare_history(
+    lua: &Lua,
+    rows: HistoryRows,
+    opts: Option<mlua::Table>,
+) -> LuaResult<mlua::Value> {
+    let limit = opt_field::<usize>(&opts, "limit")?.map(|limit| limit.max(1));
+    let history = crate::lua::with_session_host(|host| match limit {
+        Some(_) => host.session_history_tail_read(usize::MAX, Some(HISTORY_TAIL_MAX_BYTES)),
+        None => Ok(host.session_history_range_read(0..host.session_history_len())),
+    });
+    let request = HistoryRequest {
+        history: history.map_err(mlua::Error::RuntimeError)?,
+        limit,
+        rows,
+    };
+    if request.history.needs_storage() {
+        return Ok(mlua::Value::UserData(
+            lua.create_userdata(HistoryTask(Some(request)))?,
+        ));
+    }
+    let result = match request.read() {
+        Ok(rows) => serde_json::json!({ "rows": rows }),
+        Err(err) => serde_json::json!({ "err": err }),
+    };
+    smelt_core::lua::value::from_json(lua, &result)
+}
 
 pub(super) fn register(
     lua: &Lua,
@@ -352,15 +370,14 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "switch_cwd",
-        "Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The returned `pending` field is true inside the Lua callback. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd, pending }`, or `nil, err` when the path is not a usable directory.",
+        "Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The transition is pending when this returns. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd }`, the resolved target, or `nil, err` when the path is not a usable directory.",
         &["path"],
         |lua, path: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
             let path = std::path::PathBuf::from(smelt_buffer::text::trim_whitespace(&path));
             match crate::lua::with_session_host(|host| host.change_cwd(path)) {
-                Ok((cwd, pending)) => {
+                Ok(cwd) => {
                     let out = lua.create_table()?;
                     out.set("cwd", cwd)?;
-                    out.set("pending", pending)?;
                     Ok((Some(out), None))
                 }
                 Err(err) => Ok((None, Some(err))),
@@ -379,7 +396,7 @@ pub(super) fn register(
     )?;
     m.fn_(
         "status",
-        "Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, fast = { supported, active }, context = { state, tokens, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count, `nil` before the first usage report; while recalculating it keeps the previous reading for display only. Markers are `*` for pending config and `?` for stale readings.",
+        "Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, context = { state, tokens?, previous_tokens?, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count while `ready`, and `nil` before the first usage report. While recalculating, `tokens` is `nil` and `previous_tokens` keeps the last reading for display. Markers are `*` for pending config and `?` for stale readings.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
@@ -412,14 +429,13 @@ pub(super) fn register(
                 )?;
                 out.set("reasoning", reasoning)?;
 
-                let fast = lua.create_table()?;
-                fast.set("supported", status.fast_supported)?;
-                fast.set("active", status.fast_active)?;
-                out.set("fast", fast)?;
-
                 let context = lua.create_table()?;
                 context.set("state", status.context_state)?;
-                context.set("tokens", status.context_tokens)?;
+                if status.context_state == "ready" {
+                    context.set("tokens", status.context_tokens)?;
+                } else {
+                    context.set("previous_tokens", status.context_tokens)?;
+                }
                 context.set("window", status.context_window)?;
                 context.set("stale", status.context_stale)?;
                 context.set("marker", if status.context_stale { "?" } else { "" })?;
@@ -485,26 +501,16 @@ pub(super) fn register(
         "Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
         &["spec"],
         |_, spec: mlua::Table| -> LuaResult<Option<bool>> {
-            let kind = spec
-                .get::<Option<String>>("kind")?
-                .unwrap_or_else(|| "compaction".to_string());
-            let summary = spec.get::<String>("summary")?;
-            let first_live_message_index = spec
-                .get::<usize>("first_live_message_index")?
-                .checked_sub(1)
-                .ok_or_else(|| {
-                    mlua::Error::RuntimeError(
-                        "smelt.session.checkpoint: first_live_message_index is 1-based".into(),
-                    )
-                })?;
-            let tokens_before = spec.get::<Option<u32>>("tokens_before")?;
-            if let Some(guard) = spec.get::<Option<mlua::Table>>("guard")? {
-                if !guard.call_method::<bool>("alive", ())? {
-                    return Ok(None);
-                }
-            }
+            let Some(spec) = smelt_core::lua::checkpoint::CheckpointSpec::parse(&spec)? else {
+                return Ok(None);
+            };
             let installed = crate::lua::with_session_host(|host| {
-                host.install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
+                host.install_context_checkpoint(
+                    spec.kind,
+                    spec.summary,
+                    spec.first_live_message_index,
+                    spec.tokens_before,
+                )
             });
             Ok(installed.then_some(true))
         },
@@ -525,45 +531,14 @@ pub(super) fn register(
         },
     )?;
     m.private_live_only_fn(
-        "__prepare_history",
-        &["rows", "opts"],
-        |lua, (rows, opts): (String, Option<mlua::Table>)| -> LuaResult<mlua::Value> {
-            let limit = opt_field::<usize>(&opts, "limit")?.map(|limit| limit.max(1));
-            let rows = match rows.as_str() {
-                "conversation" => HistoryRows::Conversation,
-                "messages" => HistoryRows::Messages {
-                    roles: opt_field::<Vec<String>>(&opts, "roles")?
-                        .map(|roles| roles.into_iter().collect()),
-                    include_tool: opt_field::<bool>(&opts, "include_tool")?.unwrap_or(true),
-                },
-                other => {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "unknown history rows `{other}`"
-                    )))
-                }
-            };
-            let max_bytes =
-                matches!(rows, HistoryRows::Conversation).then_some(CONVERSATION_TAIL_MAX_BYTES);
-            let history = crate::lua::with_session_host(|host| match limit {
-                Some(limit) => host.session_history_tail_read(limit, max_bytes),
-                None => Ok(host.session_history_range_read(0..host.session_history_len())),
-            });
-            let request = HistoryRequest {
-                history: history.map_err(mlua::Error::RuntimeError)?,
-                limit,
-                rows,
-            };
-            if request.history.needs_storage() {
-                return Ok(mlua::Value::UserData(
-                    lua.create_userdata(HistoryTask(Some(request)))?,
-                ));
-            }
-            let result = match request.read() {
-                Ok(rows) => serde_json::json!({ "rows": rows }),
-                Err(err) => serde_json::json!({ "err": err }),
-            };
-            smelt_core::lua::value::from_json(lua, &result)
-        },
+        "__prepare_messages",
+        &["opts"],
+        |lua, opts: Option<mlua::Table>| prepare_history(lua, HistoryRows::Messages, opts),
+    )?;
+    m.private_live_only_fn(
+        "__prepare_conversation",
+        &["opts"],
+        |lua, opts: Option<mlua::Table>| prepare_history(lua, HistoryRows::Conversation, opts),
     )?;
     let history_sink = shared.core.resume_sink();
     m.private_live_only_fn(

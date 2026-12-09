@@ -2,7 +2,7 @@
 
 local function format_timestamp(ms)
   if ms == nil or ms <= 0 then ms = smelt.time.now_ms() end
-  return smelt.time.format(ms, "%Y-%m-%dT%H:%M:%S")
+  return smelt.time.format("%Y-%m-%dT%H:%M:%S", { at = ms })
 end
 
 local function slugify(title)
@@ -21,7 +21,7 @@ end
 
 local function file_stamp(ms)
   if ms == nil or ms <= 0 then ms = smelt.time.now_ms() end
-  return smelt.time.format(ms, "%Y%m%d-%H%M%S")
+  return smelt.time.format("%Y%m%d-%H%M%S", { at = ms })
 end
 
 local function default_export_path(info)

@@ -346,6 +346,8 @@ pub struct AskCallbacks {
     pub response: Option<LuaHandle>,
     pub delta: Option<LuaHandle>,
     pub rejected: Option<LuaHandle>,
+    /// `smelt.Guard` table; once it is dead no callback fires.
+    pub guard: Option<LuaHandle>,
 }
 
 /// Every hook-registry surface bundled into one struct. New callback streams
@@ -353,7 +355,7 @@ pub struct AskCallbacks {
 #[derive(Default)]
 pub struct Hooks {
     /// `smelt.engine.on_response(fn)` registry.
-    pub provider_response: Arc<HookRegistry>,
+    pub response: Arc<HookRegistry>,
     /// `smelt.engine.on_context_limit(fn)` registry. Engine consults
     /// these in registration order when a provider returns a
     /// context-window error mid-turn; the first hook to return a
@@ -938,7 +940,7 @@ impl LuaShared {
             .fetch_add(1, Ordering::AcqRel);
         lock(&self.callbacks).clear();
         lock(&self.ask_callbacks).clear();
-        self.hooks.provider_response.clear();
+        self.hooks.response.clear();
         self.hooks.context_limit.clear();
         self.hooks.prepare_request.clear();
     }

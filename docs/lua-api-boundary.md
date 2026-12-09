@@ -84,9 +84,9 @@ Supported APIs aim to follow these conventions:
   failure.
 - Tool execution returns `{ content, is_error, metadata? }` because a tool error
   is a model-visible domain result rather than a Lua transport failure.
-- Coroutine cancellation raises `cancelled`. Callers that catch failures use
-  `smelt.task.is_cancelled(err)` instead of parsing strings; the helper accepts
-  both coroutine cancellation and typed engine cancellation records.
+- Coroutine cancellation raises `{ kind = "cancelled", message }`, the same
+  shape a cancelled `smelt.engine.ask` reports. Callers that catch failures
+  test `err.kind == "cancelled"` instead of parsing strings.
 
 ## Registration and ownership
 

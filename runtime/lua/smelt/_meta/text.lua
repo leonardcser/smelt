@@ -16,8 +16,8 @@ text.fit = nil
 ---@type fun(usd: number): string
 text.format_cost = nil
 
---- Format `seconds` as a short human-readable duration: `42s`, `3m 12s`, `1h 5m 0s`. Used by the prompt-bar working indicator; useful for any plugin surfacing elapsed time.
----@type fun(seconds: integer): string
+--- Format `ms` milliseconds as a short human-readable duration in whole seconds: `42s`, `3m 12s`, `1h 5m 0s`. Used by the prompt-bar working indicator; useful for any plugin surfacing elapsed time.
+---@type fun(ms: integer): string
 text.format_duration = nil
 
 --- Format a raw token count as `1.2k`, `3.4m`, or the bare integer for values under 1000. Useful for compact statusline / banner displays.

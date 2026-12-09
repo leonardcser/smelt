@@ -50,6 +50,9 @@ struct SkillEntry {
     description: String,
     source: SkillSource,
     location: String,
+    /// The markdown body, without frontmatter or the `<skill>` wrapper.
+    body: String,
+    /// The body as the model loads it: wrapped in `<skill>` with notes.
     formatted: String,
     native_claude: bool,
     shadowed: Vec<SkillShadow>,
@@ -162,22 +165,30 @@ impl SkillLoader {
         }
     }
 
+    /// The skill as the model loads it, wrapped in a `<skill>` tag.
     pub fn content(&self, name: &str) -> Result<String, String> {
-        match self.skills.get(name) {
-            Some(entry) => Ok(entry.formatted.clone()),
-            None => {
-                let available: Vec<&str> = self.skills.keys().map(|s| s.as_str()).collect();
-                Err(format!(
-                    "Skill '{}' not found. Available skills: {}",
-                    name,
-                    if available.is_empty() {
-                        "none".to_string()
-                    } else {
-                        available.join(", ")
-                    }
-                ))
-            }
-        }
+        self.entry(name).map(|entry| entry.formatted.clone())
+    }
+
+    /// The plain markdown body of the skill, as a command submits it.
+    pub fn body(&self, name: &str) -> Result<String, String> {
+        self.entry(name).map(|entry| entry.body.clone())
+    }
+
+    fn entry(&self, name: &str) -> Result<&SkillEntry, String> {
+        self.skills.get(name).ok_or_else(|| {
+            let mut available: Vec<&str> = self.skills.keys().map(|s| s.as_str()).collect();
+            available.sort_unstable();
+            format!(
+                "Skill '{}' not found. Available skills: {}",
+                name,
+                if available.is_empty() {
+                    "none".to_string()
+                } else {
+                    available.join(", ")
+                }
+            )
+        })
     }
 
     pub fn info(&self) -> Vec<SkillInfo> {
@@ -329,6 +340,7 @@ fn parse_command_skill(path: &Path) -> Option<SkillEntry> {
         description,
         source: SkillSource::Command,
         location,
+        body: body.trim_end().to_string(),
         formatted,
         native_claude: false,
         shadowed: Vec::new(),
@@ -377,6 +389,7 @@ fn parse_skill_text(
         description: meta.description,
         source,
         location: location.to_string(),
+        body: body.trim_end().to_string(),
         formatted,
         native_claude: false,
         shadowed: Vec::new(),
@@ -630,6 +643,7 @@ mod tests {
                     description: description.into(),
                     source: SkillSource::Skill,
                     location: format!("/skills/{name}/SKILL.md"),
+                    body: formatted.into(),
                     formatted: formatted.into(),
                     native_claude: false,
                     shadowed: Vec::new(),
@@ -750,6 +764,7 @@ mod tests {
             .formatted
             .contains("<skill name=\"review\" included_by=\"smelt\" source=\"custom_command\">"));
         assert!(entry.formatted.contains("Review changed files."));
+        assert_eq!(entry.body, "Review changed files.");
         assert!(entry
             .formatted
             .contains("also available to users as `/review`"));
@@ -804,6 +819,7 @@ mod tests {
             .contains("<skill name=\"my\" included_by=\"smelt\" source=\"skill\">"));
         assert!(entry.formatted.contains("use me wisely"));
         assert!(entry.formatted.ends_with("</skill>"));
+        assert_eq!(entry.body, "use me wisely");
     }
 
     #[test]
@@ -894,6 +910,7 @@ mod tests {
                 description: "old".into(),
                 source: SkillSource::Builtin,
                 location: "/builtin/SKILL.md".into(),
+                body: "old body".into(),
                 formatted: "old body".into(),
                 native_claude: false,
                 shadowed: Vec::new(),
@@ -906,6 +923,7 @@ mod tests {
                 description: "new".into(),
                 source: SkillSource::Skill,
                 location: "/user/SKILL.md".into(),
+                body: "new body".into(),
                 formatted: "new body".into(),
                 native_claude: false,
                 shadowed: Vec::new(),

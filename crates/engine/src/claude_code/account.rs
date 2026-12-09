@@ -6,7 +6,7 @@
 
 use serde_json::{json, Value};
 use smelt_provider::usage::{
-    parse_iso_time, UsageResetCredit, UsageResetCredits, UsageResetOption,
+    parse_iso_time_ms, UsageResetCredit, UsageResetCredits, UsageResetOption,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -189,7 +189,7 @@ pub(super) async fn reset_credits(
     let login = login().ok().filter(Login::lasts)?;
     let version = super::transport::version().await.ok()?;
     let credits = match usage(client, API_BASE, &login, &version).await {
-        Ok(usage) => credits(&usage["cedar_ember"], model, now()),
+        Ok(usage) => credits(&usage["cedar_ember"], model, now_ms()),
         Err(_) => known.and_then(|(_, credits)| credits),
     };
     *KNOWN_CREDITS
@@ -209,11 +209,11 @@ pub(super) fn forget_credits() {
         .unwrap_or_else(|poison| poison.into_inner()) = None;
 }
 
-fn now() -> i64 {
+fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64
+        .as_millis() as i64
 }
 
 fn valid_grant_id(id: &str) -> bool {
@@ -233,7 +233,7 @@ fn valid_request_id(id: &str) -> bool {
 struct Grant<'a> {
     id: &'a str,
     resets_left: u64,
-    expires_at: Option<i64>,
+    expires_at_ms: Option<i64>,
     kind: Kind,
 }
 
@@ -308,35 +308,35 @@ impl Kind {
     }
 }
 
-fn grant(raw: &Value, now: i64) -> Option<Grant<'_>> {
+fn grant(raw: &Value, now_ms: i64) -> Option<Grant<'_>> {
     let id = raw["id"].as_str().filter(|id| valid_grant_id(id))?;
     let resets_left = raw["resets_left"].as_u64()?;
     if raw["paused"] == true || raw["usable_now"] != true {
         return None;
     }
-    let expires_at = match &raw["ends_at"] {
+    let expires_at_ms = match &raw["ends_at"] {
         Value::Null => None,
-        Value::String(at) => Some(parse_iso_time(at).filter(|at| *at > now)?),
+        Value::String(at) => Some(parse_iso_time_ms(at).filter(|at| *at > now_ms)?),
         _ => return None,
     };
     Some(Grant {
         id,
         resets_left,
-        expires_at,
+        expires_at_ms,
         kind: Kind::of(raw),
     })
 }
 
 /// The reset credits a `cedar_ember` block offers, naming `model` for resets
 /// of its allowance. `None` when the account cannot have any.
-pub(super) fn credits(block: &Value, model: &str, now: i64) -> Option<UsageResetCredits> {
+pub(super) fn credits(block: &Value, model: &str, now_ms: i64) -> Option<UsageResetCredits> {
     if block["eligible"] != true {
         return None;
     }
     let live: Vec<Grant> = block["grants"]
         .as_array()?
         .iter()
-        .filter_map(|raw| grant(raw, now))
+        .filter_map(|raw| grant(raw, now_ms))
         .collect();
     // Claude only redeems while it names the grant to spend next.
     if !live.iter().any(|grant| block["next_grant_id"] == grant.id) {
@@ -350,7 +350,7 @@ pub(super) fn credits(block: &Value, model: &str, now: i64) -> Option<UsageReset
         .iter()
         .flat_map(|grant| {
             (0..grant.resets_left).map(|_| UsageResetCredit {
-                expires_at: grant.expires_at,
+                expires_at_ms: grant.expires_at_ms,
             })
         })
         .collect();
@@ -367,7 +367,7 @@ pub(super) fn credits(block: &Value, model: &str, now: i64) -> Option<UsageReset
                 refills: kind.refills(model),
                 description: kind.description(model),
                 count: target.resets_left + grants.map(|grant| grant.resets_left).sum::<u64>(),
-                expires_at: target.expires_at,
+                expires_at_ms: target.expires_at_ms,
             })
         })
         .collect();
@@ -432,7 +432,7 @@ fn claim_message(body: &Value) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const NOW: i64 = 1_893_456_000; // 2030-01-01
+    const NOW: i64 = 1_893_456_000_000; // 2030-01-01
 
     fn grant(id: &str, resets_left: u64, extra: Value) -> Value {
         let mut grant = json!({"id": id, "resets_left": resets_left, "usable_now": true,
@@ -468,11 +468,11 @@ mod tests {
                     option.refills.as_str(),
                     option.id.as_str(),
                     option.count,
-                    option.expires_at,
+                    option.expires_at_ms,
                 )
             })
             .collect();
-        let ends = parse_iso_time("2030-01-31T00:00:00Z");
+        let ends = parse_iso_time_ms("2030-01-31T00:00:00Z");
         assert_eq!(
             options,
             [

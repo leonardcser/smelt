@@ -14,7 +14,7 @@ local banner_tips = {
   "f1 help   / commands   @ attach   ! shell",
 }
 
-local ROTATE_SECS = 12
+local ROTATE_MS = 12000
 local current_tip_id = nil
 local last_tip_at = nil
 local focused_tip_elapsed = 0
@@ -143,36 +143,21 @@ function M._prompt_tip()
   end
   if #visible == 0 then return nil end
 
-  local now = 0
-  local have_source = false
-  if smelt.time and smelt.time.now_ms then
-    local ok, value = pcall(smelt.time.now_ms)
-    if ok and type(value) == "number" then
-      now = math.floor(value / 1000)
-      have_source = true
-    end
-  end
-  if not have_source and smelt.signal then
-    local ok, value = pcall(function() return smelt.signal.get("now") end)
-    if ok and type(value) == "number" then
-      now = value
-      have_source = true
-    end
-  end
+  local now = smelt.time.monotonic_ms()
 
   if not current_idx then current_idx = 1 end
   if app_focused() then
     if not last_tip_at then
       last_tip_at = now
-    elseif now < last_tip_at or now - last_tip_at > ROTATE_SECS * 2 then
+    elseif now - last_tip_at > ROTATE_MS * 2 then
       last_tip_at = now
       focused_tip_elapsed = 0
     else
       focused_tip_elapsed = focused_tip_elapsed + now - last_tip_at
       last_tip_at = now
-      if focused_tip_elapsed >= ROTATE_SECS then
+      if focused_tip_elapsed >= ROTATE_MS then
         current_idx = (current_idx % #visible) + 1
-        focused_tip_elapsed = focused_tip_elapsed % ROTATE_SECS
+        focused_tip_elapsed = focused_tip_elapsed % ROTATE_MS
       end
     end
   else

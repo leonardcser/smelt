@@ -11,13 +11,21 @@ description: "List and load skill content from the SkillLoader populated at star
 
 List and load skill content from the SkillLoader populated at startup. Markdown custom commands can opt into skill discovery with `agent_skill: true` (or `agent-skill: true`) in their frontmatter; the skill name is the command file stem. Loaded command skills are static context: slash-command arguments are not included, and shell output markers are not evaluated.
 
+## `smelt.skills.body`
+
+```lua
+fun(name: string): string?, string?
+```
+
+Return the plain markdown body of the skill named `name`, without frontmatter or the `<skill>` wrapper, such as a command that submits a skill as its prompt needs. Returns `nil, err` when the skill is missing.
+
 ## `smelt.skills.content`
 
 ```lua
 fun(name: string): string?, string?
 ```
 
-Load the skill named `name`. Returns its content, or `nil, err` when the skill is missing or failed to load.
+Load the skill named `name` as the model sees it: the body wrapped in a `<skill>` tag with notes such as bundled files. Returns the text, or `nil, err` when the skill is missing or failed to load.
 
 ## `smelt.skills.list`
 

@@ -9,13 +9,13 @@
 local auth = {}
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
---- provider-neutral rows with `{ label, used, limit, reset_at? }`.
---- `reset_at` is Unix seconds, formatted by the consumer.
+--- provider-neutral rows with `{ label, used, limit, reset_at_ms? }`.
+--- Times are Unix milliseconds, formatted by the consumer.
 --- Supported for `codex`, `kimi-code`, and `claude-code` (asks the installed
 --- Claude Code without a model request). Codex also reports plan and credits.
 --- Codex and Claude Code report `reset_credits` as `{ count, inventory?, options? }`:
---- `inventory` holds `{ expires_at? }` entries, and Claude Code lists the reset
---- kinds to choose from as `options` of `{ id, label, description, count, expires_at? }`.
+--- `inventory` holds `{ expires_at_ms? }` entries, and Claude Code lists the reset
+--- kinds to choose from as `options` of `{ id, label, refills, description, count, expires_at_ms? }`.
 ---@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, reset_credits: table? }?, string?
 auth.managed_usage = nil
 

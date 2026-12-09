@@ -45,8 +45,10 @@ pub(super) struct Status {
     pub executable: PathBuf,
     pub stage: Stage,
     pub running: bool,
-    pub started_at: u64,
-    pub updated_at: u64,
+    /// Unix milliseconds.
+    pub started_at_ms: u64,
+    /// Unix milliseconds.
+    pub updated_at_ms: u64,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub activity: Option<String>,
@@ -90,7 +92,7 @@ impl Snapshot {
 
 impl Status {
     pub fn new(exe: &Path, channel: Option<Channel>, stage: Stage) -> Self {
-        let now = now();
+        let now = now_ms();
         Self {
             operation_id: format!(
                 "{}-{}",
@@ -106,8 +108,8 @@ impl Status {
             executable: exe.to_path_buf(),
             stage,
             running: true,
-            started_at: now,
-            updated_at: now,
+            started_at_ms: now,
+            updated_at_ms: now,
             downloaded_bytes: 0,
             total_bytes: None,
             activity: None,
@@ -118,7 +120,7 @@ impl Status {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
-        self.updated_at = now();
+        self.updated_at_ms = now_ms();
         self.running = !self.stage.terminal();
         let path = path(&self.executable)?;
         let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
@@ -192,11 +194,11 @@ impl Status {
     }
 }
 
-fn now() -> u64 {
+fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+        .as_millis() as u64
 }
 
 fn path(exe: &Path) -> Result<PathBuf, String> {
@@ -221,10 +223,10 @@ pub(super) fn read(exe: &Path) -> Result<Option<Status>, String> {
         Err(std::fs::TryLockError::WouldBlock) => true,
         Err(std::fs::TryLockError::Error(e)) => return Err(format!("inspect upgrade lock: {e}")),
     };
+    // A snapshot this version cannot parse, such as one an older smelt wrote,
+    // counts as none: it is progress telemetry, not state to recover.
     let mut status: Option<Status> = match fs::read(&path) {
-        Ok(data) => {
-            Some(serde_json::from_slice(&data).map_err(|e| format!("read upgrade status: {e}"))?)
-        }
+        Ok(data) => serde_json::from_slice(&data).ok(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("read upgrade status: {e}")),
     };
@@ -253,7 +255,7 @@ mod tests {
         assert!(read(&exe).unwrap().is_none());
         let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
         let mut status = Status::new(&exe, Some(Channel::Stable), Stage::Downloading);
-        status.started_at = 1;
+        status.started_at_ms = 1;
         status.target = Some("v0.7.0".into());
         status.downloaded_bytes = 512;
         status.total_bytes = Some(1024);
@@ -304,6 +306,16 @@ mod tests {
             assert_eq!(result.stage, stage);
             assert!(!result.running);
         }
+    }
+
+    #[test]
+    fn unreadable_snapshot_counts_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("smelt");
+        let lock = InstallLock::try_acquire(&exe).unwrap().unwrap();
+        drop(lock);
+        fs::write(path(&exe).unwrap(), br#"{"started_at": 1}"#).unwrap();
+        assert!(read(&exe).unwrap().is_none());
     }
 
     #[test]

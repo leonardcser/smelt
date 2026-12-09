@@ -14,7 +14,8 @@ local http = {}
 --- `max_retries`. The total timeout includes retries. `truncated` reports that
 --- the body limit was reached. Non-UTF-8 response bytes are base64 encoded in
 --- `body` and reported by `body_encoding = "base64"`. Cancellation of the parent
---- task drops the in-flight request and raises `cancelled` from this call.
+--- task drops the in-flight request and raises `{ kind = "cancelled" }` from
+--- this call.
 ---@type fun(url: string, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 http.get = nil
 

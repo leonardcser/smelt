@@ -3,6 +3,7 @@
 pub mod api;
 pub mod ask;
 pub mod carried_state;
+pub mod checkpoint;
 pub mod command_line;
 pub mod doc;
 pub mod hooks;
@@ -223,7 +224,12 @@ pub struct LuaHandle {
 
 impl LuaHandle {
     pub fn from_func(lua: &Lua, func: mlua::Function) -> LuaResult<Self> {
-        let key = lua.create_registry_value(func)?;
+        Self::new(lua, func)
+    }
+
+    /// Keep `value` alive in the registry for as long as the handle lives.
+    pub fn new(lua: &Lua, value: impl mlua::IntoLua) -> LuaResult<Self> {
+        let key = lua.create_registry_value(value)?;
         let ledger = lua
             .app_data_ref::<Arc<LuaHandleLedger>>()
             .map(|ledger| Arc::clone(&ledger))

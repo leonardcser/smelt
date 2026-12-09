@@ -58,7 +58,7 @@ app_story!(usage_claude_refresh_failure, |ctx| {
           calls = calls + 1
           if calls > 1 then return nil, "usage unavailable - check your connection" end
           return { limits = {
-            { label = "5h limit", used = 42, limit = 100, reset_at = 1893456000 },
+            { label = "5h limit", used = 42, limit = 100, reset_at_ms = 1893456000000 },
             { label = "7d limit", used = 18, limit = 100 },
           } }
         end
@@ -74,8 +74,8 @@ app_story!(usage_codex_reset_action_available, |ctx| {
     ctx.set_viewport(76, 28);
     ctx.run_lua(
         r#"
-        local primary_reset = 1893456000 -- 2030-01-01 00:00:00 UTC
-        local secondary_reset = 1893459600 -- 2030-01-01 01:00:00 UTC
+        local primary_reset = 1893456000000 -- 2030-01-01 00:00:00 UTC
+        local secondary_reset = 1893459600000 -- 2030-01-01 01:00:00 UTC
         smelt.model.capabilities = function() return { provider_type = "codex" } end
         smelt.model.pricing = function()
           return { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" }
@@ -86,12 +86,12 @@ app_story!(usage_codex_reset_action_available, |ctx| {
           return {
             plan = "plus", credits = "12",
             reset_credits = { count = 2, inventory = {
-              { expires_at = smelt.time.parse_iso8601("2030-01-31T20:08:39Z") // 1000 },
-              { expires_at = smelt.time.parse_iso8601("2030-01-31T21:08:39Z") // 1000 },
+              { expires_at_ms = smelt.time.parse_iso8601("2030-01-31T20:08:39Z") },
+              { expires_at_ms = smelt.time.parse_iso8601("2030-01-31T21:08:39Z") },
             } },
             limits = {
-              { label = "5h limit", used = 82, limit = 100, reset_at = primary_reset },
-              { label = "7d limit", used = 45, limit = 100, reset_at = secondary_reset },
+              { label = "5h limit", used = 82, limit = 100, reset_at_ms = primary_reset },
+              { label = "7d limit", used = 45, limit = 100, reset_at_ms = secondary_reset },
             },
           }
         end
@@ -134,7 +134,7 @@ app_story!(usage_codex_reset_expiry_groups, |ctx| {
     ctx.set_viewport(76, 30);
     ctx.run_lua(
         r#"
-        local primary_reset = 1893456000 -- 2030-01-01 00:00:00 UTC
+        local primary_reset = 1893456000000 -- 2030-01-01 00:00:00 UTC
         smelt.model.capabilities = function() return { provider_type = "codex" } end
         smelt.model.pricing = function()
           return { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" }
@@ -145,11 +145,11 @@ app_story!(usage_codex_reset_expiry_groups, |ctx| {
           return {
             plan = "plus",
             reset_credits = { count = 3, inventory = {
-              { expires_at = smelt.time.parse_iso8601("2030-07-31T20:08:39Z") // 1000 },
-              { expires_at = smelt.time.parse_iso8601("2030-07-31T21:08:39Z") // 1000 },
-              { expires_at = smelt.time.parse_iso8601("2030-08-07T12:00:00Z") // 1000 },
+              { expires_at_ms = smelt.time.parse_iso8601("2030-07-31T20:08:39Z") },
+              { expires_at_ms = smelt.time.parse_iso8601("2030-07-31T21:08:39Z") },
+              { expires_at_ms = smelt.time.parse_iso8601("2030-08-07T12:00:00Z") },
             } },
-            limits = { { label = "5h limit", used = 82, limit = 100, reset_at = primary_reset } },
+            limits = { { label = "5h limit", used = 82, limit = 100, reset_at_ms = primary_reset } },
           }
         end
         "#,
@@ -163,8 +163,8 @@ app_story!(usage_codex_reset_action_unavailable, |ctx| {
     ctx.set_viewport(76, 28);
     ctx.run_lua(
         r#"
-        local primary_reset = 1893456000 -- 2030-01-01 00:00:00 UTC
-        local secondary_reset = 1893459600 -- 2030-01-01 01:00:00 UTC
+        local primary_reset = 1893456000000 -- 2030-01-01 00:00:00 UTC
+        local secondary_reset = 1893459600000 -- 2030-01-01 01:00:00 UTC
         smelt.model.capabilities = function() return { provider_type = "codex" } end
         smelt.model.pricing = function()
           return { input = 0, output = 0, cache_read = 0, cache_write = 0, source = "none" }
@@ -175,8 +175,8 @@ app_story!(usage_codex_reset_action_unavailable, |ctx| {
           return {
             plan = "plus", credits = "12", reset_credits = { count = 0 },
             limits = {
-              { label = "5h limit", used = 82, limit = 100, reset_at = primary_reset },
-              { label = "7d limit", used = 45, limit = 100, reset_at = secondary_reset },
+              { label = "5h limit", used = 82, limit = 100, reset_at_ms = primary_reset },
+              { label = "7d limit", used = 45, limit = 100, reset_at_ms = secondary_reset },
             },
           }
         end
@@ -201,25 +201,25 @@ app_story!(usage_claude_reset_options, |ctx| {
         smelt.model.capabilities = function() return { provider_type = "claude-code" } end
         smelt.model.pricing = function() return { source = "none" } end
         smelt.auth.usage_scope = function() return "storybook-claude" end
-        local expires = smelt.time.parse_iso8601("2030-01-31T00:00:00Z") // 1000
+        local expires = smelt.time.parse_iso8601("2030-01-31T00:00:00Z")
         smelt.auth.managed_usage = function(provider)
           assert(provider == "claude-code")
           return {
             reset_credits = {
               count = 3,
-              inventory = { {}, {}, { expires_at = expires } },
+              inventory = { {}, {}, { expires_at_ms = expires } },
               options = {
                 { id = "full", label = "full usage reset", count = 2,
                   refills = "5h + 7d limits",
                   description = "Refills your 5h and 7d limits." },
-                { id = "fable", label = "Fable reset", count = 1, expires_at = expires,
+                { id = "fable", label = "Fable reset", count = 1, expires_at_ms = expires,
                   refills = "Fable allowance",
                   description = "Refills your Fable allowance.\nGives back what Fable used of your 7d limit.\nIt does not reset your whole week." },
               },
             },
             limits = {
-              { label = "5h limit", used = 100, limit = 100, reset_at = 1893456000 },
-              { label = "7d limit", used = 64, limit = 100, reset_at = 1893888000 },
+              { label = "5h limit", used = 100, limit = 100, reset_at_ms = 1893456000000 },
+              { label = "7d limit", used = 64, limit = 100, reset_at_ms = 1893888000000 },
             },
           }
         end

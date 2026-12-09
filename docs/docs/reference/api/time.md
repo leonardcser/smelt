@@ -9,17 +9,37 @@ description: "Clock reads, parsing and formatting. Lua API reference for smelt.t
 
 **Availability:** Everywhere, including headless mode.
 
-Clock reads, parsing and formatting. Timestamps are Unix milliseconds everywhere. The wall clock comes from the host, so tests can freeze it.
+Clock reads, parsing and formatting. Timestamps are Unix milliseconds everywhere. The wall clock and its time zone come from the host, so tests can freeze both.
+
+## `smelt.time.date`
+
+```lua
+fun(opts: smelt.time.TimeOpts?): smelt.time.Date?
+```
+
+Types: [`smelt.time.TimeOpts`](types.md#smelttimetimeopts), [`smelt.time.Date`](types.md#smelttimedate)
+
+Return the calendar fields of a time: now, or Unix milliseconds `opts.at`, in the host's time zone or in UTC with `opts.utc`. Returns nil for a time out of range. See `smelt.time.Date`.
 
 ## `smelt.time.format`
 
 ```lua
-fun(timestamp_ms: integer, format: string, opts: smelt.time.FormatOpts?): string?
+fun(format: string, opts: smelt.time.TimeOpts?): string?
 ```
 
-Types: [`smelt.time.FormatOpts`](types.md#smelttimeformatopts)
+Types: [`smelt.time.TimeOpts`](types.md#smelttimetimeopts)
 
-Format Unix milliseconds with a strftime-style format string, in the local time zone or in UTC with `{ utc = true }`. Returns nil for a timestamp out of range and raises on an invalid format.
+Format a time with a strftime-style format string: now, or Unix milliseconds `opts.at`, in the host's time zone or in UTC with `opts.utc`. Returns nil for a time out of range and raises on an invalid format.
+
+## `smelt.time.from_date`
+
+```lua
+fun(fields: smelt.time.DateFields, opts: smelt.time.FromDateOpts?): integer?
+```
+
+Types: [`smelt.time.DateFields`](types.md#smelttimedatefields), [`smelt.time.FromDateOpts`](types.md#smelttimefromdateopts)
+
+Return the Unix milliseconds of calendar `fields`, read in the host's time zone or in UTC with `opts.utc`. Fields out of range carry over, so `{ year = 2026, month = 12, day = 32 }` is January 1 of 2027. Returns nil when the time is out of range or does not exist, such as a local time a daylight saving change skips.
 
 ## `smelt.time.monotonic_ms`
 

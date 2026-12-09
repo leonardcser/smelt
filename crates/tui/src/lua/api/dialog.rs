@@ -75,6 +75,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Root-docked modal dialogs. A dialog replaces the complete composer block while preserving transcript context and the statusline. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes and returns a `smelt.dialog.Dialog`; `dialog:wait()` yields for its result. `smelt.dialog.text` and `smelt.dialog.menu` build the common panel windows. UiHost-only.",
         Tier::UiHost,
     )?;
+    module.private_fn("__close_all", &[], |_, ()| -> LuaResult<()> {
+        crate::lua::with_ui_host(|host| host.close_modals());
+        Ok(())
+    })?;
     module.private_fn(
         "__open",
         &["opts"],

@@ -94,20 +94,18 @@ impl HeadlessCompaction {
         host.set(
             "checkpoint",
             lua.create_function(move |_, spec: Table| {
-                // Like `smelt.session.checkpoint`, the index is 1-based.
-                let first_live_message_index = spec
-                    .get::<usize>("first_live_message_index")?
-                    .checked_sub(1)
-                    .ok_or_else(|| mlua::Error::external("first_live_message_index is 1-based"))?;
+                let Some(spec) = crate::lua::checkpoint::CheckpointSpec::parse(&spec)? else {
+                    return Ok(false);
+                };
                 let mut state = s.borrow_mut();
                 let before = crate::session::estimate_message_tokens(
                     &protocol::history_to_messages(&state.session.model_history()),
                 );
                 let installed = state.session.install_context_checkpoint(
-                    spec.get("kind")?,
-                    spec.get("summary")?,
-                    first_live_message_index,
-                    spec.get("tokens_before")?,
+                    spec.kind,
+                    spec.summary,
+                    spec.first_live_message_index,
+                    spec.tokens_before,
                 );
                 if installed {
                     let after = crate::session::estimate_message_tokens(
@@ -137,9 +135,12 @@ impl HeadlessCompaction {
                 let (id, stream) = ask::register_callbacks(
                     &shared,
                     lua,
-                    spec.get("on_response")?,
-                    spec.get("on_delta")?,
-                    spec.get("on_draft_rejected")?,
+                    ask::AskHandlers {
+                        response: spec.get("on_response")?,
+                        delta: spec.get("on_delta")?,
+                        rejected: spec.get("on_draft_rejected")?,
+                        guard: spec.get("guard")?,
+                    },
                 )?;
                 let result = crate::host::with_core(|core| -> mlua::Result<()> {
                     // Without a preference, compaction runs on the main model.
@@ -192,10 +193,9 @@ impl HeadlessCompaction {
                 host.state = smelt.state.get("compact")
                 host.settings = smelt.settings
                 host.truncate = smelt.text.truncate
-                host.is_cancelled = smelt.task.is_cancelled
                 host.notify = smelt.notify
                 host.log = smelt.log.info
-                host.preferred_model = function() return smelt.state.persistent("model_preferred").compact end
+                host.preferred_model = function() return require("smelt.model_preferences").get("compact") end
                 host.guard = function()
                     local generation = host.generation()
                     return { alive = function() return generation == host.generation() end }

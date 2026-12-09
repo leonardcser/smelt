@@ -27,7 +27,7 @@ end)
 Calling `smelt.sleep` outside a coroutine raises immediately.
 
 `smelt.spawn` returns a `Reg`; `:remove()` cancels the coroutine, and any pending
-wait raises `cancelled`. To manage several subscriptions as one, combine them:
+wait raises `{ kind = "cancelled" }`. To manage several subscriptions as one, combine them:
 
 ```lua
 return smelt.reg.compose(
@@ -38,13 +38,13 @@ return smelt.reg.compose(
 ```
 
 `smelt.reg.new(fn)` wraps any cleanup function as a `Reg`. To tell cancellation
-from a real error after `pcall`, use `smelt.task.is_cancelled(err)`:
+from a real error after `pcall`, check its `kind`:
 
 ```lua
 local ok, value = pcall(function()
   return smelt.process.run("slow-command", {})
 end)
-if not ok and smelt.task.is_cancelled(value) then return end
+if not ok and type(value) == "table" and value.kind == "cancelled" then return end
 if not ok then error(value, 0) end
 ```
 

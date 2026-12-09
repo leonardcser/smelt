@@ -88,10 +88,10 @@ local function compose_lines(win)
 	local mode = smelt.signal.get("mode") or ""
 	local reasoning = smelt.signal.get("reasoning") or ""
 	local session_status = smelt.session.status()
-	local fast = session_status.fast or {}
+	local fast = smelt.model.fast()
 
 	local context = session_status.context or {}
-	local ctx = context.state == "ready" and context.tokens or nil
+	local ctx = context.tokens
 	local window = context.window
 	local cost = session_status.cost
 	local info = smelt.session.info()

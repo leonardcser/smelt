@@ -172,9 +172,13 @@ fn time_api_parses_and_formats_iso8601_timestamps() {
             assert(math.type(smelt.time.now_ms()) == "integer")
             local stamp = assert(smelt.time.parse_iso8601("2026-07-31T20:08:39.887867Z"))
             assert(stamp == 1785528519887)
-            assert(smelt.time.format(stamp, "%Y-%m-%d %H:%M:%S", { utc = true }) == "2026-07-31 20:08:39")
+            assert(smelt.time.format("%Y-%m-%d %H:%M:%S", { at = stamp, utc = true }) == "2026-07-31 20:08:39")
+            local date = smelt.time.date({ at = stamp, utc = true })
+            assert(date.year == 2026 and date.month == 7 and date.day == 31 and date.hour == 20, "date")
+            assert(date.wday == 6 and date.yday == 212, "weekday and day of year")
+            assert(smelt.time.from_date({ year = 2026, month = 7, day = 31, hour = 20, min = 8, sec = 39 }, { utc = true }) == 1785528519000)
             assert(smelt.time.parse_iso8601("not a timestamp") == nil)
-            local ok, err = pcall(smelt.time.format, stamp, "%Q")
+            local ok, err = pcall(smelt.time.format, "%Q", { at = stamp })
             assert(not ok and tostring(err):find("invalid format", 1, true), tostring(err))
             "#,
         )
@@ -1719,7 +1723,7 @@ fn spawn_remove_raises_cancelled_inside_sleep() {
             UNWOUND = false
             REG = smelt.spawn(function()
                 local ok, err = pcall(function() smelt.sleep(60000) end)
-                UNWOUND = (not ok) and smelt.task.is_cancelled(err)
+                UNWOUND = (not ok) and err.kind == "cancelled" and tostring(err) == "cancelled"
             end)
             "#,
         )
@@ -2076,7 +2080,7 @@ async fn process_run_kills_child_on_cancel() {
                 local ok, err = pcall(function()
                     smelt.process.run("sleep", { "5" })
                 end)
-                CANCELLED = (not ok) and tostring(err):find("cancelled") ~= nil
+                CANCELLED = (not ok) and err.kind == "cancelled"
             end)
             "#,
         )

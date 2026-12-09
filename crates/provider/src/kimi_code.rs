@@ -4,7 +4,7 @@
 //! request helpers, and provider response parsing. Credential and model-cache
 //! persistence stay outside this crate.
 
-use crate::usage::{parse_iso_time, ManagedUsageReport, ManagedUsageRow};
+use crate::usage::{parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -154,7 +154,7 @@ fn to_usage_row(raw: Option<&Value>, default_label: &str, now: u64) -> Option<Ma
         label,
         used: used.filter(|value| *value >= 0)?,
         limit: limit.unwrap_or(0),
-        reset_at: reset_at_from(raw, now),
+        reset_at_ms: reset_at_ms_from(raw, now),
     })
 }
 
@@ -199,12 +199,13 @@ fn limit_label(
     format!("Limit #{}", idx + 1)
 }
 
-fn reset_at_from(raw: &serde_json::Map<String, Value>, now: u64) -> Option<i64> {
+/// When the window resets, in Unix milliseconds. `now` is Unix seconds.
+fn reset_at_ms_from(raw: &serde_json::Map<String, Value>, now: u64) -> Option<i64> {
     for key in ["reset_at", "resetAt", "reset_time", "resetTime"] {
         if let Some(stamp) = raw
             .get(key)
             .and_then(Value::as_str)
-            .and_then(parse_iso_time)
+            .and_then(parse_iso_time_ms)
         {
             return Some(stamp);
         }
@@ -212,7 +213,7 @@ fn reset_at_from(raw: &serde_json::Map<String, Value>, now: u64) -> Option<i64> 
     ["reset_in", "resetIn", "ttl", "window"]
         .iter()
         .find_map(|key| to_int(raw.get(*key)).filter(|seconds| *seconds > 0))
-        .map(|seconds| (now as i64).saturating_add(seconds))
+        .map(|seconds| (now as i64).saturating_add(seconds).saturating_mul(1000))
 }
 
 fn to_int(value: Option<&Value>) -> Option<i64> {
@@ -696,7 +697,7 @@ mod tests {
                 label: "Weekly limit".into(),
                 used: 40,
                 limit: 1000,
-                reset_at: None,
+                reset_at_ms: None,
             })
         );
         assert_eq!(parsed.limits[0].label, "5h limit");
@@ -738,9 +739,9 @@ mod tests {
             }),
             1000,
         );
-        assert_eq!(report.limits[0].reset_at, Some(1893456000));
-        assert_eq!(report.limits[1].reset_at, Some(1300));
-        assert_eq!(report.limits[2].reset_at, Some(1060));
+        assert_eq!(report.limits[0].reset_at_ms, Some(1_893_456_000_000));
+        assert_eq!(report.limits[1].reset_at_ms, Some(1_300_000));
+        assert_eq!(report.limits[2].reset_at_ms, Some(1_060_000));
     }
 
     #[test]

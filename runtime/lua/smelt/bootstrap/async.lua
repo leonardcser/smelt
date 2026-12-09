@@ -14,9 +14,9 @@ end
 if smelt.session then
   -- Read session history rows off the UI thread. Returns the rows, or nil and
   -- an error when stored history cannot be read.
-  local function read_history(name, rows, opts)
+  local function read_history(name, prepare, opts)
     require_yieldable(name)
-    local result = internal.session.__prepare_history(rows, opts)
+    local result = prepare(opts)
     if type(result) ~= "table" then
       result = smelt.task.external(function(id) internal.session.__start_history(id, result) end)
     end
@@ -26,30 +26,29 @@ if smelt.session then
 
   --- Return transcript messages as `{ role, content?, reasoning_content?,
   --- tool_calls?, tool_call_id?, is_error? }` rows, oldest first, without
-  --- hidden context notes. Reads the
-  --- whole history off the UI thread; `opts.limit` keeps only the last
-  --- `limit` messages. `opts.roles` keeps the listed roles and
-  --- `opts.include_tool = false` drops tool results, both applied after
-  --- `limit`. Must run in a yieldable task. Returns `nil, err` when stored
-  --- history cannot be read. Use `smelt.session.model_messages()` for the
-  --- model-visible history after a checkpoint.
+  --- hidden context notes. Reads the whole history off the UI thread;
+  --- `opts.limit` returns only the last `limit` messages, found within the
+  --- newest 1 MiB of history. Must run in a yieldable task. Returns
+  --- `nil, err` when stored history cannot be read. Use
+  --- `smelt.session.model_messages()` for the model-visible history after a
+  --- checkpoint.
   ---@tier ui_host
-  ---@type fun(opts?: { limit?: integer, roles?: string[], include_tool?: boolean }): table[]?, string?
+  ---@type fun(opts?: { limit?: integer }): table[]?, string?
   function smelt.session.messages(opts)
-    return read_history("smelt.session.messages", "messages", opts)
+    return read_history("smelt.session.messages", internal.session.__prepare_messages, opts)
   end
 
   --- Return user and assistant text from semantic history, excluding system
   --- messages, internal notes, and tool results. Rows are
   --- `{ role = 'user'|'assistant', content }`, oldest first. Reads the whole
-  --- history off the UI thread; `opts.limit` keeps only the last `limit`
-  --- rows. Must run in a yieldable task. Returns `nil, err` when stored
-  --- history cannot be read. Intended for lightweight auxiliary prompts such
-  --- as input prediction.
+  --- history off the UI thread; `opts.limit` returns only the last `limit`
+  --- rows, found within the newest 1 MiB of history. Must run in a yieldable
+  --- task. Returns `nil, err` when stored history cannot be read. Intended
+  --- for lightweight auxiliary prompts such as input prediction.
   ---@tier ui_host
   ---@type fun(opts?: { limit?: integer }): table[]?, string?
   function smelt.session.conversation(opts)
-    return read_history("smelt.session.conversation", "conversation", opts)
+    return read_history("smelt.session.conversation", internal.session.__prepare_conversation, opts)
   end
 
   --- Read a page of rewindable user turns off the UI thread, newest page
@@ -105,14 +104,14 @@ if smelt.worktree then
   --- coherent cwd transition. Must run in a yieldable task. `opts.name` is
   --- required and is normalized to a safe folder and branch name;
   --- `opts.base` defaults to main, master, or HEAD. New worktrees go in
-  --- `dir()`. Returns `{ name, branch, path, base, created, pending }`, or
+  --- `dir()`. Returns `{ name, branch, path, base, created }`, or
   --- `nil, err`. The cwd, Lua project config, prompt inputs, permissions,
   --- and watcher roots commit together. Sequential tool results wait for
   --- the commit; concurrent cwd-changing model tools are rejected. Other
   --- callers commit at an idle safe point.
   ---@see smelt.worktree.dir
   ---@tier ui_host
-  ---@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean, pending: boolean }?, string?
+  ---@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
   function smelt.worktree.enter(opts)
     require_yieldable("smelt.worktree.enter")
     local name = tostring(opts and opts.name or ""):match("^%s*(.-)%s*$")
@@ -124,7 +123,6 @@ if smelt.worktree then
     if result.err then return nil, result.err end
     local switched, err = smelt.session.switch_cwd(result.path)
     if not switched then return nil, err end
-    result.pending = switched.pending
     return result, nil
   end
 
@@ -265,8 +263,8 @@ end
 -- `(nil, err)` on spawn failure. If the calling coroutine is cancelled
 -- (e.g. by `smelt.task.timeout` or by `:remove()` on the parent spawn),
 -- the child process is killed (SIGTERM to its process group) and
--- `smelt.task.external` raises `cancelled` - same shape as every other
--- yielding API.
+-- `smelt.task.external` raises `{ kind = "cancelled" }` - same as every
+-- other yielding API.
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 function smelt.process.run(cmd, args, opts)
   return external_or_err(function(id) internal.process.__start_run(id, cmd, args, opts) end)
@@ -426,7 +424,8 @@ end
 -- `max_retries`. The total timeout includes retries. `truncated` reports that
 -- the body limit was reached. Non-UTF-8 response bytes are base64 encoded in
 -- `body` and reported by `body_encoding = "base64"`. Cancellation of the parent
--- task drops the in-flight request and raises `cancelled` from this call.
+-- task drops the in-flight request and raises `{ kind = "cancelled" }` from
+-- this call.
 ---@type fun(url: string, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 function smelt.http.get(url, opts)
   return external_or_err(function(id) internal.http.__start_get(id, url, opts) end)
@@ -449,13 +448,13 @@ function smelt.auth.request(provider, opts)
 end
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
---- provider-neutral rows with `{ label, used, limit, reset_at? }`.
---- `reset_at` is Unix seconds, formatted by the consumer.
+--- provider-neutral rows with `{ label, used, limit, reset_at_ms? }`.
+--- Times are Unix milliseconds, formatted by the consumer.
 --- Supported for `codex`, `kimi-code`, and `claude-code` (asks the installed
 --- Claude Code without a model request). Codex also reports plan and credits.
 --- Codex and Claude Code report `reset_credits` as `{ count, inventory?, options? }`:
---- `inventory` holds `{ expires_at? }` entries, and Claude Code lists the reset
---- kinds to choose from as `options` of `{ id, label, description, count, expires_at? }`.
+--- `inventory` holds `{ expires_at_ms? }` entries, and Claude Code lists the reset
+--- kinds to choose from as `options` of `{ id, label, refills, description, count, expires_at_ms? }`.
 ---@type fun(provider: string): { summary: table?, limits: table[], plan: string?, credits: string?, reset_credits: table? }?, string?
 function smelt.auth.managed_usage(provider)
   return external_or_err(function(id) internal.auth.__start_managed_usage(id, provider) end)
@@ -484,7 +483,7 @@ end
 -- `timeout_secs`). Returns
 -- `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
 -- `(nil, err)` on spawn failure. Cancellation kills the child (SIGKILL)
--- and `smelt.task.external` raises `cancelled`. Exit code 1 (no match)
+-- and `smelt.task.external` raises `{ kind = "cancelled" }`. Exit code 1 (no match)
 -- is not an error - inspect `exit_code` on the result.
 ---@type fun(pattern: string, path: string, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 function smelt.grep.run(pattern, path, opts)

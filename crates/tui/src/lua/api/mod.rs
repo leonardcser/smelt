@@ -277,7 +277,7 @@ impl LuaRuntime {
         )?;
         smelt_root.live_only_fn(
             "reload",
-            "Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. While the agent works, the reload waits until idle and leaves open modals alone; when idle, open modals close first. Returns `true` when this call queued a new reload and `false` when one was already pending.",
+            "Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.",
             &[],
             |_, ()| -> LuaResult<bool> {
                 Ok(crate::lua::try_with_agent_host(|host| host.reload_lua()).unwrap_or(false))

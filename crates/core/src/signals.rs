@@ -625,7 +625,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("keymap_pending"),
     state("mode"),
     state("model"),
-    state("now"),
     state("notification_visible"),
     state("permission_pending"),
     state("prompt_queue_revision"),
@@ -928,7 +927,6 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("branch", seeds.branch);
     signals.declare("history_epoch", 0u64);
     signals.declare("input_epoch", 0u64);
-    signals.declare("now", 0u64);
     signals.declare("tps", 0.0f64);
     signals.declare("task_label", String::new());
     signals.declare("running_procs", 0u32);
@@ -1085,14 +1083,14 @@ mod tests {
     fn has_subscribers_counts_listeners() {
         let lua = Lua::new();
         let mut c = Signals::new();
-        c.declare("now", 0u64);
-        assert!(!c.has_subscribers("now"));
+        c.declare("tps", 0.0f64);
+        assert!(!c.has_subscribers("tps"));
         let id = c
-            .subscribe_kind("now", SubscriberKind::Lua(handle(&lua, "function() end")))
+            .subscribe_kind("tps", SubscriberKind::Lua(handle(&lua, "function() end")))
             .unwrap();
-        assert!(c.has_subscribers("now"));
-        c.unsubscribe("now", id);
-        assert!(!c.has_subscribers("now"));
+        assert!(c.has_subscribers("tps"));
+        c.unsubscribe("tps", id);
+        assert!(!c.has_subscribers("tps"));
     }
 
     #[test]
@@ -1246,10 +1244,10 @@ mod tests {
             );
         }
 
-        // `now` initialises at 0 (epoch) and projects as a Lua integer via
+        // `history_epoch` initialises at 0 and projects as a Lua integer via
         // the u64 projector.
         assert!(matches!(
-            signals.get_lua("now", &lua),
+            signals.get_lua("history_epoch", &lua),
             mlua::Value::Integer(0)
         ));
 

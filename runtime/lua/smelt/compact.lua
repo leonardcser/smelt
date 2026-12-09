@@ -294,7 +294,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 						return
 					end
 					if err then
-						if host.is_cancelled(err) then
+						if err and err.kind == "cancelled" then
 							finish(nil, err)
 							return
 						end
@@ -520,7 +520,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 			history,
 			opts and opts.instructions,
 			function(summary, err, first_live_message_index)
-				if host.is_cancelled(err) then
+				if err and err.kind == "cancelled" then
 					return
 				end
 				if is_terminal_provider_error(err) then
@@ -590,7 +590,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 				done(nil, nil)
 				return
 			end
-			if host.is_cancelled(err) then
+			if err and err.kind == "cancelled" then
 				done(nil, err)
 				return
 			end
@@ -701,7 +701,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 				reply(nil)
 				return
 			end
-			if host.is_cancelled(err) then
+			if err and err.kind == "cancelled" then
 				reply(nil)
 				return
 			end

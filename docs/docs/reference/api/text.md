@@ -32,10 +32,10 @@ Format a USD cost with precision that scales to the magnitude: `$0.0042` under o
 ## `smelt.text.format_duration`
 
 ```lua
-fun(seconds: integer): string
+fun(ms: integer): string
 ```
 
-Format `seconds` as a short human-readable duration: `42s`, `3m 12s`, `1h 5m 0s`. Used by the prompt-bar working indicator; useful for any plugin surfacing elapsed time.
+Format `ms` milliseconds as a short human-readable duration in whole seconds: `42s`, `3m 12s`, `1h 5m 0s`. Used by the prompt-bar working indicator; useful for any plugin surfacing elapsed time.
 
 ## `smelt.text.format_tokens`
 

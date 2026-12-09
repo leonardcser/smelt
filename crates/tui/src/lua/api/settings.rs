@@ -4,34 +4,74 @@
 //! Unknown keys raise at the access site; type mismatches raise on
 //! assignment.
 //!
-//! The scalar schema lives in `smelt_core::config::SETTINGS`. Lua-owned
-//! table preferences are initialized and guarded separately below, and
-//! record settings (`defaults`, `remember`) proxy fixed fields that Rust
-//! reads at startup.
+//! The scalar schema lives in `smelt_core::config::SETTINGS`. Table
+//! settings are Lua tables behind a guard; the typed ones (`defaults`,
+//! `remember`) parse on every write into the config Rust reads at startup.
 
 use mlua::prelude::*;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use smelt_core::config::{setting_decl, ResolvedSettings, SettingKind, SettingValue, SETTINGS};
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
 use std::sync::Arc;
 
+type SharedRef = Arc<smelt_core::lua::LuaShared>;
+
+/// Parse a candidate table, store what Rust reads from it, and return the
+/// table to keep.
+type CommitTable = fn(&Lua, &SharedRef, mlua::Table) -> LuaResult<mlua::Table>;
+
 struct TableSettingDecl {
     key: &'static str,
-    init: fn(&Lua) -> LuaResult<mlua::Table>,
+    init: fn(&Lua, &SharedRef) -> LuaResult<mlua::Table>,
+    /// The keys the table accepts. `None` leaves it open.
+    fields: Option<&'static [&'static str]>,
+    /// `None` keeps tables as given.
+    commit: Option<CommitTable>,
 }
+
+const STARTUP_FIELDS: &[&str] = &["model", "mode", "reasoning_effort"];
 
 const TABLE_SETTINGS: &[TableSettingDecl] = &[
     TableSettingDecl {
         key: "notifications",
-        init: init_notifications_settings,
+        init: |lua, _| {
+            let table = lua.create_table()?;
+            table.set("turn_end", false)?;
+            Ok(table)
+        },
+        fields: None,
+        commit: None,
     },
     TableSettingDecl {
         key: "transcript",
-        init: init_transcript_settings,
+        init: |lua, _| {
+            let table = lua.create_table()?;
+            table.set("view", lua.create_table()?)?;
+            table.set("limits", lua.create_table()?)?;
+            Ok(table)
+        },
+        fields: Some(&["show_timestamps", "view", "limits"]),
+        commit: None,
     },
     TableSettingDecl {
         key: "splits",
-        init: |lua| lua.create_table(),
+        init: |lua, _| lua.create_table(),
+        fields: None,
+        commit: None,
+    },
+    TableSettingDecl {
+        key: "defaults",
+        init: |lua, shared| commit_defaults(lua, shared, lua.create_table()?),
+        fields: Some(STARTUP_FIELDS),
+        commit: Some(commit_defaults),
+    },
+    TableSettingDecl {
+        key: "remember",
+        init: |lua, shared| commit_remember(lua, shared, lua.create_table()?),
+        fields: Some(STARTUP_FIELDS),
+        commit: Some(commit_remember),
     },
 ];
 
@@ -39,164 +79,37 @@ fn table_setting_decl(key: &str) -> Option<&'static TableSettingDecl> {
     TABLE_SETTINGS.iter().find(|decl| decl.key == key)
 }
 
-type SharedRef = Arc<smelt_core::lua::LuaShared>;
-
-/// A table setting with a fixed set of typed fields stored in `LuaShared`.
-/// Reading the key returns a proxy whose fields read and write the shared
-/// slots; assigning a whole table resets every field before applying it.
-struct RecordSettingDecl {
-    key: &'static str,
-    fields: &'static [&'static str],
-    /// Lua type every field accepts, besides `nil`.
-    field_type: &'static str,
-    read: fn(&SharedRef, &str, &Lua) -> LuaResult<mlua::Value>,
-    /// Store a type-checked value; `nil` restores the field's default.
-    write: fn(&SharedRef, &str, mlua::Value),
-    reset: fn(&SharedRef),
+fn commit_defaults(lua: &Lua, shared: &SharedRef, table: mlua::Table) -> LuaResult<mlua::Table> {
+    let (defaults, table) = parse_table("defaults", lua, &table)?;
+    *shared.defaults.lock().unwrap_or_else(|e| e.into_inner()) = defaults;
+    changed(shared);
+    Ok(table)
 }
 
-const STARTUP_FIELDS: &[&str] = &["model", "mode", "reasoning_effort"];
-
-const RECORD_SETTINGS: &[RecordSettingDecl] = &[
-    RecordSettingDecl {
-        key: "defaults",
-        fields: STARTUP_FIELDS,
-        field_type: "string",
-        read: |shared, field, lua| {
-            let defaults = shared.defaults.lock().unwrap_or_else(|e| e.into_inner());
-            let value = match field {
-                "model" => defaults.model.clone(),
-                "mode" => defaults.mode.clone(),
-                _ => defaults.reasoning_effort.clone(),
-            };
-            value.into_lua(lua)
-        },
-        write: |shared, field, value| {
-            let value = match value {
-                mlua::Value::String(text) => Some(text.to_string_lossy().to_string()),
-                _ => None,
-            };
-            let mut defaults = shared.defaults.lock().unwrap_or_else(|e| e.into_inner());
-            match field {
-                "model" => defaults.model = value,
-                "mode" => defaults.mode = value,
-                _ => defaults.reasoning_effort = value,
-            }
-        },
-        reset: |shared| {
-            *shared.defaults.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
-        },
-    },
-    RecordSettingDecl {
-        key: "remember",
-        fields: STARTUP_FIELDS,
-        field_type: "boolean",
-        read: |shared, field, _| {
-            let remember = shared.remember.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(mlua::Value::Boolean(match field {
-                "model" => remember.model,
-                "mode" => remember.mode,
-                _ => remember.reasoning_effort,
-            }))
-        },
-        write: |shared, field, value| {
-            let value = !matches!(value, mlua::Value::Boolean(false));
-            let mut remember = shared.remember.lock().unwrap_or_else(|e| e.into_inner());
-            match field {
-                "model" => remember.model = value,
-                "mode" => remember.mode = value,
-                _ => remember.reasoning_effort = value,
-            }
-        },
-        reset: |shared| {
-            *shared.remember.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
-        },
-    },
-];
-
-fn record_setting_decl(key: &str) -> Option<&'static RecordSettingDecl> {
-    RECORD_SETTINGS.iter().find(|decl| decl.key == key)
+fn commit_remember(lua: &Lua, shared: &SharedRef, table: mlua::Table) -> LuaResult<mlua::Table> {
+    let (remember, table) = parse_table("remember", lua, &table)?;
+    *shared.remember.lock().unwrap_or_else(|e| e.into_inner()) = remember;
+    changed(shared);
+    Ok(table)
 }
 
-impl RecordSettingDecl {
-    fn check(&self, field: &str, value: &mlua::Value) -> LuaResult<()> {
-        if !self.fields.contains(&field) {
-            return Err(unknown_setting(
-                &format!("{}.{field}", self.key),
-                field,
-                self.fields,
-            ));
-        }
-        let got = value.type_name();
-        if value.is_nil() || got == self.field_type {
-            return Ok(());
-        }
-        Err(LuaError::external(format!(
-            "smelt.settings.{}.{field}: expected {} or nil, got {got}",
-            self.key, self.field_type
-        )))
-    }
-
-    fn assign(&self, shared: &SharedRef, table: mlua::Table) -> LuaResult<()> {
-        let mut fields = Vec::new();
-        for pair in table.pairs::<mlua::Value, mlua::Value>() {
-            let (field, value) = pair?;
-            let mlua::Value::String(field) = field else {
-                return Err(LuaError::external(format!(
-                    "smelt.settings.{}: expected string keys, got {}",
-                    self.key,
-                    field.type_name()
-                )));
-            };
-            let field = field.to_string_lossy().to_string();
-            self.check(&field, &value)?;
-            fields.push((field, value));
-        }
-        (self.reset)(shared);
-        for (field, value) in fields {
-            (self.write)(shared, &field, value);
-        }
-        changed(shared);
-        Ok(())
-    }
-
-    fn proxy(&'static self, lua: &Lua, shared: &SharedRef) -> LuaResult<mlua::Table> {
-        let proxy = lua.create_table()?;
-        let mt = lua.create_table()?;
-        let read_shared = Arc::clone(shared);
-        mt.set(
-            "__index",
-            lua.create_function(move |lua, (_, field): (mlua::Table, String)| {
-                self.check(&field, &mlua::Value::Nil)?;
-                (self.read)(&read_shared, &field, lua)
-            })?,
-        )?;
-        let write_shared = Arc::clone(shared);
-        mt.set(
-            "__newindex",
-            lua.create_function(
-                move |_, (_, field, value): (mlua::Table, String, mlua::Value)| {
-                    self.check(&field, &value)?;
-                    (self.write)(&write_shared, &field, value);
-                    changed(&write_shared);
-                    Ok(())
-                },
-            )?,
-        )?;
-        let pairs_shared = Arc::clone(shared);
-        mt.set(
-            "__pairs",
-            lua.create_function(move |lua, _: mlua::Table| {
-                let values = lua.create_table()?;
-                for field in self.fields {
-                    values.set(*field, (self.read)(&pairs_shared, field, lua)?)?;
-                }
-                let next: mlua::Function = lua.globals().get("next")?;
-                Ok((next, values, mlua::Value::Nil))
-            })?,
-        )?;
-        proxy.set_metatable(Some(mt))?;
-        Ok(proxy)
+/// Parse `table` as `T`, and return it with the table it normalizes to:
+/// every field present, defaults filled in.
+fn parse_table<T: DeserializeOwned + Serialize>(
+    key: &str,
+    lua: &Lua,
+    table: &mlua::Table,
+) -> LuaResult<(T, mlua::Table)> {
+    let json = smelt_core::lua::value::table_to_json(lua, table)?;
+    let parsed: T = serde_json::from_value(json)
+        .map_err(|error| LuaError::external(format!("smelt.settings.{key}: {error}")))?;
+    let normalized = serde_json::to_value(&parsed).map_err(LuaError::external)?;
+    match smelt_core::lua::value::from_json(lua, &normalized)? {
+        mlua::Value::Table(normalized) => Ok((parsed, normalized)),
+        other => Err(LuaError::external(format!(
+            "smelt.settings.{key}: expected a table, got {}",
+            other.type_name()
+        ))),
     }
 }
 
@@ -204,28 +117,6 @@ impl RecordSettingDecl {
 fn changed(shared: &SharedRef) {
     if shared.is_live() {
         crate::lua::try_with_runtime_host(|host| host.schedule_runtime_reconcile());
-    }
-}
-
-fn init_notifications_settings(lua: &Lua) -> LuaResult<mlua::Table> {
-    let table = lua.create_table()?;
-    table.set("turn_end", false)?;
-    Ok(table)
-}
-
-fn init_transcript_settings(lua: &Lua) -> LuaResult<mlua::Table> {
-    let table = lua.create_table()?;
-    table.set("view", lua.create_table()?)?;
-    table.set("limits", lua.create_table()?)?;
-    Ok(table)
-}
-
-fn validate_transcript_key(key: &str) -> LuaResult<()> {
-    const KEYS: &[&str] = &["show_timestamps", "view", "limits"];
-    if KEYS.contains(&key) {
-        Ok(())
-    } else {
-        Err(unknown_setting(&format!("transcript.{key}"), key, KEYS))
     }
 }
 
@@ -242,32 +133,120 @@ fn unknown_setting(path: &str, key: &str, known: &[&str]) -> LuaError {
     })
 }
 
-fn guard_table_setting(lua: &Lua, key: &str, table: mlua::Table) -> LuaResult<mlua::Table> {
-    if key != "transcript" {
-        return Ok(table);
+impl TableSettingDecl {
+    fn check_field(&self, field: &str) -> LuaResult<()> {
+        match self.fields {
+            Some(fields) if !fields.contains(&field) => Err(unknown_setting(
+                &format!("{}.{field}", self.key),
+                field,
+                fields,
+            )),
+            _ => Ok(()),
+        }
     }
-    for pair in table.clone().pairs::<String, mlua::Value>() {
-        validate_transcript_key(&pair?.0)?;
+
+    /// Validate a whole table assigned to this setting and return the
+    /// guarded table to keep.
+    fn assign(
+        &'static self,
+        lua: &Lua,
+        shared: &SharedRef,
+        table: mlua::Table,
+    ) -> LuaResult<mlua::Table> {
+        if self.fields.is_some() {
+            for pair in table.clone().pairs::<mlua::Value, mlua::Value>() {
+                let (field, _) = pair?;
+                let mlua::Value::String(field) = field else {
+                    return Err(LuaError::external(format!(
+                        "smelt.settings.{}: expected string keys, got {}",
+                        self.key,
+                        field.type_name()
+                    )));
+                };
+                self.check_field(&field.to_string_lossy())?;
+            }
+        }
+        let table = match self.commit {
+            Some(commit) => commit(lua, shared, table)?,
+            None => table,
+        };
+        self.guard(lua, shared, table)
     }
-    let mt = lua.create_table()?;
-    mt.set(
-        "__index",
-        lua.create_function(|_, (_, key): (mlua::Table, String)| {
-            validate_transcript_key(&key)?;
-            Ok(mlua::Value::Nil)
-        })?,
-    )?;
-    mt.set(
-        "__newindex",
-        lua.create_function(
-            |_, (table, key, value): (mlua::Table, String, mlua::Value)| {
-                validate_transcript_key(&key)?;
-                table.raw_set(key, value)
-            },
-        )?,
-    )?;
-    table.set_metatable(Some(mt))?;
-    Ok(table)
+
+    /// Guard `table` so reads and writes of unknown fields raise. An open
+    /// table is guarded in place, where only new keys reach `__newindex`. A
+    /// typed table sits behind a proxy, so every write parses before it
+    /// lands.
+    fn guard(
+        &'static self,
+        lua: &Lua,
+        shared: &SharedRef,
+        table: mlua::Table,
+    ) -> LuaResult<mlua::Table> {
+        let Some(fields) = self.fields else {
+            return Ok(table);
+        };
+        let mt = lua.create_table()?;
+        let Some(commit) = self.commit else {
+            mt.set(
+                "__index",
+                lua.create_function(move |_, (_, field): (mlua::Table, String)| {
+                    self.check_field(&field)?;
+                    Ok(mlua::Value::Nil)
+                })?,
+            )?;
+            mt.set(
+                "__newindex",
+                lua.create_function(
+                    move |_, (table, field, value): (mlua::Table, String, mlua::Value)| {
+                        self.check_field(&field)?;
+                        table.raw_set(field, value)
+                    },
+                )?,
+            )?;
+            table.set_metatable(Some(mt))?;
+            return Ok(table);
+        };
+        let values = table.clone();
+        mt.set(
+            "__index",
+            lua.create_function(move |_, (_, field): (mlua::Table, String)| {
+                self.check_field(&field)?;
+                values.raw_get::<mlua::Value>(field)
+            })?,
+        )?;
+        let values = table.clone();
+        let shared = Arc::clone(shared);
+        mt.set(
+            "__newindex",
+            lua.create_function(
+                move |lua, (_, field, value): (mlua::Table, String, mlua::Value)| {
+                    self.check_field(&field)?;
+                    let candidate = lua.create_table()?;
+                    for pair in values.clone().pairs::<mlua::Value, mlua::Value>() {
+                        let (key, value) = pair?;
+                        candidate.raw_set(key, value)?;
+                    }
+                    candidate.raw_set(field, value)?;
+                    let normalized = commit(lua, &shared, candidate)?;
+                    for field in fields {
+                        values.raw_set(*field, normalized.raw_get::<mlua::Value>(*field)?)?;
+                    }
+                    Ok(())
+                },
+            )?,
+        )?;
+        mt.set(
+            "__pairs",
+            lua.create_function(move |lua, _: mlua::Table| {
+                let next: mlua::Function = lua.globals().get("next")?;
+                Ok((next, table.clone(), mlua::Value::Nil))
+            })?,
+        )?;
+        let proxy = lua.create_table()?;
+        proxy.set_metatable(Some(mt))?;
+        Ok(proxy)
+    }
 }
 
 /// Every settings key, in `pairs` order: scalar settings, then table settings.
@@ -276,7 +255,6 @@ fn setting_keys() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(|decl| decl.key)
         .chain(TABLE_SETTINGS.iter().map(|decl| decl.key))
-        .chain(RECORD_SETTINGS.iter().map(|decl| decl.key))
 }
 
 fn unknown_key_err(key: &str) -> LuaError {
@@ -369,13 +347,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &SharedRef) -> Lu
     // Keep table settings behind the proxy so replacing an existing table is validated too.
     let table_values = lua.create_table()?;
     for decl in TABLE_SETTINGS {
-        table_values.raw_set(
-            decl.key,
-            guard_table_setting(lua, decl.key, (decl.init)(lua)?)?,
-        )?;
-    }
-    for decl in RECORD_SETTINGS {
-        table_values.raw_set(decl.key, decl.proxy(lua, shared)?)?;
+        let table = (decl.init)(lua, shared)?;
+        table_values.raw_set(decl.key, decl.guard(lua, shared, table)?)?;
     }
     let mt_tbl = lua.create_table()?;
     let mt = LuaMod::extend_supported(lua, mt_tbl.clone(), "smelt.settings", Tier::Host);
@@ -387,7 +360,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &SharedRef) -> Lu
             "__index",
             &["_", "key"],
             move |lua, (_, key): (mlua::Value, String)| -> LuaResult<mlua::Value> {
-                if table_setting_decl(&key).is_some() || record_setting_decl(&key).is_some() {
+                if table_setting_decl(&key).is_some() {
                     return table_values.raw_get(key);
                 }
                 let decl = setting_decl(&key).ok_or_else(|| unknown_key_err(&key))?;
@@ -407,20 +380,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &SharedRef) -> Lu
                     let parsed = lua_to_setting(&key, value)?;
                     return apply_setting(&shared, key, parsed);
                 }
-                let is_record = record_setting_decl(&key);
-                if is_record.is_none() && table_setting_decl(&key).is_none() {
-                    return Err(unknown_key_err(&key));
-                }
+                let decl = table_setting_decl(&key).ok_or_else(|| unknown_key_err(&key))?;
                 let mlua::Value::Table(table) = value else {
                     return Err(LuaError::external(format!(
                         "smelt.settings.{key}: expected table, got {}",
                         value.type_name()
                     )));
                 };
-                if let Some(decl) = is_record {
-                    return decl.assign(&shared, table);
-                }
-                let table = guard_table_setting(lua, &key, table)?;
+                let table = decl.assign(lua, &shared, table)?;
                 table_values.raw_set(key, table)
             },
         )?;

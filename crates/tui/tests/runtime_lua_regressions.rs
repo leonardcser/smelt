@@ -262,7 +262,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           session = {{ status = function() return {{ cost = 0 }} end }},
           text = {{ format_cost = function() return "$0.00" end }},
           __now = 1700000000,
-          time = {{ now_ms = function() return smelt.__now * 1000 end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(stamp, fmt) return os.date(fmt, stamp // 1000) end }},
+          time = {{ now_ms = function() return smelt.__now * 1000 end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(fmt, opts) return os.date(fmt, ((opts and opts.at) or smelt.__now * 1000) // 1000) end }},
           auth = stubs.auth,
           parse = stubs.parse,
           json = {{ encode = function() return "{{}}" end }},
@@ -320,7 +320,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
 }
 
 #[test]
-fn usage_command_renders_codex_reset_times_in_local_time() {
+fn usage_command_renders_codex_reset_times() {
     let (lua, rendered) = render_usage(
         "codex",
         r#"{
@@ -328,7 +328,7 @@ fn usage_command_renders_codex_reset_times_in_local_time() {
             managed_usage = function(provider)
               assert(provider == "codex")
               return { limits = {
-                { label = "5h limit", used = 25, limit = 100, reset_at = 1700000000 },
+                { label = "5h limit", used = 25, limit = 100, reset_at_ms = 1700000000000 },
               } }
             end,
           },
@@ -343,7 +343,7 @@ fn usage_command_renders_codex_reset_times_in_local_time() {
         rendered.contains(&expected),
         "rendered usage was:\n{rendered}"
     );
-    assert!(!USAGE_LUA.contains("os.date(\"!"));
+    assert!(!USAGE_LUA.contains("os.date"));
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn usage_command_shows_the_limits_claude_code_reports() {
             managed_usage = function(provider)
               assert(provider == "claude-code")
               return { limits = {
-                { label = "5h limit", used = 42, limit = 100, reset_at = 1700000000 },
+                { label = "5h limit", used = 42, limit = 100, reset_at_ms = 1700000000000 },
                 { label = "Fable 7d limit", used = 3, limit = 100 },
               } }
             end,
@@ -588,7 +588,7 @@ fn usage_command_redeems_the_chosen_claude_code_reset() {
             description = "Refills your 5h limit.", count = 2 },
           { id = "fable", label = "Fable reset", refills = "Fable allowance",
             description = "Refills your Fable allowance.\nIt does not reset your whole week.",
-            count = 1, expires_at = 1700086400 },
+            count = 1, expires_at_ms = 1700086400000 },
         } } }
       end },
     }"#,
@@ -691,7 +691,7 @@ fn usage_command_disables_expired_credits_before_cache_ttl() {
         "codex",
         r#"{
       auth = { managed_usage = function()
-        return { reset_credits = { count = 1, inventory = { { expires_at = 1700000001 } } }, limits = {} }
+        return { reset_credits = { count = 1, inventory = { { expires_at_ms = 1700000001000 } } }, limits = {} }
       end },
     }"#,
     );
@@ -830,7 +830,7 @@ fn worktree_command_fixture(list: &str) -> mlua::Lua {
           session = {{
             switch_cwd = function(path)
               switched[#switched + 1] = path
-              return {{ cwd = path, pending = false }}
+              return {{ cwd = path }}
             end,
           }},
           picker = {{
@@ -1505,7 +1505,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           time = {
             now_ms = function() return 0 end,
             monotonic_ms = function() return 0 end,
-            format = function(stamp, fmt) return os.date(fmt, stamp // 1000) end,
+            format = function(fmt, opts) return os.date(fmt, ((opts and opts.at) or 0) // 1000) end,
           },
           theme = { current = function() return { light = false } end },
           paint = {
@@ -1555,7 +1555,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             end,
             format_tokens = function(value) return tostring(value) end,
             format_cost = function(value) return string.format("$%.2f", value) end,
-            format_duration = function(value) return tostring(value) .. "s" end,
+            format_duration = function(ms) return tostring(ms // 1000) .. "s" end,
           },
           notify = { error = function(msg) table.insert(_G.__notified_errors, msg) end },
           reg = { new = function(fn) return { remove = fn } end },
@@ -1577,6 +1577,9 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           },
           session = {
             status = function() return { context = { tokens = 1200, window = 10000 }, cost = 0.23 } end,
+          },
+          model = {
+            fast = function() return smelt.__fast or { supported = false, active = false } end,
           },
           buf = {
             new = function()
@@ -1759,9 +1762,8 @@ fn prompt_top_renders_fast_mode_marker_before_model() {
     let (text, color, bold, line): (String, Option<String>, Option<bool>, String) = lua
         .load(
             r#"
-            smelt.session.status = function()
-              return { model = "model", fast = { supported = true, active = true } }
-            end
+            smelt.session.status = function() return { model = "model" } end
+            smelt.__fast = { supported = true, active = true }
             local top = assert(smelt.__wins["smelt.prompt.top"])
             top:renderer()
             local buf = top:buf()

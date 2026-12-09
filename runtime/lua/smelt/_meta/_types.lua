@@ -971,10 +971,38 @@
 ---@field light? boolean Whether this colorscheme is light. Omit to use terminal background detection.
 ---@field groups table<string, string | smelt.theme.StyleDecl> Highlight groups keyed by group name.
 
---- Options accepted by `smelt.time.format`.
+--- Calendar fields of a time, as `smelt.time.date` returns them.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
----@class smelt.time.FormatOpts
----@field utc? boolean Format in UTC instead of the local time zone.
+---@class smelt.time.Date
+---@field year integer
+---@field month integer 1 to 12.
+---@field day integer Day of the month, 1 to 31.
+---@field hour integer 0 to 23.
+---@field min integer 0 to 59.
+---@field sec integer 0 to 59.
+---@field wday integer Day of the week, 1 for Sunday to 7 for Saturday.
+---@field yday integer Day of the year, 1 for January 1.
+
+--- Calendar fields `smelt.time.from_date` reads. Out-of-range fields carry over, so `day = 32` is the first of the next month.
+--- Classification: Supported - Primary alpha facade for user config and plugins.
+---@class smelt.time.DateFields
+---@field year integer
+---@field month integer
+---@field day integer
+---@field hour? integer Defaults to 0.
+---@field min? integer Defaults to 0.
+---@field sec? integer Defaults to 0.
+
+--- Options accepted by `smelt.time.from_date`.
+--- Classification: Supported - Primary alpha facade for user config and plugins.
+---@class smelt.time.FromDateOpts
+---@field utc? boolean Read the fields in UTC instead of the host's time zone.
+
+--- Options accepted by `smelt.time.format` and `smelt.time.date`.
+--- Classification: Supported - Primary alpha facade for user config and plugins.
+---@class smelt.time.TimeOpts
+---@field at? integer Unix milliseconds to read. Defaults to now.
+---@field utc? boolean Read in UTC instead of the host's time zone.
 
 --- A discovery tip shown in the prompt bar.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
@@ -1395,7 +1423,7 @@
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
----@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"now"|"permission_pending"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"tokens_used"|"tps"|"transcript_pending_revision"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
+---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"permission_pending"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"tokens_used"|"tps"|"transcript_pending_revision"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
 
 --- Which side of a cell a color paints, for `smelt.theme.rgb`.
 --- Classification: Supported - Primary alpha facade for user config and plugins.

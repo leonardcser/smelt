@@ -33,7 +33,7 @@ local function offer_context_recovery()
 			smelt.cmd.run("compact")
 		elseif picked.index == 3 then
 			local archived, err = pcall(__smelt_internal.session.__continue_archived, require("smelt.goal").status_text() or "")
-			if not archived and not smelt.task.is_cancelled(err) then
+			if not archived then
 				smelt.notify.error(tostring(err))
 			end
 		end
@@ -67,7 +67,6 @@ local compact = require("smelt.compact").new({
 	state = smelt.state.get("compact"),
 	settings = smelt.settings,
 	truncate = smelt.text.truncate,
-	is_cancelled = smelt.task.is_cancelled,
 	notify = smelt.notify,
 	log = smelt.log.info,
 	context_failure = context_failure,
@@ -82,10 +81,7 @@ local compact = require("smelt.compact").new({
 	end,
 	messages = smelt.session.model_messages,
 	context_tokens = function()
-		local context = smelt.session.status().context
-		if context.state == "ready" then
-			return context.tokens
-		end
+		return smelt.session.status().context.tokens
 	end,
 	context_window = function()
 		return smelt.session.status().context.window

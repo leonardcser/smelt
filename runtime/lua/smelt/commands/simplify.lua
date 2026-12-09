@@ -1,9 +1,7 @@
 -- Built-in /simplify command.
 
-local skills = require("smelt.skills")
-
 smelt.cmd.register("simplify", function(arg)
-  local body, err = skills.body("simplify")
+  local body, err = smelt.skills.body("simplify")
   if not body then
     smelt.notify.error(err or "simplify skill not found")
     return

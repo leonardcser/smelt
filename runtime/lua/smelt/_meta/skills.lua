@@ -8,7 +8,11 @@
 ---@class smelt.skills
 local skills = {}
 
---- Load the skill named `name`. Returns its content, or `nil, err` when the skill is missing or failed to load.
+--- Return the plain markdown body of the skill named `name`, without frontmatter or the `<skill>` wrapper, such as a command that submits a skill as its prompt needs. Returns `nil, err` when the skill is missing.
+---@type fun(name: string): string?, string?
+skills.body = nil
+
+--- Load the skill named `name` as the model sees it: the body wrapped in a `<skill>` tag with notes such as bundled files. Returns the text, or `nil, err` when the skill is missing or failed to load.
 ---@type fun(name: string): string?, string?
 skills.content = nil
 

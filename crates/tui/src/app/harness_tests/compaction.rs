@@ -198,7 +198,12 @@ fn compaction_preserves_full_model_message_prefix() {
         }
         assert!(app.run_lua(
             r#"smelt.spawn(function()
-                _G.first_user = smelt.session.messages({ roles = { "user" } })[1].content
+                for _, message in ipairs(smelt.session.messages()) do
+                    if message.role == "user" then
+                        _G.first_user = message.content
+                        break
+                    end
+                end
             end)"#,
         ));
         app.drive_lua_tasks();
@@ -334,7 +339,7 @@ fn compact_command_shows_preview_before_first_delta() {
         r#"
         local context = smelt.session.status().context
         assert(context.state == "recalculating")
-        assert(context.tokens == 500)
+        assert(context.tokens == nil and context.previous_tokens == 500)
         "#,
     ));
     let frame = app.render_to_frame().text();
@@ -1803,7 +1808,7 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
             app.start_turn(42);
             app.tui.lua.core_shared().hooks.prepare_request.clear();
             app.tui.lua.core_shared().hooks.context_limit.clear();
-            app.tui.lua.core_shared().hooks.provider_response.clear();
+            app.tui.lua.core_shared().hooks.response.clear();
             assert!(app.run_bundled_lua(
                 r#"
                 _G.hook_calls = 0

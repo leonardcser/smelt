@@ -1,6 +1,6 @@
 //! Host-safe construction and callback dispatch for auxiliary model requests.
 
-use mlua::{Function, Lua, Value};
+use mlua::{Function, Lua, ObjectLike, Table, Value};
 use protocol::{EngineEvent, ModelCatalogMetadata, ModelTarget, ReasoningEffort, UiCommand};
 
 use super::{LuaHandle, LuaShared};
@@ -85,14 +85,28 @@ pub fn prepare_request(
     })
 }
 
+/// Callbacks of one `smelt.engine.ask` request.
+#[derive(Default)]
+pub struct AskHandlers {
+    pub response: Option<Function>,
+    pub delta: Option<Function>,
+    pub rejected: Option<Function>,
+    /// `smelt.Guard`; once `guard:alive()` is false no callback fires.
+    pub guard: Option<Table>,
+}
+
 /// Register callbacks in the runtime's single auxiliary-request ID namespace.
 pub fn register_callbacks(
     shared: &LuaShared,
     lua: &Lua,
-    response: Option<Function>,
-    delta: Option<Function>,
-    rejected: Option<Function>,
+    handlers: AskHandlers,
 ) -> mlua::Result<(u64, bool)> {
+    let AskHandlers {
+        response,
+        delta,
+        rejected,
+        guard,
+    } = handlers;
     let id = shared
         .session
         .next_callback_id
@@ -102,6 +116,7 @@ pub fn register_callbacks(
         response: response.map(|f| LuaHandle::from_func(lua, f)).transpose()?,
         delta: delta.map(|f| LuaHandle::from_func(lua, f)).transpose()?,
         rejected: rejected.map(|f| LuaHandle::from_func(lua, f)).transpose()?,
+        guard: guard.map(|g| LuaHandle::new(lua, g)).transpose()?,
     };
     if callbacks.response.is_some() || callbacks.delta.is_some() || callbacks.rejected.is_some() {
         shared
@@ -111,6 +126,11 @@ pub fn register_callbacks(
             .insert(id, callbacks);
     }
     Ok((id, stream))
+}
+
+/// Whether callbacks under `guard` may still fire.
+fn guard_alive(guard: Option<Table>) -> mlua::Result<bool> {
+    guard.map_or(Ok(true), |guard| guard.call_method("alive", ()))
 }
 
 pub fn remove_callbacks(shared: &LuaShared, id: u64) {
@@ -136,6 +156,13 @@ pub fn dispatch_callbacks(
             let Some(callbacks) = callbacks else {
                 return Ok(false);
             };
+            let guard = callbacks
+                .guard
+                .map(|guard| lua.registry_value(&guard.key))
+                .transpose()?;
+            if !guard_alive(guard)? {
+                return Ok(true);
+            }
             if let Some(handle) = callbacks.response {
                 let callback: Function = lua.registry_value(&handle.key)?;
                 let message = message
@@ -154,7 +181,7 @@ pub fn dispatch_callbacks(
             Ok(true)
         }
         EngineEvent::EngineAskDelta { id, .. } | EngineEvent::EngineAskDraftRejected { id } => {
-            let callback: Option<Function> = {
+            let (callback, guard): (Option<Function>, Option<Table>) = {
                 let callbacks = shared
                     .ask_callbacks
                     .lock()
@@ -166,11 +193,21 @@ pub fn dispatch_callbacks(
                     EngineEvent::EngineAskDelta { .. } => &callbacks.delta,
                     _ => &callbacks.rejected,
                 };
-                handle
-                    .as_ref()
-                    .map(|handle| lua.registry_value(&handle.key))
-                    .transpose()?
+                (
+                    handle
+                        .as_ref()
+                        .map(|handle| lua.registry_value(&handle.key))
+                        .transpose()?,
+                    callbacks
+                        .guard
+                        .as_ref()
+                        .map(|guard| lua.registry_value(&guard.key))
+                        .transpose()?,
+                )
             };
+            if !guard_alive(guard)? {
+                return Ok(true);
+            }
             if let Some(callback) = callback {
                 match event {
                     EngineEvent::EngineAskDelta { delta, .. } => {
@@ -211,8 +248,17 @@ mod tests {
             .eval()
             .unwrap();
         let response = lua.load("return function(message, err) assert(message == nil and err == nil); responses = responses + 1 end").eval().unwrap();
-        let (id, stream) =
-            register_callbacks(&shared, &lua, Some(response), Some(delta), Some(rejected)).unwrap();
+        let (id, stream) = register_callbacks(
+            &shared,
+            &lua,
+            AskHandlers {
+                response: Some(response),
+                delta: Some(delta),
+                rejected: Some(rejected),
+                guard: None,
+            },
+        )
+        .unwrap();
         assert!(stream);
         assert!(!dispatch_callbacks(
             &shared,
@@ -256,16 +302,24 @@ mod tests {
                 register_callbacks(
                     &registry,
                     lua,
-                    None,
-                    None,
-                    Some(lua.create_function(|_, ()| Ok(()))?),
+                    AskHandlers {
+                        rejected: Some(lua.create_function(|_, ()| Ok(()))?),
+                        ..AskHandlers::default()
+                    },
                 )?;
                 Ok(())
             })
             .unwrap();
-        let (id, _) =
-            register_callbacks(&shared, &lua, Some(callback.clone()), None, Some(callback))
-                .unwrap();
+        let (id, _) = register_callbacks(
+            &shared,
+            &lua,
+            AskHandlers {
+                response: Some(callback.clone()),
+                rejected: Some(callback),
+                ..AskHandlers::default()
+            },
+        )
+        .unwrap();
         assert!(
             dispatch_callbacks(&shared, &lua, &EngineEvent::EngineAskDraftRejected { id }).unwrap()
         );
@@ -283,6 +337,47 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_guard_silences_callbacks_and_the_response_still_clears_them() {
+        let lua = Lua::new();
+        let shared = LuaShared::default();
+        lua.load("alive = true; calls = 0").exec().unwrap();
+        let callback: Function = lua
+            .load("return function() calls = calls + 1 end")
+            .eval()
+            .unwrap();
+        let guard: Table = lua
+            .load("return { alive = function() return alive end }")
+            .eval()
+            .unwrap();
+        let (id, _) = register_callbacks(
+            &shared,
+            &lua,
+            AskHandlers {
+                response: Some(callback.clone()),
+                delta: Some(callback),
+                guard: Some(guard),
+                ..AskHandlers::default()
+            },
+        )
+        .unwrap();
+        let delta = EngineEvent::EngineAskDelta {
+            id,
+            delta: "text".into(),
+        };
+        assert!(dispatch_callbacks(&shared, &lua, &delta).unwrap());
+        lua.load("alive = false").exec().unwrap();
+        assert!(dispatch_callbacks(&shared, &lua, &delta).unwrap());
+        let response = EngineEvent::EngineAskResponse {
+            id,
+            message: None,
+            error: None,
+        };
+        assert!(dispatch_callbacks(&shared, &lua, &response).unwrap());
+        assert_eq!(lua.globals().get::<u64>("calls").unwrap(), 1);
+        assert!(shared.ask_callbacks.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn cleanup_discards_callbacks_and_response_errors_do_not_leak() {
         let lua = Lua::new();
         let shared = LuaShared::default();
@@ -290,8 +385,11 @@ mod tests {
             .load("return function() error('callback failed') end")
             .eval()
             .unwrap();
-        let (id, _) =
-            register_callbacks(&shared, &lua, Some(callback.clone()), None, None).unwrap();
+        let respond = |callback: &Function| AskHandlers {
+            response: Some(callback.clone()),
+            ..AskHandlers::default()
+        };
+        let (id, _) = register_callbacks(&shared, &lua, respond(&callback)).unwrap();
         remove_callbacks(&shared, id);
         assert!(!dispatch_callbacks(
             &shared,
@@ -303,7 +401,7 @@ mod tests {
             }
         )
         .unwrap());
-        let (id, _) = register_callbacks(&shared, &lua, Some(callback), None, None).unwrap();
+        let (id, _) = register_callbacks(&shared, &lua, respond(&callback)).unwrap();
         assert!(dispatch_callbacks(
             &shared,
             &lua,

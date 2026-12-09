@@ -16,8 +16,7 @@
 return function(entries, opts)
   opts = opts or {}
   local sort_by = opts.sort_by or "updated_at_ms"
-  local order = opts.order or "desc"
-  local ascending = order == "asc" or order == "ascending" or order == "oldest"
+  local ascending = opts.order == "asc"
 
   local id_set = {}
   for _, e in ipairs(entries) do id_set[e.id] = true end

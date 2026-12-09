@@ -1114,7 +1114,7 @@ fn keystroke_stays_within_default_alloc_budget() {
 }
 
 #[test]
-fn skill_backed_commands_submit_skill_body_and_focus() {
+fn skill_backed_commands_submit_plain_skill_body_and_focus() {
     let mut app = TestApp::builder().with_vim(false).build();
     let loader = std::sync::Arc::new(engine::SkillLoader::load_for_runtime(
         &[],
@@ -1141,9 +1141,13 @@ fn skill_backed_commands_submit_skill_body_and_focus() {
         .expect("/reflect should start a turn");
     let content = payload.input.provider_content();
     let text = content.text_content();
-    assert!(text.contains("# Reflect"));
-    assert!(text.contains("## Additional Focus\n\nfocus area"));
-    assert!(text.contains("<skill name=\"reflect\" included_by=\"smelt\""));
+    assert!(text.starts_with("# Reflect"), "{text}");
+    assert!(
+        text.ends_with("## Additional Focus\n\nfocus area"),
+        "{text}"
+    );
+    assert!(!text.contains("<skill"), "{text}");
+    assert!(!text.contains("</skill>"), "{text}");
 }
 
 #[test]

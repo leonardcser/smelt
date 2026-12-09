@@ -4,7 +4,7 @@ use super::AuthenticatedResponse;
 use serde_json::Value;
 use smelt_provider::codex::CodexTokens;
 use smelt_provider::usage::{
-    parse_iso_time, ManagedUsageReport, ManagedUsageRow, UsageResetCredit, UsageResetCredits,
+    parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow, UsageResetCredit, UsageResetCredits,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,11 +43,11 @@ pub(super) async fn codex(client: &reqwest::Client) -> Result<ManagedUsageReport
             if let Ok(inventory) =
                 codex_json(client, &tokens, "/wham/rate-limit-reset-credits").await
             {
-                let now = SystemTime::now()
+                let now_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_secs() as i64;
-                credits.inventory = parse_inventory(&inventory, credits.count, now);
+                    .as_millis() as i64;
+                credits.inventory = parse_inventory(&inventory, credits.count, now_ms);
             }
         }
     }
@@ -198,29 +198,33 @@ fn add_windows(
             label: format!("{prefix}{label}"),
             used: used.round() as i64,
             limit: 100,
-            reset_at: window["reset_at"].as_i64(),
+            reset_at_ms: window["reset_at"]
+                .as_i64()
+                .map(|seconds| seconds.saturating_mul(1000)),
         });
     }
     Ok(())
 }
 
-fn parse_inventory(payload: &Value, count: u64, now: i64) -> Option<Vec<UsageResetCredit>> {
+/// The available credits, or `None` unless they match `count`. Codex gives
+/// expiry as Unix seconds or ISO-8601 text.
+fn parse_inventory(payload: &Value, count: u64, now_ms: i64) -> Option<Vec<UsageResetCredit>> {
     let mut inventory = Vec::new();
     for credit in payload["credits"]
         .as_array()?
         .iter()
         .filter(|credit| credit["status"] == "available")
     {
-        let expires_at = match &credit["expires_at"] {
+        let expires_at_ms = match &credit["expires_at"] {
             Value::Null => None,
-            Value::Number(value) => Some(value.as_i64()?),
-            Value::String(value) => Some(parse_iso_time(value)?),
+            Value::Number(value) => Some(value.as_i64()?.saturating_mul(1000)),
+            Value::String(value) => Some(parse_iso_time_ms(value)?),
             _ => return None,
         };
-        if expires_at.is_some_and(|at| at <= now) {
+        if expires_at_ms.is_some_and(|at| at <= now_ms) {
             continue;
         }
-        inventory.push(UsageResetCredit { expires_at });
+        inventory.push(UsageResetCredit { expires_at_ms });
     }
     (inventory.len() as u64 == count).then_some(inventory)
 }
@@ -271,7 +275,7 @@ mod tests {
         assert_eq!(report.reset_credits.unwrap().count, 2);
         assert_eq!(report.limits[0].label, "5h limit");
         assert_eq!(report.limits[0].used, 82);
-        assert_eq!(report.limits[0].reset_at, Some(1893456000));
+        assert_eq!(report.limits[0].reset_at_ms, Some(1_893_456_000_000));
         assert_eq!(report.limits[1].label, "review 7d limit");
         assert_eq!(report.limits[1].used, 105);
     }
@@ -346,9 +350,9 @@ mod tests {
             {"status": "available", "expires_at": 1},
             {"status": "spent", "expires_at": null}
         ]});
-        let inventory = parse_inventory(&payload, 2, 100).unwrap();
-        assert_eq!(inventory[0].expires_at, Some(1893456000));
-        assert_eq!(inventory[1].expires_at, None);
-        assert!(parse_inventory(&payload, 3, 100).is_none());
+        let inventory = parse_inventory(&payload, 2, 100_000).unwrap();
+        assert_eq!(inventory[0].expires_at_ms, Some(1_893_456_000_000));
+        assert_eq!(inventory[1].expires_at_ms, None);
+        assert!(parse_inventory(&payload, 3, 100_000).is_none());
     }
 }

@@ -54,7 +54,7 @@ end)
 
 smelt.statusline:add("clock", function()
   return { {
-    text = smelt.time.format(smelt.time.now_ms(), "%H:%M"),
+    text = smelt.time.format("%H:%M"),
     style = { fg = 245 },
     priority = 2,
     align_right = true,

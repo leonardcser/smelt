@@ -644,9 +644,9 @@ function Dialog:wait()
   if not coroutine.isyieldable() then
     error("smelt.dialog.Dialog:wait: call from inside smelt.spawn(fn) or tool.execute", 2)
   end
-  local id = __smelt_internal.task.alloc()
-  self._waiters[#self._waiters + 1] = id
-  local ok, result = pcall(__smelt_internal.task.wait, id, { interactive = true })
+  local ok, result = pcall(smelt.task.external, function(id)
+    self._waiters[#self._waiters + 1] = id
+  end, { interactive = true })
   if not ok then
     self:close()
     error(result, 0)

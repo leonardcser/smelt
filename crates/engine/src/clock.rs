@@ -17,9 +17,18 @@ pub trait MonoClock: Send + Sync {
     fn instant_now(&self) -> Instant;
 }
 
-/// Source of wall-clock time (`SystemTime`).
+/// The time zone wall time reads in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallZone {
+    /// The host's local time zone.
+    Local,
+    Utc,
+}
+
+/// Source of wall-clock time (`SystemTime`) and the zone it reads in.
 pub trait WallClock: Send + Sync {
     fn system_now(&self) -> SystemTime;
+    fn zone(&self) -> WallZone;
 }
 
 /// Convenience alias for code that needs both flavors of time. Implemented
@@ -51,6 +60,10 @@ impl WallClock for RealClock {
     fn system_now(&self) -> SystemTime {
         SystemTime::now()
     }
+
+    fn zone(&self) -> WallZone {
+        WallZone::Local
+    }
 }
 
 /// Manually-advanced clock for deterministic simulation and fuzz scenarios.
@@ -58,7 +71,8 @@ impl WallClock for RealClock {
 /// Holds an `Instant` + `SystemTime`; [`advance`](Self::advance) bumps both
 /// by the same duration so monotonic and wall views stay coherent. Reads
 /// take `&self`, so the clock can be shared as `&dyn MonoClock` /
-/// `&dyn WallClock` / `&dyn Clock`.
+/// `&dyn WallClock` / `&dyn Clock`. Wall time reads in UTC, so results do
+/// not depend on the host's time zone.
 pub struct VirtualClock {
     mono: Mutex<Instant>,
     wall: Mutex<SystemTime>,
@@ -91,6 +105,10 @@ impl MonoClock for VirtualClock {
 impl WallClock for VirtualClock {
     fn system_now(&self) -> SystemTime {
         *self.wall.lock().unwrap()
+    }
+
+    fn zone(&self) -> WallZone {
+        WallZone::Utc
     }
 }
 

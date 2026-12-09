@@ -2,25 +2,6 @@ local function trim(s)
   return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
--- The folder name smelt derives from `name`, for the call summary.
-local function display_name(name)
-  local out = {}
-  local last_dash = false
-  for ch in trim(name):lower():gmatch(".") do
-    local dash = ch:match("%s") or ch == "-" or ch == "_" or ch == "." or ch == "/"
-    if ch:match("%w") then
-      out[#out + 1] = ch
-      last_dash = false
-    elseif dash and not last_dash and #out > 0 then
-      out[#out + 1] = "-"
-      last_dash = true
-    end
-    if #out >= 64 then break end
-  end
-  local s = table.concat(out):gsub("%-+$", "")
-  return s ~= "" and s or trim(name)
-end
-
 local function instructions(info)
   return table.concat({
     "entered managed worktree " .. (info.name or ""),
@@ -39,6 +20,11 @@ local function detail(info)
 end
 
 smelt.transcript.register_tool("enter_worktree", {
+  -- Once entered, the header names the worktree smelt made of `name`.
+  title = function(block)
+    local info = block.output and block.output.metadata
+    return info and info.name or nil
+  end,
   body = function(block)
     local info = block.output and block.output.metadata
     if not info then return nil end
@@ -76,7 +62,7 @@ smelt.tools.register({
     required = { "name" },
   },
   summary = function(args)
-    return display_name(args.name or "")
+    return trim(args.name)
   end,
   execute = function(args)
     local info, err = smelt.worktree.enter({ name = args.name or "", base = args.base })

@@ -794,12 +794,7 @@ impl TuiApp {
     /// replacement table, so the caller keeps the original message.
     fn run_response_hooks(&mut self, message: Message) -> Option<Message> {
         let lua = self.lua.lua().clone();
-        let funcs = self
-            .lua
-            .core_shared()
-            .hooks
-            .provider_response
-            .snapshot_for(&lua, "");
+        let funcs = self.lua.core_shared().hooks.response.snapshot_for(&lua, "");
         if funcs.is_empty() {
             return None;
         }

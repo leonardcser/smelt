@@ -50,7 +50,7 @@ smelt.statusline:add("airline", function()
     segments({
       { LOW, model },
       { MID, string.format("%d%%", math.floor(used / window * 100)) },
-      { mode[2], smelt.time.format(smelt.time.now_ms(), "%H:%M"), DARK, true },
+      { mode[2], smelt.time.format("%H:%M"), DARK, true },
     }, true),
   }
 end)

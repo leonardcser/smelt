@@ -19,6 +19,10 @@ model.capabilities = nil
 ---@type fun(): table?
 model.config = nil
 
+--- Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.
+---@type fun(): table
+model.fast = nil
+
 --- Tier: Host - Available in every runtime, including headless mode.
 --- Return picker-visible `{ key, name, display_name?, provider, api_base, provider_type }` records. Hidden catalog models remain selectable by explicit key.
 ---@type fun(): table
@@ -39,7 +43,7 @@ model.pricing = nil
 ---@type fun(name: string): nil
 model.set = nil
 
---- Enable or disable accelerated inference for the current session. `smelt.session.status().fast` reports whether the model supports it and whether it is on.
+--- Enable or disable accelerated inference for the current session. See `fast()`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(enabled: boolean): nil
 model.set_fast = nil

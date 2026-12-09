@@ -293,10 +293,7 @@ impl TuiApp {
     /// Request a coherent project-context transition. Only the latest target
     /// is retained. Ordinary callers commit at the next idle safe point; model
     /// tool calls use their completion boundary as an explicit safe point.
-    pub(crate) fn change_cwd(
-        &mut self,
-        path: std::path::PathBuf,
-    ) -> Result<(String, bool), String> {
+    pub(crate) fn change_cwd(&mut self, path: std::path::PathBuf) -> Result<String, String> {
         let invocation = smelt_core::lua::current_tool_invocation();
         if let Some(CwdOwner::Tool {
             invocation: owner, ..
@@ -320,7 +317,7 @@ impl TuiApp {
             mark_dirty: true,
             owner,
         }));
-        Ok((target, true))
+        Ok(target)
     }
 
     fn resolve_cwd_target(&self, path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {

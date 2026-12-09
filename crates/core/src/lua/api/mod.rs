@@ -76,7 +76,7 @@ pub fn register_host_api(
     agent::register(lua, smelt)?;
     auth::register(lua, smelt, shared)?;
     builtins::register(lua, smelt, shared)?;
-    time::register(lua, smelt)?;
+    time::register(lua, smelt, shared)?;
     cli::register(lua, smelt, shared)?;
     clipboard::register(lua, smelt)?;
     cmd::register(lua, smelt, shared)?;

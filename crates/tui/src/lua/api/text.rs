@@ -237,16 +237,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "format_duration",
-        "Format `seconds` as a short human-readable duration: `42s`, `3m 12s`, `1h 5m 0s`. Used by the prompt-bar working indicator; useful for any plugin surfacing elapsed time.",
-        &["seconds"],
-        |_, secs: u64| -> LuaResult<String> {
-            Ok(if secs < 60 {
-                format!("{secs}s")
-            } else if secs < 3600 {
-                format!("{}m {}s", secs / 60, secs % 60)
-            } else {
-                format!("{}h {}m {}s", secs / 3600, (secs % 3600) / 60, secs % 60)
-            })
+        "Format `ms` milliseconds as a short human-readable duration in whole seconds: `42s`, `3m 12s`, `1h 5m 0s`. Used by the prompt-bar working indicator; useful for any plugin surfacing elapsed time.",
+        &["ms"],
+        |_, ms: u64| -> LuaResult<String> {
+            Ok(smelt_core::utils::format_duration(ms / 1000))
         },
     )?;
     m.fn_(

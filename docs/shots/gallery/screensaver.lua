@@ -52,7 +52,7 @@ local function clock(secs) return string.format("%d:%02d", secs // 60, secs % 60
 local function status()
   if started then return "● working  " .. clock((smelt.time.monotonic_ms() - started) // 1000), { 255, 170, 70 } end
   if done_in then return "✓ done in " .. clock(done_in), { 150, 220, 120 } end
-  return smelt.time.format(smelt.time.now_ms(), "%H:%M"), DIM
+  return smelt.time.format("%H:%M"), DIM
 end
 
 paint = smelt.paint.new(function(s)

@@ -1136,15 +1136,9 @@ fn a_focused_overlay_runs_the_frame_loop_only_for_tick_handlers() {
 }
 
 #[test]
-fn timer_every_runs_while_idle_and_only_now_listeners_wake_each_second() {
+fn timer_every_runs_while_idle() {
     let mut app = TestApp::builder().build();
     app.clear_timers();
-    assert_eq!(
-        app.tui.next_second_delay(),
-        None,
-        "nothing listens to `now` by default, so idle never wakes for it"
-    );
-
     app.run_lua("_G.ticks = 0; smelt.timer.every(1000, function() _G.ticks = _G.ticks + 1 end)");
     for _ in 0..3 {
         app.clock.advance(std::time::Duration::from_secs(1));
@@ -1156,15 +1150,6 @@ fn timer_every_runs_while_idle_and_only_now_listeners_wake_each_second() {
         Some(3),
         "timer.every runs every second without any repaint"
     );
-
-    app.run_lua("_G.listener = smelt.signal.on('now', function() end)");
-    let delay = app
-        .tui
-        .next_second_delay()
-        .expect("a `now` listener wakes the loop");
-    assert!(delay <= std::time::Duration::from_secs(1));
-    app.run_lua("_G.listener:remove()");
-    assert_eq!(app.tui.next_second_delay(), None);
 }
 
 #[test]

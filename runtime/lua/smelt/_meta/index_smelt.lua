@@ -44,7 +44,7 @@ smelt.ns = nil
 ---@type fun(opts: table?): nil
 smelt.quit = nil
 
---- Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. While the agent works, the reload waits until idle and leaves open modals alone; when idle, open modals close first. Returns `true` when this call queued a new reload and `false` when one was already pending.
+--- Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 smelt.reload = nil
@@ -56,13 +56,13 @@ smelt.restart = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
 --- Sleep for `ms` milliseconds. Must be called from inside `smelt.spawn(fn)`
---- or a `tool.execute`. Raises `cancelled` if the task is cancelled while
---- parked.
+--- or a `tool.execute`. Raises `{ kind = "cancelled" }` if the task is
+--- cancelled while parked.
 ---@type fun(ms: integer): any
 smelt.sleep = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
---- Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `cancelled` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks; a cancelled task cannot spawn.
+--- Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `{ kind = "cancelled" }` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks. A cancelled task cannot spawn: the call starts nothing and returns an inert `Reg`.
 ---@see smelt.task.external
 ---@type fun(handler: fun()): smelt.Reg
 smelt.spawn = nil

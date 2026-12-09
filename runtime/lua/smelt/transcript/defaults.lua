@@ -228,20 +228,17 @@ local tool_header_prefix
 
 local months = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" }
 
--- Milliseconds from `now_ms` to the next local midnight, or to the next
--- new year with `year_only`. Calendar arithmetic only: the clock is an argument.
-local function boundary_after_ms(now_ms, year_only)
-  local now_seconds = math.floor(now_ms / 1000)
-  local current = os.date("*t", now_seconds)
-  if type(current) ~= "table" then return nil end
+-- Milliseconds from `now_ms`, whose calendar fields are `current`, to the
+-- next local midnight, or to the next new year with `year_only`.
+local function boundary_after_ms(current, now_ms, year_only)
   local boundary
   if year_only then
-    boundary = os.time({ year = current.year + 1, month = 1, day = 1, hour = 0 })
+    boundary = smelt.time.from_date({ year = current.year + 1, month = 1, day = 1 })
   else
-    boundary = os.time({ year = current.year, month = current.month, day = current.day + 1, hour = 0 })
+    boundary = smelt.time.from_date({ year = current.year, month = current.month, day = current.day + 1 })
   end
-  if not boundary or boundary <= now_seconds then return nil end
-  return math.max(1, math.floor(boundary * 1000 - now_ms))
+  if not boundary or boundary <= now_ms then return nil end
+  return boundary - now_ms
 end
 
 --- Return the visible timestamp and its next adaptive-date refresh delay.
@@ -253,21 +250,18 @@ function M.timestamp(timestamp_ms, now_ms)
   timestamp_ms = tonumber(timestamp_ms)
   local current_ms = tonumber(now_ms)
   if not timestamp_ms or not current_ms then return nil, nil end
-  local day = smelt.time.format(timestamp_ms, "%Y-%m-%d")
-  local current_day = smelt.time.format(current_ms, "%Y-%m-%d")
-  if day == current_day then
-    return smelt.time.format(timestamp_ms, "%H:%M:%S"), boundary_after_ms(current_ms, false)
+  local at = smelt.time.date({ at = timestamp_ms })
+  local current = smelt.time.date({ at = current_ms })
+  if not at or not current then return nil, nil end
+  if at.year == current.year and at.month == current.month and at.day == current.day then
+    return smelt.time.format("%H:%M:%S", { at = timestamp_ms }), boundary_after_ms(current, current_ms, false)
   end
 
-  local month = tonumber(smelt.time.format(timestamp_ms, "%m"))
-  local day_and_time = smelt.time.format(timestamp_ms, "%d %H:%M:%S")
-  if not month or not day_and_time then return nil, nil end
-  local date_and_time = months[month] .. " " .. day_and_time
-  local year = smelt.time.format(timestamp_ms, "%Y")
-  if year == smelt.time.format(current_ms, "%Y") then
-    return date_and_time, boundary_after_ms(current_ms, true)
+  local date_and_time = months[at.month] .. " " .. smelt.time.format("%d %H:%M:%S", { at = timestamp_ms })
+  if at.year == current.year then
+    return date_and_time, boundary_after_ms(current, current_ms, true)
   end
-  return year .. " " .. date_and_time, nil
+  return at.year .. " " .. date_and_time, nil
 end
 
 local function elapsed_text(elapsed_ms)

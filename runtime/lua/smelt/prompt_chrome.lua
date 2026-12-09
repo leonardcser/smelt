@@ -363,9 +363,9 @@ define("pause", { "auto_continue_status" }, function()
     action = "resuming when idle"
   elseif pause.phase == "scheduled" then
     local at = pause.next_attempt_at_ms
-    local today = smelt.time.format(smelt.time.now_ms(), "%Y-%m-%d")
-    local format = smelt.time.format(at, "%Y-%m-%d") == today and "%H:%M" or "%b %d %H:%M"
-    local time = smelt.time.format(at, format)
+    local today = smelt.time.format("%Y-%m-%d")
+    local format = smelt.time.format("%Y-%m-%d", { at = at }) == today and "%H:%M" or "%b %d %H:%M"
+    local time = smelt.time.format(format, { at = at })
     if time then action = "resuming at " .. time end
   end
   return {
@@ -427,10 +427,9 @@ define("elapsed", { "auto_continue_status", "work_state", { "work_elapsed_ms", s
   if state == "working" or state == "busy" or state == "retrying" then
     ctx.invalidate_after(1000 - elapsed_ms % 1000)
   end
-  local secs = math.floor(elapsed_ms / 1000)
-  if secs <= 0 then return nil end
+  if elapsed_ms < 1000 then return nil end
   return {
-    text = smelt.text.format_duration(secs),
+    text = smelt.text.format_duration(elapsed_ms),
     style = COMMENT_DIM_STYLE,
     priority = SECONDARY_PRIORITY,
   }
@@ -483,7 +482,7 @@ define("model", { "model", "reasoning", "fast_mode", "session_epoch", "work_stat
   if not model or model == "" then return nil end
   model = model_label(model, status.resolved)
   local items = {}
-  if status.fast and status.fast.active then
+  if smelt.model.fast().active then
     items[#items + 1] = {
       text = ">>",
       style = { fg = "Comment", bold = true },
@@ -514,7 +513,7 @@ end)
 define("tokens", { "tokens_used", "session_epoch", "model", "work_state" }, function()
   if not smelt.settings.show_tokens then return nil end
   local context = session_status().context or {}
-  local ctx = context.tokens
+  local ctx = context.tokens or context.previous_tokens
   if not ctx then return nil end
   local window = context.window
   local stale_mark = context.marker or ""

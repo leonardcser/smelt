@@ -200,10 +200,10 @@ local function update_view(status, err)
     local details = {}
     if status.target then details[#details + 1] = status.target end
     if status.channel then details[#details + 1] = status.channel end
-    if status.started_at then
-      local now = math.floor(smelt.time.now_ms() / 1000)
-      local ended = status.running and now or (status.updated_at or now)
-      details[#details + 1] = smelt.text.format_duration(math.max(0, ended - status.started_at))
+    if status.started_at_ms then
+      local now = smelt.time.now_ms()
+      local ended = status.running and now or (status.updated_at_ms or now)
+      details[#details + 1] = smelt.text.format_duration(math.max(0, ended - status.started_at_ms))
     end
     lines = { stages[status.stage] or status.stage or "unknown", table.concat(details, " · ") }
     if status.stage == "downloading" then lines[#lines + 1] = download_text(status) end

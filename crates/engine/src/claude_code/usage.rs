@@ -4,7 +4,7 @@
 use super::account;
 use super::transport::{self, Process};
 use serde_json::{json, Value};
-use smelt_provider::usage::{parse_iso_time, ManagedUsageReport, ManagedUsageRow};
+use smelt_provider::usage::{parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow};
 use std::time::Duration;
 
 /// Asks the installed Claude Code for its account's usage report without
@@ -98,7 +98,7 @@ fn parse(usage: &Value) -> Result<ManagedUsageReport, String> {
             label,
             used: percent.as_f64()?.round() as i64,
             limit: 100,
-            reset_at: resets_at.as_str().and_then(parse_iso_time),
+            reset_at_ms: resets_at.as_str().and_then(parse_iso_time_ms),
         })
     };
     let mut rows: Vec<_> = match limits["limits"].as_array() {
@@ -145,7 +145,7 @@ mod tests {
         report
             .limits
             .iter()
-            .map(|row| (row.label.as_str(), row.used, row.reset_at))
+            .map(|row| (row.label.as_str(), row.used, row.reset_at_ms))
             .collect()
     }
 
@@ -168,8 +168,8 @@ mod tests {
         assert_eq!(
             labels(&report),
             [
-                ("5h limit", 9, parse_iso_time("2026-10-28T11:20:00Z")),
-                ("7d limit", 20, parse_iso_time("2026-11-03T03:00:00Z")),
+                ("5h limit", 9, Some(1_793_186_400_695)),
+                ("7d limit", 20, Some(1_793_674_800_000)),
                 ("Fable 7d limit", 0, None),
                 ("extra usage", 35, None),
             ]
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(
             labels(&report),
             [
-                ("5h limit", 54, parse_iso_time("2026-10-28T11:00:00Z")),
+                ("5h limit", 54, Some(1_793_185_200_000)),
                 ("7d limit", 18, None)
             ]
         );

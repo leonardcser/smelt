@@ -71,32 +71,3 @@ if smelt.signal then
     return guard
   end
 end
-
--- `smelt.engine.ask({ guard = ... })` suppresses stale callbacks centrally.
-if smelt.engine and smelt.guard then
-  internal.__raw_engine_ask = internal.__raw_engine_ask or smelt.engine.ask
-  local raw_engine_ask = internal.__raw_engine_ask
-
-  ---@tier ui_host
-  smelt.engine.ask = function(spec)
-    if type(spec) == "table" and spec.guard then
-      local guard = spec.guard
-      local wrapped = {}
-      for k, v in pairs(spec) do
-        if k ~= "guard" then wrapped[k] = v end
-      end
-      for _, name in ipairs({ "on_response", "on_delta", "on_draft_rejected" }) do
-        local callback = spec[name]
-        if type(callback) == "function" then
-          wrapped[name] = function(...)
-            if guard:alive() then
-              return callback(...)
-            end
-          end
-        end
-      end
-      spec = wrapped
-    end
-    return raw_engine_ask(spec)
-  end
-end

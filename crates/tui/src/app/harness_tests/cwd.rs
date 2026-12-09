@@ -36,10 +36,10 @@ fn relative_lua_cwd_change_resolves_from_runtime_cwd() {
 
     assert!(app.run_lua(
         r#"
-        local out = smelt.session.switch_cwd("nested-project")
-        assert(out.pending == true)
+        smelt.session.switch_cwd("nested-project")
         "#,
     ));
+    assert!(app.cwd_change_pending());
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
@@ -61,10 +61,10 @@ fn tilde_lua_cwd_change_resolves_from_runtime_home() {
 
     assert!(app.run_lua(
         r#"
-        local out = smelt.session.switch_cwd("~/tilde-project")
-        assert(out.pending == true)
+        smelt.session.switch_cwd("~/tilde-project")
         "#,
     ));
+    assert!(app.cwd_change_pending());
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
@@ -102,7 +102,6 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
         r#"
             local out = smelt.session.switch_cwd(_G.__switch_cwd_target)
             assert(out.cwd == _G.__switch_cwd_target)
-            assert(out.pending == true)
             assert(smelt.os.cwd() ~= _G.__switch_cwd_target)
         "#,
     ));
@@ -338,7 +337,6 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
                     metadata: Some(metadata),
                     ..
                 } if call_id == "switch-cwd"
-                    && metadata["pending"] == false
                     && metadata["cwd_committed"] == true
             )
         })
@@ -502,7 +500,6 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
         r#"
             local out = smelt.session.switch_cwd(_G.__deferred_cwd_target)
             assert(out.cwd == _G.__deferred_cwd_target)
-            assert(out.pending == true)
             assert(smelt.os.cwd() ~= _G.__deferred_cwd_target)
         "#,
     ));
@@ -628,7 +625,6 @@ fn failed_switch_cwd_tool_reports_error_without_publishing_partial_context() {
         } if call_id == "failed-switch-cwd"
             && content.starts_with("cwd change:")
             && content.contains("Original tool result:\ncwd:")
-            && metadata["pending"] == false
             && metadata["cwd_committed"] == false
             && metadata["cwd_error"].as_str().is_some_and(|error| error.starts_with("cwd change:"))
     )));
@@ -725,7 +721,6 @@ async fn failed_worktree_cwd_commit_preserves_creation_result_metadata() {
     assert_eq!(metadata["base"], "main");
     assert_eq!(metadata["path"], target.to_string_lossy().as_ref());
     assert_eq!(metadata["created"], true);
-    assert_eq!(metadata["pending"], false);
     assert_eq!(metadata["cwd_committed"], false);
     assert!(metadata["cwd_error"]
         .as_str()
@@ -745,7 +740,7 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
         first_target.path().to_string_lossy().into_owned(),
     )
     .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target).pending == true)"));
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app.overlays_probe().notification().is_none());
@@ -756,7 +751,7 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
         second_target.path().to_string_lossy().into_owned(),
     )
     .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target).pending == true)"));
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app
@@ -789,7 +784,7 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     app.set_lua_string_global("__failed_cwd_target", expected.clone())
         .unwrap();
 
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target).pending == true)"));
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
@@ -814,7 +809,7 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     )
     .unwrap();
     app.mark_project_trusted(target_dir.path()).unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target).pending == true)"));
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert_eq!(app.workspace_probe().cwd(), expected);
@@ -959,7 +954,7 @@ fn loading_session_restores_persisted_cwd() {
 
     app.set_lua_string_global("__fallback_cwd", fallback)
         .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd).pending == true)"));
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app.overlays_probe().notification().is_none());

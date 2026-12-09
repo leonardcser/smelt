@@ -26,7 +26,7 @@ end
 local function fmt_ms(ms)
   ms = tonumber(ms)
   if not ms or ms <= 0 then return "(unknown)" end
-  return smelt.time.format(ms, "%Y-%m-%d %H:%M:%S")
+  return smelt.time.format("%Y-%m-%d %H:%M:%S", { at = ms })
 end
 
 local function fmt_tokens(n)
@@ -130,7 +130,7 @@ local function session_lines(info, width)
   add_kv(lines, plain, "reasoning", empty(reasoning.effort) .. (reasoning.marker or ""), width)
 
   add_header(lines, "usage")
-  add_kv(lines, plain, "context", fmt_context(context.tokens, context.window, context.stale), width)
+  add_kv(lines, plain, "context", fmt_context(context.tokens or context.previous_tokens, context.window, context.stale), width)
   add_kv(lines, plain, "tokens", string.format(
     "standard=%s input=%s output=%s cached=%s (read=%s write=%s) reasoning=%s",
     fmt_tokens(tokens.standard_total or 0),

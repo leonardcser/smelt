@@ -254,8 +254,6 @@ pub struct LuaAskSpec {
     /// the selected model's advertised levels.
     pub reasoning_effort: Option<String>,
     /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
-    // The `bootstrap/guard.lua` wrapper consumes it before the call reaches Rust.
-    #[allow(dead_code)]
     pub guard: Option<mlua::Table>,
     /// Surface provider retry events on the main work indicator. Intended
     /// for foreground auxiliary work such as compaction.
@@ -393,8 +391,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Register a hook the engine calls with each assistant message once it is fully assembled, before it joins the history. `message` has the usual `{ role = \"assistant\", content?, tool_calls? }` shape; return a replacement table to change it, anything else keeps it. Hooks run in registration order, each seeing the previous replacement. Returns a `Reg` whose `:remove()` drops the hook. To observe streaming, use `smelt.events.on(\"stream_delta\", ...)`.",
             &["hook"],
             move |lua, hook: LuaCallback<(mlua::Value,), mlua::Value>| -> LuaResult<smelt_core::lua::reg::LuaReg> {
-                let id = s.hooks.provider_response.register(lua, hook.into_inner(), "")?;
-                Ok(s.hooks.provider_response.reg_for(id))
+                let id = s.hooks.response.register(lua, hook.into_inner(), "")?;
+                Ok(s.hooks.response.reg_for(id))
             },
         )?;
     }
@@ -454,9 +452,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let (id, stream) = ask::register_callbacks(
                     &s,
                     lua,
-                    spec.on_response.map(LuaCallback::into_inner),
-                    spec.on_delta.map(LuaCallback::into_inner),
-                    spec.on_draft_rejected.map(LuaCallback::into_inner),
+                    ask::AskHandlers {
+                        response: spec.on_response.map(LuaCallback::into_inner),
+                        delta: spec.on_delta.map(LuaCallback::into_inner),
+                        rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
+                        guard: spec.guard,
+                    },
                 )?;
                 let request = AskRequest {
                     id,

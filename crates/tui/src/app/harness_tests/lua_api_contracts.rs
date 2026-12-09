@@ -118,6 +118,51 @@ fn lua_config_session_and_transcript_contracts_are_available() {
 }
 
 #[test]
+fn session_history_limit_counts_returned_rows() {
+    let mut app = TestApp::builder().build();
+    let tool_call = protocol::Message::assistant(
+        None,
+        None,
+        Some(vec![protocol::ToolCall::new(
+            "call_read".into(),
+            protocol::FunctionCall {
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            },
+        )]),
+    );
+    for item in protocol::history_from_messages(vec![
+        user_message("u1"),
+        assistant_message("a1"),
+        user_message("u2"),
+        tool_call,
+        protocol::Message::tool("call_read".into(), "file text", false),
+    ]) {
+        app.session_append_history(item);
+    }
+    assert!(app.run_lua(
+        r#"smelt.spawn(function()
+            local function shape(rows)
+                local out = {}
+                for _, row in ipairs(rows) do out[#out + 1] = row.role .. ":" .. (row.content or "") end
+                return table.concat(out, ",")
+            end
+            _G.conversation = shape(smelt.session.conversation({ limit = 2 }))
+            _G.messages = shape(smelt.session.messages({ limit = 3 }))
+        end)"#,
+    ));
+    app.drive_lua_tasks();
+    assert_eq!(
+        app.eval_lua::<String>("return _G.conversation").unwrap(),
+        "assistant:a1,user:u2"
+    );
+    assert_eq!(
+        app.eval_lua::<String>("return _G.messages").unwrap(),
+        "user:u2,assistant:,tool:file text"
+    );
+}
+
+#[test]
 fn lua_model_settings_metrics_and_render_contracts_are_available() {
     let mut app = TestApp::builder().build();
 
@@ -317,7 +362,7 @@ fn lua_prompt_text_theme_work_keymap_and_vim_contracts_are_available() {
             assert(smelt.text.truncate("éx", 2) == "é", "truncate keeps utf8 boundary")
             assert(smelt.text.truncate("abcdef", 3, { keep = "tail", prefix = "…" }) == "…def", "tail truncate")
             assert(smelt.text.fit("x", 4, { align = "right", fill = "." }) == "...x", "fit right")
-            assert(smelt.text.format_duration(65) == "1m 5s", "duration")
+            assert(smelt.text.format_duration(65999) == "1m 5s", "duration")
             assert(smelt.text.format_tokens(1200) == "1.2k", "tokens")
             assert(smelt.text.format_cost(1.25) == "$1.25", "cost")
 
@@ -436,7 +481,7 @@ fn removing_spawn_reg_exposes_cancellation_and_cleans_the_task() {
             _G.cancel_finished = false
             _G.cancel_reg = smelt.spawn(function()
                 local ok, err = pcall(function() smelt.sleep(60000) end)
-                _G.cancel_observed = not ok and smelt.task.is_cancelled(err)
+                _G.cancel_observed = not ok and err.kind == "cancelled"
                 _G.cancel_finished = true
             end)
             "#,

@@ -20,15 +20,15 @@ end, { desc = "set thinking block view state", args = { "open", "close", "peek",
 
 -- `/fast` - toggle accelerated inference for the current session.
 smelt.cmd.register("fast", function(arg)
-  local status = smelt.session.status()
-  if not status.fast.supported then
+  local fast = smelt.model.fast()
+  if not fast.supported then
     smelt.notify.error("fast mode is not supported by the current model")
     return
   end
 
   local enabled
   if not arg or arg == "" or arg:lower() == "toggle" then
-    enabled = not status.fast.active
+    enabled = not fast.active
   elseif arg:lower() == "on" then
     enabled = true
   elseif arg:lower() == "off" then

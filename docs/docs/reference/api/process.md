@@ -93,8 +93,8 @@ Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
 `(nil, err)` on spawn failure. If the calling coroutine is cancelled
 (e.g. by `smelt.task.timeout` or by `:remove()` on the parent spawn),
 the child process is killed (SIGTERM to its process group) and
-`smelt.task.external` raises `cancelled` - same shape as every other
-yielding API.
+`smelt.task.external` raises `{ kind = "cancelled" }` - same as every
+other yielding API.
 
 ## `smelt.process.set_default_shell`
 

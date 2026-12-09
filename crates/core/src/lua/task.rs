@@ -222,7 +222,9 @@ impl LuaTaskRuntime {
         scope: TaskScope,
         deadline: Option<TaskDeadline>,
     ) -> LuaResult<u64> {
-        let thread = lua.create_thread(func)?;
+        let thread = lua.create_thread(task_body(lua)?)?;
+        let mut initial_args = initial_args;
+        initial_args.push_front(LuaValue::Function(func));
         let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
         self.put_back(LuaTask {
             id,
@@ -257,7 +259,8 @@ impl LuaTaskRuntime {
     /// Cancel a single task by id. Returns `true` if the task was found.
     /// Sleeping/external tasks are unparked with the cancelled marker; the
     /// next `drive()` step delivers the marker to the coroutine so user
-    /// code in `smelt.sleep` / `smelt.task.external` raises `cancelled` and unwinds.
+    /// code in `smelt.sleep` / `smelt.task.external` raises `{ kind = "cancelled" }`
+    /// and unwinds.
     pub fn cancel_task(&mut self, lua: &Lua, id: u64) -> bool {
         let Some(mut task) = self.take_task(id) else {
             return false;
@@ -481,7 +484,7 @@ pub(crate) fn step_task_owned(
     let scope = task.scope;
     let previous_owner =
         CURRENT_INVOCATION_OWNER.with(|owner| owner.replace(task.completion.invocation_id()));
-    let result: LuaResult<LuaValue> = with_task_context(
+    let result: LuaResult<LuaMultiValue> = with_task_context(
         cancel,
         queue_target,
         sent_at_ms,
@@ -492,8 +495,17 @@ pub(crate) fn step_task_owned(
 
     CURRENT_INVOCATION_OWNER.with(|owner| owner.replace(previous_owner));
     match result {
-        Ok(v) => {
+        Ok(mut values) => {
             if task.thread.is_finished() {
+                // The task body returns `xpcall`'s results.
+                let ok = matches!(values.pop_front(), Some(LuaValue::Boolean(true)));
+                let v = values.pop_front().unwrap_or(LuaValue::Nil);
+                if !ok {
+                    if !(task.cancel.is_cancelled() && is_cancellation(&v)) {
+                        emit_task_failure(&task, &error_message(&v), outputs);
+                    }
+                    return None;
+                }
                 match &task.completion {
                     TaskCompletion::FireAndForget
                     | TaskCompletion::Child { .. }
@@ -530,7 +542,7 @@ pub(crate) fn step_task_owned(
                 }
                 return None;
             }
-            match decode_yield(lua, v) {
+            match decode_yield(lua, values.pop_front().unwrap_or(LuaValue::Nil)) {
                 Ok(Yield::Sleep(d)) => {
                     if task.cancel.is_cancelled() {
                         let mut mv = LuaMultiValue::new();
@@ -564,11 +576,7 @@ pub(crate) fn step_task_owned(
             }
         }
         Err(e) => {
-            if task.cancel.is_cancelled() && is_cancelled_lua_error(&e) {
-                return None;
-            }
-            let msg = e.to_string();
-            emit_task_failure(&task, &msg, outputs);
+            emit_task_failure(&task, &e.to_string(), outputs);
             None
         }
     }
@@ -686,14 +694,47 @@ fn emit_task_failure(task: &LuaTask, msg: &str, outputs: &mut Vec<TaskDriveOutpu
     fail_completion(&task.completion, msg, outputs);
 }
 
-fn is_cancelled_lua_error(err: &mlua::Error) -> bool {
+/// Whether `err` is the cancellation error, `{ kind = "cancelled" }`.
+fn is_cancellation(err: &LuaValue) -> bool {
+    matches!(err, LuaValue::Table(table)
+        if table.raw_get::<Option<String>>("kind").ok().flatten().as_deref() == Some("cancelled"))
+}
+
+fn error_message(err: &LuaValue) -> String {
     match err {
-        // mlua appends a Lua traceback after the error string, so the
-        // RuntimeError payload is "cancelled\nstack traceback:\n...".
-        mlua::Error::RuntimeError(msg) => msg.lines().next() == Some("cancelled"),
-        mlua::Error::CallbackError { cause, .. } => is_cancelled_lua_error(cause.as_ref()),
-        _ => false,
+        LuaValue::Error(error) => error.to_string(),
+        other => other
+            .to_string()
+            .unwrap_or_else(|_| format!("<{}>", other.type_name())),
     }
+}
+
+/// Coroutine body of every task: runs the task function under `xpcall`, so
+/// its error comes back as a value. `Thread::resume` would turn a raised
+/// table into its `tostring` plus a traceback, losing the `kind` of a
+/// cancellation. The message handler keeps cancellations and Rust errors as
+/// they are and turns the rest into a runtime error with a traceback, as
+/// `resume` reports it.
+fn task_body(lua: &Lua) -> LuaResult<mlua::Function> {
+    const KEY: &str = "smelt.task.body";
+    if let Some(body) = lua.named_registry_value::<Option<mlua::Function>>(KEY)? {
+        return Ok(body);
+    }
+    let handler = lua.create_function(|lua, err: LuaValue| -> LuaResult<LuaValue> {
+        if is_cancellation(&err) || matches!(err, LuaValue::Error(_)) {
+            return Ok(err);
+        }
+        let traceback = lua.traceback(Some(&error_message(&err)), 1)?;
+        Ok(LuaValue::Error(Box::new(LuaError::RuntimeError(
+            traceback.to_string_lossy(),
+        ))))
+    })?;
+    let body: mlua::Function = lua
+        .load("local handler = ...\nreturn function(fn, ...) return xpcall(fn, handler, ...) end")
+        .set_name("=smelt.task")
+        .call(handler)?;
+    lua.set_named_registry_value(KEY, &body)?;
+    Ok(body)
 }
 
 fn fail_completion(completion: &TaskCompletion, msg: &str, outputs: &mut Vec<TaskDriveOutput>) {
@@ -750,9 +791,7 @@ fn decode_yield(_lua: &Lua, v: LuaValue) -> Result<Yield, String> {
             let id: u64 = table.get("id").map_err(|e| format!("external: {e}"))?;
             let pauses_deadline = table
                 .get::<Option<bool>>("pauses_deadline")
-                .ok()
-                .flatten()
-                .or_else(|| table.get::<Option<bool>>("interactive").ok().flatten())
+                .map_err(|e| format!("external: {e}"))?
                 .unwrap_or(false);
             Ok(Yield::External {
                 id,
@@ -1004,7 +1043,7 @@ mod tests {
         let func: mlua::Function = lua
             .load(
                 r#"function()
-                coroutine.yield({__yield = "external", id = 7, interactive = true})
+                coroutine.yield({__yield = "external", id = 7, pauses_deadline = true})
                 return "done"
               end"#,
             )
@@ -1579,7 +1618,7 @@ mod tests {
             local function yield_with_cancel(payload)
               local result = coroutine.yield(payload)
               if type(result) == "table" and result.__cancelled then
-                error("cancelled", 0)
+                error({ kind = "cancelled", message = "cancelled" }, 0)
               end
               return result
             end
@@ -1619,11 +1658,11 @@ mod tests {
     }
 
     #[test]
-    fn uncancelled_cancelled_error_is_reported() {
+    fn cancellation_raised_by_a_live_task_is_reported() {
         let lua = lua_with_sleep();
         let mut rt = LuaTaskRuntime::new();
         let func: mlua::Function = lua
-            .load(r#"function() error("cancelled") end"#)
+            .load(r#"function() error(setmetatable({ kind = "cancelled", message = "cancelled" }, { __tostring = function(e) return e.message end })) end"#)
             .eval()
             .unwrap();
         rt.spawn(
@@ -1639,7 +1678,7 @@ mod tests {
             out.iter().any(
                 |o| matches!(o, TaskDriveOutput::NotifyError(msg) if msg.contains("cancelled"))
             ),
-            "plain user error named cancelled should be reported: {out:?}"
+            "a cancellation the task was not asked for is reported: {out:?}"
         );
     }
 }

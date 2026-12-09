@@ -31,6 +31,16 @@ fun(): table?
 
 Sampling overrides configured for the active model as `{ temperature, top_p, top_k, min_p, repeat_penalty, thinking_token_budget, thinking_budgets }`. Each field is `nil` unless the provider config sets it; `thinking_budgets` is `{ low, medium, high, max }`. Returns `nil` when no model is active. Capabilities, pricing and reasoning levels live in `capabilities()`, `pricing()` and `smelt.reasoning.options()`.
 
+## `smelt.model.fast`
+
+```lua
+fun(): table
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.
+
 ## `smelt.model.list`
 
 ```lua
@@ -84,7 +94,7 @@ fun(enabled: boolean): nil
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Enable or disable accelerated inference for the current session. `smelt.session.status().fast` reports whether the model supports it and whether it is on.
+Enable or disable accelerated inference for the current session. See `fast()`.
 
 ## `smelt.model.set_preferred`
 

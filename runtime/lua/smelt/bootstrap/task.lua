@@ -13,46 +13,39 @@ end
 
 internal.require_yieldable = require_yieldable
 
--- Yield with a payload and unwrap cancellation uniformly. Internal to the
--- task primitives below - single source for the `__cancelled` check.
+-- What a cancelled task's waits raise: the shape of every smelt error,
+-- `{ kind, message }`, as a cancelled `smelt.engine.ask` reports it too.
+-- Tell it from other errors with `err.kind == "cancelled"`.
+local cancelled_mt = { __tostring = function(err) return err.message end }
+
+-- Yield with a payload and raise the cancellation the host resumes with.
 local function yield_with_cancel(payload)
   local result = coroutine.yield(payload)
   if type(result) == "table" and result.__cancelled then
-    error("cancelled", 0)
+    error(setmetatable({ kind = "cancelled", message = "cancelled" }, cancelled_mt), 0)
   end
   return result
 end
 
--- Check whether an error value represents a task or engine-ask cancellation.
--- Matches both the task-runtime `RuntimeError("cancelled")` shape and the
--- engine-ask `{ kind = "cancelled", message = "..." }` shape.
----@type fun(err: any): boolean
-function smelt.task.is_cancelled(err)
-  if type(err) == "table" and err.kind == "cancelled" then
-    return true
-  end
-  if type(err) == "string" then
-    local first = err:match("^([^\r\n]*)")
-    return first == "cancelled"
-  end
-  return false
-end
-
 -- Sleep for `ms` milliseconds. Must be called from inside `smelt.spawn(fn)`
--- or a `tool.execute`. Raises `cancelled` if the task is cancelled while
--- parked.
+-- or a `tool.execute`. Raises `{ kind = "cancelled" }` if the task is
+-- cancelled while parked.
 ---@type fun(ms: integer): any
 function smelt.sleep(ms)
   require_yieldable("smelt.sleep")
   return yield_with_cancel({ __yield = "sleep", ms = ms })
 end
 
--- Park the running task on `id` from `internal.task.alloc()` until
--- `smelt.task.resume(id, value)` fires, and return the value. For bundled
--- code whose id must exist before the wait starts; everything else uses
--- `smelt.task.external`.
-function internal.task.wait(id, opts)
+-- Park until an outside completion arrives. `start(id)` runs first and kicks
+-- off whatever later calls `smelt.task.resume(id, value)`; `external` then
+-- returns that value. Raises `{ kind = "cancelled" }` if the task is
+-- cancelled while parked. Pass `{ interactive = true }` for waits on the user, such as
+-- dialogs: tool watchdog deadlines do not count that time.
+---@type fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
+function smelt.task.external(start, opts)
   require_yieldable("smelt.task.external")
+  local id = internal.task.alloc()
+  start(id)
   return yield_with_cancel({
     __yield = "external",
     id = id,
@@ -60,22 +53,10 @@ function internal.task.wait(id, opts)
   })
 end
 
--- Park until an outside completion arrives. `start(id)` runs first and kicks
--- off whatever later calls `smelt.task.resume(id, value)`; `external` then
--- returns that value. Raises `cancelled` if the task is cancelled while
--- parked. Pass `{ interactive = true }` for waits on the user, such as
--- dialogs: tool watchdog deadlines do not count that time.
----@type fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
-function smelt.task.external(start, opts)
-  require_yieldable("smelt.task.external")
-  local id = internal.task.alloc()
-  start(id)
-  return internal.task.wait(id, opts)
-end
-
 -- Run `fn` with an `ms`-millisecond deadline. Returns `fn`'s result, or
 -- `nil, "timeout"` if the deadline fires first; then `fn`'s coroutine is
--- cancelled, so its in-flight waits raise `cancelled` and it unwinds. An
+-- cancelled, so its in-flight waits raise `{ kind = "cancelled" }` and it
+-- unwinds. An
 -- error in `fn` propagates. Must run inside a yielding context.
 ---@type fun(ms: integer, fn: fun(): any): any, string?
 function smelt.task.timeout(ms, fn)

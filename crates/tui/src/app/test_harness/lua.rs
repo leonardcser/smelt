@@ -282,16 +282,6 @@ impl TestApp {
         );
     }
 
-    /// Make `smelt.time.format` render in UTC so timestamps do not depend on
-    /// the host time zone.
-    pub fn format_time_in_utc(&mut self) {
-        self.run_lua_result(
-            "local format = smelt.time.format\n\
-             smelt.time.format = function(ms, fmt) return format(ms, fmt, { utc = true }) end",
-        )
-        .expect("pin time formatting to UTC");
-    }
-
     /// Run an arbitrary Lua snippet while lending it the frontend host. Callers
     /// that intentionally probe invalid arguments can use this boolean form after
     /// wrapping those calls in Lua `pcall`.
@@ -532,7 +522,7 @@ impl TestApp {
                 check(&format!("{reg_label}[{id} name={name:?}]"), h);
             });
         };
-        check_reg("hooks.provider_response", &hooks.provider_response);
+        check_reg("hooks.response", &hooks.response);
         check_reg("hooks.context_limit", &hooks.context_limit);
     }
 

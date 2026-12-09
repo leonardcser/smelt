@@ -292,9 +292,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(out)
         },
     )?;
+    m.fn_(
+        "fast",
+        "Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.",
+        &[],
+        |lua, ()| -> LuaResult<mlua::Table> {
+            let (supported, active) = crate::lua::try_with_session_host(|host| host.fast_mode())
+                .unwrap_or((false, false));
+            let out = lua.create_table()?;
+            out.set("supported", supported)?;
+            out.set("active", active)?;
+            Ok(out)
+        },
+    )?;
     m.live_only_fn(
         "set_fast",
-        "Enable or disable accelerated inference for the current session. `smelt.session.status().fast` reports whether the model supports it and whether it is on.",
+        "Enable or disable accelerated inference for the current session. See `fast()`.",
         &["enabled"],
         |_, enabled: bool| -> LuaResult<()> {
             crate::lua::with_session_host(|host| host.set_fast_mode(enabled));

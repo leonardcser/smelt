@@ -47,7 +47,7 @@ local function fresh(entry)
   local credits = entry.report.reset_credits
   local inventory = credits and credits.inventory
   for _, credit in ipairs(type(inventory) == "table" and inventory or {}) do
-    if credit.expires_at and credit.expires_at * 1000 <= smelt.time.now_ms() then return false end
+    if credit.expires_at_ms and credit.expires_at_ms <= smelt.time.now_ms() then return false end
   end
   return true
 end

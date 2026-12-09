@@ -1360,6 +1360,7 @@ mod tests {
                 response: None,
                 delta: Some(handle),
                 rejected: None,
+                guard: None,
             },
         );
 
@@ -2147,8 +2148,8 @@ mod tests {
             .lua
             .load(
                 r#"
-                return os.time({ year = 2025, month = 3, day = 21, hour = 20 }) * 1000,
-                  os.time({ year = 2025, month = 3, day = 22, hour = 0 }) * 1000
+                return smelt.time.from_date({ year = 2025, month = 3, day = 21, hour = 20 }),
+                  smelt.time.from_date({ year = 2025, month = 3, day = 22 })
                 "#,
             )
             .eval()
@@ -2210,7 +2211,7 @@ mod tests {
             .load(
                 r#"
                 local defaults = require("smelt.transcript.defaults")
-                local function ms(t) return assert(os.time(t)) * 1000 end
+                local function ms(t) return assert(smelt.time.from_date(t)) end
 
                 local now = ms({ year = 2025, month = 3, day = 21, hour = 12, min = 0, sec = 0 })
                 local same_day, same_day_refresh = defaults.timestamp(

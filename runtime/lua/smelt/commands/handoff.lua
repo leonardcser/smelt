@@ -1,9 +1,7 @@
 -- Built-in /handoff command.
 
-local skills = require("smelt.skills")
-
 smelt.cmd.register("handoff", function(arg)
-  local body, err = skills.body("handoff")
+  local body, err = smelt.skills.body("handoff")
   if not body then
     smelt.notify.error(err or "handoff skill not found")
     return

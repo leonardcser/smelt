@@ -32,19 +32,9 @@ fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
 
 Park until an outside completion arrives. `start(id)` runs first and kicks
 off whatever later calls `smelt.task.resume(id, value)`; `external` then
-returns that value. Raises `cancelled` if the task is cancelled while
-parked. Pass `{ interactive = true }` for waits on the user, such as
+returns that value. Raises `{ kind = "cancelled" }` if the task is
+cancelled while parked. Pass `{ interactive = true }` for waits on the user, such as
 dialogs: tool watchdog deadlines do not count that time.
-
-## `smelt.task.is_cancelled`
-
-```lua
-fun(err: any): boolean
-```
-
-Check whether an error value represents a task or engine-ask cancellation.
-Matches both the task-runtime `RuntimeError("cancelled")` shape and the
-engine-ask `{ kind = "cancelled", message = "..." }` shape.
 
 ## `smelt.task.race`
 
@@ -73,6 +63,7 @@ fun(ms: integer, fn: fun(): any): any, string?
 
 Run `fn` with an `ms`-millisecond deadline. Returns `fn`'s result, or
 `nil, "timeout"` if the deadline fires first; then `fn`'s coroutine is
-cancelled, so its in-flight waits raise `cancelled` and it unwinds. An
+cancelled, so its in-flight waits raise `{ kind = "cancelled" }` and it
+unwinds. An
 error in `fn` propagates. Must run inside a yielding context.
 

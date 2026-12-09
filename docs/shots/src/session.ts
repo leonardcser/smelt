@@ -166,7 +166,7 @@ smelt.settings.auto_continue = "off"
 do
   local transcript = require("smelt.transcript.defaults")
   local timestamp, start = transcript.timestamp, smelt.time.now_ms()
-  local base = os.time({ year = 2026, month = 3, day = 21, hour = 14, min = 37, sec = 3 }) * 1000
+  local base = smelt.time.from_date({ year = 2026, month = 3, day = 21, hour = 14, min = 37, sec = 3 })
   transcript.timestamp = function(at_ms, now_ms)
     local shift = function(ms) return tonumber(ms) and base + tonumber(ms) - start end
     return timestamp(shift(at_ms), shift(now_ms))

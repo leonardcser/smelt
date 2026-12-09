@@ -22,14 +22,14 @@ Directory that holds the managed worktrees smelt creates from the current cwd, f
 ## `smelt.worktree.enter`
 
 ```lua
-fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean, pending: boolean }?, string?
+fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
 ```
 
 Create or open a managed git worktree off the UI thread, then request a
 coherent cwd transition. Must run in a yieldable task. `opts.name` is
 required and is normalized to a safe folder and branch name;
 `opts.base` defaults to main, master, or HEAD. New worktrees go in
-`dir()`. Returns `{ name, branch, path, base, created, pending }`, or
+`dir()`. Returns `{ name, branch, path, base, created }`, or
 `nil, err`. The cwd, Lua project config, prompt inputs, permissions,
 and watcher roots commit together. Sequential tool results wait for
 the commit; concurrent cwd-changing model tools are rejected. Other

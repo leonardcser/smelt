@@ -17,12 +17,12 @@ worktree.dir = nil
 --- coherent cwd transition. Must run in a yieldable task. `opts.name` is
 --- required and is normalized to a safe folder and branch name;
 --- `opts.base` defaults to main, master, or HEAD. New worktrees go in
---- `dir()`. Returns `{ name, branch, path, base, created, pending }`, or
+--- `dir()`. Returns `{ name, branch, path, base, created }`, or
 --- `nil, err`. The cwd, Lua project config, prompt inputs, permissions,
 --- and watcher roots commit together. Sequential tool results wait for
 --- the commit; concurrent cwd-changing model tools are rejected. Other
 --- callers commit at an idle safe point.
----@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean, pending: boolean }?, string?
+---@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
 worktree.enter = nil
 
 --- List managed worktrees off the UI thread, sorted by name. Must run in a

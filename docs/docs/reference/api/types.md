@@ -1436,15 +1436,58 @@ Colorscheme table with optional metadata and a required `groups` map. `syntax` s
 | `light` | `boolean` |  | Whether this colorscheme is light. Omit to use terminal background detection. |
 | `groups` | `table<string, string \| smelt.theme.StyleDecl>` | yes | Highlight groups keyed by group name. |
 
-### `smelt.time.FormatOpts`
+### `smelt.time.Date`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
 
-Options accepted by `smelt.time.format`.
+Calendar fields of a time, as `smelt.time.date` returns them.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `utc` | `boolean` |  | Format in UTC instead of the local time zone. |
+| `year` | `integer` | yes |  |
+| `month` | `integer` | yes | 1 to 12. |
+| `day` | `integer` | yes | Day of the month, 1 to 31. |
+| `hour` | `integer` | yes | 0 to 23. |
+| `min` | `integer` | yes | 0 to 59. |
+| `sec` | `integer` | yes | 0 to 59. |
+| `wday` | `integer` | yes | Day of the week, 1 for Sunday to 7 for Saturday. |
+| `yday` | `integer` | yes | Day of the year, 1 for January 1. |
+
+### `smelt.time.DateFields`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Calendar fields `smelt.time.from_date` reads. Out-of-range fields carry over, so `day = 32` is the first of the next month.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `year` | `integer` | yes |  |
+| `month` | `integer` | yes |  |
+| `day` | `integer` | yes |  |
+| `hour` | `integer` |  | Defaults to 0. |
+| `min` | `integer` |  | Defaults to 0. |
+| `sec` | `integer` |  | Defaults to 0. |
+
+### `smelt.time.FromDateOpts`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Options accepted by `smelt.time.from_date`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `utc` | `boolean` |  | Read the fields in UTC instead of the host's time zone. |
+
+### `smelt.time.TimeOpts`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Options accepted by `smelt.time.format` and `smelt.time.date`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | `integer` |  | Unix milliseconds to read. Defaults to now. |
+| `utc` | `boolean` |  | Read in UTC instead of the host's time zone. |
 
 ### `smelt.tips.Tip`
 
@@ -2065,7 +2108,7 @@ Variants: `"allow"` \| `"ask"` \| `"deny"`
 
 Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 
-Open alias - accepts any `string`. Well-known names: `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"mode"` \| `"model"` \| `"notification_visible"` \| `"now"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"transcript_pending_revision"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
+Open alias - accepts any `string`. Well-known names: `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"mode"` \| `"model"` \| `"notification_visible"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"transcript_pending_revision"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
 
 ### `smelt.theme.Layer`
 

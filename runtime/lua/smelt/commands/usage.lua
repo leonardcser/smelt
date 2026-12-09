@@ -49,11 +49,9 @@ end
 
 -- ── Formatting helpers ─────────────────────────────────────────────────
 
--- Usage reports give Unix seconds.
-local function format_time(stamp, format)
-  stamp = tonumber(stamp)
-  if not stamp then return nil end
-  return smelt.time.format(stamp * 1000, format)
+local function format_time(at_ms, format)
+  if not at_ms then return nil end
+  return smelt.time.format(format, { at = at_ms })
 end
 
 local function reset_text(value)
@@ -90,9 +88,9 @@ end
 -- ── Reset-credit presentation and redemption ───────────────────────────
 
 local function expiry_less(a, b)
-  if a.expires_at and b.expires_at then return a.expires_at < b.expires_at end
-  if a.expires_at then return true end
-  if b.expires_at then return false end
+  if a.expires_at_ms and b.expires_at_ms then return a.expires_at_ms < b.expires_at_ms end
+  if a.expires_at_ms then return true end
+  if b.expires_at_ms then return false end
   return false
 end
 
@@ -101,16 +99,16 @@ local function codex_reset_credit_groups(inventory)
   local groups = {}
   local by_key = {}
   for _, credit in ipairs(inventory) do
-    local key = credit.expires_at and format_time(credit.expires_at, "%Y-%m-%d") or "none"
+    local key = credit.expires_at_ms and format_time(credit.expires_at_ms, "%Y-%m-%d") or "none"
     local group = by_key[key]
     if not group then
-      group = { count = 0, expires_at = credit.expires_at }
+      group = { count = 0, expires_at_ms = credit.expires_at_ms }
       by_key[key] = group
       groups[#groups + 1] = group
     end
     group.count = group.count + 1
-    if credit.expires_at and (not group.expires_at or credit.expires_at < group.expires_at) then
-      group.expires_at = credit.expires_at
+    if credit.expires_at_ms and (not group.expires_at_ms or credit.expires_at_ms < group.expires_at_ms) then
+      group.expires_at_ms = credit.expires_at_ms
     end
   end
   table.sort(groups, expiry_less)
@@ -118,11 +116,11 @@ local function codex_reset_credit_groups(inventory)
 end
 
 local function expiry_group_text(group)
-  if not group.expires_at then
+  if not group.expires_at_ms then
     return group.count == 1 and "1 does not expire" or tostring(group.count) .. " do not expire"
   end
   local verb = group.count == 1 and " expires " or " expire "
-  return tostring(group.count) .. verb .. (format_time(group.expires_at, "%b %d") or "unknown")
+  return tostring(group.count) .. verb .. (format_time(group.expires_at_ms, "%b %d") or "unknown")
 end
 
 local function reset_options(credits)
@@ -150,7 +148,7 @@ local function add_reset_option_lines(lines, options)
     local cells = {
       tostring(option.label),
       tostring(option.count) .. " left",
-      option.expires_at and ("expires " .. (format_time(option.expires_at, "%b %d") or "unknown")) or "does not expire",
+      option.expires_at_ms and ("expires " .. (format_time(option.expires_at_ms, "%b %d") or "unknown")) or "does not expire",
     }
     for i, cell in ipairs(cells) do widths[i] = math.max(widths[i], #cell) end
     rows[#rows + 1] = { cells = cells, refills = option.refills }
@@ -178,16 +176,16 @@ local function add_reset_credit_lines(lines, credits)
   local inventory = credits.inventory
   local inventory_matches = type(inventory) == "table" and #inventory == count
   local groups = inventory_matches and codex_reset_credit_groups(inventory) or nil
-  if inventory_matches and #inventory == 1 and inventory[1].expires_at then
-    line[#line + 1] = span("  expires " .. (format_time(inventory[1].expires_at, "%b %d %H:%M") or "unknown"), DIM)
+  if inventory_matches and #inventory == 1 and inventory[1].expires_at_ms then
+    line[#line + 1] = span("  expires " .. (format_time(inventory[1].expires_at_ms, "%b %d %H:%M") or "unknown"), DIM)
   elseif groups and #groups == 1 then
     local group = groups[1]
-    if not group.expires_at then
+    if not group.expires_at_ms then
       line[#line + 1] = span(group.count == 1 and "  does not expire" or "  do not expire", DIM)
     elseif group.count == 2 then
-      line[#line + 1] = span("  both expire " .. (format_time(group.expires_at, "%b %d") or "unknown"), DIM)
+      line[#line + 1] = span("  both expire " .. (format_time(group.expires_at_ms, "%b %d") or "unknown"), DIM)
     else
-      line[#line + 1] = span("  all expire " .. (format_time(group.expires_at, "%b %d") or "unknown"), DIM)
+      line[#line + 1] = span("  all expire " .. (format_time(group.expires_at_ms, "%b %d") or "unknown"), DIM)
     end
   end
   lines[#lines + 1] = line
@@ -222,7 +220,7 @@ local function usage_lines(title, report)
       label = usage.label,
       ratio = math.max(0, math.min(ratio, 1)),
       percent = limit > 0 and string.format("%.0f%% used", ratio * 100) or tostring(used) .. " used",
-      reset = reset_text(usage.reset_at),
+      reset = reset_text(usage.reset_at_ms),
     }
   end
   append(lines, usage_table_lines(rendered))

@@ -5,19 +5,13 @@ use protocol::{EngineAskErrorKind, EngineEvent};
 
 app_story!(quota_pause, |ctx| {
     ctx.set_viewport(80, 12);
-    ctx.run_lua(
-        r#"
-        smelt.settings.auto_continue = "always"
-        smelt.time.now_ms = function() return 1704110400000 end
-    "#,
-    );
-    ctx.format_time_in_utc();
+    ctx.run_lua(r#"smelt.settings.auto_continue = "always""#);
     ctx.push_user_turn("Finish the current task.");
     ctx.push_queued_message("Then run the tests.");
     ctx.engine(EngineEvent::TurnError {
         message: "quota exceeded".into(),
         kind: Some(EngineAskErrorKind::Quota),
-        retry_at_ms: Some(1704119400000),
+        retry_at_ms: Some(1_742_576_400_000),
     });
     ctx.assert_snapshot_named("scheduled");
     ctx.set_viewport(36, 12);

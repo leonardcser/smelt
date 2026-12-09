@@ -2,7 +2,7 @@
 local t = 0
 smelt.headerline:add("marquee", function(ctx)
   local width = ctx.width
-  local msg = "   ◆ now showing: acme-app   ◆ " .. smelt.time.format(smelt.time.now_ms(), "%H:%M") .. "   ◆ smelt, yours to change   "
+  local msg = "   ◆ now showing: acme-app   ◆ " .. smelt.time.format("%H:%M") .. "   ◆ smelt, yours to change   "
   local chars = {}
   for _, c in utf8.codes(msg) do chars[#chars + 1] = utf8.char(c) end
   local out = {}
