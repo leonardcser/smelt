@@ -6256,8 +6256,13 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
         .collect();
     let fold_id = candidates[candidates.len() / 2];
     samples.push(scaling_measure(&mut app, reps, |app, _| {
-        app.tui
-            .fold_transcript_node(RenderNodeId::Block(fold_id), FoldAction::Toggle);
+        let width = app.tui.transcript_width() as u16;
+        app.tui.conversation.fold_transcript_node(
+            &app.tui.lua,
+            width,
+            RenderNodeId::Block(fold_id),
+            FoldAction::Toggle,
+        );
         app.render_silent();
     }));
     samples.push(scaling_measure(&mut app, reps, |app, rep| {
