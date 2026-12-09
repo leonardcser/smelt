@@ -1729,7 +1729,11 @@ impl Buffer {
                     }
                 }
             }
-            buf.sort_by_key(|(p, n, i, _)| (*p, *n, *i));
+            // Rendered highlights arrive in order, and a stable sort allocates
+            // its merge buffer even for sorted input.
+            if !buf.is_sorted_by_key(|(p, n, i, _)| (*p, *n, *i)) {
+                buf.sort_by_key(|(p, n, i, _)| (*p, *n, *i));
+            }
             out.extend(buf.drain(..).map(|(_, _, _, s)| s));
         });
     }
