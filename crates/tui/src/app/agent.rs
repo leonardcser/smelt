@@ -53,7 +53,7 @@ pub(crate) struct DispatchingTurn {
     previous_turn_id: Option<u64>,
 }
 
-pub(super) struct LuaToolCompletion {
+pub(crate) struct LuaToolCompletion {
     pub(super) content: String,
     pub(super) is_error: bool,
     pub(super) metadata: Option<serde_json::Value>,

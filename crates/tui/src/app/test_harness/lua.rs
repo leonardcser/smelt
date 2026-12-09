@@ -3,9 +3,9 @@ use super::*;
 impl TestApp {
     /// Side-channel: invoke the transactional `/reload` pipeline. It loads a
     /// fresh candidate, commits it only after validation, retires the previous
-    /// generation, and fires `on_ready` with `ctx.kind = "reload"`. Named
-    /// resources keep stable ids while anonymous resources from the retired
-    /// generation are reaped.
+    /// generation, and fires `ready` with `kind = "reload"`. Named
+    /// resources keep stable ids while the retired generation's anonymous
+    /// resources close.
     pub fn reload_lua(&mut self) {
         self.tui.reload_lua();
         self.wait_for_workspace();
@@ -44,7 +44,7 @@ impl TestApp {
     /// Drive preparation wakeups until a requested workspace transition or reload finishes.
     pub fn wait_for_workspace(&mut self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while self.tui.workspace.has_pending_change() || self.pending_lua_reload() {
+        while self.tui.lua_transition_pending() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "workspace transition stalled"
@@ -165,12 +165,17 @@ impl TestApp {
         self.render_silent();
     }
 
-    pub fn pending_lua_reload(&self) -> bool {
-        self.tui.lua_reload_pending()
+    pub fn lua_transition_pending(&self) -> bool {
+        self.tui.lua_transition_pending()
     }
 
+    pub(crate) fn cwd_change_pending(&self) -> bool {
+        self.tui.lua.pending_cwd_change().is_some()
+    }
+
+    /// Request an auto-reload and wait for it to commit.
     pub(crate) fn reload_lua_config(&mut self) {
-        self.tui.reload_lua_config();
+        self.tui.schedule_lua_config_reload();
         self.wait_for_workspace();
     }
 
@@ -243,8 +248,8 @@ impl TestApp {
         self.tui.shutdown_lua()
     }
 
-    pub(crate) fn drain_launch_ready_hooks(&mut self) {
-        self.tui.drain_launch_ready_hooks_for_harness();
+    pub(crate) fn fire_launch_ready(&mut self) {
+        self.tui.fire_launch_ready_for_harness();
     }
 
     #[cfg(test)]
@@ -343,6 +348,7 @@ impl TestApp {
         self.tui
             .lua
             .core_shared()
+            .session
             .messages
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -355,6 +361,7 @@ impl TestApp {
         self.tui
             .lua
             .core_shared()
+            .session
             .messages
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -370,6 +377,7 @@ impl TestApp {
         self.tui
             .lua
             .core_shared()
+            .session
             .messages
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -516,7 +524,6 @@ impl TestApp {
         };
         check_reg("hooks.provider_response", &hooks.provider_response);
         check_reg("hooks.context_limit", &hooks.context_limit);
-        check_reg("hooks.lifecycle", &hooks.lifecycle);
     }
 
     /// Net live `LuaHandle` count, taken from this session's drop-counter
@@ -533,8 +540,8 @@ impl TestApp {
     /// Reload the Lua context once, snapshot the live handle count,
     /// reload again, and assert the count didn't grow. Compares **two
     /// consecutive** reloads (not pre/post a single reload) because
-    /// cold-start vs first-reload isn't apples-to-apples - lifecycle
-    /// hooks fire with `ctx.kind = "reload"` only on the second-and-
+    /// cold-start vs first-reload isn't apples-to-apples - `ready`
+    /// fires with `kind = "reload"` only on the second-and-
     /// later bring-ups, so plugins legitimately do extra registration
     /// on the first reload. By reload N the system is in steady state;
     /// any drift between reload N and N+1 means a registry isn't
@@ -578,7 +585,7 @@ impl TestApp {
             smelt.signal.new("fuzz.failed.signal", 1)
             smelt.signal.subscribe("fuzz.failed.signal", function() end)
             smelt.timer.set(60000, function() end)
-            smelt.lifecycle.on_ready(function() end)
+            smelt.events.on("ready", function() end)
             error("intentional failed candidate")
         "#;
 

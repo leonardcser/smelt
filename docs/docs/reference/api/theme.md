@@ -9,19 +9,31 @@ description: "List bundled colorschemes, or apply, read, and override the active
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-List bundled colorschemes, or apply, read, and override the active one. Highlight groups follow nvim's PascalCase convention (`Comment`, `SmeltAccent`, …). A `ThemeSpec` has optional `name`, `syntax`, and `light` metadata plus a required `groups` map. Catalog and active-theme metadata reads are Host-tier; highlight-group access and mutations require UiHost.
+List bundled colorschemes, or apply, read, and override the active one. Highlight groups follow nvim's PascalCase convention (`Comment`, `SmeltAccent`, …). A `ThemeSpec` has optional `name`, `syntax`, and `light` metadata plus a required `groups` map. Catalog reads and `current` are Host-tier; highlight-group access and mutations require UiHost.
 
 ## `smelt.theme.apply`
 
 ```lua
-fun(spec: smelt.theme.ThemeSpec): nil
+fun(theme: string|smelt.theme.ThemeSpec): nil
 ```
 
 Types: [`smelt.theme.ThemeSpec`](types.md#smeltthemethemespec)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Compile `spec` against the current light/dark setting and install it as the active theme. String-valued group entries are resolved at compile time; cycles and dangling references raise a runtime error.
+Install a colorscheme as the active theme. `theme` is a colorscheme name, by module slug or display name as `smelt.theme.spec` takes it, or a `ThemeSpec`. The spec compiles against the current light/dark setting. String-valued group entries are resolved at compile time; cycles and dangling references raise a runtime error.
+
+## `smelt.theme.current`
+
+```lua
+fun(): smelt.theme.Current
+```
+
+Types: [`smelt.theme.Current`](types.md#smeltthemecurrent)
+
+**Availability:** Everywhere, including headless mode.
+
+Describe the theme that shows: its colorscheme `name`, whether it is `light`, and its `syntax` theme. It reflects session overrides from `set_session`.
 
 ## `smelt.theme.get`
 
@@ -42,16 +54,6 @@ fun(name: string): table?
 **Availability:** Everywhere, including headless mode.
 
 Return metadata for a built-in colorscheme by display name or module slug.
-
-## `smelt.theme.is_light`
-
-```lua
-fun(): boolean
-```
-
-**Availability:** Everywhere, including headless mode.
-
-Return `true` if the active theme is a light theme. Lets plugins flip glyphs or contrast levels based on the current palette.
 
 ## `smelt.theme.list`
 
@@ -75,6 +77,18 @@ Types: [`smelt.theme.Layer`](types.md#smeltthemelayer)
 
 Resolve any color, or a theme group name such as `"Comment"`, to `{ r, g, b }` as the terminal shows it on `layer` (`"fg"` when omitted). The 16 ANSI colors and the terminal default (`nil` or `false`) use the terminal's own palette when it reports one at startup, and the xterm palette otherwise. Use it to blend colors, for example in a paint.
 
+## `smelt.theme.session`
+
+```lua
+fun(): smelt.theme.Session
+```
+
+Types: [`smelt.theme.Session`](types.md#smeltthemesession)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Return the session's appearance overrides, set by `smelt.theme.set_session`, `/theme` and `/color`.
+
 ## `smelt.theme.set`
 
 ```lua
@@ -85,17 +99,21 @@ Types: [`smelt.theme.StyleDecl`](types.md#smeltthemestyledecl)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Override a single highlight group's style. `style` is a `StyleDecl` table (`{ fg = 244, bold = true }`). The override sticks until the next `apply()` or `use()` call.
+Override a single highlight group's style. `style` is a `StyleDecl` table (`{ fg = 244, bold = true }`). The override sticks until the next `apply()` call. Session overrides from `set_session` still show over it.
 
-## `smelt.theme.snapshot`
+## `smelt.theme.set_session`
 
 ```lua
-fun(): table
+fun(overrides: smelt.theme.Session): nil
 ```
+
+Types: [`smelt.theme.Session`](types.md#smeltthemesession)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Snapshot every group currently set on the active theme into a `{ group = StyleDecl }` table.
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Replace the session's appearance overrides with `overrides`; a field left out clears that override. `theme` names a bundled colorscheme that replaces the config's whole theme, and `tint` colors the slug pill, prompt bars and statusline separator over whichever theme shows. The overrides last for the session and show over the theme every Lua generation declares, whatever order config, `ready` handlers and reloads change it in. Raises on an unknown colorscheme or color, changing nothing.
 
 ## `smelt.theme.spec`
 
@@ -110,36 +128,4 @@ Types: [`smelt.theme.ThemeSpec`](types.md#smeltthemethemespec)
 Return a fresh copy of colorscheme `name`'s ThemeSpec, by module slug or
 syntax theme name, for a plugin to change and pass to `smelt.theme.apply`.
 Changing the copy leaves the colorscheme itself as it was.
-
-## `smelt.theme.syntax_theme`
-
-```lua
-fun(): string?
-```
-
-**Availability:** Everywhere, including headless mode.
-
-Return the active bundled syntect/two-face syntax theme name, if the colorscheme set one.
-
-## `smelt.theme.syntax_theme_names`
-
-```lua
-fun(): table
-```
-
-**Availability:** Everywhere, including headless mode.
-
-Return all bundled syntect/two-face syntax theme names accepted by `ThemeSpec.syntax`.
-
-## `smelt.theme.use`
-
-```lua
-fun(name: string): nil
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Load colorscheme `name` from `runtime/lua/smelt/colorschemes/<name>.lua`
-and apply it. `name` may be either a module slug (`catppuccin-mocha`) or
-the display syntax theme name (`Catppuccin Mocha`).
 

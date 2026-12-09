@@ -39,6 +39,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .unwrap_or_else(|e| e.into_inner());
             *slot = Some(handle);
             Ok(shared_set
+                .session
                 .transcript_renderer_generation
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1))
@@ -67,6 +68,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         move |_, ()| -> LuaResult<u64> {
             Ok(shared_invalidate
+                .session
                 .transcript_renderer_generation
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1))
@@ -79,6 +81,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         move |_, ()| -> LuaResult<u64> {
             Ok(shared_generation
+                .session
                 .transcript_renderer_generation
                 .load(Ordering::Acquire))
         },
@@ -99,6 +102,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             let token = group.token;
             registry.entries.insert(group.spec.name.clone(), group);
             shared_register_group
+                .session
                 .transcript_groups_generation
                 .fetch_add(1, Ordering::AcqRel);
             Ok(token)
@@ -122,6 +126,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             }
             registry.entries.remove(&name);
             shared_unregister_group
+                .session
                 .transcript_groups_generation
                 .fetch_add(1, Ordering::AcqRel);
             Ok(true)
@@ -140,6 +145,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let shared_groups_generation = Arc::clone(shared);
     m.private_fn("__groups_generation", &[], move |_, ()| -> LuaResult<u64> {
         Ok(shared_groups_generation
+            .session
             .transcript_groups_generation
             .load(Ordering::Acquire))
     })?;

@@ -12,7 +12,6 @@ local pending
 local retry_state = smelt.state.get("auto_continue")
 local timer
 local poll_timer
-local subscriptions = {}
 local setup_done = false
 local provider
 local resume_policy
@@ -331,18 +330,18 @@ end
 function M.setup()
   if setup_done then return end
   setup_done = true
-  subscriptions[#subscriptions + 1] = smelt.events.on({ "stream_delta", "tool_start" }, note_output)
-  subscriptions[#subscriptions + 1] = smelt.events.on("turn_end", function(ev)
+  smelt.events.on({ "stream_delta", "tool_start" }, note_output)
+  smelt.events.on("turn_end", function(ev)
     if ev.error_kind ~= "quota" and ev.error_kind ~= "rate_limited" then
       retry_state.recovery = nil
     end
     M.refresh()
   end)
-  subscriptions[#subscriptions + 1] = smelt.signal.subscribe(
+  smelt.signal.subscribe(
     { "work_continuation_token", "work_pause_kind", "settings_auto_continue", "session_epoch" },
     M.refresh
   )
-  subscriptions[#subscriptions + 1] = smelt.lifecycle.on_ready(M.refresh)
+  smelt.events.on("ready", M.refresh)
 end
 
 return M

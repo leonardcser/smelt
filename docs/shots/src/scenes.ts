@@ -61,7 +61,7 @@ smelt.events.on("turn_end", function()
   timer = smelt.timer.every(1800, function()
     i = i + 1
     if i > #themes then return timer:remove() end
-    smelt.theme.use(themes[i])
+    smelt.theme.apply(themes[i])
     smelt.notify.info(smelt.theme.info(themes[i]).name)
   end)
 end)

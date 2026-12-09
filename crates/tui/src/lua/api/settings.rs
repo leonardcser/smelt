@@ -116,7 +116,7 @@ fn apply_setting(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .insert(key, parsed);
-    if shared.external_effects_active() {
+    if shared.is_live() {
         crate::lua::try_with_runtime_host(|host| host.schedule_runtime_reconcile());
     }
     Ok(())

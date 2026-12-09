@@ -29,7 +29,6 @@ mod http;
 mod image;
 mod json;
 pub mod layout;
-mod lifecycle;
 mod log;
 mod lsp;
 mod mcp;
@@ -97,7 +96,6 @@ pub fn register_host_api(
     image::register(lua, smelt, shared)?;
     json::register(lua, smelt)?;
     layout::register(lua, smelt, shared)?;
-    lifecycle::register(lua, smelt, shared)?;
     log::register(lua, smelt, shared)?;
     lsp::register(lua, smelt, shared)?;
     mcp::register(lua, smelt, shared)?;

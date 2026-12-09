@@ -9,6 +9,7 @@
 local search = {}
 
 --- Clear the active search session and remove search highlights from its target window.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 search.clear = nil
 

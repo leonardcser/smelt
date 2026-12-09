@@ -17,6 +17,8 @@ Read and write the system clipboard.
 fun(): string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Read the current clipboard contents as a string, or `nil` if empty/unavailable.
 
 ## `smelt.clipboard.write`
@@ -24,6 +26,8 @@ Read the current clipboard contents as a string, or `nil` if empty/unavailable.
 ```lua
 fun(text: string): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Write `text` to the system clipboard. Raises if the clipboard backend is unavailable.
 

@@ -351,8 +351,8 @@ pub enum FuzzOp {
         message: String,
     },
     /// Side channel: invoke the `/reload` pipeline. Stresses named-slot
-    /// survival (paint ids, buf/win/overlay NamedSlots) and `on_ready`
-    /// re-entry (`ctx.kind = "reload"`) against arbitrary pre-state -
+    /// survival (paint ids, buf/win/overlay NamedSlots) and `ready`
+    /// re-entry (`kind = "reload"`) against arbitrary pre-state -
     /// the surface where the `fix(edit): drop named bindings on close`
     /// bug class lives.
     ReloadLua,

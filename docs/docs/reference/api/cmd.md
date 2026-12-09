@@ -58,5 +58,7 @@ fun(line: string): nil
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Schedule the slash-command line `line` (with or without leading `/`) as if the user had typed it. The app executes it after the current Lua callback returns. Errors are surfaced as in-app notifications.
 

@@ -11,30 +11,15 @@ for i, scheme in ipairs(smelt.theme.list()) do
   }
 end
 
-local original
-local active_preview
+local before_picker
 
-local function snapshot()
-  return {
-    syntax = smelt.theme.syntax_theme(),
-    light = smelt.theme.is_light(),
-    groups = smelt.theme.snapshot(),
-  }
-end
-
-local function restore()
-  if original then smelt.theme.apply(original) end
-  active_preview = nil
-end
-
-local function apply(name)
-  local ok, err = pcall(smelt.theme.use, name)
-  if not ok then
-    smelt.notify.error(tostring(err))
-    return false
-  end
-  active_preview = name
-  return true
+-- Show colorscheme `name` for the session, keeping the session tint.
+local function use(name)
+  local session = smelt.theme.session()
+  session.theme = name
+  local ok, err = pcall(smelt.theme.set_session, session)
+  if not ok then smelt.notify.error(tostring(err)) end
+  return ok
 end
 
 smelt.cmd.register_picker("theme", {
@@ -42,24 +27,18 @@ smelt.cmd.register_picker("theme", {
   args = names,
   items = items,
   apply = function(arg)
-    if not original then original = snapshot() end
-    if apply(arg) then
-      smelt.notify.info("theme preview is session-local; add smelt.theme.use(\"" .. arg .. "\") to init.lua to keep it")
+    if use(arg) then
+      smelt.notify.info("theme preview is session-local; add smelt.theme.apply(\"" .. arg .. "\") to init.lua to keep it")
     end
   end,
-  prepare = function()
-    original = snapshot()
-    active_preview = nil
-  end,
+  prepare = function() before_picker = smelt.theme.session() end,
   on_select = function(item)
-    if item and item.label and item.label ~= active_preview then apply(item.label) end
+    if item and item.label and item.label ~= smelt.theme.session().theme then use(item.label) end
   end,
   on_enter = function(item)
-    if item and item.label then
-      apply(item.label)
+    if item and item.label and use(item.label) then
       smelt.notify.info("theme preview selected for this session: " .. item.label)
     end
-    original = nil
   end,
-  on_dismiss = restore,
+  on_dismiss = function() smelt.theme.set_session(before_picker) end,
 })

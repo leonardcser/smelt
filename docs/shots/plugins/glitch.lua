@@ -15,7 +15,7 @@ local FRAME_MS = 70
 local NOISE = { "░", "▒", "▓", "█", "#", "%", "&", "@", "$", "/", "<", ">", "=", "+", "*", "?" }
 
 local function palette()
-  if smelt.theme.is_light() then
+  if smelt.theme.current().light then
     return {
       text = { 40, 40, 45 },
       dark = 60,

@@ -80,6 +80,10 @@ impl TuiApp {
                         if !self.ui.focus_move(step) {
                             self.focus_pane(self.app_focus);
                         }
+                    } else if self.focused_pane().is_none() {
+                        // A split or decoration window goes back to the pane
+                        // that had focus before it.
+                        self.focus_pane(self.app_focus);
                     } else {
                         self.toggle_pane_focus();
                     }
@@ -110,11 +114,7 @@ impl TuiApp {
 
     /// Focus one of the two primary panes.
     fn focus_pane(&mut self, pane: crate::app::AppFocus) {
-        let win = match pane {
-            crate::app::AppFocus::Prompt => crate::app::PROMPT_WIN,
-            crate::app::AppFocus::Content => crate::app::TRANSCRIPT_WIN,
-        };
-        self.focus_window(win);
+        self.focus_window(pane.win());
         self.app_focus = pane;
         if pane == crate::app::AppFocus::Content {
             self.refocus_content();

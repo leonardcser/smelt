@@ -22,13 +22,13 @@ alpha:
 Supported and Advanced do not freeze the current broad surface before beta.
 Difficulty or a leading underscore does not make a capability Internal. A useful
 low-level extension point remains Advanced; Internal is reserved for machinery
-such as raw facade bridges, lifecycle sweep hooks, and candidate scope state.
+such as raw facade bridges, renderer and group registries, and state loading.
 
 ## Capability map
 
 | Plugin capability | Supported facade | Bundled use case | Advanced escape hatch |
 | --- | --- | --- | --- |
-| Commands and input actions | `smelt.cmd`, `smelt.keymap`, `smelt.events`, `smelt.lifecycle` | command modules and `plugins/esc_chord.lua` | direct window key/event methods |
+| Commands and input actions | `smelt.cmd`, `smelt.keymap`, `smelt.events` | command modules and `plugins/esc_chord.lua` | direct window key/event methods |
 | State and reload-safe work | `smelt.state`, `smelt.reg`, `smelt.timer`, `smelt.signal` | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers |
 | Async I/O and cancellation | `smelt.spawn`, `smelt.task`, `smelt.fs`, `smelt.http`, `smelt.process` | LSP startup, compact requests, and filesystem tools | raw task and process control where documented |
 | Providers, tools, and permissions | `smelt.provider`, `smelt.tools`, `smelt.permissions`, `smelt.engine` hooks | compaction and bundled edit/write/notebook tools | provider middleware and low-level tool registration |
@@ -96,14 +96,19 @@ combine handles with `smelt.reg.compose` or adapt custom teardown with
 `smelt.reg.new`.
 
 Registrations managed by the runtime belong to the Lua generation that created
-them. Successful reload rebuilds declarations in a candidate and retires
-registrations absent from the committed replacement. Failed reload discards the
+them. Successful reload rebuilds declarations in a candidate and retires every
+registration of the replaced generation. Failed reload discards the
 candidate declarations. Shutdown cancels tasks and timers, flushes persistent
 state, and removes generation-owned callbacks and resources.
 
 Named UI resources use their documented name as a reuse key. Redeclaration
-refreshes the existing logical resource; omission from the next committed
-generation retires it. Anonymous resources are generation-owned and are reaped.
+replaces the existing resource's declared options and keeps its view state;
+omission from the next committed generation retires it. Anonymous resources
+belong to the generation that created them, so each reload replaces them.
+Options a generation sets on built-in windows and the theme it declares last
+only for that generation; the next one starts again from the host's own defaults.
+Session appearance set through `smelt.theme.set_session` belongs to the host
+and shows over every generation's theme.
 After removal, registration handles are inert, cancelled tasks cannot publish
 results, and stale callbacks are not invoked.
 

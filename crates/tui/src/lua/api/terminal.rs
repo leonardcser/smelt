@@ -62,7 +62,7 @@ fn env_var(name: &str) -> Option<String> {
 }
 
 fn set_or_stage_title(shared: &Arc<LuaShared>, title: Option<String>) -> LuaResult<bool> {
-    if !shared.core.external_effects_active() {
+    if !shared.core.is_live() {
         *shared
             .staged_terminal_title
             .lock()

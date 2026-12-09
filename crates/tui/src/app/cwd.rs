@@ -1,4 +1,5 @@
-use crate::app::{NotificationOperation, TuiApp};
+use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
+use crate::app::TuiApp;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionCwdRestore {
@@ -21,12 +22,8 @@ pub(super) struct PreparedLuaInputs {
 }
 
 pub(super) type LuaPreparation = std::sync::mpsc::Receiver<Result<PreparedLuaInputs, String>>;
-pub(super) type ProjectPreparation = std::sync::mpsc::Receiver<Result<PreparedWorkspace, String>>;
-
-pub(super) enum PreparedWorkspace {
-    Context(Box<PreparedProjectContext>),
-    Cwd(Box<PreparedLuaInputs>),
-}
+pub(super) type ProjectPreparation =
+    std::sync::mpsc::Receiver<Result<PreparedProjectContext, String>>;
 
 #[derive(Clone)]
 pub(super) struct PreparedProjectContext {
@@ -98,14 +95,6 @@ fn spawn_workspace_preparation<T: Send + 'static>(
     Ok(rx)
 }
 
-struct PendingCwdChange {
-    path: std::path::PathBuf,
-    mark_session_dirty: bool,
-    tool_invocation: Option<smelt_core::lua::ToolInvocationContext>,
-    preparation: Option<LuaPreparation>,
-    tool_completion: Option<(String, super::agent::LuaToolCompletion)>,
-}
-
 pub(crate) struct StagedCwdTransition {
     previous_cwd: std::path::PathBuf,
     previous_pwd: Option<std::ffi::OsString>,
@@ -164,7 +153,6 @@ pub(crate) struct WorkspaceState {
     /// requests while the files they were read from are unchanged.
     prepared: Option<PreparedProjectContext>,
     worktree_path: String,
-    pending_change: Option<PendingCwdChange>,
 }
 
 impl WorkspaceState {
@@ -184,7 +172,6 @@ impl WorkspaceState {
             context,
             prepared: None,
             worktree_path,
-            pending_change: None,
         }
     }
 
@@ -256,11 +243,6 @@ impl WorkspaceState {
         None
     }
 
-    pub(crate) fn refresh(&mut self, worktree_root: &std::path::Path) {
-        let context = smelt_worktree::project_context(self.cwd_path(), Some(worktree_root));
-        self.install_context(context);
-    }
-
     pub(crate) fn context_note(&self) -> String {
         smelt_core::context_notes::cwd_note_for_project(self.cwd_path(), &self.context)
     }
@@ -287,37 +269,6 @@ impl WorkspaceState {
             .as_ref()
             .filter(|prepared| prepared.is_reusable_for(target, root))
             .cloned()
-    }
-
-    fn schedule(
-        &mut self,
-        path: std::path::PathBuf,
-        mark_session_dirty: bool,
-        tool_invocation: Option<smelt_core::lua::ToolInvocationContext>,
-    ) {
-        self.pending_change = Some(PendingCwdChange {
-            path,
-            mark_session_dirty,
-            tool_invocation,
-            preparation: None,
-            tool_completion: None,
-        });
-    }
-
-    fn pending(&self) -> Option<&PendingCwdChange> {
-        self.pending_change.as_ref()
-    }
-
-    pub(crate) fn has_pending_change(&self) -> bool {
-        self.pending_change.is_some()
-    }
-
-    fn take_pending(&mut self) -> Option<PendingCwdChange> {
-        self.pending_change.take()
-    }
-
-    fn discard_pending(&mut self) {
-        self.pending_change = None;
     }
 }
 
@@ -347,14 +298,28 @@ impl TuiApp {
         path: std::path::PathBuf,
     ) -> Result<(String, bool), String> {
         let invocation = smelt_core::lua::current_tool_invocation();
-        if self.workspace.pending().is_some_and(|pending| {
-            pending.tool_invocation.is_some() && pending.tool_invocation != invocation
-        }) {
-            return Err("a model tool owns the pending cwd transition".into());
+        if let Some(CwdOwner::Tool {
+            invocation: owner, ..
+        }) = self.lua.pending_cwd_change().map(|change| &change.owner)
+        {
+            if Some(*owner) != invocation {
+                return Err("a model tool owns the pending cwd transition".into());
+            }
         }
         let path = self.resolve_cwd_target(path)?;
         let target = path.to_string_lossy().into_owned();
-        self.workspace.schedule(path, true, invocation);
+        let owner = match invocation {
+            Some(invocation) => CwdOwner::Tool {
+                invocation,
+                completion: None,
+            },
+            None => CwdOwner::Idle,
+        };
+        self.request_lua_transition(LuaTransition::cwd(CwdChange {
+            target: path,
+            mark_dirty: true,
+            owner,
+        }));
         Ok((target, true))
     }
 
@@ -392,126 +357,49 @@ impl TuiApp {
         &self,
         cwd: std::path::PathBuf,
     ) -> Result<ProjectPreparation, String> {
-        let prompt_inputs = (cwd != self.core.env.cwd()).then(|| self.prompt_inputs.clone());
         let root = std::path::PathBuf::from(&self.core.config.settings.worktree_root);
         spawn_workspace_preparation(self.lua.wakeup_sender(), move || {
-            let prepared = PreparedProjectContext::load(cwd, root)?;
-            Ok(match prompt_inputs {
-                Some(inputs) => {
-                    PreparedWorkspace::Cwd(Box::new(prepared.with_lua_inputs(inputs, true)))
-                }
-                None => PreparedWorkspace::Context(Box::new(prepared)),
-            })
+            PreparedProjectContext::load(cwd, root)
         })
     }
 
+    /// Install a refreshed project context for the session cwd. Returns
+    /// whether the context note changed.
     pub(super) fn install_prepared_project_context(
         &mut self,
-        prepared: PreparedWorkspace,
-    ) -> Result<bool, String> {
+        prepared: PreparedProjectContext,
+    ) -> bool {
         let previous_context = self.current_context_note_text();
-        match prepared {
-            PreparedWorkspace::Cwd(prepared) => {
-                if let Some(error) = self.bring_up_lua_for_cwd(*prepared, true) {
-                    return Err(error.to_string());
-                }
-            }
-            PreparedWorkspace::Context(prepared) => {
-                self.core.permissions.set_project(&prepared.project.context);
-                self.workspace.install_prepared(*prepared);
-                self.publish_workspace_signals();
-            }
-        }
-        let context_changed = previous_context != self.current_context_note_text();
-        if context_changed {
+        self.core.permissions.set_project(&prepared.project.context);
+        self.workspace.install_prepared(prepared);
+        self.publish_workspace_signals();
+        self.publish_context_note_change(&previous_context)
+    }
+
+    /// Bring the context note up to date when it differs from `previous`.
+    /// Returns whether it did.
+    pub(super) fn publish_context_note_change(&mut self, previous: &str) -> bool {
+        let changed = previous != self.current_context_note_text();
+        if changed {
             self.ensure_current_context_note();
             self.apply_pending_history_appends_for_request();
         }
-        Ok(context_changed)
-    }
-
-    pub(crate) fn try_perform_scheduled_cwd_change(&mut self) -> bool {
-        let Some(pending) = self.workspace.pending() else {
-            return false;
-        };
-        // A cwd change commits a fresh Lua generation, which retires every Lua
-        // callback. An open modal would stay mounted with no handlers left.
-        if self.ui.active_modal().is_some() {
-            return false;
-        }
-        if pending.tool_invocation.is_some() {
-            if pending.tool_completion.is_none() {
-                return false;
-            }
-        } else if self.prompt_input_is_busy() {
-            return false;
-        }
-        if pending.preparation.is_none() {
-            let preparation = self.prepare_lua_inputs(pending.path.clone(), true);
-            match preparation {
-                Ok(preparation) => {
-                    self.workspace.pending_change.as_mut().unwrap().preparation = Some(preparation);
-                    return true;
-                }
-                Err(error) => return self.finish_pending_cwd_change(Err(error)),
-            }
-        }
-        let result = match pending.preparation.as_ref().unwrap().try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("workspace preparation worker stopped".into())
-            }
-        };
-        self.finish_pending_cwd_change(result)
-    }
-
-    fn finish_pending_cwd_change(&mut self, prepared: Result<PreparedLuaInputs, String>) -> bool {
-        let pending = self.workspace.take_pending().unwrap();
-        let requested = pending.path.to_string_lossy().into_owned();
-        let result = prepared
-            .and_then(|prepared| {
-                match self.bring_up_lua_for_cwd(prepared, pending.mark_session_dirty) {
-                    Some(error) => Err(error.to_string()),
-                    None => Ok(true),
-                }
-            })
-            .map_err(|error| {
-                let message = if pending.mark_session_dirty {
-                    format!("cwd change: {error}")
-                } else {
-                    format!(
-                        "session cwd unavailable: {requested}: {error}; using {}",
-                        self.workspace.cwd()
-                    )
-                };
-                self.notify_operation_error_sticky(
-                    NotificationOperation::CwdChange,
-                    message.clone(),
-                );
-                message
-            });
-        if result.is_ok() {
-            self.dismiss_operation_notification(&NotificationOperation::CwdChange);
-        }
-        if let (Some(invocation), Some((call_id, completion))) =
-            (pending.tool_invocation, pending.tool_completion)
-        {
-            self.finish_lua_tool(invocation, call_id, completion, result);
-        }
-        true
+        changed
     }
 
     pub(super) fn park_cwd_tool_completion(
         &mut self,
         call_id: String,
-        completion: super::agent::LuaToolCompletion,
+        tool_completion: super::agent::LuaToolCompletion,
     ) {
-        self.workspace
-            .pending_change
-            .as_mut()
-            .unwrap()
-            .tool_completion = Some((call_id, completion));
+        let Some(CwdOwner::Tool { completion, .. }) = self
+            .lua
+            .pending_cwd_change_mut()
+            .map(|change| &mut change.owner)
+        else {
+            unreachable!("a deferred tool result owns the pending cwd change");
+        };
+        *completion = Some((call_id, tool_completion));
     }
 
     /// Check whether this result must wait for its cwd transaction. A direct Lua
@@ -521,32 +409,33 @@ impl TuiApp {
         invocation: smelt_core::lua::ToolInvocationContext,
         tool_succeeded: bool,
     ) -> Result<bool, String> {
-        if self
-            .workspace
-            .pending()
-            .and_then(|pending| pending.tool_invocation)
-            != Some(invocation)
-        {
+        let owned = matches!(
+            self.lua.pending_cwd_change().map(|change| &change.owner),
+            Some(CwdOwner::Tool { invocation: owner, .. }) if *owner == invocation
+        );
+        if !owned {
             return Ok(false);
         }
         if !tool_succeeded {
-            self.workspace.discard_pending();
+            self.withdraw_cwd_change("the tool failed");
             return Ok(false);
         }
         if invocation.execution_mode != protocol::ToolExecutionMode::Sequential {
-            self.workspace.discard_pending();
-            return Err("cwd-changing model tools must use sequential execution".into());
+            let error = "cwd-changing model tools must use sequential execution";
+            self.withdraw_cwd_change(error);
+            return Err(error.into());
         }
         Ok(true)
     }
 
     pub(crate) fn discard_model_tool_cwd_change(&mut self) {
-        if self
-            .workspace
-            .pending()
-            .is_some_and(|pending| pending.tool_invocation.is_some())
-        {
-            self.workspace.discard_pending();
+        if matches!(
+            self.lua.pending_cwd_change().map(|change| &change.owner),
+            Some(CwdOwner::Tool { .. })
+        ) {
+            // The turn that waited for the tool was cancelled, and with it
+            // the tool's result.
+            self.lua.take_cwd_change();
         }
     }
 
@@ -555,7 +444,7 @@ impl TuiApp {
     /// conversation, so it updates runtime state without appending a new context
     /// note or marking the restored session dirty.
     pub(crate) fn restore_session_cwd(&mut self, cwd: Option<&str>) -> SessionCwdRestore {
-        self.workspace.discard_pending();
+        self.withdraw_cwd_change("a session loaded");
         let Some(cwd) = cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) else {
             return SessionCwdRestore::Missing;
         };
@@ -565,7 +454,11 @@ impl TuiApp {
 
         match self.resolve_cwd_target(std::path::PathBuf::from(cwd)) {
             Ok(path) => {
-                self.workspace.schedule(path, false, None);
+                self.request_lua_transition(LuaTransition::cwd(CwdChange {
+                    target: path,
+                    mark_dirty: false,
+                    owner: CwdOwner::Idle,
+                }));
                 SessionCwdRestore::Restored
             }
             Err(error) => {
@@ -631,6 +524,21 @@ impl TuiApp {
 #[cfg(test)]
 mod tests {
     use super::{worktree_display_path, StagedCwdTransition};
+    use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
+
+    fn tool_cwd_change(
+        target: std::path::PathBuf,
+        invocation: smelt_core::lua::ToolInvocationContext,
+    ) -> LuaTransition {
+        LuaTransition::cwd(CwdChange {
+            target,
+            mark_dirty: true,
+            owner: CwdOwner::Tool {
+                invocation,
+                completion: None,
+            },
+        })
+    }
 
     #[tokio::test]
     async fn bash_rename_of_cwd_keeps_the_next_request_and_relative_tools_working() {
@@ -792,7 +700,7 @@ mod tests {
                         app.type_text("/reload");
                         app.press(KeyCode::Enter);
                     }
-                    "auto_reload" => app.tui.reload_lua_config(),
+                    "auto_reload" => app.reload_lua_config(),
                     "switch" => assert!(app.run_lua("smelt.session.switch_cwd('.')")),
                     _ => unreachable!(),
                 }
@@ -941,6 +849,56 @@ mod tests {
     }
 
     #[test]
+    fn a_session_load_releases_a_finished_tool_waiting_for_its_cwd() {
+        use crate::app::test_harness::{test_environment_guard, Action, TestApp};
+
+        let environment = test_environment_guard();
+        let target = tempfile::TempDir::new().unwrap();
+        let target = std::fs::canonicalize(target.path()).unwrap();
+        let mut app = TestApp::builder().build_with_test_environment_guard(&environment);
+        let original_cwd = app.core_probe().env.cwd();
+        let invocation = smelt_core::lua::ToolInvocationContext {
+            invocation_id: protocol::InvocationId::new(92),
+            request_id: 92,
+            execution_mode: protocol::ToolExecutionMode::Sequential,
+        };
+        app.start_turn(1);
+        app.tui
+            .request_lua_transition(tool_cwd_change(target, invocation));
+        app.complete_lua_tool(invocation, "released-cwd".into(), "ok".into(), false, None);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.tui.set_lua_preparation(rx);
+        app.clear_actions();
+
+        assert_eq!(
+            app.tui.restore_session_cwd(None),
+            super::SessionCwdRestore::Missing
+        );
+
+        app.wait_for_tool_result("released-cwd");
+        let (content, is_error) = app
+            .actions()
+            .iter()
+            .find_map(|action| match action {
+                Action::EngineSend(command) => match command.as_ref() {
+                    protocol::UiCommand::ToolResult {
+                        call_id,
+                        content,
+                        is_error,
+                        ..
+                    } if call_id == "released-cwd" => Some((content.clone(), *is_error)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("released tool result");
+        assert!(is_error && content.contains("did not apply"), "{content}");
+        assert!(!app.cwd_change_pending());
+        assert_eq!(app.core_probe().env.cwd(), original_cwd);
+        assert!(app.overlays_probe().notification().is_none());
+    }
+
+    #[test]
     fn prepared_tool_cwd_retains_input_and_discards_cancelled_results() {
         use crate::app::test_harness::{test_environment_guard, Action, SourceEvent, TestApp};
 
@@ -965,16 +923,10 @@ mod tests {
             };
             app.start_turn(1);
             app.tui
-                .workspace
-                .schedule(target.clone(), true, Some(invocation));
+                .request_lua_transition(tool_cwd_change(target.clone(), invocation));
             app.complete_lua_tool(invocation, "prepared-cwd".into(), "ok".into(), false, None);
             let (tx, rx) = std::sync::mpsc::channel();
-            app.tui
-                .workspace
-                .pending_change
-                .as_mut()
-                .unwrap()
-                .preparation = Some(rx);
+            app.tui.set_lua_preparation(rx);
             app.clear_actions();
 
             assert!(app.run_lua(
@@ -992,7 +944,7 @@ mod tests {
                 app.feed_one(SourceEvent::LuaWakeup);
                 assert_eq!(app.core_probe().env.cwd(), original_cwd);
                 assert_eq!(app.lua_probe().id, original_generation);
-                assert!(!app.tui.workspace.has_pending_change());
+                assert!(!app.cwd_change_pending());
                 assert!(!app.actions().iter().any(|action| matches!(action,
                     Action::EngineSend(command) if matches!(command.as_ref(), protocol::UiCommand::ToolResult { .. }))));
             } else {
@@ -1026,11 +978,10 @@ mod tests {
         assert!(app.state().active_modal.is_some());
 
         app.tui
-            .workspace
-            .schedule(target.clone(), true, Some(invocation));
+            .request_lua_transition(tool_cwd_change(target.clone(), invocation));
         app.complete_lua_tool(invocation, "dialog-cwd".into(), "ok".into(), false, None);
         app.drain_idle_work();
-        assert!(app.tui.workspace.has_pending_change());
+        assert!(app.cwd_change_pending());
         assert_eq!(app.core_probe().env.cwd(), original_cwd);
         assert_eq!(app.lua_probe().id, original_generation);
 
@@ -1053,14 +1004,17 @@ mod tests {
         let mut app = TestApp::builder().build_with_test_environment_guard(&environment);
         let original_cwd = app.core_probe().env.cwd();
         app.tui
-            .workspace
-            .schedule(target.path().to_owned(), true, None);
+            .request_lua_transition(LuaTransition::cwd(CwdChange {
+                target: target.path().to_owned(),
+                mark_dirty: true,
+                owner: CwdOwner::Idle,
+            }));
         assert_eq!(
             app.tui.restore_session_cwd(original_cwd.to_str()),
             super::SessionCwdRestore::Current
         );
         app.drain_idle_work();
-        assert!(!app.tui.workspace.has_pending_change());
+        assert!(!app.cwd_change_pending());
         assert_eq!(app.core_probe().env.cwd(), original_cwd);
     }
 

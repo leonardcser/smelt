@@ -222,9 +222,10 @@ settings! {
     /// Keep the terminal window/tab title in sync with the current session title.
     terminal_title:        Bool   = true;
     /// Watch the `.lua` files under the config folders (`~/.config/smelt/`,
-    /// `.smelt/`, runtime overrides) and dispatch `/reload` when any of
+    /// `.smelt/`, runtime overrides) and reload the Lua config when any of
     /// them changes. Prompt inputs such as AGENTS.md, SKILL.md, and
-    /// `--system-prompt` stay manual via `/reload`.
+    /// `--system-prompt` reload only with `/reload`, `F5` or the
+    /// `smelt_reload` tool.
     auto_reload:           Bool   = true;
     /// Fraction of the configured context window (0, 1] at which the
     /// bundled compact plugin auto-triggers before oversized requests.

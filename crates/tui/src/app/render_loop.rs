@@ -973,7 +973,7 @@ impl TuiApp {
             .placeholder_text(crate::app::PROMPT_WIN)
             .is_none_or(str::is_empty);
         let ctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        let usable = ctx.win.config.gutters.content_width(width);
+        let usable = ctx.win.config().gutters.content_width(width);
         ctx.buf.ensure_rendered_at(usable);
         ctx.win.wrap_cursor_padding = !ctx.buf.source().is_empty() || placeholder_is_empty;
         ctx.win.ensure_layout(ctx.buf, usable);
@@ -1053,11 +1053,7 @@ impl TuiApp {
                 self.focus_window(focus);
             }
             if self.ui.focus().is_none() && self.ui.active_modal().is_none() {
-                let focus = match self.app_focus {
-                    crate::app::AppFocus::Prompt => crate::app::PROMPT_WIN,
-                    crate::app::AppFocus::Content => crate::app::TRANSCRIPT_WIN,
-                };
-                self.focus_window(focus);
+                self.focus_window(self.app_focus.win());
             }
         }
         let prompt_rect = if self.has_docked_dialog() {
@@ -1531,15 +1527,12 @@ impl TuiApp {
 
     pub(crate) fn remove_paint(&mut self, paint: crate::smelt_edit::layout::PaintId) -> bool {
         self.request_urgent_render();
-        for callback_id in self.ui.leaf_clear_callbacks(paint) {
-            self.lua.remove_callback(callback_id);
-        }
+        let released = self.ui.leaf_clear_callbacks(paint);
+        self.release_lua_callbacks(released);
         let Some(slot) = self.paint_registry.unregister(paint) else {
             return false;
         };
-        for callback_id in slot.callbacks() {
-            self.lua.remove_callback(callback_id);
-        }
+        self.release_lua_callbacks(slot.callbacks());
         true
     }
 
@@ -1565,7 +1558,7 @@ impl TuiApp {
         let gutters = self
             .ui
             .win(crate::app::PROMPT_WIN)
-            .map(|w| w.config.gutters)
+            .map(|w| w.config().gutters)
             .unwrap_or_default();
         // Use the same content width the auto-attach pre-pass will use - both pad
         // gutters AND the reserved scrollbar column. PromptBufferParser now
@@ -1817,16 +1810,10 @@ impl TuiApp {
     }
 
     fn finalize_layer_rects(&mut self) {
-        // Re-assert app-pane focus only when no transient surface owns focus.
-        if self.ui.focused_overlay().is_none() && self.ui.active_modal().is_none() {
-            match self.app_focus {
-                crate::app::AppFocus::Prompt => {
-                    self.ui.set_focus(crate::app::PROMPT_WIN);
-                }
-                crate::app::AppFocus::Content => {
-                    self.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-                }
-            }
+        // Keep the primary pane in step with `app_focus`. Any other window,
+        // such as an overlay, a split or a decoration leaf, keeps its focus.
+        if self.focused_pane().is_some() && self.ui.active_modal().is_none() {
+            self.ui.set_focus(self.app_focus.win());
         }
     }
 }
@@ -1891,7 +1878,7 @@ mod tests {
             .ui
             .win(crate::app::PROMPT_WIN)
             .unwrap()
-            .config
+            .config()
             .gutters
             .content_width(width);
         let text = "x".repeat(usable as usize);
@@ -1920,9 +1907,7 @@ mod tests {
             .ui
             .win_mut(crate::app::PROMPT_WIN)
             .unwrap()
-            .config
-            .gutters
-            .pad_left += 2;
+            .configure(|c| c.gutters.pad_left += 2);
         assert_eq!(app.tui.measure_prompt_input_rows(width), 2);
         assert_eq!(
             app.tui

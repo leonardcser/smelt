@@ -75,7 +75,7 @@ local function update_title(new_text)
     if submitted == "" or submitted:sub(1, 1) == "!" then return end
   end
 
-  local guard = smelt.lifecycle.guard({ "session", "history" }):latest("title")
+  local guard = smelt.guard({ "session", "history" }):latest("title")
   local target_history_len = smelt.session.history_len()
   -- Gather recent user messages without materializing the full session history.
   -- The conversation view leaves out smelt's context and mode notes, which

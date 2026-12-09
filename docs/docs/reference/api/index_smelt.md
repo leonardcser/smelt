@@ -21,6 +21,26 @@ fun(): string
 
 Return which top-level pane currently has focus: `"transcript"` or `"prompt"`.
 
+## `smelt.guard`
+
+```lua
+fun(scopes: string|string[]?): smelt.Guard
+```
+
+Types: [`smelt.Guard`](types.md#smeltguard)
+
+**Availability:** Everywhere, including headless mode.
+
+Return a guard whose `:alive()` turns false once any of `scopes` changes,
+so a late async callback can skip its effect. `scopes` is one name or a
+list of names. `"turn"` (TUI only) dies when the active turn ends or is
+replaced, or work is cancelled. `"session"`, `"history"` and `"input"`
+die when the session, its history or the prompt input moves on. Any other
+name is a state signal that dies when its value changes. With no scopes
+the guard lives until a newer guard takes its `latest` key. APIs with a
+`guard` option, such as `smelt.engine.ask` and `smelt.session.checkpoint`,
+skip their effect once it is dead.
+
 ## `smelt.headerline`
 
 ```lua
@@ -57,19 +77,19 @@ Types: [`smelt.Plugin`](types.md#smeltplugin)
 **Availability:** Everywhere, including headless mode.
 
 Promote the current loader frame to plugin scope `name` and return a
-small handle exposing the plugin's per-cycle state slot:
+small handle exposing the plugin's state slot, which carries across
+`/reload`:
 
   local M = smelt.plugin("banner")
   M.state.fires = 0          -- M.state is smelt.state.get("banner")
   M.name == "banner"
 
 After this call, bare `smelt.state.get()` also resolves to the named
-slot and unnamed resource constructors auto-name keyed by `name`.
-Idempotent within a single module body run: counters reset on every
-promotion so declaration order is what matters.
+slot. UI resources keep their view across `/reload` only when they pass
+an explicit `name`.
 
 The handle deliberately doesn't wrap `smelt.signal` / `smelt.cmd` /
-`smelt.keymap` / `smelt.lifecycle.*` - those calls would not be
+`smelt.keymap` / `smelt.events` - those calls would not be
 scope-aware (signal/cmd names are global), so a method facade would
 imply encapsulation it can't deliver. Call them directly through
 `smelt.*` and namespace your signal/cmd names explicitly.
@@ -85,6 +105,8 @@ fun(opts: table?): nil
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
 
 ## `smelt.restart`
@@ -95,7 +117,9 @@ fun(): nil
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. Shutdown hooks see `ctx.reason == "restart"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.
 
 ## `smelt.sleep`
 

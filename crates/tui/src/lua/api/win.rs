@@ -266,7 +266,7 @@ impl mlua::UserData for LuaWin {
                 crate::lua::with_ui_host(|host| {
                     host.with_ui(|ui| {
                         if let Some(win) = ui.win_mut(this.id) {
-                            if !win.wrap {
+                            if !win.wrap() {
                                 let columns = win.viewport.map_or(0, |v| v.content_width);
                                 win.pan_by_columns(delta as isize, columns);
                             }
@@ -549,7 +549,9 @@ impl mlua::UserData for LuaWin {
                 reader.finish()?;
                 opts.check_configuration()?;
                 crate::lua::with_ui_host(|host| {
-                    host.with_ui(|ui| opts.apply(ui, this.id));
+                    host.with_ui(|ui| {
+                        ui.configure_win_for_lua(this.id, |config| opts.patch(config))
+                    });
                 });
                 Ok(this_ud)
             },
@@ -565,9 +567,9 @@ impl mlua::UserData for LuaWin {
                 let highlights = parse_row_highlights(specs.as_ref())?;
                 crate::lua::with_ui_host(|host| {
                     host.with_ui(|ui| {
-                        if let Some(window) = ui.win_mut(this.id) {
-                            window.set_row_highlights(highlights);
-                        }
+                        ui.configure_win_for_lua(this.id, |config| {
+                            config.row_highlights = highlights
+                        })
                     });
                 });
                 Ok(this_ud)
@@ -581,7 +583,7 @@ impl mlua::UserData for LuaWin {
         // runtime directly), there is no `Ui` to register against and no
         // event source to ever fire. The call silently no-ops and the
         // returned Reg is inert. Callers that need a guaranteed live
-        // subscription should re-call after `lifecycle.on_ready`.
+        // subscription should re-call from a `ready` handler.
         methods.add_function(
             "on",
             |lua,
@@ -986,12 +988,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "scope" => fn(name: String, actions: Option<mlua::Table>) -> (), "Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope.",
             "key" => fn(chord: String, func: LuaCallback<mlua::Table, ()>) -> LuaReg, "Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords.",
             "on" => fn(event: LuaWinEvent, func: LuaCallback<mlua::Table, ()>) -> LuaReg, "Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription.",
-            "placeholder" => fn(text: String, opts: Option<mlua::Table>) -> LuaWin, "Set the window's placeholder - a dim suggestion rendered when the buffer is empty. Replaces any prior placeholder. `text` must be a single line (no `\\n`); split before calling. `opts.accept_keys` (array of chord strings, default `{}`) accept the placeholder into the buffer and fire `placeholder_accepted`. `opts.dismiss_keys` (default `{ \"esc\", \"c-c\" }`) clear the placeholder and fire `placeholder_dismissed`. Typing does not destroy the placeholder; the stored text survives so an undo back to an empty buffer makes it visible again. The prompt renders placeholders as wrapped ghost text; other windows render a single virtual-text row. Returns the handle for chaining.",
+            "placeholder" => fn(text: String, opts: Option<mlua::Table>) -> LuaWin, "Set the window's placeholder - a dim suggestion rendered when the buffer is empty. Replaces any prior placeholder. `text` must be a single line (no `\\n`); split before calling. `opts.accept_keys` (array of chord strings, default `{}`) accept the placeholder into the buffer and fire `placeholder_accepted`. `opts.dismiss_keys` (default `{ \"esc\", \"c-c\" }`) clear the placeholder and fire `placeholder_dismissed`. Typing does not destroy the placeholder; the stored text survives so an undo back to an empty buffer makes it visible again. The prompt renders placeholders as wrapped ghost text; other windows render a single virtual-text row. The placeholder lasts for the Lua generation that set it. Returns the handle for chaining.",
             "clear_placeholder" => fn() -> (), "Clear the window's placeholder text and opts. Idempotent.",
             "placeholder_text" => fn() -> Option<String>, "Return the current placeholder text, or `nil` if none is set.",
-            "configure" => fn(opts: mlua::Table) -> LuaWin, "Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.",
-            "row_highlights" => fn(specs: Option<mlua::Table>) -> LuaWin, "Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables. Pass nil or `{}` to clear. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text.",
-            "link_scroll" => fn(others: mlua::Variadic<LuaWin>) -> LuaWin, "Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it. Returns the handle for chaining.",
+            "configure" => fn(opts: mlua::Table) -> LuaWin, "Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.",
+            "row_highlights" => fn(specs: Option<mlua::Table>) -> LuaWin, "Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables. Pass nil or `{}` to clear. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.",
+            "link_scroll" => fn(others: mlua::Variadic<LuaWin>) -> LuaWin, "Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.",
             "scroll" => fn(arg: mlua::Value) -> mlua::Value, "Read or write the window's scroll state. No arg returns `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }` (`total` is the buffer's line count; `viewport` is the leaf's height; `max` is the largest valid `top`; `needs_tail_repin` means content overflows and the viewport is not already at bottom). An integer sets `scroll_top`, keeping the cursor on the same screen row, and clears the pin-to-tail flag. The literal string `\"tail\"` jumps the viewport to the buffer's tail while keeping the cursor on the same screen row, then enables tail-follow.",
             "set_renderer" => fn(renderer: Option<LuaCallback<(LuaWin,), ()>>) -> LuaWin, "Register a retained renderer for this window, or clear it with nil. While mounted, it runs before paint after registration, `invalidate`, or a change in resolved content width or window height. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.",
             "invalidate" => fn() -> LuaWin, "Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.",
@@ -1048,7 +1050,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     static NEW_DOC: OnceLock<String> = OnceLock::new();
     let new_doc = NEW_DOC.get_or_init(|| {
         format!(
-            "Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival: while a window of that name is open, the call returns it, now showing `buf`, and keeps its view when `buf` is the buffer it already shows. Omitted from a module body, a stable per-(plugin, declaration-index) name is auto-assigned. `opts.surface = \"editable_text\"|\"readonly_text\"|\"selectable_text\"|\"inert\"|\"list\"|\"list_inert\"` sets the leaf interaction role. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = \"input\"` (`opts.placeholder?`) marks the window as a single-line text input; `opts.kind = \"list\"` (`opts.initial_cursor?`) marks it as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope(\"list\", actions)` replaces them. `opts.scrollbar` reserves the rightmost column for an overflow scrollbar (default `{}`); pass `false` on 1-row pills / dialog chrome to reclaim that cell. `opts.pad_left` / `opts.pad_right` inset the content. `opts.scroll_past_end = true` lets overflowing content scroll until its last row is at the top; tail-follow still keeps the last row at the bottom. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding (see `Win:configure`). `Win:configure(opts)` changes these later.",
+            "Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival: while a window of that name is open, the call returns it, now showing `buf` and declared by these options alone, with any left out back at their defaults, and keeps its view (scroll, cursor, size) when `buf` is the buffer it already shows. A Lua reload retires every window the new config does not declare again; an unnamed window is never redeclared, so each generation builds its own. `opts.surface = \"editable_text\"|\"readonly_text\"|\"selectable_text\"|\"inert\"|\"list\"|\"list_inert\"` sets the leaf interaction role. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = \"input\"` (`opts.placeholder?`) marks the window as a single-line text input; `opts.kind = \"list\"` (`opts.initial_cursor?`) marks it as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope(\"list\", actions)` replaces them. A redeclaration applies `kind` and `placeholder` too; `initial_cursor` only places a new window's cursor. `opts.scrollbar` reserves the rightmost column for an overflow scrollbar (default `{}`); pass `false` on 1-row pills / dialog chrome to reclaim that cell. `opts.pad_left` / `opts.pad_right` inset the content. `opts.scroll_past_end = true` lets overflowing content scroll until its last row is at the top; tail-follow still keeps the last row at the bottom. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding (see `Win:configure`). `Win:configure(opts)` changes these later.",
             crate::smelt_edit::Gutters::default().scrollbar
         )
     });
@@ -1063,11 +1065,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 opts.map_or_else(|| lua.create_table(), Ok)?,
                 "win",
             );
-            let mut opts = parse_window_opts(lua, &mut reader)?;
+            let opts = parse_window_opts(lua, &mut reader)?;
             reader.finish()?;
-            opts.name = opts
-                .name
-                .or_else(|| crate::lua::auto_name_for_scope(lua, "win"));
             let Some(id) = opts.open(buf.id) else {
                 return Ok(None);
             };
@@ -1133,35 +1132,37 @@ impl WindowOptions {
         self
     }
 
+    /// Open the declared window, or redeclare the open window of the same
+    /// name: it then shows `buf` and takes this declaration in full, with
+    /// options left out back at their defaults, while keeping its view.
     pub(super) fn open(&self, buf: crate::smelt_edit::BufId) -> Option<crate::smelt_edit::WinId> {
         let name = smelt_core::lua::reg::RegistrationScope::name(self.name.clone());
-        let gutters = crate::smelt_edit::Gutters {
-            pad_left: self.pad_left.unwrap_or(0),
-            pad_right: self.pad_right.unwrap_or(0),
-            scrollbar: self
-                .scrollbar
-                .unwrap_or_else(|| crate::smelt_edit::Gutters::default().scrollbar),
+        let mut declared = crate::smelt_edit::WindowConfig::lua_default();
+        self.patch(&mut declared);
+        let kind = || match self.kind {
+            Some(WindowKind::Input) => Some(crate::lua::ui_ops::LeafKind::Input {
+                placeholder: self.placeholder.clone().unwrap_or_default(),
+            }),
+            Some(WindowKind::List) => Some(crate::lua::ui_ops::LeafKind::List {
+                initial_cursor: self.initial_cursor.unwrap_or(0),
+            }),
+            None => None,
         };
         // Bootstrap chunks may run before the frontend host is in scope.
         crate::lua::try_with_ui_host(|host| {
             if let Some(name) = &name {
-                if let Some(existing) = host.with_ui(|ui| ui.touch_named_win(name)) {
+                if let Some(existing) = host.with_ui(|ui| ui.reopen_named_win(name)) {
                     host.with_ui(|ui| {
                         ui.win_set_buf(existing, buf);
-                        self.apply(ui, existing);
+                        ui.configure_win_for_lua(existing, |config| *config = declared.clone());
                     });
+                    host.declare_leaf_kind(existing, kind(), false);
                     return Some(existing);
                 }
             }
             let window = host.with_ui(|ui| {
-                let id = ui.win_open_split(buf, crate::smelt_edit::SplitConfig { gutters })?;
-                if let Some(window) = ui.win_mut(id) {
-                    window.gutter = Some(std::sync::Arc::new(
-                        crate::smelt_edit::gutter::LineNumberGutter::new(),
-                    ));
-                    window.wrap = true;
-                }
-                self.apply(ui, id);
+                let id =
+                    ui.win_open_split_owned(buf, declared.clone(), crate::smelt_edit::Owner::Lua)?;
                 if let Some(name) = &name {
                     ui.name_win(name.clone(), id);
                 }
@@ -1175,15 +1176,7 @@ impl WindowOptions {
                     })
                     .unwrap_or(false)
                 });
-                match self.kind {
-                    Some(WindowKind::Input) => {
-                        host.configure_input_leaf(id, self.placeholder.clone().unwrap_or_default())
-                    }
-                    Some(WindowKind::List) => {
-                        host.configure_list_leaf(id, self.initial_cursor.unwrap_or(0))
-                    }
-                    None => {}
-                }
+                host.declare_leaf_kind(id, kind(), true);
             }
             window
         })
@@ -1311,31 +1304,31 @@ pub(super) fn parse_window_opts(
 }
 
 impl WindowOptions {
-    fn apply(&self, ui: &mut crate::smelt_edit::Ui, win_id: crate::smelt_edit::WinId) {
-        let Some(w) = ui.win_mut(win_id) else { return };
+    /// Set the options present here on `config`, leaving the rest.
+    fn patch(&self, config: &mut crate::smelt_edit::WindowConfig) {
         if let Some(wrap) = self.wrap {
-            w.wrap = wrap;
+            config.wrap = wrap;
         }
         if let Some(scroll_past_end) = self.scroll_past_end {
-            w.scroll_past_end = scroll_past_end;
+            config.scroll_past_end = scroll_past_end;
         }
         if let Some(surface) = self.surface {
-            w.set_surface(surface);
+            config.surface = surface;
         }
         if let Some(cursor_line) = self.cursor_line {
-            w.set_cursor_line_highlight(cursor_line);
+            config.set_cursor_line_highlight(cursor_line);
         }
         if let Some(selection_highlight) = self.selection_highlight {
-            w.set_list_selection_highlight(selection_highlight);
+            config.set_list_selection_highlight(selection_highlight);
         }
         if let Some(hide_cursor) = self.hide_cursor {
-            w.hide_cursor = hide_cursor;
+            config.hide_cursor = hide_cursor;
         }
         if let Some(vim_enabled) = self.vim_enabled {
-            w.set_vim_enabled(vim_enabled);
+            config.vim_enabled = vim_enabled;
         }
         if let Some(line_numbers) = self.line_numbers {
-            w.gutter = if line_numbers {
+            config.gutter = if line_numbers {
                 Some(std::sync::Arc::new(
                     crate::smelt_edit::gutter::LineNumberGutter::new(),
                 ))
@@ -1344,22 +1337,22 @@ impl WindowOptions {
             };
         }
         if let Some(pad_left) = self.pad_left {
-            w.config.gutters.pad_left = pad_left;
+            config.gutters.pad_left = pad_left;
         }
         if let Some(pad_right) = self.pad_right {
-            w.config.gutters.pad_right = pad_right;
+            config.gutters.pad_right = pad_right;
         }
         if let Some(scrollbar) = self.scrollbar {
-            w.config.gutters.scrollbar = scrollbar;
+            config.gutters.scrollbar = scrollbar;
         }
         if let Some(style) = self.style {
-            w.set_style(style);
+            config.style = style;
         }
         if let Some(prefix) = &self.prefix {
-            w.set_prefix(prefix.clone());
+            config.prefix = prefix.clone();
         }
         if let Some(focus) = self.focus {
-            w.click_focus = focus;
+            config.click_focus = focus;
         }
     }
 }

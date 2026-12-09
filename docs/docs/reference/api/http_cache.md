@@ -25,5 +25,7 @@ Look up a cached HTTP response by `key`. Returns the stored string or `nil` if n
 fun(key: string, value: string): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Store `value` in the HTTP response cache under `key`.
 

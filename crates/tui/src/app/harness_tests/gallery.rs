@@ -12,7 +12,7 @@ fn gallery_dir() -> PathBuf {
 }
 
 fn error_messages(app: &TestApp) -> Vec<String> {
-    let messages = app.tui.lua.core_shared().messages.lock().unwrap();
+    let messages = app.tui.lua.core_shared().session.messages.lock().unwrap();
     messages
         .entries()
         .iter()

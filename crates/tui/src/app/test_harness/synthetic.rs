@@ -118,8 +118,11 @@ impl TestApp {
             items,
             selected,
             placement,
-            focusable,
-            blocks_agent,
+            crate::picker::PickerOptions {
+                focusable,
+                blocks_agent,
+                owned_by: crate::smelt_edit::Owner::Host,
+            },
         )
     }
 
@@ -172,15 +175,13 @@ impl TestApp {
             .ui
             .win_open_split(
                 buf,
-                crate::smelt_edit::SplitConfig {
-                    gutters: Default::default(),
+                crate::smelt_edit::WindowConfig {
+                    surface: crate::smelt_edit::WindowSurface::readonly_text(),
+                    vim_enabled: true,
+                    ..Default::default()
                 },
             )
             .expect("overlay leaf");
-        if let Some(win) = self.tui.ui.win_mut(leaf) {
-            win.set_surface(crate::smelt_edit::WindowSurface::readonly_text());
-            win.set_vim_enabled(true);
-        }
         self.tui.ui.overlay_open(
             crate::smelt_edit::Overlay::new(
                 crate::smelt_edit::LayoutTree::leaf(leaf),

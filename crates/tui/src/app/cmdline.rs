@@ -9,7 +9,7 @@ use crate::app::{
 use crate::smelt_edit::Anchor;
 use crate::smelt_edit::BufCreateOpts;
 use crate::smelt_edit::UiHost;
-use crate::smelt_edit::{Constraint, LayoutTree, Overlay, SplitConfig, WinId};
+use crate::smelt_edit::{Constraint, LayoutTree, Overlay, WinId, WindowConfig};
 use crossterm::event::{Event, KeyCode, KeyEvent};
 
 /// Prefix glyph; cursor and editing clamp past the one-cell prefix so it cannot be deleted.
@@ -148,12 +148,7 @@ impl TuiApp {
             b.set_all_lines(vec![prefix.to_string()]);
         }
 
-        let Some(win) = self.win_open_split(
-            buf,
-            SplitConfig {
-                gutters: Default::default(),
-            },
-        ) else {
+        let Some(win) = self.win_open_split(buf, WindowConfig::default()) else {
             return;
         };
         if let Some(w) = self.win_mut(win) {
@@ -515,8 +510,11 @@ impl TuiApp {
             picker_items,
             0,
             crate::picker::PickerPlacement::CmdlineDocked { max_rows: 8 },
-            false,
-            false,
+            crate::picker::PickerOptions {
+                focusable: false,
+                blocks_agent: false,
+                owned_by: crate::smelt_edit::Owner::Host,
+            },
         ) else {
             return;
         };

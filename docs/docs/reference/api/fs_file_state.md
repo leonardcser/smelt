@@ -43,6 +43,8 @@ Return the modification time of `p` in milliseconds since the UNIX epoch. Return
 fun(p: string, content: string, offset: integer, limit: integer): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Record that `p` was read at byte range `[offset, offset+limit)` with `content` so subsequent staleness checks know what the agent has seen.
 
 ## `smelt.fs.file_state.record_read_with_mtime`
@@ -51,6 +53,8 @@ Record that `p` was read at byte range `[offset, offset+limit)` with `content` s
 fun(p: string, content: string, offset: integer, limit: integer, mtime_ms: integer): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Record that `p` was read with a caller-provided mtime in milliseconds, avoiding an extra stat call.
 
 ## `smelt.fs.file_state.record_write`
@@ -58,6 +62,8 @@ Record that `p` was read with a caller-provided mtime in milliseconds, avoiding 
 ```lua
 fun(p: string, content: string): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Record that `p` was written with `content` so subsequent staleness checks see the latest state.
 

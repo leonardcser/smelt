@@ -17,7 +17,7 @@ fn standalone_process_without_a_view_exits_with_an_error() {
 fn standalone_process_never_reloads() {
     let mut app = TestApp::builder().with_cli_command("probe", &[]).build();
     assert!(!app.schedule_lua_reload());
-    assert!(!app.tui.lua_reload_pending());
+    assert!(!app.tui.lua_transition_pending());
 }
 
 #[test]

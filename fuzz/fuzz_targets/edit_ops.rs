@@ -10,7 +10,7 @@ use crossterm::event::{
     MouseEventKind,
 };
 use libfuzzer_sys::fuzz_target;
-use smelt_edit::{BufCreateOpts, Constraint, Event, Gutters, LayoutTree, SplitConfig, Ui};
+use smelt_edit::{BufCreateOpts, Constraint, Event, LayoutTree, Ui, WindowConfig};
 
 #[derive(Arbitrary, Debug)]
 struct Input {
@@ -102,8 +102,9 @@ fn run(input: Input) {
     let win = ui
         .win_open_split(
             buf,
-            SplitConfig {
-                gutters: Gutters::default(),
+            WindowConfig {
+                vim_enabled: input.vim,
+                ..Default::default()
             },
         )
         .expect("open fuzz window");
@@ -112,11 +113,6 @@ fn run(input: Input) {
         LayoutTree::leaf(win),
     )]));
     ui.set_focus(win);
-    if input.vim {
-        if let Some(w) = ui.win_mut(win) {
-            w.set_vim_enabled(true);
-        }
-    }
 
     let take = input.ops.len().min(96);
     for op in input.ops.into_iter().take(take) {
@@ -208,7 +204,7 @@ fn run(input: Input) {
             }
             Op::ToggleWrap => {
                 if let Some(w) = ui.win_mut(win) {
-                    w.wrap = !w.wrap;
+                    w.configure(|c| c.wrap = !c.wrap);
                 }
             }
             Op::Render => {

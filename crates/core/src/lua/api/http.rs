@@ -99,7 +99,7 @@ enum RequestKind {
 fn spawn_request(shared: &Arc<LuaShared>, task_id: u64, kind: RequestKind, opts: http::Options) {
     let cancel = crate::lua::current_task_cancel().unwrap_or_default();
     let sink = shared.resume_sink();
-    let client = Arc::clone(&shared.http_client);
+    let client = Arc::clone(&shared.session.http_client);
     tokio::spawn(async move {
         let payload = tokio::select! {
             biased;

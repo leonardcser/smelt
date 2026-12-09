@@ -931,33 +931,26 @@ async fn async_main(
     }
 
     let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
-    let (resolved_startup, project_trust) = if args.headless {
+    let resolved_startup = if args.headless {
         tui::lua::register_host_extensions(&mut lua_runtime);
         lua_runtime.load_host_bootstrap();
         lua_runtime.load_host_autoload();
         lua_runtime.load_user_config();
         lua_runtime.load_global_plugins();
-        let project_trust = lua_runtime.load_project_config(&cwd);
+        lua_runtime.load_project_config(&cwd);
         if let Some(err) = lua_runtime.load_error() {
             eprintln!("error: {err}");
             std::process::exit(1);
         }
-        let resolved = startup::resolve(
+        startup::resolve(
             &args,
             lua_runtime.to_config(),
             &lua_runtime.mode_names(),
             &env,
-        );
-        (resolved, project_trust)
+        )
     } else {
         let inputs = startup::parse(&args, &env);
-        let project_trust = lua_runtime.project_trust_state(&cwd);
-        let resolved = startup::resolve_provisional(
-            &inputs,
-            lua_runtime.to_config(),
-            &lua_runtime.mode_names(),
-        );
-        (resolved, project_trust)
+        startup::resolve_provisional(&inputs, lua_runtime.to_config(), &lua_runtime.mode_names())
     };
 
     let startup::ResolvedStartup {
@@ -971,6 +964,7 @@ async fn async_main(
     if agent_session {
         lua_runtime
             .shared()
+            .session
             .lsp
             .configure_detached(runtime.lsp.clone(), &cwd, env.home());
     }
@@ -1264,7 +1258,6 @@ async fn async_main(
             engine_handle,
             shared_session,
             lua_runtime,
-            project_trust,
             Arc::clone(&clock),
             Arc::clone(&env),
             tui::app::TuiAppOptions {
@@ -1289,10 +1282,10 @@ async fn async_main(
         app.run(startup_http_client, initial_message, program_resume)
             .await;
         drop(stderr_redirect);
-        // Fire `smelt.lifecycle.on("shutdown", fn)` hooks. The TUI is torn
-        // down at this point so stdout is in cooked mode - plugins (e.g.
-        // the bundled resume-hint banner) can `print(...)` straight to the
-        // user's terminal scrollback.
+        // Fire the exit-time `unload` event. The TUI is torn down at this
+        // point so stdout is in cooked mode - plugins (e.g. the bundled
+        // resume-hint banner) can `print(...)` straight to the user's
+        // terminal scrollback.
         let (shutdown_errors, flush_error) = app.shutdown_lua();
         for error in shutdown_errors {
             eprintln!("smelt: {error}");

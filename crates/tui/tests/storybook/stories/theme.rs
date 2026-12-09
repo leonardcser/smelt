@@ -3,13 +3,10 @@
 use smelt_core::style::Color;
 use smelt_core::theme::intern;
 use tui::smelt_edit::layout::Constraint;
-use tui::smelt_edit::Gutters;
-use tui::smelt_edit::{LayoutTree, SplitConfig};
+use tui::smelt_edit::{LayoutTree, WindowConfig};
 
-fn pane() -> SplitConfig {
-    SplitConfig {
-        gutters: Gutters::default(),
-    }
+fn pane() -> WindowConfig {
+    WindowConfig::default()
 }
 
 fn one_line_pane(ctx: &mut crate::storybook::StoryCtx) {
@@ -32,12 +29,11 @@ story!(theme_swap_repaints_without_buffer_edit, |ctx| {
 
     ctx.assert_snapshot();
 
-    {
-        let theme = ctx.theme_mut();
+    ctx.update_theme(|theme| {
         let mut s = theme.get("Normal");
         s.fg = Some(Color::Red);
         theme.set("Normal", s);
-    }
+    });
 
     ctx.assert_snapshot();
 });

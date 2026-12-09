@@ -25,5 +25,7 @@ Return the current session title, or `nil` when it has not been set.
 fun(title: string, slug: string?): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Set the session title. When `slug` is omitted, one is derived from the title.
 

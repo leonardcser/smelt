@@ -436,11 +436,11 @@ impl OverlayRuntime {
         self.pickers.remove(&leaf);
     }
 
-    pub(crate) fn take_lua_pickers(&mut self) -> HashMap<WinId, PickerState> {
-        std::mem::take(&mut self.pickers)
+    pub(crate) fn pickers(&self) -> &HashMap<WinId, PickerState> {
+        &self.pickers
     }
 
-    pub(crate) fn swap_lua_pickers(
+    pub(crate) fn swap_pickers(
         &mut self,
         pickers: HashMap<WinId, PickerState>,
     ) -> HashMap<WinId, PickerState> {

@@ -3043,3 +3043,27 @@ fn stash_and_unstash_keep_the_prompt_images() {
     assert!(frame.contains("look [shot.png]"), "{frame}");
     app.assert_invariants();
 }
+
+#[test]
+fn lua_history_entries_and_search_return_sequences() {
+    let mut app = TestApp::builder().build();
+    app.push_history_entry("first prompt".into());
+    app.push_history_entry("older bun prompt".into());
+    app.push_history_entry("newer bun prompt".into());
+    app.push_history_entry("second search target".into());
+
+    assert!(app.run_lua(
+        r#"
+            local entries = smelt.history.entries()
+            assert(#entries >= 2)
+            assert(entries[#entries] == "second search target")
+            local matches = smelt.history.search("target")
+            assert(#matches == 1)
+            assert(entries[matches[1]] == "second search target")
+            local bun_matches = smelt.history.search("bun")
+            assert(#bun_matches == 2)
+            assert(entries[bun_matches[1]] == "newer bun prompt")
+            assert(#smelt.history.search("", 2) == 2)
+        "#,
+    ));
+}

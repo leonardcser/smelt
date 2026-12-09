@@ -95,7 +95,7 @@ smelt.settings.show_slug = true
 -- Keep the terminal window/tab title in sync with the current session title.
 smelt.settings.terminal_title = true
 
--- Watch the `.lua` files under the config folders (`~/.config/smelt/`, `.smelt/`, runtime overrides) and dispatch `/reload` when any of them changes. Prompt inputs such as AGENTS.md, SKILL.md, and `--system-prompt` stay manual via `/reload`.
+-- Watch the `.lua` files under the config folders (`~/.config/smelt/`, `.smelt/`, runtime overrides) and reload the Lua config when any of them changes. Prompt inputs such as AGENTS.md, SKILL.md, and `--system-prompt` reload only with `/reload`, `F5` or the `smelt_reload` tool.
 smelt.settings.auto_reload = true
 
 -- Fraction of the configured context window (0, 1] at which the bundled compact plugin auto-triggers before oversized requests.
@@ -201,6 +201,4 @@ smelt.settings.transcript = {
 -- end
 
 -- Theme
--- smelt.lifecycle.on_ready(function()
---   smelt.theme.use("default")
--- end)
+-- smelt.theme.apply("default")

@@ -76,5 +76,7 @@ fun(mode: string): nil
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Set the active agent mode. The change is applied immediately to the UI and persisted according to the active remember policy.
 

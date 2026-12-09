@@ -18,19 +18,20 @@ smelt.cmd.register("example-ping", ping, {
   args = { "name?" },
 })
 
--- UiHost APIs are available in on_ready. The hook is registered in module body,
--- so it fires again after /reload and replaces the statusline source in place.
-smelt.lifecycle.on_ready(function(ctx)
-  smelt.statusline:add("example_plugin", function()
-    if (state.pings or 0) == 0 then return {} end
-    return { {
-      text = " pings " .. state.pings,
-      style = { fg = "SmeltAccent" },
-      priority = 4,
-      separated = true,
-    } }
-  end)
+-- Declare in the module body. Each reload runs this file again in a fresh
+-- generation, which adds the source again.
+smelt.statusline:add("example_plugin", function()
+  if (state.pings or 0) == 0 then return {} end
+  return { {
+    text = " pings " .. state.pings,
+    style = { fg = "SmeltAccent" },
+    priority = 4,
+    separated = true,
+  } }
+end)
 
+-- Effects such as notifications run in event handlers, not the module body.
+smelt.events.on("ready", function(ctx)
   if ctx.kind == "reload" then
     smelt.notify.info("example plugin reloaded")
   end

@@ -481,6 +481,7 @@ fn gallery_api_consumers() {
             .tui
             .lua
             .core_shared()
+            .session
             .messages
             .lock()
             .unwrap()

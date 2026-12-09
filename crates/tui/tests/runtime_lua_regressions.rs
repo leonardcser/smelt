@@ -248,7 +248,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
         smelt = {{
           __last_buf = nil,
           __command = nil,
-          lifecycle = {{ on_ready = function(fn) smelt.__ready = fn end }},
+          events = {{ on = function(name, fn) if name == "ready" then smelt.__ready = fn end end }},
           signal = {{
             get = function(name) if name == "model" then return "usage-model" end end,
             subscribe = function(name, fn) smelt.__model_changed = fn end,
@@ -1469,7 +1469,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             monotonic_ms = function() return 0 end,
             format = function(stamp, fmt) return os.date(fmt, stamp) end,
           },
-          theme = { is_light = function() return false end },
+          theme = { current = function() return { light = false } end },
           paint = {
             frame = function() return { invalidate_after = function() end } end,
           },
@@ -1968,7 +1968,9 @@ fn ps_details_meta_values_are_label_value_rows() {
     assert!(!PS_LUA.contains("styled_lines ="));
 }
 
-fn load_banner_plugin(lua: &mlua::Lua, ready_ctx: &str) {
+/// Load the banner plugin with hooks that run as soon as they register: as
+/// after a launch when `launch`, otherwise as after a reload.
+fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
     install_explicit_api_fixtures(lua);
     lua.load(
         r#"
@@ -2034,15 +2036,15 @@ fn load_banner_plugin(lua: &mlua::Lua, ready_ctx: &str) {
               end,
             },
           },
-          events = { on = function() end },
-          signal = __smelt_signal_stub({}, {}),
-          lifecycle = {
-            on_ready = function(fn) fn(READY_CTX) end,
-            on_shutdown = function() end,
+          events = {
+            on = function(name, fn)
+              if name == "ready" then fn({ kind = LAUNCH and "launch" or "reload" }) end
+            end,
           },
+          signal = __smelt_signal_stub({}, {}),
         }
         "#
-        .replace("READY_CTX", ready_ctx),
+        .replace("LAUNCH", &launch.to_string()),
     )
     .exec()
     .expect("install fake smelt api");
@@ -2065,7 +2067,7 @@ fn load_banner_plugin(lua: &mlua::Lua, ready_ctx: &str) {
 #[test]
 fn banner_labels_stay_single_line_with_ellipsis_across_resizes() {
     let lua = mlua::Lua::new();
-    load_banner_plugin(&lua, "nil");
+    load_banner_plugin(&lua, false);
     lua.load(
         r#"
         smelt.banner.source("upgrade", function() return string.rep("v", 100) end)
@@ -2097,7 +2099,7 @@ fn banner_press_resumes_existing_animation_instead_of_reseeding() {
     // The test inspects a Lua closure upvalue via the standard debug library.
     // It runs only trusted in-repo Lua fixtures in an isolated VM.
     let lua = unsafe { mlua::Lua::unsafe_new() };
-    load_banner_plugin(&lua, "nil");
+    load_banner_plugin(&lua, false);
     let (first_tick, second_tick): (i64, i64) = lua
         .load(
             r#"
@@ -2128,7 +2130,7 @@ fn banner_press_resumes_existing_animation_instead_of_reseeding() {
 #[test]
 fn banner_ignites_on_launch_from_a_visible_first_frame_into_the_resting_fire() {
     let lua = unsafe { mlua::Lua::unsafe_new() };
-    load_banner_plugin(&lua, r#"{ kind = "launch" }"#);
+    load_banner_plugin(&lua, true);
     let (first_ink, first_upper_ink, final_ink, frames, matches_logo): (i64, i64, i64, i64, bool) =
         lua.load(
             r#"
@@ -2187,7 +2189,7 @@ fn banner_ignites_on_launch_from_a_visible_first_frame_into_the_resting_fire() {
 #[test]
 fn banner_does_not_burn_on_reload() {
     let lua = unsafe { mlua::Lua::unsafe_new() };
-    load_banner_plugin(&lua, r#"{ kind = "reload" }"#);
+    load_banner_plugin(&lua, false);
     let timer_count: i64 = lua.load("return #timers").eval().expect("count timers");
 
     assert_eq!(timer_count, 0);
@@ -2196,7 +2198,7 @@ fn banner_does_not_burn_on_reload() {
 #[test]
 fn banner_press_while_igniting_takes_over_with_a_held_fire() {
     let lua = unsafe { mlua::Lua::unsafe_new() };
-    load_banner_plugin(&lua, r#"{ kind = "launch" }"#);
+    load_banner_plugin(&lua, true);
     let (igniting, held, ignite_cleared): (bool, bool, bool) = lua
         .load(
             r#"
@@ -2224,7 +2226,7 @@ fn banner_press_while_igniting_takes_over_with_a_held_fire() {
 #[test]
 fn banner_ignition_frames_are_faster_than_a_held_press() {
     let lua = unsafe { mlua::Lua::unsafe_new() };
-    load_banner_plugin(&lua, r#"{ kind = "launch" }"#);
+    load_banner_plugin(&lua, true);
     let (ignite_ms, press_ms): (i64, i64) = lua
         .load(
             r#"
@@ -2242,7 +2244,7 @@ fn banner_ignition_frames_are_faster_than_a_held_press() {
 #[test]
 fn banner_ignition_calms_into_the_logo_without_a_final_pop() {
     let lua = unsafe { mlua::Lua::unsafe_new() };
-    load_banner_plugin(&lua, r#"{ kind = "launch" }"#);
+    load_banner_plugin(&lua, true);
     let (peak_change, last_change, first_delay, last_delay): (i64, i64, i64, i64) = lua
         .load(
             r#"

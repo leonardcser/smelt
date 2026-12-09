@@ -37,19 +37,20 @@ impl TuiApp {
 
         let Some(win) = self.ui.win_open_split(
             buf,
-            crate::smelt_edit::SplitConfig {
+            crate::smelt_edit::WindowConfig {
                 gutters: crate::smelt_edit::Gutters {
                     pad_left: 1,
                     pad_right: 1,
                     scrollbar: true,
                 },
+                surface: crate::smelt_edit::WindowSurface::readonly_text(),
+                vim_enabled: self.core.config.settings.vim,
+                ..Default::default()
             },
         ) else {
             return;
         };
         if let Some(w) = self.ui.win_mut(win) {
-            w.set_surface(crate::smelt_edit::WindowSurface::readonly_text());
-            w.set_vim_enabled(self.core.config.settings.vim);
             w.pin_scroll(0);
         }
 

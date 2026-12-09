@@ -30,6 +30,7 @@ reasoning.options = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Set the active reasoning effort. The change is applied immediately to the UI and persisted according to the active remember policy.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(effort: string): nil
 reasoning.set = nil
 

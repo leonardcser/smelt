@@ -1,13 +1,11 @@
 //! Overlay stories.
 
 use tui::smelt_edit::layout::{Border, Constraint};
-use tui::smelt_edit::{Align, Anchor, Corner, Gutters};
-use tui::smelt_edit::{LayoutTree, Overlay, SplitConfig};
+use tui::smelt_edit::{Align, Anchor, Corner};
+use tui::smelt_edit::{LayoutTree, Overlay, WindowConfig};
 
-fn pane() -> SplitConfig {
-    SplitConfig {
-        gutters: Gutters::default(),
-    }
+fn pane() -> WindowConfig {
+    WindowConfig::default()
 }
 
 fn backdrop(ctx: &mut crate::storybook::StoryCtx, w: u16, h: u16) {

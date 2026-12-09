@@ -17,5 +17,7 @@ Search controls for the active UI session.
 fun(): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Clear the active search session and remove search highlights from its target window.
 

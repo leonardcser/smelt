@@ -286,17 +286,6 @@ impl PromptState {
         self.from_paste
     }
 
-    pub(crate) fn set_vim_enabled(&mut self, win: &mut crate::smelt_edit::Window, enabled: bool) {
-        win.set_vim_enabled(enabled);
-        // Prompt is the only writable vim surface - land in Insert when vim
-        // turns on so typing works immediately. The global `VimMode` default
-        // is Normal (right for transcript / read-only overlays); the prompt
-        // overrides here.
-        if enabled {
-            win.set_vim_mode(VimMode::Insert);
-        }
-    }
-
     /// Set this prompt window's vim mode and reset the in-flight key sequence.
     pub(crate) fn set_vim_mode(&mut self, win: &mut crate::smelt_edit::Window, new: VimMode) {
         if win.vim_enabled() {
@@ -1329,7 +1318,7 @@ mod tests {
     /// Pair a `PromptState` with its own `Buffer` and `Window` for test
     /// convenience. Mirrors the runtime layout where the buffer lives in
     /// `ui.bufs` and the window in `ui.wins`. Derefs to `PromptState` so tests
-    /// can call `harness.set_vim_enabled(...)` while still passing
+    /// can call `harness.set_vim_mode(...)` while still passing
     /// `&mut harness.buf` / `&mut harness.win` to methods that need them.
     pub(super) struct Harness {
         pub(super) state: PromptState,
@@ -1364,9 +1353,7 @@ mod tests {
             let win = crate::smelt_edit::Window::new(
                 crate::app::PROMPT_WIN,
                 crate::app::PROMPT_EDIT_BUF,
-                crate::smelt_edit::SplitConfig {
-                    gutters: crate::smelt_edit::Gutters::default(),
-                },
+                crate::smelt_edit::WindowConfig::default(),
             );
             Self { state, buf, win }
         }
@@ -1813,7 +1800,7 @@ mod tests {
             .buf
             .text_mut()
             .install(source, vec![keep.clone(), send.clone()]);
-        input.state.set_vim_enabled(&mut input.win, true);
+        input.win.configure(|c| c.vim_enabled = true);
         input.win.begin_visual(VimMode::Visual, start);
         input.win.set_cpos(end);
 
@@ -2103,7 +2090,7 @@ mod tests {
 
         let mut input = Harness::new();
         let mut clipboard = crate::smelt_edit::Clipboard::null();
-        input.state.set_vim_enabled(&mut input.win, true);
+        input.win.configure(|c| c.vim_enabled = true);
         input
             .state
             .set_vim_mode(&mut input.win, crate::smelt_edit::VimMode::Insert);
@@ -2173,7 +2160,7 @@ mod tests {
         let mut input = Harness::new();
         let mut clipboard =
             crate::smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("X".into()))));
-        input.state.set_vim_enabled(&mut input.win, true);
+        input.win.configure(|c| c.vim_enabled = true);
         input.buf.set_source("abc".to_string());
         input.win.set_cpos(1);
         input
@@ -2201,7 +2188,7 @@ mod tests {
         let mut input = Harness::new();
         let mut clipboard =
             crate::smelt_edit::Clipboard::new(Box::new(ReadClipboard(Some("TWO".into()))));
-        input.state.set_vim_enabled(&mut input.win, true);
+        input.win.configure(|c| c.vim_enabled = true);
         input.buf.set_source("one\ntwo\nthree".to_string());
         input.win.set_cpos(4);
         input

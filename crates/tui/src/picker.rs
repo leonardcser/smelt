@@ -13,8 +13,8 @@ use crate::app::TuiApp;
 use crate::smelt_edit::Anchor;
 use crate::smelt_edit::BufCreateOpts;
 use crate::smelt_edit::{
-    BufId, Constraint, Corner, Gutters, LayoutTree, Overlay, OverlayId, RowIndex, SplitConfig,
-    WinId,
+    BufId, Constraint, Corner, Gutters, LayoutTree, Overlay, OverlayId, RowIndex, WinId,
+    WindowConfig,
 };
 use smelt_core::style::Style;
 use smelt_transcript::content::builder::render_into;
@@ -92,6 +92,13 @@ const INDENT: usize = 1;
 const DESC_GAP: usize = 2;
 const PICKER_OVERSCAN_ROWS: RowIndex = 32;
 
+/// How an opened picker behaves, and who owns it.
+pub(crate) struct PickerOptions {
+    pub(crate) focusable: bool,
+    pub(crate) blocks_agent: bool,
+    pub(crate) owned_by: crate::smelt_edit::Owner,
+}
+
 /// Open a picker overlay. `selected` is a logical 0-based index into `items`.
 /// Returns the leaf `WinId` for subsequent `set_items` / `set_selected` calls.
 pub(crate) fn open(
@@ -99,9 +106,13 @@ pub(crate) fn open(
     items: Vec<PickerItem>,
     selected: usize,
     placement: PickerPlacement,
-    focusable: bool,
-    blocks_agent: bool,
+    options: PickerOptions,
 ) -> Option<WinId> {
+    let PickerOptions {
+        focusable,
+        blocks_agent,
+        owned_by,
+    } = options;
     let reversed = matches!(
         placement,
         PickerPlacement::PromptDocked { .. } | PickerPlacement::CmdlineDocked { .. }
@@ -111,15 +122,16 @@ pub(crate) fn open(
 
     let buf = app.ui.buf_create(BufCreateOpts::default());
 
-    let leaf = app.ui.win_open_split(
-        buf,
-        SplitConfig {
-            gutters: Gutters {
-                scrollbar: false,
-                ..Gutters::default()
-            },
+    let mut config = WindowConfig {
+        gutters: Gutters {
+            scrollbar: false,
+            ..Gutters::default()
         },
-    )?;
+        surface: crate::smelt_edit::WindowSurface::list(focusable),
+        ..Default::default()
+    };
+    config.set_list_selection_highlight(true);
+    let leaf = app.ui.win_open_split_owned(buf, config, owned_by)?;
     let height = picker_height(total, placement, &app.ui);
     let overlay = Overlay::new(
         layout_for(leaf, height),
@@ -128,6 +140,7 @@ pub(crate) fn open(
     .with_width(overlay_width(placement))
     .with_anchor_width(matches!(placement, PickerPlacement::PromptDocked { .. }))
     .with_z(overlay_z(placement))
+    .with_owner(owned_by)
     .blocks_agent(blocks_agent);
     let overlay_id = app.ui.overlay_open(overlay);
 
@@ -145,10 +158,6 @@ pub(crate) fn open(
     );
 
     sync_selected(app, leaf, selected);
-    if let Some(w) = app.ui.win_mut(leaf) {
-        w.set_list_selection_highlight(true);
-        w.set_surface(crate::smelt_edit::WindowSurface::list(focusable));
-    }
     if focusable {
         app.ui.set_focus(leaf);
     }
@@ -586,20 +595,19 @@ mod tests {
         assert!(ui.win_open_split_at(
             crate::app::TRANSCRIPT_WIN,
             tbuf,
-            crate::smelt_edit::SplitConfig {
-                gutters: crate::smelt_edit::Gutters::default(),
-            },
+            crate::smelt_edit::WindowConfig::default(),
         ));
         let pbuf = ui.buf_create(crate::smelt_edit::BufCreateOpts::default());
         assert!(ui.win_open_split_at(
             crate::app::PROMPT_WIN,
             pbuf,
-            crate::smelt_edit::SplitConfig {
+            crate::smelt_edit::WindowConfig {
                 gutters: crate::smelt_edit::Gutters {
                     pad_left: 1,
                     pad_right: 1,
                     ..Default::default()
                 },
+                ..Default::default()
             },
         ));
         ui.set_layout(crate::content::layout::seed_layout_tree(1));

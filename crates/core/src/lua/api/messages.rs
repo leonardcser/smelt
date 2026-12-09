@@ -23,7 +23,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         move |lua, ()| -> LuaResult<mlua::Table> {
             let messages = s
-                .messages
+                .session.messages
                 .lock()
                 .map_err(|e| LuaError::RuntimeError(format!("messages lock: {e}")))?;
             let out = lua.create_table()?;
@@ -47,7 +47,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "count",
             "Return the total number of messages currently in the log.",
             &[],
-            move |_, ()| Ok(s.messages.lock().map(|m| m.count()).unwrap_or(0)),
+            move |_, ()| Ok(s.session.messages.lock().map(|m| m.count()).unwrap_or(0)),
         )?;
     }
 
@@ -56,7 +56,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "unread_count",
         "Return the number of unread error messages in the log.",
         &[],
-        move |_, ()| Ok(s.messages.lock().map(|m| m.unread_errors()).unwrap_or(0)),
+        move |_, ()| {
+            Ok(s.session
+                .messages
+                .lock()
+                .map(|m| m.unread_errors())
+                .unwrap_or(0))
+        },
     )?;
 
     let s = shared.clone();
@@ -65,7 +71,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Mark every message in the log as read so `unread_count` returns `0` until new errors arrive.",
         &[],
         move |_, ()| -> LuaResult<()> {
-            if let Ok(mut m) = s.messages.lock() {
+            if let Ok(mut m) = s.session.messages.lock() {
                 m.mark_read();
             }
             Ok(())
@@ -78,7 +84,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Drop every message from the log.",
         &[],
         move |_, ()| -> LuaResult<()> {
-            if let Ok(mut m) = s.messages.lock() {
+            if let Ok(mut m) = s.session.messages.lock() {
                 m.clear();
             }
             Ok(())
@@ -96,7 +102,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 "warn" | "warning" => MessageKind::Warning,
                 _ => MessageKind::Info,
             };
-            if let Ok(mut m) = s.messages.lock() {
+            if let Ok(mut m) = s.session.messages.lock() {
                 m.append(kind, source, msg);
             }
             Ok(())

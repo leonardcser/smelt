@@ -9,10 +9,12 @@
 local messages = {}
 
 --- Append a new message of `kind` (`"error"`, `"warn"`/`"warning"`, anything else falls back to `"info"`) attributed to `source` with body `msg`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(kind: string, source: string, msg: string): nil
 messages.append = nil
 
 --- Drop every message from the log.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 messages.clear = nil
 
@@ -25,6 +27,7 @@ messages.count = nil
 messages.list = nil
 
 --- Mark every message in the log as read so `unread_count` returns `0` until new errors arrive.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 messages.mark_read = nil
 

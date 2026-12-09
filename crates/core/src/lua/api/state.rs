@@ -1,7 +1,7 @@
-//! `smelt.state` - JSON-backed per-plugin persistence. The ephemeral
-//! `smelt.state.get(name)` lookup (per-reload table) lives in bundled lua;
-//! this module supplies the file I/O primitives that
-//! `smelt.state.persistent(name)` builds on.
+//! `smelt.state` - per-plugin state. `smelt.state.get(name)` lives in
+//! bundled Lua, and the host carries its tables across reloads
+//! ([`crate::lua::carried_state`]); this module supplies the file I/O
+//! primitives that `smelt.state.persistent(name)` builds on.
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -14,7 +14,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, state_root: &Path) -> Lua
         lua,
         smelt,
         "state",
-        "Per-plugin state. `smelt.state.get(name)` returns an ephemeral table that survives `/reload` only; `smelt.state.persistent(name)` returns a JSON-backed wrapper that survives restarts too.",
+        "Per-plugin state. `smelt.state.get(name)` returns a table of plain data that survives `/reload` but not restart; `smelt.state.persistent(name)` returns a JSON-backed wrapper that survives restarts too.",
         Tier::Host,
     )?;
     let plugin_state_dir = state_root.join("plugins");

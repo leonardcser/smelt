@@ -644,12 +644,11 @@ impl TuiApp {
             self.core.set_system_clipboard_enabled(system_clipboard);
         }
         if vim_changed {
-            let prompt_win = self
-                .ui
-                .win_mut(crate::app::PROMPT_WIN)
-                .expect("prompt window");
-            self.prompt.set_vim_enabled(prompt_win, vim);
-            self.transcript_win_mut().set_vim_enabled(vim);
+            for win in [crate::app::PROMPT_WIN, crate::app::TRANSCRIPT_WIN] {
+                if let Some(win) = self.ui.win_mut(win) {
+                    win.configure(|config| config.vim_enabled = vim);
+                }
+            }
         }
         if prediction_disabled {
             self.invalidate_prompt_prediction();

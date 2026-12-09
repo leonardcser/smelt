@@ -226,8 +226,7 @@ pub struct LuaAskSpec {
     pub response_format: Option<LuaAskResponseFormat>,
     /// Reasoning effort for the request. Provider-defined labels are accepted. When omitted, starts at `"off"` and reconciles to the selected model's advertised levels.
     pub reasoning_effort: Option<String>,
-    /// Lifecycle guard returned by `smelt.lifecycle.guard(...)`. When provided,
-    /// the Lua bootstrap suppresses all ask callbacks after the guard expires.
+    /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
     pub guard: Option<mlua::Table>,
     /// Surface provider retry events on the main work indicator. Intended
     /// for foreground auxiliary work such as compaction.
@@ -265,8 +264,7 @@ pub struct LuaInheritedAskSpec {
     pub response_format: Option<LuaAskResponseFormat>,
     /// Reasoning effort override for the request. Provider-defined labels are accepted. When omitted, inherits the current session's effort and reconciles it to the selected model's advertised levels.
     pub reasoning_effort: Option<String>,
-    /// Lifecycle guard returned by `smelt.lifecycle.guard(...)`. When provided,
-    /// the Lua bootstrap suppresses all ask callbacks after the guard expires.
+    /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
     pub guard: Option<mlua::Table>,
     /// Surface provider retry events on the main work indicator. Intended
     /// for foreground auxiliary work such as compaction.
@@ -304,7 +302,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let host = LuaMod::extend_supported(lua, m.tbl.clone(), "smelt.engine", Tier::Host);
     m.live_only_fn(
         "cancel",
-        "Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their lifecycle guard expires.",
+        "Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.",
         &[],
         |_, ()| -> LuaResult<()> {
             crate::lua::with_agent_host(|host| host.cancel_engine_work());

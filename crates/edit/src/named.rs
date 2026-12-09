@@ -90,11 +90,6 @@ impl<V: Eq + Hash + Copy> NamedSlots<V> {
         self.forward.keys().map(|s| s.as_str())
     }
 
-    /// Borrow the bound ids as a set for membership tests.
-    pub fn ids_set(&self) -> std::collections::HashSet<V> {
-        self.reverse.keys().copied().collect()
-    }
-
     pub fn bindings(&self) -> Vec<(String, V)> {
         self.forward
             .iter()

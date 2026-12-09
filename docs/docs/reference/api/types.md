@@ -11,6 +11,17 @@ Records and string-literal unions referenced from the namespace pages. Generated
 
 ## Classes
 
+### `smelt.Guard`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Cancellation and supersession guard returned by `smelt.guard`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `alive` | `fun(self:smelt.Guard):boolean` | yes | Return true while every scope still has the epoch it had when the guard was made, and no newer guard took its `latest` key. |
+| `latest` | `fun(self:smelt.Guard,key:string):smelt.Guard` | yes | Make this guard the newest request for `key`; older guards with the same key die. Returns the guard. |
+
 ### `smelt.Plugin`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
@@ -20,7 +31,7 @@ Handle returned by `smelt.plugin` for a named plugin scope.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | `string` | yes | Stable scope name. |
-| `state` | `table` | yes | Ephemeral JSON-shaped state that survives `/reload` but not restart. |
+| `state` | `table` | yes | Plain-data state that survives `/reload` but not restart. |
 
 ### `smelt.Reg`
 
@@ -237,7 +248,7 @@ Options accepted by `buf:mark(ns, row, col, opts)`. Mirrors a useful subset of `
 
 **Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 
-Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers are reaped.
+Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -560,7 +571,7 @@ Spec for `smelt.engine.ask`.
 | `model` | `string` |  | Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model. |
 | `response_format` | [smelt.engine.AskResponseFormat](types.md#smeltengineaskresponseformat) |  | JSON-schema response constraint. |
 | `reasoning_effort` | `string` |  | Reasoning effort for the request. Provider-defined labels are accepted. When omitted, starts at `"off"` and reconciles to the selected model's advertised levels. |
-| `guard` | `table` |  | Lifecycle guard returned by `smelt.lifecycle.guard(...)`. When provided, the Lua bootstrap suppresses all ask callbacks after the guard expires. |
+| `guard` | `table` |  | Guard from `smelt.guard(...)`. No callback fires once it is dead. |
 | `visible_retries` | `boolean` |  | Surface provider retry events on the main work indicator. Intended for foreground auxiliary work such as compaction. |
 | `on_delta` | `fun(value: string)` |  | Fires for each streamed assistant text delta when provided. The final `on_response` still fires once with the full assistant message. |
 | `on_draft_rejected` | `fun()` |  | Discard the current streamed draft before a retry or terminal failure. Does not fire on cancellation, which preserves partial output. |
@@ -611,7 +622,7 @@ Spec for `smelt.engine.ask_inherited`.
 | `model` | `string` |  | Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model. |
 | `response_format` | [smelt.engine.AskResponseFormat](types.md#smeltengineaskresponseformat) |  | JSON-schema response constraint. |
 | `reasoning_effort` | `string` |  | Reasoning effort override for the request. Provider-defined labels are accepted. When omitted, inherits the current session's effort and reconciles it to the selected model's advertised levels. |
-| `guard` | `table` |  | Lifecycle guard returned by `smelt.lifecycle.guard(...)`. When provided, the Lua bootstrap suppresses all ask callbacks after the guard expires. |
+| `guard` | `table` |  | Guard from `smelt.guard(...)`. No callback fires once it is dead. |
 | `visible_retries` | `boolean` |  | Surface provider retry events on the main work indicator. Intended for foreground auxiliary work such as compaction. |
 | `on_delta` | `fun(value: string)` |  | Fires for each streamed assistant text delta when provided. The final `on_response` still fires once with the full assistant message. |
 | `on_draft_rejected` | `fun()` |  | Discard the current streamed draft before a retry or terminal failure. Does not fire on cancellation, which preserves partial output. |
@@ -756,19 +767,6 @@ Opaque block-layout node returned by `smelt.layout.*` constructors and accepted 
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-
-### `smelt.lifecycle.Guard`
-
-**Classification:** `Supported` - Primary alpha facade for user config and plugins.
-
-Cancellation and supersession guard returned by `smelt.lifecycle.guard`.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `alive` | `fun(self:smelt.lifecycle.Guard):boolean` | yes | Return true while every captured epoch still matches and the guard was not cancelled or superseded. |
-| `cancel` | `fun(self:smelt.lifecycle.Guard)` | yes | Mark the guard stale immediately. |
-| `latest` | `fun(self:smelt.lifecycle.Guard,key:string):smelt.lifecycle.Guard` | yes | Mark this guard as the latest request for `key`; older guards with the same key become stale. |
-| `wrap` | `fun(self:smelt.lifecycle.Guard,fn:function):function` | yes | Return a wrapper that calls `fn` only while the guard is alive. |
 
 ### `smelt.list.List`
 
@@ -1425,6 +1423,29 @@ Color that depends on the terminal background.
 | `light` | `integer \| string \| false \| number[] \| smelt.theme.ColorBranch` |  | Color on a light background. |
 | `dark` | `integer \| string \| false \| number[] \| smelt.theme.ColorBranch` |  | Color on a dark background. |
 
+### `smelt.theme.Current`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+The theme that shows.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` |  | The `name` of the colorscheme it came from. Bundled colorschemes use their `module` slug from `smelt.theme.list`. |
+| `light` | `boolean` | yes | Whether it is a light theme. Plugins flip glyphs or contrast on it. |
+| `syntax` | `string` |  | The bundled syntax theme that highlights code, if the colorscheme set one. |
+
+### `smelt.theme.Session`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Session appearance overrides. They last for the session and show over the theme every Lua generation declares.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `theme` | `string` |  | Bundled colorscheme, by module slug or display name as `smelt.theme.apply` takes it, that replaces the config's whole theme. |
+| `tint` | `integer \| string \| false \| number[]` |  | Color of the slug pill, prompt bars and statusline separator, over whichever theme shows. `nil` or `false` leaves them as the theme colors them. |
+
 ### `smelt.theme.StyleDecl`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
@@ -2028,12 +2049,12 @@ Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same windo
 | `scope` | `fun(name: string, actions: table?): nil` | yes | Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope. |
 | `key` | `fun(chord: string, func: fun(value: table)): smelt.Reg` | yes | Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords. |
 | `on` | `fun(event: smelt.win.Event, func: fun(value: table)): smelt.Reg` | yes | Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription. |
-| `placeholder` | `fun(text: string, opts: table?): smelt.win.Win` | yes | Set the window's placeholder - a dim suggestion rendered when the buffer is empty. Replaces any prior placeholder. `text` must be a single line (no `\n`); split before calling. `opts.accept_keys` (array of chord strings, default `{}`) accept the placeholder into the buffer and fire `placeholder_accepted`. `opts.dismiss_keys` (default `{ "esc", "c-c" }`) clear the placeholder and fire `placeholder_dismissed`. Typing does not destroy the placeholder; the stored text survives so an undo back to an empty buffer makes it visible again. The prompt renders placeholders as wrapped ghost text; other windows render a single virtual-text row. Returns the handle for chaining. |
+| `placeholder` | `fun(text: string, opts: table?): smelt.win.Win` | yes | Set the window's placeholder - a dim suggestion rendered when the buffer is empty. Replaces any prior placeholder. `text` must be a single line (no `\n`); split before calling. `opts.accept_keys` (array of chord strings, default `{}`) accept the placeholder into the buffer and fire `placeholder_accepted`. `opts.dismiss_keys` (default `{ "esc", "c-c" }`) clear the placeholder and fire `placeholder_dismissed`. Typing does not destroy the placeholder; the stored text survives so an undo back to an empty buffer makes it visible again. The prompt renders placeholders as wrapped ghost text; other windows render a single virtual-text row. The placeholder lasts for the Lua generation that set it. Returns the handle for chaining. |
 | `clear_placeholder` | `fun(): nil` | yes | Clear the window's placeholder text and opts. Idempotent. |
 | `placeholder_text` | `fun(): string?` | yes | Return the current placeholder text, or `nil` if none is set. |
-| `configure` | `fun(opts: table): smelt.win.Win` | yes | Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options. |
-| `row_highlights` | `fun(specs: table?): smelt.win.Win` | yes | Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables. Pass nil or `{}` to clear. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. |
-| `link_scroll` | `fun(others: smelt.win.Win): smelt.win.Win` | yes | Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it. Returns the handle for chaining. |
+| `configure` | `fun(opts: table): smelt.win.Win` | yes | Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options. |
+| `row_highlights` | `fun(specs: table?): smelt.win.Win` | yes | Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables. Pass nil or `{}` to clear. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them. |
+| `link_scroll` | `fun(others: smelt.win.Win): smelt.win.Win` | yes | Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining. |
 | `scroll` | `fun(arg: any): any` | yes | Read or write the window's scroll state. No arg returns `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }` (`total` is the buffer's line count; `viewport` is the leaf's height; `max` is the largest valid `top`; `needs_tail_repin` means content overflows and the viewport is not already at bottom). An integer sets `scroll_top`, keeping the cursor on the same screen row, and clears the pin-to-tail flag. The literal string `"tail"` jumps the viewport to the buffer's tail while keeping the cursor on the same screen row, then enables tail-follow. |
 | `set_renderer` | `fun(renderer: fun(value: smelt.win.Win)?): smelt.win.Win` | yes | Register a retained renderer for this window, or clear it with nil. While mounted, it runs before paint after registration, `invalidate`, or a change in resolved content width or window height. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it. |
 | `invalidate` | `fun(): smelt.win.Win` | yes | Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining. |
@@ -2063,7 +2084,7 @@ Variants: `"boolean"` \| `"string"` \| `"integer"`
 
 Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 
-Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_submit"` \| `"session_ended"` \| `"session_started"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"`.
+Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
 
 ### `smelt.input.Event`
 

@@ -91,7 +91,14 @@ fn open_fixture(app: &mut TestApp, lines: usize) {
     assert!(
         frame.contains("first.rs"),
         "{frame}\nLua messages: {:?}",
-        app.tui.lua.core_shared().messages.lock().unwrap().entries()
+        app.tui
+            .lua
+            .core_shared()
+            .session
+            .messages
+            .lock()
+            .unwrap()
+            .entries()
     );
     assert_eq!(
         app.ui_probe()
@@ -2454,10 +2461,11 @@ fn diff_source_rows_have_syntax_foregrounds_over_diff_backgrounds() {
 
     app.run_lua_result(
         r#"
-        local groups = smelt.theme.snapshot()
-        groups.SmeltDiffAddBg = { bg = { 10, 60, 30 } }
-        groups.SmeltDiffDeleteBg = { bg = { 70, 30, 20 } }
-        smelt.theme.apply({ syntax = 'Catppuccin Mocha', groups = groups })
+        local spec = smelt.theme.spec('default')
+        spec.syntax = 'Catppuccin Mocha'
+        spec.groups.SmeltDiffAddBg = { bg = { 10, 60, 30 } }
+        spec.groups.SmeltDiffDeleteBg = { bg = { 70, 30, 20 } }
+        smelt.theme.apply(spec)
     "#,
     )
     .unwrap();
@@ -2569,12 +2577,13 @@ fn diff_full_width_backgrounds_markers_and_inline_changes_survive_pan_and_theme(
         } else if pass == 1 {
             app.run_lua_result(
                 r#"
-                local groups = smelt.theme.snapshot()
-                groups.SmeltDiffAddBg = {bg = {10, 60, 30}}
-                groups.SmeltDiffDeleteBg = {bg = {70, 30, 20}}
-                groups.SmeltDiffAddInlineBg = {bg = {30, 110, 50}}
-                groups.SmeltDiffDeleteInlineBg = {bg = {120, 50, 40}}
-                smelt.theme.apply({syntax = 'Catppuccin Mocha', groups = groups})
+                local spec = smelt.theme.spec('default')
+                spec.syntax = 'Catppuccin Mocha'
+                spec.groups.SmeltDiffAddBg = {bg = {10, 60, 30}}
+                spec.groups.SmeltDiffDeleteBg = {bg = {70, 30, 20}}
+                spec.groups.SmeltDiffAddInlineBg = {bg = {30, 110, 50}}
+                spec.groups.SmeltDiffDeleteInlineBg = {bg = {120, 50, 40}}
+                smelt.theme.apply(spec)
             "#,
             )
             .unwrap();
@@ -3272,7 +3281,7 @@ fn native_documents_do_not_overwrite_a_shared_backing_buffer() {
         app.tui.ui.buf_destroy(scratch[0]).is_none(),
         "destroyed a live native projection"
     );
-    let config = app.ui_probe().win(left).unwrap().config.clone();
+    let config = app.ui_probe().win(left).unwrap().config().clone();
     assert!(
         app.tui.ui.win_open_split(scratch[0], config).is_none(),
         "shared native projection storage"
@@ -3291,7 +3300,7 @@ fn native_documents_do_not_overwrite_a_shared_backing_buffer() {
             "detached projection leaked"
         );
     }
-    assert!(app.ui_probe().win(left).unwrap().wrap);
+    assert!(app.ui_probe().win(left).unwrap().wrap());
     assert!(!app
         .ui_probe()
         .win(left)

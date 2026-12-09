@@ -13,6 +13,7 @@ local fs = {}
 fs.complete_path = nil
 
 --- Copy file `from` to `to`. Returns `(bytes_copied, nil)` on success or `(nil, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(from: string, to: string): integer?, string?
 fs.copy = nil
 
@@ -40,10 +41,12 @@ fs.is_dir = nil
 fs.is_file = nil
 
 --- Create directory `p` (parents must exist). Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string): boolean, string?
 fs.mkdir = nil
 
 --- Create directory `p` along with any missing parent directories. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string): boolean, string?
 fs.mkdir_all = nil
 
@@ -75,18 +78,22 @@ fs.read_dir = nil
 fs.read_limited = nil
 
 --- Delete the empty directory at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string): boolean, string?
 fs.remove_dir = nil
 
 --- Recursively delete the directory tree rooted at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string): boolean, string?
 fs.remove_dir_all = nil
 
 --- Delete the file at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string): boolean, string?
 fs.remove_file = nil
 
 --- Rename or move `from` to `to`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(from: string, to: string): boolean, string?
 fs.rename = nil
 
@@ -104,6 +111,7 @@ fs.size = nil
 fs.watch = nil
 
 --- Write `contents` to file `p`, creating it if necessary. Returns `(true, nil)` on success or `(false, err_string)` on failure.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string, contents: string): boolean, string?
 fs.write = nil
 

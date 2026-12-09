@@ -618,7 +618,7 @@ pub(super) fn register(
     )?;
     m.advanced_live_only_fn(
         "checkpoint",
-        "Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.work.guard()` is provided, the checkpoint is installed only if that lifecycle is still current; late callbacks after cancel or turn replacement return `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
+        "Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
         &["spec"],
         |_, spec: mlua::Table| -> LuaResult<Option<bool>> {
             let kind = spec
@@ -627,22 +627,13 @@ pub(super) fn register(
             let summary = spec.get::<String>("summary")?;
             let first_live_message_index = spec.get::<usize>("first_live_message_index")?;
             let tokens_before = spec.get::<Option<u32>>("tokens_before")?;
-            let guard = spec
-                .get::<Option<mlua::Table>>("guard")?
-                .map(|guard| {
-                    (
-                        guard.get::<Option<u64>>("turn_id").ok().flatten(),
-                        guard.get::<u64>("cancel_generation").ok(),
-                    )
-                });
+            if let Some(guard) = spec.get::<Option<mlua::Table>>("guard")? {
+                if !guard.call_method::<bool>("alive", ())? {
+                    return Ok(None);
+                }
+            }
             let installed = crate::lua::with_session_host(|host| {
-                host.install_context_checkpoint(
-                    kind,
-                    summary,
-                    first_live_message_index,
-                    tokens_before,
-                    guard,
-                )
+                host.install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
             });
             Ok(installed.then_some(true))
         },

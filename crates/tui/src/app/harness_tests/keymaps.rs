@@ -340,3 +340,34 @@ fn overlay_scope_esc_wins_over_a_vim_insert_prompt() {
         "the binding handled Esc"
     );
 }
+
+#[test]
+fn focused_decoration_window_keeps_keys_across_frames() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        _G.hits = 0
+        probe = smelt.win.new(smelt.buf.new(), { name = "probe.win" })
+        probe:key("x", function() _G.hits = _G.hits + 1 end)
+        smelt.transcript.win:decorate({ layout = smelt.ui.layout.leaf(probe) })
+        "#,
+    )
+    .unwrap();
+    app.settle_frame();
+    app.run_lua_result("probe:focus()").unwrap();
+    app.settle_frame();
+    app.type_char('x');
+    assert_eq!(count(&mut app, "hits"), 1);
+    assert_eq!(app.state().prompt_text, "");
+
+    app.press_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
+    app.type_char('w');
+    app.settle_frame();
+    app.type_char('x');
+    assert_eq!(
+        count(&mut app, "hits"),
+        1,
+        "Ctrl-W should hand focus back to the prompt"
+    );
+    assert_eq!(app.state().prompt_text, "x");
+}

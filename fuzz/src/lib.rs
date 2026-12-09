@@ -176,7 +176,7 @@ fn synth_history(count: usize) -> Vec<protocol::HistoryItem> {
 /// Should `run_scenario` render a frame after applying this op? `true`
 /// covers anything that changes what would be on screen: input edits,
 /// engine stream updates, resize, mouse drag, overlay/dialog motion,
-/// reload (re-fires `on_ready`, may open splashes). `false` for ops
+/// reload (re-fires `ready`, may open splashes). `false` for ops
 /// that only nudge clock or queue-meta state (`Tick`, `EngineReady`,
 /// `EngineTokenUsage`) - rendering after those is pure cost. Lifting
 /// every `content/*` parser out of 0% coverage is exactly what this

@@ -69,14 +69,33 @@ conventions with it.
 Because this is code that runs on your machine, smelt only loads `.smelt/` after
 you trust it. Review the files, then run `/trust` from the project. Editing
 `.smelt/early.lua`, `init.lua`, `plugins/*.lua`, `commands/*.md` or `runtime/**/*.lua`
-invalidates the trust until you run `/trust` again. From Lua, use
+invalidates the trust until you run `/trust` again. A reload while the project
+is not trusted skips all of `.smelt/`: its commands and keymaps go away and its
+settings revert. Run `/trust` first, then reload. From Lua, use
 `smelt.trust.status()` and `smelt.trust.mark()`.
 
 ## Reloading
 
 Saved Lua config reloads automatically. To reload by hand, run `/reload` or
-press `F5`. A reload is all or nothing: if a file fails, the old config stays
-active and the error shows in `/messages`.
+press `F5`. If a turn is running, the reload waits until the agent is idle.
+When the agent is idle, an open dialog closes first. Several requests make one
+reload.
+
+A reload runs the bundled runtime, your config and a trusted project's config
+again, in a fresh Lua state. Each reload starts from the defaults, so a keymap,
+setting or theme line you delete goes back to its default.
+
+A reload is all or nothing: if a file fails, the old config stays active and
+the error stays on screen until a reload succeeds. It also shows in
+`/messages`.
+
+If your config fails at launch, smelt runs only the bundled runtime, without
+your `early.lua` or the providers your config declares, and shows the error
+until a reload succeeds. Fix the file, then save it or run `/reload`. The
+config's handlers for the launch `ready` event and `smelt.cli.on_command`
+handlers never run in that session, even after the fix. If your config loads but cannot satisfy a
+command-line option, such as `--model` naming a model it does not declare,
+smelt drops the command-line options for the session and shows why.
 
 Automatic reloads cover only Lua. `/reload` also re-reads `AGENTS.md`, skills,
 MCP server declarations and `--system-prompt` files. To stop the file watcher,

@@ -9,14 +9,17 @@
 local engine = {}
 
 --- Run an out-of-band LLM request without touching the main turn. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` explicitly selects a known or provider-defined effort supported by that model. Omitted effort starts at `"off"` and reconciles to the selected model's advertised levels. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(spec: smelt.engine.AskSpec): integer
 engine.ask = nil
 
 --- Run an auxiliary LLM request that inherits the current session's assembled system prompt, active tool list, and reasoning effort. When `spec.messages` is omitted or empty, the live model-visible history is inherited exactly; otherwise the supplied full `protocol::Message` rows override the inherited history while preserving the same prompt structure. Explicit reasoning effort must be supported by the selected model; omitted effort inherits the session's effort and reconciles it to the selected model's advertised levels. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(spec: smelt.engine.InheritedAskSpec): integer
 engine.ask_inherited = nil
 
---- Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their lifecycle guard expires.
+--- Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@see smelt.engine.ask
 ---@type fun(): nil
 engine.cancel = nil
@@ -40,23 +43,28 @@ engine.on_context_limit = nil
 engine.on_prepare_request = nil
 
 --- Queue a transactional Lua reload for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings, and generation-owned UI resources only after loading and runtime resolution succeed. Includes prompt inputs such as AGENTS.md, skills, and `--system-prompt`. While the agent is working, the reload waits until idle without dismissing open modals. When idle, an open modal is dismissed before the request is queued.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 engine.reload = nil
 
 --- Schedule a full config reload for the next safe idle point, including prompt inputs such as AGENTS.md, skills, and `--system-prompt`. Returns `true` when this call queued a new reload and `false` when one was already pending.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 engine.reload_when_idle = nil
 
 --- Resume the interrupted conversation with its command-scoped overrides, without adding a user message or advancing the turn queue. Returns false if the token is stale, the session is not paused, or execution is blocked by busy work or a modal. The token must come from continuation_state; callers choose the retry timing.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(token: integer): boolean
 engine.resume_paused = nil
 
 --- Start an agent turn from a Lua-defined custom command (`/name`). `display` overrides the transcript label while `name` remains the command id. Queues behind the active turn if the agent is already running. See `smelt.engine.CommandOverrides` for the override shape.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@see smelt.engine.CommandOverrides
 ---@type fun(name: string, body: string, overrides: smelt.engine.CommandOverrides?, display: string?): nil
 engine.submit_command = nil
 
 --- Start an idle custom-command continuation without using the prompt queue. Returns `false` instead of queuing when a turn, compaction, or busy token is active or when `continuation_token` does not match the most recent completed turn. When it starts, the work elapsed timer carries forward from that completed turn.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(name: string, body: string, overrides: smelt.engine.CommandOverrides?, display: string?, continuation_token: integer?): boolean
 engine.submit_command_continuation = nil
 

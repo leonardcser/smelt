@@ -120,7 +120,7 @@ pub enum LuaOp {
     Remove { kind: u8, idx: u8 },
 
     /// `/reload` pipeline. Wipes registries, re-runs `init.lua`,
-    /// re-fires `on_ready` with `ctx.kind = "reload"`. Asserts named
+    /// re-fires `ready` with `kind = "reload"`. Asserts named
     /// resources keep stable ids and anonymous ones are reaped.
     Reload,
 

@@ -22,7 +22,6 @@ if type(state.next_id) ~= "number" then state.next_id = 0 end
 local observed_context_sessions = {}
 local auto_continue = require("smelt.auto_continue")
 local setup_done = false
-local subscriptions = {}
 
 local function trim(s)
   return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -649,7 +648,7 @@ function M.setup()
   register_headerline()
   sync_context_note()
 
-  subscriptions[#subscriptions + 1] = smelt.signal.subscribe("session_epoch", function()
+  smelt.signal.subscribe("session_epoch", function()
     sync_context_note()
     publish_goal()
   end)

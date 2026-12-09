@@ -9,7 +9,7 @@
 //! `mlua::Value` at drain time.
 
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use protocol::{TokenUsage, TurnMeta};
@@ -17,8 +17,10 @@ use protocol::{TokenUsage, TurnMeta};
 use crate::lua::LuaHandle;
 
 /// Value for Lua-originated signals. Stored as a stable `mlua::RegistryKey` so it survives GC.
+/// The key belongs to the VM of Lua `generation`, and no other VM can read it.
 pub(crate) struct LuaSignalValue {
     pub(crate) key: mlua::RegistryKey,
+    pub(crate) generation: u64,
 }
 
 /// Converter from a stored signal value (`&dyn Any`) to a Lua value, keyed by `TypeId`.
@@ -60,7 +62,8 @@ struct Slot {
     value: Rc<dyn Any>,
     subscribers: Vec<Subscriber>,
     persistent: bool,
-    lua_generations: HashSet<u64>,
+    /// Initial value each declaring Lua generation passed, keyed by generation.
+    lua_initials: HashMap<u64, Rc<dyn Any>>,
 }
 
 /// One queued callback inside a `PendingFire`. `is_glob` selects the call shape:
@@ -138,20 +141,35 @@ impl Signals {
         self.project_to_lua(&*slot.value, lua)
     }
 
-    /// Project the state signal at `name` to a Lua value in one lookup. Returns `Nil` when
-    /// undeclared, or the actual kind when `name` is not a state signal.
+    /// Project the state signal at `name` to a Lua value for the VM of Lua `generation`.
+    /// Returns `Nil` when undeclared, or the actual kind when `name` is not a state signal.
+    /// A value another generation's VM holds reads as the initial value `generation`
+    /// declared: a candidate sees its own declaration until it commits.
     pub(crate) fn get_state_lua(
         &self,
         name: &str,
         lua: &mlua::Lua,
+        generation: u64,
     ) -> Result<mlua::Value, SignalKind> {
-        match self.slots.get(name) {
-            None => Ok(mlua::Value::Nil),
-            Some(slot) if slot.kind == SignalKind::State => {
-                Ok(self.project_to_lua(&*slot.value, lua))
-            }
-            Some(slot) => Err(slot.kind),
+        let Some(slot) = self.slots.get(name) else {
+            return Ok(mlua::Value::Nil);
+        };
+        if slot.kind != SignalKind::State {
+            return Err(slot.kind);
         }
+        let foreign = slot
+            .value
+            .downcast_ref::<LuaSignalValue>()
+            .is_some_and(|value| value.generation != generation);
+        let value = if foreign {
+            match slot.lua_initials.get(&generation) {
+                Some(initial) => initial,
+                None => return Ok(mlua::Value::Nil),
+            }
+        } else {
+            &slot.value
+        };
+        Ok(self.project_to_lua(&**value, lua))
     }
 
     pub fn project_to_lua(&self, value: &dyn Any, lua: &mlua::Lua) -> mlua::Value {
@@ -176,7 +194,7 @@ impl Signals {
                 value: Rc::new(initial),
                 subscribers: Vec::new(),
                 persistent: true,
-                lua_generations: HashSet::new(),
+                lua_initials: HashMap::new(),
             },
         );
     }
@@ -190,7 +208,7 @@ impl Signals {
                 value: Rc::new(EventStub),
                 subscribers: Vec::new(),
                 persistent: true,
-                lua_generations: HashSet::new(),
+                lua_initials: HashMap::new(),
             },
         );
     }
@@ -202,15 +220,16 @@ impl Signals {
         initial: T,
         generation: u64,
     ) {
+        let initial: Rc<dyn Any> = Rc::new(initial);
         let slot = self.slots.entry(name.into()).or_insert_with(|| Slot {
             kind,
-            value: Rc::new(initial),
+            value: Rc::clone(&initial),
             subscribers: Vec::new(),
             persistent: false,
-            lua_generations: HashSet::new(),
+            lua_initials: HashMap::new(),
         });
         if !slot.persistent {
-            slot.lua_generations.insert(generation);
+            slot.lua_initials.insert(generation, initial);
         }
     }
 
@@ -298,6 +317,31 @@ impl Signals {
             callbacks,
         });
         true
+    }
+
+    /// An occurrence of event `name` for the subscribers of Lua `generation`
+    /// only, returned instead of queued so the host runs it at an exact point.
+    /// Returns `None` when nothing of `generation` listens.
+    pub fn emit_now(
+        &self,
+        name: &str,
+        payload: Rc<dyn Any>,
+        generation: u64,
+    ) -> Option<PendingFire> {
+        let slot = self.slots.get(name)?;
+        debug_assert!(
+            slot.kind == SignalKind::Event,
+            "emit_now on state signal `{name}`"
+        );
+        let mut callbacks =
+            self.with_glob_callbacks(name, Self::direct_callbacks(&slot.subscribers));
+        callbacks.retain(|callback| callback.generation == generation);
+        (!callbacks.is_empty()).then(|| PendingFire {
+            name: name.to_string(),
+            value: payload,
+            prev: None,
+            callbacks,
+        })
     }
 
     /// Subscribe to `name`. Returns `None` when the signal is undeclared.
@@ -419,10 +463,19 @@ impl Signals {
         for slot in self.slots.values_mut() {
             slot.subscribers
                 .retain(|subscriber| subscriber.generation != generation);
-            slot.lua_generations.remove(&generation);
+            slot.lua_initials.remove(&generation);
+            let owned_by_generation = slot
+                .value
+                .downcast_ref::<LuaSignalValue>()
+                .is_some_and(|value| value.generation == generation);
+            if owned_by_generation {
+                if let Some((_, initial)) = slot.lua_initials.iter().max_by_key(|(id, _)| **id) {
+                    slot.value = Rc::clone(initial);
+                }
+            }
         }
         self.slots
-            .retain(|_, slot| slot.persistent || !slot.lua_generations.is_empty());
+            .retain(|_, slot| slot.persistent || !slot.lua_initials.is_empty());
         self.glob_subs
             .retain(|subscriber| subscriber.generation != generation);
         for fire in &mut self.pending {
@@ -463,6 +516,15 @@ pub(crate) struct SignalSeeds {
 /// Placeholder for event-shaped signals before the first typed payload is published. Projects to `nil`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EventStub;
+
+/// Payload for the `ready` and `unload` events of a Lua generation. `kind`
+/// says why it fires; `reason` says why the process exits, on `unload` at
+/// exit only.
+#[derive(Debug, Clone, Copy)]
+pub struct GenerationEvent {
+    pub kind: &'static str,
+    pub reason: Option<&'static str>,
+}
 
 /// Payload for the `turn_error` signal.
 #[derive(Debug, Default, Clone)]
@@ -637,6 +699,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("prompt_queue_revision"),
     state("prompt_resize_active"),
     state("prompt_stashed"),
+    event("ready"),
     state("reasoning"),
     state("running_agents"),
     state("running_procs"),
@@ -662,6 +725,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("turn_end"),
     event("turn_error"),
     event("turn_start"),
+    event("unload"),
     state("viewport_pos"),
     state("vim_mode"),
     state("vim_pending_input"),
@@ -827,6 +891,16 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
             let _ = t.set("display_tps", tps);
         }
         let _ = t.set("interrupted", m.interrupted);
+        mlua::Value::Table(t)
+    });
+    signals.register_lua_projector::<GenerationEvent, _>(|e, lua| {
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        let _ = t.set("kind", e.kind);
+        if let Some(reason) = e.reason {
+            let _ = t.set("reason", reason);
+        }
         mlua::Value::Table(t)
     });
     signals.register_lua_projector::<TurnError, _>(|e, lua| {
@@ -1096,11 +1170,11 @@ mod tests {
         let mut c = Signals::new();
         c.declare_event("tick");
         assert_eq!(
-            c.get_state_lua("tick", &lua).unwrap_err(),
+            c.get_state_lua("tick", &lua, 0).unwrap_err(),
             SignalKind::Event
         );
         assert!(matches!(
-            c.get_state_lua("missing", &lua),
+            c.get_state_lua("missing", &lua, 0),
             Ok(mlua::Value::Nil)
         ));
     }
@@ -1328,7 +1402,7 @@ mod tests {
         let value: mlua::Value = lua.load("\"hello\"").eval().unwrap();
         let key = lua.create_registry_value(value).unwrap();
         let mut c = Signals::new();
-        c.declare("greeting", LuaSignalValue { key });
+        c.declare("greeting", LuaSignalValue { key, generation: 0 });
         match c.get_lua("greeting", &lua) {
             mlua::Value::String(s) => {
                 assert_eq!(s.to_str().unwrap(), "hello");

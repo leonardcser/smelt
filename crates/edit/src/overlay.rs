@@ -238,6 +238,7 @@ pub enum HitTarget {
 #[derive(Clone, Debug)]
 pub struct Decoration {
     pub owner: WinId,
+    pub owned_by: crate::Owner,
     pub layout: LayoutTree,
     /// Alignment point inside the owner rect. `Center` centers the decoration;
     /// edge/corner values pin the matching edge/corner inside the owner.
@@ -263,6 +264,7 @@ impl Decoration {
     pub fn new(owner: WinId, layout: LayoutTree) -> Self {
         Self {
             owner,
+            owned_by: crate::Owner::Host,
             layout,
             align: Align::Center,
             row_offset: 0,
@@ -286,6 +288,11 @@ impl Decoration {
     pub fn with_offset(mut self, row: i32, col: i32) -> Self {
         self.row_offset = row;
         self.col_offset = col;
+        self
+    }
+
+    pub fn with_owner(mut self, owned_by: crate::Owner) -> Self {
+        self.owned_by = owned_by;
         self
     }
 
@@ -332,6 +339,7 @@ impl Decoration {
 
 #[derive(Clone, Debug)]
 pub struct Overlay {
+    pub owned_by: crate::Owner,
     pub layout: LayoutTree,
     pub anchor: Anchor,
     /// Keep navigation targets below this top-anchored overlay in its owner.
@@ -390,6 +398,7 @@ impl Overlay {
 
     pub fn new(layout: LayoutTree, anchor: Anchor) -> Self {
         Self {
+            owned_by: crate::Owner::Host,
             layout,
             anchor,
             reserve: false,
@@ -433,6 +442,11 @@ impl Overlay {
             layout = layout.with_title(title);
         }
         layout
+    }
+
+    pub fn with_owner(mut self, owned_by: crate::Owner) -> Self {
+        self.owned_by = owned_by;
+        self
     }
 
     pub fn with_z(mut self, z: u16) -> Self {

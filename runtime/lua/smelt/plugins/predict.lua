@@ -40,7 +40,7 @@ smelt.signal.subscribe("history_epoch", function()
 end)
 
 local function predict()
-  local guard = smelt.lifecycle.guard({ "session", "history", "input" }):latest("predict")
+  local guard = smelt.guard({ "session", "history", "input" }):latest("predict")
   local history = smelt.session.conversation({ limit = 16 })
   if not guard:alive() then return end
 

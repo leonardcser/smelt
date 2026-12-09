@@ -1,0 +1,474 @@
+use super::*;
+
+#[test]
+fn exit_unload_and_state_flush_lend_the_tui_host() {
+    let mut app = TestApp::builder().build();
+    let expected_session_id = app.session_snapshot().id.clone();
+    app.exec_lua_entry(
+        r#"
+            smelt.events.on("unload", function()
+                _G.__shutdown_host_session = smelt.session.id()
+                _G.__shutdown_resume = tostring(smelt.session.resume_argv())
+            end)
+            "#,
+    )
+    .expect("register unload handler");
+
+    let (errors, flush_error) = app.shutdown_lua();
+
+    assert!(errors.is_empty(), "shutdown errors: {errors:?}");
+    assert_eq!(flush_error, None);
+    let values: (String, String) = app
+        .eval_lua("return __shutdown_host_session, __shutdown_resume")
+        .expect("read shutdown callback results");
+    assert_eq!(values, (expected_session_id, "nil".to_string()));
+}
+
+#[test]
+fn restart_quits_into_the_session_and_tells_unload() {
+    let mut app = TestApp::builder().build();
+    assert_eq!(app.restart_argv(), None);
+    app.run_lua_result(
+        r#"
+            smelt.events.on("unload", function(ctx) _G.__shutdown_reason = ctx.kind .. ":" .. ctx.reason end)
+            smelt.restart()
+        "#,
+    )
+    .expect("restart");
+    // Nothing to resume yet: the program starts a fresh session.
+    let argv = app.restart_argv().expect("restart command");
+    assert_eq!(argv.len(), 1);
+
+    let (errors, _) = app.shutdown_lua();
+    assert!(errors.is_empty(), "shutdown errors: {errors:?}");
+    let reason: String = app.eval_lua("return __shutdown_reason").unwrap();
+    assert_eq!(reason, "exit:restart");
+}
+
+#[test]
+fn restart_refuses_a_session_that_is_not_saved() {
+    let mut app = TestApp::builder().with_ephemeral(true).build();
+    let error = app.run_lua_result("smelt.restart()").unwrap_err();
+    assert!(error.contains("this session is not saved"), "{error}");
+    assert_eq!(app.restart_argv(), None);
+}
+
+#[test]
+fn guard_dies_when_a_scope_moves_on_or_a_newer_guard_takes_its_key() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.signal.new("guard_probe", 1)
+        _G.turn_guard = smelt.guard("turn")
+        local signal_guard = smelt.guard({ "session", "guard_probe" })
+        local first = smelt.guard():latest("probe")
+        assert(turn_guard:alive() and signal_guard:alive() and first:alive())
+        smelt.signal.set("guard_probe", 2)
+        assert(not signal_guard:alive())
+        local second = smelt.guard():latest("probe")
+        assert(second:alive() and not first:alive())
+        assert(not pcall(smelt.guard, 42))
+        "#,
+    )
+    .unwrap();
+    app.start_turn(1);
+    assert!(app.run_lua("assert(not turn_guard:alive())"));
+}
+
+#[test]
+fn lua_config_session_and_transcript_contracts_are_available() {
+    let mut app = TestApp::builder().build();
+    app.push_user_block("hello from lua api test");
+    app.push_transcript_block(smelt_core::Block::Text {
+        content: "assistant line".into(),
+    });
+    app.render_normal_to(&mut std::io::sink());
+
+    assert!(app.run_lua(
+        r#"
+            assert(type(smelt.config.provider_type()) == "string")
+            assert(type(smelt.config.api_base()) == "string")
+            assert(type(smelt.config.api_key_env()) == "string")
+            assert(type(smelt.config.model_config()) == "table")
+
+            assert(smelt.session.title.get() == nil)
+            smelt.session.title.set("Lua Contract Title", "lua-contract-title")
+            assert(smelt.session.title.get() == "Lua Contract Title")
+            assert(smelt.session.slug.get() == "lua-contract-title")
+            local info = smelt.session.info()
+            assert(type(info.id) == "string")
+            assert(info.id == smelt.session.id())
+            assert(info.title == "Lua Contract Title")
+            assert(type(info.artifact_dir) == "string")
+            assert(info.artifact_dir == smelt.session.artifact_dir())
+            assert(type(info.tokens) == "table")
+            assert(type(info.worktree) == "table")
+
+            assert(smelt.transcript.is_empty() == false)
+            local text = smelt.transcript.loaded_text_expensive()
+            assert(text:find("hello from lua api test", 1, true))
+            local blocks = smelt.transcript.loaded_blocks_expensive()
+            assert(#blocks >= 1)
+            assert(type(blocks[1].record_index) == "number")
+            assert(type(blocks[1].role) == "string")
+            assert(type(smelt.transcript.rows(0, 2)) == "table")
+
+            local defaults = require("smelt.transcript.defaults")
+            assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 0, unit = "file" } } } }) == "0 files")
+            assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 1, unit = "match" } } } }) == "1 match")
+            assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 2, unit = "output line" } } } }) == "2 output lines")
+            assert(defaults.display_count_text({}, { unit = "file" }) == "0 files")
+        "#,
+    ));
+}
+
+#[test]
+fn lua_model_settings_metrics_and_render_contracts_are_available() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r##"
+            local model = smelt.signal.get("model")
+            assert(type(model) == "string")
+            local models = smelt.model.list()
+            assert(type(models) == "table")
+            if #models > 0 then
+                assert(type(models[1].key) == "string")
+                assert(type(models[1].name) == "string")
+                assert(type(models[1].provider_type) == "string")
+            end
+            local pricing = smelt.model.pricing()
+            assert(type(pricing.input) == "number")
+            assert(type(pricing.output) == "number")
+            assert(type(pricing.cache_read) == "number")
+            assert(type(pricing.cache_write) == "number")
+            assert(type(pricing.source) == "string")
+            local capabilities = smelt.model.capabilities()
+            assert(type(capabilities) == "table")
+            assert(capabilities.max_tokens == nil or type(capabilities.max_tokens) == "number")
+            assert(smelt.model.preferred("coverage") == nil)
+            assert(smelt.model.preferred("coverage", "test-model") == "test-model")
+            assert(smelt.model.preferred("coverage") == "test-model")
+            assert(smelt.model.preferred("coverage", nil) == nil)
+            assert(smelt.model.preferred("coverage") == nil)
+
+            local original = smelt.settings.show_slug
+            assert(type(original) == "boolean")
+            smelt.settings.show_slug = not original
+            assert(smelt.settings.show_slug == not original)
+            smelt.settings.show_slug = original
+            assert(type(smelt.settings.notifications) == "table")
+            assert(smelt.settings.notifications.turn_end == false)
+            assert(smelt.settings.notifications.method == nil)
+            smelt.settings.notifications = { turn_end = false }
+            smelt.settings.notifications.turn_end = true
+            assert(smelt.settings.notifications.turn_end == true)
+            smelt.settings.notifications = { turn_end = false }
+            assert(smelt.settings.notifications.turn_end == false)
+            local seen_notifications = false
+            for key in pairs(smelt.settings) do
+              if key == "notifications" then seen_notifications = true end
+            end
+            assert(seen_notifications)
+            local schema = smelt.settings.schema()
+            assert(#schema > 0)
+            assert(type(schema[1].key) == "string")
+            assert(type(schema[1].kind) == "string")
+            assert(not pcall(function() return smelt.settings.not_a_real_setting end))
+            assert(not pcall(function() smelt.settings.show_slug = "bad" end))
+
+            smelt.metrics.perf.clear()
+            smelt.metrics.perf.set_enabled(true)
+            local perf = smelt.metrics.perf.snapshot()
+            assert(perf.enabled == true)
+            assert(type(perf.durations) == "table")
+            assert(type(perf.values) == "table")
+            smelt.metrics.perf.set_enabled(false)
+            assert(smelt.metrics.perf.snapshot().enabled == false)
+            assert(type(smelt.metrics.entries()) == "table")
+
+            local b = smelt.buf.new({ name = "coverage.render.text" })
+            smelt.render.text(b, "alpha\nbeta", { width = 20, hl_group = "Normal" })
+            assert(b:line(1) == "alpha")
+            assert(b:line(2) == "beta")
+
+            local md = smelt.buf.new({ name = "coverage.render.markdown" })
+            smelt.render.markdown(md, "# Title")
+            assert(type(md:line(1)) == "string")
+
+            local code = smelt.buf.new({ name = "coverage.render.syntax" })
+            smelt.render.syntax(code, { content = "fn main() {}", lang = "rust" })
+            assert(type(code:line(1)) == "string")
+
+            local left = smelt.buf.new({ name = "coverage.render.diff.left" })
+            local right = smelt.buf.new({ name = "coverage.render.diff.right" })
+            smelt.render.diff_split(left, right, { old = "one\ntwo", new = "one\nthree", lang = "text" })
+            assert(left:line(1) ~= nil)
+            assert(right:line(1) ~= nil)
+        "##,
+    ));
+}
+
+#[test]
+fn lua_buf_win_overlay_contracts_are_available() {
+    let mut app = TestApp::builder().build();
+
+    app.run_lua_result(
+        r##"
+            local ns = smelt.ns("coverage.buf_win_overlay")
+            assert(type(ns) == "number", "ns returns number")
+
+            local buf = smelt.buf.new({ name = "coverage.contract.buf", readonly = true, editable = true })
+            assert(tostring(buf):find("Buf#", 1, true) == 1, "buf tostring")
+            assert(buf:readonly() == true, "initial readonly")
+            assert(buf:readonly(false) == buf, "readonly setter chain")
+            assert(buf:readonly() == false, "readonly setter value")
+            assert(buf:source("alpha\nβeta") == buf, "source setter chain")
+            assert(buf:source() == "alpha\nβeta", "source getter")
+            assert(buf:lines({ "one", "two" }) == buf, "lines setter chain")
+            local lines = buf:lines()
+            assert(#lines == 2, "line count")
+            assert(lines[1] == "one", "first line")
+            assert(lines[2] == "two", "second line")
+            assert(buf:line(1) == "one", "line getter")
+            assert(buf:line(0) == nil, "line zero nil")
+            local mark_id = buf:mark(ns, 1, 1, { end_row = 1, end_col = 3, style = "Normal" })
+            assert(type(mark_id) == "number", "mark id")
+            assert(buf:clear_ns(ns) == buf, "clear ns chain")
+            assert(buf:styled({
+                { { text = "styled", style = { bold = true, fg = { 255, 0, 0 } } } },
+            }) == buf, "styled chain")
+            assert(type(buf:line(1)) == "string", "styled line")
+
+            local win = smelt.win.new(buf, {
+                name = "coverage.contract.win",
+                surface = "selectable_text",
+                wrap = false,
+                scrollbar = false,
+            })
+            assert(tostring(win):find("Win#", 1, true) == 1)
+            assert(win:buf():source() == buf:source())
+            assert(win:cursor(1) == win)
+            assert(type(win:cursor()) == "number")
+            assert(win:move_cursor(-1) == win)
+            assert(win:placeholder("ghost", { accept_keys = { "tab" }, dismiss_keys = { "esc" } }) == win)
+            assert(win:placeholder_text() == "ghost")
+            win:clear_placeholder()
+            assert(win:placeholder_text() == nil)
+            assert(type(win:scroll()) == "table")
+            assert(win:scroll(0) == win)
+            assert(win:scroll("tail") == win)
+            local key_win = smelt.prompt.win
+            local win_reg = key_win:key("x", function() error("removed keymap fired") end)
+            assert(win_reg:remove() == true)
+            _G.coverage_replacement_hits = 0
+            _G.coverage_replacement_reg = key_win:key("x", function()
+                _G.coverage_replacement_hits = _G.coverage_replacement_hits + 1
+            end)
+            key_win:focus()
+
+            local measure = smelt.ui.layout.measure(12, 3)
+            local mw, mh = measure:get()
+            assert(mw == 12 and mh == 3)
+            measure:set(14, 4)
+            mw, mh = measure:get()
+            assert(mw == 14 and mh == 4)
+
+            local layout = smelt.ui.layout.vbox({
+                { smelt.ui.layout.leaf(win, { measure = measure, title = "Leaf" }), height = "fill" },
+            }, { gap = 0, title = "VBox" })
+            local overlay = smelt.overlay.new({
+                name = "coverage.contract.overlay",
+                title = "Coverage Overlay",
+                anchor = "screen_at",
+                corner = "nw",
+                row = 0, col = 0,
+                width = 30, height = 8,
+                layout = layout,
+            })
+            assert(tostring(overlay):find("Overlay#", 1, true) == 1)
+            overlay:scope("coverage.contract", { close = function() overlay:close() end })
+            assert(table.concat(smelt.keymap.active(), ",") == "prompt", "an unfocused overlay adds no scope")
+        "##,
+    )
+    .expect("lua buf/win/overlay contracts");
+
+    app.press(KeyCode::Char('x'));
+    let replacement_hits: u32 = app
+        .eval_lua("return _G.coverage_replacement_hits")
+        .expect("replacement keymap hit count");
+    assert_eq!(replacement_hits, 1);
+
+    assert!(app.ui_probe().named_buf("coverage.contract.buf").is_some());
+    assert!(app.ui_probe().named_win("coverage.contract.win").is_some());
+    assert!(app
+        .ui_probe()
+        .named_overlay("coverage.contract.overlay")
+        .is_some());
+}
+
+#[test]
+fn lua_prompt_text_theme_work_keymap_and_vim_contracts_are_available() {
+    let mut app = TestApp::builder().with_vim(true).build();
+
+    app.run_lua_result(
+        r##"
+            smelt.prompt.set_text("aéz")
+            assert(smelt.prompt.text() == "aéz", "prompt text roundtrip")
+            assert(smelt.prompt.cursor(999) == #"aéz", "prompt cursor clamps")
+            assert(smelt.prompt.replace_range(1, 3, "X") == 2, "prompt replace cursor")
+            assert(smelt.prompt.text() == "aXz", "prompt replace snaps utf8 range")
+            assert(type(smelt.prompt.win) == "userdata", "prompt win")
+            assert(type(smelt.prompt.queued()) == "table", "prompt queued")
+            assert(smelt.prompt.has_stash() == false, "prompt stash")
+
+            assert(smelt.text.width("界") == 2, "wide char width")
+            assert(smelt.text.line_count("a\nb") == 2, "line count")
+            assert(smelt.text.slugify("Hello, Smelt!") == "hello-smelt", "slugify")
+            assert(smelt.text.truncate("éx", 2) == "é", "truncate keeps utf8 boundary")
+            assert(smelt.text.truncate("abcdef", 3, { keep = "tail", prefix = "…" }) == "…def", "tail truncate")
+            assert(smelt.text.fit("x", 4, { align = "right", fill = "." }) == "...x", "fit right")
+            assert(smelt.text.format_duration(65) == "1m 5s", "duration")
+            assert(smelt.text.format_tokens(1200) == "1.2k", "tokens")
+            assert(smelt.text.format_cost(1.25) == "$1.25", "cost")
+
+            smelt.theme.set("CoverageContract", { fg = 42, bold = true })
+            local style = smelt.theme.get("CoverageContract")
+            assert(style.fg == 42, "theme fg")
+            assert(style.bold == true, "theme bold")
+            assert(type(smelt.theme.current().light) == "boolean", "theme light")
+
+            assert(smelt.work.is_busy() == false, "work initially idle")
+            local guard = smelt.guard("turn")
+            assert(guard:alive() == true, "turn guard alive")
+            local busy = smelt.work.busy("coverage")
+            assert(smelt.work.is_busy() == true, "work busy")
+            assert(busy:remove() == true, "work remove")
+            assert(smelt.work.is_busy() == false, "work idle after remove")
+
+            local old_leader = smelt.keymap.leader()
+            smelt.keymap.set_leader("<space>")
+            assert(smelt.keymap.leader() == "<space>", "leader set")
+            local reg = smelt.keymap.set("n", "<leader>t", function() end)
+            local found = false
+            for _, row in ipairs(smelt.keymap.list()) do
+                if row.mode == "n" and row.chord == "<space>t" then found = true end
+            end
+            assert(found, "keymap listed")
+            assert(reg:remove() == true, "keymap reg remove")
+            assert(smelt.keymap.unset("n", "<leader>t") == false, "keymap already removed")
+            smelt.keymap.set_leader(old_leader)
+
+            assert(smelt.vim.mode() == "insert", "initial vim mode")
+            smelt.vim.set_mode("normal")
+            assert(smelt.vim.mode() == "normal", "vim mode set")
+            smelt.vim.set_mode("insert")
+        "##,
+    )
+    .expect("lua prompt/text/theme/work/keymap/vim contracts");
+
+    assert_eq!(app.state().prompt_text, "aXz");
+}
+
+#[test]
+fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
+    let mut app = TestApp::builder().build();
+
+    app.run_lua_result(
+        r#"
+            local size = smelt.ui.size()
+            assert(type(size.width) == "number" and type(size.height) == "number", "ui size")
+            assert(type(smelt.transcript.win) == "userdata", "transcript win")
+            assert(type(smelt.transcript.win) == "userdata", "transcript constant")
+            assert(type(smelt.prompt.win) == "userdata", "prompt constant")
+
+            local picker = smelt.picker.new({
+                title = "Coverage Picker",
+                items = {
+                    "one",
+                    { label = "two", description = "second" },
+                },
+            })
+            assert(tostring(picker):find("Picker#", 1, true) == 1, "picker tostring")
+            assert(type(picker:win()) == "userdata", "picker win")
+            assert(picker:selected() == 0, "picker initial selected")
+            assert(picker:move(1) == picker, "picker move chain")
+            assert(picker:selected() == 1, "picker moved")
+            assert(picker:items({ "replacement" }, 0) == picker, "picker items chain")
+            assert(picker:selected() == 0, "picker selected reset")
+            picker:close()
+
+            smelt.permissions.allow({ tool = "bash" }, "write")
+            assert(smelt.permissions.allowed({ tool = "bash" }, "read"), "approval covers lower access")
+            assert(not smelt.permissions.allowed({ tool = "bash" }, "full"), "approval stops at its level")
+            assert(not pcall(smelt.permissions.allow, { tool = "bash" }, "sometimes"), "approval rejects unknown access")
+            assert(not pcall(smelt.permissions.allow, {}, "read"), "approval needs a target")
+            assert(not pcall(smelt.permissions.allow, { tool = "bash", path = "/" }, "read"), "approval takes one target")
+            smelt.permissions.allow({ path = "/approved" }, "write")
+            assert(smelt.permissions.allowed({ path = "/approved/a/b" }, "write"), "path approval covers what it holds")
+            assert(not smelt.permissions.allowed({ path = "/elsewhere" }, "read"), "path approval stops at its directory")
+            smelt.permissions.clear()
+            assert(not smelt.permissions.allowed({ tool = "bash" }, "read"), "clear drops approvals")
+            assert(not smelt.permissions.allowed({ path = "/approved" }, "read"), "clear drops path approvals")
+
+            smelt.notify.info("hello from lua contract", "coverage")
+            smelt.notify.warn("careful from lua contract", "coverage")
+            smelt.notify.error("error from lua contract", "coverage")
+
+            assert(smelt.engine.has_active_turn() == false, "engine running")
+            assert(type(smelt.engine.summary_prefix()) == "string", "summary prefix")
+            local prep = smelt.engine.on_prepare_request(function(req, reply) reply(nil) end)
+            assert(prep:remove() == true, "prepare hook remove")
+            local limit = smelt.engine.on_context_limit(function(messages, reply) reply(nil) end)
+            assert(limit:remove() == true, "context hook remove")
+            assert(not pcall(function() smelt.engine.ask({ system = "" }) end), "ask validates system")
+        "#,
+    )
+    .expect("lua picker/permissions/notify/engine/ui contracts");
+}
+
+#[test]
+fn removing_spawn_reg_exposes_cancellation_and_cleans_the_task() {
+    let mut app = TestApp::builder().build();
+    let baseline = app.lua_probe().core_shared().tasks.lock().unwrap().len();
+    assert!(app
+        .lua_probe()
+        .core_shared()
+        .task_inbox
+        .lock()
+        .unwrap()
+        .is_empty());
+
+    assert!(app.run_lua(
+        r#"
+            _G.cancel_observed = false
+            _G.cancel_finished = false
+            _G.cancel_reg = smelt.spawn(function()
+                local ok, err = pcall(function() smelt.sleep(60000) end)
+                _G.cancel_observed = not ok and smelt.task.is_cancelled(err)
+                _G.cancel_finished = true
+            end)
+            "#,
+    ));
+    app.drive_lua_tasks_once();
+    assert_eq!(
+        app.lua_probe().core_shared().tasks.lock().unwrap().len(),
+        baseline + 1
+    );
+
+    assert!(app.run_lua("_G.cancel_reg:remove()"));
+    assert_eq!(app.drive_lua_tasks_once(), 0);
+    assert!(app.eval_lua::<bool>("return _G.cancel_observed").unwrap());
+    assert!(app.eval_lua::<bool>("return _G.cancel_finished").unwrap());
+    assert_eq!(
+        app.lua_probe().core_shared().tasks.lock().unwrap().len(),
+        baseline
+    );
+    assert!(app
+        .lua_probe()
+        .core_shared()
+        .task_inbox
+        .lock()
+        .unwrap()
+        .is_empty());
+}

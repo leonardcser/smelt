@@ -107,9 +107,9 @@ impl Default for PaintRegistry {
 }
 
 impl PaintRegistry {
-    /// Preserve stable names and ids for a candidate generation without
-    /// carrying callback handles owned by the committed Lua runtime.
-    pub(crate) fn fork_for_lua_generation(&self) -> Self {
+    /// Start a candidate generation's registry: stable names and ids carry
+    /// over, callback handles owned by the committed Lua runtime do not.
+    pub(crate) fn begin_lua_generation(&self) -> Self {
         Self {
             handles: HashMap::new(),
             names: self.names.clone(),
@@ -232,24 +232,6 @@ impl PaintRegistry {
     #[cfg(test)]
     pub(crate) fn all_ids(&self) -> impl Iterator<Item = PaintId> + '_ {
         self.handles.keys().copied()
-    }
-
-    /// Drop every anonymous paint-to-handle mapping while preserving named
-    /// slot ids. The registry unit test uses this to verify the ownership rule;
-    /// production candidate generations use [`Self::fork_for_lua_generation`].
-    #[cfg(test)]
-    pub(crate) fn clear_anonymous(&mut self) -> Vec<u64> {
-        let mut released = Vec::new();
-        let names = &self.names;
-        self.handles.retain(|id, slot| {
-            if names.contains_id(*id) {
-                true
-            } else {
-                released.extend(slot.callbacks());
-                false
-            }
-        });
-        released
     }
 }
 
@@ -687,18 +669,6 @@ mod tests {
         let released: Vec<_> = reg.unregister(top).unwrap().callbacks().collect();
         assert_eq!(released, [2, 20]);
         assert_eq!(maps(&reg), [10]);
-    }
-
-    #[test]
-    fn clear_anonymous_keeps_named_drops_anonymous() {
-        let mut reg = PaintRegistry::default();
-        let anon_id = anon(&mut reg, 100);
-        let (named, _) = reg.register(200, Some("plugin.x".into()), PaintOptions::default());
-        let released = reg.clear_anonymous();
-        assert_eq!(released, vec![100], "anonymous handle ids must be released");
-        assert!(!reg.contains(anon_id), "anonymous slot must be dropped");
-        assert!(reg.contains(named), "named slot must survive");
-        assert_eq!(reg.leaf(named).map(|slot| slot.handle), Some(200));
     }
 
     #[test]

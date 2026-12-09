@@ -1,14 +1,14 @@
 -- F12 perf panel. Top-right overlay showing live duration percentiles.
 -- Non-modal, focusable, read-only; F12 toggles it, q, Esc, or Ctrl-C closes.
 --
--- Hot-reload contract: every resource opens with `opts.name`, so on
--- `/reload` the runtime hands back the existing overlay/win/buf and
--- re-applies the mutable subset of opts. The `smelt.state` table
--- preserves open state across reload so we re-arm the timer.
+-- Reload: `smelt.state` carries whether the panel is open, and the new
+-- generation reopens it. Its named overlay, window and buffer keep their
+-- view; the timer ends with the old generation and starts again.
 
 local M = {}
 
 local state = smelt.state.get("perf_panel")
+local buf, win, overlay, timer
 local NS_HL = smelt.ns("smelt.perf_panel")
 
 local PANEL_W = 44
@@ -145,7 +145,6 @@ local function paint_body()
 	if not state.open then
 		return
 	end
-	local buf, win = state.buf, state.win
 	if not buf or not win then
 		return
 	end
@@ -170,15 +169,15 @@ end
 
 local function close()
 	state.open = false
-	if state.timer then
-		state.timer:remove()
-		state.timer = nil
+	if timer then
+		timer:remove()
+		timer = nil
 	end
-	if state.overlay then
-		state.overlay:close()
-		state.overlay = nil
+	if overlay then
+		overlay:close()
+		overlay = nil
 	end
-	state.win = nil
+	win = nil
 	-- Named buf survives for next open by design.
 	if state.owns_perf then
 		smelt.metrics.perf.set_enabled(false)
@@ -198,15 +197,15 @@ smelt.keymap.scope("perf_panel", {
 })
 
 local function attach()
-	state.buf = smelt.buf.new({ name = "perf_panel.buf", readonly = true })
-	state.win = smelt.win.new(state.buf, {
+	buf = smelt.buf.new({ name = "perf_panel.buf", readonly = true })
+	win = smelt.win.new(buf, {
 		name = "perf_panel.win",
 		surface = "readonly_text",
 		hide_cursor = true,
 		vim_enabled = smelt.settings.vim and true or false,
 	})
-	state.win:scope("perf_panel", { close = close })
-	state.overlay = smelt.overlay.new({
+	win:scope("perf_panel", { close = close })
+	overlay = smelt.overlay.new({
 		name = "perf_panel",
 		title = panel_title(),
 		anchor = "screen_at",
@@ -218,14 +217,10 @@ local function attach()
 		blocks_agent = false,
 		draggable = true,
 		resizable = true,
-		layout = smelt.ui.layout.leaf(state.win, { measure = { PANEL_W, PANEL_H } }),
+		layout = smelt.ui.layout.leaf(win, { measure = { PANEL_W, PANEL_H } }),
 	})
-	state.win:focus()
-	-- Cancel any prior timer (hot-reload survival) before re-arming.
-	if state.timer then
-		state.timer:remove()
-	end
-	state.timer = smelt.timer.every(250, paint)
+	win:focus()
+	timer = smelt.timer.every(250, paint)
 	paint()
 end
 
@@ -253,7 +248,6 @@ end
 
 smelt.keymap.set("", "<F12>", toggle)
 
--- Re-attach after /reload: named resources survive, paint timer is anonymous.
 if state.open then
 	attach()
 end

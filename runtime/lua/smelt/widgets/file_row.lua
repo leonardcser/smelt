@@ -13,7 +13,7 @@ function M.picker(item)
       local color
       icon, color = smelt.path.icon(item.path, {
         colors = smelt.settings.file_icon_colors,
-        light = smelt.theme.is_light(),
+        light = smelt.theme.current().light,
       })
       if color then icon_style = { fg = color } end
     end

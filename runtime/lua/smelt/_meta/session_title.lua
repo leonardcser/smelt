@@ -13,6 +13,7 @@ local session_title = {}
 session_title.get = nil
 
 --- Set the session title. When `slug` is omitted, one is derived from the title.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(title: string, slug: string?): nil
 session_title.set = nil
 

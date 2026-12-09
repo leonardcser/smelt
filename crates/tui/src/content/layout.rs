@@ -152,7 +152,14 @@ mod tests {
 
     fn open_split(ui: &mut crate::smelt_edit::Ui, win: WinId, gutters: Gutters) {
         let buf = ui.buf_create(crate::smelt_edit::BufCreateOpts::default());
-        assert!(ui.win_open_split_at(win, buf, crate::smelt_edit::SplitConfig { gutters },));
+        assert!(ui.win_open_split_at(
+            win,
+            buf,
+            crate::smelt_edit::WindowConfig {
+                gutters,
+                ..Default::default()
+            },
+        ));
     }
 
     fn set_up_layout(

@@ -321,7 +321,7 @@ local function open_search(opts)
     search, err = smelt.files.grep(query, {
       cwd = cwd, source = source, regex = opts.regex, reverse = true,
       icons = smelt.settings.file_icons
-        and { colors = smelt.settings.file_icon_colors, light = smelt.theme.is_light() } or nil,
+        and { colors = smelt.settings.file_icon_colors, light = smelt.theme.current().light } or nil,
     })
     if not search then
       ui.count("")

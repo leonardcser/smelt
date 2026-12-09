@@ -17,9 +17,7 @@ Use `/theme <name>` to preview a bundled theme for the session and `/color` to
 change the session's slug color. To keep a theme, set it in `init.lua`:
 
 ```lua
-smelt.lifecycle.on_ready(function()
-  smelt.theme.use("catppuccin-mocha")
-end)
+smelt.theme.apply("catppuccin-mocha")
 ```
 
 `/theme` lists every bundled name, marked ☾ for dark and ☀ for light. For
@@ -30,9 +28,7 @@ themes that restyle more than colors, see the [plugin gallery](../gallery/index.
 To change the accent color, add this to `init.lua`:
 
 ```lua
-smelt.lifecycle.on_ready(function()
-  smelt.theme.set("SmeltAccent", { fg = 208 })
-end)
+smelt.theme.set("SmeltAccent", { fg = 208 })
 ```
 
 Use the same API for any highlight group, such as `Comment`. See
@@ -57,9 +53,7 @@ return {
 and load it from `init.lua`:
 
 ```lua
-smelt.lifecycle.on_ready(function()
-  smelt.theme.use("mytheme")
-end)
+smelt.theme.apply("mytheme")
 ```
 
 A colorscheme is a table with a required `groups` map and optional `name`,
@@ -75,16 +69,26 @@ To start from a bundled colorscheme instead, `smelt.theme.spec` returns a copy o
 it to change and apply:
 
 ```lua
-smelt.lifecycle.on_ready(function()
-  local spec = smelt.theme.spec("dracula")
-  spec.groups.Normal = { fg = { 230, 230, 240 }, bg = { 20, 10, 30 } }
-  smelt.theme.apply(spec)
-end)
+local spec = smelt.theme.spec("dracula")
+spec.groups.Normal = { fg = { 230, 230, 240 }, bg = { 20, 10, 30 } }
+smelt.theme.apply(spec)
 ```
 
-`theme.use(name)` applies `theme.spec(name)`. Specs are isolated copies, so
-changes do not mutate the source theme. Keep theme changes in `on_ready` so
-they apply after plugins load, on launch and reload.
+`theme.apply` takes a colorscheme name or a spec. Specs are isolated copies, so
+changes do not mutate the source theme. `smelt.theme.current()` tells what
+shows: its `name`, whether it is `light`, and its `syntax` theme.
+
+Declare theme changes at the top level of `init.lua` or a plugin, not in a
+`ready` handler. Each reload starts from the default theme and runs your config
+again, so removing a line reverts its change.
+
+`/theme` and `/color` pick a theme and tint for the session only. They show over
+your config theme until you quit, across reloads. From Lua, read them with
+`smelt.theme.session()` and set them with
+`smelt.theme.set_session({ theme = name, tint = color })`. A field left out
+clears it. `set_session` is an effect, like the other functions the
+[API reference](../reference/api/index.md) marks *Effect*: call it from a
+command, keymap or event handler. It raises at the top level of a config file.
 
 ## File icons
 

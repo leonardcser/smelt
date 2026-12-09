@@ -1,5 +1,5 @@
 //! Generic hook registry - the storage and lifecycle pattern shared by
-//! provider middleware, engine callbacks, and lifecycle callbacks. Each
+//! provider middleware and engine callbacks. Each
 //! registered hook gets a monotonic id from the
 //! owning registry; `off()` removes by id, so plugins composing
 //! interleaved registrations never accidentally remove each other's
@@ -96,30 +96,6 @@ impl HookRegistry {
             .filter(|e| e.name.is_empty() || e.name == name)
             .filter_map(|e| lua.registry_value::<mlua::Function>(&e.handle.key).ok())
             .collect()
-    }
-
-    /// One-shot variant of [`snapshot_for`]: take every entry whose name
-    /// matches (including the `""` wildcard), drop them from the registry,
-    /// and return the cloned Lua functions in registration order. Use this
-    /// for events that fire once per launch (lifecycle hooks) so the same
-    /// callback can't re-fire after a `/reload` re-registration.
-    pub fn drain_for(&self, lua: &Lua, name: &str) -> Vec<mlua::Function> {
-        let Ok(mut entries) = self.entries.lock() else {
-            return Vec::new();
-        };
-        let mut drained = Vec::new();
-        entries.retain(|e| {
-            let matches = e.name.is_empty() || e.name == name;
-            if matches {
-                if let Ok(f) = lua.registry_value::<mlua::Function>(&e.handle.key) {
-                    drained.push(f);
-                }
-                false
-            } else {
-                true
-            }
-        });
-        drained
     }
 
     /// `true` when no entries are registered. Cheap check used by hot

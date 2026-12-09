@@ -11,7 +11,11 @@ impl LuaRuntime {
     #[cfg(test)]
     pub(super) fn register_callback(&self, func: mlua::Function) -> mlua::Result<u64> {
         let handle = smelt_core::lua::LuaHandle::from_func(&self.lua, func)?;
-        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self
+            .shared
+            .session
+            .next_callback_id
+            .fetch_add(1, Ordering::Relaxed);
         if let Ok(mut cbs) = self.shared.callbacks.lock() {
             cbs.insert(id, handle);
         }

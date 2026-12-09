@@ -9,6 +9,7 @@
 local trust = {}
 
 --- Mark the current working directory as trusted, persisting it in the user's trust store.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): string
 trust.mark = nil
 

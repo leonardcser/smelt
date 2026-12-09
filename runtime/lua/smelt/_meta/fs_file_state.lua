@@ -21,14 +21,17 @@ fs_file_state.has = nil
 fs_file_state.mtime_ms = nil
 
 --- Record that `p` was read at byte range `[offset, offset+limit)` with `content` so subsequent staleness checks know what the agent has seen.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string, content: string, offset: integer, limit: integer): nil
 fs_file_state.record_read = nil
 
 --- Record that `p` was read with a caller-provided mtime in milliseconds, avoiding an extra stat call.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string, content: string, offset: integer, limit: integer, mtime_ms: integer): nil
 fs_file_state.record_read_with_mtime = nil
 
 --- Record that `p` was written with `content` so subsequent staleness checks see the latest state.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(p: string, content: string): nil
 fs_file_state.record_write = nil
 

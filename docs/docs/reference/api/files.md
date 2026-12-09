@@ -17,6 +17,8 @@ Workspace file search. Owns background indexing, filesystem watching, and recent
 fun(item: table, opts: table?): boolean, string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Record a selected file result for recent-selection ranking. Options: `{ cwd? }`. Returns `(true, nil)` or `(false, err)`.
 
 ## `smelt.files.grep`
@@ -34,6 +36,8 @@ Search the contents of workspace files and stream matching lines. Returns a `sme
 ```lua
 fun(opts: table?): boolean, string?
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Trigger an asynchronous full rescan for the current workspace or `opts.cwd`. Returns `(true, nil)` or `(false, err)`.
 

@@ -233,11 +233,22 @@ pub struct TestApp {
     _runtime_dir: Option<tempfile::TempDir>,
 }
 
+/// The `early.lua` that declares the harness's test model.
+const TEST_PROVIDER_EARLY_LUA: &str = r#"smelt.provider.register("test", {
+  type = "openai-compatible",
+  api_base = "https://example.invalid/v1",
+  api_key_env = "",
+  models = { "test-model" },
+})
+"#;
+
 pub struct TestAppBuilder {
     vim: Option<bool>,
     mode: AgentMode,
     mode_cycle: Option<Vec<AgentMode>>,
     reasoning_cycle: Option<Vec<ReasoningEffort>>,
+    /// `--model` on the command line.
+    startup_model: Option<String>,
     init_lua: Option<std::path::PathBuf>,
     lua_config_dir: Option<std::path::PathBuf>,
     lua_runtime_override: Option<std::path::PathBuf>,
@@ -247,6 +258,9 @@ pub struct TestAppBuilder {
     model_available: bool,
     /// The name and words of `smelt <name> <words>`.
     cli_command: Option<(String, Vec<String>)>,
+    /// Whether a Lua launch failure falls back to the bundled runtime
+    /// instead of failing the test.
+    lua_launch_may_fail: bool,
     wall_time: Option<SystemTime>,
     engine: Option<EngineHandle>,
 }
@@ -258,6 +272,7 @@ impl Default for TestAppBuilder {
             mode: AgentMode::read(),
             mode_cycle: None,
             reasoning_cycle: None,
+            startup_model: None,
             init_lua: None,
             lua_config_dir: None,
             lua_runtime_override: None,
@@ -266,6 +281,7 @@ impl Default for TestAppBuilder {
             ephemeral: false,
             model_available: true,
             cli_command: None,
+            lua_launch_may_fail: false,
             wall_time: None,
             engine: None,
         }
@@ -291,6 +307,13 @@ impl TestAppBuilder {
 
     pub fn with_reasoning_cycle(mut self, efforts: Vec<ReasoningEffort>) -> Self {
         self.reasoning_cycle = Some(efforts);
+        self
+    }
+
+    /// Launch with `--model model`. The app starts on a runtime that ignores
+    /// it, as production's provisional runtime does, until Lua launches.
+    pub(crate) fn with_startup_model(mut self, model: &str) -> Self {
+        self.startup_model = Some(model.to_string());
         self
     }
 
@@ -323,6 +346,13 @@ impl TestAppBuilder {
 
     pub fn with_ephemeral(mut self, ephemeral: bool) -> Self {
         self.ephemeral = ephemeral;
+        self
+    }
+
+    /// Let the Lua config fail to load at launch, as production allows: the
+    /// app starts on the bundled runtime and records the failure.
+    pub(crate) fn with_lua_launch_failure(mut self) -> Self {
+        self.lua_launch_may_fail = true;
         self
     }
 
@@ -394,6 +424,24 @@ impl TestAppBuilder {
             }
         };
 
+        let config_dir = home.join("config").join("smelt");
+        let lua_config_dir = self
+            .lua_config_dir
+            .clone()
+            .unwrap_or_else(|| config_dir.clone());
+        // The test model comes from the user's `early.lua`, as a provider a
+        // user declares would. A test that brings its own `early.lua` picks
+        // its model itself.
+        let early_lua = lua_config_dir.join("early.lua");
+        let model_available = self.model_available
+            && std::fs::read_to_string(&early_lua)
+                .map_or(true, |source| source == TEST_PROVIDER_EARLY_LUA);
+        if model_available {
+            std::fs::create_dir_all(&lua_config_dir).expect("create Lua config directory");
+            std::fs::write(&early_lua, TEST_PROVIDER_EARLY_LUA)
+                .expect("write harness test provider");
+        }
+
         let settings = smelt_core::config::ResolvedSettings {
             vim: self.vim.unwrap_or_default(),
             ..Default::default()
@@ -409,8 +457,7 @@ impl TestAppBuilder {
                 AgentMode::parse("yolo").unwrap(),
             ]
         });
-        let providers = self
-            .model_available
+        let providers = model_available
             .then(|| smelt_core::config::ProviderConfig {
                 name: Some("test".into()),
                 provider_type: Some("openai-compatible".into()),
@@ -445,7 +492,7 @@ impl TestAppBuilder {
             ..Default::default()
         };
         let selections = smelt_core::RuntimeSelections {
-            model: self.model_available.then(|| "test/test-model".to_string()),
+            model: model_available.then(|| "test/test-model".to_string()),
             mode: Some(self.mode),
             reasoning_effort: Some(ReasoningEffort::Off),
             ..Default::default()
@@ -460,12 +507,15 @@ impl TestAppBuilder {
             headless: false,
         })
         .unwrap();
+        let startup_overrides = smelt_core::StartupOverrides {
+            model: self.startup_model,
+            ..startup_overrides
+        };
 
         let clock = Arc::new(VirtualClock::new(
             Instant::now(),
             self.wall_time.unwrap_or_else(SystemTime::now),
         ));
-        let config_dir = home.join("config").join("smelt");
         let state_dir = home.join("state").join("smelt");
         let cache_dir = home.join("cache").join("smelt");
         let data_dir = home.join("data").join("smelt");
@@ -482,7 +532,6 @@ impl TestAppBuilder {
         ] {
             std::fs::create_dir_all(path).expect("create isolated app runtime path");
         }
-        let lua_config_dir = self.lua_config_dir.unwrap_or_else(|| config_dir.clone());
         let env = Arc::new(engine::env::RuntimeEnv::scripted(
             4242,
             home,
@@ -497,7 +546,7 @@ impl TestAppBuilder {
         let mut lua = crate::lua::LuaRuntime::new_for_runtime(
             &env,
             smelt_core::FrontendKind::Tui,
-            Some(lua_config_dir),
+            Some(lua_config_dir.clone()),
             self.lua_runtime_override,
             Some(cwd.clone()),
         );
@@ -507,24 +556,9 @@ impl TestAppBuilder {
         if let Some(path) = self.init_lua {
             lua.set_init_lua_path(path);
         }
-        // Match production's pre-frontend phase so candidate reloads inherit
+        // Match production's pre-frontend phase so every generation inherits
         // early.lua builtin opt-outs and CLI declarations as launch inputs.
         lua.load_bundled_early();
-        if self.model_available {
-            lua.lua()
-                .load(
-                    r#"
-                    _G.__smelt_test_provider = smelt.provider.register("test", {
-                        type = "openai-compatible",
-                        api_base = "https://example.invalid/v1",
-                        api_key_env = "",
-                        models = { "test-model" },
-                    })
-                    "#,
-                )
-                .exec()
-                .expect("register harness test provider");
-        }
         lua.load_early_init();
         lua.load_project_early_init(&cwd);
         let command = self.cli_command.clone().map(|(name, words)| {
@@ -552,7 +586,6 @@ impl TestAppBuilder {
             engine,
             shared_session,
             lua,
-            smelt_core::trust::TrustState::NoContent,
             Arc::clone(&clock) as Arc<dyn engine::clock::Clock>,
             env,
             crate::app::TuiAppOptions {
@@ -563,11 +596,13 @@ impl TestAppBuilder {
         );
 
         // Match production startup by finishing generation-zero loading with a
-        // live frontend host. Stories skip the `on_ready` drain on purpose:
-        // it is reserved for interactive decoration that storybook snapshots
-        // should not include. A subcommand opens its view there, so it runs.
-        let run_ready_hooks = self.cli_command.is_some();
-        if let Some(error) = app.finish_lua_launch(run_ready_hooks) {
+        // live frontend host. Stories hold back the launch `ready` event on
+        // purpose: it is reserved for interactive decoration that storybook
+        // snapshots should not include. A subcommand opens its view there, so
+        // it fires.
+        let fire_ready = self.cli_command.is_some();
+        let failure = app.finish_lua_launch(fire_ready);
+        if let Some(error) = failure.filter(|_| !self.lua_launch_may_fail) {
             panic!("test app Lua launch failed: {error}");
         }
         app.conversation.clear_pending_history_appends();

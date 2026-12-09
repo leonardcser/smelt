@@ -9,10 +9,12 @@
 local clipboard = {}
 
 --- Read the current clipboard contents as a string, or `nil` if empty/unavailable.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): string?
 clipboard.read = nil
 
 --- Write `text` to the system clipboard. Raises if the clipboard backend is unavailable.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(text: string): nil
 clipboard.write = nil
 

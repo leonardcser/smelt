@@ -19,6 +19,8 @@ fun(target: smelt.permissions.Target, access: smelt.permissions.Access): nil
 
 Types: [`smelt.permissions.Target`](types.md#smeltpermissionstarget), [`smelt.permissions.Access`](types.md#smeltpermissionsaccess)
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.
 
 ## `smelt.permissions.allowed`
@@ -49,6 +51,8 @@ a `deny` path never reach it.
 ```lua
 fun(): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Forget every session approval, for tools and for paths.
 

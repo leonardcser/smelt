@@ -977,6 +977,16 @@ impl Buffer {
         self.last_render = None;
     }
 
+    /// Detach the parser. The buffer shows its source as its lines again.
+    pub fn clear_parser(&mut self) {
+        if self.parser.take().is_none() {
+            return;
+        }
+        self.last_render = None;
+        self.projection_maps = None;
+        self.install_source_lines();
+    }
+
     /// Force the next [`Self::ensure_rendered_at`] call to re-run the parser.
     pub fn invalidate_render_cache(&mut self) {
         self.last_render = None;

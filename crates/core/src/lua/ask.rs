@@ -94,7 +94,8 @@ pub fn register_callbacks(
     rejected: Option<Function>,
 ) -> mlua::Result<(u64, bool)> {
     let id = shared
-        .next_id
+        .session
+        .next_callback_id
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stream = delta.is_some();
     let callbacks = super::AskCallbacks {

@@ -1,14 +1,15 @@
--- Built-in `smelt_reload` agent tool. Re-evaluates the user's Lua
--- configuration (init.lua and plugins/*.lua, plus the modules they
--- require) so edits made earlier in the turn take effect without a
--- process restart.
+-- Built-in `smelt_reload` agent tool. Reloads smelt's Lua config and agent
+-- inputs, as `/reload` does, so edits made earlier in the turn take effect
+-- without a process restart.
 --
--- The actual reload is owned by the host and fires at the next safe idle
--- point, after the current turn and any modal callbacks have unwound.
+-- The host owns the reload and runs it at the next safe idle point, after
+-- the current turn and any modal callbacks have unwound. Headless runs have
+-- no such host, so the tool is interactive-only.
 
 smelt.tools.register({
   name = "smelt_reload",
-  description = "Reload smelt's Lua config so edits the agent just made take effect. Only init.lua and plugins/*.lua run on their own. The reload is scheduled for the end of the current turn, so it does not cancel this in-flight tool call. Call this once at the end of your turn after editing any file under ~/.config/smelt/ or ./.smelt/. Multiple calls in the same turn collapse into a single reload.",
+  description = "Reload smelt's configuration so edits you just made take effect: the bundled runtime, the user's and the trusted project's Lua config (init.lua, plugins/*.lua and the modules they require), AGENTS.md and skills. The reload runs when the current turn ends, so it does not cancel this tool call. Call this once at the end of your turn after editing files under ~/.config/smelt/ or ./.smelt/. Several calls in one turn make one reload.",
+  headless = false,
   parameters = { type = "object", properties = {} },
   -- Reloading runs the user's own config, not files the agent wrote: it
   -- runs freely from apply mode up.

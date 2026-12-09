@@ -7,7 +7,9 @@
 
 local M = {}
 
-local state = smelt.state.get("which_key")
+-- The popup and its options belong to this generation: config calls
+-- `setup` again after every reload.
+local state = {}
 
 local DEFAULTS = {
 	-- Popup width in cells, capped by the terminal.
@@ -253,6 +255,6 @@ function M.setup(user_opts)
 	return M
 end
 
-M.setup(state.opts)
+M.setup()
 
 return M

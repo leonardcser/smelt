@@ -3,24 +3,16 @@
 smelt.cmd.register("rewind", function(args)
   local restore_vim_insert = (args or ""):find("insert", 1, true) ~= nil or (smelt.vim.mode() == "insert")
   local quiet = (args or ""):find("quiet", 1, true) ~= nil
-  local session = smelt.session.id()
-  local epoch = smelt.signal.get("history_epoch")
-  local guard = smelt.work.guard()
-
-  local function current()
-    return session == smelt.session.id()
-      and epoch == smelt.signal.get("history_epoch")
-      and smelt.work.guard_current(guard)
-  end
+  local guard = smelt.guard({ "turn", "session", "history" })
 
   smelt.spawn(function()
     local cursors = {}
     local before = nil
-    while current() do
+    while guard:alive() do
       local busy = smelt.work.busy("loading rewind turns")
       local ok, page = pcall(smelt.session.turns_page, before)
       busy:remove()
-      if not current() then return end
+      if not guard:alive() then return end
       if not ok then smelt.notify.error(tostring(page)); return end
       local turns = page.turns
       if #turns == 0 then
@@ -48,7 +40,7 @@ smelt.cmd.register("rewind", function(args)
         title = "rewind", max_height = "100%", min_height = 0,
         panels = { { leaf = leaf } },
       })
-      if not picked or not picked.index or not current() then return end
+      if not picked or not picked.index or not guard:alive() then return end
       local action = actions[picked.index]
       if action == "older" then
         cursors[#cursors + 1] = before or false

@@ -19,7 +19,7 @@ impl crate::smelt_edit::UiHost for TuiApp {
     fn win_open_split(
         &mut self,
         buf: crate::smelt_edit::BufId,
-        config: crate::smelt_edit::SplitConfig,
+        config: crate::smelt_edit::WindowConfig,
     ) -> Option<crate::smelt_edit::WinId> {
         self.ui.win_open_split(buf, config)
     }

@@ -449,7 +449,7 @@ local function prefetch_active()
   cache.prefetch(key, function() return fetch_usage(provider, api_base, key) end)
 end
 
-smelt.lifecycle.on_ready(function()
+smelt.events.on("ready", function()
   prefetch_active()
   smelt.signal.subscribe("model", prefetch_active)
 end)

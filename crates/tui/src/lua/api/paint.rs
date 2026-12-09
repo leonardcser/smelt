@@ -295,9 +295,7 @@ fn register_paint(
     name: Option<String>,
     options: crate::lua::paint::PaintOptions,
 ) -> LuaResult<LuaPaintReg> {
-    let name = smelt_core::lua::reg::RegistrationScope::name(
-        name.or_else(|| crate::lua::auto_name_for_scope(lua, "paint")),
-    );
+    let name = smelt_core::lua::reg::RegistrationScope::name(name);
     let handle_id = crate::lua::register_callback_handle(shared, lua, func.into_inner())?;
     let paint_id = crate::lua::with_ui_host(|host| host.register_paint(handle_id, name, options));
     smelt_core::lua::reg::RegistrationScope::resource("paint", paint_id.0, move || {

@@ -531,7 +531,7 @@ fn rewind_wrapped_messages_keep_selection_visible_across_navigation_and_resize()
 fn splash_paint_stays_below_global_overlays() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 24);
-    app.drain_launch_ready_hooks();
+    app.fire_launch_ready();
     assert!(app.run_lua(
         r#"
         local buf = smelt.buf.new({ name = "test.paint_order.buf" })
@@ -582,7 +582,7 @@ fn splash_shows_the_theme_background_around_the_logo() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 24);
     assert!(app.run_lua(r#"smelt.theme.set("Normal", { bg = { 22, 10, 30 } })"#));
-    app.drain_launch_ready_hooks();
+    app.fire_launch_ready();
 
     let frame = app.render_to_frame();
     let row = frame
@@ -2827,7 +2827,7 @@ fn ask_user_question_wrapped_options_keep_selection_aligned() {
             .unwrap()
             .starts_with(&prefix));
         assert!(
-            !win.wrap,
+            !win.wrap(),
             "menu rows must not be soft-wrapped a second time"
         );
         let next_prefix = format!(" {}. ", index + 1);
@@ -3615,4 +3615,17 @@ fn unprepared_edit_file_permission_previews_the_replacement() {
         frame.contains("NATIVE_BEFORE") && frame.contains("NATIVE_AFTER"),
         "permission dialog previews the replacement:\n{frame}"
     );
+}
+
+#[test]
+fn session_approval_survives_rewind_to_start() {
+    let mut app = TestApp::builder().build();
+
+    app.start_submitted_turn("read generated artifacts");
+    assert!(app.run_lua(r#"smelt.permissions.allow({ tool = "read_file" }, "write")"#));
+    app.cancel();
+    app.rewind_to_start();
+
+    assert!(app.tool_allowed("read_file", protocol::Access::Write));
+    assert!(!app.tool_allowed("read_file", protocol::Access::Full));
 }

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 /// Lua-allocated `BufId`s start here so they can never collide with the
 /// Rust-side block-buffer id space (which begins at 1 and grows slowly).
-/// `Ui::reap_anonymous` uses this threshold to decide which anonymous
-/// bufs are safe to sweep on `/reload`.
+/// The id range is how `smelt_edit::buf_owner` tells Lua buffers, which
+/// retire with their generation, from the host's.
 pub const LUA_BUF_ID_BASE: u64 = 1u64 << 32;
 
 /// Boot-time phase. Used by Lua API guards to refuse phase-sensitive
@@ -232,14 +232,12 @@ pub struct LuaShared {
     pub(crate) tool_preparations:
         Mutex<HashMap<protocol::InvocationId, (super::task::TaskScope, mlua::Table)>>,
     pub transcript_renderer: Mutex<Option<LuaHandle>>,
-    pub transcript_renderer_generation: AtomicU64,
     pub transcript_groups: Mutex<TranscriptGroupRegistry>,
     /// Transcript block roles bound to each vim block-motion key (`[u`, `]u`).
     pub transcript_block_kinds: Mutex<HashMap<char, Vec<&'static str>>>,
     /// Rows at the top of the transcript viewport that overlays cover; block
     /// jumps and reveals keep their target below them.
     pub transcript_top_inset: AtomicU64,
-    pub transcript_groups_generation: AtomicU64,
     pub callbacks: Mutex<HashMap<u64, LuaHandle>>,
     /// Callbacks registered for `smelt.engine.ask`. Separate from
     /// `callbacks` so auxiliary dispatch cannot accidentally fire a
@@ -250,29 +248,18 @@ pub struct LuaShared {
     /// Generation-local follow-up or pause recovery, scoped by session and continuation token.
     /// Separate from busy work so the scheduler can still observe idle time.
     pub scheduled_continuation: Mutex<Option<(String, u64)>>,
-    pub next_id: Arc<AtomicU64>,
-    lua_handle_ledger: Arc<LuaHandleLedger>,
     pub next_registry_token: AtomicU64,
-    /// Starts at `LUA_BUF_ID_BASE` so Lua-allocated `BufId`s never collide with Rust-side buffers.
-    /// Shared across Lua generations so candidate allocations cannot collide
-    /// with resources retained by the committed generation.
-    pub next_buf_id: Arc<AtomicU64>,
     /// Lives on the shared arc (not `LuaTaskRuntime`) so a coroutine inside `drive_tasks`
     /// can mint an id without re-entering the `tasks` mutex.
     pub next_external_id: AtomicU64,
     pub tasks: Mutex<LuaTaskRuntime>,
     work_quota: Mutex<Option<LuaWorkQuota>>,
-    /// Session-long wall-clock limit of one pump; `None` bounds it by work
-    /// count alone.
-    pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     /// Resume-events for Lua coroutines; pumped on wakeup/tick.
     pub task_inbox: Mutex<VecDeque<TaskEvent>>,
     /// Cross-thread inbox: tokio tasks push `(external_id, json)`; main loop drains to `task_inbox`.
     pub json_inbox: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
     /// `spawn_blocking_resolve` jobs whose payload is not yet in `json_inbox`.
     blocking_in_flight: Arc<AtomicUsize>,
-    /// Session-long HTTP transport shared by replacement Lua generations.
-    pub(crate) http_client: Arc<crate::http::Client>,
     /// Wakes the main loop when a coroutine resume payload is queued.
     waker: Waker,
     pub providers: Mutex<Vec<crate::config::ProviderConfig>>,
@@ -284,26 +271,17 @@ pub struct LuaShared {
     /// it. Released with the call's preparation.
     pub(crate) call_sandboxes: Mutex<HashMap<protocol::InvocationId, CallSandbox>>,
     pub mcp_configs: Mutex<HashMap<String, crate::mcp::McpServerConfig>>,
-    /// Stable session service used by committed LSP calls.
-    pub lsp: Arc<crate::lsp::LspManager>,
     /// Generation-local desired LSP declaration. Loading Lua never mutates the
     /// stable manager; the app applies this value only after commit.
     pub lsp_config: Mutex<crate::lsp::LspConfig>,
     pub settings_overrides: Mutex<HashMap<String, crate::config::SettingValue>>,
     pub defaults: Mutex<crate::config::DefaultsConfig>,
     pub remember: Mutex<crate::config::RememberConfig>,
-    pub messages: Arc<Mutex<crate::messages::Messages>>,
-    /// Session-long clock used by transcript rendering without re-entering the
-    /// scoped frontend host. Shared by replacement Lua generations.
-    clock: Arc<Mutex<Arc<dyn engine::clock::Clock>>>,
     /// Bundled `smelt.<dotted>` module names the user has opted out of via
     /// `smelt.builtins.disable{}` in `early.lua`. Read by `autoload_modules`
     /// to skip the matching `require()` calls. Names use the dotted module
     /// form, e.g. `"smelt.tools.web_search"`, `"smelt.commands.compact"`.
     pub disabled_modules: Mutex<HashSet<String>>,
-    /// `package.loaded` keys present right after `Lua::new()` - the
-    /// stdlib. `/reload` wipes everything outside this set.
-    pub native_module_names: Mutex<HashSet<String>>,
     /// CLI flag specs registered from `early.lua` via `smelt.cli.register_flag`.
     /// The main binary reads this after the early phase and re-runs clap with
     /// the merged surface.
@@ -327,7 +305,10 @@ pub struct LuaShared {
     /// the entry tears it down. `next_watcher_id` mints fresh ids.
     pub watchers: Mutex<HashMap<u64, crate::lua::watchers::WatcherEntry>>,
     pub next_watcher_id: AtomicU64,
-    external_effects_active: AtomicBool,
+    /// Whether this generation is live: external effects apply and
+    /// live-only APIs work. Cleared while it loads as a candidate; its VM
+    /// reads the same flag.
+    live: Arc<AtomicBool>,
     candidate_skills: Mutex<Option<Arc<engine::SkillLoader>>>,
     staged_logs: Mutex<Vec<(engine::log::Level, String, serde_json::Value)>>,
     /// Environment writes made while external effects are staged. `None`
@@ -340,15 +321,14 @@ pub struct LuaShared {
     init_lua_path: Mutex<PathBuf>,
     /// Runtime-owned project cwd used by candidate and committed generations.
     project_cwd: Mutex<PathBuf>,
-    /// Frontend that hosts this runtime. Fixed when the launcher builds the
-    /// runtime, so `smelt.frontend` is correct before any config loads.
-    frontend: crate::FrontendKind,
     /// Current boot phase. Phase-sensitive APIs use this to gate their
     /// behavior (refuse-when-late or warn-when-late). Defaults to `Early`;
     /// the runtime promotes it to `Init` before autoload and `Running` once
     /// the agent loop is live.
     phase: AtomicU8,
     generation_id: AtomicU64,
+    /// Services every generation of the session shares.
+    pub session: LuaSession,
 }
 
 /// The sandbox the commands of one tool call run in: the most the call may
@@ -384,12 +364,6 @@ pub struct Hooks {
     /// can replace an oversized conversation before the provider sees it.
     /// Always uses `name = ""`.
     pub prepare_request: Arc<HookRegistry>,
-    /// `smelt.lifecycle.on(event, fn)` registry. Unlike the other
-    /// surfaces this one uses `drain_for` semantics - the host takes
-    /// every hook matching the event name and clears them, so each
-    /// hook fires at most once per launch. `name` is the event name
-    /// (currently only `"ready"`).
-    pub lifecycle: Arc<HookRegistry>,
 }
 
 /// Default shell used by `smelt.process.run` and the `bash` tool when no
@@ -402,47 +376,87 @@ pub struct DefaultShell {
     pub args: Vec<String>,
 }
 
-/// Session-long services injected into each replaceable Lua generation.
+/// Launch declarations frozen after the early phase. Every generation of the
+/// session installs these after its own early files ran, so CLI flags,
+/// subcommands and builtin opt-outs stay what argv was parsed against.
+#[derive(Clone, Default)]
+pub struct LaunchInputs {
+    pub disabled_modules: HashSet<String>,
+    pub cli_flag_specs: Vec<FlagSpec>,
+    pub cli_flag_values: HashMap<String, FlagValue>,
+    pub cli_command_specs: Vec<CommandSpec>,
+    pub cli_command: Option<CommandArgs>,
+}
+
+/// Services owned by the session. Built once at launch and handed to every
+/// Lua generation; everything else on [`LuaShared`] belongs to one
+/// generation and starts empty.
 #[derive(Clone)]
-pub struct LuaHostServices {
+pub struct LuaSession {
+    /// Stable session service used by committed LSP calls.
     pub lsp: Arc<crate::lsp::LspManager>,
     pub messages: Arc<Mutex<crate::messages::Messages>>,
+    /// Starts at `LUA_BUF_ID_BASE` so Lua-allocated `BufId`s never collide
+    /// with Rust-side buffers, nor candidate allocations with resources the
+    /// committed generation retains.
     pub next_buf_id: Arc<AtomicU64>,
     pub next_callback_id: Arc<AtomicU64>,
+    /// Bumped on every change, so transcript caches never match across
+    /// generations.
+    pub transcript_renderer_generation: Arc<AtomicU64>,
+    pub transcript_groups_generation: Arc<AtomicU64>,
+    /// Clock used by transcript rendering without re-entering the scoped
+    /// frontend host.
     clock: Arc<Mutex<Arc<dyn engine::clock::Clock>>>,
+    /// Wall-clock limit of one pump; `None` bounds it by work count alone.
     pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     lua_handle_ledger: Arc<LuaHandleLedger>,
+    pub(crate) http_client: Arc<crate::http::Client>,
+    /// Launch declarations, frozen once argv was parsed against them.
+    launch: Arc<std::sync::OnceLock<LaunchInputs>>,
+    /// Frontend that hosts the session. Fixed when the launcher builds the
+    /// runtime, so `smelt.frontend` is correct before any config loads.
     frontend: crate::FrontendKind,
 }
 
-impl Default for LuaHostServices {
+impl Default for LuaSession {
     fn default() -> Self {
+        Self::for_frontend(crate::FrontendKind::Tui)
+    }
+}
+
+impl LuaSession {
+    /// Fresh services for a session hosted by `frontend`.
+    pub fn for_frontend(frontend: crate::FrontendKind) -> Self {
         Self {
             lsp: Arc::new(crate::lsp::LspManager::default()),
             messages: Arc::new(Mutex::new(crate::messages::Messages::new())),
             next_buf_id: Arc::new(AtomicU64::new(LUA_BUF_ID_BASE)),
             next_callback_id: Arc::new(AtomicU64::new(1)),
+            transcript_renderer_generation: Arc::new(AtomicU64::new(0)),
+            transcript_groups_generation: Arc::new(AtomicU64::new(0)),
             clock: Arc::new(Mutex::new(Arc::new(engine::clock::RealClock))),
             pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
-            frontend: crate::FrontendKind::Tui,
-        }
-    }
-}
-
-impl LuaHostServices {
-    /// Fresh services for a runtime hosted by `frontend`.
-    pub fn for_frontend(frontend: crate::FrontendKind) -> Self {
-        Self {
+            http_client: Arc::new(crate::http::Client::default()),
+            launch: Arc::new(std::sync::OnceLock::new()),
             frontend,
-            ..Self::default()
         }
     }
 }
 
 impl Default for LuaShared {
     fn default() -> Self {
+        Self::new(&LuaSession::default())
+    }
+}
+
+impl LuaShared {
+    /// Registries for one generation of `session`. Session services are
+    /// shared; every other field starts empty.
+    pub fn new(session: &LuaSession) -> Self {
         Self {
+            session: session.clone(),
             commands: Mutex::new(HashMap::new()),
             command_names: Arc::new(Mutex::new(HashSet::new())),
             keymaps: Mutex::default(),
@@ -453,43 +467,32 @@ impl Default for LuaShared {
             tools: Mutex::new(HashMap::new()),
             tool_preparations: Mutex::new(HashMap::new()),
             transcript_renderer: Mutex::new(None),
-            transcript_renderer_generation: AtomicU64::new(0),
             transcript_groups: Mutex::new(TranscriptGroupRegistry::default()),
             transcript_block_kinds: Mutex::new(HashMap::new()),
             transcript_top_inset: AtomicU64::new(0),
-            transcript_groups_generation: AtomicU64::new(0),
             callbacks: Mutex::new(HashMap::new()),
             ask_callbacks: Mutex::new(HashMap::new()),
             scheduled_continuation: Mutex::new(None),
-            next_id: Arc::new(AtomicU64::new(1)),
-            lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
             next_registry_token: AtomicU64::new(1),
-            next_buf_id: Arc::new(AtomicU64::new(LUA_BUF_ID_BASE)),
             next_external_id: AtomicU64::new(1),
             tasks: Mutex::new(LuaTaskRuntime::new()),
             work_quota: Mutex::new(None),
-            pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             task_inbox: Mutex::new(VecDeque::new()),
             json_inbox: Arc::new(Mutex::new(VecDeque::new())),
             blocking_in_flight: Arc::new(AtomicUsize::new(0)),
-            http_client: Arc::new(crate::http::Client::default()),
             waker: Waker::default(),
             providers: Mutex::new(Vec::new()),
             modes: Mutex::new(crate::modes::Modes::default()),
             path_rules: Mutex::new(crate::permissions::RuleSet::default()),
             call_sandboxes: Mutex::new(HashMap::new()),
             mcp_configs: Mutex::new(HashMap::new()),
-            lsp: Arc::new(crate::lsp::LspManager::default()),
             lsp_config: Mutex::new(crate::lsp::LspConfig {
                 servers: HashMap::new(),
             }),
             settings_overrides: Mutex::new(HashMap::new()),
             defaults: Mutex::new(crate::config::DefaultsConfig::default()),
             remember: Mutex::new(crate::config::RememberConfig::default()),
-            messages: Arc::new(Mutex::new(crate::messages::Messages::new())),
-            clock: Arc::new(Mutex::new(Arc::new(engine::clock::RealClock))),
             disabled_modules: Mutex::new(HashSet::new()),
-            native_module_names: Mutex::new(HashSet::new()),
             cli_flag_specs: Mutex::new(Vec::new()),
             cli_flag_values: Mutex::new(HashMap::new()),
             cli_command_specs: Mutex::new(Vec::new()),
@@ -498,21 +501,18 @@ impl Default for LuaShared {
             default_shell: Mutex::new(None),
             watchers: Mutex::new(HashMap::new()),
             next_watcher_id: AtomicU64::new(1),
-            external_effects_active: AtomicBool::new(true),
+            live: Arc::new(AtomicBool::new(true)),
             candidate_skills: Mutex::new(None),
             staged_logs: Mutex::new(Vec::new()),
             staged_env: Mutex::new(BTreeMap::new()),
             runtime_home: Mutex::new(PathBuf::new()),
             init_lua_path: Mutex::new(PathBuf::new()),
             project_cwd: Mutex::new(PathBuf::new()),
-            frontend: crate::FrontendKind::Tui,
             phase: AtomicU8::new(Phase::Early as u8),
             generation_id: AtomicU64::new(0),
         }
     }
-}
 
-impl LuaShared {
     /// Marks the renderer of window `win` dirty and requests the frame that
     /// repaints it. Returns `false` when the window has no renderer.
     pub fn invalidate_win_renderer(&self, win: u64) -> bool {
@@ -555,6 +555,7 @@ impl LuaShared {
     /// alone, so how much one pump runs does not depend on machine load.
     pub fn set_pump_time(&self, time: Option<std::time::Duration>) {
         *self
+            .session
             .pump_time
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = time;
@@ -562,6 +563,7 @@ impl LuaShared {
 
     pub fn begin_work(self: &Arc<Self>) -> LuaWorkGuard {
         let pump_time = *self
+            .session
             .pump_time
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -602,47 +604,30 @@ impl LuaShared {
         true
     }
 
-    pub fn with_host_services(host: LuaHostServices) -> Self {
-        Self {
-            lsp: host.lsp,
-            messages: host.messages,
-            next_buf_id: host.next_buf_id,
-            next_id: host.next_callback_id,
-            clock: host.clock,
-            pump_time: host.pump_time,
-            lua_handle_ledger: host.lua_handle_ledger,
-            frontend: host.frontend,
-            ..Self::default()
-        }
-    }
-
-    pub fn host_services(&self) -> LuaHostServices {
-        LuaHostServices {
-            lsp: Arc::clone(&self.lsp),
-            messages: Arc::clone(&self.messages),
-            next_buf_id: Arc::clone(&self.next_buf_id),
-            next_callback_id: Arc::clone(&self.next_id),
-            clock: Arc::clone(&self.clock),
-            pump_time: Arc::clone(&self.pump_time),
-            lua_handle_ledger: Arc::clone(&self.lua_handle_ledger),
-            frontend: self.frontend,
-        }
-    }
-
     pub fn set_clock(&self, clock: Arc<dyn engine::clock::Clock>) {
-        *self.clock.lock().unwrap_or_else(|error| error.into_inner()) = clock;
+        *self
+            .session
+            .clock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = clock;
     }
 
     pub fn clock(&self) -> Arc<dyn engine::clock::Clock> {
-        Arc::clone(&self.clock.lock().unwrap_or_else(|error| error.into_inner()))
+        Arc::clone(
+            &self
+                .session
+                .clock
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
     }
 
     pub(crate) fn lua_handle_ledger(&self) -> Arc<LuaHandleLedger> {
-        Arc::clone(&self.lua_handle_ledger)
+        Arc::clone(&self.session.lua_handle_ledger)
     }
 
     pub fn lua_handles_live(&self) -> u64 {
-        self.lua_handle_ledger.live()
+        self.session.lua_handle_ledger.live()
     }
 
     pub fn generation_id(&self) -> u64 {
@@ -653,12 +638,63 @@ impl LuaShared {
         self.generation_id.store(id, Ordering::Release);
     }
 
-    pub fn stage_external_effects(&self) {
-        self.external_effects_active.store(false, Ordering::Release);
+    /// Whether this generation is live: external effects apply and
+    /// live-only APIs work. A candidate is not live until it activates;
+    /// until then its effects are staged.
+    pub fn is_live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
     }
 
-    pub fn external_effects_active(&self) -> bool {
-        self.external_effects_active.load(Ordering::Acquire)
+    pub(crate) fn set_live(&self, live: bool) {
+        self.live.store(live, Ordering::Release);
+    }
+
+    pub(crate) fn live_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.live)
+    }
+
+    /// Freeze this generation's early-phase declarations, with the argv
+    /// values parsed against them, as the session's launch inputs. The first
+    /// call wins.
+    pub(crate) fn freeze_launch_inputs(&self) {
+        let _ = self.session.launch.set(self.declared_launch_inputs());
+    }
+
+    /// This generation's own early-phase declarations.
+    pub(crate) fn declared_launch_inputs(&self) -> LaunchInputs {
+        LaunchInputs {
+            disabled_modules: lock(&self.disabled_modules).clone(),
+            cli_flag_specs: lock(&self.cli_flag_specs).clone(),
+            cli_flag_values: lock(&self.cli_flag_values).clone(),
+            cli_command_specs: lock(&self.cli_command_specs).clone(),
+            cli_command: lock(&self.cli_command).clone(),
+        }
+    }
+
+    /// Install the session's launch declarations over the ones this
+    /// generation's early files made. Flag values only survive for flags this
+    /// generation still declares; the others read their declared default.
+    /// Returns whether the early files declared something else.
+    pub(crate) fn install_launch_inputs(&self) -> bool {
+        let Some(launch) = self.session.launch.get() else {
+            return false;
+        };
+        let declared = self.declared_launch_inputs();
+        let changed = declared.disabled_modules != launch.disabled_modules
+            || declared.cli_flag_specs != launch.cli_flag_specs
+            || declared.cli_command_specs != launch.cli_command_specs;
+        let mut values = launch.cli_flag_values.clone();
+        values.retain(|name, _| {
+            declared
+                .cli_flag_specs
+                .iter()
+                .any(|spec| &spec.name == name)
+        });
+        *lock(&self.disabled_modules) = launch.disabled_modules.clone();
+        *lock(&self.cli_flag_values) = values;
+        *lock(&self.cli_command_specs) = launch.cli_command_specs.clone();
+        *lock(&self.cli_command) = launch.cli_command.clone();
+        changed
     }
 
     pub fn set_candidate_skills(&self, skills: Arc<engine::SkillLoader>) {
@@ -676,7 +712,7 @@ impl LuaShared {
     }
 
     pub fn log_entry(&self, level: engine::log::Level, event: String, payload: serde_json::Value) {
-        if self.external_effects_active() {
+        if self.is_live() {
             engine::log::entry(level, &event, &payload);
         } else {
             self.staged_logs
@@ -714,7 +750,7 @@ impl LuaShared {
     /// Set (`Some`) or remove (`None`) an environment variable. Staged until
     /// the generation activates when external effects are staged.
     pub fn set_env_var(&self, name: String, value: Option<String>) {
-        if self.external_effects_active() {
+        if self.is_live() {
             apply_env_var(&name, value.as_deref());
         } else {
             self.staged_env
@@ -773,7 +809,7 @@ impl LuaShared {
     }
 
     pub fn frontend(&self) -> crate::FrontendKind {
-        self.frontend
+        self.session.frontend
     }
 
     /// Resolve cwd-sensitive reads against this generation's runtime project.
@@ -793,7 +829,9 @@ impl LuaShared {
         }
     }
 
-    pub fn activate_generation_resources(&self) -> Result<(), String> {
+    /// Start the filesystem watchers this generation declared while it
+    /// loaded. A failure leaves it not live.
+    pub fn start_watchers(&self) -> Result<(), String> {
         let mut watchers = self
             .watchers
             .lock()
@@ -801,13 +839,18 @@ impl LuaShared {
         for watcher in watchers.values_mut() {
             watcher.activate()?;
         }
-        self.external_effects_active.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Make this generation live: lift the candidate gate and apply the
+    /// environment writes it staged.
+    pub fn go_live(&self) {
+        self.set_live(true);
         self.commit_staged_env();
         self.candidate_skills
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        Ok(())
     }
 
     pub fn phase(&self) -> Phase {
@@ -866,101 +909,47 @@ impl LuaShared {
         removed
     }
 
-    /// Drop every Lua handle from registries repopulated by `/reload`.
-    pub fn clear_lua_handles(&self) {
-        if let Ok(mut m) = self.commands.lock() {
-            m.clear();
-        }
-        if let Ok(mut s) = self.command_names.lock() {
-            s.clear();
-        }
-        if let Ok(mut m) = self.keymaps.lock() {
-            m.clear();
-        }
-        if let Ok(mut c) = self.main_layout_composer.lock() {
-            *c = None;
-        }
-        if let Ok(mut m) = self.win_renderers.lock() {
-            m.clear();
-        }
-        if let Ok(mut m) = self.tools.lock() {
-            m.clear();
-        }
-        if let Ok(mut m) = self.tool_preparations.lock() {
-            m.clear();
-        }
-        if let Ok(mut m) = self.call_sandboxes.lock() {
-            m.clear();
-        }
-        if let Ok(mut renderer) = self.transcript_renderer.lock() {
-            *renderer = None;
-        }
-        self.transcript_renderer_generation
+    /// End a generation that has been replaced. Its tasks are cancelled
+    /// before handles drop, so no parked coroutine resumes with stale
+    /// registry keys; its filesystem watchers stop; and every registry that
+    /// outlives it in other holders is emptied, so they observe a retired
+    /// generation instead of dangling Lua handles. Its plain declarations
+    /// drop with it.
+    pub fn retire(&self) {
+        lock(&self.tasks).cancel_and_clear();
+        lock(&self.task_inbox).clear();
+        lock(&self.json_inbox).clear();
+        lock(&self.watchers).clear();
+        lock(&self.commands).clear();
+        lock(&self.command_names).clear();
+        lock(&self.keymaps).clear();
+        *lock(&self.main_layout_composer) = None;
+        lock(&self.win_renderers).clear();
+        lock(&self.tools).clear();
+        lock(&self.tool_preparations).clear();
+        *lock(&self.transcript_renderer) = None;
+        // Transcript caches built from this generation's renderer and groups
+        // must not match the next generation's.
+        self.session
+            .transcript_renderer_generation
             .fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut groups) = self.transcript_groups.lock() {
-            groups.entries.clear();
-            groups.next_order = 0;
-        }
-        self.transcript_groups_generation
+        self.session
+            .transcript_groups_generation
             .fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut m) = self.transcript_block_kinds.lock() {
-            m.clear();
-        }
-        self.transcript_top_inset.store(0, Ordering::Release);
-        if let Ok(mut m) = self.callbacks.lock() {
-            m.clear();
-        }
-        if let Ok(mut m) = self.ask_callbacks.lock() {
-            m.clear();
-        }
+        lock(&self.callbacks).clear();
+        lock(&self.ask_callbacks).clear();
         self.hooks.provider_response.clear();
         self.hooks.context_limit.clear();
         self.hooks.prepare_request.clear();
-        self.hooks.lifecycle.clear();
     }
 
-    /// Clear non-handle state whose desired value is declared by Lua config
-    /// on each load cycle.
-    pub fn clear_reload_scoped_config(&self) {
-        if let Ok(mut m) = self.watchers.lock() {
-            m.clear();
-        }
-        if let Ok(mut m) = self.mcp_configs.lock() {
-            m.clear();
-        }
-        if let Ok(mut lsp) = self.lsp_config.lock() {
-            lsp.servers.clear();
-        }
-        if let Ok(mut p) = self.providers.lock() {
-            p.clear();
-        }
-        if let Ok(mut modes) = self.modes.lock() {
-            *modes = crate::modes::Modes::default();
-        }
-        if let Ok(mut rules) = self.path_rules.lock() {
-            *rules = crate::permissions::RuleSet::default();
-        }
-        if let Ok(mut settings) = self.settings_overrides.lock() {
-            settings.clear();
-        }
-        if let Ok(mut defaults) = self.defaults.lock() {
-            *defaults = crate::config::DefaultsConfig::default();
-        }
-        if let Ok(mut remember) = self.remember.lock() {
-            *remember = crate::config::RememberConfig::default();
-        }
-        if let Ok(mut shell) = self.default_shell.lock() {
-            *shell = None;
-        }
-        if let Ok(mut leader) = self.keymap_leader.lock() {
-            *leader = "\\".to_string();
-        }
+    pub fn remove_callback(&self, id: u64) {
+        lock(&self.callbacks).remove(&id);
     }
+}
 
-    pub fn clear_for_reload(&self) {
-        self.clear_lua_handles();
-        self.clear_reload_scoped_config();
-    }
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 fn apply_env_var(name: &str, value: Option<&str>) {

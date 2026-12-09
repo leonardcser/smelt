@@ -17,6 +17,8 @@ Persistent message log with full bodies and tracebacks.
 fun(kind: string, source: string, msg: string): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Append a new message of `kind` (`"error"`, `"warn"`/`"warning"`, anything else falls back to `"info"`) attributed to `source` with body `msg`.
 
 ## `smelt.messages.clear`
@@ -24,6 +26,8 @@ Append a new message of `kind` (`"error"`, `"warn"`/`"warning"`, anything else f
 ```lua
 fun(): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Drop every message from the log.
 
@@ -48,6 +52,8 @@ Return every persisted message as rows of `{ kind, source, summary, full, ts_ms,
 ```lua
 fun(): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Mark every message in the log as read so `unread_count` returns `0` until new errors arrive.
 

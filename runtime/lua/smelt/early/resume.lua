@@ -1,4 +1,4 @@
--- Declare the `--resume` CLI flag. Acted on by the `on_ready` hook in
+-- Declare the `--resume` CLI flag. Acted on by the launch `ready` handler in
 -- `smelt/dialogs/resume.lua`: nil = no flag, "" = open picker, else = load
 -- the given session id. Lives in the early phase so clap sees the flag.
 

@@ -211,10 +211,6 @@ impl PromptRuntime {
         self.input.vim_mode(win)
     }
 
-    pub(crate) fn set_vim_enabled(&mut self, win: &mut Window, enabled: bool) {
-        self.input.set_vim_enabled(win, enabled);
-    }
-
     pub(crate) fn set_vim_mode(&mut self, win: &mut Window, mode: VimMode) {
         self.input.set_vim_mode(win, mode);
     }
@@ -487,8 +483,11 @@ impl PromptRuntime {
         self.placeholders.contains_options(win)
     }
 
-    pub(crate) fn fork_lua_placeholders(&self, ui: &crate::smelt_edit::Ui) -> PlaceholderState {
-        self.placeholders.fork_for_lua_generation(ui)
+    pub(crate) fn begin_lua_placeholders(
+        &self,
+        ui: &mut crate::smelt_edit::Ui,
+    ) -> PlaceholderState {
+        self.placeholders.begin_lua_generation(ui)
     }
 
     pub(crate) fn swap_lua_placeholders(

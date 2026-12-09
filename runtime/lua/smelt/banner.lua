@@ -27,7 +27,7 @@ M.LIGHT_PALETTE = {
 }
 
 function M.palette()
-	if smelt.theme.is_light() then return M.LIGHT_PALETTE end
+	if smelt.theme.current().light then return M.LIGHT_PALETTE end
 	return M.PALETTE
 end
 

@@ -30,6 +30,7 @@ cmd.register_picker = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Schedule the slash-command line `line` (with or without leading `/`) as if the user had typed it. The app executes it after the current Lua callback returns. Errors are surfaced as in-app notifications.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(line: string): nil
 cmd.run = nil
 

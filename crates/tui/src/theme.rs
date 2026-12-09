@@ -373,6 +373,7 @@ impl FromLua for ThemeSpec {
 pub fn compile(spec: &ThemeSpec, is_light: bool) -> Result<Theme, String> {
     let is_light = spec.is_light.unwrap_or(is_light);
     let mut theme = Theme::new();
+    theme.set_name(spec.name.clone());
     theme.set_light(is_light);
     theme.set_syntax_theme(spec.syntax_theme.clone());
 
@@ -457,19 +458,16 @@ fn resolve_group(
 // Light / dark terminal detection
 // ---------------------------------------------------------------------------
 
-/// Probe the terminal's colors, record them as the process palette, and set
-/// the light flag on `theme`. Must be called before entering raw mode /
-/// alternate screen.
+/// Probe the terminal's colors and record them as the process palette.
+/// Must be called before entering raw mode / alternate screen.
 ///
-/// Returns the keys typed while the probe waited, so the caller hands them
-/// to the input reader instead of dropping them.
-pub(crate) fn detect_background(theme: &mut Theme) -> Vec<u8> {
+/// Returns whether the background is light, when the terminal says, and the
+/// keys typed while the probe waited, so the caller hands them to the input
+/// reader instead of dropping them.
+pub(crate) fn detect_background() -> (Option<bool>, Vec<u8>) {
     let query = smelt_term::colors::query();
     smelt_core::palette::set_terminal(query.colors.palette());
-    if let Some(light) = query.colors.light {
-        theme.set_light(light);
-    }
-    query.input
+    (query.colors.light, query.input)
 }
 
 // ---------------------------------------------------------------------------

@@ -80,18 +80,23 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         Tier::Host,
     )?;
 
-    m.fn_(
-        "get",
-        "Return the current value of signal `name`, or `nil` when the signal is not declared.",
-        &["name"],
-        |lua, name: LuaSignalName| -> LuaResult<mlua::Value> { signal_get(lua, &name.0) },
-    )?;
+    {
+        let shared = Arc::clone(shared);
+        m.fn_(
+            "get",
+            "Return the current value of signal `name`, or `nil` when the signal is not declared. While a generation loads, a signal it declared reads as the initial value it declared.",
+            &["name"],
+            move |lua, name: LuaSignalName| -> LuaResult<mlua::Value> {
+                signal_get(lua, &name.0, shared.generation_id())
+            },
+        )?;
+    }
 
     {
         let shared = Arc::clone(shared);
         m.live_only_fn(
             "set",
-            "Publish `value` for signal `name`.",
+            "Publish `value` for signal `name`. Unavailable while a generation loads: declare the starting value with `smelt.signal.new` in a module body, and publish from hooks and callbacks.",
             &["name", "value"],
             move |lua, (name, value): (LuaSignalName, mlua::Value)| -> LuaResult<()> {
                 require_declared_state(&name.0)?;
@@ -148,7 +153,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     core.signals.declare_if_missing_for_generation(
                         name.0,
                         SignalKind::State,
-                        LuaSignalValue { key },
+                        LuaSignalValue { key, generation },
                         generation,
                     );
                 });
@@ -255,8 +260,8 @@ fn require_declared_state(name: &str) -> LuaResult<()> {
     }
 }
 
-fn signal_get(lua: &Lua, name: &str) -> LuaResult<mlua::Value> {
-    match crate::host::try_with_core(|core| core.signals.get_state_lua(name, lua)) {
+fn signal_get(lua: &Lua, name: &str, generation: u64) -> LuaResult<mlua::Value> {
+    match crate::host::try_with_core(|core| core.signals.get_state_lua(name, lua, generation)) {
         None => Ok(mlua::Value::Nil),
         Some(Ok(value)) => Ok(value),
         Some(Err(_)) => Err(kind_mismatch(name, SignalKind::State)),
@@ -269,7 +274,7 @@ fn signal_set(lua: &Lua, name: &str, value: mlua::Value, generation: u64) -> Lua
         if core.lua_generation == generation {
             core.signals.set_dyn(
                 name,
-                std::rc::Rc::new(crate::signals::LuaSignalValue { key }),
+                std::rc::Rc::new(crate::signals::LuaSignalValue { key, generation }),
             );
         }
     });

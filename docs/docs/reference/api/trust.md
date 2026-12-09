@@ -17,6 +17,8 @@ Query and mutate the per-project content trust store.
 fun(): string
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Mark the current working directory as trusted, persisting it in the user's trust store.
 
 ## `smelt.trust.status`

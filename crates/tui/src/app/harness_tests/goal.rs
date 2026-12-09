@@ -713,3 +713,148 @@ fn lua_submit_command_continuation_carries_last_turn_elapsed_without_using_queue
         Some(std::time::Duration::from_millis(1000))
     );
 }
+
+#[test]
+fn lua_goal_module_persists_and_updates_session_goal() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(
+        r#"
+            require("smelt.plugins.goal")
+            local goal = require("smelt.goal")
+            local created = assert(goal.create("finish named context notes", { auto_continue = false }))
+            assert(created.id ~= nil and created.id ~= "")
+            assert(type(created.created_at_ms) == "number")
+            assert(goal.current().objective == "finish named context notes")
+            assert(goal.current().state == "active")
+            assert(goal.update_status({ summary = "Context notes", progress = "Phase 1/2" }))
+            assert(goal.current().summary == "Context notes")
+            assert(goal.current().progress.label == "Phase 1/2")
+            assert(goal.describe():find("auto%-continue: off"))
+            assert(goal.describe():find("state: active", 1, true))
+            assert(goal.describe():find("summary: Context notes", 1, true))
+            assert(goal.describe():find("progress: Phase 1/2", 1, true))
+            assert(goal.describe():find("id:"))
+            assert(goal.pause())
+            assert(goal.current().state == "paused")
+            assert(goal.status_text():find("goal paused", 1, true))
+            assert(goal.block("waiting for input"))
+            assert(goal.current().state == "blocked")
+            assert(goal.current().auto_continue == false)
+            assert(goal.current().reason == "waiting for input")
+            assert(goal.status_text():find("goal blocked", 1, true))
+            assert(goal.complete())
+            assert(type(goal.current().completed_at_ms) == "number")
+            assert(goal.status_text() == nil)
+            goal.clear()
+            assert(goal.current() == nil)
+        "#,
+    ));
+}
+
+#[test]
+fn lua_goal_tools_limit_model_state_updates_to_done_or_blocked() {
+    let mut app = TestApp::builder().build();
+
+    assert!(app.run_lua(r#"require("smelt.goal").setup()"#));
+    let tools = app.lua_probe().tool_defs(
+        protocol::AgentMode::read(),
+        smelt_core::lua::ToolVisibility::Interactive,
+    );
+    let get = tools
+        .iter()
+        .find(|tool| tool.name == "get_goal")
+        .expect("get_goal should be registered");
+    assert_eq!(get.parameters["required"], serde_json::json!([]));
+
+    let create = tools
+        .iter()
+        .find(|tool| tool.name == "create_goal")
+        .expect("create_goal should be registered");
+    assert!(create
+        .description
+        .contains("Do not infer goals from ordinary tasks"));
+
+    let update = tools
+        .iter()
+        .find(|tool| tool.name == "update_goal")
+        .expect("update_goal should be registered");
+    assert!(update
+        .description
+        .contains("cannot pause, resume, clear, or rewrite"));
+    assert!(update.description.contains("Use clear_goal only when"));
+
+    let clear = tools
+        .iter()
+        .find(|tool| tool.name == "clear_goal")
+        .expect("clear_goal should be registered");
+    assert!(clear
+        .description
+        .contains("only when the user explicitly asks"));
+    assert!(clear.description.contains("clear, cancel, stop, or remove"));
+    assert_eq!(clear.parameters["required"], serde_json::json!([]));
+    assert_eq!(clear.parameters["properties"], serde_json::json!({}));
+    assert_eq!(
+        update.parameters["properties"]["state"]["enum"],
+        serde_json::json!(["done", "blocked"])
+    );
+    assert_eq!(
+        update.parameters["properties"]["progress"]["type"],
+        "string"
+    );
+    assert!(update.parameters["properties"].get("activity").is_none());
+    assert!(update.parameters["properties"].get("summary").is_none());
+    assert_eq!(update.parameters["required"], serde_json::json!([]));
+    assert!(tools.iter().all(|tool| tool.name != "update_goal_progress"));
+}
+
+#[test]
+fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
+    let mut app = TestApp::builder().build();
+    let _ = app.drain_engine_sends();
+
+    assert!(app.run_lua(
+        r#"
+            require("smelt.plugins.goal")
+            local goal = require("smelt.goal")
+            smelt.engine.has_active_turn = function() return _G.__goal_running == true end
+            smelt.engine.continuation_state = function() return { token = 42, paused = false } end
+            smelt.time.now_ms = function() return _G.__goal_now_ms or 0 end
+            smelt.engine.submit_command_continuation = function(name, body, _overrides, display, continuation_token)
+                _G.__goal_submit = { name = name, body = body, display = display, continuation_token = continuation_token }
+                return continuation_token == 42
+            end
+            _G.__goal_running = true
+            assert(goal.create("finish <the> & goal", { auto_continue = true }))
+            goal.schedule_auto_continue(42)
+            _G.__goal_now_ms = 1300
+        "#,
+    ));
+
+    app.feed_one(SourceEvent::Tick(1300));
+    app.tick_timers();
+    assert!(app.run_lua(
+        r#"
+        assert(_G.__goal_submit == nil)
+        _G.__goal_running = false
+        _G.__goal_now_ms = 1600
+    "#
+    ));
+    app.feed_one(SourceEvent::Tick(300));
+    app.tick_timers();
+    assert!(app.run_lua(
+        r##"
+            assert(_G.__goal_submit.name == "goal")
+            assert(_G.__goal_submit.display == "goal continue")
+            assert(_G.__goal_submit.continuation_token == 42)
+            assert(_G.__goal_submit.body:find("# Continue goal", 1, true))
+            assert(_G.__goal_submit.body:find("finish &lt;the&gt; &amp; goal", 1, true))
+            assert(_G.__goal_submit.body:find("Call update_goal with progress when starting a meaningful phase", 1, true))
+            assert(_G.__goal_submit.body:find("skip routine substeps and live activity", 1, true))
+            assert(_G.__goal_submit.body:find("Preserve the original scope", 1, true))
+            assert(_G.__goal_submit.body:find("Treat incomplete, indirect, weak, or missing evidence as not done", 1, true))
+            assert(_G.__goal_submit.body:find("state=\"done\"", 1, true))
+            assert(_G.__goal_submit.body:find("state=\"blocked\"", 1, true))
+        "##,
+    ));
+}

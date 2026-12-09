@@ -25,7 +25,7 @@ pub(crate) struct Snapshot {
     pending_history_follow_up: bool,
     pending_history_follow_up_unfiltered: bool,
     submitted_history_idx: Option<usize>,
-    pending_lua_reload: bool,
+    lua_transition_pending: bool,
     transcript_blocks: usize,
     pending_confirms: usize,
     deferred_dialogs: usize,
@@ -63,7 +63,7 @@ impl Snapshot {
             pending_history_follow_up: app.has_pending_history_follow_up(),
             pending_history_follow_up_unfiltered: app.has_pending_history_follow_up_unfiltered(),
             submitted_history_idx: app.submitted_history_idx(),
-            pending_lua_reload: app.pending_lua_reload(),
+            lua_transition_pending: app.lua_transition_pending(),
             transcript_blocks: app.transcript_block_count(),
             pending_confirms: app.pending_confirm_count(),
             deferred_dialogs: app.pending_deferred_dialog_count(),
@@ -131,7 +131,7 @@ pub(crate) fn scheduled_reload_mode_change(
     targeted_active: bool,
     new_actions: &[Action],
 ) -> bool {
-    pre.pending_lua_reload
+    pre.lua_transition_pending
         && targeted_active
         && count_action(new_actions, |c| matches!(c, UiCommand::SetMode { .. })) > 0
 }

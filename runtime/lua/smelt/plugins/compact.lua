@@ -5,7 +5,7 @@ local pending_recovery
 local function offer_context_recovery()
 	if recovery_open then return end
 	recovery_open = true
-	local lifecycle = smelt.lifecycle.guard({ "session" })
+	local guard = smelt.guard("session")
 	smelt.spawn(function()
 		local ok, picked = pcall(function()
 			local explanation = smelt.dialog.markdown(
@@ -28,7 +28,7 @@ local function offer_context_recovery()
 			})
 		end)
 		recovery_open = false
-		if not ok or not lifecycle:alive() or not picked then return end
+		if not ok or not guard:alive() or not picked then return end
 		if picked.index == 2 then
 			smelt.cmd.run("compact")
 		elseif picked.index == 3 then
@@ -43,8 +43,8 @@ end
 local function context_failure()
 	-- A dialog spawned by the failing request is turn-scoped and would be
 	-- cancelled when the engine aborts. Offer recovery after that turn ends.
-	if smelt.work.guard().turn_id then
-		pending_recovery = smelt.lifecycle.guard({ "session" })
+	if smelt.engine.has_active_turn() then
+		pending_recovery = smelt.guard("session")
 	else
 		offer_context_recovery()
 	end
@@ -83,16 +83,16 @@ local compact = require("smelt.compact").new({
 		return smelt.session.status().context.window
 	end,
 	checkpoint = smelt.session.checkpoint,
-	guard = smelt.work.guard,
-	guard_current = smelt.work.guard_current,
+	guard = function()
+		return smelt.guard("turn")
+	end,
 	preview = __smelt_internal.transcript._set_compaction_preview,
 	begin_work = function()
 		local handle = __smelt_internal.work._context_recalculation("compacting")
-		local guard = smelt.work.guard()
-		local lifecycle = smelt.lifecycle.guard({ "session", "history" }):latest("compaction")
+		local guard = smelt.guard({ "turn", "session", "history" }):latest("compaction")
 		return {
 			alive = function()
-				return handle:alive() and lifecycle:alive() and smelt.work.guard_current(guard)
+				return handle:alive() and guard:alive()
 			end,
 			remove = function()
 				handle:remove()

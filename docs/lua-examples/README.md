@@ -12,8 +12,8 @@ your own `init.lua`) to try them out. Copy `plugin.lua` to
   settings, a permission policy wrapper, an extra sandbox directory, and a
   project-specific slash command.
 - **plugin.lua**: a small hot-reload-friendly plugin module: registers a slash
-  command, keeps module state, and adds a statusline source from
-  `smelt.lifecycle.on_ready`.
+  command and a statusline source, keeps state across reloads, and notifies
+  from a `ready` event handler.
 - **mode_keybinds.lua**: `<C-y>` in normal mode copies the transcript or the
   prompt depending on which pane has focus, using `smelt.focus()` to branch.
 - **statusline.lua**: three additional statusline sources (cwd label, git branch

@@ -306,19 +306,6 @@ fn tokenize_chord_spec(input: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Mint the next auto-name for a kind ("paint" | "buf" | "win" |
-/// "overlay") in the currently active plugin scope. Returns `None`
-/// when no module body is on the Lua call stack (e.g. the caller is
-/// inside an event-loop callback). Plugin authors get auto-named
-/// hot-reload-survivable resources without typing `opts.name = "..."`.
-pub(crate) fn auto_name_for_scope(lua: &Lua, kind: &str) -> Option<String> {
-    if smelt_core::lua::reg::RegistrationScope::active() {
-        return None;
-    }
-    let f = smelt_core::lua::module::internal_api_function(lua, "smelt", "__auto_name").ok()?;
-    f.call::<Option<String>>(kind).ok().flatten()
-}
-
 /// Stash a Lua callable in `shared.callbacks` under a fresh u64 id.
 /// Used by every `smelt.win.*` binding that takes a callback.
 pub(crate) fn register_callback_handle(
@@ -328,7 +315,8 @@ pub(crate) fn register_callback_handle(
 ) -> mlua::Result<u64> {
     let handle = smelt_core::lua::LuaHandle::from_func(lua, func)?;
     let id = shared
-        .next_id
+        .session
+        .next_callback_id
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut cbs) = shared.callbacks.lock() {
         cbs.insert(id, handle);
@@ -342,7 +330,7 @@ pub(crate) fn drop_displaced_lua_handle(
     displaced: Option<crate::smelt_edit::Callback>,
 ) {
     if let Some(crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(old))) = displaced {
-        app.lua.remove_callback(old);
+        app.release_lua_callbacks([old]);
     }
 }
 
@@ -425,6 +413,7 @@ pub(crate) struct LuaShared {
     /// candidate. `Some(None)` means clear the title at commit.
     pub(crate) staged_terminal_title: Mutex<Option<Option<String>>>,
     pub(crate) staged_notices: Mutex<Vec<(smelt_core::messages::MessageKind, String, String)>>,
+    theme_metadata: Mutex<api::theme::ThemeMetadata>,
 }
 
 impl Default for LuaShared {
@@ -466,7 +455,19 @@ impl LuaShared {
             transcript_view_watchers: Arc::new(TranscriptViewWatchers::default()),
             staged_terminal_title: Mutex::new(None),
             staged_notices: Mutex::new(Vec::new()),
+            theme_metadata: Mutex::new(
+                api::theme::ThemeMetadata::of(crate::theme::default_baked()),
+            ),
         }
+    }
+
+    /// What this generation's Lua reads about the theme it shows.
+    pub(crate) fn theme_metadata(&self) -> api::theme::ThemeMetadata {
+        self.theme_metadata.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_theme_metadata(&self, theme: &smelt_core::theme::Theme) {
+        *self.theme_metadata.lock().unwrap() = api::theme::ThemeMetadata::of(theme);
     }
 
     pub(crate) fn queue_command(&self, line: String) -> Result<(), String> {
@@ -576,34 +577,6 @@ pub struct LuaExecution {
     shared: Arc<LuaShared>,
 }
 
-/// Launch-only owner for finishing generation-zero loading with a live TUI
-/// host. The VM and synchronized registries remain shared with the installed
-/// runtime; launch-local load bookkeeping is consumed back into [`LuaRuntime`]
-/// before the frontend reads it.
-pub struct LuaLaunch {
-    core: smelt_core::lua::runtime::LuaLaunch,
-    shared: Arc<LuaShared>,
-}
-
-impl LuaLaunch {
-    pub(crate) fn load(&mut self, cwd: &std::path::Path) -> smelt_core::trust::TrustState {
-        {
-            let _perf = smelt_perf::perf::begin("lua:launch:bootstrap");
-            self.core.load_full_bootstrap();
-        }
-        self.core.load_user_layers();
-        let _perf = smelt_perf::perf::begin("lua:launch:project_config");
-        self.core.load_project_config(cwd)
-    }
-
-    fn finish(self) -> LuaRuntime {
-        LuaRuntime {
-            core: self.core.finish(),
-            shared: self.shared,
-        }
-    }
-}
-
 impl std::ops::Deref for LuaExecution {
     type Target = smelt_core::lua::runtime::LuaExecution;
 
@@ -708,9 +681,7 @@ impl LuaRuntime {
         project_cwd: Option<std::path::PathBuf>,
     ) -> Self {
         let shared = Arc::new(LuaShared::with_core(Arc::new(
-            smelt_core::lua::LuaShared::with_host_services(
-                smelt_core::lua::LuaHostServices::for_frontend(frontend),
-            ),
+            smelt_core::lua::LuaShared::new(&smelt_core::lua::LuaSession::for_frontend(frontend)),
         )));
         let core = smelt_core::lua::LuaRuntime::with_shared_for_runtime(
             shared.core_arc(),
@@ -752,19 +723,13 @@ impl LuaRuntime {
         Self { core, shared }
     }
 
-    /// Build a fresh candidate with generation-local registries and the
-    /// committed generation's session-long host services and launch inputs.
-    pub fn fresh_candidate(&self, target_cwd: Option<&std::path::Path>) -> Self {
-        let core_shared = Arc::new(smelt_core::lua::LuaShared::with_host_services(
-            self.shared.host_services(),
-        ));
-        core_shared.stage_external_effects();
+    /// A fresh VM for the next generation: empty registries over this
+    /// session's services.
+    fn next_generation(&self, target_cwd: Option<&std::path::Path>) -> Self {
+        let core_shared = Arc::new(smelt_core::lua::LuaShared::new(&self.shared.session));
         let shared = Arc::new(LuaShared::with_core(core_shared));
-        let core = self.core.fresh_with_shared(shared.core_arc(), target_cwd);
-        let mut candidate = Self::with_core(core, shared, false);
-        api::theme::inherit_metadata(&self.core.lua, &candidate.core.lua);
-        candidate.core.inherit_launch_inputs(&self.core);
-        candidate
+        let core = self.core.next_generation(shared.core_arc(), target_cwd);
+        Self::with_core(core, shared, false)
     }
 
     /// Validate and clone all Lua-owned declarations in one coherent snapshot.
@@ -821,23 +786,6 @@ impl LuaRuntime {
         }
     }
 
-    /// Transfer generation-zero loading to a launch owner.
-    pub(crate) fn continue_launch(&self) -> LuaLaunch {
-        LuaLaunch {
-            core: self.core.continue_launch(),
-            shared: Arc::clone(&self.shared),
-        }
-    }
-
-    /// Install a generation-zero runtime after its launch load completes.
-    pub(crate) fn finish_launch(&mut self, launch: LuaLaunch) {
-        *self = launch.finish();
-    }
-
-    pub(crate) fn mark_running(&self) {
-        self.core.mark_running();
-    }
-
     /// Borrow the shared state (e.g. to clone the `Arc` into tokio tasks).
     pub(crate) fn shared(&self) -> &Arc<LuaShared> {
         &self.shared
@@ -876,8 +824,8 @@ impl LuaRuntime {
         self.core.load_project_early_init(cwd);
     }
 
-    /// Preserve launch-only declarations for later candidate generations.
-    pub fn freeze_launch_inputs(&mut self) {
+    /// Preserve launch-only declarations for every generation of the session.
+    pub fn freeze_launch_inputs(&self) {
         self.core.freeze_launch_inputs();
     }
 
@@ -901,26 +849,40 @@ pub struct FailedLuaCandidate {
     pub location: smelt_core::lua::LuaLoadFailureLocation,
 }
 
-/// Detached Lua generation that has not executed user configuration yet.
+/// A Lua generation that has not loaded yet.
 ///
-/// Preparation snapshots the committed generation without borrowing the TUI
-/// host. The caller then executes [`Self::load`] inside one scoped frontend
-/// entry, so candidate scripts can use UiHost APIs without aliasing `TuiApp`'s
-/// committed [`LuaGeneration`].
+/// The caller runs [`Self::load`] inside one scoped frontend entry, so
+/// candidate scripts can use UiHost APIs without aliasing `TuiApp`'s committed
+/// [`LuaGeneration`]. Until activation the candidate gate refuses live-only
+/// APIs and external effects stay staged.
 pub struct LuaCandidate {
     id: u64,
     runtime: LuaRuntime,
-    state: serde_json::Value,
+    state: Option<Result<smelt_core::lua::carried_state::CarriedState, String>>,
     target_cwd: Option<std::path::PathBuf>,
+    source: smelt_core::lua::LoadSource,
 }
 
 impl LuaCandidate {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<LuaShared> {
+        self.runtime.shared()
+    }
+
     pub fn load(mut self) -> Result<LuaGeneration, FailedLuaCandidate> {
         let target_cwd = self.target_cwd.as_deref();
-        if let Some(message) = self
-            .runtime
-            .reload_with_state(target_cwd, Some(&self.state))
-        {
+        let load = smelt_core::lua::GenerationLoad {
+            cwd: target_cwd,
+            state: self
+                .state
+                .as_ref()
+                .map(|state| state.as_ref().map_err(String::as_str)),
+            source: self.source,
+        };
+        if let Some(message) = self.runtime.load_generation(load) {
             let location = self.runtime.load_failure_location().cloned().unwrap_or(
                 smelt_core::lua::LuaLoadFailureLocation {
                     phase: "load",
@@ -955,6 +917,14 @@ impl LuaCandidate {
     }
 }
 
+/// Inputs every candidate shares, whatever generation it replaces.
+pub struct CandidateInputs<'a> {
+    pub target_cwd: &'a std::path::Path,
+    pub skills: std::sync::Arc<engine::SkillLoader>,
+    pub wakeup: tokio::sync::mpsc::UnboundedSender<()>,
+    pub source: smelt_core::lua::LoadSource,
+}
+
 pub struct LuaGeneration {
     pub id: u64,
     runtime: LuaRuntime,
@@ -965,79 +935,46 @@ pub struct LuaGeneration {
 }
 
 impl LuaGeneration {
-    pub fn initial(
-        mut runtime: LuaRuntime,
-        target_cwd: Option<&std::path::Path>,
-        project_trust: smelt_core::trust::TrustState,
-    ) -> Self {
+    /// The generation a session holds until its first one commits: the VM
+    /// that ran the early phase before argv was parsed, with nothing else
+    /// loaded. It retires like any other.
+    pub fn early(runtime: LuaRuntime, target_cwd: Option<&std::path::Path>) -> Self {
         let manifest = LuaLoadManifest::discover(&runtime, target_cwd);
         let desired = runtime.collect_desired_state();
-        let warnings = runtime.take_load_warnings();
         Self {
             id: 0,
             runtime,
             desired,
             manifest,
-            project_trust,
-            warnings,
+            project_trust: smelt_core::trust::TrustState::NoContent,
+            warnings: Vec::new(),
         }
     }
 
-    pub fn prepare_candidate(
+    /// The next generation's candidate, on a fresh VM that runs its early
+    /// files itself. `state` seeds its `smelt.state` from this generation's
+    /// snapshot, or names why the snapshot failed.
+    pub fn next_candidate(
         &self,
-        id: u64,
-        target_cwd: Option<&std::path::Path>,
-        candidate_skills: std::sync::Arc<engine::SkillLoader>,
-        wakeup: tokio::sync::mpsc::UnboundedSender<()>,
+        inputs: CandidateInputs<'_>,
+        state: Option<Result<smelt_core::lua::carried_state::CarriedState, String>>,
     ) -> LuaCandidate {
-        let state = self.runtime.state_snapshot();
-        let runtime = self.runtime.fresh_candidate(target_cwd);
-        runtime.core_shared().set_candidate_skills(candidate_skills);
+        let id = self.id.wrapping_add(1);
+        let runtime = self.runtime.next_generation(Some(inputs.target_cwd));
+        runtime.core_shared().set_candidate_skills(inputs.skills);
         runtime.shared().set_generation_id(id);
-        runtime.set_wakeup_sender(wakeup);
+        runtime.set_wakeup_sender(inputs.wakeup);
         LuaCandidate {
             id,
             runtime,
             state,
-            target_cwd: target_cwd.map(std::path::Path::to_path_buf),
+            target_cwd: Some(inputs.target_cwd.to_path_buf()),
+            source: inputs.source,
         }
     }
 
     pub fn desired(&self) -> &LuaDesiredState {
         &self.desired
-    }
-
-    /// Transfer generation-zero loading while the frontend remains available
-    /// to top-level Lua code through the scoped host.
-    pub(crate) fn continue_launch(&self) -> LuaLaunch {
-        debug_assert_eq!(self.id, 0, "only generation zero can continue launch");
-        self.runtime.continue_launch()
-    }
-
-    /// Reinstall generation zero after its full launch load and refresh every
-    /// declaration snapshot owned by the generation.
-    pub(crate) fn finish_launch(
-        &mut self,
-        launch: LuaLaunch,
-        target_cwd: &std::path::Path,
-        project_trust: smelt_core::trust::TrustState,
-    ) {
-        self.runtime.finish_launch(launch);
-        self.desired = self.runtime.collect_desired_state();
-        self.manifest = LuaLoadManifest::discover(&self.runtime, Some(target_cwd));
-        self.project_trust = project_trust;
-        self.warnings.extend(self.runtime.take_load_warnings());
-    }
-
-    /// Activate resources registered during generation-zero loading without
-    /// invoking candidate effect guards or incrementing the generation.
-    pub(crate) fn activate_launch(&self) -> Result<(), String> {
-        self.runtime
-            .core_shared()
-            .activate_generation_resources()
-            .map_err(|error| error.to_string())?;
-        self.runtime.mark_running();
-        Ok(())
     }
 
     /// Install declarations reconstructed from the committed VM after a live
@@ -1051,13 +988,16 @@ impl LuaGeneration {
         &self.warnings
     }
 
-    pub fn activate(&self) -> Result<(), String> {
-        self.runtime
-            .commit_candidate()
-            .map_err(|error| error.to_string())
+    /// Start the filesystem watchers this candidate declared.
+    pub fn start_watchers(&self) -> Result<(), String> {
+        self.runtime.start_watchers()
     }
 
-    pub fn retire(&mut self) {
+    pub fn activate(&self) {
+        self.runtime.activate();
+    }
+
+    pub fn retire(&self) {
         self.runtime.retire();
     }
 }
@@ -1224,11 +1164,6 @@ mod tests {
             )
             .exec()
             .expect("install_test_notify");
-    }
-
-    fn reload_fixture(rt: &mut LuaRuntime, cwd: Option<&std::path::Path>) -> Option<String> {
-        let lua = rt.lua.clone();
-        smelt_core::lua::doc::with_ui_host_declarations(&lua, || rt.reload(cwd))
     }
 
     fn test_env() -> ToolEnv<'static> {
@@ -1841,7 +1776,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_candidate_inherits_transcript_clock() {
+    fn next_generation_shares_the_session_clock() {
         let runtime = LuaRuntime::new();
         let wall_time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
         let clock = Arc::new(engine::clock::VirtualClock::new(
@@ -1851,7 +1786,7 @@ mod tests {
         let shared_clock: Arc<dyn engine::clock::Clock> = clock.clone();
         runtime.core_shared().set_clock(shared_clock);
 
-        let candidate = runtime.fresh_candidate(None);
+        let candidate = runtime.next_generation(None);
         assert_eq!(runtime.transcript_now_ms(), 1_700_000_000_123);
         assert_eq!(candidate.transcript_now_ms(), 1_700_000_000_123);
 
@@ -4404,10 +4339,10 @@ mod tests {
     }
 
     #[test]
-    fn reload_clears_tui_surfaces() {
-        // End-to-end reload across core (cmd) + TUI (keymap) registries.
-        // Catches the case where a new surface is added to `LuaShared` and
-        // someone forgets to extend `clear_lua_handles`.
+    fn retire_clears_tui_surfaces() {
+        // Retirement across core (cmd) + TUI (keymap) registries. Catches the
+        // case where a new surface is added to `LuaShared` and someone
+        // forgets to extend `LuaShared::retire`.
         let tmp = tempfile::tempdir().unwrap();
         let init = tmp.path().join("init.lua");
         std::fs::write(
@@ -4435,12 +4370,7 @@ mod tests {
         };
         assert!(has_user_chord(&shared.keymaps.lock().unwrap()));
 
-        // Reload to an empty body: every user-registered surface disappears.
-        // Autoload-registered keymaps (e.g. F5/reload, F12/perf_panel) come
-        // back, so we only assert the user chord is gone.
-        std::fs::write(&init, "").unwrap();
-        let err = reload_fixture(&mut rt, None);
-        assert!(err.is_none(), "reload: {err:?}");
+        rt.retire();
 
         assert!(!shared.commands.lock().unwrap().contains_key("plug_cmd"));
         assert!(!has_user_chord(&shared.keymaps.lock().unwrap()));
@@ -4698,25 +4628,6 @@ mod tests {
             run_global(&rt, "\\r", Some("Normal"), &[]),
             KeymapResult::NoBinding
         );
-    }
-
-    #[test]
-    fn keymap_leader_resets_on_reload() {
-        let tmp = tempfile::tempdir().unwrap();
-        let init = tmp.path().join("init.lua");
-        std::fs::write(&init, r#"smelt.keymap.set_leader("<space>")"#).unwrap();
-
-        let mut rt = LuaRuntime::new();
-        rt.set_init_lua_path(init.clone());
-        rt.load_user_config();
-        let leader: String = rt.lua.load("return smelt.keymap.leader()").eval().unwrap();
-        assert_eq!(leader, "<space>");
-
-        std::fs::write(&init, "").unwrap();
-        let err = reload_fixture(&mut rt, None);
-        assert!(err.is_none(), "reload: {err:?}");
-        let leader: String = rt.lua.load("return smelt.keymap.leader()").eval().unwrap();
-        assert_eq!(leader, "\\");
     }
 
     #[test]

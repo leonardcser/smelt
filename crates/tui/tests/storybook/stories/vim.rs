@@ -2,15 +2,12 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui::smelt_edit::layout::Constraint;
-use tui::smelt_edit::Gutters;
-use tui::smelt_edit::{Event, LayoutTree, SplitConfig};
+use tui::smelt_edit::{Event, LayoutTree, WindowConfig};
 
 use crate::storybook::StoryCtx;
 
-fn pane() -> SplitConfig {
-    SplitConfig {
-        gutters: Gutters::default(),
-    }
+fn pane() -> WindowConfig {
+    WindowConfig::default()
 }
 
 fn key(c: char) -> Event {

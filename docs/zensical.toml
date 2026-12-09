@@ -59,7 +59,6 @@ nav = [
       { "`smelt.defaults`" = "reference/api/defaults.md" },
       { "`smelt.events`" = "reference/api/events.md" },
       { "`smelt.keymap`" = "reference/api/keymap.md" },
-      { "`smelt.lifecycle`" = "reference/api/lifecycle.md" },
       { "`smelt.reg`" = "reference/api/reg.md" },
       { "`smelt.remember`" = "reference/api/remember.md" },
       { "`smelt.settings`" = "reference/api/settings.md" },

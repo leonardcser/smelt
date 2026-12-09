@@ -37,9 +37,14 @@ Run `/reload` or press `F5`, then open `/messages`. If any file has an error, th
 previous working configuration stays active.
 
 Project-local `.smelt/` content also requires trust. Run `/trust` after reviewing
-it. Any edit changes its content hash and requires trust again. Automatic reload
-watches Lua config by default, but prompt inputs such as `AGENTS.md`, `SKILL.md`,
-and a `--system-prompt` file require manual `/reload`.
+it. Any edit changes its content hash and requires trust again, and until then a
+reload skips all of `.smelt/`. Automatic reload watches Lua config by default,
+but prompt inputs such as `AGENTS.md`, `SKILL.md`, and a `--system-prompt` file
+reload only with `/reload` or `F5`.
+
+If your config failed when smelt started, smelt runs only the bundled runtime
+until a reload succeeds. Startup-only handlers, such as those for the launch
+`ready` event, do not run again after the fix. Restart smelt to run them.
 
 For plugin development, verify the
 [load order and early-phase restrictions](../customize/index.md#load-order). Do not

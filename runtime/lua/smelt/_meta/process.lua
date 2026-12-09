@@ -19,6 +19,7 @@ local process = {}
 process.capture = nil
 
 --- Stop following the most recently started detachable foreground job and leave the same supervisor-owned job running in the background. Without one, moves the native agent's foreground shell commands and agents to the background, where their transcript blocks show them at once; they return, with an error notification, when the agent refuses or does not answer. Returns true when a detach request was sent.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 process.detach_foreground = nil
 
@@ -27,6 +28,7 @@ process.detach_foreground = nil
 process.get_default_shell = nil
 
 --- Stop the supervised shell job with `id`, or ask the native agent to stop its shell command `id`. Schedules termination asynchronously, and `list` leaves the process out at once; it returns, with an error notification, when the stop fails or gets no answer. No-op when no host is installed.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(id: string): nil
 process.kill = nil
 
@@ -39,6 +41,7 @@ process.list = nil
 process.output = nil
 
 --- Drain bounded output from supervised job `id`. Returns `{ text, running, exit_code?, termination?, elapsed_secs, pid? }`, or an empty table when the job does not exist or its completed snapshot has been evicted.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(id: string): table
 process.read_output = nil
 

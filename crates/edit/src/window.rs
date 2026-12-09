@@ -17,7 +17,7 @@ use smelt_term::grid::{GridSlice, Style};
 use smelt_term::layout::Rect;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gutters {
     pub pad_left: u16,
     pub pad_right: u16,
@@ -581,9 +581,74 @@ pub struct PadPrefix {
     pub style: Option<HlGroup>,
 }
 
-#[derive(Clone, Debug)]
-pub struct SplitConfig {
+/// What a window's owner declares about it, as opposed to its view state
+/// (buffer, document, scroll, cursor, selection, vim mode, size). The
+/// default is a host window's starting point; [`Self::lua_default`] is a Lua
+/// window's.
+#[derive(Clone, Default)]
+pub struct WindowConfig {
     pub gutters: Gutters,
+    /// Optional per-row gutter (line numbers, signs, …). Paints into the leftmost
+    /// `gutter_width()` cells of each row; content paint shifts right by the same.
+    /// `None` = no gutter column, no width reserved.
+    pub gutter: Option<Arc<dyn GutterProvider>>,
+    /// Whether long lines wrap to the window's content width on render.
+    /// Native documents never wrap.
+    pub wrap: bool,
+    /// See [`ScrollPolicy::past_end`]. Tail-follow and jumps to the bottom
+    /// still put the last row at the bottom.
+    pub scroll_past_end: bool,
+    pub surface: WindowSurface,
+    /// Turning vim on in editable text starts in Insert mode, so typing works
+    /// right away; other surfaces keep their mode.
+    pub vim_enabled: bool,
+    /// Suppress the block caret even when this focusable leaf owns keyboard
+    /// focus. Live dashboard panes use this so periodic text refreshes don't
+    /// make a stale byte-position cursor appear to jitter across changing rows.
+    pub hide_cursor: bool,
+    /// Highlight group layered over `Normal` as this window's base style. Its
+    /// background fills every row, gutter and padding included, and row
+    /// highlights layer on top of it.
+    pub style: Option<HlGroup>,
+    pub prefix: Option<PadPrefix>,
+    /// A click on this window focuses `click_focus` instead, so chrome around
+    /// an input (the bars above and below the prompt) hands focus to it.
+    pub click_focus: Option<WinId>,
+    /// Row background layers: cursor rows, list selections, and
+    /// widget-selected row ranges all use this path so the renderer owns the
+    /// final background paint.
+    pub row_highlights: Vec<RowHighlight>,
+    /// Dragging this window resizes the prompt, and a double click resets it.
+    pub prompt_resize_handle: bool,
+}
+
+impl WindowConfig {
+    /// A Lua-declared window before its options: content wraps and shows
+    /// line numbers.
+    pub fn lua_default() -> Self {
+        Self {
+            wrap: true,
+            gutter: Some(Arc::new(crate::gutter::LineNumberGutter::new())),
+            ..Self::default()
+        }
+    }
+
+    /// Show or hide the focused-only cursor-row highlight.
+    pub fn set_cursor_line_highlight(&mut self, enabled: bool) {
+        self.set_row_highlight(RowHighlight::cursor_line(), enabled);
+    }
+
+    /// Show or hide the always-on list-selection highlight.
+    pub fn set_list_selection_highlight(&mut self, enabled: bool) {
+        self.set_row_highlight(RowHighlight::list_selection(), enabled);
+    }
+
+    fn set_row_highlight(&mut self, highlight: RowHighlight, enabled: bool) {
+        self.row_highlights.retain(|h| h != &highlight);
+        if enabled {
+            self.row_highlights.push(highlight);
+        }
+    }
 }
 
 /// How the focused window's cursor renders (single global on `Ui`).
@@ -620,7 +685,6 @@ pub(crate) struct ByteYankFlash {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowTextState {
     pub(crate) cpos: usize,
-    pub(crate) vim_enabled: bool,
     pub(crate) vim_mode: VimMode,
     pub(crate) vim_state: VimWindowState,
     /// Shift-selection / vim Visual anchor. `None` means no active selection.
@@ -662,10 +726,10 @@ pub struct WindowTextState {
     pub(crate) yank_flash: Option<ByteYankFlash>,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// How a window takes focus, a caret, selection and search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowSurface {
     kind: WindowSurfaceKind,
-    text: WindowTextState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -705,23 +769,7 @@ impl WindowSurface {
     }
 
     fn new(kind: WindowSurfaceKind) -> Self {
-        Self {
-            kind,
-            text: WindowTextState::default(),
-        }
-    }
-
-    fn text(&self) -> &WindowTextState {
-        &self.text
-    }
-
-    fn text_mut(&mut self) -> &mut WindowTextState {
-        &mut self.text
-    }
-
-    fn with_text(mut self, text: WindowTextState) -> Self {
-        self.text = text;
-        self
+        Self { kind }
     }
 
     pub fn accepts_focus(self) -> bool {
@@ -780,8 +828,7 @@ impl WindowSurface {
 struct BufferView {
     buf: BufId,
     host: Option<DocumentHandle>,
-    surface: WindowSurface,
-    wrap: bool,
+    text: WindowTextState,
     scroll_top: RowIndex,
     scroll_left: u16,
     scroll_state: VerticalScroll,
@@ -810,17 +857,14 @@ enum DocumentBinding {
 #[derive(Clone)]
 pub struct Window {
     pub(crate) id: WinId,
+    pub(crate) owned_by: crate::Owner,
+    /// The configuration in effect: [`Self::own_config`] plus whatever the
+    /// current Lua generation changed.
+    config: WindowConfig,
+    /// What the window's owner configured, which every Lua generation starts
+    /// from.
+    own_config: WindowConfig,
     pub buf: BufId,
-    pub config: SplitConfig,
-    /// Optional per-row gutter (line numbers, signs, …). Paints into the leftmost
-    /// `gutter_width()` cells of each row; content paint shifts right by the same.
-    /// `None` = no gutter column, no width reserved.
-    pub gutter: Option<Arc<dyn GutterProvider>>,
-    /// Whether long lines wrap to the window's content width on render.
-    pub wrap: bool,
-    /// See [`ScrollPolicy::past_end`]. Tail-follow and jumps to the bottom
-    /// still put the last row at the bottom.
-    pub scroll_past_end: bool,
     /// For editable wrapped inputs, reserve an empty visual row when a row ends
     /// exactly at the right edge so the caret has a visible end-of-line cell.
     /// Display-only wrapped panes leave this off to avoid synthetic blank rows.
@@ -832,25 +876,7 @@ pub struct Window {
     /// `(source_tick, width, wrap, wrap_cursor_padding)` last used to compute
     /// `layout`; `None` forces a rebuild on the next `ensure_layout`.
     layout_key: Option<(u64, u16, bool, bool)>,
-    surface: WindowSurface,
-    /// Window-owned row background layers. These are view state, not buffer
-    /// content: cursor rows, list selections, and widget-selected row ranges
-    /// all use this path so the renderer owns the final background paint.
-    row_highlights: Vec<RowHighlight>,
-    /// Highlight group layered over `Normal` as this window's base style. Its
-    /// background fills every row, gutter and padding included, and row
-    /// highlights layer on top of it.
-    style: Option<HlGroup>,
-    prefix: Option<PadPrefix>,
-    /// Suppress the block caret even when this focusable leaf owns keyboard
-    /// focus. Live dashboard panes use this so periodic text refreshes don't
-    /// make a stale byte-position cursor appear to jitter across changing rows.
-    pub hide_cursor: bool,
-    /// A click on this window focuses `click_focus` instead, so chrome around
-    /// an input (the bars above and below the prompt) hands focus to it.
-    pub click_focus: Option<WinId>,
-    /// Dragging this window resizes the prompt, and a double click resets it.
-    pub prompt_resize_handle: bool,
+    text: WindowTextState,
     /// Exactly one backing: an editable buffer, a host document, or a native
     /// document with window-owned projection storage and a viewport subscription.
     document: DocumentBinding,
@@ -907,26 +933,17 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(id: WinId, buf: BufId, config: SplitConfig) -> Self {
-        Self {
+    pub fn new(id: WinId, buf: BufId, config: WindowConfig) -> Self {
+        let mut window = Self {
             id,
+            owned_by: crate::Owner::Host,
+            config: WindowConfig::default(),
+            own_config: config.clone(),
             buf,
-            config,
-            gutter: None,
-            // Direct callers (host code, tests) default to no-wrap; the Lua API
-            // overrides this to `true` so end-user content panes wrap by default.
-            wrap: false,
-            scroll_past_end: false,
             wrap_cursor_padding: false,
             layout: WrappedLayout::default(),
             layout_key: None,
-            surface: WindowSurface::default(),
-            row_highlights: Vec::new(),
-            style: None,
-            prefix: None,
-            hide_cursor: false,
-            click_focus: None,
-            prompt_resize_handle: false,
+            text: WindowTextState::default(),
             document: DocumentBinding::Buffer,
             search_ranges: Vec::new(),
             viewport: None,
@@ -942,11 +959,53 @@ impl Window {
             known_scroll: None,
             known_cursor: None,
             last_emitted_resize: None,
-        }
+        };
+        window.set_config(config);
+        window
     }
 
     pub fn id(&self) -> WinId {
         self.id
+    }
+
+    pub fn owned_by(&self) -> crate::Owner {
+        self.owned_by
+    }
+
+    /// The configuration in effect.
+    pub fn config(&self) -> &WindowConfig {
+        &self.config
+    }
+
+    /// Change the window's own configuration. It takes effect now, over
+    /// what the current Lua generation changed, and outlasts the generation.
+    pub fn configure(&mut self, change: impl Fn(&mut WindowConfig)) {
+        change(&mut self.own_config);
+        let mut config = self.config.clone();
+        change(&mut config);
+        self.set_config(config);
+    }
+
+    /// Drop what a Lua generation configured, back to the window's own
+    /// configuration.
+    pub(crate) fn forget_lua_generation(&mut self) {
+        self.set_config(self.own_config.clone());
+    }
+
+    /// Put `config` in effect, keeping the view.
+    pub(crate) fn set_config(&mut self, config: WindowConfig) {
+        let vim_was_enabled = std::mem::replace(&mut self.config, config).vim_enabled;
+        if self.config.vim_enabled == vim_was_enabled {
+            return;
+        }
+        let editable = self.surface().is_editable_text();
+        let text = &mut self.text;
+        if !self.config.vim_enabled {
+            text.selection_anchor = None;
+            text.selection_anchor_includes_cell = false;
+        } else if editable {
+            text.vim_state.set_mode(&mut text.vim_mode, VimMode::Insert);
+        }
     }
 
     pub fn document_handle(&self) -> Option<DocumentHandle> {
@@ -1028,8 +1087,7 @@ impl Window {
             _ => BufferView {
                 buf: self.buf,
                 host: self.document_handle(),
-                surface: self.surface,
-                wrap: self.wrap,
+                text: self.text,
                 scroll_top: self.scroll_top,
                 scroll_left: self.scroll_left,
                 scroll_state: self.scroll_state,
@@ -1047,21 +1105,14 @@ impl Window {
             projection: None,
         }));
         self.buf = scratch;
-        self.surface.text = WindowTextState {
-            vim_enabled: self.surface.text.vim_enabled,
-            ..Default::default()
-        };
+        self.text = WindowTextState::default();
         self.search_ranges.clear();
         self.scroll_anchor = None;
         self.pending_recenter = false;
         self.pending_scroll_to_cursor = false;
         self.layout_key = None;
-        if self.surface.has_caret() {
-            self.set_surface(WindowSurface::readonly_text());
-        }
         self.pin_scroll(0);
         self.scroll_left = 0;
-        self.wrap = false;
         self.set_document_view_state(DocumentViewState {
             active: true,
             materialized: MaterializedRows {
@@ -1079,8 +1130,7 @@ impl Window {
         };
         let backing = native.backing;
         self.buf = backing.buf;
-        self.surface = backing.surface;
-        self.wrap = backing.wrap;
+        self.text = backing.text;
         self.scroll_top = backing.scroll_top;
         self.scroll_left = backing.scroll_left;
         self.scroll_state = backing.scroll_state;
@@ -1118,7 +1168,6 @@ impl Window {
             native.view.clear_demand();
             return;
         }
-        self.wrap = false;
         let source = Arc::clone(native.view.source());
         let snapshot = source.snapshot();
         let top = if follow_tail {
@@ -1183,50 +1232,12 @@ impl Window {
         self.search_ranges.clear();
     }
 
-    pub fn set_row_highlights(&mut self, highlights: Vec<RowHighlight>) {
-        self.row_highlights = highlights;
-    }
-
-    pub fn set_style(&mut self, style: Option<HlGroup>) {
-        self.style = style;
-    }
-
-    pub fn style(&self) -> Option<HlGroup> {
-        self.style
-    }
-
-    pub fn set_prefix(&mut self, prefix: Option<PadPrefix>) {
-        self.prefix = prefix;
-    }
-
-    pub fn prefix(&self) -> Option<&PadPrefix> {
-        self.prefix.as_ref()
-    }
-
     /// This window's own style, without `Normal` underneath.
     fn window_style(&self, ctx: &DrawContext) -> Style {
-        self.style
+        self.config
+            .style
             .map(|hl| ctx.theme.resolve(hl))
             .unwrap_or_default()
-    }
-
-    pub fn set_cursor_line_highlight(&mut self, enabled: bool) {
-        self.set_cursor_row_highlight(enabled, RowHighlightMode::WhenFocused);
-    }
-
-    pub fn set_list_selection_highlight(&mut self, enabled: bool) {
-        self.set_cursor_row_highlight(enabled, RowHighlightMode::Always);
-    }
-
-    fn set_cursor_row_highlight(&mut self, enabled: bool, mode: RowHighlightMode) {
-        let highlight = match mode {
-            RowHighlightMode::Always => RowHighlight::list_selection(),
-            RowHighlightMode::WhenFocused => RowHighlight::cursor_line(),
-        };
-        self.row_highlights.retain(|h| h != &highlight);
-        if enabled {
-            self.row_highlights.push(highlight);
-        }
     }
 
     pub fn set_byte_yank_flash(&mut self, range: std::ops::Range<usize>, now: std::time::Instant) {
@@ -1304,24 +1315,35 @@ impl Window {
             .unwrap_or_default()
     }
 
+    /// The surface in effect: a native document has no caret to edit, so
+    /// it shows editable text read-only.
     pub fn surface(&self) -> WindowSurface {
-        self.surface
+        if self.native_scratch().is_some() && self.config.surface.has_caret() {
+            WindowSurface::readonly_text()
+        } else {
+            self.config.surface
+        }
+    }
+
+    /// Whether long lines wrap in effect: native documents never do.
+    pub fn wrap(&self) -> bool {
+        self.config.wrap && self.native_scratch().is_none()
     }
 
     pub(crate) fn text_state(&self) -> &WindowTextState {
-        self.surface.text()
+        &self.text
     }
 
     pub(crate) fn text_state_mut(&mut self) -> &mut WindowTextState {
-        self.surface.text_mut()
+        &mut self.text
     }
 
     pub(crate) fn document_view_state_ref(&self) -> &DocumentViewState {
-        &self.surface.text().document_view
+        &self.text.document_view
     }
 
     pub(crate) fn document_view_state_mut(&mut self) -> &mut DocumentViewState {
-        &mut self.surface.text_mut().document_view
+        &mut self.text.document_view
     }
 
     pub fn document_view_state(&self) -> DocumentViewState {
@@ -1333,19 +1355,19 @@ impl Window {
     }
 
     pub fn cpos(&self) -> usize {
-        self.surface.text().cpos
+        self.text.cpos
     }
 
     pub fn set_cpos(&mut self, cpos: usize) {
-        self.surface.text_mut().cpos = cpos;
+        self.text.cpos = cpos;
     }
 
     pub fn selection_anchor(&self) -> Option<usize> {
-        self.surface.text().selection_anchor
+        self.text.selection_anchor
     }
 
     pub fn set_selection_anchor(&mut self, anchor: Option<usize>) {
-        self.surface.text_mut().selection_anchor = anchor;
+        self.text.selection_anchor = anchor;
     }
 
     pub fn clear_selection_anchor(&mut self) {
@@ -1353,20 +1375,20 @@ impl Window {
     }
 
     pub fn curswant(&self) -> Option<usize> {
-        self.surface.text().curswant
+        self.text.curswant
     }
 
     pub fn set_curswant(&mut self, curswant: Option<usize>) {
-        self.surface.text_mut().curswant = curswant;
+        self.text.curswant = curswant;
     }
 
     pub fn vim_state(&self) -> &VimWindowState {
-        &self.surface.text().vim_state
+        &self.text.vim_state
     }
 
     pub fn vim_pending_input(&self) -> Option<String> {
-        let text = self.surface.text();
-        if !text.vim_enabled
+        let text = &self.text;
+        if !self.config.vim_enabled
             || !matches!(
                 text.vim_mode,
                 VimMode::Normal | VimMode::Visual | VimMode::VisualLine
@@ -1379,7 +1401,7 @@ impl Window {
 
     /// Drop the vim command being typed, such as a count.
     pub fn cancel_vim_pending(&mut self) {
-        self.surface.text_mut().vim_state.cancel_pending();
+        self.text.vim_state.cancel_pending();
     }
 
     pub fn vim_has_pending_input(&self) -> bool {
@@ -1387,31 +1409,28 @@ impl Window {
     }
 
     pub fn shift_vim_visual_anchor(&mut self, delta: usize, source: &str) {
-        self.surface
-            .text_mut()
-            .vim_state
-            .shift_visual_anchor(delta, source);
+        self.text.vim_state.shift_visual_anchor(delta, source);
     }
 
     pub fn clear_vim_visual_anchor(&mut self) {
-        self.surface.text_mut().vim_state.clear_visual_anchor();
+        self.text.vim_state.clear_visual_anchor();
     }
 
     pub fn has_drag_anchor(&self) -> bool {
-        let text = self.surface.text();
+        let text = &self.text;
         text.drag_anchor_word.is_some() || text.drag_anchor_line.is_some()
     }
 
     pub fn set_last_render_cpos(&mut self, cpos: Option<usize>) {
-        self.surface.text_mut().last_render_cpos = cpos;
+        self.text.last_render_cpos = cpos;
     }
 
     pub fn vim_enabled(&self) -> bool {
-        self.surface.text().vim_enabled
+        self.config.vim_enabled
     }
 
     pub fn vim_mode(&self) -> VimMode {
-        self.surface.text().vim_mode
+        self.text.vim_mode
     }
 
     pub fn handle_vim_key(
@@ -1440,7 +1459,7 @@ impl Window {
         now: std::time::Instant,
         f: impl FnOnce(&mut VimContext<'_>) -> R,
     ) -> R {
-        let text_state = self.surface.text_mut();
+        let text_state = &mut self.text;
         if buf.readonly {
             let mut scratch = buf.text();
             let mut scratch_attachments = Vec::new();
@@ -1488,26 +1507,16 @@ impl Window {
         }
     }
 
-    pub fn set_surface(&mut self, surface: WindowSurface) {
-        let text = *self.surface.text();
-        let surface = if self.native_scratch().is_some() && surface.has_caret() {
-            WindowSurface::readonly_text()
-        } else {
-            surface
-        };
-        self.surface = surface.with_text(text);
-    }
-
     pub fn accepts_focus(&self) -> bool {
-        self.surface.accepts_focus()
+        self.surface().accepts_focus()
     }
 
     pub fn supports_text_selection(&self) -> bool {
-        self.surface.supports_text_selection()
+        self.surface().supports_text_selection()
     }
 
     pub fn supports_search(&self) -> bool {
-        self.surface.supports_search()
+        self.surface().supports_search()
     }
 
     /// Whether unmodified printable keys are commands (`:`, `/`, `n`) rather
@@ -1517,12 +1526,12 @@ impl Window {
         if self.vim_enabled() {
             self.vim_mode() != VimMode::Insert
         } else {
-            self.surface.is_readonly_text()
+            self.surface().is_readonly_text()
         }
     }
 
     pub fn supports_wheel_scroll(&self) -> bool {
-        self.surface.accepts_wheel_scroll() || self.config.gutters.scrollbar
+        self.surface().accepts_wheel_scroll() || self.config.gutters.scrollbar
     }
 
     pub fn scroll_top(&self) -> RowIndex {
@@ -1610,19 +1619,23 @@ impl Window {
 
     /// Reserved cells for the gutter column for this buffer; `0` when no provider attached.
     pub fn gutter_width(&self, buf: &Buffer) -> u16 {
-        self.gutter.as_ref().map(|g| g.width(buf)).unwrap_or(0)
+        self.config
+            .gutter
+            .as_ref()
+            .map(|g| g.width(buf))
+            .unwrap_or(0)
     }
 
     /// Rebuild `layout` if the buffer's content or width changed. Called by the
     /// host before paint so render and hit-test see a consistent view. Rows
     /// whose decoration sets `pre_formatted = true` (parser output, markdown
-    /// tables, diff hunks) stay as identity chunks regardless of `self.wrap`.
+    /// tables, diff hunks) stay as identity chunks regardless of `self.wrap()`.
     pub fn ensure_layout(&mut self, buf: &Buffer, width: u16) {
         self.clear_stale_materialized_rows(buf);
         let key = (
             buf.changedtick(),
             width,
-            self.wrap,
+            self.wrap(),
             self.wrap_cursor_padding,
         );
         if self.layout_key == Some(key) {
@@ -1633,7 +1646,7 @@ impl Window {
             .map(|(_, w, wrap, cursor_padding)| (w, wrap, cursor_padding));
         if let Some((prev_tick, prev_width, prev_wrap, prev_cursor_padding)) = self.layout_key {
             if prev_width == width
-                && prev_wrap == self.wrap
+                && prev_wrap == self.wrap()
                 && prev_cursor_padding == self.wrap_cursor_padding
             {
                 if let Some(edit) = buf.last_line_edit() {
@@ -1643,11 +1656,18 @@ impl Window {
                     {
                         if self.wrap_cursor_padding {
                             self.layout.replace_suffix_from_buffer_with_cursor_padding(
-                                buf, edit.start, width, self.wrap,
+                                buf,
+                                edit.start,
+                                width,
+                                self.wrap(),
                             );
                         } else {
-                            self.layout
-                                .replace_suffix_from_buffer(buf, edit.start, width, self.wrap);
+                            self.layout.replace_suffix_from_buffer(
+                                buf,
+                                edit.start,
+                                width,
+                                self.wrap(),
+                            );
                         }
                         self.layout_key = Some(key);
                         return;
@@ -1669,9 +1689,9 @@ impl Window {
             None
         };
         self.layout = if self.wrap_cursor_padding {
-            WrappedLayout::from_buffer_with_cursor_padding(buf, width, self.wrap)
+            WrappedLayout::from_buffer_with_cursor_padding(buf, width, self.wrap())
         } else {
-            WrappedLayout::from_buffer(buf, width, self.wrap)
+            WrappedLayout::from_buffer(buf, width, self.wrap())
         };
         self.layout_key = Some(key);
         // Restore the logical anchor only on width/wrap changes - a content
@@ -1680,7 +1700,7 @@ impl Window {
         // the same content.
         if let Some((prev_w, prev_wrap, prev_cursor_padding)) = prev_width_wrap {
             if prev_w != width
-                || prev_wrap != self.wrap
+                || prev_wrap != self.wrap()
                 || prev_cursor_padding != self.wrap_cursor_padding
             {
                 self.restore_scroll_from_anchor(buf);
@@ -1858,7 +1878,7 @@ impl Window {
     pub fn scroll_policy(&self) -> ScrollPolicy {
         ScrollPolicy {
             following_tail: self.is_following_tail(),
-            past_end: self.scroll_past_end,
+            past_end: self.config.scroll_past_end,
         }
     }
 
@@ -2364,30 +2384,21 @@ impl Window {
 
     // ── Vim ────────────────────────────────────────────────────────────
 
-    pub fn set_vim_enabled(&mut self, enabled: bool) {
-        let text = self.text_state_mut();
-        text.vim_enabled = enabled;
-        if !enabled {
-            text.selection_anchor = None;
-            text.selection_anchor_includes_cell = false;
-        }
-    }
-
     /// Set this window's vim mode and clear any pending key sequence.
     pub fn set_vim_mode(&mut self, mode: VimMode) {
-        let text = self.surface.text_mut();
+        let text = &mut self.text;
         text.vim_state.set_mode(&mut text.vim_mode, mode);
     }
 
     /// Restore a previously observed vim mode without touching pending vim sub-state.
     pub fn restore_vim_mode(&mut self, mode: VimMode) {
-        self.surface.text_mut().vim_mode = mode;
+        self.text.vim_mode = mode;
     }
 
     /// Anchor a visual selection at `cpos` and enter the given visual mode.
     /// Clears any shift-selection anchor.
     pub fn begin_visual(&mut self, mode: VimMode, cpos: usize) {
-        let text = self.surface.text_mut();
+        let text = &mut self.text;
         text.selection_anchor = None;
         text.selection_anchor_includes_cell = false;
         text.vim_state.begin_visual(&mut text.vim_mode, mode, cpos);
@@ -2423,7 +2434,7 @@ impl Window {
         width: RowHighlightWidth,
     ) -> Option<Style> {
         let mut style = None;
-        for highlight in &self.row_highlights {
+        for highlight in &self.config.row_highlights {
             if highlight.width == width
                 && highlight.mode.active(ctx.focused)
                 && highlight.contains_row(visual_row, cursor_row)
@@ -3135,14 +3146,14 @@ impl Window {
             return Status::Ignored;
         };
         if buf.lines().is_empty() {
-            return if self.surface.is_selectable_text() {
+            return if self.surface().is_selectable_text() {
                 Status::Ignored
             } else {
                 Status::Consumed
             };
         }
         let hit_includes_cell = endpoint.includes_cell;
-        if self.surface.is_selectable_text() && !hit_includes_cell {
+        if self.surface().is_selectable_text() && !hit_includes_cell {
             return Status::Ignored;
         }
 
@@ -3281,7 +3292,7 @@ impl Window {
         // their `cpos` either has no visible meaning or is owned by another widget.
         let clicked = self.text_state().pending_press.is_some();
         if let Some(end) = self.text_state_mut().drag_endpoint.take() {
-            if clicked && self.surface.is_list() {
+            if clicked && self.surface().is_list() {
                 let text = Self::coordinate_text(buf);
                 self.set_cpos(text::snap_grapheme(text.as_ref(), end.min(text.len())));
                 self.sync_from_cpos(buf, viewport_rows);
@@ -3319,7 +3330,7 @@ impl Window {
 
     /// Caret-leaf predicate. Mouse-up writes `cpos` only for these.
     fn is_caret_leaf(&self) -> bool {
-        self.surface.has_caret()
+        self.surface().has_caret()
     }
 
     /// True when the user is performing a plain (cell-granularity) mouse drag,
@@ -3655,7 +3666,7 @@ impl Window {
         let new_scroll = scroll_top.min(max_scroll);
         // List selection belongs to the item, not its screen position. Text
         // surfaces retain screen-relative Vim panning, except during mouse selection.
-        if matches!(self.surface.kind, WindowSurfaceKind::List { .. })
+        if matches!(self.surface().kind, WindowSurfaceKind::List { .. })
             || self.selection_anchor().is_some()
         {
             self.set_scroll(new_scroll, buf);
@@ -3709,16 +3720,16 @@ impl Window {
         let layout_key = (
             buf.changedtick(),
             content_width,
-            self.wrap,
+            self.wrap(),
             self.wrap_cursor_padding,
         );
         let layout = if self.layout_key == Some(layout_key) {
             &self.layout
         } else {
             fallback_layout = if self.wrap_cursor_padding {
-                WrappedLayout::from_buffer_with_cursor_padding(buf, content_width, self.wrap)
+                WrappedLayout::from_buffer_with_cursor_padding(buf, content_width, self.wrap())
             } else {
-                WrappedLayout::from_buffer(buf, content_width, self.wrap)
+                WrappedLayout::from_buffer(buf, content_width, self.wrap())
             };
             &fallback_layout
         };
@@ -3826,7 +3837,7 @@ impl Window {
                     slice.set(col, row, ' ', row_style);
                 }
             }
-            if let (Some(prefix), Some((_, chunk))) = (self.prefix.as_ref(), logical) {
+            if let (Some(prefix), Some((_, chunk))) = (self.config.prefix.as_ref(), logical) {
                 let text = if absolute_visual_row == 0 && chunk == 0 {
                     &prefix.first
                 } else {
@@ -3846,7 +3857,7 @@ impl Window {
                     col += grapheme_width;
                 }
             }
-            if let Some(provider) = self.gutter.as_ref() {
+            if let Some(provider) = self.config.gutter.as_ref() {
                 if gutter_width > 0 {
                     // Continuation chunks (`chunk_idx > 0`) leave the gutter blank
                     // so a wrapped logical line doesn't repeat its line number.
@@ -4399,13 +4410,14 @@ mod tests {
         Window::new(
             WinId(1),
             BufId(1),
-            SplitConfig {
+            WindowConfig {
                 // Default reserves a scrollbar column; tests below assert on
                 // bare-width content layout, so opt out.
                 gutters: Gutters {
                     scrollbar: false,
                     ..Default::default()
                 },
+                ..Default::default()
             },
         )
     }
@@ -4657,17 +4669,17 @@ mod tests {
     #[test]
     fn list_surfaces_support_text_selection() {
         let mut w = make_win();
-        w.set_surface(WindowSurface::list(true));
+        w.configure(|c| c.surface = WindowSurface::list(true));
         assert!(w.supports_text_selection());
 
-        w.set_surface(WindowSurface::list(false));
+        w.configure(|c| c.surface = WindowSurface::list(false));
         assert!(w.supports_text_selection());
     }
 
     #[test]
     fn selectable_text_mouse_down_ignores_empty_buffer() {
         let mut w = make_win();
-        w.set_surface(WindowSurface::selectable_text());
+        w.configure(|c| c.surface = WindowSurface::selectable_text());
         let buf = make_buf(Vec::new());
         let soft = Vec::new();
         let hard = Vec::new();
@@ -4695,7 +4707,7 @@ mod tests {
     #[test]
     fn selectable_text_mouse_down_ignores_chrome_in_edit_policy() {
         let mut w = make_win();
-        w.set_surface(WindowSurface::selectable_text());
+        w.configure(|c| c.surface = WindowSurface::selectable_text());
         let mut buf = make_buf(vec!["abc----xyz".into()]);
         buf.add_highlight_group_with_meta(
             0,
@@ -4761,7 +4773,7 @@ mod tests {
         // with "end byte index N is out of bounds of empty string" because the
         // logical row count stayed the same.
         let mut w = make_win();
-        w.wrap = true;
+        w.configure(|c| c.wrap = true);
         let mut buf = make_buf(vec!["hello world hello world".to_string()]);
         w.ensure_layout(&buf, 10);
         // Mutate the line in place to empty (e.g. prompt clear after submit).
@@ -4955,7 +4967,7 @@ mod tests {
     #[test]
     fn move_cursor_by_lines_advances_cursor_within_viewport() {
         let mut w = make_win();
-        w.set_vim_enabled(true);
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
         let rows = sample_rows(30);
         let buf = make_buf(rows.clone());
@@ -4976,7 +4988,7 @@ mod tests {
         // scroll_top to the bottom every frame after the cursor moves away.
         use crossterm::event::{KeyEventKind, KeyEventState, KeyModifiers};
         let mut w = make_win();
-        w.set_vim_enabled(true);
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
         let rows = sample_rows(11);
         let mut buf = make_buf(rows.clone());
@@ -5069,7 +5081,7 @@ mod tests {
     #[test]
     fn pan_by_lines_clamps_to_wrapped_visual_bottom() {
         let mut w = make_win();
-        w.wrap = true;
+        w.configure(|c| c.wrap = true);
         w.wrap_cursor_padding = true;
         let rows: Vec<String> = (0..20).map(|_| "abcdef".to_string()).collect();
         let buf = make_buf(rows);
@@ -5271,7 +5283,7 @@ mod tests {
         w.scroll_to_preserving_cursor_screen_row(100, &buf, 5);
         assert_eq!(w.scroll_top(), 15);
 
-        w.scroll_past_end = true;
+        w.configure(|c| c.scroll_past_end = true);
         w.scroll_to_preserving_cursor_screen_row(100, &buf, 5);
         assert_eq!(w.scroll_top(), 19);
         assert!(w.is_at_tail(&buf, 5));
@@ -5837,7 +5849,7 @@ mod tests {
     #[test]
     fn mouse_drag_to_chrome_boundary_copies_selectable_prefix() {
         let mut w = make_win();
-        w.set_surface(WindowSurface::selectable_text());
+        w.configure(|c| c.surface = WindowSurface::selectable_text());
         let mut buf = make_buf(vec!["abc----xyz".into()]);
         buf.add_highlight_group_with_meta(
             0,
@@ -5907,7 +5919,7 @@ mod tests {
     #[test]
     fn vim_mouse_click_past_eol_clamps_to_last_char_in_normal_mode() {
         let mut w = make_win();
-        w.set_vim_enabled(true);
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
         let buf = make_buf(vec!["abc".into()]);
         let ctx = MouseCtx {
@@ -5945,7 +5957,7 @@ mod tests {
     #[test]
     fn selection_active_with_visual_mode() {
         let mut w = make_win();
-        w.text_state_mut().vim_enabled = true;
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
         assert!(!w.selection_active(), "Normal mode");
         w.set_vim_mode(VimMode::Visual);
@@ -5954,7 +5966,7 @@ mod tests {
         assert!(w.selection_active(), "VisualLine mode");
         w.set_vim_mode(VimMode::Insert);
         assert!(!w.selection_active(), "Insert mode");
-        w.text_state_mut().vim_enabled = false;
+        w.configure(|c| c.vim_enabled = false);
         w.set_vim_mode(VimMode::Visual);
         assert!(!w.selection_active(), "vim disabled");
     }
@@ -6896,7 +6908,7 @@ mod tests {
         let buf = make_buf(rows.clone());
         w.set_materialized_rows(0, 4, 5);
         w.scroll_top = 0;
-        w.text_state_mut().vim_enabled = true;
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
 
         // Place cursor at row 1, byte_col 5 on the long line.
@@ -7094,7 +7106,7 @@ mod tests {
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["alpha".into(), "bravo".into(), "charlie".into()]);
         let mut w = make_win();
-        w.set_cursor_line_highlight(true);
+        w.configure(|c| c.set_cursor_line_highlight(true));
         w.text_state_mut().cursor_row = 1; // second visible row
         let mut theme = Theme::default();
         let bg = crate::grid::Style::new().bg(crate::grid::Color::AnsiValue(238));
@@ -7129,9 +7141,9 @@ mod tests {
         buf.set_all_lines(vec!["alpha".into(), "bravo".into()]);
         let mut w = make_win();
         w.config.gutters.pad_left = 2;
-        w.set_cursor_line_highlight(true);
+        w.configure(|c| c.set_cursor_line_highlight(true));
         w.text_state_mut().cursor_row = 1;
-        w.set_style(Some(intern("WindowStyleTest")));
+        w.configure(|c| c.style = Some(intern("WindowStyleTest")));
         let mut theme = Theme::default();
         let base = crate::grid::Style::new()
             .bg(crate::grid::Color::AnsiValue(236))
@@ -7164,7 +7176,7 @@ mod tests {
             "row highlight keeps the window fg"
         );
 
-        w.set_style(None);
+        w.configure(|c| c.style = None);
         let mut grid = Grid::new(10, 3);
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 3));
         w.render(&buf, &mut slice, &ctx);
@@ -7177,11 +7189,13 @@ mod tests {
         buf.set_all_lines(vec!["alpha".into(), "bravo".into()]);
         let mut w = make_win();
         w.config.gutters.pad_left = 2;
-        w.set_prefix(Some(PadPrefix {
-            first: "> ".into(),
-            rest: "··".into(),
-            style: Some(intern("PrefixTest")),
-        }));
+        w.configure(|c| {
+            c.prefix = Some(PadPrefix {
+                first: "> ".into(),
+                rest: "··".into(),
+                style: Some(intern("PrefixTest")),
+            })
+        });
         let mut theme = Theme::default();
         let accent = crate::grid::Style::new().fg(crate::grid::Color::AnsiValue(208));
         theme.set("PrefixTest", accent);
@@ -7356,7 +7370,7 @@ mod tests {
         buf.set_all_lines(vec!["hello".into()]);
         buf.add_highlight(0, 0, 3, crate::SpanStyle::new().bold());
         let mut w = make_win();
-        w.set_cursor_line_highlight(true);
+        w.configure(|c| c.set_cursor_line_highlight(true));
         w.text_state_mut().cursor_row = 0;
         let mut theme = Theme::default();
         let bg = crate::grid::Style::new().bg(crate::grid::Color::AnsiValue(238));
@@ -7389,7 +7403,7 @@ mod tests {
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(vec!["alpha".into(), "bravo".into()]);
         let mut w = make_win();
-        w.set_list_selection_highlight(true);
+        w.configure(|c| c.set_list_selection_highlight(true));
         let mut theme = Theme::default();
         let bg = crate::grid::Style::new().bg(crate::grid::Color::AnsiValue(238));
         theme.set("CursorLine", bg);
@@ -7418,12 +7432,14 @@ mod tests {
             "delta".into(),
         ]);
         let mut w = make_win();
-        w.set_row_highlights(vec![RowHighlight::range(
-            1..3,
-            smelt_buffer::theme::intern("CursorLine"),
-            RowHighlightMode::Always,
-            RowHighlightWidth::FullWindow,
-        )]);
+        w.configure(|c| {
+            c.row_highlights = vec![RowHighlight::range(
+                1..3,
+                smelt_buffer::theme::intern("CursorLine"),
+                RowHighlightMode::Always,
+                RowHighlightWidth::FullWindow,
+            )]
+        });
         let mut theme = Theme::default();
         let bg = crate::grid::Style::new().bg(crate::grid::Color::AnsiValue(238));
         theme.set("CursorLine", bg);
@@ -7544,7 +7560,7 @@ mod tests {
         buf.set_all_lines(vec!["".into()]);
         buf.set_virtual_text(0, "g".into(), Some("Ghost".into()));
         let mut w = make_win();
-        w.set_cursor_line_highlight(true);
+        w.configure(|c| c.set_cursor_line_highlight(true));
         w.text_state_mut().cursor_row = 0;
         let mut theme = Theme::default();
         let bg = crate::grid::Style::new().bg(crate::grid::Color::AnsiValue(238));
@@ -7857,14 +7873,8 @@ mod tests {
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_all_lines(std::iter::repeat_n("abc漢".to_string(), 10).collect());
 
-        let mut w = Window::new(
-            WinId(1),
-            BufId(1),
-            SplitConfig {
-                gutters: Gutters::default(),
-            },
-        );
-        w.gutter = Some(std::sync::Arc::new(FixedGutter));
+        let mut w = Window::new(WinId(1), BufId(1), WindowConfig::default());
+        w.configure(|c| c.gutter = Some(std::sync::Arc::new(FixedGutter)));
         let rect = Rect::new(0, 0, 8, 3);
         let gutter_width = w.gutter_width(&buf);
         let content_width = w
@@ -7948,8 +7958,8 @@ mod tests {
         // Down-then-Up with no Drag in between must leave no selection,
         // no Visual mode, and no clipboard yank - only the cursor moved.
         let mut w = make_win();
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
-        w.text_state_mut().vim_enabled = true;
         let rows: Vec<String> = vec!["hello world".into()];
         let buf = make_buf(rows.clone());
         let rect = Rect::new(0, 0, 20, 5);
@@ -7985,8 +7995,8 @@ mod tests {
         // Click at col 4 must set curswant = 4 so a subsequent j/k keeps that
         // column rather than snapping back to whatever curswant was before.
         let mut w = make_win();
+        w.configure(|c| c.vim_enabled = true);
         w.set_vim_mode(VimMode::Normal);
-        w.text_state_mut().vim_enabled = true;
         w.text_state_mut().curswant = Some(10);
         let rows: Vec<String> = vec!["hello world".into(), "second line".into()];
         let buf = make_buf(rows.clone());
@@ -8625,7 +8635,7 @@ mod tests {
         // anchor must restore scroll_top to the visual row that contains
         // logical row 2 at the new width - visual row 4.
         let mut w = make_win();
-        w.wrap = true;
+        w.configure(|c| c.wrap = true);
         let rows = vec![
             "aaaaaaaaaaaaaaaaaaaa".into(), // 20 cells
             "bbbbbbbbbbbbbbbbbbbb".into(),
@@ -8654,7 +8664,7 @@ mod tests {
         // 10, the cursor must still appear 3 rows below the (anchor-restored)
         // scroll_top so it stays visually fixed under the user's gaze.
         let mut w = make_win();
-        w.wrap = true;
+        w.configure(|c| c.wrap = true);
         let rows = vec![
             "aaaaaaaaaaaaaaaaaaaa".into(),
             "bbbbbbbbbbbbbbbbbbbb".into(),
@@ -8687,7 +8697,7 @@ mod tests {
         // (lrow, byte) no longer references the same content, so silently
         // restoring would teleport the viewport.
         let mut w = make_win();
-        w.wrap = true;
+        w.configure(|c| c.wrap = true);
         let mut buf = make_buf(vec!["aaaaaaaaaa".into(), "bbbbbbbbbb".into()]);
         w.ensure_layout(&buf, 5);
         w.set_scroll(2, &buf);

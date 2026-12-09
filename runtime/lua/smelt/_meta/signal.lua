@@ -8,7 +8,7 @@
 ---@class smelt.signal
 local signal = {}
 
---- Return the current value of signal `name`, or `nil` when the signal is not declared.
+--- Return the current value of signal `name`, or `nil` when the signal is not declared. While a generation loads, a signal it declared reads as the initial value it declared.
 ---@type fun(name: smelt.signal.Name): any
 signal.get = nil
 
@@ -20,7 +20,9 @@ signal.glob = nil
 ---@type fun(name: smelt.signal.Name, initial: any): nil
 signal.new = nil
 
---- Publish `value` for signal `name`.
+--- Publish `value` for signal `name`. Unavailable while a generation loads: declare the starting value with `smelt.signal.new` in a module body, and publish from hooks and callbacks.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@see smelt.signal.new
 ---@type fun(name: smelt.signal.Name, value: any): nil
 signal.set = nil
 

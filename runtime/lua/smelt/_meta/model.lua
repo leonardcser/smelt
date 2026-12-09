@@ -31,6 +31,7 @@ model.preferred = nil
 model.pricing = nil
 
 --- Switch the active model by key. Errors when the name cannot be resolved.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(name: string): nil
 model.set = nil
 

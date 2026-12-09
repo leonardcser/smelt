@@ -9,131 +9,19 @@ fn prompt_has_command_highlight(app: &mut TestApp) -> bool {
         .is_empty()
 }
 
-fn git(cwd: &std::path::Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
-        .current_dir(cwd)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "smelt test")
-        .env("GIT_AUTHOR_EMAIL", "smelt-test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "smelt test")
-        .env("GIT_COMMITTER_EMAIL", "smelt-test@example.invalid")
-        .output()
-        .expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn worktree_repo() -> tempfile::TempDir {
-    let repo = tempfile::TempDir::new().expect("create worktree repository");
-    git(repo.path(), &["init", "-b", "main"]);
-    std::fs::write(repo.path().join("README.md"), "fixture\n").unwrap();
-    git(repo.path(), &["add", "."]);
-    git(repo.path(), &["commit", "-m", "initial"]);
-    repo
-}
-
-#[test]
-fn theme_spec_is_a_copy_a_plugin_can_change() {
-    let mut app = TestApp::builder().build();
-    app.run_lua_result(
-        r#"
-        local spec = smelt.theme.spec("Catppuccin Mocha")
-        assert(spec.syntax == "Catppuccin Mocha" and spec.groups.Normal)
-        spec.groups.Normal.changed = true
-        assert(smelt.theme.spec("catppuccin-mocha").groups.Normal.changed == nil)
-        assert(require("smelt.colorschemes.catppuccin-mocha").groups.Normal.changed == nil)
-        assert(not pcall(smelt.theme.spec, "no-such-scheme"))
-        for _, name in ipairs({ "", false, 42 }) do
-            assert(not pcall(smelt.theme.spec, name))
-        end
-        package.preload["smelt.colorschemes.broken"] = function()
-            error("fixture load failure")
-        end
-        local ok, err = pcall(smelt.theme.spec, "broken")
-        assert(not ok and tostring(err):find("fixture load failure", 1, true))
-        package.preload["smelt.colorschemes.invalid"] = function() return {} end
-        ok, err = pcall(smelt.theme.spec, "invalid")
-        assert(not ok and tostring(err):find("groups table", 1, true))
-        local load_spec = smelt.theme.spec
-        local loaded
-        smelt.theme.spec = function(name)
-            loaded = name
-            return load_spec(name)
-        end
-        smelt.theme.use("catppuccin-mocha")
-        assert(loaded == "catppuccin-mocha")
-        assert(smelt.theme.syntax_theme() == "Catppuccin Mocha")
-        "#,
-    )
-    .unwrap();
-}
-
-#[test]
-fn app_themes_are_isolated_across_interleaved_renders() {
-    let guard = test_home_guard();
-    let mut dark = TestApp::builder().build_with_test_home_guard(&guard);
-    assert!(dark.run_lua("smelt.theme.use('catppuccin-mocha')"));
-    assert!(dark.run_lua(
-        r#"
-        smelt.transcript.set_renderer(function()
-            assert(smelt.theme.syntax_theme() == 'Catppuccin Mocha')
-            local l = smelt.layout
-            return l.vbox({
-                l.markdown('```rust\nfn main() { println!("hello"); }\n```'),
-                l.line({ { text = "printf '%s' hello", syntax = 'bash' } }),
-                l.code('let answer = 42;', { lang = 'rust' }),
-                l.diff({ old = 'let answer = 41;', new = 'let answer = 42;',
-                    path = 'example.rs', full_file = true }),
-            })
-        end)
-    "#
-    ));
-    dark.set_terminal_size(80, 24);
-    dark.push_transcript_block(smelt_core::Block::Text {
-        content: "```rust\nfn main() { println!(\"hello\"); }\n```".into(),
-    });
-    dark.start_turn(1);
-    let frame = dark.render_to_frame();
-    assert!(
-        frame.text().contains("printf '%s' hello"),
-        "{}",
-        frame.text()
-    );
-    assert!(
-        frame.text().contains("let answer = 42;"),
-        "{}",
-        frame.text()
-    );
-    let before = frame.styles_text();
-
-    let mut light = TestApp::builder().build_with_test_home_guard(&guard);
-    assert!(light.run_lua("smelt.theme.use('catppuccin-latte')"));
-    light.render_silent();
-    assert!(dark.run_lua("assert(not smelt.theme.is_light()); assert(smelt.theme.syntax_theme() == 'Catppuccin Mocha')"));
-    for width in [79, 78] {
-        dark.set_terminal_size(width, 24);
-        dark.render_silent();
-    }
-    dark.set_terminal_size(80, 24);
-    assert_eq!(dark.render_to_frame().styles_text(), before);
-}
-
 #[test]
 fn theme_metadata_tracks_launch_reload_and_failed_candidates() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     let renderer = r#"
         smelt.transcript.set_renderer(function()
-            return smelt.layout.text('palette: ' .. tostring(smelt.theme.is_light())
-                .. ' / ' .. smelt.theme.syntax_theme())
+            return smelt.layout.text('palette: ' .. tostring(smelt.theme.current().light)
+                .. ' / ' .. tostring(smelt.theme.current().syntax))
         end)
     "#;
     std::fs::write(
         &init,
-        format!("smelt.theme.use('catppuccin-mocha')\n{renderer}"),
+        format!("smelt.theme.apply('catppuccin-mocha')\n{renderer}"),
     )
     .unwrap();
     let mut app = TestApp::builder().with_init_lua(&init).build();
@@ -146,16 +34,18 @@ fn theme_metadata_tracks_launch_reload_and_failed_candidates() {
         .text()
         .contains("palette: false / Catppuccin Mocha"));
 
-    for (source, succeeds) in [
+    for (source, succeeds, palette) in [
         (
-            format!("smelt.theme.use('catppuccin-latte')\n{renderer}"),
+            format!("smelt.theme.apply('catppuccin-latte')\n{renderer}"),
             true,
+            "palette: true / Catppuccin Latte",
         ),
         (
-            "smelt.theme.use('catppuccin-mocha'); error('reject candidate')".into(),
+            "smelt.theme.apply('catppuccin-mocha'); error('reject candidate')".into(),
             false,
+            "palette: true / Catppuccin Latte",
         ),
-        (renderer.into(), true),
+        (renderer.into(), true, "palette: false / nil"),
     ] {
         let generation = app.lua_probe().id;
         std::fs::write(&init, source).unwrap();
@@ -167,11 +57,64 @@ fn theme_metadata_tracks_launch_reload_and_failed_candidates() {
         app.set_terminal_size(80, 24);
         let frame = app.render_to_frame();
         assert!(
-            frame.text().contains("palette: true / Catppuccin Latte"),
-            "{}",
+            frame.text().contains(palette),
+            "want {palette}: {}",
             frame.text()
         );
     }
+}
+
+#[test]
+fn session_theme_and_color_show_over_config_and_ready_handlers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        smelt.theme.set("SmeltStatusBg", { bg = 52 })
+        smelt.events.on("ready", function()
+            smelt.theme.apply("dracula")
+            smelt.theme.set("SmeltSlug", { bg = 33 })
+        end)
+        "#,
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    for command in ["/theme catppuccin-latte", "/color mint"] {
+        app.type_text(command);
+        app.press(KeyCode::Enter);
+        drive_lua_tasks(&mut app);
+    }
+    let session_shows = r#"
+        assert(smelt.theme.current().syntax == "Catppuccin Latte")
+        assert(smelt.theme.get("SmeltSlug").bg == 115)
+        assert(smelt.theme.get("SmeltSeparator").fg == 115)
+        assert(smelt.theme.get("SmeltStatusBg").bg ~= 52)
+        local session = smelt.theme.session()
+        assert(session.theme == "catppuccin-latte" and session.tint == 115)
+    "#;
+    app.run_lua_result(session_shows).unwrap();
+
+    app.run_lua_result(
+        r#"smelt.theme.apply("dracula"); smelt.theme.set("SmeltSlug", { bg = 33 })"#,
+    )
+    .unwrap();
+    app.run_lua_result(session_shows).unwrap();
+
+    app.reload_lua();
+    app.run_lua_result(session_shows).unwrap();
+
+    app.run_lua_result("smelt.theme.set_session({ tint = false })")
+        .unwrap();
+    app.run_lua_result(
+        r#"
+        local session = smelt.theme.session()
+        assert(session.theme == nil and session.tint == nil)
+        assert(smelt.theme.get("SmeltSlug").bg == 33)
+        assert(smelt.theme.current().syntax ~= "Catppuccin Latte")
+        "#,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -232,7 +175,11 @@ fn launch_and_reload_evaluate_each_config_phase_once_per_generation() {
         .with_cwd(&project_dir)
         .build();
 
-    assert_eq!(app.lua_probe().id, 0, "launch must retain generation zero");
+    assert_eq!(
+        app.lua_probe().id,
+        1,
+        "launch must replace the early generation"
+    );
     for name in [
         "__early_count",
         "__autoload_count",
@@ -246,7 +193,11 @@ fn launch_and_reload_evaluate_each_config_phase_once_per_generation() {
 
     app.reload_lua();
 
-    assert_eq!(app.lua_probe().id, 1, "reload must commit generation one");
+    assert_eq!(
+        app.lua_probe().id,
+        2,
+        "reload must commit the next generation"
+    );
     for name in [
         "__autoload_count",
         "__config_count",
@@ -278,7 +229,6 @@ fn internal_lua_capabilities_stay_private_across_user_sources_and_reload() {
         assert(rawget(_G, "__smelt_raw_engine_ask__") == nil)
         assert(rawget(_G, "__smelt_raw_engine_ask_inherited__") == nil)
         assert(rawget(_G, "__smelt_raw_tools_register__") == nil)
-        assert(rawget(smelt, "__sweep_state") == nil)
         assert(rawget(smelt.confirm, "__resolve") == nil)
         assert(rawget(smelt.notebook, "preview_data") == nil)
         assert(rawget(smelt.session, "_rewind_active_turn_if_clean") == nil)
@@ -473,6 +423,7 @@ fn candidate_layout_registration_does_not_invoke_committed_composer() {
     assert!(
         app.lua_probe()
             .core_shared()
+            .session
             .messages
             .lock()
             .unwrap()
@@ -523,8 +474,8 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
             api_base = "https://discarded.invalid/v1",
             models = { "discarded-model" },
         })
-        smelt.lifecycle.on("ready", function()
-            error("discarded ready hook ran")
+        smelt.events.on("ready", function()
+            error("discarded ready handler ran")
         end)
         error("candidate failed after declarations")
         "#,
@@ -560,6 +511,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
     let failure_message_count = app
         .lua_probe()
         .core_shared()
+        .session
         .messages
         .lock()
         .unwrap()
@@ -569,6 +521,7 @@ fn failed_lua_reload_preserves_the_committed_command_generation() {
     assert_eq!(
         app.lua_probe()
             .core_shared()
+            .session
             .messages
             .lock()
             .unwrap()
@@ -683,7 +636,7 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
             smelt.settings.autoupgrade = "off"
             smelt.notify.info("discarded candidate notice", "phase3-candidate")
             smelt.log.info("discarded_candidate_log")
-            smelt.lifecycle.on("ready", function()
+            smelt.events.on("ready", function()
                 smelt.fs.write({ready_path}, "ran")
             end)
             smelt.fs.write({immediate_path}, "must not run")
@@ -700,7 +653,13 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
         .lua_probe()
         .run_command("committed_external_guard", None));
     assert!(app.run_lua("assert(_G.__committed_external_guard == true)"));
-    let messages = app.lua_probe().core_shared().messages.lock().unwrap();
+    let messages = app
+        .lua_probe()
+        .core_shared()
+        .session
+        .messages
+        .lock()
+        .unwrap();
     assert!(
         messages
             .entries()
@@ -718,7 +677,7 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
             smelt.cmd.register("recovered_external_guard", function() end)
             smelt.notify.info("committed candidate notice", "phase3-committed")
             smelt.log.info("committed_candidate_log")
-            smelt.lifecycle.on("ready", function()
+            smelt.events.on("ready", function()
                 smelt.fs.write({ready_path}, "ran")
             end)
             "#
@@ -732,6 +691,7 @@ fn failed_candidate_rejects_external_effects_and_recovers() {
     assert!(app
         .lua_probe()
         .core_shared()
+        .session
         .messages
         .lock()
         .unwrap()
@@ -985,6 +945,7 @@ fn mcp_and_lsp_declarations_apply_only_after_candidate_commit() {
     assert!(app
         .lua_probe()
         .shared()
+        .session
         .lsp
         .config_snapshot()
         .servers
@@ -999,7 +960,7 @@ fn mcp_and_lsp_declarations_apply_only_after_candidate_commit() {
         .config
         .mcp
         .contains_key("committed"));
-    let live_lsp = app.lua_probe().shared().lsp.config_snapshot();
+    let live_lsp = app.lua_probe().shared().session.lsp.config_snapshot();
     assert!(live_lsp.servers.contains_key("committed"));
     assert!(!live_lsp.servers.contains_key("discarded"));
 
@@ -1012,7 +973,7 @@ fn mcp_and_lsp_declarations_apply_only_after_candidate_commit() {
         .config
         .mcp
         .contains_key("replacement"));
-    let live_lsp = app.lua_probe().shared().lsp.config_snapshot();
+    let live_lsp = app.lua_probe().shared().session.lsp.config_snapshot();
     assert!(live_lsp.servers.contains_key("replacement"));
     assert!(!live_lsp.servers.contains_key("committed"));
 }
@@ -1210,7 +1171,10 @@ fn provider_reload_rebuilds_the_running_model_catalog() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     std::fs::write(&init, "-- initially empty\n").unwrap();
-    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let mut app = TestApp::builder()
+        .with_init_lua(&init)
+        .without_model()
+        .build();
 
     std::fs::write(
         &init,
@@ -1327,2073 +1291,6 @@ fn manual_reload_refreshes_context_window_without_restarting_session() {
 }
 
 #[test]
-fn setting_write_updates_desired_state_before_live_effects() {
-    let mut app = TestApp::builder().build();
-
-    let succeeded = app
-        .exec_lua_entry(
-            r#"
-                smelt.settings.show_slug = false
-                assert(smelt.settings.show_slug == false)
-                "#,
-        )
-        .is_ok();
-    assert!(succeeded);
-    assert!(app.lua_runtime_reconcile_pending());
-    assert!(app.core_probe().config.settings.show_slug);
-    assert!(!app.lua_probe().to_config().settings.show_slug);
-
-    assert!(app.drain_idle_work());
-    assert!(!app.core_probe().config.settings.show_slug);
-}
-
-#[test]
-fn shutdown_hooks_and_state_flush_lend_the_tui_host() {
-    let mut app = TestApp::builder().build();
-    let expected_session_id = app.session_snapshot().id.clone();
-    app.exec_lua_entry(
-        r#"
-            smelt.lifecycle.on_shutdown(function()
-                _G.__shutdown_host_session = smelt.session.id()
-                _G.__shutdown_resume = tostring(smelt.session.resume_argv())
-            end)
-            "#,
-    )
-    .expect("register shutdown callbacks");
-
-    let (errors, flush_error) = app.shutdown_lua();
-
-    assert!(errors.is_empty(), "shutdown errors: {errors:?}");
-    assert_eq!(flush_error, None);
-    let values: (String, String) = app
-        .eval_lua("return __shutdown_host_session, __shutdown_resume")
-        .expect("read shutdown callback results");
-    assert_eq!(values, (expected_session_id, "nil".to_string()));
-}
-
-#[test]
-fn restart_quits_into_the_session_and_tells_shutdown_hooks() {
-    let mut app = TestApp::builder().build();
-    assert_eq!(app.restart_argv(), None);
-    app.run_lua_result(
-        r#"
-            smelt.lifecycle.on_shutdown(function(ctx) _G.__shutdown_reason = ctx.reason end)
-            smelt.restart()
-        "#,
-    )
-    .expect("restart");
-    // Nothing to resume yet: the program starts a fresh session.
-    let argv = app.restart_argv().expect("restart command");
-    assert_eq!(argv.len(), 1);
-
-    let (errors, _) = app.shutdown_lua();
-    assert!(errors.is_empty(), "shutdown errors: {errors:?}");
-    let reason: String = app.eval_lua("return __shutdown_reason").unwrap();
-    assert_eq!(reason, "restart");
-}
-
-#[test]
-fn restart_refuses_a_session_that_is_not_saved() {
-    let mut app = TestApp::builder().with_ephemeral(true).build();
-    let error = app.run_lua_result("smelt.restart()").unwrap_err();
-    assert!(error.contains("this session is not saved"), "{error}");
-    assert_eq!(app.restart_argv(), None);
-}
-
-#[test]
-fn every_scalar_setting_write_reconciles_desired_state_and_live_effects() {
-    use smelt_core::config::{SettingKind, SettingValue, SETTINGS};
-
-    let mut app = TestApp::builder().build();
-    app.set_prompt_placeholder_text("stale prediction".into());
-
-    for declaration in SETTINGS {
-        let current = (declaration.read)(&app.core_probe().config.settings);
-        let next = match (declaration.key, declaration.kind, current) {
-            (_, SettingKind::Bool, SettingValue::Bool(value)) => SettingValue::Bool(!value),
-            ("compact_threshold", SettingKind::Number, _) => SettingValue::Number(0.65),
-            ("compact_keep_recent_groups", SettingKind::Number, _) => SettingValue::Number(2.0),
-            (_, SettingKind::String, SettingValue::String(value)) => {
-                let value = declaration
-                    .choices
-                    .and_then(|choices| choices.iter().find(|choice| **choice != value))
-                    .map_or_else(
-                        || format!("phase4_{}", declaration.key),
-                        |value| value.to_string(),
-                    );
-                SettingValue::String(value)
-            }
-            _ => panic!("setting schema kind mismatch for {}", declaration.key),
-        };
-        let lua_value = match &next {
-            SettingValue::Bool(value) => value.to_string(),
-            SettingValue::Number(value) => value.to_string(),
-            SettingValue::String(value) => serde_json::to_string(value).unwrap(),
-        };
-        assert!(
-            app.run_lua(&format!(
-                "smelt.settings[{}] = {lua_value}",
-                serde_json::to_string(declaration.key).unwrap()
-            )),
-            "runtime write failed for {}",
-            declaration.key
-        );
-        assert_eq!(
-            app.core_probe().config.settings.get(declaration.key),
-            Some(next.clone()),
-            "resolved setting stayed stale for {}",
-            declaration.key
-        );
-        assert_eq!(
-            app.lua_probe().to_config().settings.get(declaration.key),
-            Some(next),
-            "desired setting stayed stale for {}",
-            declaration.key
-        );
-    }
-
-    assert!(app
-        .ui_probe()
-        .win(crate::app::PROMPT_WIN)
-        .expect("prompt window")
-        .vim_enabled());
-    assert_eq!(
-        app.placeholder_text(crate::app::PROMPT_WIN),
-        None,
-        "disabling prediction must clear existing ghost text"
-    );
-    assert_eq!(
-        app.core_probe()
-            .signals
-            .get::<bool>("settings_terminal_title"),
-        Some(false)
-    );
-    assert!(!app.auto_reload_probe().start_pending);
-    assert!(app.auto_reload_probe().handle.is_none());
-    assert!(app.auto_reload_probe().events.is_none());
-    assert!(app.auto_reload_probe().setup.is_none());
-    assert!(app.run_lua("smelt.settings.auto_reload = true"));
-    assert!(app.auto_reload_probe().start_pending);
-    assert!(app.run_lua("smelt.settings.auto_reload = false"));
-    assert!(!app.auto_reload_probe().start_pending);
-    assert!(
-        app.core_probe()
-            .config
-            .request_runtime_config()
-            .cache_ttl_long
-    );
-}
-
-#[test]
-fn session_approval_survives_rewind_to_start() {
-    let mut app = TestApp::builder().build();
-
-    app.start_submitted_turn("read generated artifacts");
-    assert!(app.run_lua(r#"smelt.permissions.allow({ tool = "read_file" }, "write")"#));
-    app.cancel();
-    app.rewind_to_start();
-
-    assert!(app.tool_allowed("read_file", protocol::Access::Write));
-    assert!(!app.tool_allowed("read_file", protocol::Access::Full));
-}
-
-#[test]
-fn setting_write_reads_desired_value_while_preserving_startup_precedence() {
-    let mut app = TestApp::builder().build();
-    app.set_startup_setting_override_for_harness(
-        "show_slug".into(),
-        smelt_core::config::SettingValue::Bool(true),
-    );
-    let mut settings = app.core_probe().config.settings.clone();
-    settings.show_slug = true;
-    app.set_settings_for_harness(settings);
-
-    assert!(app.run_lua(
-        r#"
-        smelt.settings.show_slug = false
-        assert(smelt.settings.show_slug == false)
-        local paired
-        for key, value in pairs(smelt.settings) do
-          if key == "show_slug" then paired = value end
-        end
-        assert(paired == false)
-        "#,
-    ));
-
-    assert!(app.core_probe().config.settings.show_slug);
-    assert!(!app.lua_probe().to_config().settings.show_slug);
-}
-
-#[test]
-fn table_settings_are_owned_only_by_lua_state() {
-    let mut app = TestApp::builder().build();
-    let runtime_before = app.core_probe().config.clone();
-
-    assert!(app.run_lua(
-        r#"
-        smelt.settings.notifications.turn_end = true
-        smelt.settings.transcript.view.custom = "lua-owned"
-        assert(smelt.settings.notifications.turn_end == true)
-        assert(smelt.settings.transcript.view.custom == "lua-owned")
-        "#,
-    ));
-
-    assert_eq!(app.core_probe().config, runtime_before);
-}
-
-#[test]
-fn lua_config_session_and_transcript_contracts_are_available() {
-    let mut app = TestApp::builder().build();
-    app.push_user_block("hello from lua api test");
-    app.push_transcript_block(smelt_core::Block::Text {
-        content: "assistant line".into(),
-    });
-    app.render_normal_to(&mut std::io::sink());
-
-    assert!(app.run_lua(
-        r#"
-            assert(type(smelt.config.provider_type()) == "string")
-            assert(type(smelt.config.api_base()) == "string")
-            assert(type(smelt.config.api_key_env()) == "string")
-            assert(type(smelt.config.model_config()) == "table")
-
-            assert(smelt.session.title.get() == nil)
-            smelt.session.title.set("Lua Contract Title", "lua-contract-title")
-            assert(smelt.session.title.get() == "Lua Contract Title")
-            assert(smelt.session.slug.get() == "lua-contract-title")
-            local info = smelt.session.info()
-            assert(type(info.id) == "string")
-            assert(info.id == smelt.session.id())
-            assert(info.title == "Lua Contract Title")
-            assert(type(info.artifact_dir) == "string")
-            assert(info.artifact_dir == smelt.session.artifact_dir())
-            assert(type(info.tokens) == "table")
-            assert(type(info.worktree) == "table")
-
-            assert(smelt.transcript.is_empty() == false)
-            local text = smelt.transcript.loaded_text_expensive()
-            assert(text:find("hello from lua api test", 1, true))
-            local blocks = smelt.transcript.loaded_blocks_expensive()
-            assert(#blocks >= 1)
-            assert(type(blocks[1].record_index) == "number")
-            assert(type(blocks[1].role) == "string")
-            assert(type(smelt.transcript.rows(0, 2)) == "table")
-
-            local defaults = require("smelt.transcript.defaults")
-            assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 0, unit = "file" } } } }) == "0 files")
-            assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 1, unit = "match" } } } }) == "1 match")
-            assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 2, unit = "output line" } } } }) == "2 output lines")
-            assert(defaults.display_count_text({}, { unit = "file" }) == "0 files")
-        "#,
-    ));
-}
-
-/// The blocks resident for a `LUA_SPARSE_RECORDS`-record transcript stay within one record
-/// window and the record above it.
-fn assert_lua_detail_stays_in_one_window(
-    snapshot: &crate::app::transcript::TranscriptMemorySnapshot,
-    context: &str,
-) {
-    assert!(
-        snapshot.window_records < LUA_SPARSE_RECORDS && snapshot.offstage_blocks <= 1,
-        "{context}: {snapshot:?}"
-    );
-}
-
-/// Records of the sparse Lua detail transcript: several record windows.
-const LUA_SPARSE_RECORDS: usize = 3000;
-
-#[test]
-fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(100, 32);
-    for index in 0..LUA_SPARSE_RECORDS {
-        let marker = match index {
-            10 => "lua sparse early exact marker",
-            index if index == LUA_SPARSE_RECORDS - 1 => "lua sparse tail exact marker",
-            _ => "ordinary lua sparse content",
-        };
-        let content = format!("block {index}: {marker}");
-        if index == 10 {
-            app.push_transcript_block(smelt_core::Block::User {
-                text: content,
-                image_labels: Vec::new(),
-                command: false,
-                sent_at_ms: None,
-            });
-        } else {
-            app.push_transcript_block(smelt_core::Block::Text {
-                content: content.into(),
-            });
-        }
-    }
-    app.save_session_and_flush();
-    let loaded = crate::app::history::load_transcript_tail_from_sqlite_id(
-        &app.core_probe().sessions,
-        &app.session_snapshot().id,
-        100,
-        32,
-    )
-    .expect("load sparse transcript");
-    app.clear_transcript();
-    app.replace_loaded_transcript_for_harness(loaded);
-    app.render_silent();
-
-    app.run_lua_result(
-        r#"
-            _G.lua_sparse_tail_text = nil
-            _G.lua_sparse_tail_block_count = nil
-            _G.lua_sparse_tail_last_row = nil
-            local immediate_text = smelt.transcript.loaded_text_expensive(function(text)
-                _G.lua_sparse_tail_text = text
-            end)
-            local immediate_blocks = smelt.transcript.loaded_blocks_expensive(function(blocks)
-                _G.lua_sparse_tail_block_count = #blocks
-                _G.lua_sparse_tail_last_row = blocks[#blocks].first_row
-            end)
-            assert(type(immediate_text) == "string")
-            assert(type(immediate_blocks) == "table")
-            assert(lua_sparse_tail_text == nil)
-            assert(lua_sparse_tail_block_count == nil)
-        "#,
-    )
-    .expect("request sparse tail transcript details");
-    app.render_silent();
-    app.run_lua_result(
-        r#"
-            assert(lua_sparse_tail_text:find("lua sparse tail exact marker", 1, true))
-            assert(lua_sparse_tail_block_count > 0)
-            local rows = smelt.transcript.rows(lua_sparse_tail_last_row, 1)
-            assert(type(rows) == "table")
-        "#,
-    )
-    .expect("materialize sparse tail transcript details");
-    let tail_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert!(
-        tail_snapshot.window_loads < 100,
-        "simultaneous Lua detail requests duplicated window loads: {tail_snapshot:?}"
-    );
-    assert_lua_detail_stays_in_one_window(
-        &tail_snapshot,
-        "Lua detail operation retained more than its window",
-    );
-
-    assert!(app.run_lua(
-        r#"
-            local view = assert(smelt.transcript.view())
-            local target = assert(view:previous_block({ role = "user" }))
-            assert(target.first_line:find("lua sparse early exact marker", 1, true))
-            assert(smelt.transcript.reveal(target, { move_cursor = true }))
-        "#,
-    ));
-    app.render_silent();
-    app.run_lua_result(
-        r#"
-            _G.lua_sparse_early_text = nil
-            smelt.transcript.loaded_text_expensive(function(text)
-                _G.lua_sparse_early_text = text
-            end)
-        "#,
-    )
-    .expect("request sparse early transcript text");
-    app.render_silent();
-    app.run_lua_result(
-        r#"
-            assert(lua_sparse_early_text:find("lua sparse early exact marker", 1, true))
-        "#,
-    )
-    .expect("materialize sparse early transcript text");
-    let early_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert!(early_snapshot.window_loads > tail_snapshot.window_loads);
-    assert_lua_detail_stays_in_one_window(
-        &early_snapshot,
-        "Lua reveal/detail retained more than its window",
-    );
-
-    app.run_lua_result(
-        r#"
-            smelt.transcript.loaded_text_expensive(function(_)
-                error("stale detail callback must not run")
-            end)
-        "#,
-    )
-    .expect("request transcript detail before Lua reload");
-    app.reload_lua();
-    app.render_silent();
-    let stale_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert_lua_detail_stays_in_one_window(
-        &stale_snapshot,
-        "stale Lua detail request retained more than its window",
-    );
-
-    app.run_lua_result(
-        r#"
-            smelt.transcript.loaded_text_expensive(function(_)
-                error("intentional transcript detail callback failure")
-            end)
-        "#,
-    )
-    .expect("request failing transcript detail callback");
-    app.render_silent();
-    let error_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert_lua_detail_stays_in_one_window(
-        &error_snapshot,
-        "failed Lua detail callback retained more than its window",
-    );
-}
-
-#[test]
-fn lua_context_note_updates_named_history_notes_independently() {
-    let mut app = TestApp::builder().build();
-    app.session_append_history(protocol::HistoryItem::User {
-        content: protocol::Content::text("hello"),
-        display: None,
-        command: false,
-        sent_at_ms: None,
-        image_placement: None,
-    });
-
-    assert!(app.run_lua(
-        r#"
-            smelt.session.context_note("goal", "first goal")
-            smelt.session.context_note("cwd", "custom cwd")
-            smelt.session.context_note("goal", "second goal")
-        "#,
-    ));
-
-    let history = &app.session_snapshot().history;
-    assert!(history.iter().any(|item| matches!(
-        item,
-        protocol::HistoryItem::Note(note)
-            if note.context_name() == Some("goal") && note.text() == "second goal"
-    )));
-    assert!(history.iter().any(|item| matches!(
-        item,
-        protocol::HistoryItem::Note(note)
-            if note.context_name() == Some("cwd") && note.text() == "custom cwd"
-    )));
-    assert_eq!(
-        history
-            .iter()
-            .filter_map(protocol::HistoryItem::as_note)
-            .filter(|note| note.kind() == protocol::HistoryNoteKind::Context)
-            .count(),
-        3
-    );
-    assert_eq!(
-        history
-            .iter()
-            .filter_map(protocol::HistoryItem::as_note)
-            .filter(|note| note.context_name() == Some("goal"))
-            .map(protocol::HistoryNote::text)
-            .collect::<Vec<_>>(),
-        vec!["first goal", "second goal"]
-    );
-
-    assert!(app.run_lua(r#"smelt.session.context_note("goal", nil)"#));
-    let history = &app.session_snapshot().history;
-    assert!(history
-        .iter()
-        .filter_map(protocol::HistoryItem::as_note)
-        .rfind(|note| note.context_name() == Some("goal"))
-        .is_some_and(|note| note.text().is_empty()));
-    assert!(history.iter().any(|item| matches!(
-        item,
-        protocol::HistoryItem::Note(note)
-            if note.context_name() == Some("cwd") && note.text() == "custom cwd"
-    )));
-}
-
-#[test]
-fn lua_goal_module_persists_and_updates_session_goal() {
-    let mut app = TestApp::builder().build();
-
-    assert!(app.run_lua(
-        r#"
-            require("smelt.plugins.goal")
-            local goal = require("smelt.goal")
-            local created = assert(goal.create("finish named context notes", { auto_continue = false }))
-            assert(created.id ~= nil and created.id ~= "")
-            assert(type(created.created_at_ms) == "number")
-            assert(goal.current().objective == "finish named context notes")
-            assert(goal.current().state == "active")
-            assert(goal.update_status({ summary = "Context notes", progress = "Phase 1/2" }))
-            assert(goal.current().summary == "Context notes")
-            assert(goal.current().progress.label == "Phase 1/2")
-            assert(goal.describe():find("auto%-continue: off"))
-            assert(goal.describe():find("state: active", 1, true))
-            assert(goal.describe():find("summary: Context notes", 1, true))
-            assert(goal.describe():find("progress: Phase 1/2", 1, true))
-            assert(goal.describe():find("id:"))
-            assert(goal.pause())
-            assert(goal.current().state == "paused")
-            assert(goal.status_text():find("goal paused", 1, true))
-            assert(goal.block("waiting for input"))
-            assert(goal.current().state == "blocked")
-            assert(goal.current().auto_continue == false)
-            assert(goal.current().reason == "waiting for input")
-            assert(goal.status_text():find("goal blocked", 1, true))
-            assert(goal.complete())
-            assert(type(goal.current().completed_at_ms) == "number")
-            assert(goal.status_text() == nil)
-            goal.clear()
-            assert(goal.current() == nil)
-        "#,
-    ));
-}
-
-#[test]
-fn lua_goal_tools_limit_model_state_updates_to_done_or_blocked() {
-    let mut app = TestApp::builder().build();
-
-    assert!(app.run_lua(r#"require("smelt.goal").setup()"#));
-    let tools = app.lua_probe().tool_defs(
-        protocol::AgentMode::read(),
-        smelt_core::lua::ToolVisibility::Interactive,
-    );
-    let get = tools
-        .iter()
-        .find(|tool| tool.name == "get_goal")
-        .expect("get_goal should be registered");
-    assert_eq!(get.parameters["required"], serde_json::json!([]));
-
-    let create = tools
-        .iter()
-        .find(|tool| tool.name == "create_goal")
-        .expect("create_goal should be registered");
-    assert!(create
-        .description
-        .contains("Do not infer goals from ordinary tasks"));
-
-    let update = tools
-        .iter()
-        .find(|tool| tool.name == "update_goal")
-        .expect("update_goal should be registered");
-    assert!(update
-        .description
-        .contains("cannot pause, resume, clear, or rewrite"));
-    assert!(update.description.contains("Use clear_goal only when"));
-
-    let clear = tools
-        .iter()
-        .find(|tool| tool.name == "clear_goal")
-        .expect("clear_goal should be registered");
-    assert!(clear
-        .description
-        .contains("only when the user explicitly asks"));
-    assert!(clear.description.contains("clear, cancel, stop, or remove"));
-    assert_eq!(clear.parameters["required"], serde_json::json!([]));
-    assert_eq!(clear.parameters["properties"], serde_json::json!({}));
-    assert_eq!(
-        update.parameters["properties"]["state"]["enum"],
-        serde_json::json!(["done", "blocked"])
-    );
-    assert_eq!(
-        update.parameters["properties"]["progress"]["type"],
-        "string"
-    );
-    assert!(update.parameters["properties"].get("activity").is_none());
-    assert!(update.parameters["properties"].get("summary").is_none());
-    assert_eq!(update.parameters["required"], serde_json::json!([]));
-    assert!(tools.iter().all(|tool| tool.name != "update_goal_progress"));
-}
-
-#[test]
-fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
-    let mut app = TestApp::builder().build();
-    let _ = app.drain_engine_sends();
-
-    assert!(app.run_lua(
-        r#"
-            require("smelt.plugins.goal")
-            local goal = require("smelt.goal")
-            smelt.engine.has_active_turn = function() return _G.__goal_running == true end
-            smelt.engine.continuation_state = function() return { token = 42, paused = false } end
-            smelt.time.now_ms = function() return _G.__goal_now_ms or 0 end
-            smelt.engine.submit_command_continuation = function(name, body, _overrides, display, continuation_token)
-                _G.__goal_submit = { name = name, body = body, display = display, continuation_token = continuation_token }
-                return continuation_token == 42
-            end
-            _G.__goal_running = true
-            assert(goal.create("finish <the> & goal", { auto_continue = true }))
-            goal.schedule_auto_continue(42)
-            _G.__goal_now_ms = 1300
-        "#,
-    ));
-
-    app.feed_one(SourceEvent::Tick(1300));
-    app.tick_timers();
-    assert!(app.run_lua(
-        r#"
-        assert(_G.__goal_submit == nil)
-        _G.__goal_running = false
-        _G.__goal_now_ms = 1600
-    "#
-    ));
-    app.feed_one(SourceEvent::Tick(300));
-    app.tick_timers();
-    assert!(app.run_lua(
-        r##"
-            assert(_G.__goal_submit.name == "goal")
-            assert(_G.__goal_submit.display == "goal continue")
-            assert(_G.__goal_submit.continuation_token == 42)
-            assert(_G.__goal_submit.body:find("# Continue goal", 1, true))
-            assert(_G.__goal_submit.body:find("finish &lt;the&gt; &amp; goal", 1, true))
-            assert(_G.__goal_submit.body:find("Call update_goal with progress when starting a meaningful phase", 1, true))
-            assert(_G.__goal_submit.body:find("skip routine substeps and live activity", 1, true))
-            assert(_G.__goal_submit.body:find("Preserve the original scope", 1, true))
-            assert(_G.__goal_submit.body:find("Treat incomplete, indirect, weak, or missing evidence as not done", 1, true))
-            assert(_G.__goal_submit.body:find("state=\"done\"", 1, true))
-            assert(_G.__goal_submit.body:find("state=\"blocked\"", 1, true))
-        "##,
-    ));
-}
-
-#[test]
-fn relative_lua_cwd_change_resolves_from_runtime_cwd() {
-    let environment_guard = test_environment_guard();
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let target = std::path::Path::new(app.cwd_str()).join("nested-project");
-    std::fs::create_dir_all(&target).expect("create nested runtime cwd");
-    let expected = std::fs::canonicalize(&target).expect("canonical nested runtime cwd");
-
-    assert!(app.run_lua(
-        r#"
-        local out = smelt.session.switch_cwd("nested-project")
-        assert(out.pending == true)
-        "#,
-    ));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.core_probe().env.cwd(), expected);
-    assert_eq!(std::env::current_dir().unwrap(), expected);
-    assert_eq!(
-        std::env::var_os("PWD").as_deref(),
-        Some(expected.as_os_str())
-    );
-}
-
-#[test]
-fn tilde_lua_cwd_change_resolves_from_runtime_home() {
-    let environment_guard = test_environment_guard();
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let target = app.runtime_home().join("tilde-project");
-    std::fs::create_dir_all(&target).expect("create tilde target cwd");
-    let expected = std::fs::canonicalize(target).expect("canonical tilde target cwd");
-
-    assert!(app.run_lua(
-        r#"
-        local out = smelt.session.switch_cwd("~/tilde-project")
-        assert(out.pending == true)
-        "#,
-    ));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.core_probe().env.cwd(), expected);
-    assert_eq!(std::env::current_dir().unwrap(), expected);
-}
-
-#[test]
-fn cwd_command_switches_the_working_directory() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create cwd command tempdir");
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let target = std::fs::canonicalize(target_dir.path()).expect("canonical target cwd");
-
-    app.type_text(&format!("/cwd {}", target.display()));
-    app.press(KeyCode::Enter);
-    app.wait_for_workspace();
-
-    assert_eq!(app.core_probe().env.cwd(), target);
-}
-
-#[test]
-fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create switch cwd tempdir");
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let target = std::fs::canonicalize(target_dir.path()).expect("canonical target cwd");
-    let expected = target.to_string_lossy().into_owned();
-
-    app.set_lua_string_global("__switch_cwd_target", expected.clone())
-        .expect("set Lua target cwd");
-    let _ = app.drain_engine_sends();
-
-    assert!(app.run_lua(
-        r#"
-            local out = smelt.session.switch_cwd(_G.__switch_cwd_target)
-            assert(out.cwd == _G.__switch_cwd_target)
-            assert(out.pending == true)
-            assert(smelt.os.cwd() ~= _G.__switch_cwd_target)
-        "#,
-    ));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(
-        app.session_snapshot().cwd.as_deref(),
-        Some(expected.as_str())
-    );
-    assert_eq!(app.core_probe().env.cwd(), target);
-    assert_eq!(std::env::current_dir().expect("process cwd"), target);
-    assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(
-        app.core_probe().signals.get::<String>("cwd").as_deref(),
-        Some(expected.as_str())
-    );
-    assert!(app
-        .conversation_probe()
-        .pending_history_appends()
-        .iter()
-        .any(|pending| matches!(
-            pending.history_item(),
-            protocol::HistoryItem::Note(protocol::HistoryNote::Context { ref text, .. })
-                if text == &format!("Current working directory: {expected}.")
-        )));
-    assert!(app.drain_engine_sends().into_iter().any(|cmd| matches!(
-        cmd,
-        protocol::UiCommand::UpdateAgentProjectContext(context)
-            if context.cwd.to_string_lossy() == expected
-    )));
-
-    let session_id = app.session_snapshot().id.clone();
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text(
-        "persist cwd",
-    )));
-    app.save_session_and_flush();
-    assert_eq!(
-        crate::app::history::load_saved_session(&app.core_probe().sessions, &session_id)
-            .expect("explicit cwd change persisted")
-            .cwd
-            .as_deref(),
-        Some(expected.as_str())
-    );
-}
-
-#[tokio::test]
-async fn enter_worktree_tool_changes_the_process_cwd() {
-    let repo = worktree_repo();
-    let environment_guard = test_environment_guard();
-
-    let mut app = TestApp::builder()
-        .with_cwd(repo.path())
-        .build_with_test_environment_guard(&environment_guard);
-    let mut settings = app.core_probe().config.settings.clone();
-    settings.worktree_root = ".worktrees".into();
-    app.set_settings_for_harness(settings);
-    app.start_turn(42);
-    let _ = app.drain_engine_sends();
-    app.clear_actions();
-
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-        invocation_id: protocol::InvocationId::new(96),
-        request_id: 96,
-        call_id: "enter-worktree".into(),
-        tool_name: "enter_worktree".into(),
-        args: std::collections::HashMap::from([(
-            "name".into(),
-            serde_json::Value::String("Tool Cwd".into()),
-        )]),
-    }));
-
-    app.wait_for_tool_result("enter-worktree");
-    let target = std::fs::canonicalize(repo.path().join(".worktrees/tool-cwd")).unwrap();
-    let expected = target.to_string_lossy();
-    assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
-    assert_eq!(std::env::current_dir().unwrap(), target);
-    assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(
-        app.core_probe()
-            .signals
-            .get::<String>("cwd_root")
-            .as_deref(),
-        Some(expected.as_ref())
-    );
-    assert!(!app.workspace_probe().has_pending_change());
-    assert!(app.actions().iter().any(|action| matches!(
-        action,
-        Action::EngineSend(command)
-            if matches!(
-                command.as_ref(),
-                protocol::UiCommand::ToolResult {
-                    request_id: 96,
-                    call_id,
-                    is_error: false,
-                    metadata: Some(metadata),
-                    ..
-                } if call_id == "enter-worktree"
-                    && metadata["path"] == expected.as_ref()
-                    && metadata["cwd_committed"] == true
-            )
-    )));
-}
-
-#[test]
-fn enter_worktree_needs_full_access_only_for_an_external_root() {
-    let repo = worktree_repo();
-    let environment_guard = test_environment_guard();
-    let mut app = TestApp::builder()
-        .with_cwd(repo.path())
-        .build_with_test_environment_guard(&environment_guard);
-    app.start_turn(42);
-    let _ = app.drain_engine_sends();
-
-    let evaluate = |app: &mut TestApp, request_id: u64, root: &str| {
-        let mut settings = app.core_probe().config.settings.clone();
-        settings.worktree_root = root.into();
-        app.set_settings_for_harness(settings);
-        app.feed_one(SourceEvent::engine(
-            protocol::EngineEvent::ToolEvaluationRequest {
-                invocation_id: protocol::InvocationId::new(request_id),
-                request_id,
-                call_id: format!("enter-{request_id}"),
-                tool_name: "enter_worktree".into(),
-                args: std::collections::HashMap::from([("name".into(), "feature".into())]),
-                mode: protocol::AgentMode::parse("write").unwrap(),
-            },
-        ));
-        let evaluation = app.wait_for_tool_evaluation(request_id);
-        (evaluation.decision, evaluation.metadata.access)
-    };
-
-    assert_eq!(
-        evaluate(&mut app, 1, ".worktrees"),
-        (protocol::Decision::Allow, protocol::Access::Write)
-    );
-    assert_eq!(
-        // Temp dirs are "allow", so the external root must lie elsewhere.
-        evaluate(&mut app, 2, "/smelt-external-worktrees"),
-        (protocol::Decision::Ask, protocol::Access::Full)
-    );
-}
-
-#[test]
-fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create tool cwd tempdir");
-    let target = std::fs::canonicalize(target_dir.path()).unwrap();
-    let expected = target.to_string_lossy().into_owned();
-    let smelt_dir = target.join(".smelt");
-    std::fs::create_dir_all(&smelt_dir).unwrap();
-    std::fs::write(target.join("AGENTS.md"), "target cwd instructions").unwrap();
-    std::fs::write(
-        smelt_dir.join("init.lua"),
-        r#"
-            smelt.agent.add_system_prompt("target cwd prompt fragment")
-            smelt.tools.register({
-                name = "target_cwd_probe",
-                description = "target-only tool",
-                parameters = { type = "object", properties = {} },
-                execute = function() return "target" end,
-            })
-        "#,
-    )
-    .unwrap();
-
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    app.mark_project_trusted(&target).unwrap();
-    app.start_turn(42);
-    let original_generation = app.lua_probe().id;
-    let _ = app.drain_engine_sends();
-    app.clear_actions();
-
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-        invocation_id: protocol::InvocationId::new(91),
-        request_id: 91,
-        call_id: "switch-cwd".into(),
-        tool_name: "switch_cwd".into(),
-        args: std::collections::HashMap::from([(
-            "path".into(),
-            serde_json::Value::String(expected.clone()),
-        )]),
-    }));
-    app.wait_for_tool_result("switch-cwd");
-
-    assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
-    assert_eq!(std::env::current_dir().unwrap(), target);
-    assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
-    assert!(!app.workspace_probe().has_pending_change());
-    assert!(app
-        .lua_probe()
-        .tool_defs(
-            app.core_probe().config.mode.clone(),
-            smelt_core::lua::ToolVisibility::Interactive,
-        )
-        .iter()
-        .any(|tool| tool.name == "target_cwd_probe"));
-
-    assert!(app.core_probe().permissions.roots().contains(&target));
-
-    let commands: Vec<_> = app
-        .actions()
-        .iter()
-        .filter_map(|action| match action {
-            Action::EngineSend(command) => Some(command.as_ref()),
-            _ => None,
-        })
-        .collect();
-    let context_index = commands
-        .iter()
-        .position(|command| matches!(
-            command,
-            protocol::UiCommand::UpdateAgentProjectContext(context)
-                if context.cwd == target
-                    && context.instructions.as_ref().map(|instructions| instructions.text.as_str()).is_some_and(|text| text.contains("target cwd instructions"))
-                    && context.system_prompt.contains("target cwd prompt fragment")
-                    && context.tools.iter().any(|tool| tool.name == "target_cwd_probe")
-        ))
-        .expect("committed project context command");
-    let result_index = commands
-        .iter()
-        .position(|command| {
-            matches!(
-                command,
-                protocol::UiCommand::ToolResult {
-                    request_id: 91,
-                    call_id,
-                    is_error: false,
-                    metadata: Some(metadata),
-                    ..
-                } if call_id == "switch-cwd"
-                    && metadata["pending"] == false
-                    && metadata["cwd_committed"] == true
-            )
-        })
-        .expect("successful switch_cwd tool result");
-    assert!(context_index < result_index);
-}
-
-#[test]
-fn concurrent_model_tool_cannot_commit_a_cwd_change() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create concurrent tool cwd tempdir");
-    let target = std::fs::canonicalize(target_dir.path()).unwrap();
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_process_cwd = std::env::current_dir().unwrap();
-    assert!(app.run_lua(
-        r#"
-            smelt.tools.register({
-                name = "concurrent_cwd_probe",
-                description = "attempt a concurrent cwd transition",
-                parameters = {
-                    type = "object",
-                    properties = { path = { type = "string" } },
-                    required = { "path" },
-                },
-                execute = function(args)
-                    return smelt.session.switch_cwd(args.path)
-                end,
-            })
-        "#,
-    ));
-    app.start_turn(42);
-    let _ = app.drain_engine_sends();
-    app.clear_actions();
-
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-        invocation_id: protocol::InvocationId::new(93),
-        request_id: 93,
-        call_id: "concurrent-cwd".into(),
-        tool_name: "concurrent_cwd_probe".into(),
-        args: std::collections::HashMap::from([(
-            "path".into(),
-            serde_json::Value::String(target.to_string_lossy().into_owned()),
-        )]),
-    }));
-
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
-    assert!(!app.workspace_probe().has_pending_change());
-    assert!(app.actions().iter().any(|action| matches!(
-        action,
-        Action::EngineSend(command)
-            if matches!(
-                command.as_ref(),
-                protocol::UiCommand::ToolResult {
-                    request_id: 93,
-                    call_id,
-                    content,
-                    is_error: true,
-                    metadata: None,
-                    ..
-                } if call_id == "concurrent-cwd"
-                    && content == "cwd-changing model tools must use sequential execution"
-            )
-    )));
-}
-
-#[test]
-fn cancelled_sequential_tool_discards_its_pending_cwd_change() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create cancelled tool cwd tempdir");
-    let target = std::fs::canonicalize(target_dir.path()).unwrap();
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let original_cwd = app.workspace_probe().cwd().to_owned();
-    assert!(app.run_lua(
-        r#"
-            smelt.tools.register({
-                name = "cancelled_cwd_probe",
-                description = "request a cwd transition before sleeping",
-                execution_mode = "sequential",
-                parameters = {
-                    type = "object",
-                    properties = { path = { type = "string" } },
-                    required = { "path" },
-                },
-                execute = function(args)
-                    smelt.session.switch_cwd(args.path)
-                    smelt.sleep(60000)
-                    return "unexpected completion"
-                end,
-            })
-        "#,
-    ));
-    app.start_turn(42);
-
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-        invocation_id: protocol::InvocationId::new(94),
-        request_id: 94,
-        call_id: "cancelled-cwd".into(),
-        tool_name: "cancelled_cwd_probe".into(),
-        args: std::collections::HashMap::from([(
-            "path".into(),
-            serde_json::Value::String(target.to_string_lossy().into_owned()),
-        )]),
-    }));
-    assert!(app.workspace_probe().has_pending_change());
-
-    app.discard_turn(crate::app::TurnEnd::Cancelled);
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert!(!app.workspace_probe().has_pending_change());
-    app.drain_idle_work();
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-}
-
-#[test]
-fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create deferred cwd tempdir");
-    let target = std::fs::canonicalize(target_dir.path()).unwrap();
-    let expected = target.to_string_lossy().into_owned();
-    let expected_lua = serde_json::to_string(&expected).unwrap();
-    let marker = target.join("candidate-context.txt");
-    let marker_lua = serde_json::to_string(&marker.to_string_lossy()).unwrap();
-    std::fs::write(&marker, "target project").unwrap();
-    let smelt_dir = target.join(".smelt");
-    std::fs::create_dir_all(smelt_dir.join("commands")).unwrap();
-    std::fs::write(
-        smelt_dir.join("commands/target-context.md"),
-        "---\ndescription: Target cwd skill\nagent_skill: true\n---\n\nTarget cwd content.",
-    )
-    .unwrap();
-    std::fs::write(
-        smelt_dir.join("init.lua"),
-        format!(
-            r#"
-            assert(smelt.os.cwd() == {expected_lua})
-            assert(smelt.trust.status() == "trusted")
-            assert(smelt.fs.read("candidate-context.txt") == "target project")
-            assert(smelt.path.canonical("candidate-context.txt") == {marker_lua})
-            assert(smelt.files.status().root == {expected_lua})
-            local file = assert(io.open("candidate-context.txt", "r"))
-            assert(file:read("*a") == "target project")
-            file:close()
-            local skill = smelt.skills.content("target-context")
-            assert(skill and skill:find("Target cwd content", 1, true))
-            smelt.cmd.register("deferred_cwd_project", function() end)
-            "#
-        ),
-    )
-    .unwrap();
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    app.mark_project_trusted(&target).unwrap();
-    let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_generation = app.lua_probe().id;
-    app.set_lua_string_global("__deferred_cwd_target", expected.clone())
-        .unwrap();
-    let _ = app.drain_engine_sends();
-    app.start_turn(42);
-
-    assert!(app.run_lua(
-        r#"
-            local out = smelt.session.switch_cwd(_G.__deferred_cwd_target)
-            assert(out.cwd == _G.__deferred_cwd_target)
-            assert(out.pending == true)
-            assert(smelt.os.cwd() ~= _G.__deferred_cwd_target)
-        "#,
-    ));
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
-    assert!(app.workspace_probe().has_pending_change());
-    assert!(!app
-        .drain_engine_sends()
-        .into_iter()
-        .any(|cmd| matches!(cmd, protocol::UiCommand::UpdateAgentProjectContext(_))));
-
-    app.complete_lua_tool(
-        smelt_core::lua::ToolInvocationContext {
-            invocation_id: protocol::InvocationId::new(99),
-            request_id: 99,
-            execution_mode: protocol::ToolExecutionMode::Concurrent,
-        },
-        "unrelated-tool".into(),
-        "unrelated result".into(),
-        false,
-        None,
-    );
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
-    assert!(app.workspace_probe().has_pending_change());
-    let commands = app.drain_engine_sends();
-    assert!(!commands
-        .iter()
-        .any(|cmd| matches!(cmd, protocol::UiCommand::UpdateAgentProjectContext(_))));
-    assert!(commands.iter().any(|cmd| matches!(
-        cmd,
-        protocol::UiCommand::ToolResult {
-            request_id: 99,
-            call_id,
-            content,
-            is_error: false,
-            ..
-        } if call_id == "unrelated-tool" && content == "unrelated result"
-    )));
-
-    app.discard_turn(crate::app::TurnEnd::Complete);
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
-    assert_eq!(std::env::current_dir().unwrap(), target);
-    assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
-    assert!(!app.workspace_probe().has_pending_change());
-    assert!(app
-        .lua_probe()
-        .command_names_handle()
-        .lock()
-        .unwrap()
-        .contains("deferred_cwd_project"));
-    assert!(app.drain_engine_sends().into_iter().any(|cmd| matches!(
-        cmd,
-        protocol::UiCommand::UpdateAgentProjectContext(context)
-            if context.cwd.to_string_lossy() == expected
-    )));
-}
-
-#[test]
-fn failed_switch_cwd_tool_reports_error_without_publishing_partial_context() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create failed tool cwd tempdir");
-    let smelt_dir = target_dir.path().join(".smelt");
-    std::fs::create_dir_all(&smelt_dir).unwrap();
-    std::fs::write(smelt_dir.join("init.lua"), "this is invalid target Lua @@@").unwrap();
-
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    app.mark_project_trusted(target_dir.path()).unwrap();
-    app.start_turn(42);
-    let target = std::fs::canonicalize(target_dir.path()).unwrap();
-    let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_runtime_cwd = app.core_probe().env.cwd();
-    let original_process_cwd = std::env::current_dir().unwrap();
-    let original_generation = app.lua_probe().id;
-    let original_roots = app.core_probe().permissions.roots().to_vec();
-    let _ = app.drain_engine_sends();
-    app.clear_actions();
-
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-        invocation_id: protocol::InvocationId::new(92),
-        request_id: 92,
-        call_id: "failed-switch-cwd".into(),
-        tool_name: "switch_cwd".into(),
-        args: std::collections::HashMap::from([(
-            "path".into(),
-            serde_json::Value::String(target.to_string_lossy().into_owned()),
-        )]),
-    }));
-    app.wait_for_tool_result("failed-switch-cwd");
-
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.core_probe().env.cwd(), original_runtime_cwd);
-    assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
-    assert!(!app.workspace_probe().has_pending_change());
-    assert_eq!(app.core_probe().permissions.roots(), original_roots);
-
-    let commands: Vec<_> = app
-        .actions()
-        .iter()
-        .filter_map(|action| match action {
-            Action::EngineSend(command) => Some(command.as_ref()),
-            _ => None,
-        })
-        .collect();
-    assert!(!commands
-        .iter()
-        .any(|command| matches!(command, protocol::UiCommand::UpdateAgentProjectContext(_))));
-    assert!(commands.iter().any(|command| matches!(
-        command,
-        protocol::UiCommand::ToolResult {
-            request_id: 92,
-            call_id,
-            content,
-            is_error: true,
-            metadata: Some(metadata),
-            ..
-        } if call_id == "failed-switch-cwd"
-            && content.starts_with("cwd change:")
-            && content.contains("Original tool result:\ncwd:")
-            && metadata["pending"] == false
-            && metadata["cwd_committed"] == false
-            && metadata["cwd_error"].as_str().is_some_and(|error| error.starts_with("cwd change:"))
-    )));
-}
-
-#[tokio::test]
-async fn failed_worktree_cwd_commit_preserves_creation_result_metadata() {
-    let repo = worktree_repo();
-    let environment_guard = test_environment_guard();
-
-    let mut app = TestApp::builder()
-        .with_cwd(repo.path())
-        .build_with_test_environment_guard(&environment_guard);
-    let mut settings = app.core_probe().config.settings.clone();
-    settings.worktree_root = ".worktrees".into();
-    app.set_settings_for_harness(settings);
-    let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_process_cwd = std::env::current_dir().unwrap();
-    let invalid_init = "this is invalid target Lua @@@";
-    let project_config = repo.path().join(".smelt");
-    std::fs::create_dir_all(&project_config).unwrap();
-    std::fs::write(project_config.join("init.lua"), invalid_init).unwrap();
-    git(repo.path(), &["add", ".smelt/init.lua"]);
-    git(repo.path(), &["commit", "-m", "add target config"]);
-
-    let target = repo.path().join(".worktrees").join("broken-context");
-    std::fs::create_dir_all(target.join(".smelt")).unwrap();
-    std::fs::write(target.join(".smelt/init.lua"), invalid_init).unwrap();
-    app.mark_project_trusted(&target).unwrap();
-    std::fs::remove_dir_all(&target).unwrap();
-
-    app.start_turn(42);
-    let _ = app.drain_engine_sends();
-    app.clear_actions();
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-        invocation_id: protocol::InvocationId::new(95),
-        request_id: 95,
-        call_id: "enter-broken-worktree".into(),
-        tool_name: "enter_worktree".into(),
-        args: std::collections::HashMap::from([(
-            "name".into(),
-            serde_json::Value::String("broken-context".into()),
-        )]),
-    }));
-    app.wait_for_tool_result("enter-broken-worktree");
-
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
-    assert!(
-        target.is_dir(),
-        "worktree creation side effect should remain"
-    );
-    assert!(!app.workspace_probe().has_pending_change());
-    assert!(!app.actions().iter().any(|action| matches!(
-        action,
-        Action::EngineSend(command)
-            if matches!(command.as_ref(), protocol::UiCommand::UpdateAgentProjectContext(_))
-    )));
-
-    let result = app
-        .actions()
-        .iter()
-        .find_map(|action| match action {
-            Action::EngineSend(command) => match command.as_ref() {
-                protocol::UiCommand::ToolResult {
-                    request_id: 95,
-                    call_id,
-                    content,
-                    is_error,
-                    metadata,
-                    ..
-                } if call_id == "enter-broken-worktree" => {
-                    Some((content, *is_error, metadata.as_ref()))
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("failed enter_worktree result");
-    assert!(result.1);
-    assert!(result.0.starts_with("cwd change:"), "{}", result.0);
-    assert!(
-        result
-            .0
-            .contains("Original tool result:\nentered managed worktree broken-context"),
-        "{}",
-        result.0
-    );
-    let metadata = result
-        .2
-        .expect("worktree metadata should survive cwd failure");
-    assert_eq!(metadata["name"], "broken-context");
-    assert_eq!(metadata["branch"], "broken-context");
-    assert_eq!(metadata["base"], "main");
-    assert_eq!(metadata["path"], target.to_string_lossy().as_ref());
-    assert_eq!(metadata["created"], true);
-    assert_eq!(metadata["pending"], false);
-    assert_eq!(metadata["cwd_committed"], false);
-    assert!(metadata["cwd_error"]
-        .as_str()
-        .is_some_and(|error| error.starts_with("cwd change:")));
-}
-
-#[test]
-fn cwd_change_replaces_workspace_but_preserves_application_notification() {
-    let environment_guard = test_environment_guard();
-    let first_target = tempfile::TempDir::new().expect("create first cwd tempdir");
-    let second_target = tempfile::TempDir::new().expect("create second cwd tempdir");
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-
-    app.notify_workspace_error_sticky("old workspace failure".into());
-    app.set_lua_string_global(
-        "__first_cwd_target",
-        first_target.path().to_string_lossy().into_owned(),
-    )
-    .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target).pending == true)"));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-    assert!(app.overlays_probe().notification().is_none());
-
-    app.notify_application_error_sticky("application failure".into());
-    app.set_lua_string_global(
-        "__second_cwd_target",
-        second_target.path().to_string_lossy().into_owned(),
-    )
-    .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target).pending == true)"));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Application
-            ) && notification.summary == "application failure"
-        }));
-}
-
-#[test]
-fn failed_cwd_candidate_preserves_the_complete_project_context() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create failed cwd tempdir");
-    let smelt_dir = target_dir.path().join(".smelt");
-    std::fs::create_dir_all(&smelt_dir).unwrap();
-    let init = smelt_dir.join("init.lua");
-    std::fs::write(&init, "this is invalid target Lua @@@").unwrap();
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    app.mark_project_trusted(target_dir.path()).unwrap();
-    let original_cwd = app.workspace_probe().cwd().to_owned();
-    let original_runtime_cwd = app.core_probe().env.cwd();
-    let original_process_cwd = std::env::current_dir().unwrap();
-    let original_generation = app.lua_probe().id;
-    let target = std::fs::canonicalize(target_dir.path()).unwrap();
-    let expected = target.to_string_lossy().into_owned();
-    app.set_lua_string_global("__failed_cwd_target", expected.clone())
-        .unwrap();
-
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target).pending == true)"));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-    assert_eq!(app.workspace_probe().cwd(), original_cwd);
-    assert_eq!(app.core_probe().env.cwd(), original_runtime_cwd);
-    assert_eq!(app.lua_probe().id, original_generation);
-    assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Operation(
-                    crate::app::NotificationOperation::CwdChange
-                )
-            )
-        }));
-
-    std::fs::write(
-        &init,
-        r#"smelt.cmd.register("recovered_cwd_project", function() end)"#,
-    )
-    .unwrap();
-    app.mark_project_trusted(target_dir.path()).unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target).pending == true)"));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-    assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(app.core_probe().env.cwd(), target);
-    assert_eq!(std::env::current_dir().unwrap(), target);
-    assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
-    assert!(!app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification.summary.starts_with("cwd change:")
-                || notification.summary.starts_with("session cwd unavailable:")
-        }));
-    assert!(app
-        .lua_probe()
-        .command_names_handle()
-        .lock()
-        .unwrap()
-        .contains("recovered_cwd_project"));
-}
-
-#[test]
-fn loading_session_restores_persisted_cwd() {
-    let environment_guard = test_environment_guard();
-    let target_dir = tempfile::TempDir::new().expect("create resumed cwd tempdir");
-    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
-    let target = std::fs::canonicalize(target_dir.path()).expect("canonical target cwd");
-    let expected = target.to_string_lossy().into_owned();
-    let _ = app.drain_engine_sends();
-
-    let mut session = smelt_core::session::Session::new(app.core_probe().env.pid(), target.clone());
-    session
-        .history
-        .push(protocol::HistoryItem::user(protocol::Content::text(
-            "hello",
-        )));
-
-    app.load_session(session);
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.workspace_probe().cwd(), expected);
-    assert_eq!(
-        app.session_snapshot().cwd.as_deref(),
-        Some(expected.as_str())
-    );
-    assert_eq!(app.core_probe().env.cwd(), target);
-    assert_eq!(std::env::current_dir().expect("process cwd"), target);
-    assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
-    assert_eq!(
-        app.core_probe().signals.get::<String>("cwd").as_deref(),
-        Some(expected.as_str())
-    );
-    assert!(!app.conversation_probe().has_live_session());
-    assert!(app.drain_engine_sends().into_iter().any(|cmd| matches!(
-        cmd,
-        protocol::UiCommand::UpdateAgentProjectContext(context)
-            if context.cwd.to_string_lossy() == expected
-    )));
-
-    let display_target_dir = tempfile::TempDir::new().expect("create display-only cwd tempdir");
-    let display_target =
-        std::fs::canonicalize(display_target_dir.path()).expect("canonical display-only cwd");
-    let display_expected = display_target.to_string_lossy().into_owned();
-    let display_session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), display_target.clone());
-    let display_session_id = display_session.id.clone();
-    let transcript = smelt_transcript::content::transcript::Transcript::new();
-
-    app.load_store_backed_session(
-        crate::app::session_document::StoreBackedSessionDocument::new(
-            display_session,
-            crate::app::transcript::LoadedTranscript::full(transcript),
-            crate::app::history::live_session_for_test(display_session_id.clone(), 0),
-            smelt_store::StoreHead::default(),
-        ),
-    );
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-
-    assert_eq!(app.workspace_probe().cwd(), display_expected);
-    assert_eq!(
-        app.session_snapshot().cwd.as_deref(),
-        Some(display_expected.as_str())
-    );
-    assert_eq!(app.core_probe().env.cwd(), display_target);
-    assert_eq!(std::env::current_dir().unwrap(), display_target);
-    assert_eq!(
-        std::env::var_os("PWD").as_deref(),
-        Some(display_target.as_os_str())
-    );
-    assert_eq!(
-        app.conversation_probe()
-            .live_session()
-            .map(|live| live.id()),
-        Some(display_session_id.as_str())
-    );
-    assert!(app.drain_engine_sends().into_iter().any(|cmd| matches!(
-        cmd,
-        protocol::UiCommand::UpdateAgentProjectContext(context)
-            if context.cwd.to_string_lossy() == display_expected
-    )));
-
-    let missing_dir = tempfile::TempDir::new().expect("create missing cwd tempdir");
-    let missing_path = missing_dir.path().join("gone");
-    std::fs::create_dir(&missing_path).expect("create missing cwd before deletion");
-    let missing_path = std::fs::canonicalize(&missing_path).expect("canonical missing cwd");
-    drop(missing_dir);
-    let fallback = app.workspace_probe().cwd().to_owned();
-    let fallback_path = app.core_probe().env.cwd();
-    let missing_cwd = missing_path.to_string_lossy().into_owned();
-    let missing_session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), missing_path.clone());
-
-    app.load_session(missing_session);
-
-    assert_eq!(app.workspace_probe().cwd(), fallback);
-    assert_eq!(
-        app.session_snapshot().cwd.as_deref(),
-        Some(missing_cwd.as_str()),
-        "runtime fallback must not rewrite canonical session metadata"
-    );
-    assert_eq!(app.core_probe().env.cwd(), fallback_path);
-    assert_eq!(std::env::current_dir().unwrap(), fallback_path);
-    assert_eq!(
-        std::env::var_os("PWD").as_deref(),
-        Some(fallback_path.as_os_str())
-    );
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification.summary.contains("session cwd unavailable")
-                && matches!(
-                    &notification.scope,
-                    crate::app::NotificationScope::Operation(
-                        crate::app::NotificationOperation::CwdChange
-                    )
-                )
-        }));
-
-    app.set_lua_string_global("__fallback_cwd", fallback)
-        .unwrap();
-    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd).pending == true)"));
-    assert!(app.drain_idle_work());
-    app.wait_for_workspace();
-    assert!(app.overlays_probe().notification().is_none());
-}
-
-#[test]
-fn lua_session_context_tokens_stays_visible_while_turn_history_is_ahead_of_baseline() {
-    let mut app = TestApp::builder().build();
-
-    assert!(app.run_lua("assert(smelt.session.context_tokens() == nil)"));
-
-    let completed_history = vec![
-        protocol::HistoryItem::user(protocol::Content::text("u1")),
-        protocol::HistoryItem::assistant(protocol::AssistantStep::terminal(
-            Some(protocol::Content::text("a1")),
-            None,
-            vec![],
-        )),
-    ];
-
-    app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
-        usage: protocol::TokenUsage {
-            context_tokens: Some(123),
-            ..Default::default()
-        },
-        tokens_per_sec: None,
-        cost_usd: None,
-        background: false,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: Some(protocol::CanonicalHistoryDelta::new(
-            0,
-            completed_history.clone(),
-        )),
-        meta: None,
-    }));
-    assert_eq!(app.context_tokens(), Some(123));
-    assert!(app.run_lua("assert(smelt.session.context_tokens() == 123)"));
-
-    let mut in_flight_history = completed_history;
-    in_flight_history.push(protocol::HistoryItem::user(protocol::Content::text("u2")));
-    app.start_turn(2);
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryUpdated {
-        turn_id: 2,
-        update: protocol::CanonicalHistoryDelta::new(0, in_flight_history),
-    }));
-
-    assert_eq!(app.context_tokens(), None);
-    assert_eq!(app.session_snapshot().display_context_tokens(), Some(123));
-    assert!(app.run_lua("assert(smelt.session.context_tokens() == 123)"));
-}
-
-#[test]
-fn lua_history_entries_and_search_return_sequences() {
-    let mut app = TestApp::builder().build();
-    app.push_history_entry("first prompt".into());
-    app.push_history_entry("older bun prompt".into());
-    app.push_history_entry("newer bun prompt".into());
-    app.push_history_entry("second search target".into());
-
-    assert!(app.run_lua(
-        r#"
-            local entries = smelt.history.entries()
-            assert(#entries >= 2)
-            assert(entries[#entries] == "second search target")
-            local matches = smelt.history.search("target")
-            assert(#matches == 1)
-            assert(entries[matches[1]] == "second search target")
-            local bun_matches = smelt.history.search("bun")
-            assert(#bun_matches == 2)
-            assert(entries[bun_matches[1]] == "newer bun prompt")
-            assert(#smelt.history.search("", 2) == 2)
-        "#,
-    ));
-}
-
-#[test]
-fn lua_model_settings_metrics_and_render_contracts_are_available() {
-    let mut app = TestApp::builder().build();
-
-    assert!(app.run_lua(
-        r##"
-            local model = smelt.signal.get("model")
-            assert(type(model) == "string")
-            local models = smelt.model.list()
-            assert(type(models) == "table")
-            if #models > 0 then
-                assert(type(models[1].key) == "string")
-                assert(type(models[1].name) == "string")
-                assert(type(models[1].provider_type) == "string")
-            end
-            local pricing = smelt.model.pricing()
-            assert(type(pricing.input) == "number")
-            assert(type(pricing.output) == "number")
-            assert(type(pricing.cache_read) == "number")
-            assert(type(pricing.cache_write) == "number")
-            assert(type(pricing.source) == "string")
-            local capabilities = smelt.model.capabilities()
-            assert(type(capabilities) == "table")
-            assert(capabilities.max_tokens == nil or type(capabilities.max_tokens) == "number")
-            assert(smelt.model.preferred("coverage") == nil)
-            assert(smelt.model.preferred("coverage", "test-model") == "test-model")
-            assert(smelt.model.preferred("coverage") == "test-model")
-            assert(smelt.model.preferred("coverage", nil) == nil)
-            assert(smelt.model.preferred("coverage") == nil)
-
-            local original = smelt.settings.show_slug
-            assert(type(original) == "boolean")
-            smelt.settings.show_slug = not original
-            assert(smelt.settings.show_slug == not original)
-            smelt.settings.show_slug = original
-            assert(type(smelt.settings.notifications) == "table")
-            assert(smelt.settings.notifications.turn_end == false)
-            assert(smelt.settings.notifications.method == nil)
-            smelt.settings.notifications = { turn_end = false }
-            smelt.settings.notifications.turn_end = true
-            assert(smelt.settings.notifications.turn_end == true)
-            smelt.settings.notifications = { turn_end = false }
-            assert(smelt.settings.notifications.turn_end == false)
-            local seen_notifications = false
-            for key in pairs(smelt.settings) do
-              if key == "notifications" then seen_notifications = true end
-            end
-            assert(seen_notifications)
-            local schema = smelt.settings.schema()
-            assert(#schema > 0)
-            assert(type(schema[1].key) == "string")
-            assert(type(schema[1].kind) == "string")
-            assert(not pcall(function() return smelt.settings.not_a_real_setting end))
-            assert(not pcall(function() smelt.settings.show_slug = "bad" end))
-
-            smelt.metrics.perf.clear()
-            smelt.metrics.perf.set_enabled(true)
-            local perf = smelt.metrics.perf.snapshot()
-            assert(perf.enabled == true)
-            assert(type(perf.durations) == "table")
-            assert(type(perf.values) == "table")
-            smelt.metrics.perf.set_enabled(false)
-            assert(smelt.metrics.perf.snapshot().enabled == false)
-            assert(type(smelt.metrics.entries()) == "table")
-
-            local b = smelt.buf.new({ name = "coverage.render.text" })
-            smelt.render.text(b, "alpha\nbeta", { width = 20, hl_group = "Normal" })
-            assert(b:line(1) == "alpha")
-            assert(b:line(2) == "beta")
-
-            local md = smelt.buf.new({ name = "coverage.render.markdown" })
-            smelt.render.markdown(md, "# Title")
-            assert(type(md:line(1)) == "string")
-
-            local code = smelt.buf.new({ name = "coverage.render.syntax" })
-            smelt.render.syntax(code, { content = "fn main() {}", lang = "rust" })
-            assert(type(code:line(1)) == "string")
-
-            local left = smelt.buf.new({ name = "coverage.render.diff.left" })
-            local right = smelt.buf.new({ name = "coverage.render.diff.right" })
-            smelt.render.diff_split(left, right, { old = "one\ntwo", new = "one\nthree", lang = "text" })
-            assert(left:line(1) ~= nil)
-            assert(right:line(1) ~= nil)
-        "##,
-    ));
-}
-
-#[test]
-fn lua_buf_win_overlay_contracts_are_available() {
-    let mut app = TestApp::builder().build();
-
-    app.run_lua_result(
-        r##"
-            local ns = smelt.ns("coverage.buf_win_overlay")
-            assert(type(ns) == "number", "ns returns number")
-
-            local buf = smelt.buf.new({ name = "coverage.contract.buf", readonly = true, editable = true })
-            assert(tostring(buf):find("Buf#", 1, true) == 1, "buf tostring")
-            assert(buf:readonly() == true, "initial readonly")
-            assert(buf:readonly(false) == buf, "readonly setter chain")
-            assert(buf:readonly() == false, "readonly setter value")
-            assert(buf:source("alpha\nβeta") == buf, "source setter chain")
-            assert(buf:source() == "alpha\nβeta", "source getter")
-            assert(buf:lines({ "one", "two" }) == buf, "lines setter chain")
-            local lines = buf:lines()
-            assert(#lines == 2, "line count")
-            assert(lines[1] == "one", "first line")
-            assert(lines[2] == "two", "second line")
-            assert(buf:line(1) == "one", "line getter")
-            assert(buf:line(0) == nil, "line zero nil")
-            local mark_id = buf:mark(ns, 1, 1, { end_row = 1, end_col = 3, style = "Normal" })
-            assert(type(mark_id) == "number", "mark id")
-            assert(buf:clear_ns(ns) == buf, "clear ns chain")
-            assert(buf:styled({
-                { { text = "styled", style = { bold = true, fg = { 255, 0, 0 } } } },
-            }) == buf, "styled chain")
-            assert(type(buf:line(1)) == "string", "styled line")
-
-            local win = smelt.win.new(buf, {
-                name = "coverage.contract.win",
-                surface = "selectable_text",
-                wrap = false,
-                scrollbar = false,
-            })
-            assert(tostring(win):find("Win#", 1, true) == 1)
-            assert(win:buf():source() == buf:source())
-            assert(win:cursor(1) == win)
-            assert(type(win:cursor()) == "number")
-            assert(win:move_cursor(-1) == win)
-            assert(win:placeholder("ghost", { accept_keys = { "tab" }, dismiss_keys = { "esc" } }) == win)
-            assert(win:placeholder_text() == "ghost")
-            win:clear_placeholder()
-            assert(win:placeholder_text() == nil)
-            assert(type(win:scroll()) == "table")
-            assert(win:scroll(0) == win)
-            assert(win:scroll("tail") == win)
-            local key_win = smelt.prompt.win
-            local win_reg = key_win:key("x", function() error("removed keymap fired") end)
-            assert(win_reg:remove() == true)
-            _G.coverage_replacement_hits = 0
-            _G.coverage_replacement_reg = key_win:key("x", function()
-                _G.coverage_replacement_hits = _G.coverage_replacement_hits + 1
-            end)
-            key_win:focus()
-
-            local measure = smelt.ui.layout.measure(12, 3)
-            local mw, mh = measure:get()
-            assert(mw == 12 and mh == 3)
-            measure:set(14, 4)
-            mw, mh = measure:get()
-            assert(mw == 14 and mh == 4)
-
-            local layout = smelt.ui.layout.vbox({
-                { smelt.ui.layout.leaf(win, { measure = measure, title = "Leaf" }), height = "fill" },
-            }, { gap = 0, title = "VBox" })
-            local overlay = smelt.overlay.new({
-                name = "coverage.contract.overlay",
-                title = "Coverage Overlay",
-                anchor = "screen_at",
-                corner = "nw",
-                row = 0, col = 0,
-                width = 30, height = 8,
-                layout = layout,
-            })
-            assert(tostring(overlay):find("Overlay#", 1, true) == 1)
-            overlay:scope("coverage.contract", { close = function() overlay:close() end })
-            assert(table.concat(smelt.keymap.active(), ",") == "prompt", "an unfocused overlay adds no scope")
-        "##,
-    )
-    .expect("lua buf/win/overlay contracts");
-
-    app.press(KeyCode::Char('x'));
-    let replacement_hits: u32 = app
-        .eval_lua("return _G.coverage_replacement_hits")
-        .expect("replacement keymap hit count");
-    assert_eq!(replacement_hits, 1);
-
-    assert!(app.ui_probe().named_buf("coverage.contract.buf").is_some());
-    assert!(app.ui_probe().named_win("coverage.contract.win").is_some());
-    assert!(app
-        .ui_probe()
-        .named_overlay("coverage.contract.overlay")
-        .is_some());
-}
-
-#[test]
-fn lua_prompt_text_theme_work_keymap_and_vim_contracts_are_available() {
-    let mut app = TestApp::builder().with_vim(true).build();
-
-    app.run_lua_result(
-        r##"
-            smelt.prompt.set_text("aéz")
-            assert(smelt.prompt.text() == "aéz", "prompt text roundtrip")
-            assert(smelt.prompt.cursor(999) == #"aéz", "prompt cursor clamps")
-            assert(smelt.prompt.replace_range(1, 3, "X") == 2, "prompt replace cursor")
-            assert(smelt.prompt.text() == "aXz", "prompt replace snaps utf8 range")
-            assert(type(smelt.prompt.win) == "userdata", "prompt win")
-            assert(type(smelt.prompt.queued()) == "table", "prompt queued")
-            assert(smelt.prompt.has_stash() == false, "prompt stash")
-
-            assert(smelt.text.width("界") == 2, "wide char width")
-            assert(smelt.text.line_count("a\nb") == 2, "line count")
-            assert(smelt.text.slugify("Hello, Smelt!") == "hello-smelt", "slugify")
-            assert(smelt.text.truncate("éx", 2) == "é", "truncate keeps utf8 boundary")
-            assert(smelt.text.truncate("abcdef", 3, { keep = "tail", prefix = "…" }) == "…def", "tail truncate")
-            assert(smelt.text.fit("x", 4, { align = "right", fill = "." }) == "...x", "fit right")
-            assert(smelt.text.format_duration(65) == "1m 5s", "duration")
-            assert(smelt.text.format_tokens(1200) == "1.2k", "tokens")
-            assert(smelt.text.format_cost(1.25) == "$1.25", "cost")
-
-            smelt.theme.set("CoverageContract", { fg = 42, bold = true })
-            local style = smelt.theme.get("CoverageContract")
-            assert(style.fg == 42, "theme fg")
-            assert(style.bold == true, "theme bold")
-            assert(type(smelt.theme.snapshot().CoverageContract) == "table", "theme snapshot")
-            assert(type(smelt.theme.is_light()) == "boolean", "theme light")
-
-            assert(smelt.work.is_busy() == false, "work initially idle")
-            local guard = smelt.work.guard()
-            assert(smelt.work.guard_current(guard) == true, "work guard current")
-            local busy = smelt.work.busy("coverage")
-            assert(smelt.work.is_busy() == true, "work busy")
-            assert(busy:remove() == true, "work remove")
-            assert(smelt.work.is_busy() == false, "work idle after remove")
-
-            local old_leader = smelt.keymap.leader()
-            smelt.keymap.set_leader("<space>")
-            assert(smelt.keymap.leader() == "<space>", "leader set")
-            local reg = smelt.keymap.set("n", "<leader>t", function() end)
-            local found = false
-            for _, row in ipairs(smelt.keymap.list()) do
-                if row.mode == "n" and row.chord == "<space>t" then found = true end
-            end
-            assert(found, "keymap listed")
-            assert(reg:remove() == true, "keymap reg remove")
-            assert(smelt.keymap.unset("n", "<leader>t") == false, "keymap already removed")
-            smelt.keymap.set_leader(old_leader)
-
-            assert(smelt.vim.mode() == "insert", "initial vim mode")
-            smelt.vim.set_mode("normal")
-            assert(smelt.vim.mode() == "normal", "vim mode set")
-            smelt.vim.set_mode("insert")
-        "##,
-    )
-    .expect("lua prompt/text/theme/work/keymap/vim contracts");
-
-    assert_eq!(app.state().prompt_text, "aXz");
-}
-
-#[test]
-fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
-    let mut app = TestApp::builder().build();
-
-    app.run_lua_result(
-        r#"
-            local size = smelt.ui.size()
-            assert(type(size.width) == "number" and type(size.height) == "number", "ui size")
-            assert(type(smelt.transcript.win) == "userdata", "transcript win")
-            assert(type(smelt.transcript.win) == "userdata", "transcript constant")
-            assert(type(smelt.prompt.win) == "userdata", "prompt constant")
-
-            local picker = smelt.picker.new({
-                title = "Coverage Picker",
-                items = {
-                    "one",
-                    { label = "two", description = "second" },
-                },
-            })
-            assert(tostring(picker):find("Picker#", 1, true) == 1, "picker tostring")
-            assert(type(picker:win()) == "userdata", "picker win")
-            assert(picker:selected() == 0, "picker initial selected")
-            assert(picker:move(1) == picker, "picker move chain")
-            assert(picker:selected() == 1, "picker moved")
-            assert(picker:items({ "replacement" }, 0) == picker, "picker items chain")
-            assert(picker:selected() == 0, "picker selected reset")
-            picker:close()
-
-            smelt.permissions.allow({ tool = "bash" }, "write")
-            assert(smelt.permissions.allowed({ tool = "bash" }, "read"), "approval covers lower access")
-            assert(not smelt.permissions.allowed({ tool = "bash" }, "full"), "approval stops at its level")
-            assert(not pcall(smelt.permissions.allow, { tool = "bash" }, "sometimes"), "approval rejects unknown access")
-            assert(not pcall(smelt.permissions.allow, {}, "read"), "approval needs a target")
-            assert(not pcall(smelt.permissions.allow, { tool = "bash", path = "/" }, "read"), "approval takes one target")
-            smelt.permissions.allow({ path = "/approved" }, "write")
-            assert(smelt.permissions.allowed({ path = "/approved/a/b" }, "write"), "path approval covers what it holds")
-            assert(not smelt.permissions.allowed({ path = "/elsewhere" }, "read"), "path approval stops at its directory")
-            smelt.permissions.clear()
-            assert(not smelt.permissions.allowed({ tool = "bash" }, "read"), "clear drops approvals")
-            assert(not smelt.permissions.allowed({ path = "/approved" }, "read"), "clear drops path approvals")
-
-            smelt.notify.info("hello from lua contract", "coverage")
-            smelt.notify.warn("careful from lua contract", "coverage")
-            smelt.notify.error("error from lua contract", "coverage")
-
-            assert(smelt.engine.has_active_turn() == false, "engine running")
-            assert(type(smelt.engine.summary_prefix()) == "string", "summary prefix")
-            local prep = smelt.engine.on_prepare_request(function(req, reply) reply(nil) end)
-            assert(prep:remove() == true, "prepare hook remove")
-            local limit = smelt.engine.on_context_limit(function(messages, reply) reply(nil) end)
-            assert(limit:remove() == true, "context hook remove")
-            assert(not pcall(function() smelt.engine.ask({ system = "" }) end), "ask validates system")
-        "#,
-    )
-    .expect("lua picker/permissions/notify/engine/ui contracts");
-}
-
-#[test]
-fn lua_layout_is_applied_before_first_render() {
-    let mut app = TestApp::builder().build();
-
-    app.run_lua_result(
-        r#"
-            local top = smelt.prompt.top.win:rect()
-            local transcript = smelt.transcript.win:rect()
-            assert(top ~= nil, "prompt top bar has layout rect before first render")
-            assert(transcript ~= nil, "transcript has layout rect before first render")
-            assert(top.y > transcript.y, "top bar is below transcript")
-        "#,
-    )
-    .expect("Lua layout is available before first render");
-}
-
-#[test]
-fn empty_banner_returns_to_startup_position_after_resize_round_trip() {
-    fn banner_label_rect(app: &TestApp) -> crate::smelt_edit::Rect {
-        let win = app
-            .ui_probe()
-            .named_win("smelt.banner.label.win")
-            .expect("banner label window");
-        app.ui_probe()
-            .win(win)
-            .and_then(|win| win.viewport.map(|vp| vp.rect))
-            .expect("banner label viewport")
-    }
-
-    fn paint_and_emit_resize(app: &mut TestApp) {
-        app.render_silent();
-        app.dispatch_ui_window_events(false);
-    }
-
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(80, 24);
-    app.drain_launch_ready_hooks();
-
-    let startup = banner_label_rect(&app);
-
-    app.set_terminal_size(100, 30);
-    paint_and_emit_resize(&mut app);
-    app.set_terminal_size(80, 24);
-    paint_and_emit_resize(&mut app);
-
-    assert_eq!(banner_label_rect(&app), startup);
-}
-
-#[test]
-fn empty_banner_stays_inside_transcript_when_prompt_grows() {
-    fn rects_intersect(a: crate::smelt_edit::Rect, b: crate::smelt_edit::Rect) -> bool {
-        a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
-    }
-
-    fn banner_label_rect(app: &TestApp) -> crate::smelt_edit::Rect {
-        let win = app
-            .ui_probe()
-            .named_win("smelt.banner.label.win")
-            .expect("banner label window");
-        app.ui_probe()
-            .win(win)
-            .and_then(|win| win.viewport.map(|vp| vp.rect))
-            .expect("banner label viewport")
-    }
-
-    fn paint_and_emit_resize(app: &mut TestApp) {
-        app.render_silent();
-        app.dispatch_ui_window_events(false);
-    }
-
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(80, 24);
-    app.drain_launch_ready_hooks();
-
-    app.type_text("one\ntwo\nthree\nfour\nfive\nsix");
-    paint_and_emit_resize(&mut app);
-
-    let label = banner_label_rect(&app);
-    let transcript = app
-        .ui_probe()
-        .split_rect(crate::app::TRANSCRIPT_WIN)
-        .expect("transcript rect");
-    let prompt = app
-        .ui_probe()
-        .split_rect(crate::app::PROMPT_WIN)
-        .expect("prompt rect");
-
-    assert!(
-        label.y >= transcript.y && label.bottom() <= transcript.bottom(),
-        "banner label should stay inside transcript: label={label:?} transcript={transcript:?}"
-    );
-    assert!(
-        !rects_intersect(label, prompt),
-        "banner label must not overlap prompt: label={label:?} prompt={prompt:?}"
-    );
-}
-
-#[test]
-fn win_rect_prefers_current_layout_after_resize_before_paint() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(80, 24);
-    app.render_silent();
-
-    app.set_terminal_size(100, 30);
-    let expected = app
-        .ui_probe()
-        .split_rect(crate::app::TRANSCRIPT_WIN)
-        .expect("transcript split rect after resize");
-
-    let lua = format!(
-        r#"
-            local r = smelt.transcript.win:rect()
-            assert(r ~= nil, "transcript rect")
-            assert(r.x == {x}, "x " .. tostring(r.x))
-            assert(r.y == {y}, "y " .. tostring(r.y))
-            assert(r.width == {width}, "width " .. tostring(r.width))
-            assert(r.height == {height}, "height " .. tostring(r.height))
-        "#,
-        x = expected.x,
-        y = expected.y,
-        width = expected.width,
-        height = expected.height,
-    );
-    assert!(app.run_lua(&lua));
-}
-
-#[test]
 fn reload_clears_surviving_prompt_keymaps() {
     let mut app = TestApp::builder().with_vim(false).build();
     assert!(app.run_lua(
@@ -3481,221 +1378,69 @@ fn reload_recompiles_transcript_renderer_extensions_and_rejects_stale_ir() {
 }
 
 #[test]
-fn named_overlay_open_refreshes_title_in_place() {
-    let mut app = TestApp::builder().build();
-
-    app.run_lua_result(
+fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
         r#"
-            local buf = smelt.buf.new({ name = "perf_panel.buf" })
-            local win = smelt.win.new(buf, { name = "perf_panel.win", surface = "inert" })
-            smelt.overlay.new({
-                name = "perf_panel",
-                title = "old title",
-                anchor = "screen_at",
-                corner = "ne",
-                row = 0, col = 0,
-                width = 44, height = 14,
-                layout = smelt.ui.layout.leaf(win),
-            })
-            "#,
+        local buf = smelt.buf.new({ name = "w.buf", editable = true, undo = 5 })
+        buf:lines({ "a", "b", "c", "d", "e" })
+        buf:readonly(true)
+        smelt.buf.new({ name = "md.buf", mode = "markdown" })
+        _G.w = smelt.win.new(buf, {
+            name = "w.win", wrap = false, hide_cursor = true, vim_enabled = true, prefix = "> ",
+            pad_left = 2, gutter = "none", style = { fg = 1 }, focus_on_click = smelt.prompt.win,
+        })
+        _G.w:row_highlights({ { start = 1, hl_group = "Visual" } })
+        "#,
     )
-    .expect("first open");
-
-    let id1 = app
-        .ui_probe()
-        .named_overlay("perf_panel")
-        .expect("named id");
-    let title1 = app
-        .ui_probe()
-        .overlay(id1)
-        .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
-        .unwrap_or_default();
-    assert_eq!(title1, "old title");
-
-    app.run_lua_result(
-        r#"
-            local buf = smelt.buf.new({ name = "perf_panel.buf" })
-            local win = smelt.win.new(buf, { name = "perf_panel.win", surface = "inert" })
-            smelt.overlay.new({
-                name = "perf_panel",
-                title = "new title",
-                anchor = "screen_at",
-                corner = "ne",
-                row = 0, col = 0,
-                width = 44, height = 14,
-                layout = smelt.ui.layout.leaf(win),
-            })
-            "#,
-    )
-    .expect("second open");
-
-    let id2 = app
-        .ui_probe()
-        .named_overlay("perf_panel")
-        .expect("named id after refresh");
-    assert_eq!(id1, id2, "same OverlayId across refresh");
-    let title2 = app
-        .ui_probe()
-        .overlay(id2)
-        .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
-        .unwrap_or_default();
-    assert_eq!(title2, "new title", "title should refresh in place");
-}
-
-#[test]
-fn named_win_refresh_preserves_boolean_options_when_omitted() {
-    let mut app = TestApp::builder().build();
-    for enabled in [false, true] {
-        app.run_lua_result(&format!(r#"
-            local buf = smelt.buf.new({{ name = "w.buf" }})
-            smelt.win.new(buf, {{ name = "w.win", wrap = {enabled}, hide_cursor = {enabled}, vim_enabled = {enabled} }})
-        "#)).expect("open with explicit options");
-        let wid = app.ui_probe().named_win("w.win").expect("named win");
-        for refresh in [false, true] {
-            if refresh {
-                app.run_lua_result(
-                    r#"
-                    local buf = smelt.buf.new({ name = "w.buf" })
-                    smelt.win.new(buf, { name = "w.win" })
-                "#,
-                )
-                .expect("refresh without options");
-            }
-            let window = app.ui_probe().win(wid).unwrap();
-            assert_eq!(window.wrap, enabled);
-            assert_eq!(window.hide_cursor, enabled);
-            assert_eq!(window.vim_enabled(), enabled);
-        }
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let buf = app.ui_probe().named_buf("w.buf").expect("named buf");
+    let markdown = app.ui_probe().named_buf("md.buf").expect("named buf");
+    assert!(app.ui_probe().buf(markdown).unwrap().has_parser());
+    let win = app.ui_probe().named_win("w.win").expect("named win");
+    {
+        let buffer = app.ui_probe().buf(buf).unwrap();
+        assert!(buffer.readonly);
+        assert_eq!(buffer.history.cap(), Some(5));
+        let window = app.ui_probe().win(win).unwrap();
+        assert!(!window.wrap() && window.config().hide_cursor && window.vim_enabled());
+        assert!(window.config().prefix.is_some());
     }
-}
+    app.run_lua_result("w:cursor(3)").unwrap();
+    assert_eq!(app.ui_probe().win(win).unwrap().cursor_row(), 3);
 
-#[test]
-fn named_buf_and_win_survive_across_open_calls() {
-    let mut app = TestApp::builder().build();
-
-    app.run_lua_result(
+    std::fs::write(
+        &init,
         r#"
-            local buf = smelt.buf.new({ name = "x.buf" })
-            smelt.win.new(buf, { name = "x.win" })
-            "#,
+        smelt.win.new(smelt.buf.new({ name = "w.buf" }), { name = "w.win" })
+        smelt.buf.new({ name = "md.buf" })
+        "#,
     )
-    .expect("first");
-    let first_buf = app.ui_probe().named_buf("x.buf").expect("buf 1");
-    let first_win = app.ui_probe().named_win("x.win").expect("win 1");
+    .unwrap();
+    app.reload_lua();
 
-    app.run_lua_result(
-        r#"
-            local buf = smelt.buf.new({ name = "x.buf" })
-            smelt.win.new(buf, { name = "x.win" })
-            "#,
-    )
-    .expect("second");
-    let second_buf = app.ui_probe().named_buf("x.buf").expect("buf 2");
-    let second_win = app.ui_probe().named_win("x.win").expect("win 2");
-
+    assert_eq!(app.ui_probe().named_buf("w.buf"), Some(buf));
+    assert_eq!(app.ui_probe().named_win("w.win"), Some(win));
+    assert!(!app.ui_probe().buf(markdown).unwrap().has_parser());
+    let buffer = app.ui_probe().buf(buf).unwrap();
+    assert!(!buffer.readonly);
     assert_eq!(
-        first_buf, second_buf,
-        "named buf id stable across re-create"
+        buffer.history.cap(),
+        crate::smelt_edit::UndoHistory::default().cap()
     );
-    assert_eq!(first_win, second_win, "named win id stable across re-open");
-}
-
-#[test]
-fn named_overlay_refresh_replaces_layout_structure() {
-    let mut app = TestApp::builder().build();
-
-    app.run_lua_result(
-        r#"
-            local buf = smelt.buf.new({ name = "a.buf" })
-            local win = smelt.win.new(buf, { name = "a.win" })
-            smelt.overlay.new({
-                name = "ov",
-                anchor = "screen_at", corner = "nw",
-                row = 0, col = 0, width = 40, height = 10,
-                layout = smelt.ui.layout.leaf(win),
-            })
-            "#,
-    )
-    .expect("first open");
-
-    let id = app.ui_probe().named_overlay("ov").expect("named");
-    let leaves_before = app
-        .ui_probe()
-        .overlay(id)
-        .map(|ov| ov.layout.leaves_in_order().len())
-        .unwrap_or(0);
-    assert_eq!(leaves_before, 1);
-
-    app.run_lua_result(
-        r#"
-            local b1 = smelt.buf.new({ name = "a.buf" })
-            local b2 = smelt.buf.new({ name = "b.buf" })
-            local w1 = smelt.win.new(b1, { name = "a.win" })
-            local w2 = smelt.win.new(b2, { name = "b.win" })
-            smelt.overlay.new({
-                name = "ov",
-                anchor = "screen_at", corner = "nw",
-                row = 0, col = 0, width = 40, height = 10,
-                layout = smelt.ui.layout.vbox({
-                    { smelt.ui.layout.leaf(w1), height = "fill" },
-                    { smelt.ui.layout.leaf(w2), height = "fill" },
-                }),
-            })
-            "#,
-    )
-    .expect("structural refresh");
-
-    let leaves_after = app
-        .ui_probe()
-        .overlay(id)
-        .map(|ov| ov.layout.leaves_in_order().len())
-        .unwrap_or(0);
-    assert_eq!(leaves_after, 2, "layout should be swapped to 2-leaf vbox");
-}
-
-#[test]
-fn sweep_state_prunes_clean_untouched_persistent_entries() {
-    let rt = crate::lua::LuaRuntime::new();
-    rt.lua
-        .load(
-            r#"
-                smelt.state.persistent("sweep_alive", { debounce_ms = 100000 })
-                smelt.state.persistent("sweep_dead", { debounce_ms = 100000 })
-                local dirty = smelt.state.persistent("sweep_dirty", { debounce_ms = 100000 })
-                dirty.value = true
-                "#,
-        )
-        .exec()
-        .expect("seed persistent state");
-
-    smelt_core::lua::runtime::load_host_bootstrap_chunks(&rt.lua)
-        .expect("start a new persistent-state touch cycle");
-    rt.lua
-        .load("smelt.state.persistent('sweep_alive', { debounce_ms = 100000 })")
-        .exec()
-        .expect("touch alive persistent state");
-    smelt_core::lua::module::internal_api_function(&rt.lua, "smelt", "__sweep_state")
-        .unwrap()
-        .call::<()>(())
-        .expect("sweep");
-
-    let internal = smelt_core::lua::module::internal_api_root(&rt.lua).unwrap();
-    let persistent: mlua::Table = internal.raw_get("__persistent_state").unwrap();
-    let exists = |name: &str| {
-        !matches!(
-            persistent.raw_get::<mlua::Value>(name).unwrap(),
-            mlua::Value::Nil
-        )
-    };
-    assert!(exists("sweep_alive"), "touched persistent entry survives");
-    assert!(
-        !exists("sweep_dead"),
-        "clean untouched persistent entry is swept"
-    );
-    assert!(
-        exists("sweep_dirty"),
-        "dirty untouched persistent entry is kept for flushing"
-    );
+    assert_eq!(buffer.lines().len(), 5, "content is view state and stays");
+    let window = app.ui_probe().win(win).unwrap();
+    let config = window.config();
+    let default = crate::smelt_edit::WindowConfig::lua_default();
+    assert!(config.wrap && !config.hide_cursor && !config.vim_enabled);
+    assert_eq!(config.gutters, default.gutters);
+    assert!(config.gutter.is_some());
+    assert!(config.prefix.is_none() && config.style.is_none() && config.click_focus.is_none());
+    assert!(config.row_highlights.is_empty());
+    assert_eq!(window.cursor_row(), 3, "the cursor is view state and stays");
 }
 
 #[test]
@@ -3746,31 +1491,50 @@ fn reload_lua_refreshes_overlay_title_from_disk() {
 }
 
 #[test]
-fn reload_lua_preserves_nested_state_tables() {
+fn reload_carries_plain_state_exactly_and_names_what_stays_behind() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     std::fs::write(
         &init,
         r#"
-            local s = smelt.state.get("nested")
-            s.cfg = s.cfg or { panel = { width = 80, history = { 1, 2, 3 } } }
+            local s = smelt.state.get("carried")
+            if s.cfg == nil then
+                s.cfg = { panel = { width = 80, ratio = 0.5, history = { 1, 2, 3 } } }
+                s.by_id = { [7] = "seven" }
+                s.off = false
+                s.timer = smelt.timer.every(100000, function() end)
+                s.shared_panel = s.cfg.panel
+            end
             "#,
     )
     .unwrap();
 
     let mut app = TestApp::builder().with_init_lua(&init).build();
-    {
-        app.reload_lua();
-        app.reload_lua();
-    }
-    let width: u64 = app
-        .eval_lua("return smelt.state.get('nested').cfg.panel.width")
+    app.reload_lua();
+    let warnings = app.lua_probe().warnings().to_vec();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(r#"smelt.state.get("carried").timer is a userdata"#));
+    assert!(warnings[0].contains(
+        r#"smelt.state.get("carried").shared_panel is the same table as smelt.state.get("carried").cfg.panel"#
+    ));
+    // A slot no generation reads still carries over.
+    std::fs::write(&init, "").unwrap();
+    app.reload_lua();
+
+    let carried: bool = app
+        .eval_lua(
+            r#"
+            local s = smelt.state.get("carried")
+            local panel = s.cfg.panel
+            return math.type(panel.width) == "integer" and panel.ratio == 0.5
+                and panel.history[3] == 3 and s.by_id[7] == "seven"
+                and s.by_id["7"] == nil and s.off == false
+                and s.timer == nil and s.shared_panel == nil
+            "#,
+        )
         .unwrap();
-    let last: u64 = app
-        .eval_lua("return smelt.state.get('nested').cfg.panel.history[3]")
-        .unwrap();
-    assert_eq!(width, 80);
-    assert_eq!(last, 3);
+    assert!(carried);
+    assert!(app.lua_probe().warnings().is_empty());
 }
 
 #[test]
@@ -3817,7 +1581,7 @@ fn direct_reload_clears_pending_scheduled_reload() {
     app.reload_lua();
 
     app.wait_for_workspace();
-    assert!(!app.pending_lua_reload());
+    assert!(!app.lua_transition_pending());
     assert_eq!(
         app.lua_int_global("reload_count"),
         Some(1),
@@ -3826,86 +1590,82 @@ fn direct_reload_clears_pending_scheduled_reload() {
 }
 
 #[test]
-fn reload_lua_reaps_anonymous_overlay_keeps_named() {
+fn reload_replaces_anonymous_lua_resources_and_keeps_named() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
-    // First version opens both a named overlay and a plain
-    // anonymous overlay. init.lua doesn't call `smelt.plugin(...)`,
-    // so its loader frame is unnamed and anonymous resources stay
-    // anonymous - they get reaped on /reload.
     std::fs::write(
         &init,
         r#"
-            local state = smelt.state.get("mix")
-            local function attach()
-                local b1 = smelt.buf.new({ name = "mix.buf" })
-                local w1 = smelt.win.new(b1, { name = "mix.win" })
-                smelt.overlay.new({
-                    name = "mix",
-                    anchor = "screen_at", corner = "nw",
-                    row = 0, col = 0, width = 30, height = 8,
-                    layout = smelt.ui.layout.leaf(w1),
-                })
-            end
-            state.open = true
-            attach()
-
-            -- Anonymous overlay: init.lua's frame is unnamed (no
-            -- `smelt.plugin(...)` call), so this gets reaped on /reload.
-            local b2 = smelt.buf.new()
-            local w2 = smelt.win.new(b2, {})
-            smelt.overlay.new({
-                anchor = "screen_at", corner = "se",
-                row = 0, col = 0, width = 20, height = 5,
-                layout = smelt.ui.layout.leaf(w2),
-            })
-            "#,
+        local named = smelt.win.new(smelt.buf.new({ name = "mix.buf" }), { name = "mix.win" })
+        smelt.overlay.new({
+            name = "mix",
+            anchor = "screen_at", corner = "nw",
+            row = 0, col = 0, width = 30, height = 8,
+            layout = smelt.ui.layout.leaf(named),
+        })
+        local anonymous = smelt.win.new(smelt.buf.new(), {})
+        smelt.overlay.new({
+            anchor = "screen_at", corner = "se",
+            row = 0, col = 0, width = 20, height = 5,
+            layout = smelt.ui.layout.leaf(anonymous),
+        })
+        smelt.win.new(smelt.buf.new(), {})
+        "#,
     )
     .unwrap();
-
     let mut app = TestApp::builder().with_init_lua(&init).build();
+    // The first reload settles what the bundled runtime opens once the
+    // layout is known, such as the splash banner.
+    app.reload_lua();
+    app.render_silent();
+    let lua_resources = |app: &TestApp| {
+        let ui = app.ui_probe();
+        let wins = ui
+            .iter_wins()
+            .filter(|(_, window)| window.owned_by() == crate::smelt_edit::Owner::Lua)
+            .count();
+        let bufs = ui
+            .iter_bufs()
+            .filter(|(id, _)| crate::smelt_edit::buf_owner(*id) == crate::smelt_edit::Owner::Lua)
+            .count();
+        (wins, bufs)
+    };
+    let anonymous_overlay = |app: &TestApp| {
+        let named = app.ui_probe().named_overlay("mix").expect("named overlay");
+        (1u32..64)
+            .map(crate::smelt_edit::OverlayId)
+            .find(|id| {
+                *id != named
+                    && app
+                        .ui_probe()
+                        .overlay(*id)
+                        .is_some_and(|overlay| overlay.owned_by == crate::smelt_edit::Owner::Lua)
+            })
+            .expect("anonymous overlay")
+    };
+    let named = (
+        app.ui_probe().named_overlay("mix"),
+        app.ui_probe().named_win("mix.win"),
+        app.ui_probe().named_buf("mix.buf"),
+    );
+    let declared = lua_resources(&app);
+    let first_anonymous = anonymous_overlay(&app);
 
-    // Capture the anonymous overlay's id - we'll assert it's gone
-    // after reload while the named one survives. (Total overlay
-    // count is noisy: reload_lua emits a `notify(...)` toast which
-    // adds its own short-lived overlay.)
-    let named_id = app.ui_probe().named_overlay("mix").expect("named");
-    let anon_id = (1u32..)
-        .map(crate::smelt_edit::OverlayId)
-        .find(|id| *id != named_id && app.ui_probe().overlay(*id).is_some())
-        .expect("anonymous overlay present");
-
-    // Second version drops the anonymous overlay; named one stays.
-    std::fs::write(
-        &init,
-        r#"
-            local state = smelt.state.get("mix")
-            local function attach()
-                local b1 = smelt.buf.new({ name = "mix.buf" })
-                local w1 = smelt.win.new(b1, { name = "mix.win" })
-                smelt.overlay.new({
-                    name = "mix",
-                    anchor = "screen_at", corner = "nw",
-                    row = 0, col = 0, width = 30, height = 8,
-                    layout = smelt.ui.layout.leaf(w1),
-                })
-            end
-            if state.open then attach() end
-            "#,
-    )
-    .unwrap();
-    {
+    for _ in 0..3 {
         app.reload_lua();
+        app.render_silent();
+        assert_eq!(lua_resources(&app), declared);
     }
-    assert!(
-        app.ui_probe().named_overlay("mix").is_some(),
-        "named overlay survives reload"
+    assert_eq!(
+        (
+            app.ui_probe().named_overlay("mix"),
+            app.ui_probe().named_win("mix.win"),
+            app.ui_probe().named_buf("mix.buf"),
+        ),
+        named
     );
-    assert!(
-        app.ui_probe().overlay(anon_id).is_none(),
-        "anonymous overlay {} should be reaped",
-        anon_id.0
-    );
+    assert!(app.ui_probe().overlay(first_anonymous).is_none());
+    assert_ne!(anonymous_overlay(&app), first_anonymous);
 }
 
 #[test]
@@ -3959,20 +1719,14 @@ fn reload_lua_retires_named_resources_not_declared_by_the_candidate() {
 fn reload_lua_preserves_named_paint_slot() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
-    // Module-body code: capture the paint id in a state slot so we
-    // can read it back from Rust after the reload cycle.
     std::fs::write(
         &init,
         r#"
-            local state = smelt.state.get("paint_id_probe")
             local function painter(_slice, _ctx) end
-            -- No `smelt.plugin(...)` call → init.lua's loader frame
-            -- stays unnamed, so the unnamed register call below is
-            -- anonymous and gets reaped on /reload. The explicit
-            -- name = "probe.named" slot survives.
+            -- Only the paint registered with a name keeps its id; the
+            -- unnamed one is new in each generation.
             smelt.paint.register(painter, { name = "probe.named" })
             smelt.paint.register(painter)
-            state.dummy = true
             "#,
     )
     .unwrap();
@@ -3987,9 +1741,7 @@ fn reload_lua_preserves_named_paint_slot() {
     // un-named PaintId currently registered.
     let pre_anon = find_anon_paint(&app);
 
-    {
-        app.reload_lua();
-    }
+    app.reload_lua();
 
     let post_named = app
         .paint_registry_probe()
@@ -4006,90 +1758,74 @@ fn reload_lua_preserves_named_paint_slot() {
     );
     assert!(
         !app.paint_registry_probe().contains(pre_anon),
-        "old anonymous PaintId must be reaped"
+        "old anonymous PaintId must be removed"
     );
     assert!(app.paint_registry_probe().contains(post_named));
     assert!(app.paint_registry_probe().contains(post_anon));
 }
 
 #[test]
-fn reload_lua_drains_ready_hooks_with_kind_reload() {
+fn ready_and_unload_fire_once_per_generation_phase() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
-    std::fs::write(
-        &init,
+    let log = tmp.path().join("generation.log");
+    let config = format!(
         r#"
-            local state = smelt.state.get("ready_kind_probe")
-            state.fires = (state.fires or 0)
-            state.last_kind = nil
-            smelt.lifecycle.on_ready(function(ctx)
-                state.fires = state.fires + 1
-                state.last_kind = ctx and ctx.kind or "<nil>"
+            smelt.events.on("ready", function(ctx)
+                if ctx.kind == "reload" then error("ready boom") end
             end)
-            "#,
-    )
-    .unwrap();
+            smelt.events.on({{ "ready", "unload" }}, function(ctx, event)
+                local f = assert(io.open({log:?}, "a"))
+                f:write(event, ":", ctx.kind, ctx.reason and (":" .. ctx.reason) or "", "\n")
+                f:close()
+            end)
+            "#
+    );
+    std::fs::write(&init, &config).unwrap();
+    let events = || std::fs::read_to_string(&log).unwrap_or_default();
 
-    let mut app = TestApp::builder().with_init_lua(&init).build();
-    // `TestApp` retains launch-ready hooks so storybook snapshots do not
-    // receive interactive decoration such as the splash banner. This test
-    // explicitly drains the generation-zero hooks.
-    app.drain_launch_ready_hooks();
+    let environment_guard = test_environment_guard();
+    let mut app = TestApp::builder()
+        .with_init_lua(&init)
+        .build_with_test_environment_guard(&environment_guard);
+    // `TestApp` holds back the launch `ready` so storybook snapshots do not
+    // receive interactive decoration such as the splash banner.
+    app.fire_launch_ready();
+    let mut expected = String::from("ready:launch\n");
+    assert_eq!(events(), expected);
 
-    let read = |app: &mut TestApp, k: &str| -> String {
-        app.eval_lua(&format!(
-            "return tostring(smelt.state.get('ready_kind_probe').{k})"
-        ))
-        .unwrap()
-    };
-    assert_eq!(read(&mut app, "fires"), "1");
-    assert_eq!(read(&mut app, "last_kind"), "launch");
+    // The candidate's own `unload` handler stays quiet for the generation
+    // it replaces, and a failing `ready` handler leaves the next one running.
+    app.reload_lua();
+    expected.push_str("unload:reload\nready:reload\n");
+    assert_eq!(events(), expected);
+    assert!(app.lua_messages_contain("ready boom"));
 
-    {
-        app.reload_lua();
-    }
-    assert_eq!(read(&mut app, "fires"), "2");
-    assert_eq!(read(&mut app, "last_kind"), "reload");
-}
+    let target = tmp.path().join("project");
+    std::fs::create_dir(&target).unwrap();
+    app.set_lua_string_global("__cwd_target", target.to_string_lossy().into_owned())
+        .unwrap();
+    assert!(app.run_lua("smelt.session.switch_cwd(_G.__cwd_target)"));
+    assert!(app.drain_idle_work());
+    app.wait_for_workspace();
+    expected.push_str("unload:cwd\nready:cwd\n");
+    assert_eq!(events(), expected);
 
-#[test]
-fn reload_lua_sweeps_state_for_deleted_plugins() {
-    let tmp = tempfile::tempdir().unwrap();
-    let init = tmp.path().join("init.lua");
+    // A replacement that fails to load leaves the generation and its
+    // handlers in place.
     std::fs::write(
         &init,
-        r#"
-            local a = smelt.state.get("kept")
-            a.flag = true
-            local b = smelt.state.get("dropped")
-            b.flag = true
-            "#,
+        "smelt.events.on('unload', function() end); error('broken')",
     )
     .unwrap();
+    app.reload_lua();
+    assert!(app.tui.lua_reload_failure().is_some());
+    assert_eq!(events(), expected);
 
-    let mut app = TestApp::builder().with_init_lua(&init).build();
-    let exists = |app: &TestApp, key: &str| app.tui.lua.state_snapshot().get(key).is_some();
-    {
-        assert!(exists(&mut app, "kept"));
-        assert!(exists(&mut app, "dropped"));
-    }
-
-    // Edit: only the "kept" plugin remains.
-    std::fs::write(
-        &init,
-        r#"
-            local a = smelt.state.get("kept")
-            "#,
-    )
-    .unwrap();
-    {
-        app.reload_lua();
-        assert!(exists(&mut app, "kept"));
-        assert!(
-            !exists(&mut app, "dropped"),
-            "dropped plugin's state should be swept"
-        );
-    }
+    let (errors, flush_error) = app.shutdown_lua();
+    assert!(errors.is_empty() && flush_error.is_none(), "{errors:?}");
+    expected.push_str("unload:exit:quit\n");
+    assert_eq!(events(), expected);
 }
 
 #[test]
@@ -4139,7 +1875,7 @@ fn reload_clears_every_lua_surface() {
                 row = 0, col = 0, width = 30, height = 8,
                 layout = smelt.ui.layout.leaf(w1),
             })
-            -- Anonymous overlay (init.lua frame unnamed): must be reaped.
+            -- Anonymous overlay: closes with its generation.
             local b2 = smelt.buf.new()
             local w2 = smelt.win.new(b2, {})
             smelt.overlay.new({
@@ -4147,10 +1883,6 @@ fn reload_clears_every_lua_surface() {
                 row = 0, col = 0, width = 20, height = 5,
                 layout = smelt.ui.layout.leaf(w2),
             })
-
-            -- smelt.state slot
-            local s = smelt.state.get("seed_plugin")
-            s.open = true
             "#,
     )
     .unwrap();
@@ -4192,14 +1924,15 @@ fn reload_clears_every_lua_surface() {
         })
         .expect("anonymous overlay present");
 
-    // Edit init.lua to empty + drop the "seed_plugin" state slot.
     std::fs::write(&init, "").unwrap();
     {
         app.reload_lua();
     }
 
     // Post-reload: every user-registered surface and UI resource from the
-    // dropped generation is gone, and its persistent state slot is swept.
+    // dropped generation is gone: its handles from its registries, and its
+    // declarations from the committed generation.
+    let committed = app.lua_probe().shared().core.clone();
     assert!(
         !shared.commands.lock().unwrap().contains_key("seed_cmd"),
         "user command cleared"
@@ -4219,11 +1952,11 @@ fn reload_clears_every_lua_surface() {
         "user tool cleared"
     );
     assert!(
-        shared.default_shell.lock().unwrap().is_none(),
+        committed.default_shell.lock().unwrap().is_none(),
         "default shell cleared"
     );
     assert!(
-        !shared
+        !committed
             .providers
             .lock()
             .unwrap()
@@ -4232,7 +1965,11 @@ fn reload_clears_every_lua_surface() {
         "provider registry cleared"
     );
     assert!(
-        !shared.mcp_configs.lock().unwrap().contains_key("seed_mcp"),
+        !committed
+            .mcp_configs
+            .lock()
+            .unwrap()
+            .contains_key("seed_mcp"),
         "MCP registry cleared"
     );
     assert!(
@@ -4268,12 +2005,91 @@ fn reload_clears_every_lua_surface() {
     );
     assert!(
         app.ui_probe().overlay(anon_overlay).is_none(),
-        "anonymous overlay reaped"
+        "anonymous overlay closed"
     );
-    assert!(
-        app.tui.lua.state_snapshot().get("seed_plugin").is_none(),
-        "dropped-plugin state slot swept"
+}
+
+#[test]
+fn lua_generation_swap_keeps_host_toast_and_attachment_preview() {
+    let environment_guard = test_environment_guard();
+    let target = tempfile::TempDir::new().expect("create cwd tempdir");
+    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([0, 128, 255, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    app.insert_image_attachment(
+        "[blue.png]".into(),
+        engine::image::data_url_from_bytes(&png, "image/png"),
     );
+    app.press(KeyCode::Left);
+    app.render_silent();
+    let preview = app
+        .overlays_probe()
+        .attachment_preview()
+        .map(|preview| preview.overlay())
+        .expect("attachment preview open");
+    app.notify_application_error_sticky("kept".into());
+
+    app.set_lua_string_global("__cwd_target", target.path().to_string_lossy().into_owned())
+        .unwrap();
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__cwd_target).pending == true)"));
+    assert!(app.drain_idle_work());
+    app.wait_for_workspace();
+    app.render_silent();
+
+    let notification = app.overlays_probe().notification().expect("toast kept");
+    assert_eq!(notification.summary, "kept");
+    let toast = notification.win;
+    assert!(app.ui_probe().win(toast).is_some());
+    assert!(app.ui_probe().overlay_for_leaf(toast).is_some());
+    assert!(app.ui_probe().overlay(preview).is_some());
+
+    app.reload_lua();
+    app.render_silent();
+    assert!(app.ui_probe().overlay(preview).is_some());
+}
+
+#[test]
+fn reload_keeps_host_work_and_retires_lua_work() {
+    let mut app = TestApp::builder().build();
+    let host = app.tui.busy_stack.push_token("host work".into());
+    assert!(app.run_lua(r#"_G.lua_busy = smelt.work.busy("lua work")"#));
+
+    app.reload_lua();
+
+    assert!(host.is_active());
+    let labels: Vec<_> = app
+        .tui
+        .busy_stack
+        .entries_snapshot()
+        .into_iter()
+        .map(|entry| entry.label)
+        .collect();
+    assert_eq!(labels, ["host work"]);
+}
+
+#[test]
+fn scheduled_reload_waits_for_host_work_but_not_lua_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(&init, "_G.reload_version = 1\n").unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let host = app.tui.busy_stack.push_token("host work".into());
+    assert!(app.run_lua(r#"_G.lua_busy = smelt.work.busy("lua work")"#));
+    std::fs::write(&init, "_G.reload_version = 2\n").unwrap();
+
+    assert!(app.run_lua("return smelt.engine.reload_when_idle()"));
+    app.drain_idle_work();
+    assert!(app.lua_transition_pending());
+    assert_eq!(app.lua_int_global("reload_version"), Some(1));
+
+    assert!(host.release());
+    app.drain_idle_work();
+    app.wait_for_workspace();
+    assert!(!app.lua_transition_pending());
+    assert_eq!(app.lua_int_global("reload_version"), Some(2));
+    assert!(!app.tui.busy_stack.is_busy());
 }
 
 #[test]
@@ -4309,52 +2125,6 @@ fn reload_lua_cancels_in_flight_tasks() {
     assert!(!completed, "cancelled task must not have run to completion");
 }
 
-#[test]
-fn removing_spawn_reg_exposes_cancellation_and_cleans_the_task() {
-    let mut app = TestApp::builder().build();
-    let baseline = app.lua_probe().core_shared().tasks.lock().unwrap().len();
-    assert!(app
-        .lua_probe()
-        .core_shared()
-        .task_inbox
-        .lock()
-        .unwrap()
-        .is_empty());
-
-    assert!(app.run_lua(
-        r#"
-            _G.cancel_observed = false
-            _G.cancel_finished = false
-            _G.cancel_reg = smelt.spawn(function()
-                local ok, err = pcall(function() smelt.sleep(60000) end)
-                _G.cancel_observed = not ok and smelt.task.is_cancelled(err)
-                _G.cancel_finished = true
-            end)
-            "#,
-    ));
-    app.drive_lua_tasks_once();
-    assert_eq!(
-        app.lua_probe().core_shared().tasks.lock().unwrap().len(),
-        baseline + 1
-    );
-
-    assert!(app.run_lua("_G.cancel_reg:remove()"));
-    assert_eq!(app.drive_lua_tasks_once(), 0);
-    assert!(app.eval_lua::<bool>("return _G.cancel_observed").unwrap());
-    assert!(app.eval_lua::<bool>("return _G.cancel_finished").unwrap());
-    assert_eq!(
-        app.lua_probe().core_shared().tasks.lock().unwrap().len(),
-        baseline
-    );
-    assert!(app
-        .lua_probe()
-        .core_shared()
-        .task_inbox
-        .lock()
-        .unwrap()
-        .is_empty());
-}
-
 #[tokio::test]
 async fn reload_lua_via_engine_dismisses_open_modal() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4388,7 +2158,7 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
 
     app.start_turn(1);
     app.exec_lua_entry("smelt.engine.reload()").unwrap();
-    assert!(app.pending_lua_reload());
+    assert!(app.lua_transition_pending());
     app.drain_idle_work();
     assert!(app.ui_probe().active_modal().is_some());
 
@@ -4397,7 +2167,10 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
         history: None,
         meta: None,
     }));
-    assert!(app.pending_lua_reload(), "open modal keeps reload deferred");
+    assert!(
+        app.lua_transition_pending(),
+        "open modal keeps reload deferred"
+    );
     assert!(app.ui_probe().active_modal().is_some());
 
     app.press(KeyCode::Esc);
@@ -4405,7 +2178,7 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
     app.wait_for_workspace();
     assert!(app.ui_probe().active_modal().is_none());
     assert!(
-        !app.pending_lua_reload(),
+        !app.lua_transition_pending(),
         "closing the modal releases reload"
     );
 
@@ -4416,7 +2189,7 @@ async fn reload_lua_via_engine_dismisses_open_modal() {
     // An explicit reload while idle dismisses the modal before scheduling.
     app.exec_lua_entry("smelt.engine.reload()")
         .expect("reload succeeds even with modal open");
-    assert!(app.pending_lua_reload());
+    assert!(app.lua_transition_pending());
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(
@@ -4494,8 +2267,8 @@ fn manual_reload_upgrades_in_flight_config_preparation_once() {
     )
     .unwrap();
 
-    app.tui.reload_lua_config();
-    assert!(app.pending_lua_reload());
+    app.tui.schedule_lua_config_reload();
+    assert!(app.lua_transition_pending());
     assert!(!app.schedule_lua_reload());
     assert!(!app.schedule_lua_reload());
     app.wait_for_workspace();
@@ -4507,7 +2280,7 @@ fn manual_reload_upgrades_in_flight_config_preparation_once() {
         .instructions_text()
         .unwrap()
         .contains("instructions for manual reload"));
-    assert!(!app.pending_lua_reload());
+    assert!(!app.lua_transition_pending());
 }
 
 #[test]
@@ -4531,7 +2304,7 @@ fn manual_reload_waits_for_active_turn() {
                 "api" => app.exec_lua_entry("smelt.engine.reload()").unwrap(),
                 _ => unreachable!(),
             }
-            assert!(app.pending_lua_reload(), "{entry} must queue reload");
+            assert!(app.lua_transition_pending(), "{entry} must queue reload");
             app.drain_idle_work();
             assert!(app.agent_running());
             assert_eq!(app.lua_int_global("reload_version"), Some(1));
@@ -4548,7 +2321,7 @@ fn manual_reload_waits_for_active_turn() {
             meta: None,
         }));
         app.wait_for_workspace();
-        assert!(!app.pending_lua_reload());
+        assert!(!app.lua_transition_pending());
         assert_eq!(app.lua_int_global("reload_version"), Some(2));
     }
 }
@@ -4564,7 +2337,7 @@ fn scheduled_reload_runs_after_turn_is_idle() {
 
     app.start_turn(1);
     assert!(app.run_lua("return smelt.engine.reload_when_idle()"));
-    assert!(app.pending_lua_reload());
+    assert!(app.lua_transition_pending());
     assert_eq!(app.lua_int_global("reload_count"), Some(1));
 
     app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
@@ -4574,7 +2347,7 @@ fn scheduled_reload_runs_after_turn_is_idle() {
     }));
 
     app.wait_for_workspace();
-    assert!(!app.pending_lua_reload());
+    assert!(!app.lua_transition_pending());
     assert_eq!(
         app.lua_int_global("reload_count"),
         Some(1),
@@ -4622,10 +2395,16 @@ fn plan_mode_reload_registers_present_plan_when_already_in_plan() {
     std::fs::write(&init, "require(\"smelt.plugins.plan_mode\")\n").unwrap();
     let plan = AgentMode::parse("plan").unwrap();
 
-    let app = TestApp::builder()
+    let mut app = TestApp::builder()
         .with_init_lua(&init)
         .with_mode(plan.clone())
         .build();
+    let generation = app.lua_probe().id;
+
+    app.reload_lua();
+
+    assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
+    assert_eq!(app.core_probe().config.mode, plan);
     let tools = app
         .lua_probe()
         .tool_defs(plan, smelt_core::lua::ToolVisibility::Interactive);
@@ -4633,4 +2412,709 @@ fn plan_mode_reload_registers_present_plan_when_already_in_plan() {
         tools.iter().any(|t| t.name == "present_plan"),
         "present_plan should be present after reload while already in plan"
     );
+}
+
+#[test]
+fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
+    for follow_up in ["auto_reload", "cwd"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let start = root.join("start");
+        let target = root.join("target");
+        std::fs::create_dir(&start).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let mut app = TestApp::builder().with_cwd(&start).build();
+        let generation = app.lua_probe().id;
+        let context_window = app.tui.runtime_controller_status().context_window;
+        let project = if follow_up == "cwd" { &target } else { &start };
+        std::fs::write(project.join("AGENTS.md"), "instructions after full reload").unwrap();
+
+        assert!(app.schedule_lua_reload());
+        match follow_up {
+            "auto_reload" => assert!(!app.tui.schedule_lua_config_reload()),
+            "cwd" => assert!(app.run_lua(&format!(
+                "smelt.session.switch_cwd({})",
+                serde_json::to_string(&target.to_string_lossy()).unwrap()
+            ))),
+            _ => unreachable!(),
+        }
+        app.wait_for_workspace();
+
+        assert_eq!(
+            app.lua_probe().id,
+            generation.wrapping_add(1),
+            "{follow_up}"
+        );
+        assert_eq!(app.core_probe().env.cwd(), *project, "{follow_up}");
+        assert!(
+            app.tui
+                .prompt_inputs
+                .instructions_text()
+                .unwrap()
+                .contains("instructions after full reload"),
+            "{follow_up}"
+        );
+        assert_eq!(
+            app.tui
+                .runtime_controller_status()
+                .context_window
+                .desired_revision,
+            context_window.desired_revision + 1,
+            "{follow_up} must keep the context window refresh"
+        );
+    }
+}
+
+#[test]
+fn launch_config_runs_under_the_candidate_gate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    let protected = tmp.path().join("protected.txt");
+    let protected_lua = serde_json::to_string(&protected.to_string_lossy()).unwrap();
+    std::fs::write(&protected, "preserved").unwrap();
+    std::fs::write(
+        &init,
+        format!("assert(smelt.fs.write({protected_lua}, 'mutated'))"),
+    )
+    .unwrap();
+
+    let app = TestApp::builder()
+        .with_init_lua(&init)
+        .with_lua_launch_failure()
+        .build();
+
+    assert_eq!(std::fs::read_to_string(&protected).unwrap(), "preserved");
+    let failure = app.tui.lua_reload_failure().expect("launch failure");
+    assert!(
+        failure
+            .message
+            .contains("smelt.fs.write is unavailable while loading a Lua candidate"),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
+fn broken_launch_config_starts_bundled_runtime_and_recovers_on_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        smelt.cmd.register("broken_config_command", function() end)
+        _G.partial_config = true
+        error("broken launch config")
+        "#,
+    )
+    .unwrap();
+
+    let mut app = TestApp::builder()
+        .with_init_lua(&init)
+        .with_lua_launch_failure()
+        .build();
+
+    let failure = app.tui.lua_reload_failure().expect("launch failure");
+    assert!(
+        failure.message.starts_with("lua launch: "),
+        "{}",
+        failure.message
+    );
+    assert!(failure.message.contains("broken launch config"));
+    assert_eq!(
+        app.overlays_probe().notification().unwrap().summary,
+        failure.message
+    );
+    let commands = app.lua_probe().command_names_handle();
+    assert!(commands.lock().unwrap().contains("theme"));
+    assert!(!commands.lock().unwrap().contains("broken_config_command"));
+    assert!(app.run_lua("assert(_G.partial_config == nil)"));
+    let bundled = app.lua_probe().id;
+
+    std::fs::write(
+        &init,
+        r#"smelt.cmd.register("fixed_config_command", function() end)"#,
+    )
+    .unwrap();
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_none());
+    assert_eq!(app.lua_probe().id, bundled.wrapping_add(1));
+    assert!(app
+        .lua_probe()
+        .command_names_handle()
+        .lock()
+        .unwrap()
+        .contains("fixed_config_command"));
+}
+
+#[test]
+fn failed_candidate_theme_leaves_transcript_inline_options_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(&init, "smelt.theme.apply('catppuccin-mocha')").unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let committed = app.tui.conversation.transcript().inline_options().clone();
+    assert!(!committed.file_icons.light);
+
+    std::fs::write(
+        &init,
+        "smelt.theme.apply('catppuccin-latte'); error('reject candidate')",
+    )
+    .unwrap();
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_some());
+    assert_eq!(
+        app.tui.conversation.transcript().inline_options(),
+        &committed
+    );
+    assert!(app.run_lua("assert(not smelt.theme.current().light)"));
+}
+
+#[test]
+fn reload_tells_the_engine_when_the_resolved_mode_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"smelt.mode.register({ name = "review", after = "read" })"#,
+    )
+    .unwrap();
+    let review = AgentMode::parse("review").unwrap();
+    let mut app = TestApp::builder()
+        .with_init_lua(&init)
+        .with_mode(review.clone())
+        .build();
+    assert_eq!(app.core_probe().config.mode, review);
+    app.drain_engine_sends();
+
+    std::fs::write(&init, "-- review mode removed\n").unwrap();
+    app.reload_lua();
+
+    let mode = app.core_probe().config.mode.clone();
+    assert_ne!(mode, review);
+    assert!(app.drain_engine_sends().iter().any(|command| matches!(
+        command,
+        protocol::UiCommand::SetMode { mode: sent } if *sent == mode
+    )));
+}
+
+#[test]
+fn reload_follows_a_cwd_renamed_during_preparation() {
+    use crate::app::test_harness::test_environment_guard;
+
+    for stale_error in [false, true] {
+        let environment = test_environment_guard();
+        let root = tempfile::tempdir().unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let original = root_path.join("original");
+        let renamed = root_path.join("renamed");
+        std::fs::create_dir(&original).unwrap();
+        std::env::set_current_dir(&original).unwrap();
+        let mut app = TestApp::builder()
+            .with_cwd(&original)
+            .build_with_test_environment_guard(&environment);
+        let generation = app.lua_probe().id;
+        let prepared = app
+            .tui
+            .prepare_lua_inputs(original.clone(), true)
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(app.schedule_lua_reload());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tui.set_lua_preparation(rx);
+        std::fs::rename(&original, &renamed).unwrap();
+        tx.send(if stale_error {
+            Err("stale missing cwd".into())
+        } else {
+            prepared
+        })
+        .unwrap();
+        app.wait_for_workspace();
+
+        assert_eq!(app.core_probe().env.cwd(), renamed);
+        assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
+        assert!(app.tui.lua_reload_failure().is_none());
+    }
+}
+
+/// What a config declares, as the session observes it.
+#[derive(Debug, PartialEq)]
+struct ConfigSnapshot {
+    commands: Vec<String>,
+    keymaps: Vec<(String, String, Option<String>, Option<String>)>,
+    tools: Vec<String>,
+    theme: Vec<(&'static str, Option<smelt_core::style::Style>)>,
+    windows: Vec<(bool, u16, bool)>,
+    settings: smelt_core::config::ResolvedSettings,
+    signals: String,
+    state: Option<String>,
+}
+
+fn config_snapshot(app: &mut TestApp) -> ConfigSnapshot {
+    const GROUPS: [&str; 6] = [
+        "SmeltStatusBg",
+        "SmeltSlug",
+        "SmeltSeparator",
+        "SmeltAccent",
+        "Comment",
+        "Normal",
+    ];
+    let shared = app.lua_probe().shared().core.clone();
+    let mut commands: Vec<_> = shared.commands.lock().unwrap().keys().cloned().collect();
+    commands.sort();
+    let keymaps = shared
+        .keymaps
+        .lock()
+        .unwrap()
+        .effective("")
+        .iter()
+        .map(|row| {
+            (
+                row.mode.to_string(),
+                row.chord.to_string(),
+                row.action.map(str::to_string),
+                row.description.map(str::to_string),
+            )
+        })
+        .collect();
+    let mut tools: Vec<_> = shared.tools.lock().unwrap().keys().cloned().collect();
+    tools.sort();
+    let theme = app.ui_probe().theme().clone();
+    let windows = [crate::app::PROMPT_WIN, crate::app::TRANSCRIPT_WIN]
+        .map(|id| {
+            let window = app.ui_probe().win(id).unwrap();
+            (
+                window.config().prefix.is_some(),
+                window.config().gutters.pad_left,
+                window.config().hide_cursor,
+            )
+        })
+        .to_vec();
+    let signals = app
+        .eval_lua(
+            r#"
+            local out = {}
+            for _, name in ipairs({ "fx.count", "fx.old", "fx.flag" }) do
+                local ok, value = pcall(smelt.signal.get, name)
+                out[#out + 1] = name .. "=" .. tostring(ok and value)
+            end
+            return table.concat(out, ",")
+            "#,
+        )
+        .unwrap();
+    ConfigSnapshot {
+        commands,
+        keymaps,
+        tools,
+        theme: GROUPS.map(|group| (group, theme.lookup(group))).to_vec(),
+        windows,
+        settings: app.core_probe().config.settings.clone(),
+        signals,
+        state: app
+            .eval_lua("return smelt.state.get('fx').carried")
+            .unwrap(),
+    }
+}
+
+/// For each example config, launching with it and reloading into it from
+/// `PREVIOUS` end in the same session, except that `smelt.state` carries
+/// over. A broken reload then changes nothing.
+#[test]
+fn reload_reaches_the_state_a_launch_with_the_same_config_reaches() {
+    const PREVIOUS: &str = r#"
+        smelt.state.get("fx").carried = "previous"
+        smelt.cmd.register("old_cmd", function() end)
+        smelt.keymap.set("n", "<C-y>", function() end, { desc = "old" })
+        smelt.tools.register({
+            name = "old_tool", description = "old",
+            parameters = { type = "object", properties = {} },
+            execute = function() return "" end,
+        })
+        smelt.theme.set("SmeltSlug", { bg = 1 })
+        smelt.prompt.win:configure({ pad_left = 3 })
+        smelt.signal.new("fx.old", 1)
+        smelt.signal.new("fx.count", 1)
+        smelt.settings.vim = true
+        smelt.events.on("ready", function() smelt.signal.set("fx.count", 2) end)
+    "#;
+    const FIXTURES: [&str; 4] = [
+        "",
+        r#"
+        smelt.cmd.register("fx_cmd", function() end, { desc = "fixture" })
+        smelt.keymap.set("n", "<C-o>", function() end, { desc = "fixture" })
+        smelt.tools.register({
+            name = "fx_tool", description = "fixture",
+            parameters = { type = "object", properties = {} },
+            execute = function() return "" end,
+        })
+        smelt.theme.set("SmeltStatusBg", { bg = 52 })
+        "#,
+        r#"
+        smelt.theme.apply("base16-ocean-dark")
+        smelt.prompt.win:configure({ prefix = "> ", pad_left = 7, hide_cursor = true })
+        smelt.signal.new("fx.count", 9)
+        "#,
+        r#"
+        smelt.settings.auto_continue = "off"
+        smelt.signal.new("fx.flag", false)
+        smelt.events.on("ready", function() smelt.signal.set("fx.flag", true) end)
+        "#,
+    ];
+    let session = |app: &mut TestApp| {
+        app.run_lua_result("smelt.theme.set_session({ tint = 115 })")
+            .unwrap();
+    };
+    let launch = |config: &str, init: &std::path::Path| {
+        std::fs::write(init, config).unwrap();
+        let mut app = TestApp::builder().with_init_lua(init).build();
+        app.fire_launch_ready();
+        app
+    };
+
+    for fixture in FIXTURES {
+        let tmp = tempfile::tempdir().unwrap();
+        let init = tmp.path().join("init.lua");
+
+        let mut launched = launch(fixture, &init);
+        session(&mut launched);
+        let mut expected = config_snapshot(&mut launched);
+        assert_eq!(expected.state, None, "{fixture}");
+        expected.state = Some("previous".into());
+
+        let mut reloaded = launch(PREVIOUS, &init);
+        session(&mut reloaded);
+        assert_ne!(config_snapshot(&mut reloaded), expected, "{fixture}");
+        std::fs::write(&init, fixture).unwrap();
+        reloaded.reload_lua();
+        assert!(reloaded.tui.lua_reload_failure().is_none());
+        assert_eq!(config_snapshot(&mut reloaded), expected, "{fixture}");
+
+        std::fs::write(
+            &init,
+            format!("{PREVIOUS}\nsmelt.signal.new('fx.flag', 1)\nerror('broken')"),
+        )
+        .unwrap();
+        reloaded.reload_lua();
+        assert!(reloaded.tui.lua_reload_failure().is_some());
+        assert_eq!(config_snapshot(&mut reloaded), expected, "{fixture}");
+    }
+}
+
+#[test]
+fn reload_runs_the_work_the_retiring_generation_queued() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        local ticks = smelt.state.get("ticks")
+        ticks.n = ticks.n or 0
+        smelt.cmd.register("tick", function() ticks.n = ticks.n + 1 end)
+        "#,
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    app.exec_lua_entry(r#"for _ = 1, 200 do smelt.cmd.run("tick") end"#)
+        .unwrap();
+    app.reload_lua();
+    let ticks: i64 = app.eval_lua("return smelt.state.get('ticks').n").unwrap();
+    assert_eq!(ticks, 200);
+}
+
+#[test]
+fn unknown_startup_model_keeps_the_user_config_and_reports_the_option() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"smelt.cmd.register("user_config_command", function() end)"#,
+    )
+    .unwrap();
+
+    let mut app = TestApp::builder()
+        .with_init_lua(&init)
+        .with_startup_model("bogus/model")
+        .build();
+
+    assert!(app.tui.lua_reload_failure().is_none());
+    let summary = app.overlays_probe().notification().unwrap().summary.clone();
+    assert!(
+        summary.starts_with("command-line options ignored: ") && summary.contains("bogus/model"),
+        "{summary}"
+    );
+    assert!(app
+        .lua_probe()
+        .command_names_handle()
+        .lock()
+        .unwrap()
+        .contains("user_config_command"));
+    assert_eq!(
+        app.core_probe()
+            .config
+            .active_model()
+            .map(|model| model.key.clone()),
+        Some("test/test-model".to_string())
+    );
+
+    app.reload_lua();
+    assert!(app.tui.lua_reload_failure().is_none());
+}
+
+#[test]
+fn module_bodies_read_and_set_signals_alike_at_launch_and_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        smelt.signal.new("probe_signal", "declared")
+        _G.__read = smelt.signal.get("probe_signal")
+        _G.__set_ok, _G.__set_error = pcall(smelt.signal.set, "probe_signal", "written")
+        "#,
+    )
+    .unwrap();
+    let check = |app: &mut TestApp| {
+        assert!(app.run_lua(
+            r#"
+            assert(_G.__read == "declared", tostring(_G.__read))
+            assert(_G.__set_ok == false)
+            assert(tostring(_G.__set_error):find("unavailable while loading"), tostring(_G.__set_error))
+            assert(smelt.signal.get("probe_signal") == "declared")
+            "#
+        ));
+    };
+
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    check(&mut app);
+    assert!(app.run_lua(r#"smelt.signal.set("probe_signal", "live")"#));
+    app.reload_lua();
+    check(&mut app);
+}
+
+#[test]
+fn unload_handlers_persist_state_for_the_next_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        local probe = smelt.state.persistent("unload_probe")
+        smelt.events.on("ready", function() _G.__unloads = probe.count or 0 end)
+        smelt.events.on("unload", function() probe.count = (probe.count or 0) + 1 end)
+        "#,
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    app.tui.fire_launch_ready_for_harness();
+    assert_eq!(app.lua_int_global("__unloads"), Some(0));
+
+    app.reload_lua();
+    assert_eq!(app.lua_int_global("__unloads"), Some(1));
+    app.reload_lua();
+    assert_eq!(app.lua_int_global("__unloads"), Some(2));
+}
+
+#[test]
+fn toasts_raised_across_a_reload_leave_the_new_generation_windows_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        smelt.events.on("ready", function() smelt.notify.info("hello toast") end)
+        smelt.events.on("unload", function() smelt.notify.info("goodbye toast") end)
+        "#,
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    app.tui.fire_launch_ready_for_harness();
+    assert!(app.screen_position("hello toast").is_some());
+
+    std::fs::write(
+        &init,
+        r#"
+        local win = smelt.win.new(smelt.buf.new({ name = "fresh.buf" }), { name = "fresh.win" })
+        smelt.overlay.new({
+            name = "fresh",
+            anchor = "screen_at", corner = "nw",
+            row = 0, col = 0, width = 20, height = 3,
+            layout = smelt.ui.layout.leaf(win),
+        })
+        "#,
+    )
+    .unwrap();
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_none());
+    let fresh = app.ui_probe().named_win("fresh.win").expect("fresh window");
+    assert!(app.tui.ui.win(fresh).is_some());
+    let toast = app.overlays_probe().notification().expect("toast").win;
+    assert_ne!(toast, fresh);
+    assert!(app.tui.ui.win(toast).is_some());
+    assert!(app.screen_position("lua reloaded").is_some());
+    assert!(app.screen_position("hello toast").is_none());
+}
+
+#[test]
+fn a_loading_generation_releases_callbacks_of_the_overlays_it_closes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(&init, "").unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let callbacks = |app: &TestApp| {
+        app.lua_probe()
+            .shared()
+            .core
+            .callbacks
+            .lock()
+            .unwrap()
+            .len()
+    };
+    app.reload_lua();
+    let baseline = callbacks(&app);
+
+    std::fs::write(
+        &init,
+        r#"
+        local win = smelt.win.new(smelt.buf.new(), {})
+        win:key("x", function() end)
+        smelt.overlay.new({
+            anchor = "screen_at", corner = "nw",
+            row = 0, col = 0, width = 10, height = 3,
+            layout = smelt.ui.layout.leaf(win),
+        }):close()
+        "#,
+    )
+    .unwrap();
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_none());
+    assert_eq!(callbacks(&app), baseline);
+}
+
+#[test]
+fn named_windows_in_anonymous_overlay_and_decoration_survive_reload_with_keymaps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        r#"
+        _G.hits = 0
+        local function counting(name)
+            local win = smelt.win.new(smelt.buf.new({ name = name .. ".buf" }), { name = name })
+            win:key("x", function() _G.hits = _G.hits + 1 end)
+            return win
+        end
+        _G.floating = counting("floating.win")
+        smelt.overlay.new({
+            anchor = "screen_at", corner = "nw",
+            row = 0, col = 0, width = 20, height = 3,
+            layout = smelt.ui.layout.leaf(_G.floating),
+        })
+        _G.decorating = counting("decorating.win")
+        smelt.transcript.win:decorate({ layout = smelt.ui.layout.leaf(_G.decorating) })
+        "#,
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let floating = app.ui_probe().named_win("floating.win").unwrap();
+    let decorating = app.ui_probe().named_win("decorating.win").unwrap();
+    let overlay = app.ui_probe().overlay_for_leaf(floating).unwrap();
+    let decoration = app.ui_probe().decoration_for_leaf(decorating).unwrap();
+
+    app.reload_lua();
+
+    assert!(app.tui.lua_reload_failure().is_none());
+    let ui = app.ui_probe();
+    assert_eq!(ui.named_win("floating.win"), Some(floating));
+    assert_eq!(ui.named_win("decorating.win"), Some(decorating));
+    let shown_in = ui
+        .overlay_for_leaf(floating)
+        .expect("shown by the new overlay");
+    assert_ne!(shown_in, overlay);
+    assert!(ui.overlay(overlay).is_none());
+    let decorated_by = ui
+        .decoration_for_leaf(decorating)
+        .expect("shown by the new decoration");
+    assert_ne!(decorated_by, decoration);
+    assert!(ui.decoration(decoration).is_none());
+    for win in ["floating", "decorating"] {
+        app.run_lua_result(&format!("_G.{win}:focus()")).unwrap();
+        app.type_char('x');
+    }
+    assert_eq!(app.eval_lua::<i64>("return _G.hits"), Ok(2));
+}
+
+#[test]
+fn host_window_settings_outlast_reload_over_lua_configuration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    let configure_prompt = "smelt.prompt.win:configure({ pad_left = 3 })\n";
+    std::fs::write(
+        &init,
+        format!("smelt.settings.vim = true\n{configure_prompt}"),
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let windows = |app: &TestApp| {
+        let ui = app.ui_probe();
+        let prompt = ui.win(crate::app::PROMPT_WIN).unwrap();
+        let transcript = ui.win(crate::app::TRANSCRIPT_WIN).unwrap();
+        (
+            prompt.vim_enabled(),
+            transcript.vim_enabled(),
+            prompt.config().gutters.pad_left,
+        )
+    };
+    assert_eq!(windows(&app), (true, true, 3));
+
+    app.reload_lua();
+    assert_eq!(windows(&app), (true, true, 3));
+
+    std::fs::write(&init, configure_prompt).unwrap();
+    app.reload_lua();
+    assert_eq!(windows(&app), (false, false, 3));
+
+    std::fs::write(&init, "").unwrap();
+    app.reload_lua();
+    assert_eq!(windows(&app), (false, false, 1));
+}
+
+#[test]
+fn prompt_types_in_insert_mode_whenever_vim_turns_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
+        "smelt.prompt.win:configure({ vim_enabled = true })\n",
+    )
+    .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let vim = |app: &TestApp| {
+        let win = app.ui_probe().win(crate::app::PROMPT_WIN).unwrap();
+        (win.vim_enabled(), win.vim_mode())
+    };
+    assert_eq!(vim(&app), (true, VimMode::Insert));
+
+    std::fs::write(&init, "").unwrap();
+    app.reload_lua();
+    assert!(!vim(&app).0);
+
+    std::fs::write(&init, "smelt.settings.vim = true\n").unwrap();
+    app.reload_lua();
+    assert_eq!(vim(&app), (true, VimMode::Insert));
+    app.press(KeyCode::Esc);
+    app.reload_lua();
+    assert_eq!(
+        vim(&app),
+        (true, VimMode::Normal),
+        "a reload keeps the mode"
+    );
+
+    assert!(app.run_lua("smelt.settings.vim = false"));
+    assert!(!vim(&app).0);
+    assert!(app.run_lua("smelt.settings.vim = true"));
+    assert_eq!(vim(&app), (true, VimMode::Insert));
 }

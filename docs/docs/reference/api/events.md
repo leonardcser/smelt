@@ -9,7 +9,13 @@ description: "Occurrence-oriented subscriptions for events such as `turn_start`,
 
 **Availability:** Everywhere, including headless mode.
 
-Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`. Events have no current value and handlers receive only the payload. Use `smelt.signal` for state whose current value matters. Passing a state signal name to `smelt.events` raises an error.
+Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`. Events have no current value; handlers receive the payload and the event name. Use `smelt.signal` for state whose current value matters. Passing a state signal name to `smelt.events` raises an error.
+
+Two built-in events mark the life of a Lua generation. Every launch, `/reload` and cwd change loads a new generation from your config, and its module bodies subscribe again. Module bodies declare; handlers run effects. Both events run their handlers synchronously at that exact point, so handlers cannot yield, and smelt reports handler errors.
+
+`ready` fires after the generation commits, once its runtime state and layout are current. `payload.kind` is `"launch"` for the session's first generation, `"reload"` after `/reload` or an auto-reload, and `"cwd"` after a cwd change. If the config fails at launch, smelt runs only the bundled runtime, so the config's handlers never see the launch `ready` this session, even after a reload with the fix.
+
+`unload` fires once when the generation ends. On `/reload` or a cwd change (`payload.kind` is `"reload"` or `"cwd"`) it fires after the replacement loaded without error, just before it takes over; a replacement that fails to load leaves this generation running and `unload` unfired. At exit (`payload.kind` is `"exit"`) it fires after the TUI tears down, on graceful exit paths including handled interrupt and termination signals. `payload.reason` is then `"quit"` when the user quit, `"restart"` when `smelt.restart()` continues the session in a new process, and `"terminated"` when a signal or a lost terminal ended smelt; stdout is cooked so `print` lands in the terminal scrollback, and `smelt.session` still reads the session, e.g. `smelt.session.resume_argv()`. Use `unload` to release what smelt cannot dispose itself, such as processes or files a plugin started. Commands, keymaps, hooks, timers, tasks, subscriptions and Lua-owned windows end with the generation on their own. Window and layout changes an `unload` handler makes do not carry into the replacement, while toasts it raises do. Tasks and timers it starts never run. `smelt.state.persistent` writes it makes are saved, and the replacement reads them from its `ready` handlers on; plain `smelt.state` writes do not reach the next generation.
 
 ## `smelt.events.emit`
 
@@ -19,7 +25,9 @@ fun(event: smelt.events.Name, payload: any): nil
 
 Types: [`smelt.events.Name`](types.md#smelteventsname)
 
-Publish `payload` for the event named `event`. Custom events are declared automatically on first emit.
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Publish `payload` for the custom event named `event`. Custom events are declared automatically on first emit. Only smelt publishes built-in events such as `turn_start` or `tool_end`, so passing a built-in event name raises an error.
 
 ## `smelt.events.new`
 

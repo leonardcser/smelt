@@ -61,7 +61,9 @@ end)
 Define your own with `smelt.signal.new("my_plugin:state", initial)` and
 `smelt.signal.set(...)` for durable values, or `smelt.events.emit("my_plugin:event",
 payload)` for one-off occurrences. `set` and `subscribe` raise an error for a
-signal that was never declared, so a typo is not silently ignored.
+signal that was never declared, so a typo is not silently ignored. On reload, a
+signal your Lua declares starts again from its declared initial value. Keep a
+value that must carry over in [`smelt.state`](index.md#plugin-state).
 
 ## Keymaps
 

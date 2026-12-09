@@ -339,6 +339,7 @@ impl<'a> LuaMod<'a> {
             sig: ty.to_string(),
             tier: self.tier,
             classification: self.classification,
+            live_only: false,
         });
         Ok(())
     }

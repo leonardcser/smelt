@@ -7,8 +7,8 @@ use smelt_core::style::Color;
 use smelt_core::style::Style;
 use tui::smelt_edit::layout::Rect;
 use tui::smelt_edit::{
-    BufId, Buffer, Event, EventCtx, LayoutTree, RowIndex, SnapshotFrame, SplitConfig, Theme, Ui,
-    VimMode, WinId, WindowViewport,
+    BufId, Buffer, Event, EventCtx, LayoutTree, RowIndex, SnapshotFrame, Theme, Ui, VimMode, WinId,
+    WindowConfig, WindowViewport,
 };
 
 pub struct StoryCtx {
@@ -25,13 +25,15 @@ impl StoryCtx {
         ui.set_terminal_size(80, 24);
         // Register a `Visual` style so `Window::selection_ranges` paints the
         // visual selection with a recognisable bg in snapshots.
-        ui.theme_mut().set(
+        let mut theme = ui.theme().as_ref().clone();
+        theme.set(
             "Visual",
             Style {
                 bg: Some(Color::DarkGrey),
                 ..Style::default()
             },
         );
+        ui.set_theme(theme);
         Self {
             ui,
             vim_mode: VimMode::Normal,
@@ -67,7 +69,7 @@ impl StoryCtx {
         self.ui.buf_mut(id).expect("buffer exists")
     }
 
-    pub fn open_split(&mut self, buf: BufId, config: SplitConfig) -> WinId {
+    pub fn open_split(&mut self, buf: BufId, config: WindowConfig) -> WinId {
         self.ui.win_open_split(buf, config).expect("buf exists")
     }
 
@@ -75,8 +77,10 @@ impl StoryCtx {
         self.ui.set_layout(tree);
     }
 
-    pub fn theme_mut(&mut self) -> &mut Theme {
-        self.ui.theme_mut()
+    pub fn update_theme(&mut self, change: impl FnOnce(&mut Theme)) {
+        let mut theme = self.ui.theme().as_ref().clone();
+        change(&mut theme);
+        self.ui.set_theme(theme);
     }
 
     pub fn frame(&mut self) -> SnapshotFrame {
@@ -109,7 +113,7 @@ impl StoryCtx {
         );
         let (win, buf) = self.ui.win_and_buf_mut(focus, buf_id);
         if let (Some(win), Some(buf)) = (win, buf) {
-            win.set_vim_enabled(true);
+            win.configure(|c| c.vim_enabled = true);
             // Restore without clobbering any pending vim sub-sequence
             // (e.g. mid-`dd`, `df<x>`). `set_vim_mode` resets pending state, which would
             // turn every `press_vim` call into a sequence break.

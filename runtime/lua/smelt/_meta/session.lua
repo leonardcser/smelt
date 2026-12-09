@@ -13,17 +13,19 @@ local session = {}
 session.artifact_dir = nil
 
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
---- Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.work.guard()` is provided, the checkpoint is installed only if that lifecycle is still current; late callbacks after cancel or turn replacement return `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
----@see smelt.work.guard
+--- Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@see smelt.session.model_messages
 ---@type fun(spec: table): boolean?
 session.checkpoint = nil
 
 --- Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, or `plugins`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): any
 session.context_breakdown = nil
 
 --- Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(name: string, text: string?, opts: table?): nil
 session.context_note = nil
 
@@ -42,6 +44,7 @@ session.context_tokens = nil
 session.conversation = nil
 
 --- Delete the persisted session with `id`. Refuses to delete the currently active session.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(id: string): nil
 session.delete = nil
 
@@ -60,6 +63,7 @@ session.delete = nil
 session.enter_worktree = nil
 
 --- Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 session.fork = nil
 
@@ -88,6 +92,7 @@ session.info = nil
 session.list = nil
 
 --- Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(id: string): nil
 session.load = nil
 
@@ -102,6 +107,7 @@ session.model_messages = nil
 session.render_preview_into = nil
 
 --- Cancel any in-flight agent and clear the session to a blank slate. Logs an `agent_stop` event with reason `user_cancel_and_clear`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 session.reset = nil
 
@@ -112,10 +118,12 @@ session.resume_argv = nil
 
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 session.retry_persistence = nil
 
 --- Rewind the session to a prior user turn. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `history_idx = nil` rewinds to before the first turn; `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(history_idx: integer?, opts: table?): nil
 session.rewind_to = nil
 
@@ -129,11 +137,13 @@ session.rewind_to = nil
 session.search = nil
 
 --- Enable or disable accelerated inference for the current session.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(enabled: boolean): nil
 session.set_fast_mode = nil
 
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Set the session title and slug for a specific history length. Intended for title/session metadata plugins that compute metadata for an already-submitted turn.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(title: string, slug: string, history_len: integer): nil
 session.set_title_for_history = nil
 
@@ -142,6 +152,7 @@ session.set_title_for_history = nil
 session.status = nil
 
 --- Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The returned `pending` field is true inside the Lua callback. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd, pending }`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(path: string): table
 session.switch_cwd = nil
 

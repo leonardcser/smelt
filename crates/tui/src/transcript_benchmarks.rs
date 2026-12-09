@@ -197,7 +197,7 @@ fn transcript_navigation_bench_app() -> TestApp {
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
     app
 }
@@ -850,7 +850,7 @@ fn install_sparse_resume_bench_transcript(app: &mut TestApp) {
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
     app.render_silent();
 }
@@ -1300,7 +1300,7 @@ fn run_resumed_user_jump_bench_sample(target_bytes: usize, jumps: usize) {
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
     app.type_char('G');
     app.render_silent();
@@ -1393,7 +1393,7 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
     let rows = transcript_total_rows(&app);
 
@@ -1407,16 +1407,16 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
         });
     let theme_color_ms =
         measure_transcript_view_operation(&mut app, "theme_color", report_perf, |app| {
-            app.tui.mutate_theme(|theme| {
-                theme.set(
-                    "SmeltAccent",
-                    smelt_core::style::Style::new().fg(smelt_core::style::Color::Rgb {
-                        r: 190,
-                        g: 120,
-                        b: 255,
-                    }),
-                );
-            });
+            let mut theme = app.tui.appearance.generation().clone();
+            theme.set(
+                "SmeltAccent",
+                smelt_core::style::Style::new().fg(smelt_core::style::Color::Rgb {
+                    r: 190,
+                    g: 120,
+                    b: 255,
+                }),
+            );
+            app.tui.set_generation_theme(theme);
         });
     app.tui.handle_resize(100, 32);
     app.render_silent();
@@ -2155,7 +2155,7 @@ fn run_tall_write_sample(line_count: usize) -> TallWriteSample {
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
     assert!(app.run_lua("smelt.transcript.fold_all('close')"));
     app.type_char('G');
@@ -3340,7 +3340,7 @@ fn stream_benchmark_app(
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
     (app, resumed_bytes)
 }
@@ -5795,7 +5795,9 @@ fn transcript_active_memory_benchmark_suite() {
 
     app.tui.app_focus = AppFocus::Content;
     app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-    app.tui.transcript_win_mut().set_vim_enabled(true);
+    app.tui
+        .transcript_win_mut()
+        .configure(|c| c.vim_enabled = true);
     app.tui.transcript_win_mut().set_vim_mode(VimMode::Normal);
     let render_started_at = std::time::Instant::now();
     app.render_silent();
@@ -6139,7 +6141,7 @@ fn scaling_measure(
 fn scaling_focus_transcript(app: &mut TestApp) {
     app.focus_transcript();
     let win = app.tui.transcript_win_mut();
-    win.set_vim_enabled(true);
+    win.configure(|c| c.vim_enabled = true);
     win.set_vim_mode(VimMode::Normal);
 }
 

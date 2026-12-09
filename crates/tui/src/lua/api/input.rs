@@ -181,9 +181,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             let mut opts = smelt_core::lua::options::LuaOptions::new(opts.map_or_else(|| lua.create_table(), Ok)?, "input");
             let text = opts.string("text")?.unwrap_or_default();
             let buf_name = opts.string("buf_name")?;
-            let mut window_opts = super::win::parse_window_opts(lua, &mut opts)?.for_input();
+            let window_opts = super::win::parse_window_opts(lua, &mut opts)?.for_input();
             opts.finish()?;
-            window_opts.name = window_opts.name.or_else(|| crate::lua::auto_name_for_scope(lua, "input"));
             let buf_opts = lua.create_table()?;
             if let Some(name) = window_opts.name.as_ref().map(|name| format!("{name}.buf")).or(buf_name) {
                 buf_opts.set("name", name)?;

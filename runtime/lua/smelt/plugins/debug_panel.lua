@@ -2,14 +2,14 @@
 -- context tokens, cache info, and other small debug details.
 -- Non-modal, focusable, read-only; F3 toggles it, q, Esc, or Ctrl-C closes.
 --
--- Hot-reload contract: every resource opens with `opts.name`, so on
--- `/reload` the runtime hands back the existing overlay/win/buf and
--- re-applies the mutable subset of opts. The `smelt.state` table
--- preserves open state across reload so we re-arm the timer.
+-- Reload: `smelt.state` carries whether the panel is open, and the new
+-- generation reopens it. Its named overlay, window and buffer keep their
+-- view; the timer ends with the old generation and starts again.
 
 local M = {}
 
 local state = smelt.state.get("debug_panel")
+local buf, win, overlay, timer
 local NS_HL = smelt.ns("smelt.debug_panel")
 
 local PANEL_W = 52
@@ -237,7 +237,6 @@ local function paint()
 	if not state.open then
 		return
 	end
-	local buf, win = state.buf, state.win
 	if not buf or not win then
 		return
 	end
@@ -253,15 +252,15 @@ end
 
 local function close()
 	state.open = false
-	if state.timer then
-		state.timer:remove()
-		state.timer = nil
+	if timer then
+		timer:remove()
+		timer = nil
 	end
-	if state.overlay then
-		state.overlay:close()
-		state.overlay = nil
+	if overlay then
+		overlay:close()
+		overlay = nil
 	end
-	state.win = nil
+	win = nil
 end
 
 smelt.keymap.scope("debug_panel", {
@@ -275,15 +274,15 @@ smelt.keymap.scope("debug_panel", {
 })
 
 local function attach()
-	state.buf = smelt.buf.new({ name = "debug_panel.buf", readonly = true })
-	state.win = smelt.win.new(state.buf, {
+	buf = smelt.buf.new({ name = "debug_panel.buf", readonly = true })
+	win = smelt.win.new(buf, {
 		name = "debug_panel.win",
 		surface = "readonly_text",
 		hide_cursor = true,
 		vim_enabled = smelt.settings.vim and true or false,
 	})
-	state.win:scope("debug_panel", { close = close })
-	state.overlay = smelt.overlay.new({
+	win:scope("debug_panel", { close = close })
+	overlay = smelt.overlay.new({
 		name = "debug_panel",
 		title = panel_title(),
 		anchor = "screen_at",
@@ -295,13 +294,10 @@ local function attach()
 		blocks_agent = false,
 		draggable = true,
 		resizable = true,
-		layout = smelt.ui.layout.leaf(state.win, { measure = { PANEL_W, PANEL_H } }),
+		layout = smelt.ui.layout.leaf(win, { measure = { PANEL_W, PANEL_H } }),
 	})
-	state.win:focus()
-	if state.timer then
-		state.timer:remove()
-	end
-	state.timer = smelt.timer.every(500, paint)
+	win:focus()
+	timer = smelt.timer.every(500, paint)
 	paint()
 end
 

@@ -524,13 +524,13 @@ end)
 -- session_started covers /reset, /fork, /resume; input_submit covers
 -- shell escapes (`!cmd`) and any input the user submits; turn_start
 -- covers programmatic agent dispatches (CLI startup message, replay);
--- history covers rewind / compaction / load. on_ready ensures the host
+-- history covers rewind / compaction / load. ready ensures the host
 -- pointer is live before the first paint.
 smelt.events.on("session_started", refresh)
 smelt.events.on("input_submit", teardown)
 smelt.events.on("turn_start", teardown)
 smelt.events.on("history", refresh)
-smelt.lifecycle.on_ready(function(ctx)
+smelt.events.on("ready", function(ctx)
 	-- The decoration is transcript-owned, so any transcript resize can make it fit
 	-- or stop fitting without needing screen-position bookkeeping.
 	local t = smelt.transcript.win
@@ -538,15 +538,15 @@ smelt.lifecycle.on_ready(function(ctx)
 		t:on("resized", function() refresh(true) end)
 	end
 	refresh()
-	if ctx and ctx.kind == "launch" and state.decoration then
+	if ctx.kind == "launch" and state.decoration then
 		start_ignite()
 	end
 end)
 
-smelt.lifecycle.on_shutdown(function(ctx)
+smelt.events.on("unload", function(ctx)
 	local resume = smelt.session.resume_argv()
 	-- A restart resumes the session right away.
-	if not resume or ctx.reason == "restart" then
+	if ctx.kind ~= "exit" or not resume or ctx.reason == "restart" then
 		return
 	end
 	local rows = banner.LOGO_MARK_PIXELS

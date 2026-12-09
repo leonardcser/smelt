@@ -26,13 +26,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "set_resize_handle",
-        "Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer.",
+        "Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer, and lasts for the Lua generation that set it.",
         &["win", "enabled"],
         |_, (win, enabled): (super::win::LuaWin, Option<bool>)| -> LuaResult<()> {
             crate::lua::try_with_ui_host(|host| host.with_ui(|ui| {
-                if let Some(window) = ui.win_mut(win.id) {
-                    window.prompt_resize_handle = enabled.unwrap_or(true);
-                }
+                ui.configure_win_for_lua(win.id, |config| {
+                    config.prompt_resize_handle = enabled.unwrap_or(true);
+                })
             }));
             Ok(())
         },

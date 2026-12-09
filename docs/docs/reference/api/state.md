@@ -9,7 +9,7 @@ description: "Per-plugin state. Lua API reference for smelt.state in smelt, the 
 
 **Availability:** Everywhere, including headless mode.
 
-Per-plugin state. `smelt.state.get(name)` returns an ephemeral table that survives `/reload` only; `smelt.state.persistent(name)` returns a JSON-backed wrapper that survives restarts too.
+Per-plugin state. `smelt.state.get(name)` returns a table of plain data that survives `/reload` but not restart; `smelt.state.persistent(name)` returns a JSON-backed wrapper that survives restarts too.
 
 ## `smelt.state.get`
 
@@ -17,10 +17,12 @@ Per-plugin state. `smelt.state.get(name)` returns an ephemeral table that surviv
 fun(name?: string): table
 ```
 
-Return an ephemeral state table. With an explicit name, returns the
-table for that name. With no arg, returns the current plugin's scoped
-table keyed by the current scope name. Raises if called with no arg
-outside a module body (no scope active).
+Return the state table for `name`, which survives `/reload` but not
+restart. With no arg, returns the current plugin's table, named by
+`smelt.plugin`; raises outside such a module body. Keep plain data in it:
+nil, booleans, numbers, strings, and tables of them, each table stored in
+one place. Functions, userdata, tables with metatables and tables stored
+twice stay behind on reload, and the reload warns with their key paths.
 
 ## `smelt.state.persistent`
 

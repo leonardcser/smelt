@@ -93,7 +93,8 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/tools.lua"),
     BootstrapChunk::host("bootstrap/provider.lua"),
     BootstrapChunk::host("bootstrap/reg.lua"),
-    BootstrapChunk::host("bootstrap/lifecycle.lua"),
+    BootstrapChunk::host("bootstrap/guard.lua"),
+    BootstrapChunk::host("bootstrap/cli.lua"),
     BootstrapChunk::host("bootstrap/async.lua"),
     BootstrapChunk::host("bootstrap/watch.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
@@ -240,15 +241,6 @@ pub fn args_summary(args: &HashMap<String, serde_json::Value>) -> protocol::Styl
 }
 
 #[derive(Clone)]
-struct LuaLaunchInputs {
-    disabled_modules: std::collections::HashSet<String>,
-    cli_flag_specs: Vec<crate::lua::FlagSpec>,
-    cli_flag_values: HashMap<String, crate::lua::FlagValue>,
-    cli_command_specs: Vec<crate::lua::CommandSpec>,
-    cli_command: Option<crate::lua::CommandArgs>,
-}
-
-#[derive(Clone)]
 struct LuaLoadPaths {
     home: PathBuf,
     config_dir: PathBuf,
@@ -361,6 +353,24 @@ pub struct LuaLoadFailureLocation {
     pub path: Option<PathBuf>,
 }
 
+/// What a generation loads beyond the bundled runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadSource {
+    /// User and project config, including their early files.
+    Config,
+    /// Only the bundled runtime: what a session falls back to when its
+    /// config fails to load at launch.
+    Bundled,
+}
+
+/// Inputs for [`LuaRuntime::load_generation`].
+pub struct GenerationLoad<'a> {
+    pub cwd: Option<&'a std::path::Path>,
+    /// The replaced generation's `smelt.state`, or why it could not be read.
+    pub state: Option<Result<&'a super::carried_state::CarriedState, &'a str>>,
+    pub source: LoadSource,
+}
+
 /// Headless-safe Lua runtime.
 pub struct LuaRuntime {
     pub lua: Lua,
@@ -370,7 +380,6 @@ pub struct LuaRuntime {
     bootstrap_mode: BootstrapMode,
     load_paths: Arc<LuaLoadPaths>,
     module_roots: Arc<[PathBuf]>,
-    launch_inputs: Option<Arc<LuaLaunchInputs>>,
     load_warnings: Vec<String>,
     loaded_files: Arc<Mutex<Vec<PathBuf>>>,
 }
@@ -384,40 +393,11 @@ pub struct LuaExecution {
     runtime: LuaRuntime,
 }
 
-/// Launch-only owner that finishes loading the generation-zero VM while the
-/// frontend retains access to the same VM and synchronized registries.
-///
-/// Load diagnostics, warnings, and other mutable bookkeeping belong only to
-/// this owner and are not reentrantly observable through the frontend runtime.
-/// The owner is consumed back into the frontend before that bookkeeping is
-/// read. Generation zero performs live startup effects and is never a candidate.
-pub struct LuaLaunch {
-    runtime: LuaRuntime,
-}
-
 impl std::ops::Deref for LuaExecution {
     type Target = LuaRuntime;
 
     fn deref(&self) -> &Self::Target {
         &self.runtime
-    }
-}
-
-impl LuaLaunch {
-    pub fn load_full_bootstrap(&mut self) {
-        self.runtime.load_full_bootstrap();
-    }
-
-    pub fn load_user_layers(&mut self) {
-        self.runtime.load_user_layers();
-    }
-
-    pub fn load_project_config(&mut self, cwd: &std::path::Path) -> crate::trust::TrustState {
-        self.runtime.load_project_config(cwd)
-    }
-
-    pub fn finish(self) -> LuaRuntime {
-        self.runtime
     }
 }
 
@@ -450,9 +430,9 @@ impl LuaRuntime {
         project_cwd: Option<PathBuf>,
     ) -> Self {
         #[allow(clippy::arc_with_non_send_sync)]
-        let shared = Arc::new(LuaShared::with_host_services(
-            crate::lua::LuaHostServices::for_frontend(frontend),
-        ));
+        let shared = Arc::new(LuaShared::new(&crate::lua::LuaSession::for_frontend(
+            frontend,
+        )));
         Self::with_shared_for_runtime(shared, env, config_dir, runtime_override, project_cwd)
     }
 
@@ -484,6 +464,7 @@ impl LuaRuntime {
         shared.set_project_cwd(load_paths.project_cwd.as_deref());
         let lua = Lua::new();
         lua.set_app_data(shared.lua_handle_ledger());
+        lua.set_app_data(crate::lua::doc::Live(shared.live_flag()));
         let load_error = Self::register_api(
             &lua,
             &shared,
@@ -504,7 +485,6 @@ impl LuaRuntime {
             bootstrap_mode: BootstrapMode::Host,
             module_roots: load_paths.module_search_roots().into(),
             load_paths: Arc::new(load_paths),
-            launch_inputs: None,
             load_warnings: Vec::new(),
             loaded_files: Arc::new(Mutex::new(Vec::new())),
         };
@@ -523,19 +503,25 @@ impl LuaRuntime {
                 );
             }
         }
-        runtime.snapshot_native_modules();
         runtime
     }
 
-    pub fn fresh_with_shared(
+    /// A fresh VM for the next generation of this session: `shared` holds its
+    /// registries, while load paths and the configured `init.lua` carry over.
+    pub fn next_generation(
         &self,
         shared: Arc<LuaShared>,
         target_cwd: Option<&std::path::Path>,
     ) -> Self {
-        Self::with_shared_and_paths(shared, self.load_paths.for_target_cwd(target_cwd))
+        let mut next =
+            Self::with_shared_and_paths(shared, self.load_paths.for_target_cwd(target_cwd));
+        next.bootstrap_mode = self.bootstrap_mode;
+        next
     }
 
-    fn clone_for_execution(&self) -> Self {
+    /// Another owner of this VM and its registries, with a copy of the load
+    /// bookkeeping.
+    fn share(&self) -> Self {
         Self {
             lua: self.lua.clone(),
             load_error: self.load_error.clone(),
@@ -544,7 +530,6 @@ impl LuaRuntime {
             bootstrap_mode: self.bootstrap_mode,
             load_paths: Arc::clone(&self.load_paths),
             module_roots: Arc::clone(&self.module_roots),
-            launch_inputs: self.launch_inputs.clone(),
             load_warnings: self.load_warnings.clone(),
             loaded_files: Arc::clone(&self.loaded_files),
         }
@@ -570,18 +555,7 @@ impl LuaRuntime {
     /// Clone the VM-facing portion needed for synchronous callback execution.
     pub fn execution(&self) -> LuaExecution {
         LuaExecution {
-            runtime: self.clone_for_execution(),
-        }
-    }
-
-    /// Transfer generation-zero loading to a launch owner.
-    ///
-    /// The owner shares the existing VM and registries. It must be consumed
-    /// with [`LuaLaunch::finish`] and installed back into the frontend before
-    /// normal callback execution begins.
-    pub fn continue_launch(&self) -> LuaLaunch {
-        LuaLaunch {
-            runtime: self.clone_for_execution(),
+            runtime: self.share(),
         }
     }
 
@@ -618,78 +592,11 @@ impl LuaRuntime {
         self.load_bootstrap();
     }
 
-    fn current_launch_inputs(&self) -> LuaLaunchInputs {
-        LuaLaunchInputs {
-            disabled_modules: self
-                .shared
-                .disabled_modules
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-            cli_flag_specs: self
-                .shared
-                .cli_flag_specs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-            cli_flag_values: self
-                .shared
-                .cli_flag_values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-            cli_command_specs: self
-                .shared
-                .cli_command_specs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-            cli_command: self
-                .shared
-                .cli_command
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-        }
-    }
-
-    pub fn freeze_launch_inputs(&mut self) {
-        self.launch_inputs = Some(Arc::new(self.current_launch_inputs()));
-    }
-
-    /// Copy immutable launch inputs into a fresh candidate generation.
-    pub fn inherit_launch_inputs(&mut self, committed: &Self) {
-        self.bootstrap_mode = committed.bootstrap_mode;
-        let launch = committed
-            .launch_inputs
-            .clone()
-            .unwrap_or_else(|| Arc::new(committed.current_launch_inputs()));
-        *self
-            .shared
-            .disabled_modules
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = launch.disabled_modules.clone();
-        *self
-            .shared
-            .cli_flag_specs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = launch.cli_flag_specs.clone();
-        *self
-            .shared
-            .cli_flag_values
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = launch.cli_flag_values.clone();
-        *self
-            .shared
-            .cli_command_specs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = launch.cli_command_specs.clone();
-        *self
-            .shared
-            .cli_command
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = launch.cli_command.clone();
-        self.launch_inputs = Some(launch);
+    /// Freeze this VM's early-phase declarations, with the argv values parsed
+    /// against them, as the session's launch inputs. Every generation of the
+    /// session installs them after its own early files ran.
+    pub fn freeze_launch_inputs(&self) {
+        self.shared.freeze_launch_inputs();
     }
 
     pub fn take_load_warnings(&mut self) -> Vec<String> {
@@ -938,47 +845,6 @@ impl LuaRuntime {
         self.shared.phase()
     }
 
-    /// Stash the stdlib keys in `package.loaded` so `/reload` knows what
-    /// not to wipe. Called once from the constructor.
-    fn snapshot_native_modules(&self) {
-        let names: std::collections::HashSet<String> = (|| -> LuaResult<_> {
-            let package: mlua::Table = self.lua.globals().get("package")?;
-            let loaded: mlua::Table = package.get("loaded")?;
-            let mut out = std::collections::HashSet::new();
-            for (k, _) in loaded.pairs::<String, mlua::Value>().flatten() {
-                out.insert(k);
-            }
-            Ok(out)
-        })()
-        .unwrap_or_default();
-        if let Ok(mut set) = self.shared.native_module_names.lock() {
-            *set = names;
-        }
-    }
-
-    /// Nil out every `package.loaded` entry outside the stdlib snapshot
-    /// so the next `require()` re-runs the module body.
-    fn wipe_loaded_modules(&self) {
-        let snapshot = match self.shared.native_module_names.lock() {
-            Ok(s) => s.clone(),
-            Err(_) => return,
-        };
-        let _ = (|| -> LuaResult<()> {
-            let package: mlua::Table = self.lua.globals().get("package")?;
-            let loaded: mlua::Table = package.get("loaded")?;
-            let mut to_drop = Vec::new();
-            for (k, _) in loaded.pairs::<String, mlua::Value>().flatten() {
-                if !snapshot.contains(&k) {
-                    to_drop.push(k);
-                }
-            }
-            for k in to_drop {
-                loaded.set(k, mlua::Value::Nil)?;
-            }
-            Ok(())
-        })();
-    }
-
     /// Move phase from `Early` to `Init`, then `require` every autoload
     /// module (modulo `smelt.builtins.disable{}` opt-outs from
     /// `early.lua`). First failure short-circuits onto `load_error`.
@@ -1055,205 +921,82 @@ impl LuaRuntime {
         result.err().map(|e| e.to_string())
     }
 
-    /// Clear every Lua-owned registry, wipe non-stdlib `package.loaded`,
-    /// re-run bootstrap (idempotent), then re-run autoload → user init →
-    /// global plugins → project config. After loading, sweep stale
-    /// `smelt.state` slots no plugin touched this cycle. `early.lua` is
-    /// skipped (CLI flags and `builtins.disable` are startup-only).
-    /// Returns any load error.
-    pub fn reload(&mut self, cwd: Option<&std::path::Path>) -> Option<String> {
-        self.reload_inner(cwd, None, false)
-    }
-
-    /// Load a fresh generation while carrying JSON-compatible `smelt.state`
-    /// values from the committed runtime. Lua functions, userdata, and handles
-    /// remain generation-owned and are intentionally not transferred.
-    pub fn reload_with_state(
-        &mut self,
-        cwd: Option<&std::path::Path>,
-        state: Option<&serde_json::Value>,
-    ) -> Option<String> {
-        self.reload_inner(cwd, state, true)
-    }
-
-    fn reload_inner(
-        &mut self,
-        cwd: Option<&std::path::Path>,
-        state: Option<&serde_json::Value>,
-        candidate: bool,
-    ) -> Option<String> {
-        self.load_error = None;
-        self.load_failure_location = None;
-        self.load_warnings.clear();
-        self.loaded_files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
-        let launch = candidate.then(|| {
-            self.launch_inputs
-                .clone()
-                .unwrap_or_else(|| Arc::new(self.current_launch_inputs()))
-        });
-        self.clear_for_reload();
-        if candidate {
-            self.shared
-                .disabled_modules
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clear();
-            self.shared
-                .cli_flag_specs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clear();
-            self.shared
-                .cli_command_specs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clear();
+    /// Load this VM as a candidate generation. It is not live until
+    /// [`Self::activate`]: external effects stay staged and live-only APIs
+    /// are refused. The load runs bootstrap, the early files (whose
+    /// declarations then give way to the session's launch inputs), autoload,
+    /// and with [`LoadSource::Config`] the user and project config. `state`
+    /// seeds `smelt.state` from the generation being replaced. Returns the
+    /// first load error.
+    pub fn load_generation(&mut self, load: GenerationLoad<'_>) -> Option<String> {
+        self.shared.set_live(false);
+        if let Err(error) = self.install_candidate_stdlib_guards() {
+            self.set_load_error(
+                "candidate_guards",
+                None,
+                format!("candidate standard-library guards: {error}"),
+            );
         }
-        if candidate {
-            crate::lua::doc::begin_candidate_load(&self.lua);
-            if let Err(error) = self.install_candidate_stdlib_guards() {
-                self.set_load_error(
-                    "candidate_guards",
-                    None,
-                    format!("candidate standard-library guards: {error}"),
-                );
-                return self.load_error.clone();
-            }
+        if let (None, Some(Err(error))) = (&self.load_error, load.state) {
+            self.load_warnings
+                .push(format!("smelt.state did not carry across reload: {error}"));
         }
-        if let Some(state) = state {
-            if let Err(error) = self.install_state_snapshot(state) {
+        if let (None, Some(Ok(state))) = (&self.load_error, load.state) {
+            if let Err(error) = self.install_state(state) {
                 self.set_load_error(
                     "state_restore",
                     None,
                     format!("restore smelt.state: {error}"),
                 );
-                return self.load_error.clone();
+            }
+            if !state.problems().is_empty() {
+                self.load_warnings.push(format!(
+                    "smelt.state kept only plain data across reload: {}",
+                    state.problems().join("; ")
+                ));
             }
         }
         self.load_bootstrap();
+        self.load_bundled_early();
+        if load.source == LoadSource::Config {
+            self.load_early_init();
+            if let Some(cwd) = load.cwd {
+                self.load_project_early_init(cwd);
+            }
+        }
         if self.load_error.is_some() {
             return self.load_error.clone();
         }
-        if candidate {
-            self.load_bundled_early();
-            self.load_early_init();
-            if let Some(cwd) = cwd {
-                self.load_project_early_init(cwd);
-            }
-            if self.load_error.is_some() {
-                return self.load_error.clone();
-            }
-
-            let candidate_disabled = self
-                .shared
-                .disabled_modules
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
-            let candidate_specs = self
-                .shared
-                .cli_flag_specs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
-            let candidate_commands = std::mem::take(
-                &mut *self
-                    .shared
-                    .cli_command_specs
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()),
+        if self.shared.install_launch_inputs() && load.source == LoadSource::Config {
+            self.load_warnings.push(
+                "early.lua launch declarations changed; restart smelt to apply CLI flag, subcommand or builtin module changes"
+                    .to_string(),
             );
-            let launch = launch.as_ref().expect("candidate launch inputs");
-            if candidate_disabled != launch.disabled_modules
-                || candidate_specs != launch.cli_flag_specs
-                || candidate_commands != launch.cli_command_specs
-            {
-                self.load_warnings.push(
-                    "early.lua launch declarations changed; restart smelt to apply CLI flag, subcommand or builtin module changes"
-                        .to_string(),
-                );
+        }
+        match load.source {
+            LoadSource::Config => {
+                self.load_user_layers();
+                if let Some(cwd) = load.cwd {
+                    let _ = self.load_project_config(cwd);
+                }
             }
-            *self
-                .shared
-                .cli_command_specs
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = launch.cli_command_specs.clone();
-            *self
-                .shared
-                .disabled_modules
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = launch.disabled_modules.clone();
-            let candidate_names: std::collections::HashSet<&str> = candidate_specs
-                .iter()
-                .map(|spec| spec.name.as_str())
-                .collect();
-            let mut values = launch.cli_flag_values.clone();
-            values.retain(|name, _| candidate_names.contains(name.as_str()));
-            *self
-                .shared
-                .cli_flag_values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = values;
-        }
-        self.load_user_layers();
-        if let Some(cwd) = cwd {
-            let _ = self.load_project_config(cwd);
-        }
-        if let Ok(sweep) =
-            crate::lua::module::internal_api_function(&self.lua, "smelt", "__sweep_state")
-        {
-            let _ = sweep.call::<()>(());
+            LoadSource::Bundled => self.load_autoload_from(AUTOLOAD_DIRS, false),
         }
         self.load_error.clone()
     }
 
-    pub fn state_snapshot(&self) -> serde_json::Value {
-        let state = crate::lua::module::internal_api_root(&self.lua)
-            .and_then(|internal| internal.raw_get::<mlua::Value>("__state"));
-        let value = state.and_then(|state| {
-            self.lua
-                .load(
-                    r#"
-                    return function(value)
-                        local seen = {}
-                        local function snapshot(item)
-                            local kind = type(item)
-                            if kind == "nil" or kind == "boolean" or kind == "number" or kind == "string" then
-                                return item
-                            end
-                            if kind ~= "table" or seen[item] then
-                                return nil
-                            end
-                            seen[item] = true
-                            local copy = {}
-                            for key, child in pairs(item) do
-                                local key_kind = type(key)
-                                if key_kind == "string" or key_kind == "number" then
-                                    local copied = snapshot(child)
-                                    if copied ~= nil then copy[key] = copied end
-                                end
-                            end
-                            seen[item] = nil
-                            return copy
-                        end
-                        return snapshot(value) or {}
-                    end
-                    "#,
-                )
-                .eval::<mlua::Function>()?
-                .call::<mlua::Value>(state)
-        });
-        value
-            .ok()
-            .and_then(|value| crate::lua::lua_to_serde(&self.lua, &value))
-            .unwrap_or_else(|| serde_json::Value::Object(Default::default()))
+    /// Copy this generation's `smelt.state` for the generation replacing it.
+    pub fn carried_state(&self) -> mlua::Result<super::carried_state::CarriedState> {
+        let state = crate::lua::module::internal_api_root(&self.lua)?
+            .raw_get::<Option<mlua::Table>>("__state")?;
+        match state {
+            Some(state) => super::carried_state::CarriedState::capture(&state),
+            None => Ok(Default::default()),
+        }
     }
 
-    fn install_state_snapshot(&self, state: &serde_json::Value) -> LuaResult<()> {
-        let value = crate::lua::value::from_json(&self.lua, state)?;
+    fn install_state(&self, state: &super::carried_state::CarriedState) -> LuaResult<()> {
+        let value = state.install(&self.lua)?;
         crate::lua::module::internal_api_root(&self.lua)?.raw_set("__state", value)
     }
 
@@ -1279,7 +1022,7 @@ impl LuaRuntime {
         }
         let is_loading = self
             .lua
-            .create_function(|lua, ()| Ok(crate::lua::doc::candidate_is_loading(lua)))?;
+            .create_function(|lua, ()| Ok(!crate::lua::doc::is_live(lua)))?;
         let install = self
             .lua
             .load(
@@ -1374,52 +1117,38 @@ impl LuaRuntime {
         Ok(())
     }
 
-    pub fn commit_candidate(&self) -> LuaResult<()> {
-        self.shared
-            .activate_generation_resources()
-            .map_err(LuaError::external)?;
-        crate::lua::doc::commit_candidate_load(&self.lua)?;
+    /// Start the filesystem watchers a loaded candidate declared. The last
+    /// step that can fail before it takes over.
+    pub fn start_watchers(&self) -> Result<(), String> {
+        self.shared.start_watchers()
+    }
+
+    /// Make a loaded candidate the live generation: apply its staged
+    /// environment writes and lift the candidate gate.
+    pub fn activate(&self) {
+        self.shared.go_live();
         self.mark_running();
-        Ok(())
     }
 
-    /// Retire a committed runtime after its replacement has loaded and
-    /// validated. External holders of the shared registries observe an empty
-    /// retired generation instead of dangling Lua handles.
-    pub fn retire(&mut self) {
-        if let Ok(mut tasks) = self.shared.tasks.lock() {
-            tasks.cancel_and_clear();
-        }
-        if let Ok(mut queue) = self.shared.task_inbox.lock() {
-            queue.clear();
-        }
-        if let Ok(mut queue) = self.shared.json_inbox.lock() {
-            queue.clear();
-        }
-        self.shared.clear_for_reload();
+    /// Read every `smelt.state.persistent` entry this generation has not
+    /// written again: the generation it replaces saved after this one loaded.
+    pub fn reload_persistent_state(&self) -> Option<String> {
+        let result: LuaResult<()> = (|| {
+            let reload = crate::lua::module::internal_api_function(
+                &self.lua,
+                "smelt",
+                "__reload_persistent_state",
+            )?;
+            reload.call(())
+        })();
+        result.err().map(|e| e.to_string())
     }
 
-    /// **Single ledger** of every Lua-side surface wiped at the top of a
-    /// `/reload` cycle. Add new `LuaShared` registries here - `reload()`
-    /// is the only caller, and the matching reload-survival test asserts
-    /// every clearable surface is empty after calling this.
-    ///
-    /// Order matters: cancel in-flight tasks *before* clearing handles so
-    /// no parked coroutine resumes with stale registry keys; drain inboxes
-    /// before re-running modules so the new cycle starts with an empty
-    /// resume queue.
-    fn clear_for_reload(&mut self) {
-        if let Ok(mut tasks) = self.shared.tasks.lock() {
-            tasks.cancel_and_clear();
-        }
-        if let Ok(mut q) = self.shared.task_inbox.lock() {
-            q.clear();
-        }
-        if let Ok(mut q) = self.shared.json_inbox.lock() {
-            q.clear();
-        }
-        self.shared.clear_for_reload();
-        self.wipe_loaded_modules();
+    /// Retire this generation after its replacement activated. External
+    /// holders of the shared registries observe an empty generation instead
+    /// of dangling Lua handles.
+    pub fn retire(&self) {
+        self.shared.retire();
     }
 
     pub fn load_init(&mut self, path: &std::path::Path) -> LuaResult<()> {
@@ -1773,7 +1502,7 @@ impl LuaRuntime {
         if routed {
             return;
         }
-        if let Ok(mut messages) = shared.messages.lock() {
+        if let Ok(mut messages) = shared.session.messages.lock() {
             messages.append(crate::messages::MessageKind::Error, "lua".to_string(), msg);
         }
     }
@@ -1811,59 +1540,6 @@ impl LuaRuntime {
     /// handlers stored in `commands`.
     pub fn command_names_handle(&self) -> crate::commands::CommandNames {
         Arc::clone(&self.shared.command_names)
-    }
-
-    /// Invoke every `smelt.lifecycle.on(event, fn)` callback in registration
-    /// order, then drop them. The host calls this at the corresponding phase:
-    /// `"ready"` after Lua bootstrap and argv parse, `"shutdown"` after the
-    /// TUI tears down but before the process exits. Per-hook errors are
-    /// returned so the caller can surface them as in-app notifications without
-    /// aborting the remaining hooks.
-    ///
-    /// `build_ctx` constructs the per-event ctx table fresh inside the Lua
-    /// runtime borrow. Pass `|_| Ok(mlua::Value::Nil)` for events that don't
-    /// need a ctx.
-    pub fn drain_lifecycle_hooks<F>(&mut self, event: &str, build_ctx: F) -> Vec<String>
-    where
-        F: Fn(&mlua::Lua) -> mlua::Result<mlua::Value>,
-    {
-        let hooks = self.take_lifecycle_hooks(event);
-        Self::invoke_lifecycle_hooks(&self.lua, event, hooks, build_ctx)
-    }
-
-    /// Remove and resolve all callbacks registered for one lifecycle event.
-    ///
-    /// Frontends can prepare this batch before lending their host, then invoke
-    /// it from a scoped Lua entry without retaining a borrow of the runtime
-    /// stored in that host.
-    pub fn take_lifecycle_hooks(&self, event: &str) -> Vec<mlua::Function> {
-        self.shared.hooks.lifecycle.drain_for(&self.lua, event)
-    }
-
-    /// Invoke a prepared lifecycle batch in registration order.
-    pub fn invoke_lifecycle_hooks<F>(
-        lua: &mlua::Lua,
-        event: &str,
-        hooks: Vec<mlua::Function>,
-        build_ctx: F,
-    ) -> Vec<String>
-    where
-        F: Fn(&mlua::Lua) -> mlua::Result<mlua::Value>,
-    {
-        let mut errors = Vec::with_capacity(hooks.len());
-        for function in hooks {
-            let ctx = match build_ctx(lua) {
-                Ok(value) => value,
-                Err(error) => {
-                    errors.push(format!("lifecycle.{event}: ctx build: {error}"));
-                    continue;
-                }
-            };
-            if let Err(error) = function.call::<()>(ctx) {
-                errors.push(format!("lifecycle.{event}: {error}"));
-            }
-        }
-        errors
     }
 
     pub fn command_busy_behavior(
@@ -1938,9 +1614,7 @@ impl LuaRuntime {
     }
 
     pub fn remove_callback(&self, id: u64) {
-        if let Ok(mut cbs) = self.shared.callbacks.lock() {
-            cbs.remove(&id);
-        }
+        self.shared.remove_callback(id);
     }
 
     pub fn resolve_external(&self, external_id: u64, value: mlua::Value) -> bool {
@@ -2630,6 +2304,7 @@ impl LuaRuntime {
 
     pub fn transcript_renderer_generation(&self) -> u64 {
         self.shared
+            .session
             .transcript_renderer_generation
             .load(std::sync::atomic::Ordering::Acquire)
     }
@@ -2655,6 +2330,7 @@ impl LuaRuntime {
 
     pub fn transcript_group_generation(&self) -> u64 {
         self.shared
+            .session
             .transcript_groups_generation
             .load(std::sync::atomic::Ordering::Acquire)
     }
@@ -4631,8 +4307,8 @@ mod tests {
 
         assert_eq!(kind, "headless");
         assert!(!interactive);
-        let reloaded = LuaShared::with_host_services(rt.shared().host_services());
-        assert_eq!(reloaded.frontend(), crate::FrontendKind::Headless);
+        let next = LuaShared::new(&rt.shared().session);
+        assert_eq!(next.frontend(), crate::FrontendKind::Headless);
     }
 
     #[test]
@@ -5073,6 +4749,7 @@ mod tests {
             registry.next_order = 0;
         }
         rt.shared
+            .session
             .transcript_groups_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         rt
@@ -5607,70 +5284,20 @@ mod tests {
     }
 
     #[test]
-    fn clear_lua_handles_drops_every_registry() {
+    fn retire_drops_lua_handles_other_holders_keep() {
         let rt = LuaRuntime::new();
-        let baseline_groups = rt.transcript_group_specs().len();
         rt.lua
             .load(
                 r#"
                 smelt.cmd.register("plug_cmd", function() end)
-                smelt.lifecycle.on_ready(function() end)
-                smelt.transcript.groups.register({
-                  name = "batch",
-                  selector = { kind = "tool" },
-                })
                 "#,
             )
             .exec()
             .expect("register");
         assert!(rt.shared.commands.lock().unwrap().contains_key("plug_cmd"));
-        assert!(!rt.shared.hooks.lifecycle.is_empty());
-        let specs = rt.transcript_group_specs();
-        assert_eq!(specs.len(), baseline_groups + 1);
-        assert!(specs.iter().any(|spec| spec.name == "batch"));
 
-        rt.shared.clear_lua_handles();
+        rt.retire();
         assert!(rt.shared.commands.lock().unwrap().is_empty());
-        assert!(rt.shared.hooks.lifecycle.is_empty());
-        assert!(rt.transcript_group_specs().is_empty());
-    }
-
-    #[test]
-    fn clear_reload_scoped_config_drops_config_registries() {
-        let rt = LuaRuntime::new();
-        rt.shared.providers.lock().unwrap().push(Default::default());
-        rt.shared.mcp_configs.lock().unwrap().insert(
-            "srv".into(),
-            crate::mcp::McpServerConfig {
-                description: String::new(),
-                enabled: true,
-                transport: crate::mcp::McpTransportConfig::Local {
-                    command: vec!["echo".into()],
-                    env: Default::default(),
-                    timeout: 1,
-                },
-            },
-        );
-        rt.shared
-            .settings_overrides
-            .lock()
-            .unwrap()
-            .insert("vim".into(), crate::config::SettingValue::Bool(true));
-        rt.shared.defaults.lock().unwrap().model = Some("model-a".into());
-        rt.shared.remember.lock().unwrap().model = false;
-        *rt.shared.default_shell.lock().unwrap() = Some(crate::lua::DefaultShell {
-            program: "zsh".into(),
-            args: vec!["-fc".into()],
-        });
-
-        rt.shared.clear_reload_scoped_config();
-
-        assert!(rt.shared.providers.lock().unwrap().is_empty());
-        assert!(rt.shared.mcp_configs.lock().unwrap().is_empty());
-        assert!(rt.shared.settings_overrides.lock().unwrap().is_empty());
-        assert!(rt.shared.defaults.lock().unwrap().model.is_none());
-        assert!(rt.shared.remember.lock().unwrap().model);
-        assert!(rt.shared.default_shell.lock().unwrap().is_none());
     }
 
     #[test]
@@ -5691,94 +5318,6 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_on_ready_fires_in_registration_order_and_drains() {
-        let mut rt = LuaRuntime::new();
-        rt.lua
-            .load(
-                r#"
-                LIFECYCLE_LOG = {}
-                smelt.lifecycle.on_ready(function() table.insert(LIFECYCLE_LOG, "a") end)
-                smelt.lifecycle.on("ready", function() table.insert(LIFECYCLE_LOG, "b") end)
-                "#,
-            )
-            .exec()
-            .expect("register hooks");
-
-        let errs = rt.drain_lifecycle_hooks("ready", |_| Ok(mlua::Value::Nil));
-        assert!(errs.is_empty(), "no per-hook errors expected, got {errs:?}");
-        let log: Vec<String> = rt
-            .lua
-            .load("return LIFECYCLE_LOG")
-            .eval()
-            .expect("read log");
-        assert_eq!(log, vec!["a".to_string(), "b".to_string()]);
-
-        // Second drain returns nothing - hooks are one-shot.
-        let again = rt.drain_lifecycle_hooks("ready", |_| Ok(mlua::Value::Nil));
-        assert!(again.is_empty());
-        assert!(rt.shared.hooks.lifecycle.is_empty());
-    }
-
-    #[test]
-    fn lifecycle_unknown_event_drains_to_empty() {
-        let mut rt = LuaRuntime::new();
-        let errs = rt.drain_lifecycle_hooks("never_emitted", |_| Ok(mlua::Value::Nil));
-        assert!(errs.is_empty());
-    }
-
-    #[test]
-    fn lifecycle_passes_ctx_table_to_hook() {
-        let mut rt = LuaRuntime::new();
-        rt.lua
-            .load(
-                r#"
-                LIFECYCLE_CTX = nil
-                smelt.lifecycle.on("ready", function(ctx) LIFECYCLE_CTX = ctx end)
-                "#,
-            )
-            .exec()
-            .expect("register");
-
-        let errs = rt.drain_lifecycle_hooks("ready", |lua| {
-            let t = lua.create_table()?;
-            t.set("kind", "launch")?;
-            Ok(mlua::Value::Table(t))
-        });
-        assert!(errs.is_empty(), "no errors expected, got {errs:?}");
-        let kind: String = rt
-            .lua
-            .load("return LIFECYCLE_CTX.kind")
-            .eval()
-            .expect("ctx.kind readable");
-        assert_eq!(kind, "launch");
-    }
-
-    #[test]
-    fn lifecycle_hook_error_isolates_per_callback() {
-        let mut rt = LuaRuntime::new();
-        rt.lua
-            .load(
-                r#"
-                LIFECYCLE_RAN = 0
-                smelt.lifecycle.on_ready(function() error("boom") end)
-                smelt.lifecycle.on_ready(function() LIFECYCLE_RAN = LIFECYCLE_RAN + 1 end)
-                "#,
-            )
-            .exec()
-            .expect("register");
-
-        let errs = rt.drain_lifecycle_hooks("ready", |_| Ok(mlua::Value::Nil));
-        assert_eq!(errs.len(), 1, "expected one error, got {errs:?}");
-        assert!(
-            errs[0].contains("boom"),
-            "error message preserved: {}",
-            errs[0]
-        );
-        let ran: i64 = rt.lua.load("return LIFECYCLE_RAN").eval().unwrap();
-        assert_eq!(ran, 1, "second hook still ran after first one errored");
-    }
-
-    #[test]
     fn bundled_early_modules_run_in_lex_order_with_restricted_smelt() {
         let modules = early_modules();
         assert!(
@@ -5789,38 +5328,6 @@ mod tests {
         sorted.sort();
         assert_eq!(modules, sorted, "early modules must be lex-sorted");
     }
-
-    #[test]
-    fn wipe_loaded_modules_keeps_native_stdlib() {
-        let rt = LuaRuntime::new();
-        rt.lua
-            .load("package.loaded['user_mod'] = { v = 1 }")
-            .exec()
-            .unwrap();
-        let stdlib_before: bool = rt
-            .lua
-            .load("return package.loaded['string'] ~= nil")
-            .eval()
-            .unwrap();
-        assert!(stdlib_before, "stdlib must be in package.loaded");
-
-        rt.wipe_loaded_modules();
-        let stdlib_after: bool = rt
-            .lua
-            .load("return package.loaded['string'] ~= nil")
-            .eval()
-            .unwrap();
-        assert!(stdlib_after, "stdlib must survive wipe");
-        let user_after: bool = rt
-            .lua
-            .load("return package.loaded['user_mod'] ~= nil")
-            .eval()
-            .unwrap();
-        assert!(!user_after, "user module must be wiped");
-    }
-
-    // End-to-end `reload()` lives in `tui::lua::tests::reload_clears_tui_surfaces`
-    // - the bundled autoload modules need the TUI Lua API to run.
 
     #[test]
     fn config_lua_directory_is_a_module_root() {

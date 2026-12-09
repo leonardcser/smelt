@@ -45,7 +45,7 @@ fn register_call(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
         &["task_id", "operation", "args"],
         move |lua, (task_id, operation, args): (u64, String, mlua::Table)| -> LuaResult<()> {
             let args = value::table_to_json(lua, &args)?;
-            let manager = s.lsp.clone();
+            let manager = s.session.lsp.clone();
             let sink = s.resume_sink();
             tokio::spawn(async move {
                 let payload = match manager.call(&operation, args).await {

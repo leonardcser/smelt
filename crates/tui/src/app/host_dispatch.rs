@@ -2,7 +2,8 @@
 //! on the TUI main thread. Each `HostCall` carries its own
 //! `oneshot::Sender` for the reply; we send back at most once.
 
-use crate::app::cwd::PreparedWorkspace;
+use crate::app::cwd::PreparedProjectContext;
+use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
 use crate::app::TuiApp;
 use engine::{HostCall, HostRequestDecision, PreparedRequestMessages};
 use protocol::Message;
@@ -49,12 +50,22 @@ struct PendingRequest {
 }
 
 struct ProjectRequest {
-    target_cwd: std::path::PathBuf,
     cancel_generation: u64,
-    lua_generation: u64,
-    runtime_revision: u64,
     request: PendingRequest,
-    preparation: super::cwd::ProjectPreparation,
+    refresh: ProjectRefresh,
+}
+
+/// How a provider request brings its project context up to date.
+enum ProjectRefresh {
+    /// Re-read the session cwd's project off the main thread.
+    Context {
+        target_cwd: std::path::PathBuf,
+        lua_generation: u64,
+        runtime_revision: u64,
+        preparation: super::cwd::ProjectPreparation,
+    },
+    /// The process cwd was renamed: a cwd transition moves the session there.
+    Cwd { previous_context: String },
 }
 
 struct RequestHook {
@@ -285,6 +296,7 @@ impl TuiApp {
 
     pub(super) fn cancel_request_hook(&mut self) {
         if let Some(project) = self.host_work.project_request.take() {
+            self.discard_request_cwd_change(&project);
             let _ = project.request.reply.send(HostRequestDecision::Stop);
         }
         if let Some(owner) = self.host_work.pending.clone() {
@@ -486,37 +498,61 @@ impl TuiApp {
 
     fn prepare_project_request(&mut self, request: PendingRequest) {
         if let Some(previous) = self.host_work.project_request.take() {
+            self.discard_request_cwd_change(&previous);
             let _ = previous.request.reply.send(HostRequestDecision::Stop);
         }
         let target_cwd = self.current_project_cwd();
         let cancel_generation = self.conversation.cancel_generation();
-        // Only the session cwd prepares a plain context. A renamed process cwd
-        // prepares a cwd change, which always loads its inputs again.
-        if target_cwd == self.core.env.cwd() {
-            let root = std::path::Path::new(&self.core.config.settings.worktree_root);
-            if let Some(prepared) = self.workspace.reusable_preparation(&target_cwd, root) {
-                self.finish_project_request(
-                    request,
-                    cancel_generation,
-                    Ok(PreparedWorkspace::Context(Box::new(prepared))),
-                );
-                return;
-            }
+        // A renamed process cwd moves the session there before the request
+        // continues; it loads every input again.
+        if target_cwd != self.core.env.cwd() {
+            self.host_work.project_request = Some(ProjectRequest {
+                cancel_generation,
+                request,
+                refresh: ProjectRefresh::Cwd {
+                    previous_context: self.current_context_note_text(),
+                },
+            });
+            self.request_lua_transition(LuaTransition::cwd(CwdChange {
+                target: target_cwd,
+                mark_dirty: true,
+                owner: CwdOwner::Request,
+            }));
+            return;
+        }
+        let root = std::path::Path::new(&self.core.config.settings.worktree_root);
+        if let Some(prepared) = self.workspace.reusable_preparation(&target_cwd, root) {
+            self.finish_project_request(request, cancel_generation, Ok(prepared));
+            return;
         }
         match self.prepare_project_context(target_cwd.clone()) {
             Ok(preparation) => {
                 self.host_work.project_request = Some(ProjectRequest {
-                    target_cwd,
                     cancel_generation,
-                    lua_generation: self.lua.id,
-                    runtime_revision: self.core.config.revision,
                     request,
-                    preparation,
+                    refresh: ProjectRefresh::Context {
+                        target_cwd,
+                        lua_generation: self.lua.id,
+                        runtime_revision: self.core.config.revision,
+                        preparation,
+                    },
                 })
             }
             Err(error) => {
                 let _ = request.reply.send(HostRequestDecision::Abort(error));
             }
+        }
+    }
+
+    /// A request that stops waiting for its cwd transition withdraws it.
+    fn discard_request_cwd_change(&mut self, project: &ProjectRequest) {
+        if matches!(project.refresh, ProjectRefresh::Cwd { .. })
+            && matches!(
+                self.lua.pending_cwd_change().map(|change| &change.owner),
+                Some(CwdOwner::Request)
+            )
+        {
+            self.withdraw_cwd_change("its request stopped waiting");
         }
     }
 
@@ -535,21 +571,31 @@ impl TuiApp {
             || self.conversation.cancel_generation() != project.cancel_generation
         {
             let project = self.host_work.project_request.take().unwrap();
+            self.discard_request_cwd_change(&project);
             let _ = project.request.reply.send(HostRequestDecision::Stop);
             return true;
         }
-        let prepared = match project.preparation.try_recv() {
+        let ProjectRefresh::Context {
+            target_cwd,
+            lua_generation,
+            runtime_revision,
+            preparation,
+        } = &project.refresh
+        else {
+            return false;
+        };
+        let prepared = match preparation.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 Err("project preparation worker stopped".into())
             }
         };
+        let stale = *lua_generation != self.lua.id
+            || *runtime_revision != self.core.config.revision
+            || *target_cwd != self.current_project_cwd();
         let project = self.host_work.project_request.take().unwrap();
-        if project.lua_generation != self.lua.id
-            || project.runtime_revision != self.core.config.revision
-            || project.target_cwd != self.current_project_cwd()
-        {
+        if stale {
             self.prepare_project_request(project.request);
             return true;
         }
@@ -557,13 +603,36 @@ impl TuiApp {
         true
     }
 
+    /// Continue the request that waited for its cwd transition.
+    pub(super) fn resume_project_request_after_cwd(&mut self, result: Result<(), String>) {
+        let Some(project) = self.host_work.project_request.take() else {
+            return;
+        };
+        let ProjectRefresh::Cwd { previous_context } = &project.refresh else {
+            self.host_work.project_request = Some(project);
+            return;
+        };
+        let result = result.map(|()| self.publish_context_note_change(previous_context));
+        self.reply_project_request(project.request, project.cancel_generation, result);
+    }
+
     fn finish_project_request(
         &mut self,
         request: PendingRequest,
         cancel_generation: u64,
-        prepared: Result<PreparedWorkspace, String>,
+        prepared: Result<PreparedProjectContext, String>,
     ) {
-        match prepared.and_then(|prepared| self.install_prepared_project_context(prepared)) {
+        let result = prepared.map(|prepared| self.install_prepared_project_context(prepared));
+        self.reply_project_request(request, cancel_generation, result);
+    }
+
+    fn reply_project_request(
+        &mut self,
+        request: PendingRequest,
+        cancel_generation: u64,
+        context_changed: Result<bool, String>,
+    ) {
+        match context_changed {
             Ok(context_changed) => {
                 if self.active_agent_turn_id() != Some(request.turn_id)
                     || self.conversation.cancel_generation() != cancel_generation
@@ -804,12 +873,14 @@ mod tests {
                 reply,
             });
             let (tx, rx) = std::sync::mpsc::channel();
-            app.tui
-                .host_work
-                .project_request
-                .as_mut()
-                .unwrap()
-                .preparation = rx;
+            let Some(ProjectRequest {
+                refresh: ProjectRefresh::Context { preparation, .. },
+                ..
+            }) = app.tui.host_work.project_request.as_mut()
+            else {
+                panic!("request waits for its project context");
+            };
+            *preparation = rx;
             std::fs::rename(&original, &renamed).unwrap();
             tx.send(if stale_error {
                 Err("stale missing cwd".into())

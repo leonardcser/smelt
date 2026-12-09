@@ -9,6 +9,7 @@
 local metrics_perf = {}
 
 --- Clear all accumulated perf samples (durations and value gauges).
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 metrics_perf.clear = nil
 
@@ -17,6 +18,7 @@ metrics_perf.clear = nil
 metrics_perf.enabled = nil
 
 --- Toggle perf instrumentation collection on/off. Disabled by default; enable to populate `snapshot` for the F12 debug panel.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(on: boolean): nil
 metrics_perf.set_enabled = nil
 

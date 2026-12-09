@@ -17,6 +17,8 @@ Terminal integration helpers. UiHost-only.
 fun(): boolean
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Ring the terminal bell (BEL). Returns false when no interactive terminal is attached.
 
 ## `smelt.terminal.clear_title`
@@ -57,6 +59,8 @@ Return true when the smelt terminal window currently has OS focus.
 fun(path: string, opts: table?): boolean, string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. `opts.line` opens at a 1-based line (`+line path`, or `path:line` for Helix, VS Code, Sublime and Zed). Suspends the terminal until the editor exits, then repaints smelt. Returns `(true, nil)` or `(false, err)`.
 
 ## `smelt.terminal.osc9_notify`
@@ -65,6 +69,8 @@ Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative pat
 fun(message: string, opts: table?): boolean
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Post an OSC 9 terminal notification with `message`. Pass `{ dcs_passthrough = true }` inside tmux to wrap the notification for tmux passthrough. Control characters are stripped from messages before writing.
 
 ## `smelt.terminal.run`
@@ -72,6 +78,8 @@ Post an OSC 9 terminal notification with `message`. Pass `{ dcs_passthrough = tr
 ```lua
 fun(argv: string[], opts: table?): boolean, string?
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Run `argv`, such as `{ "git", "commit" }`, on the terminal: smelt suspends until it exits, then repaints. Use it for interactive commands such as `git commit`, which opens Git's own editor. `opts.cwd` is relative to the session cwd. Returns `(true, nil)`, or `(false, err)` with the command's error output, or its exit status when it printed none.
 

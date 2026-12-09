@@ -9,16 +9,9 @@
 local work = {}
 
 --- Push a busy token onto the per-app stack and return a `Reg` whose `:remove()` pops it. While any token is live the prompt top-bar indicator animates with the top token's `label`, and `work_state` flips to `"busy"` (unless an engine-side turn is also live, in which case engine state wins). Multiple plugins can hold tokens concurrently; the most recently pushed label wins for display.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(label: string): smelt.Reg
 work.busy = nil
-
---- Return an opaque snapshot of the current work lifecycle. Pass it to guarded APIs or `work.guard_current` so late async callbacks can avoid committing after cancellation or turn replacement.
----@type fun(): table
-work.guard = nil
-
---- Return whether a guard from `work.guard()` still matches the current turn and cancellation generation.
----@type fun(guard: table): boolean
-work.guard_current = nil
 
 --- Return `true` while at least one `smelt.work.busy` token is live. Plugins that need richer state (top label, full stack, retry countdown, archived outcome) subscribe to the reactive `work_*` signals instead.
 ---@see smelt.work.busy

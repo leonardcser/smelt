@@ -775,7 +775,7 @@ fn launch(cwd: Option<&std::path::Path>) -> TestApp {
         builder = builder.with_cwd(cwd);
     }
     let mut app = builder.build();
-    app.run_lua_result("smelt.time.format = smelt.time.format_utc; smelt.theme.use('default')")
+    app.run_lua_result("smelt.time.format = smelt.time.format_utc; smelt.theme.apply('default')")
         .expect("pin storybook time formatting and theme");
     app
 }

@@ -99,7 +99,7 @@ async fn herdr_plugin_reports_status_and_resume_then_releases_the_pane() {
         "#,
         bin.display()
     )));
-    app.drain_launch_ready_hooks();
+    app.fire_launch_ready();
     let identity = "pane-7 --source smelt --agent smelt --seq N";
     let idle = format!("pane report-agent {identity} --state idle");
     assert_eq!(

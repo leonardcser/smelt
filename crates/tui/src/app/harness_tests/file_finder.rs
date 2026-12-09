@@ -130,7 +130,7 @@ fn file_finder_search_preview_accept_and_dismiss() {
 #[test]
 fn file_finder_has_no_default_bindings_and_starts_with_a_query() {
     let (_dir, mut app) = fixture_app();
-    app.drain_launch_ready_hooks();
+    app.fire_launch_ready();
     app.run_lua_result(
         r#"
         assert(#smelt.keymap.prefixes('<leader>f', 'n') == 0)

@@ -212,20 +212,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             if scope.is_none() && actions.is_some() {
                 return Err(LuaError::RuntimeError("overlay: `actions` requires `scope`".into()));
             }
-            // Auto-name overlays declared without `opts.name` inside a
-            // module body so they survive `/reload` keyed by their
-            // declaration site. Skipped when the caller already passed
-            // a name or when no plugin scope is active.
-            let has_name = opts
-                .get::<Option<String>>("name")
-                .ok()
-                .flatten()
-                .is_some();
-            if !has_name {
-                if let Some(auto) = crate::lua::auto_name_for_scope(lua, "overlay") {
-                    opts.set("name", auto)?;
-                }
-            }
             let id = crate::lua::with_ui_host(|host| host.open_overlay(opts))
                 .map_err(|e| LuaError::RuntimeError(format!("overlay: {e}")))?;
             let overlay_id = crate::smelt_edit::OverlayId(id as u32);

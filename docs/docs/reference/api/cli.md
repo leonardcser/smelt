@@ -50,7 +50,9 @@ arguments, its flag values by name and its arguments after `--`, as
 a slash command with the same spec gets them.
 `open` must show a modal overlay that fills the terminal; smelt quits
 once no modal overlay shows, and exits with code 1 if none ever did.
-Returns a `Reg` whose `:remove()` drops the hook before it fires.
+It runs from the launch `ready` event, so if the config fails at
+launch, it never runs this session.
+Returns a `Reg` whose `:remove()` drops the handler before it fires.
 
 ## `smelt.cli.register_command`
 

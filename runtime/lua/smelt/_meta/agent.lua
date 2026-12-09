@@ -17,6 +17,7 @@ agent.add_system_prompt = nil
 agent.runs = nil
 
 --- Request cancellation from an observed agent's execution owner. `runs` shows the agent cancelled at once; it runs again, with an error notification, when the owner refuses or does not answer. Returns false for unknown, terminal or unsupported agents; never interrupts the parent as a fallback.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(parent_id: string, id: string): boolean
 agent.stop = nil
 

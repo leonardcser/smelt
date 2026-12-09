@@ -88,7 +88,7 @@ impl LuaType for LuaBufNewOpts {
         record_class(LuaClassDecl {
             name: "smelt.buf.NewOpts",
             classification: smelt_core::lua::doc::classification_for_type("smelt.buf.NewOpts"),
-            doc: "Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers are reaped.",
+            doc: "Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.",
             fields: vec![
                 LuaClassField {
                     name: "name",
@@ -366,7 +366,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "buf",
         "Buffer handle constructor. `smelt.buf.new(opts?)` returns a `Buf` userdata. \
 `opts.name` opts the buffer into hot-reload survival - repeat calls with the same name \
-return the same handle with mutable opts re-applied. Anonymous buffers are freed when the last window showing them closes, \
+return the same handle, redeclared by the new opts. Anonymous buffers are freed when the last window showing them closes, \
 and on `/reload`. \
 UiHost-only - buffers are terminal-screen backing stores that windows render into.",
         Tier::UiHost,
@@ -392,36 +392,9 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
         let s = shared.clone();
         m.fn_(
             "new",
-            "Create a buffer and return a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival. Repeat calls with the same name return the same handle with mutable opts re-applied. When omitted from a module body, a stable per-(plugin, declaration-index) name is auto-assigned so the buffer survives `/reload` without explicit naming.",
+            "Create a buffer and return a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival: while a buffer of that name exists, the call returns it, declared by these options alone (left-out options back at their defaults), and keeps its text. A Lua reload retires every buffer the new config does not declare again; an unnamed buffer is never redeclared, so each generation builds its own.",
             &["opts"],
-            move |lua, opts: Option<LuaBufNewOpts>| -> LuaResult<LuaBuf> {
-                // Auto-name from active plugin scope when caller didn't.
-                if let Some(ref opts) = opts {
-                    let tbl = &opts.0;
-                    let has_name = tbl
-                        .get::<Option<String>>("name")
-                        .ok()
-                        .flatten()
-                        .is_some();
-                    if !has_name {
-                        if let Some(auto) = crate::lua::auto_name_for_scope(lua, "buf") {
-                            tbl.set("name", auto)?;
-                        }
-                    }
-                }
-                let opts = match opts {
-                    Some(t) => Some(t),
-                    None => {
-                        // No table at all: still want to auto-name if scoped.
-                        if let Some(auto) = crate::lua::auto_name_for_scope(lua, "buf") {
-                            let t = lua.create_table()?;
-                            t.set("name", auto)?;
-                            Some(LuaBufNewOpts(t))
-                        } else {
-                            None
-                        }
-                    }
-                };
+            move |_, opts: Option<LuaBufNewOpts>| -> LuaResult<LuaBuf> {
                 let id = create_or_open(&s, opts.as_ref().map(|opts| &opts.0))?;
                 Ok(LuaBuf { id })
             },
@@ -432,8 +405,8 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
 }
 
 /// Implementation of `smelt.buf.new(opts?)`. If `opts.name` resolves to an
-/// existing buffer, returns its id with mutable opts re-applied (the
-/// hot-reload survival path); otherwise allocates a fresh one.
+/// existing buffer, returns its id redeclared by `opts` (the hot-reload
+/// survival path); otherwise allocates a fresh one.
 pub(super) fn create_or_open(
     shared: &Arc<LuaShared>,
     opts: Option<&mlua::Table>,
@@ -458,6 +431,22 @@ pub(super) fn create_or_open(
         .and_then(|t| t.get::<Option<u64>>("undo").ok())
         .flatten()
         .map(|n| n as usize);
+    // An editable buffer keeps a bounded history; others the default one.
+    let undo_cap = if editable {
+        undo_limit.or(Some(100))
+    } else {
+        crate::smelt_edit::UndoHistory::default().cap()
+    };
+    let declare = move |buffer: &mut crate::smelt_edit::Buffer| {
+        buffer.readonly = readonly;
+        match &format {
+            Some(format) => buffer.set_parser(format.clone().into_parser()),
+            None => buffer.clear_parser(),
+        }
+        if buffer.history.cap() != undo_cap {
+            buffer.history = crate::smelt_edit::UndoHistory::new(undo_cap);
+        }
+    };
     let name: Option<String> = opts
         .and_then(|t| t.get::<Option<String>>("name").ok())
         .flatten();
@@ -468,17 +457,15 @@ pub(super) fn create_or_open(
     // frontend host is in scope. The buffer is created on the launch reload.
     let (buffer_id, clash) = crate::lua::try_with_ui_host(|host| {
         host.with_ui(|ui| {
-            // Named buffer that already exists - refresh mutable opts.
+            // A named buffer that already exists takes the new declaration.
             if let Some(ref name) = name {
-                if let Some((buffer_id, buffer)) = ui.lookup_named_buf_mut(name) {
-                    buffer.readonly = readonly;
-                    if let Some(format) = format {
-                        buffer.set_parser(format.into_parser());
-                    }
+                if let Some((buffer_id, buffer)) = ui.reopen_named_buf(name) {
+                    declare(buffer);
                     return (buffer_id, None);
                 }
             }
             let id = shared
+                .session
                 .next_buf_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match ui.buf_create_with_id(
@@ -487,14 +474,7 @@ pub(super) fn create_or_open(
             ) {
                 Ok(buffer_id) => {
                     if let Some(buffer) = ui.buf_mut(buffer_id) {
-                        buffer.readonly = readonly;
-                        if let Some(format) = format {
-                            buffer.set_parser(format.into_parser());
-                        }
-                        if editable {
-                            let limit = undo_limit.or(Some(100));
-                            buffer.history = crate::smelt_edit::UndoHistory::new(limit);
-                        }
+                        declare(buffer);
                     }
                     if let Some(ref name) = name {
                         ui.name_buf(name.clone(), buffer_id);

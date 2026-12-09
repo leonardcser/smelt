@@ -207,6 +207,7 @@ fn retained_splits_reject_cross_surface_mounts_and_allow_named_refresh() {
             assert!(
                 app.lua_probe()
                     .core_shared()
+                    .session
                     .messages
                     .lock()
                     .unwrap()
@@ -247,6 +248,7 @@ fn retained_splits_reject_duplicate_mounts_inside_dialog_stages() {
     assert!(app
         .lua_probe()
         .core_shared()
+        .session
         .messages
         .lock()
         .unwrap()

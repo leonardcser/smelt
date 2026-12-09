@@ -417,6 +417,9 @@ fn render_stub(
         }
         let plain_doc = strip_markdown_links(f.doc);
         push_luacats_doc(&mut s, &plain_doc);
+        if f.live_only {
+            push_luacats_doc(&mut s, &format!("Effect: {EFFECT_NOTE}"));
+        }
         // Emit ---@see for cross-references that look like fully-qualified names.
         for line in plain_doc.lines() {
             if line.contains("smelt.") {
@@ -438,6 +441,9 @@ fn render_stub(
     s.push_str(&format!("return {local}\n"));
     s
 }
+
+const EFFECT_NOTE: &str =
+    "Call it from a hook or a callback. It raises in a module body, while the config loads.";
 
 const ADVANCED_NOTE: &str =
     "Low-level building block for plugins that need full control. It may change more freely than the rest of the API.";
@@ -511,6 +517,9 @@ Do not edit by hand. -->\n\n",
         {
             s.push_str(&format!("**Advanced:** {}\n\n", ADVANCED_NOTE));
         }
+        if f.live_only {
+            s.push_str(&format!("**Effect:** {EFFECT_NOTE}\n\n"));
+        }
         s.push_str(f.doc);
         s.push_str("\n\n");
     }
@@ -547,7 +556,7 @@ bundled Lua signatures come from LuaCATS annotations beside the implementation.\
         n_aliases,
     ));
 
-    s.push_str("Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. For a guided introduction, see [Extend smelt](../../extend/index.md).\n\n");
+    s.push_str("Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).\n\n");
 
     s.push_str("## IDE completion\n\n");
     s.push_str(
@@ -782,7 +791,6 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.defaults",
             "smelt.events",
             "smelt.keymap",
-            "smelt.lifecycle",
             "smelt.reg",
             "smelt.remember",
             "smelt.settings",
@@ -1570,6 +1578,7 @@ fn parse_bundled_lua(content: &str, tier: Tier) -> BundledItems {
                 sig,
                 tier: tier_override.take().unwrap_or(tier),
                 classification: item_classification,
+                live_only: false,
             });
             doc_buf.clear();
             sig_override = None;
@@ -1588,6 +1597,7 @@ fn parse_bundled_lua(content: &str, tier: Tier) -> BundledItems {
                     sig,
                     tier: tier_override.take().unwrap_or(tier),
                     classification: item_classification,
+                    live_only: false,
                 });
             }
             doc_buf.clear();

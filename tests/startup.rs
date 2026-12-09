@@ -146,7 +146,7 @@ smelt.settings.show_prediction = false
 smelt.settings.vim = false
 smelt.provider.register("local", {{ type = "openai-compatible", api_base = "http://127.0.0.1:9", api_key_env = "MOCK_KEY", models = {{ "test" }} }})
 smelt.defaults.set({{ model = "local/test" }})
-smelt.lifecycle.on_ready(function() smelt.fs.write({:?}, "ready") end)
+smelt.events.on("ready", function() smelt.fs.write({:?}, "ready") end)
 smelt.keymap.set("", "<F6>", function() smelt.cmd.run("files") end)
 smelt.keymap.set("", "<F7>", function() smelt.fs.write({:?}, smelt.prompt.text()) end)
 "#, ready.to_str().unwrap(), resumed.to_str().unwrap())).unwrap();
@@ -248,7 +248,7 @@ smelt.provider.register("local", {{
   type = "anthropic-compatible", api_base = "http://{}", api_key_env = "MOCK_KEY",
   models = {{ "claude-haiku-4-5", "claude-sonnet-4-6" }},
 }})
-smelt.lifecycle.on_ready(function()
+smelt.events.on("ready", function()
   smelt.model.set("local/claude-haiku-4-5")
   local f = assert(io.open({:?}, "w")); f:write("ready"); f:close()
 end)
@@ -650,7 +650,7 @@ smelt.settings.vim = false
 smelt.provider.register("local", {{
   type = "openai-compatible", api_base = "http://{}", models = {{ "test-model" }},
 }})
-smelt.lifecycle.on_ready(function() smelt.model.set("local/test-model") end)
+smelt.events.on("ready", function() smelt.model.set("local/test-model") end)
 smelt.keymap.set("", "<F4>", function()
   smelt.engine.ask({{ system = "test barrier", question = "QUEUE_BARRIER", on_delta = function() end }})
 end)
@@ -1177,7 +1177,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
         })
         .mount(&provider).await;
     let notebook_setup = if notebook {
-        format!("require('smelt.plugins.notebook')\nlocal check = smelt.permissions.check\nsmelt.permissions.check = function(call) if call.tool == 'edit_notebook' then return 'ask' end return check(call) end\nsmelt.fs.file_state.record_read({}, {}, 0, 10000)\n",
+        format!("require('smelt.plugins.notebook')\nlocal check = smelt.permissions.check\nsmelt.permissions.check = function(call) if call.tool == 'edit_notebook' then return 'ask' end return check(call) end\nsmelt.events.on('ready', function() smelt.fs.file_state.record_read({}, {}, 0, 10000) end)\n",
             serde_json::to_string(&target.to_string_lossy()).unwrap(),
             serde_json::to_string(&notebook_content).unwrap())
     } else {
@@ -1192,7 +1192,7 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
             active.display(),
             target.parent().unwrap().display()
         );
-        format!("smelt.lifecycle.on('ready', function() assert(os.execute({})); local file = assert(io.open({}, 'w')); file:write('ready'); file:close() end)\n",
+        format!("smelt.events.on('ready', function() assert(os.execute({})); local file = assert(io.open({}, 'w')); file:write('ready'); file:close() end)\n",
             serde_json::to_string(&command).unwrap(), serde_json::to_string(&started.to_string_lossy()).unwrap())
     } else {
         String::new()
@@ -1960,7 +1960,7 @@ smelt.provider.register("local", {{
   api_base = "{}",
   models = {{ "test-model", "command-model" }},
 }})
-smelt.lifecycle.on_ready(function() smelt.model.set("local/test-model") end)
+smelt.events.on("ready", function() smelt.model.set("local/test-model") end)
 smelt.cmd.register("quota-command", function()
   smelt.engine.submit_command("quota-command", "original request", {{
     model = "local/command-model", temperature = 0.3,
@@ -2105,7 +2105,7 @@ smelt.provider.register("dynamic", {{
   api_base = "http://127.0.0.1:9/v1",
   models = {{ model }},
 }})
-smelt.lifecycle.on_ready(function(ctx)
+smelt.events.on("ready", function(ctx)
   local ok, err = smelt.fs.write({ready_path}, ctx.kind)
   assert(ok, err)
 end)
@@ -2193,7 +2193,7 @@ smelt.provider.register("local", {
         restored_cwd.join(".smelt/init.lua"),
         format!(
             r#"
-smelt.lifecycle.on_ready(function(ctx)
+smelt.events.on("ready", function(ctx)
   local previous = smelt.fs.read({ready_path}) or ""
   local ok, err = smelt.fs.write({ready_path}, previous .. ctx.kind .. "\n")
   assert(ok, err)
@@ -2433,27 +2433,20 @@ smelt.provider.register("local", {
     }
 }
 
+/// Each evaluation of the config fails with its own random token, so an
+/// evaluation in a second, fresh Lua state shows as a second message.
 #[test]
 fn interactive_config_error_is_evaluated_once() {
+    const TOKEN: &str = "config-error-token-";
     let root = tempfile::tempdir().expect("temporary runtime root");
     let config_dir = root.path().join("config/smelt");
-    let evaluation_marker = root.path().join("config-evaluations");
     std::fs::create_dir_all(&config_dir).expect("create config directory");
     for name in ["home", "state", "cache", "data"] {
         std::fs::create_dir(root.path().join(name)).expect("create XDG directory");
     }
-    let marker_path = serde_json::to_string(evaluation_marker.to_str().unwrap()).unwrap();
     std::fs::write(
         config_dir.join("init.lua"),
-        format!(
-            r#"
-smelt.settings.autoupgrade = "off"
-local previous = smelt.fs.read({marker_path}) or ""
-local ok, err = smelt.fs.write({marker_path}, previous .. "loaded\n")
-assert(ok, err)
-error("single-generation-config-error")
-"#
-        ),
+        format!("error(\"{TOKEN}\" .. math.random(1, 1 << 40), 0)\n"),
     )
     .expect("write init.lua");
 
@@ -2469,37 +2462,58 @@ error("single-generation-config-error")
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1");
     let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
     let mut captured = Vec::new();
+    let mut terminal = pty_terminal();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut first_error_at = None;
+    let mut messages_requested = false;
 
-    loop {
+    let tokens = loop {
+        let before = captured.len();
         drain_pty(&mut master, &mut captured);
-        if contains(&captured, b"init.lua:6: single-generation-config-error") {
-            break;
+        terminal.process(&captured[before..]);
+        let screen = terminal.screen().contents();
+        if first_error_at.is_none() && screen.contains(TOKEN) {
+            first_error_at = Some(Instant::now());
+        }
+        // Leave time for a second evaluation, such as a reload, to report.
+        if !messages_requested
+            && first_error_at.is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+        {
+            master.write_all(b"/messages\r").unwrap();
+            messages_requested = true;
+        }
+        if messages_requested && screen.contains("messages (") && screen.contains(TOKEN) {
+            let text: String = screen.split_whitespace().collect();
+            let tokens: std::collections::BTreeSet<String> = text
+                .match_indices(TOKEN)
+                .map(|(start, _)| {
+                    text[start + TOKEN.len()..]
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect()
+                })
+                .collect();
+            break tokens;
         }
         if let Some(status) = process.child.try_wait().expect("inspect smelt process") {
-            panic!(
-                "smelt exited before rendering the config error ({status}):\n{}",
-                String::from_utf8_lossy(&captured)
-            );
+            panic!("smelt exited before listing the config error ({status}):\n{screen}");
         }
         assert!(
             Instant::now() < deadline,
-            "smelt did not render the config error:\n{}",
-            String::from_utf8_lossy(&captured)
+            "smelt did not list the config error:\n{screen}"
         );
         std::thread::sleep(Duration::from_millis(10));
-    }
-
+    };
     assert_eq!(
-        std::fs::read_to_string(evaluation_marker).expect("config evaluation marker"),
-        "loaded\n",
-        "normal config must execute exactly once during interactive launch"
+        tokens.len(),
+        1,
+        "config evaluated more than once: {tokens:?}"
     );
 }
 
 #[test]
-fn graceful_interactive_exit_runs_shutdown_hook_once() {
+fn graceful_interactive_exit_fires_unload_once() {
     let root = tempfile::tempdir().expect("temporary runtime root");
     let config_dir = root.path().join("config/smelt");
     let shutdown_marker = root.path().join("shutdown-calls");
@@ -2513,7 +2527,8 @@ fn graceful_interactive_exit_runs_shutdown_hook_once() {
         format!(
             r#"
 smelt.settings.autoupgrade = "off"
-smelt.lifecycle.on_shutdown(function()
+smelt.events.on("unload", function(ctx)
+  if ctx.kind ~= "exit" then return end
   local previous = smelt.fs.read({marker_path}) or ""
   local call = tostring(smelt.session.id() ~= "") .. ":" .. tostring(smelt.session.resume_argv()) .. "\n"
   local ok, err = smelt.fs.write({marker_path}, previous .. call)
@@ -2582,7 +2597,7 @@ end)
     assert_eq!(
         std::fs::read_to_string(shutdown_marker).expect("shutdown marker"),
         "true:nil\n",
-        "shutdown hook must run exactly once and read the final session"
+        "exit-time unload must fire exactly once and read the final session"
     );
 }
 

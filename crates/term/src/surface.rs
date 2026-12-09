@@ -74,9 +74,8 @@ impl Surface {
         &self.theme
     }
 
-    /// Mutable theme handle; copy-on-write via `Arc::make_mut`.
-    pub fn theme_mut(&mut self) -> &mut Theme {
-        Arc::make_mut(&mut self.theme)
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = Arc::new(theme);
     }
 
     pub fn force_redraw(&mut self) {

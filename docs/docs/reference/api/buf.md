@@ -11,7 +11,7 @@ description: "Buffer handle constructor. Lua API reference for smelt.buf in smel
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Buffer handle constructor. `smelt.buf.new(opts?)` returns a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival - repeat calls with the same name return the same handle with mutable opts re-applied. Anonymous buffers are freed when the last window showing them closes, and on `/reload`. UiHost-only - buffers are terminal-screen backing stores that windows render into.
+Buffer handle constructor. `smelt.buf.new(opts?)` returns a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival - repeat calls with the same name return the same handle, redeclared by the new opts. Anonymous buffers are freed when the last window showing them closes, and on `/reload`. UiHost-only - buffers are terminal-screen backing stores that windows render into.
 
 ## `smelt.buf.new`
 
@@ -21,5 +21,5 @@ fun(opts: smelt.buf.NewOpts?): smelt.buf.Buf
 
 Types: [`smelt.buf.NewOpts`](types.md#smeltbufnewopts), [`smelt.buf.Buf`](types.md#smeltbufbuf)
 
-Create a buffer and return a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival. Repeat calls with the same name return the same handle with mutable opts re-applied. When omitted from a module body, a stable per-(plugin, declaration-index) name is auto-assigned so the buffer survives `/reload` without explicit naming.
+Create a buffer and return a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival: while a buffer of that name exists, the call returns it, declared by these options alone (left-out options back at their defaults), and keeps its text. A Lua reload retires every buffer the new config does not declare again; an unnamed buffer is never redeclared, so each generation builds its own.
 

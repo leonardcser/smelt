@@ -633,7 +633,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     s.resolve_project_path(path),
                     mode,
                     s.resume_sink(),
-                    s.external_effects_active(),
+                    s.is_live(),
                 ) {
                     Ok(entry) => entry,
                     Err(error) => return Ok((None, Some(error))),

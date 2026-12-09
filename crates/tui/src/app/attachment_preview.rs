@@ -11,8 +11,8 @@ use smelt_view::picture::{self, Align, Picture};
 
 use crate::app::TuiApp;
 use crate::smelt_edit::{
-    Anchor, BufId, Constraint, Corner, Gutters, LayoutTree, Overlay, OverlayId, SplitConfig, WinId,
-    WindowSurface,
+    Anchor, BufId, Constraint, Corner, Gutters, LayoutTree, Overlay, OverlayId, WinId,
+    WindowConfig, WindowSurface,
 };
 
 /// The cell box every preview fits in. It is fixed so the picture built at
@@ -39,6 +39,13 @@ pub(crate) struct AttachmentPreview {
     overlay: OverlayId,
     picture: Arc<Picture>,
     anchor: Anchor,
+}
+
+impl AttachmentPreview {
+    #[cfg(test)]
+    pub(crate) fn overlay(&self) -> OverlayId {
+        self.overlay
+    }
 }
 
 impl TuiApp {
@@ -100,14 +107,15 @@ impl TuiApp {
         picture.write_to(b);
         let win: WinId = self.ui.win_open_split(
             buf,
-            SplitConfig {
+            WindowConfig {
                 gutters: Gutters {
                     scrollbar: false,
                     ..Gutters::default()
                 },
+                surface: WindowSurface::inert(),
+                ..Default::default()
             },
         )?;
-        self.ui.win_mut(win)?.set_surface(WindowSurface::inert());
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(picture.rows().len() as u16),
             LayoutTree::hbox(vec![(

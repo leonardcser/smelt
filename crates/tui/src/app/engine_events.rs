@@ -551,7 +551,7 @@ impl TuiApp {
     /// pause line already tells the user. Other errors raise a sticky notice.
     fn report_turn_error(&mut self, message: String, kind: Option<protocol::EngineAskErrorKind>) {
         if crate::app::agent::is_resumable_turn_error(kind) {
-            if let Ok(mut messages) = self.lua.core_shared().messages.lock() {
+            if let Ok(mut messages) = self.lua.core_shared().session.messages.lock() {
                 messages.append(
                     smelt_core::messages::MessageKind::Error,
                     "smelt".into(),

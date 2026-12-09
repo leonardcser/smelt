@@ -250,7 +250,7 @@ pub(super) fn field<T: mlua::FromLua>(
 fn session_cwd(shared: &LuaShared, core: &crate::runtime::Core, cwd: Option<PathBuf>) -> PathBuf {
     cwd.map(|cwd| shared.resolve_project_path(cwd))
         .unwrap_or_else(|| {
-            if shared.external_effects_active() {
+            if shared.is_live() {
                 core.env.cwd()
             } else {
                 shared.evaluation_cwd()

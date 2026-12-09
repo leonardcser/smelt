@@ -148,8 +148,16 @@ wizard does this normally, but you may be invoked when neither has happened yet.
 
 ## Hot reload
 
-A reload re-runs the built-in Lua, `init.lua` and the user's `plugins/`.
-`smelt.state` and `smelt.signal` survive it; module-local plugin state resets.
+A reload re-runs the built-in Lua, `init.lua`, the user's `plugins/` and a
+trusted project's `.smelt/` config in a fresh Lua state. It loads as a
+candidate and replaces the running config only if every file loads without
+error; otherwise the old config keeps running and the error stays on screen.
+Each reload starts from defaults, so a keymap, setting or theme line you delete
+reverts. Module locals and Lua-declared signals start fresh; only plain data in
+`smelt.state.get(name)` tables carries over. Declare commands, keymaps, theme
+and windows in the module body; put effects in handlers of the `ready` and
+`unload` events (`smelt.events.on("ready", fn)`). UI resources keep their view
+only when created with an explicit `name`.
 
 **Call `smelt_reload` once, at the end of your turn,** after you edit files
 under `~/.config/smelt/` or `./.smelt/`. The reload fires when the turn ends, so
@@ -166,11 +174,11 @@ For reference (don't recommend these unless the user asks):
 | How                   | Triggered by   | When it fires                                                  |
 | --------------------- | -------------- | -------------------------------------------------------------- |
 | `smelt_reload` tool   | You, the agent | At end of the current turn (the path you should use)           |
-| `/reload`             | User typing    | Immediately (blocks if agent is busy)                          |
-| `F5`                  | User keypress  | Immediately (blocks if agent is busy)                          |
+| `/reload`             | User typing    | Once the agent is idle; an open dialog closes first            |
+| `F5`                  | User keypress  | Once the agent is idle; an open dialog closes first            |
 | `auto_reload` setting | User setting   | Lua-file changes, debounced and deferred until the agent is idle |
 
-Prompt inputs (`AGENTS.md`, `SKILL.md`, `--system-prompt`) and markdown custom-command registration stay manual via `/reload`. Existing markdown custom commands read their file body on each invocation, so body edits do not need reload.
+`auto_reload` re-runs only the Lua config. `smelt_reload`, `/reload` and `F5` also re-read prompt inputs (`AGENTS.md`, `SKILL.md`, `--system-prompt`), and new or removed markdown custom commands need one of them too. Existing markdown custom commands read their file body on each invocation, so body edits do not need reload.
 
 ## Recipes
 
@@ -234,8 +242,9 @@ smelt.theme.set("SmeltAccent", { fg = 208, bold = true })
 persists across reloads because it lives in `init.lua`. Common group names:
 `SmeltAccent` (primary accent), `Comment`, `SmeltDiffAddBg`,
 `SmeltDiffDeleteBg`, `SmeltSlug` (task-slug pill), `SmeltSeparator` (prompt bars,
-borders, and statusline separators). Use `smelt.theme.snapshot()` to dump every
-currently-set group when the user needs to discover names.
+borders, and statusline separators). Read
+`$XDG_DATA_HOME/smelt/builtins/lua/smelt/colorschemes/_groups.lua` for every
+group with its role when the user needs to discover names.
 
 If the user names a session-color preset (`"ember"`, `"coral"`, `"rose"`,
 `"gold"`, `"ice"`, `"sky"`, `"blue"`, `"lavender"`, `"lilac"`, `"mint"`,
@@ -267,10 +276,10 @@ return {
 }
 ```
 
-Then load it: `smelt.theme.use("<name>")`. Read
+Then load it: `smelt.theme.apply("<name>")`. Read
 `$XDG_DATA_HOME/smelt/builtins/lua/smelt/colorschemes/default.lua` for the
-canonical worked example. Light/dark variants share the same file: gate by
-`smelt.theme.is_light()` if needed.
+canonical worked example. Light/dark variants share the same file: use
+`{ dark = ..., light = ... }` color pairs.
 
 ### Add a /command
 
@@ -586,7 +595,7 @@ Read or write via `smelt.settings.<key>` from `init.lua`. Saved Lua config reloa
 | `file_icon_colors` | `boolean` | `true` | Color inline-code file icons with nvim-web-devicons colors when `file_icons` is enabled. |
 | `show_slug` | `boolean` | `true` | Task-slug label in status bar. |
 | `terminal_title` | `boolean` | `true` | Keep the terminal window/tab title in sync with the current session title. |
-| `auto_reload` | `boolean` | `true` | Watch the `.lua` files under the config folders (`~/.config/smelt/`, `.smelt/`, runtime overrides) and dispatch `/reload` when any of them changes. Prompt inputs such as AGENTS.md, SKILL.md, and `--system-prompt` stay manual via `/reload`. |
+| `auto_reload` | `boolean` | `true` | Watch the `.lua` files under the config folders (`~/.config/smelt/`, `.smelt/`, runtime overrides) and reload the Lua config when any of them changes. Prompt inputs such as AGENTS.md, SKILL.md, and `--system-prompt` reload only with `/reload`, `F5` or the `smelt_reload` tool. |
 | `compact_threshold` | `number` | `0.8` | Fraction of the configured context window (0, 1] at which the bundled compact plugin auto-triggers before oversized requests. |
 | `compact_keep_recent_groups` | `number` | `1` | Minimum number of trailing message groups kept verbatim after compaction. A group is a user message, a plain assistant message, or an assistant tool-use step together with its tool outputs. |
 | `request_audit` | `"off"` \| `"summary"` \| `"full"` | `"summary"` | Request audit storage mode. `summary` keeps timing, token, cost, and size metadata only; `full` stores reconstructable provider payloads; `off` disables request audit writes. |
@@ -621,11 +630,14 @@ capability map below groups namespaces by tier.
   and re-registers.
 - **Unknown setting/chord/mode keys raise.** Better to fail loud than silently
   no-op. Check the recipes above for valid values.
-- **Hot reload wipes the Lua context.** Don't rely on module-local state
-  surviving a `/reload`. Use `smelt.state` / `smelt.signal` for state that needs
-  to persist.
+- **Hot reload wipes the Lua context.** Don't rely on module-local state or
+  signal values surviving a `/reload`. Keep plain data that needs to carry over
+  in `smelt.state.get(name)`, or `smelt.state.persistent(name)` to survive a
+  restart. Keep handles such as windows and timers in module locals.
 - **`.smelt/` requires trust.** After creating or editing project config, the
-  user must run `/trust`. The next reload after an edit fails until they do.
+  user must run `/trust` before the reload. A reload while the project is not
+  trusted skips all of `.smelt/`: its commands and keymaps go away and its
+  settings revert until the user trusts it and reloads again.
 - **Don't hand-edit `_meta/` stubs or `docs/docs/reference/api/`**. Those are
   auto-generated by `cargo xtask gen-lua-docs` from the Rust side. The same is
   true for the capability-map region of this skill.
@@ -677,7 +689,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.json` - Encode/decode JSON for Lua plugins.
 - `smelt.keymap` - Key bindings, global or per keymap scope.
 - `smelt.layout` - Declarative, width-independent content layout primitives for transcript/tool display.
-- `smelt.lifecycle` - Host-phase hooks keyed by event name.
 - `smelt.log` - Structured JSONL log entries written to the engine log file.
 - `smelt.lsp` - Generic stdio Language Server Protocol client.
 - `smelt.mcp` - Config-time MCP server registration.

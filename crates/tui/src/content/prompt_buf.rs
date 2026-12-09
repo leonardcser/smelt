@@ -80,9 +80,7 @@ mod tests {
         let test_win = crate::smelt_edit::Window::new(
             crate::app::PROMPT_WIN,
             crate::app::PROMPT_EDIT_BUF,
-            crate::smelt_edit::SplitConfig {
-                gutters: crate::smelt_edit::Gutters::default(),
-            },
+            crate::smelt_edit::WindowConfig::default(),
         );
         let inp = InputLeafInput {
             input: &input_state,
@@ -106,8 +104,8 @@ mod tests {
     fn window_render_honors_prompt_gutters() {
         use crate::app::PROMPT_WIN;
         use crate::smelt_edit::{
-            grid::Grid, BufCreateOpts, CursorShape, DrawContext, Gutters, SplitConfig, Theme,
-            Window,
+            grid::Grid, BufCreateOpts, CursorShape, DrawContext, Gutters, Theme, Window,
+            WindowConfig,
         };
 
         let theme: std::sync::Arc<Theme> = crate::theme::default_baked().clone();
@@ -118,12 +116,13 @@ mod tests {
         let win = Window::new(
             PROMPT_WIN,
             buf.id(),
-            SplitConfig {
+            WindowConfig {
                 gutters: Gutters {
                     pad_left: 1,
                     pad_right: 1,
                     ..Default::default()
                 },
+                ..Default::default()
             },
         );
 

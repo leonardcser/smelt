@@ -388,12 +388,8 @@ fn working_indicator_follows_the_turn_lifecycle() {
     assert!(typed.contains("working…"), "{typed}");
 
     // The word is steady: streaming and tool activity do not change it.
-    assert!(app.run_lua(
-        r#"
-        smelt.events.emit("stream_delta", { kind = "text", bytes = 2, text = "hi" })
-        smelt.events.emit("tool_start", { tool = "bash", args = {} })
-        "#,
-    ));
+    app.engine_event(EngineEvent::TextDelta { delta: "hi".into() });
+    app.tool_started("call-1", "bash", Default::default());
     let busy = at(&mut app, 2500);
     assert!(busy.starts_with("─ ●"), "{busy}");
     assert!(busy.contains("working…"), "{busy}");
@@ -499,48 +495,51 @@ fn working_coal_heats_while_a_tool_call_is_pending_and_cools_after() {
     app.set_terminal_size(64, 10);
     app.start_turn(1);
 
-    // Sampling at multiples of the 1600 ms breath keeps the breathing phase fixed.
-    let coal_at = |app: &mut TestApp, now_ms: u32, emit: &str| {
+    let set_now = |app: &mut TestApp, now_ms: u32| {
         assert!(app.run_lua(&format!(
-            "smelt.time.now_ms = function() return {now_ms} end
-             {emit}
-             smelt.prompt.top:invalidate()"
+            "smelt.time.now_ms = function() return {now_ms} end"
         )));
+    };
+    // Sampling at multiples of the 1600 ms breath keeps the breathing phase fixed.
+    let coal_at = |app: &mut TestApp, now_ms: u32| {
+        set_now(app, now_ms);
+        assert!(app.run_lua("smelt.prompt.top:invalidate()"));
         let frame = app.render_to_frame();
         green(&app.working_dot_style(&frame).expect("styled coal"))
     };
 
-    coal_at(&mut app, 0, "");
-    let idle = coal_at(&mut app, 1600, "");
-    let still_idle = coal_at(&mut app, 4800, "");
+    coal_at(&mut app, 0);
+    let idle = coal_at(&mut app, 1600);
+    let still_idle = coal_at(&mut app, 4800);
     assert_eq!(
         idle, still_idle,
         "an idle turn leaves the coal at its minimum"
     );
 
-    coal_at(
-        &mut app,
-        4900,
-        "smelt.events.emit('tool_start', { tool = 'bash', args = {} })",
-    );
-    let early = coal_at(&mut app, 8000, "");
+    set_now(&mut app, 4900);
+    let invocation = app.tool_started("call-1", "bash", Default::default());
+    coal_at(&mut app, 4900);
+    let early = coal_at(&mut app, 8000);
     assert!(
         early > idle,
         "a tool call warms the coal: {early} vs {idle}"
     );
-    let long = coal_at(&mut app, 12800, "");
+    let long = coal_at(&mut app, 12800);
     assert!(
         long > early,
         "a pending call keeps warming it: {long} vs {early}"
     );
 
-    coal_at(
-        &mut app,
-        12900,
-        "smelt.events.emit('tool_end', { tool = 'bash', is_error = false, elapsed_ms = 8000 })",
+    set_now(&mut app, 12900);
+    app.tool_finished(
+        invocation,
+        "call-1",
+        protocol::ToolOutcome::new(String::new(), false, None),
+        Some(8000),
     );
-    let cooling = coal_at(&mut app, 17600, "");
-    let cooled = coal_at(&mut app, 60800, "");
+    coal_at(&mut app, 12900);
+    let cooling = coal_at(&mut app, 17600);
+    let cooled = coal_at(&mut app, 60800);
     assert!(
         cooling < long,
         "heat falls once the call ends: {cooling} vs {long}"

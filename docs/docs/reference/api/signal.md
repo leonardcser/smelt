@@ -19,7 +19,7 @@ fun(name: smelt.signal.Name): any
 
 Types: [`smelt.signal.Name`](types.md#smeltsignalname)
 
-Return the current value of signal `name`, or `nil` when the signal is not declared.
+Return the current value of signal `name`, or `nil` when the signal is not declared. While a generation loads, a signal it declared reads as the initial value it declared.
 
 ## `smelt.signal.glob`
 
@@ -49,7 +49,9 @@ fun(name: smelt.signal.Name, value: any): nil
 
 Types: [`smelt.signal.Name`](types.md#smeltsignalname)
 
-Publish `value` for signal `name`.
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Publish `value` for signal `name`. Unavailable while a generation loads: declare the starting value with `smelt.signal.new` in a module body, and publish from hooks and callbacks.
 
 ## `smelt.signal.subscribe`
 

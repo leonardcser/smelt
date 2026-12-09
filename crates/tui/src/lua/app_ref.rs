@@ -204,9 +204,8 @@ impl RuntimeLuaHost<'_> {
             "lua_generation": self.app.core.lua_generation,
             "runtime_revision": self.app.core.config.revision,
             "reload": {
-                "pending": self.app.lua_reload_pending(),
-                "waiting_for_safe_point": self.app.lua_reload_pending()
-                    && !self.app.can_reload_lua_now(),
+                "pending": self.app.lua_transition_pending(),
+                "waiting_for_safe_point": self.app.lua_transition_waiting(),
                 "failure": failure,
             },
             "model": {
@@ -242,26 +241,31 @@ impl RuntimeLuaHost<'_> {
         Some((decl.read)(&self.app.core.config.settings))
     }
 
-    pub(crate) fn apply_theme(
-        &mut self,
-        lua: &mlua::Lua,
-        spec: &crate::theme::ThemeSpec,
-    ) -> Result<(), String> {
-        let is_light = self.app.ui.theme().is_light();
-        let theme = crate::theme::compile(spec, is_light)?;
-        self.app.install_theme(theme);
-        super::api::theme::sync_metadata(lua, self.app.ui.theme());
+    pub(crate) fn apply_theme(&mut self, spec: &crate::theme::ThemeSpec) -> Result<(), String> {
+        let theme = crate::theme::compile(spec, self.app.appearance.base().is_light())?;
+        self.app.set_generation_theme(theme);
         Ok(())
     }
 
-    pub(crate) fn set_theme_group(
+    pub(crate) fn set_theme_group(&mut self, group: String, style: smelt_core::style::Style) {
+        let mut theme = self.app.appearance.generation().clone();
+        theme.set(group, style);
+        self.app.set_generation_theme(theme);
+    }
+
+    pub(crate) fn base_theme_is_light(&self) -> bool {
+        self.app.appearance.base().is_light()
+    }
+
+    pub(crate) fn session_appearance(&self) -> crate::app::appearance::SessionAppearance {
+        self.app.appearance.session().clone()
+    }
+
+    pub(crate) fn set_session_appearance(
         &mut self,
-        lua: &mlua::Lua,
-        group: String,
-        style: smelt_core::style::Style,
+        session: crate::app::appearance::SessionAppearance,
     ) {
-        self.app.mutate_theme(|theme| theme.set(group, style));
-        super::api::theme::sync_metadata(lua, self.app.ui.theme());
+        self.app.set_session_appearance(session);
     }
 
     pub(crate) fn theme_is_light(&self) -> bool {
@@ -270,20 +274,6 @@ impl RuntimeLuaHost<'_> {
 
     pub(crate) fn theme_group(&self, group: &str) -> Option<smelt_core::style::Style> {
         self.app.ui.theme().lookup(group)
-    }
-
-    pub(crate) fn theme_snapshot(&self) -> Vec<(String, smelt_core::style::Style)> {
-        let theme = self.app.ui.theme();
-        let mut groups = Vec::with_capacity(theme.len());
-        for (id, style) in theme.iter() {
-            if let Some(name) = smelt_core::theme::name_of(id) {
-                if !name.starts_with("__anon__/") {
-                    groups.push((name, *style));
-                }
-            }
-        }
-        groups.sort_by(|(left, _), (right, _)| left.cmp(right));
-        groups
     }
 
     pub(crate) fn record_notice(
@@ -839,7 +829,7 @@ impl AgentLuaHost<'_> {
     }
 
     pub(crate) fn busy_registration(&mut self, label: String) -> smelt_core::lua::reg::LuaReg {
-        let token = self.app.busy_stack.push_token(label);
+        let token = self.app.busy_stack.push_lua_token(label);
         smelt_core::lua::reg::LuaReg::new(move || token.release())
     }
 
@@ -854,16 +844,13 @@ impl AgentLuaHost<'_> {
         self.app.busy_stack.is_busy()
     }
 
-    pub(crate) fn work_guard(&self) -> (Option<u64>, u64) {
+    /// The turn epoch `"turn"` guards capture: the active turn and the
+    /// cancellation generation.
+    pub(crate) fn turn_epoch(&self) -> (Option<u64>, u64) {
         (
             self.app.active_agent_turn_id(),
             self.app.conversation.cancel_generation(),
         )
-    }
-
-    pub(crate) fn work_guard_is_current(&self, turn_id: Option<u64>, generation: u64) -> bool {
-        self.app.conversation.cancel_generation() == generation
-            && self.app.active_agent_turn_id() == turn_id
     }
 
     pub(crate) fn focused_vim_mode(&self) -> Option<crate::smelt_edit::VimMode> {
@@ -1002,11 +989,9 @@ impl UiLuaHost<'_> {
 
     pub(crate) fn focus_window(&mut self, id: crate::smelt_edit::WinId) {
         let focused = self.app.focus_window(id);
-        if !focused
-            && self.app.ui.active_modal().is_none()
-            && self.app.lua.shared().layout_refresh_pending()
-        {
-            self.app.lua.shared().request_focus_after_layout(id);
+        let owner = self.app.lua_owner();
+        if !focused && self.app.ui.active_modal().is_none() && owner.layout_refresh_pending() {
+            owner.request_focus_after_layout(id);
         }
     }
 
@@ -1107,12 +1092,13 @@ impl UiLuaHost<'_> {
         crate::lua::ui_ops::open_decoration(self.app, owner, options)
     }
 
-    pub(crate) fn configure_input_leaf(
+    pub(crate) fn declare_leaf_kind(
         &mut self,
         window: crate::smelt_edit::WinId,
-        placeholder: String,
+        kind: Option<crate::lua::ui_ops::LeafKind>,
+        created: bool,
     ) {
-        crate::lua::ui_ops::configure_input_leaf(self.app, window, placeholder);
+        crate::lua::ui_ops::declare_leaf_kind(self.app, window, kind, created);
     }
 
     pub(crate) fn set_input_text(&mut self, window: crate::smelt_edit::WinId, text: &str) {
@@ -1135,14 +1121,6 @@ impl UiLuaHost<'_> {
             window.set_cursor_byte_single_line(&normalized, normalized.len());
             window.clear_selection_anchor();
         }
-    }
-
-    pub(crate) fn configure_list_leaf(
-        &mut self,
-        window: crate::smelt_edit::WinId,
-        initial_cursor: u64,
-    ) {
-        crate::lua::ui_ops::configure_list_leaf(self.app, window, initial_cursor);
     }
 
     /// Run native keymap action `call` as if its key was pressed.
@@ -1329,12 +1307,10 @@ impl UiLuaHost<'_> {
     ) -> crate::smelt_edit::layout::PaintId {
         let (paint_id, previous) = self.app.paint_registry.register(callback_id, name, options);
         self.app.request_urgent_render();
-        for stale in self.app.ui.leaf_clear_callbacks(paint_id) {
-            self.app.lua.remove_callback(stale);
-        }
-        for stale in previous.iter().flat_map(|slot| slot.callbacks()) {
-            self.app.lua.remove_callback(stale);
-        }
+        let stale = self.app.ui.leaf_clear_callbacks(paint_id);
+        self.app.release_lua_callbacks(stale);
+        self.app
+            .release_lua_callbacks(previous.iter().flat_map(|slot| slot.callbacks()));
         paint_id
     }
 
@@ -1396,9 +1372,8 @@ impl UiLuaHost<'_> {
             .into_iter()
             .map(|(action, id)| (action, crate::smelt_edit::LuaHandle(id)))
             .collect();
-        for callback_id in self.app.ui.set_scope(owner, name, actions) {
-            self.app.lua.remove_callback(callback_id);
-        }
+        let displaced = self.app.ui.set_scope(owner, name, actions);
+        self.app.release_lua_callbacks(displaced);
     }
 
     pub(crate) fn open_picker(
@@ -1747,15 +1722,7 @@ impl SessionLuaHost<'_> {
         summary: String,
         first_live_message_index: usize,
         tokens_before: Option<u32>,
-        guard: Option<(Option<u64>, Option<u64>)>,
     ) -> bool {
-        if let Some((turn_id, cancel_generation)) = guard {
-            if cancel_generation != Some(self.app.conversation.cancel_generation())
-                || self.app.active_agent_turn_id() != turn_id
-            {
-                return false;
-            }
-        }
         self.app
             .install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
     }

@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod ask;
+pub mod carried_state;
 pub mod command_line;
 pub mod doc;
 pub mod hooks;
@@ -24,14 +25,14 @@ pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, 
 pub use hooks::{HookEntry, HookRegistry};
 pub use runtime::{
     args_summary, autoload_modules, autoload_modules_filtered, ensure_builtins_extracted,
-    init_lua_path, load_bootstrap_chunks, LuaLoadFailureLocation, LuaRuntime, PermissionCheck,
-    PermissionTarget, ToolVisibility, OPTIONAL_PLUGINS,
+    init_lua_path, load_bootstrap_chunks, GenerationLoad, LoadSource, LuaLoadFailureLocation,
+    LuaRuntime, PermissionCheck, PermissionTarget, ToolVisibility, OPTIONAL_PLUGINS,
 };
 pub use shared::{
-    AskCallbacks, CommandBusyBehavior, DefaultShell, Hooks, LuaHostServices, LuaResumeSink,
-    LuaShared, LuaWorkGuard, Phase, RegisteredCommand, RegisteredWinRenderer, ToolHandles,
-    TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector, TranscriptGroupSpec,
-    LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
+    AskCallbacks, CommandBusyBehavior, DefaultShell, Hooks, LaunchInputs, LuaResumeSink,
+    LuaSession, LuaShared, LuaWorkGuard, Phase, RegisteredCommand, RegisteredWinRenderer,
+    ToolHandles, TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector,
+    TranscriptGroupSpec, LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
 };
 pub(crate) use task::step_task_owned;
 pub use task::{

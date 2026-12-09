@@ -19,6 +19,8 @@ Perf instrumentation toggle, clear, and snapshot. UiHost-only.
 fun(): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Clear all accumulated perf samples (durations and value gauges).
 
 ## `smelt.metrics.perf.enabled`
@@ -34,6 +36,8 @@ Return whether perf instrumentation collection is enabled.
 ```lua
 fun(on: boolean): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Toggle perf instrumentation collection on/off. Disabled by default; enable to populate `snapshot` for the F12 debug panel.
 

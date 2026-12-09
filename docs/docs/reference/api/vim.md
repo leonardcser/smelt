@@ -29,5 +29,7 @@ fun(mode: smelt.vim.Mode): nil
 
 Types: [`smelt.vim.Mode`](types.md#smeltvimmode)
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Switch the vim mode of the focused vim-enabled window. Raises on unknown values.
 

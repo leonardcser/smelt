@@ -324,25 +324,27 @@ impl Callbacks {
         lua_ids
     }
 
-    /// Move the Rust-owned callbacks out of this registry, dropping every Lua
-    /// callback with the retired generation. Candidate registries start with no
-    /// callbacks and merge these back only after a successful commit.
-    pub(crate) fn take_rust_callbacks(&mut self) -> Self {
+    /// Move the Rust callbacks of windows `keep` accepts out of this
+    /// registry, dropping every other callback with the retired generation.
+    /// Candidate registries start with no callbacks and merge these back only
+    /// after a successful commit.
+    pub(crate) fn take_rust_callbacks(&mut self, keep: impl Fn(WinId) -> bool) -> Self {
         let mut callbacks = std::mem::take(self);
-        callbacks.keymaps.retain(|_, table| {
+        callbacks.keymaps.retain(|win, table| {
             table.retain(|_, callback| matches!(callback, Callback::Rust(_)));
-            !table.is_empty()
+            !table.is_empty() && keep(*win)
         });
-        callbacks.events.retain(|_, events| {
+        callbacks.events.retain(|win, events| {
             events.retain(|_, callbacks| {
                 callbacks.retain(|callback| matches!(callback, Callback::Rust(_)));
                 !callbacks.is_empty()
             });
-            !events.is_empty()
+            !events.is_empty() && keep(*win)
         });
         callbacks
             .key_fallback
-            .retain(|_, callback| matches!(callback, Callback::Rust(_)));
+            .retain(|win, callback| matches!(callback, Callback::Rust(_)) && keep(*win));
+        callbacks.base_scopes.retain(|win, _| keep(*win));
         // Scope frames hold Lua callbacks only; native scopes stay.
         callbacks.scopes.clear();
         callbacks.closed.clear();

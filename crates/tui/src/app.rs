@@ -1,4 +1,5 @@
 pub(crate) mod agent;
+pub(crate) mod appearance;
 pub(crate) mod attachment_preview;
 pub(crate) use agent::CommandScope;
 pub(crate) mod cmdline;
@@ -21,6 +22,7 @@ pub(crate) mod host_dispatch;
 mod latest_worker;
 pub(crate) mod lua_bridge;
 pub(crate) mod lua_handlers;
+pub(crate) mod lua_lifecycle;
 pub(crate) mod managed_models;
 pub(crate) mod mouse;
 pub(crate) mod overlay_runtime;
@@ -51,6 +53,7 @@ pub(crate) mod ui_host;
 pub(crate) mod well_known;
 
 use crate::input::{PromptCut, PromptState};
+use crate::smelt_edit::Owner;
 use engine::EngineHandle;
 use protocol::Content;
 use smelt_core::history::History;
@@ -228,7 +231,7 @@ pub(crate) enum ExitKind {
 }
 
 impl ExitKind {
-    /// `ctx.reason` of shutdown hooks.
+    /// `reason` of the exit-time `unload` event.
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::Quit => "quit",
@@ -335,7 +338,9 @@ pub(crate) struct TranscriptReaderMetrics {
 pub struct TuiApp {
     pub(crate) core: smelt_core::Core,
     pub(crate) conversation: crate::app::conversation::ConversationRuntime,
-    pub(crate) lua: crate::app::lua_handlers::LuaRuntimeController,
+    pub(crate) lua: crate::app::lua_lifecycle::LuaRuntimeController,
+    /// The candidate generation while it loads against staged TUI state.
+    loading_lua: Option<Arc<crate::lua::LuaShared>>,
     command_catalog: Arc<smelt_core::commands::CommandCatalog>,
     pub(crate) document_render_cache: crate::app::document::DocumentRenderCache,
     pub(crate) prompt: crate::app::prompt_runtime::PromptRuntime,
@@ -386,8 +391,6 @@ pub struct TuiApp {
     /// API base endpoint-shape warnings already surfaced this session.
     pub(crate) api_base_normalization_warnings: HashSet<String>,
     startup_selections: smelt_core::RuntimeSelections,
-    /// Trust state for `<cwd>/.smelt/`; surfaced as a startup toast then dropped.
-    pub(crate) project_trust: Option<smelt_core::trust::TrustState>,
     pub(crate) app_focus: AppFocus,
     /// On-disk inputs that feed the agent's system prompt. Single
     /// home for `AGENTS.md`, the [`engine::SkillLoader`] section, and
@@ -397,6 +400,8 @@ pub struct TuiApp {
     /// Latest-desired owner for filesystem watcher setup and events.
     pub(crate) auto_reload: crate::auto_reload::AutoReloadController,
     pub(crate) ui: crate::smelt_edit::Ui,
+    /// The layers `ui`'s theme is composed from.
+    pub(crate) appearance: crate::app::appearance::Appearance,
     pub(crate) well_known: WellKnown,
     /// Timers + chord state observed and updated by event dispatch.
     pub(crate) timers: Timers,
@@ -737,10 +742,20 @@ impl PlaceholderState {
         self.options.keys().copied()
     }
 
-    pub(crate) fn fork_for_lua_generation(&self, ui: &crate::smelt_edit::Ui) -> Self {
-        let mut candidate = self.clone();
-        candidate.retain_windows(ui);
-        candidate
+    /// Stage the placeholders of a candidate Lua generation, whose UI is
+    /// `ui`: none, as only Lua sets them. The committed generation's
+    /// placeholders are cleared from `ui`'s buffers.
+    pub(crate) fn begin_lua_generation(&self, ui: &mut crate::smelt_edit::Ui) -> Self {
+        for &win in self.text.keys() {
+            if let Some(buf) = ui.win_buf_mut(win) {
+                crate::content::prompt_buf::set_placeholder_extmark(buf, None);
+            }
+        }
+        Self {
+            prompt_display: self.prompt_display(),
+            text: HashMap::new(),
+            options: HashMap::new(),
+        }
     }
 
     pub(crate) fn retain_windows(&mut self, ui: &crate::smelt_edit::Ui) {
@@ -768,11 +783,12 @@ pub(crate) use queue::{QueueStage, QueuedInput, QueuedTurnOptions};
 
 pub use well_known::{PROMPT_EDIT_BUF, PROMPT_WIN, TRANSCRIPT_DOCUMENT, TRANSCRIPT_WIN};
 
-/// Stack of live `smelt.work.busy` tokens. Each `push` returns a
-/// monotonic id consumed by `release`; the prompt top-bar indicator
-/// animates with the most recently pushed token's label. The `since`
-/// anchor marks when the stack first became non-empty so the spinner
-/// glyph can advance even when no agent turn is live.
+/// Stack of live busy tokens, the host's and `smelt.work.busy`'s. Each
+/// `push` returns a monotonic id consumed by `release`; the prompt top-bar
+/// indicator animates with the most recently pushed token's label. The
+/// `since` anchor marks when the stack first became non-empty so the spinner
+/// glyph can advance even when no agent turn is live. Lua tokens belong to
+/// the Lua generation that pushed them and retire with it.
 #[derive(Default)]
 pub(crate) struct BusyStack {
     state: std::rc::Rc<std::cell::RefCell<BusyStackState>>,
@@ -789,6 +805,7 @@ struct BusyStackEntry {
     id: u64,
     label: String,
     context_recalculating: bool,
+    owned_by: crate::smelt_edit::Owner,
 }
 
 #[derive(Clone)]
@@ -819,33 +836,36 @@ pub use smelt_core::signals::WorkBusyEntry;
 
 impl BusyStack {
     pub(crate) fn push(&mut self, label: String) -> u64 {
-        self.push_entry(label, false, Instant::now()).0
+        self.push_entry(label, false, Owner::Host, Instant::now()).0
     }
 
     pub(crate) fn push_token(&mut self, label: String) -> BusyToken {
-        self.push_token_with_context_state(label, false)
+        self.push_owned_token(label, false, Owner::Host, Instant::now())
+    }
+
+    /// Hold `smelt.work.busy` work for the Lua generation that pushed it.
+    pub(crate) fn push_lua_token(&mut self, label: String) -> BusyToken {
+        self.push_owned_token(label, false, Owner::Lua, Instant::now())
     }
 
     pub(crate) fn push_context_recalculation_token(&mut self, label: String) -> BusyToken {
-        self.push_token_with_context_state(label, true)
+        self.push_owned_token(label, true, Owner::Host, Instant::now())
     }
 
     /// Holds work that continues an earlier timer: when nothing else is busy,
     /// elapsed time counts from `since` instead of now.
     pub(crate) fn push_token_since(&mut self, label: String, since: Instant) -> BusyToken {
-        let (id, state) = self.push_entry(label, false, since);
-        BusyToken {
-            state: std::rc::Rc::downgrade(&state),
-            id,
-        }
+        self.push_owned_token(label, false, Owner::Host, since)
     }
 
-    fn push_token_with_context_state(
+    fn push_owned_token(
         &mut self,
         label: String,
         context_recalculating: bool,
+        owned_by: Owner,
+        since: Instant,
     ) -> BusyToken {
-        let (id, state) = self.push_entry(label, context_recalculating, Instant::now());
+        let (id, state) = self.push_entry(label, context_recalculating, owned_by, since);
         BusyToken {
             state: std::rc::Rc::downgrade(&state),
             id,
@@ -856,6 +876,7 @@ impl BusyStack {
         &mut self,
         label: String,
         context_recalculating: bool,
+        owned_by: Owner,
         since: Instant,
     ) -> (u64, std::rc::Rc<std::cell::RefCell<BusyStackState>>) {
         let mut state = self.state.borrow_mut();
@@ -868,6 +889,7 @@ impl BusyStack {
             id,
             label,
             context_recalculating,
+            owned_by,
         });
         drop(state);
         (id, std::rc::Rc::clone(&self.state))
@@ -878,8 +900,27 @@ impl BusyStack {
         release_busy_entry(&mut self.state.borrow_mut(), id)
     }
 
+    /// Drop every Lua token, as their generation retires.
+    pub(crate) fn retire_lua(&mut self) {
+        let mut state = self.state.borrow_mut();
+        state.entries.retain(|entry| entry.owned_by == Owner::Host);
+        if state.entries.is_empty() {
+            state.since = None;
+        }
+    }
+
     pub(crate) fn is_busy(&self) -> bool {
         !self.state.borrow().entries.is_empty()
+    }
+
+    /// Whether the host holds work. Lua work never holds back a Lua reload,
+    /// which retires it.
+    pub(crate) fn host_busy(&self) -> bool {
+        self.state
+            .borrow()
+            .entries
+            .iter()
+            .any(|entry| entry.owned_by == Owner::Host)
     }
 
     /// Whether `token` is the only work the stack holds.
@@ -962,6 +1003,16 @@ pub(crate) struct WellKnown {
 pub enum AppFocus {
     Prompt,
     Content,
+}
+
+impl AppFocus {
+    /// The window that shows this pane.
+    pub(crate) fn win(self) -> crate::smelt_edit::WinId {
+        match self {
+            Self::Prompt => PROMPT_WIN,
+            Self::Content => TRANSCRIPT_WIN,
+        }
+    }
 }
 
 pub(crate) struct TurnState {
@@ -1446,6 +1497,11 @@ impl TuiApp {
 
     pub(crate) fn prompt_input_is_busy(&self) -> bool {
         self.prompt_work_state().is_busy()
+    }
+
+    /// Whether a turn or the host's own background work runs.
+    pub(crate) fn host_work_is_active(&self) -> bool {
+        self.turn_input_is_active() || self.busy_stack.host_busy()
     }
 
     fn visible_session_history(&self) -> Result<bool, String> {
@@ -1949,7 +2005,7 @@ impl TuiApp {
                 .mcp
                 .as_ref()
                 .map(|manager| manager.controller_status()),
-            lsp: self.lua.shared().lsp.controller_status(),
+            lsp: self.lua.shared().session.lsp.controller_status(),
             auto_reload: ControllerRevisionStatus {
                 desired_revision: auto_desired,
                 observed_revision: auto_observed,
@@ -1966,7 +2022,6 @@ impl TuiApp {
         engine: EngineHandle,
         shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         lua: crate::lua::LuaRuntime,
-        project_trust: smelt_core::trust::TrustState,
         clock: Arc<dyn engine::clock::Clock>,
         env: Arc<engine::env::RuntimeEnv>,
         options: TuiAppOptions,
@@ -2007,18 +2062,19 @@ impl TuiApp {
         let (term_w, term_h) = terminal::size().unwrap_or((80, 24));
         let placeholder_state = PlaceholderState::default();
         let prompt_placeholder_display = placeholder_state.prompt_display();
+        // Start from the baked default theme. `run()` replaces it after
+        // detecting light/dark, and Lua's `theme.apply(...)` later swaps to the
+        // user's colorscheme - but until then every render path sees a
+        // working theme. Tests that construct TuiApp without calling run()
+        // rely on this.
+        let appearance =
+            crate::app::appearance::Appearance::new(crate::theme::default_baked().as_ref().clone());
         let (ui, well_known) = {
             let mut ui = crate::smelt_edit::Ui::new();
             let ui_clock = Arc::clone(&clock);
             ui.set_clock(Arc::new(move || ui_clock.instant_now()));
             ui.set_terminal_size(term_w, term_h);
-            // Install the baked default theme up-front. `run()` may
-            // overwrite it after detecting light/dark, and Lua's
-            // `theme.use(...)` will later swap to the user's
-            // colorscheme - but until then every render path sees a
-            // working theme. Tests that construct TuiApp without
-            // calling run() rely on this.
-            *ui.theme_mut() = crate::theme::default_baked().as_ref().clone();
+            ui.set_theme(appearance.compose());
             let input_display_buf = ui
                 .buf_create_with_id(
                     crate::app::PROMPT_EDIT_BUF,
@@ -2046,12 +2102,21 @@ impl TuiApp {
             assert!(ui.win_open_split_at(
                 crate::app::TRANSCRIPT_WIN,
                 transcript_display_buf,
-                crate::smelt_edit::SplitConfig {
+                crate::smelt_edit::WindowConfig {
                     gutters: crate::smelt_edit::Gutters {
                         pad_left: 0,
                         pad_right: 0,
                         scrollbar: true,
                     },
+                    // Transcript blocks (code, diff) stamp `SourceLine` per row;
+                    // `LineNumberGutter` is strict - text/markdown rows leave no
+                    // stamp and contribute no gutter width.
+                    gutter: Some(std::sync::Arc::new(
+                        crate::smelt_edit::gutter::LineNumberGutter::new(),
+                    )),
+                    surface: crate::smelt_edit::WindowSurface::readonly_text(),
+                    vim_enabled,
+                    ..Default::default()
                 },
             ));
             ui.set_window_host_document(
@@ -2060,14 +2125,6 @@ impl TuiApp {
             );
             ui.set_base_scope(crate::app::TRANSCRIPT_WIN, Some("transcript"));
             if let Some(w) = ui.win_mut(crate::app::TRANSCRIPT_WIN) {
-                w.set_surface(crate::smelt_edit::WindowSurface::readonly_text());
-                w.set_vim_enabled(vim_enabled);
-                // Transcript blocks (code, diff) stamp `SourceLine` per row;
-                // `LineNumberGutter` is strict - text/markdown rows leave no
-                // stamp and contribute no gutter width.
-                w.gutter = Some(std::sync::Arc::new(
-                    crate::smelt_edit::gutter::LineNumberGutter::new(),
-                ));
                 // Opt the transcript into per-frame tail-follow. Plugin leaves
                 // stay pinned unless a caller explicitly requests tail mode.
                 w.follow_tail();
@@ -2075,7 +2132,7 @@ impl TuiApp {
             assert!(ui.win_open_split_at(
                 crate::app::PROMPT_WIN,
                 input_display_buf,
-                crate::smelt_edit::SplitConfig {
+                crate::smelt_edit::WindowConfig {
                     gutters: crate::smelt_edit::Gutters {
                         // The reserved scrollbar column doubles as the right gutter
                         // when content fits, so `pad_right` stays 0 to avoid a
@@ -2086,19 +2143,14 @@ impl TuiApp {
                         pad_right: 0,
                         ..Default::default()
                     },
+                    wrap: true,
+                    vim_enabled,
+                    ..Default::default()
                 },
             ));
             ui.set_base_scope(crate::app::PROMPT_WIN, Some("prompt"));
             if let Some(w) = ui.win_mut(crate::app::PROMPT_WIN) {
-                w.set_vim_enabled(vim_enabled);
-                w.wrap = true;
                 w.wrap_cursor_padding = true;
-                // Chat input ergonomics: the prompt is for typing, so even with vim
-                // enabled the first keystroke after startup should insert, not act
-                // as a Normal-mode motion. Other vim-enabled leaves keep the default.
-                if vim_enabled {
-                    w.set_vim_mode(crate::smelt_edit::VimMode::Insert);
-                }
             }
             if agent_session {
                 // Seed a minimal splits tree (transcript + prompt) so overlay
@@ -2181,12 +2233,8 @@ impl TuiApp {
             job_completion_rx,
             app_events,
         );
-        let lua = crate::lua::LuaGeneration::initial(
-            lua,
-            Some(std::path::Path::new(&cwd)),
-            project_trust.clone(),
-        );
-        let lua = crate::app::lua_handlers::LuaRuntimeController::new(lua);
+        let lua = crate::lua::LuaGeneration::early(lua, Some(std::path::Path::new(&cwd)));
+        let lua = crate::app::lua_lifecycle::LuaRuntimeController::new(lua);
         let watch_paths = crate::auto_reload::WatchPaths::from_manifest(
             lua.manifest.roots.clone(),
             lua.manifest.target_cwd.as_deref(),
@@ -2205,6 +2253,7 @@ impl TuiApp {
                 session_persistence,
             ),
             lua,
+            loading_lua: None,
             command_catalog,
             document_render_cache: crate::app::document::DocumentRenderCache::new(),
             prompt: crate::app::prompt_runtime::PromptRuntime::new(
@@ -2248,10 +2297,10 @@ impl TuiApp {
             busy_stack: BusyStack::default(),
             api_base_normalization_warnings: HashSet::new(),
             startup_selections,
-            project_trust: Some(project_trust),
             app_focus: AppFocus::Prompt,
             prompt_inputs,
             auto_reload,
+            appearance,
             ui,
             well_known,
             timers: Timers {
@@ -2791,34 +2840,44 @@ impl TuiApp {
             };
             self.lua.shared().request_frame();
             let callback = fire.callbacks.front().expect("one pending callback");
-            let lua = self.lua.lua();
-            let value = self.core.signals.project_to_lua(&*fire.value, lua);
-            let prev = fire
-                .prev
-                .as_deref()
-                .map(|prev| self.core.signals.project_to_lua(prev, lua));
-            let smelt_core::signals::SubscriberKind::Lua(handle) = &callback.kind;
-            let Ok(func) = lua.registry_value::<mlua::Function>(&handle.key) else {
-                continue;
-            };
-            let is_glob = callback.is_glob;
-            let lua = self.lua.execution();
-            crate::lua::scope_app(self, move || {
-                let _perf = smelt_perf::perf::begin("lua:cell_cb");
-                // State handlers get `(value, previous, name)`, event handlers
-                // `(payload, name)`, glob handlers `(name, value, previous)`.
-                let name = fire.name.clone();
-                let result = match prev {
-                    _ if is_glob => func.call::<()>((name, value, prev)),
-                    Some(prev) => func.call::<()>((value, prev, name)),
-                    None => func.call::<()>((value, name)),
-                };
-                if let Err(error) = result {
+            if let Err(error) = self.call_signal_callback(&fire, callback) {
+                let lua = self.lua.execution();
+                crate::lua::scope_app(self, move || {
                     lua.record_error(format!("cell `{}`: {error}", fire.name));
-                }
-            });
+                });
+            }
         }
         self.finish_lua_work(&work);
+    }
+
+    /// Call one subscriber of `fire` in the committed generation's VM. State
+    /// handlers get `(value, previous, name)`, event handlers
+    /// `(payload, name)`, glob handlers `(name, value, previous)`.
+    pub(crate) fn call_signal_callback(
+        &mut self,
+        fire: &smelt_core::signals::PendingFire,
+        callback: &smelt_core::signals::PendingCallback,
+    ) -> mlua::Result<()> {
+        let lua = self.lua.lua();
+        let value = self.core.signals.project_to_lua(&*fire.value, lua);
+        let prev = fire
+            .prev
+            .as_deref()
+            .map(|prev| self.core.signals.project_to_lua(prev, lua));
+        let smelt_core::signals::SubscriberKind::Lua(handle) = &callback.kind;
+        let Ok(func) = lua.registry_value::<mlua::Function>(&handle.key) else {
+            return Ok(());
+        };
+        let is_glob = callback.is_glob;
+        let name = fire.name.clone();
+        crate::lua::scope_app(self, move || {
+            let _perf = smelt_perf::perf::begin("lua:cell_cb");
+            match prev {
+                _ if is_glob => func.call::<()>((name, value, prev)),
+                Some(prev) => func.call::<()>((value, prev, name)),
+                None => func.call::<()>((value, name)),
+            }
+        })
     }
 
     pub(crate) fn sync_prompt_placeholder_display(&mut self) {
@@ -2992,7 +3051,7 @@ impl TuiApp {
                     .unwrap_or(0)
                     .min(terminal_width);
                 let width = win
-                    .config
+                    .config()
                     .gutters
                     .content_width_with_gutter(terminal_width, gutter_width);
                 (width as usize).max(1)
@@ -3288,7 +3347,7 @@ impl TuiApp {
         lifetime: NotificationLifetime,
         scope: NotificationScope,
     ) {
-        if let Ok(mut messages) = self.lua.core_shared().messages.lock() {
+        if let Ok(mut messages) = self.lua.core_shared().session.messages.lock() {
             messages.append(kind, source, body.clone());
         }
         self.open_notification(kind, &body, lifetime, scope);
@@ -3332,15 +3391,13 @@ impl TuiApp {
 
         let Some(win) = self.ui.win_open_split(
             buf,
-            crate::smelt_edit::SplitConfig {
-                gutters: Default::default(),
+            crate::smelt_edit::WindowConfig {
+                surface: crate::smelt_edit::WindowSurface::selectable_text(),
+                ..Default::default()
             },
         ) else {
             return;
         };
-        if let Some(w) = self.ui.win_mut(win) {
-            w.set_surface(crate::smelt_edit::WindowSurface::selectable_text());
-        }
 
         let layout = crate::smelt_edit::LayoutTree::vbox(vec![(
             crate::smelt_edit::Constraint::Length(1),
@@ -3747,8 +3804,8 @@ impl TuiApp {
         self.standalone.is_none()
     }
 
-    /// A Lua subcommand's view is its only UI, so its launch hooks must open
-    /// a modal one. Without one, quit with an error that names `failure`,
+    /// A Lua subcommand's view is its only UI, so its launch `ready`
+    /// handlers must open a modal one. Without one, quit with an error that names `failure`,
     /// why Lua failed to launch, if it did.
     pub(crate) fn require_standalone_view(&mut self, failure: Option<&str>) {
         let Some(command) = &self.standalone else {
@@ -3815,12 +3872,13 @@ impl TuiApp {
         );
         smelt_view::display_layout::update_kitty_geometry();
         let platform_startup = smelt_perf::perf::begin("startup:platform");
-        let probe_input = crate::theme::detect_background(self.ui.theme_mut());
+        let (light, probe_input) = crate::theme::detect_background();
         // Install the background-aware baked theme before Lua loads so a
         // configured colorscheme remains authoritative for the first frame.
-        let is_light = self.ui.theme().is_light();
-        let baked = crate::theme::default_baked_with_background(is_light);
-        self.install_theme(baked);
+        let is_light = light.unwrap_or_else(|| self.appearance.base().is_light());
+        self.appearance
+            .set_base(crate::theme::default_baked_with_background(is_light));
+        self.refresh_theme();
 
         // PlatformRuntime owns the terminal envelope and restores it on normal
         // shutdown, early return, or panic. Lua title effects are committed only
@@ -3835,19 +3893,14 @@ impl TuiApp {
         drop(platform_startup);
 
         let lua_launch_startup = smelt_perf::perf::begin("startup:lua_launch");
-        let lua_launch_error = self.finish_lua_launch(true);
+        self.finish_lua_launch(true);
         drop(lua_launch_startup);
-        if let Some(error) = lua_launch_error {
-            self.notify_workspace_error_sticky(error.to_string());
-        }
 
         let mut pre_first_frame_startup = smelt_perf::perf::begin("startup:pre_first_frame");
         let mut first_frame_pending = true;
         if agent_session {
-            self.submit_managed_model_refreshes();
             self.list_claude_code_models();
         }
-        self.request_context_window(ContextWindowRequest::Reconcile);
 
         if !self.session_is_empty() {
             if !self.conversation.has_live_session() {
@@ -3877,12 +3930,11 @@ impl TuiApp {
             );
             self.drain_signals_pending();
         }
-        if let Some(state) = self.project_trust.take() {
-            if matches!(state, smelt_core::trust::TrustState::Untrusted { .. }) {
-                self.notify(
-                    "project .smelt/ content not trusted; run /trust to load it".to_string(),
-                );
-            }
+        if matches!(
+            self.lua.project_trust,
+            smelt_core::trust::TrustState::Untrusted { .. }
+        ) {
+            self.notify("project .smelt/ content not trusted; run /trust to load it".to_string());
         }
 
         let mut workspace_warmup_pending = true;
@@ -4235,12 +4287,7 @@ impl TuiApp {
                     if let Some(rx) = self.auto_reload.events.as_mut() {
                         while rx.try_recv().is_ok() {}
                     }
-                    if self.prompt_input_is_busy() || self.ui.active_modal().is_some() {
-                        self.schedule_lua_config_reload();
-                        continue;
-                    }
-                    self.reload_lua_config();
-                    self.render_normal();
+                    self.schedule_lua_config_reload();
                 }
 
                 Some(ev) = self.overlays.next_execution_event() => {

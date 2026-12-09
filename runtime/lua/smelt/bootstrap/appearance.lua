@@ -9,20 +9,8 @@ if smelt.theme then
       detail = "Smelt default",
     },
   }
-  local syntax_names = {}
-  for _, name in ipairs(smelt.theme.syntax_theme_names()) do syntax_names[name] = true end
-  local bundled_syntax = {}
   for _, scheme in ipairs(bundled.schemes or {}) do
-    if not syntax_names[scheme.syntax] then
-      error("bundled colorscheme `" .. scheme.name .. "` references unknown syntax theme `" .. tostring(scheme.syntax) .. "`")
-    end
-    bundled_syntax[scheme.syntax] = true
     registry[#registry + 1] = scheme
-  end
-  for name in pairs(syntax_names) do
-    if not bundled_syntax[name] then
-      error("missing bundled colorscheme for syntax theme `" .. name .. "`")
-    end
   end
 
   local function copy_scheme(scheme)
@@ -55,15 +43,6 @@ if smelt.theme then
   ---@type fun(name: string): table?
   function smelt.theme.info(name)
     return copy_scheme(resolve_scheme(name))
-  end
-
-  -- Load colorscheme `name` from `runtime/lua/smelt/colorschemes/<name>.lua`
-  -- and apply it. `name` may be either a module slug (`catppuccin-mocha`) or
-  -- the display syntax theme name (`Catppuccin Mocha`).
-  ---@tier ui_host
-  ---@type fun(name: string): nil
-  function smelt.theme.use(name)
-    smelt.theme.apply(smelt.theme.spec(name))
   end
 
   local function deep_copy(value)

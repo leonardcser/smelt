@@ -891,9 +891,9 @@ fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
             _G.quota_turn_ends = _G.quota_turn_ends + 1
             if ev.error_kind == "quota" then
                 _G.quota_busy = smelt.work.busy("foreground work")
-                local guard = smelt.work.guard()
+                local guard = smelt.guard("turn")
                 smelt.engine.cancel()
-                assert(not smelt.work.guard_current(guard))
+                assert(not guard:alive())
             end
         end)
     "#

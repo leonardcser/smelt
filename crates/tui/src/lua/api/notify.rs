@@ -73,7 +73,7 @@ fn record_from_lua(
     msg: String,
 ) {
     let source = source.unwrap_or_else(|| "lua".into());
-    if !shared.core.external_effects_active() {
+    if !shared.core.is_live() {
         shared
             .staged_notices
             .lock()

@@ -8,15 +8,12 @@ use smelt_core::theme::{intern, Theme};
 use smelt_transcript::content::builder::render_into;
 use smelt_transcript::content::highlight::render_markdown_table;
 use tui::smelt_edit::layout::Constraint;
-use tui::smelt_edit::Gutters;
-use tui::smelt_edit::{BufId, LayoutTree, SplitConfig};
+use tui::smelt_edit::{BufId, LayoutTree, WindowConfig};
 
 use crate::storybook::StoryCtx;
 
-fn pane() -> SplitConfig {
-    SplitConfig {
-        gutters: Gutters::default(),
-    }
+fn pane() -> WindowConfig {
+    WindowConfig::default()
 }
 
 fn open_with_lines(ctx: &mut StoryCtx, lines: &[&str], w: u16, h: u16) -> BufId {
@@ -68,10 +65,7 @@ story!(highlight_hl_eol_paints_to_line_end, |ctx| {
         ..Style::default()
     };
     let group = intern("DiffAdd");
-    {
-        let theme = ctx.theme_mut();
-        theme.set("DiffAdd", style);
-    }
+    ctx.update_theme(|theme| theme.set("DiffAdd", style));
     if let Some(buf) = ctx.ui.buf_mut(buf_id) {
         let opts = ExtmarkOpts {
             end_row: None,

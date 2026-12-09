@@ -80,7 +80,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 }
 
 fn skill_loader(shared: &LuaShared) -> Option<Arc<engine::SkillLoader>> {
-    if !shared.external_effects_active() {
+    if !shared.is_live() {
         return shared.candidate_skills();
     }
     crate::host::try_with_core(|core| core.skills.clone()).flatten()

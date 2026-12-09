@@ -45,6 +45,8 @@ fun(action: string): boolean
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Apply a fold action (`open` or `close`) to every current transcript render node.
 
 ## `smelt.transcript.fold_at_row`
@@ -54,6 +56,8 @@ fun(row: integer, action: string, opts: table?): boolean
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Apply a fold action (`toggle`, `peek`, `open`, `close`) to the render node at absolute display row `row`. Pass `{ explicit = true }` to require a collapsed summary/elision affordance row.
 
@@ -65,6 +69,8 @@ fun(kind: string, action: string): boolean
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Apply a fold action (`toggle`, `peek`, `open`, or `close`) to every current block node with the given kind, e.g. `thinking`. `toggle` is aggregate: open all if any matching node is folded, otherwise close all.
 
 ## `smelt.transcript.fold_node`
@@ -74,6 +80,8 @@ fun(node_id: table, action: string): boolean
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Apply a fold action (`toggle`, `peek`, `open`, `close`) to a typed render node id returned by `node_at_row(...).node_id`.
 
@@ -176,6 +184,8 @@ Types: [`smelt.transcript.MoveBlockOpts`](types.md#smelttranscriptmoveblockopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Move the focused transcript cursor to the previous block, or the next with `opts.forward`, of the kind bound to `kind` by `block_kind`; vim's `[kind` and `]kind`. With no block that way the cursor stays put. Returns false when the transcript is not focused, so a keymap handler can fall through.
 
 ## `smelt.transcript.node_at_row`
@@ -274,6 +284,8 @@ fun(target: smelt.transcript.Target, opts: smelt.transcript.RevealOpts?): boolea
 Types: [`smelt.transcript.Target`](types.md#smelttranscripttarget), [`smelt.transcript.RevealOpts`](types.md#smelttranscriptrevealopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Reveal a semantic transcript `target` returned by a committed view. Targets are validated against their originating session and block identity before the projection changes. `opts.align` currently accepts `top`; `opts.top_padding` reserves rows above the target and defaults to the `top_inset`; `opts.move_cursor` defaults to true and puts the cursor at the start of the target's text.
 

@@ -273,11 +273,11 @@ fn response_draft_rejection_survives_unrelated_tool_start() {
 }
 
 #[test]
-fn auxiliary_draft_callbacks_respect_expired_lifecycle_guard() {
+fn auxiliary_draft_callbacks_respect_a_dead_guard() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        __ask_guard = smelt.lifecycle.guard()
+        __ask_guard = smelt.guard():latest("ask")
         __ask_callbacks = 0
         local function count() __ask_callbacks = __ask_callbacks + 1 end
         smelt.engine.ask({ system = "test", question = "test", guard = __ask_guard,
@@ -288,7 +288,9 @@ fn auxiliary_draft_callbacks_respect_expired_lifecycle_guard() {
     app.feed_one(SourceEvent::engine(EngineEvent::EngineAskDraftRejected {
         id,
     }));
-    assert!(app.run_lua("assert(__ask_callbacks == 1); __ask_guard:cancel()"));
+    assert!(app.run_lua(
+        "assert(__ask_callbacks == 1); smelt.guard():latest('ask'); assert(not __ask_guard:alive())"
+    ));
     for event in [
         EngineEvent::EngineAskDelta {
             id,
@@ -1720,20 +1722,25 @@ fn events_deliver_payload_to_handlers() {
         smelt.events.on("plugin:tick", function(payload)
             _G.tick_payload = payload.value
         end)
-        smelt.events.on("turn_start", function(payload)
-            _G.turn_start_seen = payload.kind
+        smelt.events.on("tool_start", function(payload, event)
+            _G.tool_start_seen = event .. ":" .. payload.tool .. ":" .. payload.args.command
         end)
         smelt.events.emit("plugin:tick", { value = 7 })
-        smelt.events.emit("turn_start", { kind = "manual" })
         "#
     ));
+    app.start_turn(1);
+    app.tool_started(
+        "call-1",
+        "bash",
+        [("command".to_string(), serde_json::json!("ls"))].into(),
+    );
     app.drain_signals_pending();
 
     let globals = app.lua_probe().lua.globals();
     assert_eq!(globals.get::<i64>("tick_payload").ok(), Some(7));
     assert_eq!(
-        globals.get::<String>("turn_start_seen").ok().as_deref(),
-        Some("manual")
+        globals.get::<String>("tool_start_seen").ok().as_deref(),
+        Some("tool_start:bash:ls")
     );
 }
 
@@ -1799,6 +1806,8 @@ fn signal_and_events_apis_reject_misuse() {
 
         rejects(function() smelt.events.on("plugin:level", function() end) end, "is a state signal")
         rejects(function() smelt.events.emit("agent_mode", "plan") end, "is a state signal")
+        rejects(function() smelt.events.emit("turn_start", {}) end, "is a built-in event")
+        rejects(function() smelt.events.emit("ready", { kind = "launch" }) end, "is a built-in event")
         rejects(function() smelt.events.new("model") end, "is a state signal")
 
         assert(smelt.signal.get("plugin:level") == 1)
@@ -3108,6 +3117,20 @@ fn non_escape_key_breaks_pending_escape_sequence() {
         app.agent_running(),
         "Esc, other key, Esc is not a double Esc"
     );
+}
+
+#[test]
+fn enter_right_after_single_escape_submits_the_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.ensure_writer_ready();
+    app.type_text("hello");
+
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Enter);
+
+    assert_eq!(app.state().prompt_text, "");
+    app.wait_for_turn_dispatch();
+    assert!(app.agent_running());
 }
 
 #[test]
@@ -9420,7 +9443,7 @@ fn lua_examples_load_as_init_lua_and_render_without_errors() {
         std::fs::write(&init, source).unwrap();
         let mut app = TestApp::builder().with_init_lua(&init).build();
         app.set_terminal_size(100, 20);
-        app.drain_launch_ready_hooks();
+        app.fire_launch_ready();
         let frame = app.render_to_frame();
         let notification = app
             .overlays_probe()

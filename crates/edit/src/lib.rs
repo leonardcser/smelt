@@ -61,6 +61,26 @@ impl From<WinId> for PaintId {
     }
 }
 
+/// Who created a UI resource, and so who retires it. A Lua generation owns
+/// what its code declared; replacing the generation retires those resources
+/// and never touches the host's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Owner {
+    #[default]
+    Host,
+    Lua,
+}
+
+/// Buffers carry their owner in their id: Lua mints ids from
+/// `LUA_BUF_ID_BASE` up, the host below it.
+pub fn buf_owner(id: BufId) -> Owner {
+    if id.0 >= LUA_BUF_ID_BASE {
+        Owner::Lua
+    } else {
+        Owner::Host
+    }
+}
+
 /// Routes `Callback::Lua` handles out to the host's Lua runtime.
 pub type LuaInvoke<'a> = dyn FnMut(callback::LuaHandle, WinId, &callback::Payload) + 'a;
 
@@ -102,7 +122,7 @@ pub use window::{
     DocumentTextObject, DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState,
     DrawContext, EventCtx, Gutters, MouseCtx, PadPrefix, PointerView, RowHighlight,
     RowHighlightMode, RowHighlightRows, RowHighlightWidth, RowYankFlash, ScrollPolicy, ScrollTo,
-    ScrollbarState, SplitConfig, VerticalScroll, ViewportMetrics, Window, WindowSurface,
+    ScrollbarState, VerticalScroll, ViewportMetrics, Window, WindowConfig, WindowSurface,
     WindowViewport,
 };
 
@@ -450,13 +470,14 @@ pub struct Ui {
     /// Stable-name ↔ resource-id maps for the hot-reload path. Plugins
     /// that pass `opts.name = "foo"` to `buf_create` / `win_open_*` /
     /// `overlay_open` get the same id back on every (re-)load, so
-    /// `/reload` can mutate the resource in place instead of tearing
+    /// `/reload` can redeclare the resource in place instead of tearing
     /// it down and losing scroll/cursor/size. Anonymous resources
-    /// (`opts.name == nil`) skip these maps and are reaped on reload.
+    /// (`opts.name == nil`) skip these maps and retire with their generation.
     named_bufs: NamedSlots<BufId>,
     named_wins: NamedSlots<WinId>,
     named_overlays: NamedSlots<OverlayId>,
-    lua_generation_names: Option<LuaGenerationNames>,
+    /// What the loading Lua generation declared; `None` outside a load.
+    lua_declared: Option<LuaDeclarations>,
     /// `set_focus` pushes the outgoing focus here; overlay-close walks it back.
     focus_history: Vec<WinId>,
     focus: Option<WinId>,
@@ -548,11 +569,14 @@ struct ScrollGroup {
     last: Vec<(RowIndex, u16)>,
 }
 
-#[derive(Clone, Default)]
-struct LuaGenerationNames {
-    bufs: std::collections::HashSet<String>,
-    wins: std::collections::HashSet<String>,
-    overlays: std::collections::HashSet<String>,
+/// The Lua resources a loading generation created or reopened by name.
+/// Committing it retires every other Lua resource.
+#[derive(Default)]
+struct LuaDeclarations {
+    bufs: std::collections::HashSet<BufId>,
+    wins: std::collections::HashSet<WinId>,
+    overlays: std::collections::HashSet<OverlayId>,
+    decorations: std::collections::HashSet<DecorationId>,
 }
 
 /// A primary-button Down, for counting multi-clicks.
@@ -617,7 +641,7 @@ impl Ui {
             named_bufs: NamedSlots::new(),
             named_wins: NamedSlots::new(),
             named_overlays: NamedSlots::new(),
-            lua_generation_names: None,
+            lua_declared: None,
             focus_history: Vec::new(),
             focus: None,
             last_emitted_focus: None,
@@ -635,14 +659,23 @@ impl Ui {
         }
     }
 
-    /// Clone value and view state for a candidate Lua generation without
-    /// copying callbacks. Rust callbacks cannot be cloned, and callbacks from
-    /// the committed Lua generation must remain live until the candidate
-    /// commits. They are merged explicitly at the commit boundary.
-    pub fn fork_for_lua_generation(&self) -> Self {
+    /// Stage the UI a candidate Lua generation loads against. Every resource
+    /// and all view state carry over, but nothing the committed generation
+    /// declared stays in effect: host windows return to their own
+    /// configuration, scroll links (only Lua declares them) are gone, and no
+    /// callbacks carry over. Rust callbacks cannot be cloned, and the
+    /// committed generation's must stay live until the candidate commits;
+    /// [`Self::adopt_host_callbacks`] moves the host's over then. Lua
+    /// resources stay until [`Self::finish_lua_generation`] retires those
+    /// the candidate did not declare.
+    pub fn begin_lua_generation(&self) -> Self {
+        let mut wins = self.wins.clone();
+        for win in wins.values_mut() {
+            win.forget_lua_generation();
+        }
         Self {
             bufs: self.bufs.clone(),
-            wins: self.wins.clone(),
+            wins,
             next_buf_id: self.next_buf_id,
             next_win_id: self.next_win_id,
             surface: self.surface.clone(),
@@ -658,7 +691,7 @@ impl Ui {
             named_bufs: self.named_bufs.clone(),
             named_wins: self.named_wins.clone(),
             named_overlays: self.named_overlays.clone(),
-            lua_generation_names: Some(LuaGenerationNames::default()),
+            lua_declared: Some(LuaDeclarations::default()),
             focus_history: self.focus_history.clone(),
             focus: self.focus,
             last_emitted_focus: None,
@@ -672,7 +705,7 @@ impl Ui {
             chrome_drag: self.chrome_drag,
             split_interaction: self.split_interaction,
             scrollbar_drag: self.scrollbar_drag,
-            scroll_groups: self.scroll_groups.clone(),
+            scroll_groups: Vec::new(),
         }
     }
 
@@ -685,11 +718,34 @@ impl Ui {
         self.clock = clock;
     }
 
-    /// Preserve callbacks installed by Rust when replacing the committed Lua
-    /// generation. All Lua callbacks in `retired` are intentionally dropped.
-    pub fn merge_rust_callbacks_from(&mut self, retired: &mut Self) {
-        let callbacks = retired.callbacks.take_rust_callbacks();
+    /// Move the host's Rust callbacks from `retired`, the UI this one
+    /// replaces at a Lua commit, onto the host windows still open here.
+    /// Every Lua callback, and every Rust callback on a Lua window, retires
+    /// with `retired`: a redeclared Lua window installed its own.
+    pub fn adopt_host_callbacks(&mut self, retired: &mut Self) {
+        let callbacks = retired.callbacks.take_rust_callbacks(|win| {
+            self.wins
+                .get(&win)
+                .is_some_and(|window| window.owned_by == Owner::Host)
+        });
         self.callbacks.merge_rust_callbacks(callbacks);
+    }
+
+    /// Change `win`'s configuration for the loading or committed Lua
+    /// generation only: the next generation starts from the window's own
+    /// configuration again. Returns `false` when the window does not exist.
+    pub fn configure_win_for_lua(
+        &mut self,
+        win: WinId,
+        change: impl FnOnce(&mut WindowConfig),
+    ) -> bool {
+        let Some(window) = self.wins.get_mut(&win) else {
+            return false;
+        };
+        let mut config = window.config().clone();
+        change(&mut config);
+        window.set_config(config);
+        true
     }
 
     /// Link `wins` into a single scroll-mirror group. Any existing groups that
@@ -1029,7 +1085,7 @@ impl Ui {
             .min(width);
         Some(
             window
-                .config
+                .config()
                 .gutters
                 .content_width_with_gutter(width, gutter_width),
         )
@@ -1058,19 +1114,29 @@ impl Ui {
     }
 
     /// Create a buffer at an explicit id. Returns `Err` if the id is already occupied.
-    /// Lua-minted ids live above `LUA_BUF_ID_BASE`; advancing `next_buf_id` past that
-    /// boundary would cause Rust and Lua allocators to collide.
+    /// Lua-minted ids live above `LUA_BUF_ID_BASE` and mark the buffer Lua-owned;
+    /// advancing `next_buf_id` past that boundary would cause Rust and Lua
+    /// allocators to collide.
     pub fn buf_create_with_id(&mut self, id: BufId, opts: BufCreateOpts) -> Result<BufId, BufId> {
         if self.bufs.contains_key(&id) {
             return Err(id);
         }
         let buf = Buffer::new(id, opts);
         self.bufs.insert(id, buf);
-        // Only advance when the id is in Rust's range - Lua ids have their own counter.
-        if id.0 < LUA_BUF_ID_BASE && id.0 >= self.next_buf_id {
-            self.next_buf_id = id.0 + 1;
+        match buf_owner(id) {
+            Owner::Lua => self.declare(|declared| declared.bufs.insert(id)),
+            // Lua ids have their own counter.
+            Owner::Host if id.0 >= self.next_buf_id => self.next_buf_id = id.0 + 1,
+            Owner::Host => {}
         }
         Ok(id)
+    }
+
+    /// Record that the loading Lua generation declared a resource.
+    fn declare(&mut self, record: impl FnOnce(&mut LuaDeclarations) -> bool) {
+        if let Some(declared) = &mut self.lua_declared {
+            record(declared);
+        }
     }
 
     pub fn buf(&self, id: BufId) -> Option<&Buffer> {
@@ -1183,30 +1249,15 @@ impl Ui {
     }
 
     pub fn name_buf(&mut self, name: impl Into<String>, id: BufId) {
-        let name = name.into();
-        if let Some(names) = &mut self.lua_generation_names {
-            names.bufs.insert(name.clone());
-        }
-        self.named_bufs.bind(name, id);
+        self.named_bufs.bind(name.into(), id);
     }
 
     pub fn named_win(&self, name: &str) -> Option<WinId> {
         self.named_wins.lookup(name)
     }
 
-    pub fn touch_named_win(&mut self, name: &str) -> Option<WinId> {
-        if let Some(names) = &mut self.lua_generation_names {
-            names.wins.insert(name.to_string());
-        }
-        self.named_wins.lookup(name)
-    }
-
     pub fn name_win(&mut self, name: impl Into<String>, id: WinId) {
-        let name = name.into();
-        if let Some(names) = &mut self.lua_generation_names {
-            names.wins.insert(name.clone());
-        }
-        self.named_wins.bind(name, id);
+        self.named_wins.bind(name.into(), id);
     }
 
     pub fn named_overlay(&self, name: &str) -> Option<OverlayId> {
@@ -1214,16 +1265,12 @@ impl Ui {
     }
 
     pub fn name_overlay(&mut self, name: impl Into<String>, id: OverlayId) {
-        let name = name.into();
-        if let Some(names) = &mut self.lua_generation_names {
-            names.overlays.insert(name.clone());
-        }
-        self.named_overlays.bind(name, id);
+        self.named_overlays.bind(name.into(), id);
     }
 
     /// Counts of bound names per registry: `(bufs, wins, overlays)`.
     /// Used by fuzz post-checks to assert named resources survive
-    /// `/reload` - anonymous slots get reaped but named ones must
+    /// `/reload` - anonymous slots retire but named ones must
     /// keep their bindings.
     pub fn named_counts(&self) -> (usize, usize, usize) {
         (
@@ -1233,27 +1280,28 @@ impl Ui {
         )
     }
 
-    // ── Named-refresh shortcuts ──────────────────────────────────────
+    // ── Redeclaring named resources ──────────────────────────────────
     //
-    // Each `lookup_named_X_mut` fuses the two-step `named_X` →
-    // `X_mut` Option chain that every Lua refresh path needs. Callers
-    // get both the stable id (to return to Lua) and a mutable reference
-    // (to apply opts) in one go.
+    // A Lua declaration that names an open resource reopens it: the caller
+    // gets the stable id back to replace its declared options, and the
+    // loading generation keeps it.
 
-    pub fn lookup_named_buf_mut(&mut self, name: &str) -> Option<(BufId, &mut Buffer)> {
-        if let Some(names) = &mut self.lua_generation_names {
-            names.bufs.insert(name.to_string());
-        }
-        let bid = self.named_bufs.lookup(name)?;
-        let buf = self.bufs.get_mut(&bid)?;
-        Some((bid, buf))
+    pub fn reopen_named_buf(&mut self, name: &str) -> Option<(BufId, &mut Buffer)> {
+        let id = self.named_bufs.lookup(name)?;
+        self.declare(|declared| declared.bufs.insert(id));
+        let buf = self.bufs.get_mut(&id)?;
+        Some((id, buf))
     }
 
-    pub fn lookup_named_overlay_mut(&mut self, name: &str) -> Option<(OverlayId, &mut Overlay)> {
-        if let Some(names) = &mut self.lua_generation_names {
-            names.overlays.insert(name.to_string());
-        }
+    pub fn reopen_named_win(&mut self, name: &str) -> Option<WinId> {
+        let id = self.named_wins.lookup(name)?;
+        self.declare(|declared| declared.wins.insert(id));
+        Some(id)
+    }
+
+    pub fn reopen_named_overlay(&mut self, name: &str) -> Option<(OverlayId, &mut Overlay)> {
         let id = self.named_overlays.lookup(name)?;
+        self.declare(|declared| declared.overlays.insert(id));
         let ov = self
             .overlays
             .iter_mut()
@@ -1261,89 +1309,64 @@ impl Ui {
         Some((id, ov))
     }
 
-    /// Retire stable Lua resources that the candidate generation did not
-    /// re-declare. Re-declared resources retain their ids and view state.
-    pub fn finish_lua_generation(&mut self, lua_buf_threshold: u64) -> Vec<u64> {
-        let Some(names) = self.lua_generation_names.take() else {
+    /// Retire every Lua resource the loading generation did not declare:
+    /// what the replaced generation created and this one did not reopen by
+    /// name. Declared resources keep their ids and view state; host
+    /// resources are never touched. Returns the Lua callback ids the caller
+    /// must release.
+    pub fn finish_lua_generation(&mut self) -> Vec<u64> {
+        let Some(declared) = self.lua_declared.take() else {
             return Vec::new();
         };
-        let stale_overlays: Vec<_> = self
-            .named_overlays
-            .bindings()
-            .into_iter()
-            .filter_map(|(name, id)| (!names.overlays.contains(&name)).then_some(id))
-            .collect();
-        let stale_wins: Vec<_> = self
-            .named_wins
-            .bindings()
-            .into_iter()
-            .filter_map(|(name, id)| (!names.wins.contains(&name)).then_some(id))
-            .collect();
-        let stale_bufs: Vec<_> = self
-            .named_bufs
-            .bindings()
-            .into_iter()
-            .filter_map(|(name, id)| (!names.bufs.contains(&name)).then_some(id))
-            .collect();
-
-        let mut callback_ids = Vec::new();
-        for id in stale_overlays {
-            callback_ids.extend(self.overlay_close_tree(id));
-        }
-        for id in stale_wins {
-            callback_ids.extend(self.win_close(id));
-        }
-
-        let referenced: std::collections::HashSet<_> = self
-            .wins
-            .values()
-            .flat_map(Window::retained_buffers)
-            .collect();
-        for id in stale_bufs {
-            if id.0 >= lua_buf_threshold && !referenced.contains(&id) {
-                self.buf_destroy(id);
-            } else {
-                self.named_bufs.unbind_by_id(id);
-            }
-        }
-        callback_ids
-    }
-
-    /// Close every overlay whose id isn't in `named_overlays` and remove
-    /// every Lua-created buffer (id ≥ `lua_buf_threshold`) that no
-    /// surviving window references. Used by `/reload` so anonymous
-    /// dialogs/pickers from the previous cycle don't linger as ghost
-    /// overlays. Named resources are left untouched - plugins recover
-    /// them by passing the same `opts.name` on re-open. Returns the
-    /// union of Lua callback ids the caller must release.
-    pub fn reap_anonymous(&mut self, lua_buf_threshold: u64) -> Vec<u64> {
-        let keep_overlays = self.named_overlays.ids_set();
-        let doomed: Vec<WinId> = self
+        let overlays: Vec<_> = self
             .overlays
             .iter()
-            .filter(|(id, _)| !keep_overlays.contains(id))
-            .filter_map(|(_, ov)| ov.layout.leaves_in_order().into_iter().next())
-            .map(|p| WinId(p.0))
+            .filter(|(id, ov)| ov.owned_by == Owner::Lua && !declared.overlays.contains(id))
+            .map(|(id, _)| *id)
             .collect();
-        let doomed_decorations: Vec<DecorationId> =
-            self.decorations.iter().map(|(id, _)| *id).collect();
-        let mut ids = Vec::new();
-        for leaf in doomed {
-            ids.extend(self.win_close(leaf));
+        let decorations: Vec<_> = self
+            .decorations
+            .iter()
+            .filter(|(id, dec)| dec.owned_by == Owner::Lua && !declared.decorations.contains(id))
+            .map(|(id, _)| *id)
+            .collect();
+        // Retiring an overlay or decoration only takes down its layout: the
+        // window rule below alone decides which of its windows retire.
+        let mut callback_ids = Vec::new();
+        for id in overlays {
+            self.overlay_close(id);
+            callback_ids.extend(self.callbacks.clear_scope(ScopeOwner::Overlay(id)));
         }
-        for decoration in doomed_decorations {
-            ids.extend(self.decoration_close_tree(decoration));
+        for id in decorations {
+            self.decoration_close(id);
         }
-        let lua_bufs: Vec<BufId> = self
+        let wins: Vec<_> = self
+            .wins
+            .values()
+            .filter(|win| win.owned_by == Owner::Lua && !declared.wins.contains(&win.id))
+            .map(|win| win.id)
+            .collect();
+        for id in wins {
+            for decoration in self.decoration_ids_owned_by(id) {
+                self.decoration_close(decoration);
+            }
+            self.remove_window(id);
+            if self.focus == Some(id) {
+                self.focus = None;
+            }
+            callback_ids.extend(self.callbacks.clear_all(id));
+        }
+        let bufs: Vec<_> = self
             .bufs
             .keys()
             .copied()
-            .filter(|id| id.0 >= lua_buf_threshold)
+            .filter(|&id| buf_owner(id) == Owner::Lua && !declared.bufs.contains(&id))
             .collect();
-        for id in lua_bufs {
+        for id in bufs {
+            self.named_bufs.unbind_by_id(id);
             self.release_buf(id);
         }
-        ids
+        callback_ids
     }
 
     pub fn win_buf_mut(&mut self, win: WinId) -> Option<&mut Buffer> {
@@ -1671,6 +1694,9 @@ impl Ui {
             .into_iter()
             .map(|leaf| WinId(leaf.0))
             .collect::<Vec<_>>();
+        if overlay.owned_by == Owner::Lua {
+            self.declare(|declared| declared.overlays.insert(id));
+        }
         self.overlays.push((id, overlay));
         if modal && !leaves.is_empty() {
             self.open_modal(leaves, blocks_agent, ModalOwner::Overlay(id));
@@ -1679,7 +1705,8 @@ impl Ui {
         id
     }
 
-    /// Close an overlay. Returns the removed `Overlay`. Restores focus to the most
+    /// Close an overlay, leaving the windows it showed open. Returns the
+    /// removed `Overlay`. Restores focus to the most
     /// recent still-focusable entry in `focus_history`, or clears focus if history
     /// is exhausted. Focus outside the closed overlay is left untouched.
     pub fn overlay_close(&mut self, id: OverlayId) -> Option<Overlay> {
@@ -1758,17 +1785,26 @@ impl Ui {
     pub fn decoration_open(&mut self, decoration: Decoration) -> DecorationId {
         let id = DecorationId(self.next_decoration_id);
         self.next_decoration_id += 1;
+        if decoration.owned_by == Owner::Lua {
+            self.declare(|declared| declared.decorations.insert(id));
+        }
         self.decorations.push((id, decoration));
         id
     }
 
-    /// Close a decoration and every window callback registered inside it.
-    /// Window leaves are removed; paint leaves only lose their leaf-scoped callbacks.
+    /// Close a decoration and every window it shows, with their callbacks.
+    /// Paint leaves only lose their leaf-scoped callbacks.
     #[must_use]
     pub fn decoration_close_tree(&mut self, id: DecorationId) -> Vec<u64> {
-        let Some(pos) = self.decorations.iter().position(|(did, _)| *did == id) else {
-            return Vec::new();
-        };
+        match self.decoration_close(id) {
+            Some(removed) => self.close_leaves(&removed.layout),
+            None => Vec::new(),
+        }
+    }
+
+    /// Close a decoration, leaving the windows it showed open.
+    fn decoration_close(&mut self, id: DecorationId) -> Option<Decoration> {
+        let pos = self.decorations.iter().position(|(did, _)| *did == id)?;
         let (_, removed) = self.decorations.remove(pos);
         if let Some(cap) = self.capture {
             let owned = match cap {
@@ -1801,14 +1837,20 @@ impl Ui {
                 }
             }
         }
-        let mut all_ids = Vec::new();
-        for leaf in removed.layout.leaves_in_order() {
+        Some(removed)
+    }
+
+    /// Remove the windows a closed layout showed, with the decorations they
+    /// own and every leaf's callbacks.
+    fn close_leaves(&mut self, layout: &LayoutTree) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for leaf in layout.leaves_in_order() {
             let win = WinId(leaf.0);
             self.remove_window(win);
-            all_ids.extend(self.close_decorations_owned_by(win));
-            all_ids.extend(self.callbacks.clear_all(win));
+            ids.extend(self.close_decorations_owned_by(win));
+            ids.extend(self.callbacks.clear_all(win));
         }
-        all_ids
+        ids
     }
 
     pub fn decoration(&self, id: DecorationId) -> Option<&Decoration> {
@@ -2117,7 +2159,17 @@ impl Ui {
         out
     }
 
-    pub fn win_open_split(&mut self, buf: BufId, config: SplitConfig) -> Option<WinId> {
+    pub fn win_open_split(&mut self, buf: BufId, config: WindowConfig) -> Option<WinId> {
+        self.win_open_split_owned(buf, config, Owner::Host)
+    }
+
+    /// Open a window `owned_by` the host or the Lua generation.
+    pub fn win_open_split_owned(
+        &mut self,
+        buf: BufId,
+        config: WindowConfig,
+        owned_by: Owner,
+    ) -> Option<WinId> {
         if !self.bufs.contains_key(&buf) || self.is_native_scratch(buf) {
             return None;
         }
@@ -2126,14 +2178,18 @@ impl Ui {
         }
         let id = WinId(self.next_win_id);
         self.next_win_id += 1;
-        let win = Window::new(id, buf, config);
+        let mut win = Window::new(id, buf, config);
+        win.owned_by = owned_by;
+        if owned_by == Owner::Lua {
+            self.declare(|declared| declared.wins.insert(id));
+        }
         self.wins.insert(id, win);
         Some(id)
     }
 
     /// Open a window at an explicit `WinId`. Returns `false` if the id is occupied
     /// or the buffer doesn't exist. Use when callers need a stable id for Lua callbacks.
-    pub fn win_open_split_at(&mut self, id: WinId, buf: BufId, config: SplitConfig) -> bool {
+    pub fn win_open_split_at(&mut self, id: WinId, buf: BufId, config: WindowConfig) -> bool {
         if self.wins.contains_key(&id)
             || !self.bufs.contains_key(&buf)
             || self.is_native_scratch(buf)
@@ -2145,21 +2201,16 @@ impl Ui {
         true
     }
 
-    /// Close an overlay and every leaf callback registered inside it.
-    /// Window leaves are removed; paint leaves only lose their leaf-scoped callbacks.
+    /// Close an overlay and every window it shows, with their callbacks.
+    /// Paint leaves only lose their leaf-scoped callbacks.
     #[must_use]
     pub fn overlay_close_tree(&mut self, id: OverlayId) -> Vec<u64> {
-        let mut all_ids = Vec::new();
-        if let Some(removed) = self.overlay_close(id) {
-            for leaf in removed.layout.leaves_in_order() {
-                let win = WinId(leaf.0);
-                self.remove_window(win);
-                all_ids.extend(self.close_decorations_owned_by(win));
-                all_ids.extend(self.callbacks.clear_all(win));
-            }
-        }
-        all_ids.extend(self.callbacks.clear_scope(ScopeOwner::Overlay(id)));
-        all_ids
+        let mut ids = match self.overlay_close(id) {
+            Some(removed) => self.close_leaves(&removed.layout),
+            None => Vec::new(),
+        };
+        ids.extend(self.callbacks.clear_scope(ScopeOwner::Overlay(id)));
+        ids
     }
 
     /// Close a window. Returns Lua callback ids for the caller to drop from the Lua registry.
@@ -2209,6 +2260,11 @@ impl Ui {
     #[must_use]
     pub fn win_set_key_fallback(&mut self, win: WinId, cb: Callback) -> Option<Callback> {
         self.callbacks.set_key_fallback(win, cb)
+    }
+
+    #[must_use]
+    pub fn win_clear_key_fallback(&mut self, win: WinId) -> Option<Callback> {
+        self.callbacks.take_key_fallback(win)
     }
 
     // ── Keymap scopes ────────────────────────────────────────────────
@@ -2442,7 +2498,10 @@ impl Ui {
             return None;
         }
         let win_id = self.active_cursor_leaf()?;
-        let win = self.wins.get(&win_id).filter(|win| !win.hide_cursor)?;
+        let win = self
+            .wins
+            .get(&win_id)
+            .filter(|win| !win.config().hide_cursor)?;
         let buf = self.bufs.get(&win.buf)?;
         let rect = root.leaf_rect(win_id.into())?;
         let (row, col) = win.caret_position(buf, rect.width, rect.height)?;
@@ -2861,7 +2920,7 @@ impl Ui {
             .unwrap_or(0)
             .min(rect.width);
         let content_width = win
-            .config
+            .config()
             .gutters
             .content_width_with_gutter(rect.width, gutter_width);
         let request = MaterializeRequest {
@@ -2891,7 +2950,7 @@ impl Ui {
             .unwrap_or(0)
             .min(rect.width);
         let content_width = win
-            .config
+            .config()
             .gutters
             .content_width_with_gutter(rect.width, gutter_width);
         // Materialized metadata can establish or change the gutter. Format native
@@ -2932,7 +2991,7 @@ impl Ui {
                 }
                 win.pending_scroll_to_cursor = false;
             }
-            let scrollbar = if win.config.gutters.scrollbar && rect.width > 0 {
+            let scrollbar = if win.config().gutters.scrollbar && rect.width > 0 {
                 let bar_col = rect.x + rect.width.saturating_sub(1);
                 let max_scroll_top = win.max_scroll_top(total_rows, viewport_height);
                 window::ScrollbarState::new(bar_col, total_rows, viewport_height).map(|bar| {
@@ -2982,7 +3041,7 @@ impl Ui {
             .unwrap_or(0)
             .min(rect.width);
         let content_width = win
-            .config
+            .config()
             .gutters
             .content_width_with_gutter(rect.width, gutter_width);
         request.win == win_id
@@ -3243,8 +3302,8 @@ impl Ui {
         self.surface.theme()
     }
 
-    pub fn theme_mut(&mut self) -> &mut Theme {
-        self.surface.theme_mut()
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.surface.set_theme(theme);
     }
 
     /// Own the pointer-capture lifecycle for a virtualized scrollbar without
@@ -3992,7 +4051,7 @@ pub trait UiHost {
     fn set_focus(&mut self, win: WinId) -> bool;
     fn buf_create(&mut self, opts: BufCreateOpts) -> BufId;
     fn buf_mut(&mut self, id: BufId) -> Option<&mut Buffer>;
-    fn win_open_split(&mut self, buf: BufId, config: SplitConfig) -> Option<WinId>;
+    fn win_open_split(&mut self, buf: BufId, config: WindowConfig) -> Option<WinId>;
     #[must_use]
     fn win_close(&mut self, id: WinId) -> Vec<u64>;
     fn win_mut(&mut self, id: WinId) -> Option<&mut Window>;
@@ -4205,7 +4264,7 @@ impl UiHost for Ui {
     fn buf_mut(&mut self, id: BufId) -> Option<&mut Buffer> {
         Ui::buf_mut(self, id)
     }
-    fn win_open_split(&mut self, buf: BufId, config: SplitConfig) -> Option<WinId> {
+    fn win_open_split(&mut self, buf: BufId, config: WindowConfig) -> Option<WinId> {
         Ui::win_open_split(self, buf, config)
     }
     fn win_close(&mut self, id: WinId) -> Vec<u64> {
@@ -4539,7 +4598,7 @@ impl PreparedFrameBuilder<'_> {
                     terminal_width: self.term_size.0,
                     terminal_height: self.term_size.1,
                     focused: self.focus == Some(win_id),
-                    cursor_shape: if owns_cursor && !win.hide_cursor {
+                    cursor_shape: if owns_cursor && !win.config().hide_cursor {
                         self.cursor_shape
                     } else {
                         CursorShape::Hidden
@@ -4658,13 +4717,13 @@ impl<'a> layout::LeafSizer for UiLeafSizer<'a> {
             return (0, 0);
         };
         let chrome = win
-            .config
+            .config()
             .gutters
             .pad_left
-            .saturating_add(win.config.gutters.pad_right)
-            .saturating_add(win.config.gutters.scrollbar_width())
+            .saturating_add(win.config().gutters.pad_right)
+            .saturating_add(win.config().gutters.scrollbar_width())
             .saturating_add(win.gutter_width(buf));
-        let h = if win.wrap {
+        let h = if win.wrap() {
             let width = cap.0.saturating_sub(chrome);
             let rows = smelt_buffer::wrap_layout::WrappedLayout::from_buffer(buf, width, true)
                 .visual_count();
@@ -4677,7 +4736,7 @@ impl<'a> layout::LeafSizer for UiLeafSizer<'a> {
         // to the cap. For non-wrapping content we can compute the actual
         // longest-line width + chrome, so `width = "fit"` overlays shrink
         // around their content instead of defaulting to the terminal.
-        let w = if win.wrap {
+        let w = if win.wrap() {
             cap.0
         } else {
             let longest = buf
@@ -4725,13 +4784,7 @@ mod tests {
 
     fn make_split(ui: &mut Ui, win_id: WinId) {
         let buf = ui.buf_create(BufCreateOpts::default());
-        assert!(ui.win_open_split_at(
-            win_id,
-            buf,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        ));
+        assert!(ui.win_open_split_at(win_id, buf, WindowConfig::default()));
         let mut leaves: Vec<(Constraint, LayoutTree)> = ui
             .splits()
             .leaves_in_order()
@@ -4744,23 +4797,12 @@ mod tests {
 
     fn register_window(ui: &mut Ui, win_id: WinId) {
         let buf = ui.buf_create(BufCreateOpts::default());
-        assert!(ui.win_open_split_at(
-            win_id,
-            buf,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        ));
+        assert!(ui.win_open_split_at(win_id, buf, WindowConfig::default()));
     }
 
     fn open_split(ui: &mut Ui, buf: BufId) -> WinId {
-        ui.win_open_split(
-            buf,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        )
-        .expect("window opens")
+        ui.win_open_split(buf, WindowConfig::default())
+            .expect("window opens")
     }
 
     #[test]
@@ -4926,13 +4968,7 @@ mod tests {
         let second = WinId(43);
         make_split(&mut ui, first);
         let buffer = ui.win(first).unwrap().buf;
-        assert!(ui.win_open_split_at(
-            second,
-            buffer,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        ));
+        assert!(ui.win_open_split_at(second, buffer, WindowConfig::default()));
         let lines_tick = ui.buf(buffer).unwrap().lines_tick();
         for window in [first, second] {
             ui.win_mut(window).unwrap().apply_materialized_rows_at_tick(
@@ -5142,6 +5178,26 @@ mod tests {
     }
 
     #[test]
+    fn a_lua_generation_starts_from_host_configuration_written_after_lua_changes() {
+        let mut ui = make_ui();
+        let buf = ui.buf_create(BufCreateOpts::default());
+        let win = open_split(&mut ui, buf);
+        ui.configure_win_for_lua(win, |config| {
+            config.wrap = true;
+            config.hide_cursor = true;
+        });
+        ui.win_mut(win)
+            .unwrap()
+            .configure(|config| config.hide_cursor = false);
+
+        let config = ui.win(win).unwrap().config();
+        assert!(config.wrap && !config.hide_cursor);
+        let next = ui.begin_lua_generation();
+        let config = next.win(win).unwrap().config();
+        assert!(!config.wrap && !config.hide_cursor);
+    }
+
+    #[test]
     fn closing_overlay_owner_closes_owned_decorations() {
         let mut ui = make_ui();
         let owner = WinId(20);
@@ -5232,13 +5288,7 @@ mod tests {
             .expect("buffer")
             .set_all_lines((0..6).map(|row| format!("row {row}")).collect());
         let win = WinId(200);
-        assert!(ui.win_open_split_at(
-            win,
-            buf,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        ));
+        assert!(ui.win_open_split_at(win, buf, WindowConfig::default()));
         ui.set_layout(LayoutTree::vbox(vec![
             (Constraint::Fill, LayoutTree::vbox(Vec::new())),
             (Constraint::Fit, LayoutTree::leaf(win)),
@@ -5270,8 +5320,10 @@ mod tests {
         ui.decoration_open(Decoration::new(root, LayoutTree::leaf(decoration)));
         for win in [root, overlay, decoration] {
             let window = ui.win_mut(win).unwrap();
-            window.config.gutters.pad_left = 2;
-            window.config.gutters.pad_right = 1;
+            window.configure(|c| {
+                c.gutters.pad_left = 2;
+                c.gutters.pad_right = 1;
+            });
         }
 
         for (width, height) in [(80, 24), (30, 12), (2, 4)] {
@@ -5386,13 +5438,7 @@ mod tests {
         // 80x24 terminal.
         let target = WinId(999);
         let buf = ui.buf_create(BufCreateOpts::default());
-        assert!(ui.win_open_split_at(
-            target,
-            buf,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        ));
+        assert!(ui.win_open_split_at(target, buf, WindowConfig::default()));
         // vbox: 5 rows blank + 8-row hbox (10 cols blank + 30-col leaf
         // + fill) + fill below.
         let tree = LayoutTree::vbox(vec![
@@ -5420,13 +5466,7 @@ mod tests {
         let mut ui = make_ui();
         let target = WinId(999);
         let buf = ui.buf_create(BufCreateOpts::default());
-        assert!(ui.win_open_split_at(
-            target,
-            buf,
-            SplitConfig {
-                gutters: crate::Gutters::default(),
-            },
-        ));
+        assert!(ui.win_open_split_at(target, buf, WindowConfig::default()));
         ui.set_layout(LayoutTree::hbox(vec![
             (Constraint::Length(30), LayoutTree::leaf(target)),
             (Constraint::Fill, LayoutTree::vbox(Vec::new())),
@@ -5574,7 +5614,7 @@ mod tests {
             }
             ui.win_mut(second)
                 .unwrap()
-                .set_surface(WindowSurface::list(focusable));
+                .configure(|c| c.surface = WindowSurface::list(focusable));
             let overlay = ui.overlay_open(modal_overlay_with_leaves(first, second, third));
             assert_eq!(ui.focus(), Some(first));
             assert!(ui.set_focus(second));
@@ -5617,7 +5657,7 @@ mod tests {
         register_window(&mut ui, dialog);
         ui.win_mut(dialog)
             .expect("dialog window")
-            .set_surface(WindowSurface::selectable_text());
+            .configure(|c| c.surface = WindowSurface::selectable_text());
         assert!(ui.set_focus(background));
 
         let (_, modal) = ui.docked_surface_open(
@@ -5856,13 +5896,15 @@ mod tests {
     fn active_overlay_resize_highlights_border() {
         let mut ui = make_ui();
         register_window(&mut ui, WinId(99));
-        ui.theme_mut().set(
+        let mut theme = ui.theme().as_ref().clone();
+        theme.set(
             "SmeltResizeHandle",
             Style {
                 fg: Some(Color::Red),
                 ..Style::default()
             },
         );
+        ui.set_theme(theme);
         ui.overlay_open(
             bordered_overlay(42, 10, crate::Anchor::ScreenCenter)
                 .draggable(true)
@@ -6087,16 +6129,10 @@ mod tests {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
         let leaf = WinId(123);
-        assert!(ui.win_open_split_at(
-            leaf,
-            buf,
-            SplitConfig {
-                gutters: Default::default(),
-            }
-        ));
+        assert!(ui.win_open_split_at(leaf, buf, WindowConfig::default()));
         ui.win_mut(leaf)
             .unwrap()
-            .set_surface(WindowSurface::inert());
+            .configure(|c| c.surface = WindowSurface::inert());
 
         let perf_layout = LayoutTree::hbox(vec![(
             Constraint::Length(10),
@@ -6143,17 +6179,11 @@ mod tests {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
         let leaf = WinId(123);
-        assert!(ui.win_open_split_at(
-            leaf,
-            buf,
-            SplitConfig {
-                gutters: Default::default(),
-            }
-        ));
+        assert!(ui.win_open_split_at(leaf, buf, WindowConfig::default()));
         // Mark the leaf inert (matches HUD-style Lua surfaces).
         ui.win_mut(leaf)
             .unwrap()
-            .set_surface(WindowSurface::inert());
+            .configure(|c| c.surface = WindowSurface::inert());
 
         let perf_layout = LayoutTree::hbox(vec![(
             Constraint::Length(10),
@@ -6428,14 +6458,7 @@ mod tests {
     fn overlay_open_modal_focuses_first_leaf() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(Constraint::Length(3), LayoutTree::leaf(win))]);
         ui.overlay_open(Overlay::new(layout, crate::Anchor::ScreenCenter).modal(true));
         assert_eq!(ui.focus(), Some(win));
@@ -6445,14 +6468,7 @@ mod tests {
     fn set_focus_accepts_overlay_leaf() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(Constraint::Length(3), LayoutTree::leaf(win))]);
         ui.overlay_open(Overlay::new(layout, crate::Anchor::ScreenCenter)); // not modal
         assert!(ui.set_focus(win));
@@ -6463,14 +6479,7 @@ mod tests {
     fn set_focus_accepts_focusable_splits_leaf() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -6483,15 +6492,10 @@ mod tests {
     fn set_focus_rejects_non_focusable_splits_leaf() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
-        ui.win_mut(win).unwrap().set_surface(WindowSurface::inert());
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
+        ui.win_mut(win)
+            .unwrap()
+            .configure(|c| c.surface = WindowSurface::inert());
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -6504,14 +6508,7 @@ mod tests {
     fn set_layout_drops_focus_when_focused_leaf_disappears() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -6527,14 +6524,7 @@ mod tests {
     fn set_layout_clears_capture_when_split_owner_disappears() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -6549,14 +6539,7 @@ mod tests {
     fn set_layout_keeps_capture_when_split_owner_persists() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let tree = LayoutTree::vbox(vec![(Constraint::Fill, LayoutTree::leaf(win))]);
         ui.set_layout(tree.clone());
         let target = HitTarget::Scrollbar { owner: win };
@@ -6603,14 +6586,7 @@ mod tests {
     fn handle_key_routes_to_overlay_leaf_callback() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(Constraint::Length(3), LayoutTree::leaf(win))]);
         let oid = ui.overlay_open(Overlay::new(layout, crate::Anchor::ScreenCenter).modal(true));
         let cb: Callback = Callback::Rust(Box::new(move |ctx| {
@@ -6644,14 +6620,7 @@ mod tests {
         // registered `on_event(win, "submit", ...)` handler fires.
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         // Wrap the win in a modal overlay so it becomes a focusable
         // leaf reachable via `set_focus`.
         let layout = LayoutTree::vbox(vec![(Constraint::Length(3), LayoutTree::leaf(win))]);
@@ -6832,22 +6801,8 @@ mod tests {
         // Lua-side registry drops them in lockstep.
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
-        let win_a = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
-        let win_b = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win_a = ui.win_open_split(buf, WindowConfig::default()).unwrap();
+        let win_b = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![
             (Constraint::Length(3), LayoutTree::leaf(win_a)),
             (Constraint::Length(3), LayoutTree::leaf(win_b)),
@@ -6877,14 +6832,7 @@ mod tests {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
         ui.name_buf("plug.buf", buf);
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.name_win("plug.win", win);
         let layout = LayoutTree::leaf(win);
         let oid = ui.overlay_open(Overlay::new(layout, crate::Anchor::ScreenCenter));
@@ -6928,14 +6876,7 @@ mod tests {
             }));
             b.set_source("seed".into());
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(3),
             LayoutTree::hbox(vec![(Constraint::Length(40), LayoutTree::leaf(win))]),
@@ -6967,14 +6908,7 @@ mod tests {
             let lines: Vec<String> = (0..60).map(|i| format!("line {i}")).collect();
             b.set_all_lines(lines);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         // A 40-wide × 10-tall content area inside a single border ⇒ 42×12 overlay.
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(10),
@@ -7088,14 +7022,16 @@ mod tests {
     fn virtual_scrollbar_drag_paints_thumb_under_pointer() {
         let mut ui = make_ui();
         let thumb_bg = crate::grid::Color::AnsiValue(220);
-        ui.theme_mut().set(
+        let mut theme = ui.theme().as_ref().clone();
+        theme.set(
             "SmeltScrollbarThumb",
             crate::grid::Style::new().bg(thumb_bg),
         );
-        ui.theme_mut().set(
+        theme.set(
             "SmeltScrollbarTrack",
             crate::grid::Style::new().bg(crate::grid::Color::AnsiValue(238)),
         );
+        ui.set_theme(theme);
         let win = WinId(42);
         register_window(&mut ui, win);
         let buf = ui.win(win).unwrap().buf;
@@ -7156,16 +7092,9 @@ mod tests {
             let lines: Vec<String> = (0..60).map(|i| format!("line {i}")).collect();
             b.set_all_lines(lines);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         if let Some(w) = ui.win_mut(win) {
-            w.set_surface(WindowSurface::editable_text());
+            w.configure(|c| c.surface = WindowSurface::editable_text());
         }
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(10),
@@ -7204,14 +7133,7 @@ mod tests {
             let lines: Vec<String> = (0..60).map(|i| format!("line {i}")).collect();
             b.set_all_lines(lines);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(10),
             LayoutTree::hbox(vec![(Constraint::Length(40), LayoutTree::leaf(win))]),
@@ -7241,14 +7163,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines(vec!["overlay-text".into()]);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(10),
             LayoutTree::hbox(vec![(Constraint::Length(40), LayoutTree::leaf(win))]),
@@ -7276,14 +7191,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines(vec!["short".into()]);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(10),
             LayoutTree::hbox(vec![(Constraint::Length(40), LayoutTree::leaf(win))]),
@@ -7310,14 +7218,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines(vec!["overlay-text".into()]);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let layout = LayoutTree::vbox(vec![(
             Constraint::Length(3),
             LayoutTree::hbox(vec![(Constraint::Length(40), LayoutTree::leaf(win))]),
@@ -7346,14 +7247,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines(vec!["x".repeat(80); 24]);
         }
-        let below = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let below = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::leaf(below));
         // A paint leaf no painter draws into: it leaves every cell untouched.
         let layer = || {
@@ -7408,14 +7302,7 @@ mod tests {
         ui.buf_mut(buf)
             .unwrap()
             .set_all_lines(vec!["hello".into(), "world!".into(), "ok".into()]);
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let rect = layout::Rect::new(0, 0, 20, 10);
         ui.win_mut(win).unwrap().viewport = Some(window::WindowViewport::new(rect, 20, 0, 0, None));
 
@@ -7508,14 +7395,7 @@ mod tests {
             let lines: Vec<String> = (0..100).map(|i| format!("line {i}")).collect();
             b.set_all_lines(lines);
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -7892,14 +7772,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines((0..20).map(|i| format!("line {i}")).collect());
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -7949,14 +7822,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines((0..20).map(|i| format!("line {i}")).collect());
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -8005,22 +7871,24 @@ mod tests {
         let transcript = ui
             .win_open_split(
                 transcript_buf,
-                SplitConfig {
+                WindowConfig {
                     gutters: Gutters {
                         scrollbar: false,
                         ..Default::default()
                     },
+                    ..Default::default()
                 },
             )
             .unwrap();
         let prompt = ui
             .win_open_split(
                 prompt_buf,
-                SplitConfig {
+                WindowConfig {
                     gutters: Gutters {
                         scrollbar: false,
                         ..Default::default()
                     },
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -8058,14 +7926,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines((0..50).map(|i| format!("line {i}")).collect());
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -8118,14 +7979,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines((0..50).map(|i| format!("line {i}")).collect());
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         let rect = layout::Rect::new(0, 0, 20, 10);
         let bar = window::ScrollbarState::new(19, 50, 10).unwrap();
         ui.win_mut(win).unwrap().viewport =
@@ -8148,14 +8002,7 @@ mod tests {
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines((0..50).map(|i| format!("line {i}")).collect());
         }
-        let win = ui
-            .win_open_split(
-                buf,
-                SplitConfig {
-                    gutters: Gutters::default(),
-                },
-            )
-            .unwrap();
+        let win = ui.win_open_split(buf, WindowConfig::default()).unwrap();
         ui.set_layout(LayoutTree::vbox(vec![(
             Constraint::Fill,
             LayoutTree::leaf(win),
@@ -8228,11 +8075,12 @@ mod tests {
         let win = ui
             .win_open_split(
                 buf,
-                SplitConfig {
+                WindowConfig {
                     gutters: Gutters {
                         scrollbar: false,
                         ..Default::default()
                     },
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -8248,7 +8096,7 @@ mod tests {
             50,
             None,
         ));
-        w.wrap = false;
+        w.configure(|c| c.wrap = false);
         // Build layout first so set_scroll can stamp an anchor.
         {
             let (w, b) = ui.win_and_buf_mut(win, buf);

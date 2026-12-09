@@ -62,6 +62,8 @@ fun(name: string): nil
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Switch the active model by key. Errors when the name cannot be resolved.
 
 ## `smelt.model.status`

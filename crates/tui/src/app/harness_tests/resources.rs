@@ -1072,7 +1072,13 @@ fn api_base_endpoint_warning_is_persistent_and_deduped() {
     app.warn_if_api_base_normalized();
     app.warn_if_api_base_normalized();
 
-    let messages = app.lua_probe().core_shared().messages.lock().unwrap();
+    let messages = app
+        .lua_probe()
+        .core_shared()
+        .session
+        .messages
+        .lock()
+        .unwrap();
     let entries: Vec<_> = messages
         .entries()
         .iter()

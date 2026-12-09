@@ -41,32 +41,12 @@ concurrently; the most recently pushed label wins for display.",
             lua.create_userdata(handle).map(mlua::Value::UserData)
         },
     )?;
-    m.fn_(
-        "guard",
-        "Return an opaque snapshot of the current work lifecycle. Pass it to guarded APIs or `work.guard_current` so late async callbacks can avoid committing after cancellation or turn replacement.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let (turn_id, cancel_generation) = crate::lua::try_with_agent_host(|host| host.work_guard())
-                .unwrap_or((None, 0));
-            let table = lua.create_table()?;
-            table.set("turn_id", turn_id)?;
-            table.set("cancel_generation", cancel_generation)?;
-            Ok(table)
-        },
-    )?;
-    m.fn_(
-        "guard_current",
-        "Return whether a guard from `work.guard()` still matches the current turn and cancellation generation.",
-        &["guard"],
-        |_, guard: mlua::Table| -> LuaResult<bool> {
-            let turn_id = guard.get::<Option<u64>>("turn_id")?;
-            let cancel_generation = guard.get::<u64>("cancel_generation")?;
-            Ok(crate::lua::try_with_agent_host(|host| {
-                host.work_guard_is_current(turn_id, cancel_generation)
-            })
-            .unwrap_or(false))
-        },
-    )?;
+    m.private_fn("_turn_epoch", &[], |_, ()| -> LuaResult<String> {
+        let (turn_id, cancel_generation) =
+            crate::lua::try_with_agent_host(|host| host.turn_epoch()).unwrap_or((None, 0));
+        let turn_id = turn_id.map_or_else(String::new, |id| id.to_string());
+        Ok(format!("{turn_id}/{cancel_generation}"))
+    })?;
     m.fn_(
         "is_busy",
         "Return `true` while at least one `smelt.work.busy` token is \

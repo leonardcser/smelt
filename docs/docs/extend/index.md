@@ -78,9 +78,9 @@ Save it and `/hello` is available straight away:
 <figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../assets/replays/plugin.json" aria-label="Running the /hello command from the plugin" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 `smelt.plugin(name)` gives the module a stable identity. It exposes `M.state`,
-which survives `/reload`, and it names the buffers, windows and overlays you
-create so they reconnect after a reload. It does not prefix command, keymap or
-event names, so pick distinctive ones.
+which is `smelt.state.get(name)` and survives `/reload`. It does not name your
+buffers, windows or overlays, and it does not prefix command, keymap or event
+names, so pick distinctive ones.
 
 Files in `~/.config/smelt/plugins/` and `.smelt/plugins/` load automatically.
 Reusable modules under `~/.config/smelt/lua/` load with `require`:
@@ -124,23 +124,41 @@ works in the TUI and in CI.
 ## Hot reload
 
 See [Reloading](../customize/index.md#reloading) for triggers and error handling.
-For plugins, module-local variables and anonymous UI resources are discarded;
-timers and subscriptions must be registered again. Named resources and
-`M.state` survive. To restore a plugin's UI:
 
-1. Start the module with `smelt.plugin(name)`.
-2. Keep rebuildable state, such as whether a panel is open, in `M.state`. It
-   survives `/reload` but not a restart.
-3. Re-open the UI from the module body when that state says it was open. Named
-   buffers, windows and overlays reconnect instead of duplicating.
+Launch, `/reload` and a cwd change each load a new Lua generation: all Lua
+config runs again in a fresh Lua state. The new generation loads first as a
+candidate. Its module bodies run while external effects are held back, and APIs
+with live effects raise `<api> is unavailable while loading a Lua candidate`.
+Only when it loads without error does it replace the running one.
+
+So a module body declares: commands, keymaps, tools, settings, theme, windows,
+signals and hooks. Effects belong in `ready` and `unload` handlers, commands,
+keymaps and other callbacks. The [API reference](../reference/api/index.md)
+marks each function that raises in a module body with *Effect*. When a generation ends,
+its commands, keymaps, hooks, timers, tasks, subscriptions and windows end with
+it. Module-local variables start fresh, and so do signals: each starts from
+the initial value the new generation declares.
+
+UI resources keep their view across a reload only when created with an
+explicit `name`, such as `smelt.buf.new({ name = ... })`,
+`smelt.win.new(buf, { name = ... })` or `smelt.overlay.new({ name = ... })`.
+The new generation's declaration with the same name gets back the same
+resource, with its scroll, cursor, size and position. Its options are replaced:
+options left out go back to their defaults. Unnamed resources are new in each
+generation, and the old ones close. To restore a plugin's UI:
+
+1. Keep handles such as windows and timers in module locals, and only plain
+   flags, such as whether a panel is open, in `M.state`.
+2. Re-open the UI from the module body when that state says it was open.
+3. Name each resource so the reopened one keeps its view.
 
 ```lua
 local M = smelt.plugin("my_plugin")
 
 local function open()
-  local buf = smelt.buf.new()
-  local win = smelt.win.new(buf, { surface = "readonly_text" })
-  smelt.overlay.new({ layout = smelt.ui.layout.leaf(win) })
+  local buf = smelt.buf.new({ name = "my_plugin.buf" })
+  local win = smelt.win.new(buf, { name = "my_plugin.win", surface = "readonly_text" })
+  smelt.overlay.new({ name = "my_plugin.overlay", layout = smelt.ui.layout.leaf(win) })
   M.state.is_open = true
 end
 
@@ -148,13 +166,28 @@ if M.state.is_open then open() end
 return M
 ```
 
-Pass an explicit `opts.name` when a resource must keep its identity across
-reordering or when you create several dynamically. Without `smelt.plugin`,
-resources are anonymous and are removed on reload.
+### Ready and unload
 
-Use `smelt.lifecycle.on_ready(fn)` for code that must run after all plugins have
-loaded. It receives `ctx.kind` (`"launch"` or `"reload"`) so launch-only work can
-skip reloads.
+Two built-in events mark the edges of a generation. Subscribe with
+`smelt.events.on` in a module body; each generation subscribes its own
+handlers.
+
+| Event | When it fires |
+| ----- | ------------- |
+| `ready` | After every launch, reload or cwd change, once layout is current. `ctx.kind` is `"launch"`, `"reload"` or `"cwd"`. |
+| `unload` | Once when the generation ends. On reload or cwd change it fires after the replacement loads without error, just before it takes over (`ctx.kind` is `"reload"` or `"cwd"`). A failed replacement leaves it unfired. At exit it fires after the TUI closes (`ctx.kind` is `"exit"`), and `ctx.reason` is `"quit"`, `"restart"` or `"terminated"`. `print` then reaches the terminal. |
+
+```lua
+smelt.events.on("ready", function(ctx)
+  if ctx.kind == "launch" then smelt.notify.info("hello") end
+end)
+```
+
+Both run their handlers synchronously, so handlers cannot yield. Use `unload`
+to release what smelt cannot dispose itself, such as processes or files your
+plugin started. Tasks and timers an `unload` handler starts never run, and its
+`smelt.state` writes do not reach the next generation; its
+`smelt.state.persistent` writes do.
 
 ## Plugin state
 
@@ -165,6 +198,13 @@ restart. Use it for UI state and caches.
 local s = smelt.state.get("my_plugin")
 s.counter = (s.counter or 0) + 1
 ```
+
+It carries plain data only: `nil`, booleans, numbers, strings, and tables of
+them with string, number or boolean keys, each table stored in one place.
+Functions, userdata such as windows and timers, tables with metatables, and a
+table stored twice or inside itself stay behind. The reload warns with each key
+path, such as `smelt.state.get("panel").timer is a userdata`. Every slot
+carries over, whether or not the new generation reads it.
 
 `smelt.state.persistent(name)` is backed by a JSON file in the state directory
 (see [Storage and environment](../reference/storage.md)) and survives restarts.

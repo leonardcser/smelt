@@ -547,9 +547,7 @@ fn default_config_lua() -> String {
     lua.push_str("-- end\n\n");
 
     lua.push_str("-- Theme\n");
-    lua.push_str("-- smelt.lifecycle.on_ready(function()\n");
-    lua.push_str("--   smelt.theme.use(\"default\")\n");
-    lua.push_str("-- end)\n");
+    lua.push_str("-- smelt.theme.apply(\"default\")\n");
 
     lua
 }

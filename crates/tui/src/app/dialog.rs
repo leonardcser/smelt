@@ -60,18 +60,16 @@ impl TuiApp {
             .modal_leaves(dialog.modal())
             .unwrap_or_default()
             .to_vec();
-        for callback in self.ui.modal_close(dialog.modal()) {
-            self.lua.remove_callback(callback);
-        }
+        let released = self.ui.modal_close(dialog.modal());
+        self.release_lua_callbacks(released);
 
         // Remove the dialog subtree before destroying its windows, so the root
         // composer never observes dangling leaves.
         self.refresh_main_layout();
         for leaf in leaves {
             self.prompt.clear_placeholder(leaf);
-            for callback in self.ui.win_close(leaf) {
-                self.lua.remove_callback(callback);
-            }
+            let released = self.ui.win_close(leaf);
+            self.release_lua_callbacks(released);
         }
         if !self.ui.focus_active_modal() {
             match self.app_focus {

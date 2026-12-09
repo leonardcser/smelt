@@ -9,6 +9,7 @@ mod agents;
 mod cmdline;
 mod compaction;
 mod composition;
+mod cwd;
 mod dialogs;
 mod diff;
 mod error_queue;
@@ -17,6 +18,8 @@ mod gallery;
 mod goal;
 mod herdr;
 mod keymaps;
+mod layout;
+mod lua_api_contracts;
 mod lua_reload;
 mod misc;
 mod mouse;
@@ -30,7 +33,11 @@ mod resources;
 mod row_presentation;
 mod scroll_geometry;
 mod search;
+mod session_context;
+mod settings;
 mod standalone;
+mod theme;
+mod transcript_details;
 mod transcript_folds;
 mod ui_api;
 mod ui_pills;
@@ -475,61 +482,13 @@ async fn compaction_prepare_probe_compacts_after_lua_reload() {
     app.reload_lua();
 }
 
-// ── Original picker suite continues ─────────────────────────────
-
-// ── Named-resource hot-reload refresh ───────────────────────────
-
-// Reproduces the perf_panel hot-reload flow: re-call `overlay.open`
-// with the same `name` and a different `title` and assert the chrome
-// title is updated in place (no close+reopen).
-
-// Window configuration should only mutate fields that are present in
-// opts. A named refresh that omits `wrap` must NOT silently reset
-// wrap to its default - that would clobber the prior value.
-
-// `buf.create({ name = ... })` and `win.open(buf, { name = ... })`
-// should hand back the SAME ids when called twice with the same name.
-
-// Re-opening a named overlay with a structurally different layout
-// (leaf → vbox split) should replace the tree in place - not silently
-// keep the old one.
-
-// `smelt.state` entries for plugins that no longer touch them on
-// reload should be swept by the runtime lifecycle.
-
-// ── Full-cycle /reload integration ──────────────────────────────
-//
-// These tests drive `TuiApp::reload_lua()` end-to-end with a real
-// `init.lua` on disk. Each test edits the file between reloads so
-// the new module body re-runs and we can observe the surfaces that
-// *should* survive (named bufs/wins/overlays, `smelt.state`) vs.
-// the ones that should be replaced (titles, layout structure) vs.
-// the ones that should be reaped (anonymous overlays).
+// Shared helpers for the reload tests in `lua_reload.rs`.
 
 fn read_overlay_title(app: &TestApp, name: &str) -> Option<String> {
     let id = app.ui_probe().named_overlay(name)?;
     let ov = app.ui_probe().overlay(id)?;
     Some(ov.layout.chrome().title.as_ref()?.text())
 }
-
-// Editing `init.lua` to change the overlay title and calling
-// `reload_lua` should update the chrome title in place without
-// destroying the OverlayId.
-
-// Nested tables stashed in `smelt.state` must keep their identity
-// (deep values intact) across `/reload`.
-
-// `bootstrap/tools.lua` wraps `smelt.tools.register` to inject a default
-// `summary`. The wrap must remain a *single* layer across many
-// reloads - never re-wrap the previous wrap.
-
-// Anonymous overlays (no `name`) must be reaped on reload; named
-// ones survive.
-
-// Named paint slots (`smelt.paint.register(fn, { name = "..." })`)
-// must keep the same `PaintId` across `/reload` so surviving
-// overlays / layouts that reference the id keep painting with the
-// fresh closure. Anonymous slots get reaped.
 
 // Find the single anonymous paint id (no name binding) currently
 // registered. Used by paint-reload tests to track the throwaway
@@ -544,32 +503,6 @@ fn find_anon_paint(app: &TestApp) -> crate::smelt_edit::layout::PaintId {
         .find(|id| !named.contains(id))
         .expect("anonymous paint id present")
 }
-
-// `lifecycle.on("ready", fn)` hooks must re-drain on `/reload` so
-// plugins that subscribe to cells / open splash overlays / etc.
-// re-wire themselves on every Lua-context bring-up. The fire
-// passes `ctx = { kind = "launch" | "reload" }`.
-
-// A `smelt.state.get(...)` slot that the new init.lua no longer
-// references must be pruned at the end of the reload cycle.
-
-// **Single ledger** for "what does `/reload` clear?" Touches every
-// Lua-side surface, triggers reload, asserts each is in the expected
-// post-reload state. New `LuaShared` registries or TUI-side caches
-// that hold Lua handles MUST add a check here - otherwise the
-// reload contract is silently broken.
-
-// In-flight `smelt.spawn` coroutines must be cancelled before
-// `clear_lua_handles` wipes the registries they reference. After
-// reload, the parked task should never resume - driving tasks
-// produces nothing, the post-sleep side effect never runs.
-
-// `/reload` (`smelt.engine.reload()`) used to refuse with
-// "cannot reload while a modal dialog is open". We now dismiss
-// the modal first so the parked dialog coroutine joins the rest
-// of the in-flight tasks `clear_for_reload` cancels - symmetric
-// with how reload already drops any other `smelt.spawn`. After
-// reload, no modal is open and a fresh dialog opens cleanly.
 
 #[tokio::test(flavor = "current_thread")]
 async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary_instruction() {
@@ -625,7 +558,7 @@ async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn compaction_prepare_request_keeps_active_turn_guard_current() {
+async fn compaction_prepare_request_keeps_the_active_turn_guard_alive() {
     let mut app = TestApp::builder().build();
     app.set_context_window(Some(100));
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));

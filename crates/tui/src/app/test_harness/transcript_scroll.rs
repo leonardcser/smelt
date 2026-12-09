@@ -129,7 +129,7 @@ impl TestApp {
             row_cursor: win.row_cursor(),
             materialized_rows: win.materialized_rows(),
             vim_mode: win.vim_mode(),
-            gutter_pad_left: win.config.gutters.pad_left,
+            gutter_pad_left: win.config().gutters.pad_left,
             effective_endpoint: win.effective_endpoint(),
             cursor_absolute_row: win
                 .cursor_screen_row(u16::MAX)
@@ -152,7 +152,9 @@ impl TestApp {
     }
 
     pub fn configure_transcript_vim(&mut self, enabled: bool, mode: VimMode) {
-        self.tui.transcript_win_mut().set_vim_enabled(enabled);
+        self.tui
+            .transcript_win_mut()
+            .configure(|c| c.vim_enabled = enabled);
         self.tui.transcript_win_mut().set_vim_mode(mode);
     }
 
@@ -458,7 +460,9 @@ impl TestApp {
             ));
         self.tui.app_focus = AppFocus::Content;
         self.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-        self.tui.transcript_win_mut().set_vim_enabled(true);
+        self.tui
+            .transcript_win_mut()
+            .configure(|c| c.vim_enabled = true);
         self.tui
             .transcript_win_mut()
             .set_vim_mode(crate::smelt_edit::VimMode::Normal);
@@ -684,7 +688,9 @@ impl TestApp {
     pub fn transcript_scroll_probe_command(&mut self, command: TranscriptScrollProbeCommand) {
         self.tui.app_focus = AppFocus::Content;
         self.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-        self.tui.transcript_win_mut().set_vim_enabled(true);
+        self.tui
+            .transcript_win_mut()
+            .configure(|c| c.vim_enabled = true);
         self.tui.transcript_win_mut().set_vim_mode(VimMode::Normal);
         self.transcript_scroll_probe.selection_clearing_command =
             self.tui.transcript_win().selection_active();

@@ -707,7 +707,7 @@ impl TestApp {
             vim_mode: win.vim_mode(),
             selection_anchor: win.selection_anchor(),
             viewport: win.viewport,
-            gutter_pad_left: win.config.gutters.pad_left,
+            gutter_pad_left: win.config().gutters.pad_left,
         })
     }
 
@@ -1358,7 +1358,7 @@ impl TestApp {
         &self.tui.core
     }
 
-    pub(crate) fn lua_probe(&self) -> &crate::app::lua_handlers::LuaRuntimeController {
+    pub(crate) fn lua_probe(&self) -> &crate::app::lua_lifecycle::LuaRuntimeController {
         &self.tui.lua
     }
 

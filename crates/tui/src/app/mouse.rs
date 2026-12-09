@@ -52,7 +52,7 @@ pub(crate) fn focus_for_region_click(
 }
 
 fn is_prompt_resize_handle(win: &crate::smelt_edit::Window) -> bool {
-    win.prompt_resize_handle
+    win.config().prompt_resize_handle
 }
 
 fn projected_buf_breaks(buf: &crate::smelt_edit::Buffer) -> (Vec<usize>, Vec<usize>) {
@@ -93,7 +93,7 @@ struct TranscriptScrollInputCandidate {
 impl TuiApp {
     /// The window a click on `win` focuses instead of `win` itself.
     fn click_focus_of(&self, win: crate::smelt_edit::WinId) -> Option<crate::smelt_edit::WinId> {
-        self.ui.win(win).and_then(|w| w.click_focus)
+        self.ui.win(win).and_then(|w| w.config().click_focus)
     }
 
     pub(crate) fn scroll_at_with_transcript_intent(
@@ -440,6 +440,9 @@ impl TuiApp {
                 let has_content = self.has_transcript_content();
                 if let Some(focus) = focus_for_region_click(region, has_content) {
                     self.app_focus = focus;
+                    if self.ui.focused_overlay().is_none() {
+                        self.ui.set_focus(focus.win());
+                    }
                 }
                 let click_focus = hit_target.and_then(|ht| match ht {
                     HitTarget::Window(w) => self.click_focus_of(w),
@@ -562,7 +565,7 @@ impl TuiApp {
                     && self
                         .ui
                         .win(win)
-                        .is_some_and(|w| w.accepts_focus() && w.click_focus.is_none())
+                        .is_some_and(|w| w.accepts_focus() && w.config().click_focus.is_none())
                 {
                     self.ui.set_focus(win);
                 }
@@ -1116,7 +1119,7 @@ mod tests {
             let win = app.ui.win_mut(top).expect("top bar win");
             win.buf = buf_id;
             win.viewport = Some(vp);
-            win.set_surface(crate::smelt_edit::WindowSurface::selectable_text());
+            win.configure(|c| c.surface = crate::smelt_edit::WindowSurface::selectable_text());
         }
         app.ui.set_focus(crate::app::TRANSCRIPT_WIN);
         app

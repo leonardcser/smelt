@@ -988,7 +988,7 @@ fn every_color_argument_rejects_unknown_theme_groups() {
 }
 
 fn error_count(app: &TestApp) -> usize {
-    let messages = app.tui.lua.core_shared().messages.lock().unwrap();
+    let messages = app.tui.lua.core_shared().session.messages.lock().unwrap();
     messages
         .entries()
         .iter()

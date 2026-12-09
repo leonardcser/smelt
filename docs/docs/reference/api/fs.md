@@ -25,6 +25,8 @@ List immediate filesystem completions under `dir` matching `prefix`. Directory e
 fun(from: string, to: string): integer?, string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Copy file `from` to `to`. Returns `(bytes_copied, nil)` on success or `(nil, err_string)` on failure.
 
 ## `smelt.fs.exists`
@@ -76,6 +78,8 @@ Return `true` if `p` exists and refers to a regular file.
 fun(p: string): boolean, string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Create directory `p` (parents must exist). Returns `(true, nil)` on success or `(false, err_string)` on failure.
 
 ## `smelt.fs.mkdir_all`
@@ -83,6 +87,8 @@ Create directory `p` (parents must exist). Returns `(true, nil)` on success or `
 ```lua
 fun(p: string): boolean, string?
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Create directory `p` along with any missing parent directories. Returns `(true, nil)` on success or `(false, err_string)` on failure.
 
@@ -137,6 +143,8 @@ Read at most `max_bytes` bytes from `p`. Returns `({ content, truncated }, nil)`
 fun(p: string): boolean, string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Delete the empty directory at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
 
 ## `smelt.fs.remove_dir_all`
@@ -144,6 +152,8 @@ Delete the empty directory at `p`. Returns `(true, nil)` on success or `(false, 
 ```lua
 fun(p: string): boolean, string?
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Recursively delete the directory tree rooted at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
 
@@ -153,6 +163,8 @@ Recursively delete the directory tree rooted at `p`. Returns `(true, nil)` on su
 fun(p: string): boolean, string?
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Delete the file at `p`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
 
 ## `smelt.fs.rename`
@@ -160,6 +172,8 @@ Delete the file at `p`. Returns `(true, nil)` on success or `(false, err_string)
 ```lua
 fun(from: string, to: string): boolean, string?
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Rename or move `from` to `to`. Returns `(true, nil)` on success or `(false, err_string)` on failure.
 
@@ -191,6 +205,8 @@ watcher and cancels event delivery.
 ```lua
 fun(p: string, contents: string): boolean, string?
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Write `contents` to file `p`, creating it if necessary. Returns `(true, nil)` on success or `(false, err_string)` on failure.
 

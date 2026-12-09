@@ -285,7 +285,7 @@ app_story!(user_message_timestamp_wrapping_and_themes, |ctx| {
     );
     ctx.assert_snapshot_named("light");
     for name in ["catppuccin-mocha", "catppuccin-latte"] {
-        ctx.run_lua(&format!("smelt.theme.use('{name}')"));
+        ctx.run_lua(&format!("smelt.theme.apply('{name}')"));
         ctx.assert_snapshot_named(name);
     }
     ctx.set_viewport(18, 18);

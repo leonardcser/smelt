@@ -1615,7 +1615,9 @@ mod tests {
             );
         app.tui.app_focus = AppFocus::Content;
         app.tui.ui.set_focus(TRANSCRIPT_WIN);
-        app.tui.transcript_win_mut().set_vim_enabled(true);
+        app.tui
+            .transcript_win_mut()
+            .configure(|c| c.vim_enabled = true);
         app.tui.transcript_win_mut().set_vim_mode(VimMode::Normal);
         app.render_silent();
 

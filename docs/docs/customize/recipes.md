@@ -109,9 +109,7 @@ require("smelt.plugins.which_key").setup({ width = 80, rows = 16 })
 ## Pick a theme
 
 ```lua
-smelt.lifecycle.on_ready(function()
-  smelt.theme.use("catppuccin-mocha")
-end)
+smelt.theme.apply("catppuccin-mocha")
 ```
 
 `/theme` in smelt lists every bundled name and previews it. To recolor one thing,

@@ -2437,6 +2437,11 @@ impl TranscriptDocument {
         self.content.projection.counters()
     }
 
+    #[cfg(test)]
+    pub(crate) fn inline_options(&self) -> &InlineOptions {
+        self.content.projection.inline_options()
+    }
+
     pub(crate) fn set_inline_options(&mut self, options: InlineOptions) {
         if self.content.projection.set_inline_options(options) {
             self.extent.forget_layout();
@@ -8276,9 +8281,7 @@ mod document_tests {
         crate::smelt_edit::Window::new(
             crate::smelt_edit::WinId(1),
             crate::smelt_edit::BufId(1),
-            crate::smelt_edit::SplitConfig {
-                gutters: crate::smelt_edit::Gutters::default(),
-            },
+            crate::smelt_edit::WindowConfig::default(),
         )
     }
 
@@ -10006,20 +10009,35 @@ impl TuiApp {
             .invalidate_transcript_renderer(generation, render_env_key);
     }
 
-    /// Install a complete theme and invalidate themed rendering.
-    pub(crate) fn install_theme(&mut self, theme: Theme) {
-        *self.ui.theme_mut() = theme;
-        crate::lua::api::theme::sync_metadata(self.lua.lua(), self.ui.theme());
-        self.sync_inline_options();
-        self.sync_transcript_renderer_generation();
-        self.lua.shared().invalidate_win_renderers();
-        self.invalidate_for_theme();
+    /// Install the theme the Lua generation declared, under the session's
+    /// appearance picks.
+    pub(crate) fn set_generation_theme(&mut self, theme: Theme) {
+        self.appearance.set_generation(theme);
+        self.refresh_theme();
     }
 
-    /// Mutate the current theme and invalidate themed rendering.
-    pub(crate) fn mutate_theme(&mut self, f: impl FnOnce(&mut Theme)) {
-        f(self.ui.theme_mut());
-        crate::lua::api::theme::sync_metadata(self.lua.lua(), self.ui.theme());
+    /// Replace the session's appearance picks.
+    pub(crate) fn set_session_appearance(
+        &mut self,
+        session: crate::app::appearance::SessionAppearance,
+    ) {
+        self.appearance.set_session(session);
+        self.refresh_theme();
+    }
+
+    /// Show the theme composed from the appearance layers to the Lua
+    /// generation it belongs to. A loading candidate's shows in its forked
+    /// UI, and themed rendering follows once the candidate commits.
+    pub(crate) fn refresh_theme(&mut self) {
+        self.ui.set_theme(self.appearance.compose());
+        self.lua_owner().set_theme_metadata(self.ui.theme());
+        if !self.lua_candidate_loading() {
+            self.apply_theme_change();
+        }
+    }
+
+    /// Invalidate rendering themed by the previous theme.
+    pub(crate) fn apply_theme_change(&mut self) {
         self.sync_inline_options();
         self.sync_transcript_renderer_generation();
         self.lua.shared().invalidate_win_renderers();

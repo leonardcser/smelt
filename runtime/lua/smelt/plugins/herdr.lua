@@ -71,11 +71,11 @@ local function flush()
 end
 
 smelt.signal.subscribe({ "agent_status", "session_epoch" }, flush)
-smelt.lifecycle.on_ready(flush)
+smelt.events.on("ready", flush)
 
 -- Release only when the user quits: a release drops the resume command.
 -- The process is about to exit, so release synchronously.
-smelt.lifecycle.on_shutdown(function(ctx)
+smelt.events.on("unload", function(ctx)
   if ctx.reason ~= "quit" then return end
   local argv = command("release-agent", {})
   table.insert(argv, 1, bin)

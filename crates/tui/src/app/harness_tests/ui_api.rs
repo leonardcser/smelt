@@ -198,7 +198,7 @@ fn window_configuration_is_atomic_and_rejects_typos() {
             .ui
             .win(crate::app::PROMPT_WIN)
             .unwrap()
-            .config
+            .config()
             .gutters
             .pad_left,
         1
@@ -221,7 +221,7 @@ fn window_options_are_read_once_before_host_mutation() {
     "#,
     )
     .expect("parse window options once");
-    assert!(!app.tui.ui.win(crate::app::PROMPT_WIN).unwrap().wrap);
+    assert!(!app.tui.ui.win(crate::app::PROMPT_WIN).unwrap().wrap());
 }
 
 #[test]
@@ -985,4 +985,150 @@ fn overlay_set_layout_keeps_the_frame_and_never_reopens_a_closed_overlay() {
         app.run_lua("layout_overlay:close(); assert(not layout_overlay:set_layout(second_layout))")
     );
     assert!(!app.render_to_frame().text().contains("SECOND_LAYOUT"));
+}
+
+#[test]
+fn named_overlay_open_refreshes_title_in_place() {
+    let mut app = TestApp::builder().build();
+
+    app.run_lua_result(
+        r#"
+            local buf = smelt.buf.new({ name = "perf_panel.buf" })
+            local win = smelt.win.new(buf, { name = "perf_panel.win", surface = "inert" })
+            smelt.overlay.new({
+                name = "perf_panel",
+                title = "old title",
+                anchor = "screen_at",
+                corner = "ne",
+                row = 0, col = 0,
+                width = 44, height = 14,
+                layout = smelt.ui.layout.leaf(win),
+            })
+            "#,
+    )
+    .expect("first open");
+
+    let id1 = app
+        .ui_probe()
+        .named_overlay("perf_panel")
+        .expect("named id");
+    let title1 = app
+        .ui_probe()
+        .overlay(id1)
+        .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
+        .unwrap_or_default();
+    assert_eq!(title1, "old title");
+
+    app.run_lua_result(
+        r#"
+            local buf = smelt.buf.new({ name = "perf_panel.buf" })
+            local win = smelt.win.new(buf, { name = "perf_panel.win", surface = "inert" })
+            smelt.overlay.new({
+                name = "perf_panel",
+                title = "new title",
+                anchor = "screen_at",
+                corner = "ne",
+                row = 0, col = 0,
+                width = 44, height = 14,
+                layout = smelt.ui.layout.leaf(win),
+            })
+            "#,
+    )
+    .expect("second open");
+
+    let id2 = app
+        .ui_probe()
+        .named_overlay("perf_panel")
+        .expect("named id after refresh");
+    assert_eq!(id1, id2, "same OverlayId across refresh");
+    let title2 = app
+        .ui_probe()
+        .overlay(id2)
+        .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
+        .unwrap_or_default();
+    assert_eq!(title2, "new title", "title should refresh in place");
+}
+
+#[test]
+fn named_buf_and_win_survive_across_open_calls() {
+    let mut app = TestApp::builder().build();
+
+    app.run_lua_result(
+        r#"
+            local buf = smelt.buf.new({ name = "x.buf" })
+            smelt.win.new(buf, { name = "x.win" })
+            "#,
+    )
+    .expect("first");
+    let first_buf = app.ui_probe().named_buf("x.buf").expect("buf 1");
+    let first_win = app.ui_probe().named_win("x.win").expect("win 1");
+
+    app.run_lua_result(
+        r#"
+            local buf = smelt.buf.new({ name = "x.buf" })
+            smelt.win.new(buf, { name = "x.win" })
+            "#,
+    )
+    .expect("second");
+    let second_buf = app.ui_probe().named_buf("x.buf").expect("buf 2");
+    let second_win = app.ui_probe().named_win("x.win").expect("win 2");
+
+    assert_eq!(
+        first_buf, second_buf,
+        "named buf id stable across re-create"
+    );
+    assert_eq!(first_win, second_win, "named win id stable across re-open");
+}
+
+#[test]
+fn named_overlay_refresh_replaces_layout_structure() {
+    let mut app = TestApp::builder().build();
+
+    app.run_lua_result(
+        r#"
+            local buf = smelt.buf.new({ name = "a.buf" })
+            local win = smelt.win.new(buf, { name = "a.win" })
+            smelt.overlay.new({
+                name = "ov",
+                anchor = "screen_at", corner = "nw",
+                row = 0, col = 0, width = 40, height = 10,
+                layout = smelt.ui.layout.leaf(win),
+            })
+            "#,
+    )
+    .expect("first open");
+
+    let id = app.ui_probe().named_overlay("ov").expect("named");
+    let leaves_before = app
+        .ui_probe()
+        .overlay(id)
+        .map(|ov| ov.layout.leaves_in_order().len())
+        .unwrap_or(0);
+    assert_eq!(leaves_before, 1);
+
+    app.run_lua_result(
+        r#"
+            local b1 = smelt.buf.new({ name = "a.buf" })
+            local b2 = smelt.buf.new({ name = "b.buf" })
+            local w1 = smelt.win.new(b1, { name = "a.win" })
+            local w2 = smelt.win.new(b2, { name = "b.win" })
+            smelt.overlay.new({
+                name = "ov",
+                anchor = "screen_at", corner = "nw",
+                row = 0, col = 0, width = 40, height = 10,
+                layout = smelt.ui.layout.vbox({
+                    { smelt.ui.layout.leaf(w1), height = "fill" },
+                    { smelt.ui.layout.leaf(w2), height = "fill" },
+                }),
+            })
+            "#,
+    )
+    .expect("structural refresh");
+
+    let leaves_after = app
+        .ui_probe()
+        .overlay(id)
+        .map(|ov| ov.layout.leaves_in_order().len())
+        .unwrap_or(0);
+    assert_eq!(leaves_after, 2, "layout should be swapped to 2-leaf vbox");
 }

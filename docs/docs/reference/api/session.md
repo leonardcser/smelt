@@ -27,13 +27,17 @@ fun(spec: table): boolean?
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
-Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.work.guard()` is provided, the checkpoint is installed only if that lifecycle is still current; late callbacks after cancel or turn replacement return `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
 
 ## `smelt.session.context_breakdown`
 
 ```lua
 fun(): any
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, or `plugins`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.
 
@@ -42,6 +46,8 @@ Measure the next-turn prompt inputs without making a model request. Returns orde
 ```lua
 fun(name: string, text: string?, opts: table?): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.
 
@@ -73,6 +79,8 @@ prediction.
 fun(id: string): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Delete the persisted session with `id`. Refuses to delete the currently active session.
 
 ## `smelt.session.enter_worktree`
@@ -97,6 +105,8 @@ model tools are rejected. Other callers commit at an idle safe point.
 ```lua
 fun(): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.
 
@@ -151,6 +161,8 @@ size_bytes? }`; `subtitle` is the start of the first user message.
 fun(id: string): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.
 
 ## `smelt.session.model_messages`
@@ -179,6 +191,8 @@ Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transc
 fun(): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Cancel any in-flight agent and clear the session to a blank slate. Logs an `agent_stop` event with reason `user_cancel_and_clear`.
 
 ## `smelt.session.resume_argv`
@@ -197,6 +211,8 @@ fun(): boolean
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.
 
 ## `smelt.session.rewind_to`
@@ -204,6 +220,8 @@ Retry saving the session after a save failure. Returns true when a save was subm
 ```lua
 fun(history_idx: integer?, opts: table?): nil
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Rewind the session to a prior user turn. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `history_idx = nil` rewinds to before the first turn; `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.
 
@@ -225,6 +243,8 @@ nothing.
 fun(enabled: boolean): nil
 ```
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Enable or disable accelerated inference for the current session.
 
 ## `smelt.session.set_title_for_history`
@@ -234,6 +254,8 @@ fun(title: string, slug: string, history_len: integer): nil
 ```
 
 **Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Set the session title and slug for a specific history length. Intended for title/session metadata plugins that compute metadata for an already-submitted turn.
 
@@ -250,6 +272,8 @@ Return compact live status for prompt/status bars: `{ model, resolved?, provider
 ```lua
 fun(path: string): table
 ```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The returned `pending` field is true inside the Lua callback. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd, pending }`.
 

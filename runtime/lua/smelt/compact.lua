@@ -586,7 +586,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 			return
 		end
 		summarize_by_group_boundary(history, nil, function(summary, err, first_live_message_index)
-			if opts and opts.guard and not host.guard_current(opts.guard) then
+			if opts and opts.guard and not opts.guard:alive() then
 				done(nil, nil)
 				return
 			end
@@ -697,7 +697,7 @@ Bullet list of file paths that were touched or are about to be touched, with a o
 
 		local guard = host.guard()
 		summarize_by_group_boundary(messages, nil, function(summary, err, first_live_message_index)
-			if not host.guard_current(guard) then
+			if not guard:alive() then
 				reply(nil)
 				return
 			end

@@ -222,7 +222,7 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     )?;
 
     if let Some(ref n) = name {
-        if let Some((id, ov)) = app.ui.lookup_named_overlay_mut(n) {
+        if let Some((id, ov)) = app.ui.reopen_named_overlay(n) {
             ov.frame_border = border;
             ov.frame_title = title;
             ov.set_layout(layout);
@@ -248,6 +248,7 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     prime_window_leaves(app, &window_leaves);
 
     let mut overlay = Overlay::new(layout, anchor)
+        .with_owner(crate::smelt_edit::Owner::Lua)
         .with_frame(border, title)
         .with_z(z)
         .modal(modal)
@@ -357,6 +358,7 @@ pub(crate) fn open_decoration(
     }
 
     let decoration = Decoration::new(owner, layout)
+        .with_owner(crate::smelt_edit::Owner::Lua)
         .with_align(align)
         .with_offset(row_offset, col_offset)
         .with_z(z)
@@ -551,34 +553,6 @@ fn parse_overlay_anchor(opts: &mlua::Table, term_w: u16, term_h: u16) -> Result<
     }
 }
 
-/// Turn `leaf` into a list: a list surface with a highlighted selection at
-/// `initial_cursor`. Its keys come from the `list` keymap scope.
-pub(crate) fn configure_list_leaf(app: &mut TuiApp, leaf: WinId, initial_cursor: RowIndex) {
-    let buf_id = match app.ui.win(leaf) {
-        Some(w) => w.buf,
-        None => return,
-    };
-    let line_count = app.ui.buf(buf_id).map(|b| b.line_count()).unwrap_or(0);
-    let viewport = app
-        .ui
-        .paint_rect(PaintId::from(leaf))
-        .map(|r| r.height)
-        .unwrap_or(0);
-    let max = line_count.saturating_sub(1) as RowIndex;
-    let target = initial_cursor.min(max);
-    let list_focusable = app.ui.win(leaf).is_some_and(|w| w.accepts_focus());
-    let (win, buf) = app.ui.win_and_buf_mut(leaf, buf_id);
-    if let (Some(win), Some(buf)) = (win, buf) {
-        win.set_list_selection_highlight(true);
-        win.set_surface(crate::smelt_edit::WindowSurface::list(list_focusable));
-        win.jump_to_row(buf, target, viewport);
-        if target > 0 {
-            win.pending_scroll_to_cursor = true;
-        }
-    }
-    app.ui.set_base_scope(leaf, Some("list"));
-}
-
 /// Fire `Submit` on list `leaf` with its selected row.
 pub(crate) fn submit_list(app: &mut TuiApp, leaf: WinId) {
     let Some(index) = app.ui.win(leaf).map(|w| w.cursor_abs_row() as usize) else {
@@ -722,26 +696,90 @@ pub(crate) fn visual_rows(app: &TuiApp, leaf: WinId) -> Option<(RowIndex, RowInd
     win.visual_rows(app.ui.buf(win.buf)?)
 }
 
-/// Wire the built-in input recipe. The window joins native scope `input`,
-/// whose actions edit the line and submit it (see [`edit_input`] and
-/// [`submit_input`]). A key fallback below the keymap scopes inserts printable
-/// chars and paste, and fires `WinEvent::Dismiss` on Esc or Ctrl-C when the
-/// window listens for it. Every edit also fires `WinEvent::TextChanged`.
+/// A built-in window kind a Lua window declaration can name.
+pub(crate) enum LeafKind {
+    /// A single-line text input showing `placeholder` while empty.
+    Input { placeholder: String },
+    /// A navigable list whose selection starts at `initial_cursor`.
+    List { initial_cursor: RowIndex },
+}
+
+/// Make `leaf` the kind its declaration names, or a plain window. A
+/// redeclared window replaces its previous kind; only a `created` one also
+/// starts its view where the kind does.
 ///
-/// Placeholder: when `placeholder` is non-empty, it is rendered as virtual text
-/// while the buffer remains empty. The cursor starts after any text the input
-/// already has; Backspace and horizontal movement are no-ops while only the
-/// placeholder is visible.
-pub(crate) fn configure_input_leaf(app: &mut TuiApp, leaf: WinId, placeholder: String) {
-    if !placeholder.is_empty() {
-        app.set_placeholder(leaf, placeholder.clone());
+/// An input joins native scope `input`, whose actions edit the line and
+/// submit it (see [`edit_input`] and [`submit_input`]). A key fallback below
+/// the keymap scopes inserts printable chars and paste, and fires
+/// `WinEvent::Dismiss` on Esc or Ctrl-C when the window listens for it.
+/// Every edit also fires `WinEvent::TextChanged`. A non-empty placeholder is
+/// rendered as virtual text while the buffer remains empty; Backspace and
+/// horizontal movement are no-ops while only the placeholder is visible. A
+/// new input's cursor starts after any text it already has.
+///
+/// A list gets a list surface with a highlighted selection, at
+/// `initial_cursor` when new. Its keys come from the `list` keymap scope.
+pub(crate) fn declare_leaf_kind(
+    app: &mut TuiApp,
+    leaf: WinId,
+    kind: Option<LeafKind>,
+    created: bool,
+) {
+    if app.ui.win(leaf).is_none() {
+        return;
     }
-    // Typing continues any text the input starts with.
-    let text = input_line(&app.ui, leaf);
-    if let Some(win) = app.ui.win_mut(leaf) {
-        win.reset_cursor();
-        win.set_cursor_byte_single_line(&text, text.len());
+    let _ = app.ui.win_clear_key_fallback(leaf);
+    app.ui.set_base_scope(leaf, None);
+    match kind {
+        None => {}
+        Some(LeafKind::Input { placeholder }) => {
+            declare_input_leaf(app, leaf, placeholder);
+            if created {
+                // Typing continues any text the input starts with.
+                let text = input_line(&app.ui, leaf);
+                if let Some(win) = app.ui.win_mut(leaf) {
+                    win.reset_cursor();
+                    win.set_cursor_byte_single_line(&text, text.len());
+                }
+            }
+        }
+        Some(LeafKind::List { initial_cursor }) => {
+            let focusable = app.ui.win(leaf).is_some_and(|w| w.accepts_focus());
+            app.ui.configure_win_for_lua(leaf, |config| {
+                config.set_list_selection_highlight(true);
+                config.surface = crate::smelt_edit::WindowSurface::list(focusable);
+            });
+            app.ui.set_base_scope(leaf, Some("list"));
+            if created {
+                place_list_cursor(app, leaf, initial_cursor);
+            }
+        }
     }
+}
+
+fn place_list_cursor(app: &mut TuiApp, leaf: WinId, initial_cursor: RowIndex) {
+    let Some(buf_id) = app.ui.win(leaf).map(|w| w.buf) else {
+        return;
+    };
+    let line_count = app.ui.buf(buf_id).map(|b| b.line_count()).unwrap_or(0);
+    let viewport = app
+        .ui
+        .paint_rect(PaintId::from(leaf))
+        .map(|r| r.height)
+        .unwrap_or(0);
+    let max = line_count.saturating_sub(1) as RowIndex;
+    let target = initial_cursor.min(max);
+    let (win, buf) = app.ui.win_and_buf_mut(leaf, buf_id);
+    if let (Some(win), Some(buf)) = (win, buf) {
+        win.jump_to_row(buf, target, viewport);
+        if target > 0 {
+            win.pending_scroll_to_cursor = true;
+        }
+    }
+}
+
+fn declare_input_leaf(app: &mut TuiApp, leaf: WinId, placeholder: String) {
+    app.set_placeholder(leaf, placeholder.clone());
     app.ui.set_base_scope(leaf, Some("input"));
 
     let fallback: Callback = Callback::Rust(Box::new(move |ctx| match &ctx.payload {
@@ -883,8 +921,18 @@ pub(crate) fn open_picker(app: &mut TuiApp, opts: mlua::Table) -> Result<WinId, 
         crate::picker::PickerPlacement::PromptDocked { .. }
     );
 
-    crate::picker::open(app, items, 0, placement, focusable, false)
-        .ok_or_else(|| "picker.open: failed to create overlay".to_string())
+    crate::picker::open(
+        app,
+        items,
+        0,
+        placement,
+        crate::picker::PickerOptions {
+            focusable,
+            blocks_agent: false,
+            owned_by: crate::smelt_edit::Owner::Lua,
+        },
+    )
+    .ok_or_else(|| "picker.open: failed to create overlay".to_string())
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────

@@ -204,9 +204,8 @@ Stops a running background bash process and returns its buffered output.
 
 ## Workspace and runtime
 
-These tools change smelt itself, not only a subprocess. The directory-switching
-tools are interactive-only and omitted in headless mode; `smelt_reload` remains
-available because it schedules config work at a safe turn boundary.
+These tools change smelt itself, not only a subprocess. They are
+interactive-only and omitted in headless mode.
 
 ### `switch_cwd`
 
@@ -237,8 +236,9 @@ worktree unless you explicitly ask. See
 
 ### `smelt_reload`
 
-Reloads smelt's config when the current turn ends, the same as `/reload`. It
-takes no parameters. Several calls in one turn make one reload. See
+Reloads smelt's config when the current turn ends, the same as `/reload`: the
+bundled runtime, your Lua config and a trusted project's, `AGENTS.md` and
+skills. It takes no parameters. Several calls in one turn make one reload. See
 [Reloading](../customize/index.md#reloading).
 
 ## Web

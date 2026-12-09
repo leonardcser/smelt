@@ -9,6 +9,7 @@
 local files = {}
 
 --- Record a selected file result for recent-selection ranking. Options: `{ cwd? }`. Returns `(true, nil)` or `(false, err)`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(item: table, opts: table?): boolean, string?
 files.accept = nil
 
@@ -18,6 +19,7 @@ files.accept = nil
 files.grep = nil
 
 --- Trigger an asynchronous full rescan for the current workspace or `opts.cwd`. Returns `(true, nil)` or `(false, err)`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(opts: table?): boolean, string?
 files.rescan = nil
 

@@ -389,7 +389,7 @@ impl TuiApp {
             // A callback may remove windows; their close handlers run next.
             for (win, handle) in self.ui.take_closed_handlers() {
                 self.invoke_lua_callback(handle, win, &crate::smelt_edit::Payload::None);
-                self.lua.remove_callback(handle.0);
+                self.release_lua_callbacks([handle.0]);
             }
             if !self.lua.shared().has_pending_callbacks() || !self.lua.shared().claim_work() {
                 break;

@@ -13,6 +13,7 @@ local vim = {}
 vim.mode = nil
 
 --- Switch the vim mode of the focused vim-enabled window. Raises on unknown values.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(mode: smelt.vim.Mode): nil
 vim.set_mode = nil
 

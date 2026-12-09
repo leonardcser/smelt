@@ -191,8 +191,10 @@ impl HeadlessCompaction {
                 host.notify = smelt.notify
                 host.log = smelt.log.info
                 host.preferred_model = function() return smelt.state.persistent("model_preferred").compact end
-                host.guard = host.generation
-                host.guard_current = function(g) return g == host.generation() end
+                host.guard = function()
+                    local generation = host.generation()
+                    return { alive = function() return generation == host.generation() end }
+                end
                 host.begin_work = function()
                     local generation, alive = host.generation(), true
                     return {

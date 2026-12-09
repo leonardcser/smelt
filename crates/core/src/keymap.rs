@@ -46,20 +46,22 @@ pub enum ChordOutcome {
 /// behaviour of the inline loop the TUI used to carry directly:
 ///
 /// 1. Concatenate `tokens` and ask the oracle to run that sequence as a
-///    multi-key handler (only when `tokens.len() > 1`, since the caller
-///    already tried the single-key case).
+///    handler. A lone initial token is skipped, since the caller already
+///    tried that single-key case; a lone token left by decay is tried, so a
+///    key pressed after an abandoned prefix still runs its own binding.
 /// 2. `Consumed` → return [`ChordOutcome::Consumed`].
 /// 3. `PassThrough` → keep tokens iff a longer binding could still match.
-/// 4. `NoBinding` (or single-key) → if a longer binding could still match,
+/// 4. `NoBinding` (or skipped) → if a longer binding could still match,
 ///    wait; otherwise drop the oldest token and retry.
 ///
 /// Returns the leftover tokens to persist as pending state. An empty vector
 /// means the chord is finished.
 pub fn match_chord(mut tokens: Vec<String>, oracle: &mut impl ChordOracle) -> ChordOutcome {
+    let mut decayed = false;
     loop {
         let seq: String = tokens.concat();
         let has_longer = oracle.has_longer(&seq);
-        if tokens.len() > 1 {
+        if tokens.len() > 1 || decayed {
             match oracle.try_keymap(&seq) {
                 KeymapResult::Consumed => return ChordOutcome::Consumed,
                 KeymapResult::PassThrough => {
@@ -77,6 +79,7 @@ pub fn match_chord(mut tokens: Vec<String>, oracle: &mut impl ChordOracle) -> Ch
             return ChordOutcome::Pending { tokens };
         }
         tokens.remove(0);
+        decayed = true;
         if tokens.is_empty() {
             return ChordOutcome::Pending { tokens };
         }
@@ -489,7 +492,17 @@ mod tests {
         let mut o = FakeOracle::new();
         let out = match_chord(toks(["a", "b"]), &mut o);
         assert_eq!(out, ChordOutcome::Pending { tokens: vec![] });
-        assert_eq!(o.calls, vec!["ab".to_string()]);
+        assert_eq!(o.calls, vec!["ab".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn decay_runs_the_single_key_binding_of_the_newer_token() {
+        let mut o = FakeOracle::new()
+            .with_prefix("ac")
+            .keymap("b", KeymapResult::Consumed);
+        let out = match_chord(toks(["a", "b"]), &mut o);
+        assert_eq!(out, ChordOutcome::Consumed);
+        assert_eq!(o.calls, vec!["ab".to_string(), "b".to_string()]);
     }
 
     #[test]
@@ -515,7 +528,10 @@ mod tests {
     fn three_token_chord_decays_through_each_suffix() {
         let mut o = FakeOracle::new();
         let _ = match_chord(toks(["x", "y", "z"]), &mut o);
-        assert_eq!(o.calls, vec!["xyz".to_string(), "yz".to_string()]);
+        assert_eq!(
+            o.calls,
+            vec!["xyz".to_string(), "yz".to_string(), "z".to_string()]
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 local permissions = {}
 
 --- Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(target: smelt.permissions.Target, access: smelt.permissions.Access): nil
 permissions.allow = nil
 
@@ -24,6 +25,7 @@ permissions.allowed = nil
 permissions.check = nil
 
 --- Forget every session approval, for tools and for paths.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 permissions.clear = nil
 

@@ -1193,23 +1193,20 @@ impl TuiApp {
     pub(crate) fn close_overlay_leaf(&mut self, win_id: crate::smelt_edit::WinId) {
         crate::picker::forget(self, win_id);
         self.prompt.clear_placeholder(win_id);
-        for id in self.win_close(win_id) {
-            self.lua.remove_callback(id);
-        }
+        let released = self.win_close(win_id);
+        self.release_lua_callbacks(released);
     }
 
     /// Close an overlay by id without assuming its first layout leaf is a window.
     pub(crate) fn close_overlay(&mut self, overlay_id: crate::smelt_edit::OverlayId) {
-        for id in self.ui.overlay_close_tree(overlay_id) {
-            self.lua.remove_callback(id);
-        }
+        let released = self.ui.overlay_close_tree(overlay_id);
+        self.release_lua_callbacks(released);
     }
 
     /// Close a window-owned decoration and clean up leaf Lua callbacks.
     pub(crate) fn close_decoration(&mut self, decoration_id: crate::smelt_edit::DecorationId) {
-        for id in self.ui.decoration_close_tree(decoration_id) {
-            self.lua.remove_callback(id);
-        }
+        let released = self.ui.decoration_close_tree(decoration_id);
+        self.release_lua_callbacks(released);
     }
 
     /// Close the focused overlay if it doesn't block the agent.
@@ -3335,7 +3332,9 @@ mod tests {
         app.render_silent();
         app.tui.app_focus = crate::app::AppFocus::Content;
         app.tui.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-        app.tui.transcript_win_mut().set_vim_enabled(true);
+        app.tui
+            .transcript_win_mut()
+            .configure(|c| c.vim_enabled = true);
         app.tui
             .transcript_win_mut()
             .set_vim_mode(crate::smelt_edit::VimMode::Insert);
@@ -3516,12 +3515,7 @@ mod tests {
         let win = app
             .tui
             .ui
-            .win_open_split(
-                buf,
-                crate::smelt_edit::SplitConfig {
-                    gutters: crate::smelt_edit::Gutters::default(),
-                },
-            )
+            .win_open_split(buf, crate::smelt_edit::WindowConfig::default())
             .expect("overlay test window opens");
         app.tui.ui.overlay_open(
             crate::smelt_edit::Overlay::new(

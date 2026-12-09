@@ -62,6 +62,8 @@ fun(pos: integer?): integer
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Read or write the prompt cursor as a byte offset into `text()`. Without an argument returns the current offset; with one snaps it to a char boundary and clamps to source length. Returns the resulting offset.
 
 ## `smelt.prompt.has_stash`
@@ -157,6 +159,8 @@ fun(start: integer, end: integer, text: string): integer
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`. Endpoints are snapped to char boundaries and clamped to source length. The cursor lands at `start + #text`. Returns the new cursor offset.
 
 ## `smelt.prompt.set_resize_handle`
@@ -169,7 +173,7 @@ Types: [`smelt.win.Win`](types.md#smeltwinwin)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer.
+Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer, and lasts for the Lua generation that set it.
 
 ## `smelt.prompt.set_text`
 
@@ -178,6 +182,8 @@ fun(text: string): nil
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Replace the prompt buffer with `text`. The cursor lands at the end and undo state is reset.
 
@@ -189,6 +195,8 @@ fun(text: string?): nil
 
 **Availability:** Terminal UI only; raises in headless mode.
 
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
 Steer the current response with the prompt as Ctrl+Enter does: the agent reads it at its next request instead of waiting for the turn to end. Starts a turn when the agent is idle; does nothing when the prompt is empty. With `text`, the prompt holds `text` first. The app submits after the current Lua callback returns.
 
 ## `smelt.prompt.submit`
@@ -198,6 +206,8 @@ fun(text: string?): nil
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Submit the prompt as Enter does: send it, queue it while the agent works, or run the command it holds. With `text`, the prompt holds `text` first. The app submits after the current Lua callback returns.
 

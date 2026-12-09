@@ -477,14 +477,17 @@ fn color_default_previews_cancels_and_restores_custom_colors() {
 
 #[test]
 fn color_default_command_clears_only_the_session_tint() {
-    let mut app = TestApp::builder().build();
-    app.run_lua_result(
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(
+        &init,
         r#"
         smelt.theme.set("SmeltSlug", { bg = 210 })
         smelt.theme.set("SmeltSeparator", { fg = 211 })
         "#,
     )
     .unwrap();
+    let mut app = TestApp::builder().with_init_lua(&init).build();
     let run = |app: &mut TestApp, command: &str| {
         app.type_text(command);
         app.press(KeyCode::Enter);
@@ -504,10 +507,9 @@ fn color_default_command_clears_only_the_session_tint() {
     )
     .unwrap();
 
-    run(&mut app, "/color ember");
     app.run_lua_result(
         r#"
-        smelt.theme.use("catppuccin-mocha")
+        smelt.theme.apply("catppuccin-mocha")
         function session_colors()
             return smelt.json.encode({
                 bg = smelt.theme.get("SmeltSlug").bg,
@@ -515,6 +517,15 @@ fn color_default_command_clears_only_the_session_tint() {
             })
         end
         original = session_colors()
+        "#,
+    )
+    .unwrap();
+    run(&mut app, "/color ember");
+    app.run_lua_result(
+        r#"
+        smelt.theme.apply("catppuccin-mocha")
+        assert(smelt.theme.get("SmeltSlug").bg == 208)
+        assert(smelt.theme.get("SmeltSeparator").fg == 208)
         "#,
     )
     .unwrap();

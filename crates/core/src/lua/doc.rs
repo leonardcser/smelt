@@ -150,27 +150,18 @@ impl ApiClassification {
     }
 }
 
-struct CandidateGate(AtomicBool);
+/// Whether the VM's generation is live, as [`crate::lua::LuaShared::is_live`]
+/// reports it. A candidate loads with the flag cleared; activation sets it.
+pub(crate) struct Live(pub(crate) std::sync::Arc<AtomicBool>);
 
-pub(crate) fn begin_candidate_load(lua: &Lua) {
-    lua.set_app_data(CandidateGate(AtomicBool::new(false)));
-}
-
-pub(crate) fn commit_candidate_load(lua: &Lua) -> mlua::Result<()> {
-    let gate = lua
-        .app_data_ref::<CandidateGate>()
-        .ok_or_else(|| mlua::Error::external("Lua candidate gate is unavailable"))?;
-    gate.0.store(true, Ordering::Release);
-    Ok(())
-}
-
-pub(crate) fn candidate_is_loading(lua: &Lua) -> bool {
-    lua.app_data_ref::<CandidateGate>()
-        .is_some_and(|gate| !gate.0.load(Ordering::Acquire))
+/// Whether `lua`'s generation is live. A VM without a generation is.
+pub(crate) fn is_live(lua: &Lua) -> bool {
+    lua.app_data_ref::<Live>()
+        .is_none_or(|live| live.0.load(Ordering::Acquire))
 }
 
 pub(crate) fn require_live(lua: &Lua, api: &str) -> mlua::Result<()> {
-    if candidate_is_loading(lua) {
+    if !is_live(lua) {
         Err(mlua::Error::RuntimeError(format!(
             "{api} is unavailable while loading a Lua candidate"
         )))
@@ -187,6 +178,9 @@ pub struct LuaFnMeta {
     pub sig: String,
     pub tier: Tier,
     pub classification: ApiClassification,
+    /// An effect that raises while a generation loads, such as in a module
+    /// body.
+    pub live_only: bool,
 }
 
 /// Module-level documentation, attached by [`record_module_doc`].
@@ -346,6 +340,7 @@ where
         sig,
         tier,
         classification,
+        live_only,
     });
     Ok(())
 }
@@ -369,14 +364,15 @@ mod tests {
             .live_only_fn("effect", "Direct effect.", &[], |_, ()| Ok(()))
             .unwrap();
 
-        begin_candidate_load(&lua);
+        let live = std::sync::Arc::new(AtomicBool::new(false));
+        lua.set_app_data(Live(std::sync::Arc::clone(&live)));
         let effect: mlua::Function = module.tbl.get("effect").unwrap();
         assert!(effect
             .call::<()>(())
             .unwrap_err()
             .to_string()
             .contains("smelt.effect_test.effect is unavailable while loading a Lua candidate"));
-        commit_candidate_load(&lua).unwrap();
+        live.store(true, Ordering::Release);
         effect.call::<()>(()).unwrap();
     }
 

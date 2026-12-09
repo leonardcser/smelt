@@ -152,6 +152,7 @@ pub fn names_since(from_idx: usize) -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct Theme {
     styles: HashMap<HlGroup, Style>,
+    name: Option<String>,
     is_light: bool,
     syntax_theme: Option<String>,
     revision: u64,
@@ -161,6 +162,7 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             styles: HashMap::new(),
+            name: None,
             is_light: false,
             syntax_theme: None,
             revision: next_theme_revision(),
@@ -229,6 +231,16 @@ impl Theme {
     /// `resolve` will fall back to the anon registry or `Style::default()`.
     pub fn contains(&self, hl: HlGroup) -> bool {
         self.styles.contains_key(&hl)
+    }
+
+    /// The name of the colorscheme this theme was compiled from, if it has one.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Name the theme. The name does not change how it renders.
+    pub fn set_name(&mut self, name: Option<String>) {
+        self.name = name;
     }
 
     pub fn is_light(&self) -> bool {

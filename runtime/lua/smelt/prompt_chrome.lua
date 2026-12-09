@@ -24,7 +24,6 @@ local LABEL_PRIORITY = 2
 local SECONDARY_PRIORITY = 3
 local OPTIONAL_PRIORITY = 4
 local COMMENT_DIM_STYLE = { fg = "Comment", dim = true }
-local subscriptions = {}
 local input_signals = { "input_epoch", "prompt_queue_revision" }
 local tip_signals = { "input_epoch", "notification_visible", "prompt_queue_revision", "prompt_stashed", "work_state" }
 
@@ -186,9 +185,9 @@ end
 
 local GROUND_LIGHT, GROUND_DARK = { 252, 251, 249 }, { 23, 23, 28 }
 local ASH_LIGHT, ASH_DARK = { 168, 164, 158 }, { 96, 96, 108 }
-local function ground() return smelt.theme.is_light() and GROUND_LIGHT or GROUND_DARK end
+local function ground() return smelt.theme.current().light and GROUND_LIGHT or GROUND_DARK end
 -- The gray a finished coal settles to. The cool-down ends on exactly this color.
-local function ash() return smelt.theme.is_light() and ASH_LIGHT or ASH_DARK end
+local function ash() return smelt.theme.current().light and ASH_LIGHT or ASH_DARK end
 
 -- How hot the coal burns, from 0 to 1. A bump from each tool call is folded in
 -- when the call starts or ends, and heat then rises while a call is pending and
@@ -223,7 +222,7 @@ smelt.events.on("tool_end", function()
 end)
 
 local function heat()
-  local stops = smelt.theme.is_light() and COLD_STOPS or HOT_STOPS
+  local stops = smelt.theme.current().light and COLD_STOPS or HOT_STOPS
   local at = warmth(smelt.time.now_ms()) * (#stops - 1)
   local i = math.min(math.floor(at) + 1, #stops - 1)
   return mix(stops[i], stops[i + 1], at - (i - 1))
@@ -310,7 +309,7 @@ end
 
 local REST_LIGHT, REST_DARK = { 120, 120, 120 }, { 150, 150, 150 }
 local FLASH_LIGHT, FLASH_DARK = { 40, 12, 0 }, { 255, 252, 240 }
-local function rest_color() return smelt.theme.is_light() and REST_LIGHT or REST_DARK end
+local function rest_color() return smelt.theme.current().light and REST_LIGHT or REST_DARK end
 
 -- The label types in, followed by an ellipsis. Each typed letter lays the bar
 -- out again; the colors change on every frame without a layout.
@@ -335,7 +334,7 @@ local function typed_label(label, ctx)
     priority = LABEL_PRIORITY,
     paint = function(slice, paint_ctx)
       local now = smelt.time.now_ms()
-      local flash = smelt.theme.is_light() and FLASH_LIGHT or FLASH_DARK
+      local flash = smelt.theme.current().light and FLASH_LIGHT or FLASH_DARK
       local rest = rest_color()
       local age = now - shown_since
       local x = 0
@@ -584,10 +583,10 @@ local aux, queue, bottom = smelt.prompt.aux, smelt.prompt.queue, smelt.prompt.bo
 local function invalidate_aux() aux:invalidate() end
 local function invalidate_queue() queue:invalidate() end
 -- The bar that resizes the prompt lights up while it is dragged.
-subscriptions[#subscriptions + 1] = smelt.signal.subscribe("prompt_resize_active", function(active)
+smelt.signal.subscribe("prompt_resize_active", function(active)
   top:highlight(active and { hl_group = "SmeltResizeHandle" } or nil)
 end)
-subscriptions[#subscriptions + 1] = smelt.prompt.win:on("text_changed", function()
+smelt.prompt.win:on("text_changed", function()
   invalidate_aux()
   invalidate_queue()
 end)

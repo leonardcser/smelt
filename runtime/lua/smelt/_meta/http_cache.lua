@@ -13,6 +13,7 @@ local http_cache = {}
 http_cache.read = nil
 
 --- Store `value` in the HTTP response cache under `key`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(key: string, value: string): nil
 http_cache.write = nil
 
