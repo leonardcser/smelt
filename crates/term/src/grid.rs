@@ -643,7 +643,7 @@ impl Grid {
     /// A hash of row `y`'s symbols and styles. Images are left out.
     pub fn row_hash(&self, y: u16) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
+        let mut hasher = rustc_hash::FxHasher::default();
         for cell in self.row(y) {
             cell.symbol.hash(&mut hasher);
             cell.style.hash(&mut hasher);

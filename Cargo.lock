@@ -3110,6 +3110,7 @@ dependencies = [
  "crossterm",
  "insta",
  "libc",
+ "rustc-hash",
  "smelt-ansi",
  "smelt-style",
  "vt100",

@@ -20,6 +20,7 @@ smelt-style = { workspace = true }
 smelt-ansi = { workspace = true }
 crossterm = { workspace = true }
 compact_str = "0.10.0"
+rustc-hash = "2.1.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
