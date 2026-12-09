@@ -165,11 +165,8 @@ materialization is a cold operation.
 
 A smelt database has `PRAGMA application_id` "smlt" and `PRAGMA user_version`
 `SCHEMA_VERSION` from `crates/store/src/db.rs`, both checked on open. An empty
-file is created with the current schema and a smelt database with the schema
-of the previous minor release is upgraded in one write transaction at startup;
-any other file is refused without writing to it. Processes of the earlier
-release write the earlier schema, so smelt refuses to upgrade while another
-process has a session open and names those sessions.
+file is created with the current schema; any other file is refused without
+writing to it.
 
 A later schema change must not rewrite the whole database while every process
 waits: add columns and tables, and convert existing rows lazily, per session.

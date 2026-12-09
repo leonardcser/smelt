@@ -19,7 +19,6 @@ mod reader;
 mod requests;
 mod transcript;
 mod types;
-mod upgrade;
 mod usage;
 mod writer;
 
@@ -91,13 +90,6 @@ impl Store {
         let conn = self.connect()?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(conn)
-    }
-
-    /// Opens the database, upgrading an earlier schema. `announce` runs before
-    /// an upgrade starts, or before waiting for another process's upgrade,
-    /// since one rewrites every session and can take a while.
-    pub fn prepare(&self, announce: impl FnOnce()) -> Result<()> {
-        db::open_announcing_upgrade(self, announce).map(drop)
     }
 
     /// Opens a session for reading. Fails with [`StoreError::NotFound`] if it was never saved.

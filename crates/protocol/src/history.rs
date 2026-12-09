@@ -150,9 +150,6 @@ impl DeliveryRun {
 
 /// What joined the conversation on its own, outside a tool call: background
 /// work ended or reported, or another agent wrote.
-///
-/// COMPAT(schema-0.8-upgrade): the aliases let the upgrade read the events of
-/// the `process_status` and `agent_message` notes they replace.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum DeliveryEvent {
@@ -160,7 +157,6 @@ pub enum DeliveryEvent {
     #[default]
     Notice,
     /// A background process ended.
-    #[serde(alias = "background_process_completed")]
     ProcessEnded {
         process_id: String,
         termination: JobTermination,
@@ -173,10 +169,8 @@ pub enum DeliveryEvent {
     /// A monitor reported what its command printed.
     MonitorEvent { process_id: String, name: String },
     /// Another agent, such as a peer session or a teammate, sent a message.
-    #[serde(alias = "message_received")]
     AgentMessage { from: String },
     /// An agent that worked in the background ended.
-    #[serde(alias = "background_agent_ended")]
     AgentEnded {
         agent_id: String,
         title: String,
@@ -440,15 +434,11 @@ pub enum HistoryNote {
     },
     /// What joined the conversation on its own: what `text` names, and what
     /// it carries in `body`, such as a message or a process's output.
-    ///
-    /// COMPAT(schema-0.8-upgrade): the aliases let the upgrade read the
-    /// `process_status` and `agent_message` notes this replaces.
-    #[serde(alias = "process_status", alias = "agent_message")]
     Delivery {
         text: String,
         #[serde(default)]
         event: DeliveryEvent,
-        #[serde(skip_serializing_if = "String::is_empty", default, alias = "output")]
+        #[serde(skip_serializing_if = "String::is_empty", default)]
         body: String,
     },
     /// A native agent compacted its own context. The agent keeps the summary,
@@ -1991,51 +1981,6 @@ mod tests {
             let json = serde_json::to_value(&item).unwrap();
             assert_eq!(serde_json::from_value::<HistoryItem>(json).unwrap(), item);
         }
-    }
-
-    #[test]
-    fn notes_of_the_kinds_deliveries_replaced_still_load() {
-        let process: HistoryNote = serde_json::from_value(serde_json::json!({
-            "note_kind": "process_status",
-            "text": "background process 7 exited with code 1",
-            "event": {"event": "background_process_completed", "process_id": "7",
-                "termination": "exited", "exit_code": 1},
-            "output": "boom",
-        }))
-        .unwrap();
-        assert_eq!(
-            process,
-            HistoryNote::delivery(
-                DeliveryEvent::process_ended("7", Some(1), JobTermination::Exited),
-                "boom"
-            )
-        );
-        let plain: HistoryNote = serde_json::from_value(serde_json::json!({
-            "note_kind": "process_status", "text": "finished",
-        }))
-        .unwrap();
-        assert_eq!(plain, HistoryNote::notice("finished"));
-        let message: HistoryNote = serde_json::from_value(serde_json::json!({
-            "note_kind": "agent_message", "text": "message from worker",
-            "event": {"event": "message_received", "from": "worker"}, "body": "hi",
-        }))
-        .unwrap();
-        assert_eq!(
-            message.delivery_event(),
-            Some(&DeliveryEvent::AgentMessage {
-                from: "worker".into()
-            })
-        );
-        let ended: HistoryNote = serde_json::from_value(serde_json::json!({
-            "note_kind": "agent_message", "text": "background agent Review finished",
-            "event": {"event": "background_agent_ended", "agent_id": "a1",
-                "title": "Review", "status": "completed"},
-        }))
-        .unwrap();
-        assert_eq!(
-            ended.delivery_event().and_then(DeliveryEvent::ended_job),
-            Some(("a1", BackgroundOutcome::Completed, None))
-        );
     }
 
     #[test]

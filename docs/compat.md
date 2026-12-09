@@ -22,18 +22,3 @@ preserves literal POSIX argv and output paths and passes that integration lane.
 Switch both dependencies together using Cargo, update both lockfiles, and retain
 a resolved-runtime parity check. See `fuzz/README.md` for source provenance and
 update instructions.
-
-## `schema-0.8-upgrade`
-
-`crates/store/src/upgrade.rs` brings a session database to schema 3 from
-schema 1, which 0.8 releases write, and from schema 2, which development builds
-after 0.8.1 wrote. It gives `session_values` and `side_rows` a rowid, adds
-`sessions.preview`, drops the unused `transcript.summary`, and rewrites every
-row still in an older form: history rows without a chain, `process_status` and
-`agent_message` notes and their transcript records, and tool results with a
-single `attachment`. It reads those rows through serde aliases in
-`crates/protocol` that carry the same id. On a real 2.3 GB database it took
-24 s once, at startup.
-
-Remove `upgrade.rs`, its call in `db.rs` and the aliases in 0.10, and raise
-`OLDEST_UPGRADABLE_VERSION` to `SCHEMA_VERSION`.

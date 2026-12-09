@@ -7,11 +7,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::error::{Result, StoreError};
 use crate::Store;
 
+/// Versions only grow, so a file of another schema is refused, never misread.
 pub const SCHEMA_VERSION: i32 = 3;
-/// The oldest schema `upgrade::run` brings to [`SCHEMA_VERSION`]. Versions
-/// only grow, so an older file is refused, never misread.
-// COMPAT(schema-0.8-upgrade): raise to `SCHEMA_VERSION` with the upgrade's removal.
-const OLDEST_UPGRADABLE_VERSION: i32 = 1;
 /// `PRAGMA application_id` of a smelt database: "smlt".
 pub(crate) const APPLICATION_ID: i32 = 0x736d_6c74;
 const SCHEMA: &str = include_str!("schema.sql");
@@ -21,20 +18,9 @@ const WAL_SIZE_LIMIT: i64 = 1024 * 1024;
 /// Checkpoint before the WAL outgrows its size limit, in 4 KiB pages.
 const WAL_CHECKPOINT_PAGES: i64 = WAL_SIZE_LIMIT / 4096;
 
-/// Opens the shared database, creating it and its schema on first use and
-/// upgrading an earlier schema. A file with another schema is refused without
-/// writing to it.
+/// Opens the shared database, creating it and its schema on first use. A file
+/// with another schema is refused without writing to it.
 pub(crate) fn open(store: &Store) -> Result<Connection> {
-    open_announcing_upgrade(store, || {})
-}
-
-/// [`open`], calling `announce` before an upgrade starts or before waiting for
-/// another process's upgrade to end. An upgrade rewrites every session, so it
-/// can take a while.
-pub(crate) fn open_announcing_upgrade(
-    store: &Store,
-    announce: impl FnOnce(),
-) -> Result<Connection> {
     let path = &store.database_path();
     if let Some(parent) = path.parent() {
         create_private_dir_all(parent)?;
@@ -49,21 +35,6 @@ pub(crate) fn open_announcing_upgrade(
     conn.set_prepared_statement_cache_capacity(64);
     match schema_of(&conn)? {
         (APPLICATION_ID, SCHEMA_VERSION) => {}
-        (APPLICATION_ID, version)
-            if (OLDEST_UPGRADABLE_VERSION..SCHEMA_VERSION).contains(&version) =>
-        {
-            announce();
-            let _upgrading = upgrade_lock(store)?;
-            if schema_of(&conn)? != (APPLICATION_ID, SCHEMA_VERSION) {
-                // Processes of the earlier release write the earlier schema,
-                // so the upgrade waits until none has a session open.
-                let session_ids = crate::lock::held_sessions(store)?;
-                if !session_ids.is_empty() {
-                    return Err(StoreError::UpgradeBlocked { session_ids });
-                }
-                crate::upgrade::run(&conn)?
-            }
-        }
         (0, 0) => create(&conn)?,
         (application_id, version) => {
             return Err(StoreError::UnsupportedSchema {
@@ -85,24 +56,6 @@ pub(crate) fn open_announcing_upgrade(
     conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
     conn.pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_PAGES)?;
     Ok(conn)
-}
-
-/// Serializes upgrades across processes. A process that waits finds the
-/// upgrade done once it holds the lock.
-fn upgrade_lock(store: &Store) -> Result<fs::File> {
-    let dir = store.locks_dir();
-    create_private_dir_all(&dir)?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    // Session ids have no dot, so this name is never a session's lock.
-    let file = options.open(dir.join(".upgrade.lock"))?;
-    file.lock()?;
-    Ok(file)
 }
 
 pub(crate) fn schema_of(conn: &Connection) -> Result<(i32, i32)> {

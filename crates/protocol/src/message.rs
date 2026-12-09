@@ -634,23 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_outcome_reads_the_single_attachment_of_saved_sessions() {
-        let saved = json!({
-            "content": "attached",
-            "is_error": false,
-            "attachment": {
-                "modality": "image",
-                "mime": "image/png",
-                "data_url": "data:image/png;base64,AAAA",
-            },
-        });
-
-        let outcome: ToolOutcome = serde_json::from_value(saved).unwrap();
-        assert_eq!(outcome.attachments.len(), 1);
-        assert_eq!(outcome.attachments[0].mime(), "image/png");
-    }
-
-    #[test]
     fn duplicate_display_fields_are_rejected_atomically() {
         let outcome = ToolOutcome::new("ok".into(), false, None).with_display_content(vec![
             ToolDisplayContent::new("body", "one".into()),
@@ -904,9 +887,6 @@ struct RawToolOutcome {
     display_content: Vec<ToolDisplayContent>,
     #[serde(default)]
     attachments: Vec<ToolAttachment>,
-    // COMPAT(schema-0.8-upgrade): the upgrade reads results saved before they held a list.
-    #[serde(default)]
-    attachment: Option<ToolAttachment>,
 }
 
 impl<'de> Deserialize<'de> for ToolOutcome {
@@ -917,7 +897,7 @@ impl<'de> Deserialize<'de> for ToolOutcome {
             raw.is_error,
             raw.metadata,
             raw.display_content,
-            raw.attachments.into_iter().chain(raw.attachment).collect(),
+            raw.attachments,
         )
         .map_err(serde::de::Error::custom)
     }

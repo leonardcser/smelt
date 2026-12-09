@@ -40,36 +40,3 @@ impl SessionLock {
         }
     }
 }
-
-/// Ids of the sessions some process owns, sorted.
-pub(crate) fn held_sessions(store: &Store) -> Result<Vec<String>> {
-    let entries = match fs::read_dir(store.locks_dir()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut held = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        let Some(session_id) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".lock"))
-            .filter(|id| !id.starts_with('.'))
-        else {
-            continue;
-        };
-        let file = match fs::OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => held.push(session_id.to_owned()),
-            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-        }
-    }
-    held.sort();
-    Ok(held)
-}
