@@ -612,60 +612,6 @@ fn working_word_sweep_is_locked_to_the_wall_clock() {
 }
 
 #[test]
-fn gallery_glitch_plugin_glitches_words_in_and_out_and_decodes_done() {
-    let mut app = TestApp::builder().build();
-    app.set_terminal_size(64, 10);
-    app.start_turn(1);
-    assert!(app.run_lua(include_str!("../../../../../docs/shots/plugins/glitch.lua")));
-
-    let at = |app: &mut TestApp, now_ms: u32| {
-        assert!(app.run_lua(&format!(
-            "smelt.time.now_ms = function() return {now_ms} end
-             smelt.prompt.top:invalidate()"
-        )));
-        app.render_to_frame()
-            .text()
-            .lines()
-            .find(|line| line.starts_with('─'))
-            .expect("prompt bar row")
-            .to_owned()
-    };
-    let frames = |app: &mut TestApp, from: u32, to: u32| {
-        (from..to)
-            .step_by(70)
-            .map(|t| at(app, t))
-            .collect::<Vec<_>>()
-    };
-
-    // A word starts as noise and decodes from the left.
-    let first = at(&mut app, 0);
-    assert!(!first.contains('▌') && !first.contains('▐'), "{first}");
-    assert!(!first.contains("parsing"), "{first}");
-
-    // It holds, with the odd frame glitched.
-    let hold = frames(&mut app, 700, 2100);
-    assert!(hold.iter().any(|row| row.contains("parsing")), "{hold:?}");
-    assert!(hold.iter().any(|row| !row.contains("parsing")), "{hold:?}");
-
-    // It corrupts away, and the next word decodes in.
-    let corrupting = at(&mut app, 2560);
-    assert!(!corrupting.contains("parsing"), "{corrupting}");
-    let next = frames(&mut app, 3300, 4700);
-    assert!(next.iter().any(|row| row.contains("linking")), "{next:?}");
-
-    // Done decodes "done" in from noise one last time, then holds it still,
-    // with no dot.
-    assert!(app.finish_turn());
-    let settling = at(&mut app, 4700);
-    assert!(!settling.contains("done"), "{settling}");
-    for t in [6000, 8000] {
-        let done = at(&mut app, t);
-        assert!(done.starts_with("─ done"), "{done}");
-        assert!(!done.contains('●'), "{done}");
-    }
-}
-
-#[test]
 fn tick_event_advances_virtual_clock() {
     let mut app = TestApp::builder().build();
     let before = app.core_probe().clock.instant_now();

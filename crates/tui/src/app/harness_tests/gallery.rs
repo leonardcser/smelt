@@ -269,7 +269,7 @@ fn every_gallery_plugin_runs_without_errors() {
         .collect();
     plugins.sort();
     assert!(
-        plugins.len() > 40,
+        !plugins.is_empty(),
         "gallery plugins not found in {:?}",
         gallery_dir()
     );

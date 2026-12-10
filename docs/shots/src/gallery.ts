@@ -30,7 +30,7 @@ const LAMP = "10% off a $50 lamp makes the lamp free. fix it";
 // The prompt bar once a turn is done; a working indicator of a plugin's own may leave out the dot.
 const DONE = /─ (● )?done/;
 
-type Category = "Themes" | "Interface" | "Tools and hooks" | "Effects" | "Live effects" | "Games";
+type Category = "Everyday" | "Agent tools" | "Make it yours" | "Showcase";
 
 interface Plugin {
   slug: string;
@@ -45,106 +45,80 @@ interface Plugin {
   /** Typed once the exchange is done, or before it for a `live` one: `repeat` times, a moment apart. */
   cmd?: string;
   repeat?: number;
-  /** Runs the whole exchange this many times, for an effect `cmd` sets off by clearing it away. The
-   * lamp is fixed once, so these `ask` something else. */
-  again?: number;
   /** Reacts to smelt at work, so the recording starts at the question, the answer streaming slowly. */
   live?: boolean;
   /** The screen smelt is ready on, for a plugin that hides the statusline's mode. */
   ready?: RegExp;
   /** The screen a turn is done on, for a plugin that redraws the prompt bar. */
   done?: RegExp;
-  /** The whole session, for one the usual exchange does not show. */
-  script?: Step[];
   /** Where the card's poster is taken, to show the effect: how far into the recording, from 0 to
    * 1, or the frame where this global pattern matches most. The frame with the most text otherwise. */
   poster?: number | RegExp;
   /** Asks this instead of the lamp fix. */
   ask?: string;
-  /** What happens once the exchange is done: the mouse moving, the conversation scrolling, the
-   * terminal losing focus, a line typed, the snake played, or steps of its own; seven seconds of
-   * waiting otherwise. */
-  then?: "hover" | "scroll" | "blur" | { type: string } | { steer: number } | { steps: Step[] };
+  /** Runs the whole exchange this many times, for an effect `cmd` sets off by clearing it away. The
+   * lamp is fixed once, so these `ask` something else. */
+  again?: number;
+  /** What happens once the exchange is done: the mouse moving, the terminal losing focus, the snake
+   * played, or steps of its own; seven seconds of waiting otherwise. */
+  then?: "hover" | "blur" | { steer: number } | { steps: Step[] };
 }
 
 const SECTIONS: { name: Category; blurb: string }[] = [
-  { name: "Themes", blurb: "Restyle the whole interface: colors, mood, era." },
-  { name: "Interface", blurb: "Statuslines, prompts, notifications, the transcript drawn another way, and whole layouts." },
-  { name: "Tools and hooks", blurb: "New tools for the agent, code that runs when smelt acts, and keys that make it quicker to drive." },
-  { name: "Effects", blurb: "Screen effects you call up with a slash command, or that smelt sets off itself." },
-  { name: "Live effects", blurb: "Effects that follow the stream, the mouse and the keyboard." },
-  { name: "Games", blurb: "Open one with its command and play while the agent works." },
+  { name: "Everyday", blurb: "Small tools worth keeping installed." },
+  { name: "Agent tools", blurb: "New tools the agent can call, drawn in the transcript the way you choose." },
+  { name: "Make it yours", blurb: "Restyle smelt: the theme, the transcript, the prompt and the whole screen." },
+  { name: "Showcase", blurb: "What the engine can do: effects that know where the text is, a screen turned over that still takes clicks, a beam that follows the mouse, a screen that dissolves into the next, and a game beside the agent." },
 ];
 
-const FEATURED = ["lualine", "bubbles", "win95", "chart", "weather", "xray", "decode", "snake"];
+const FEATURED = ["scratch", "lualine", "xray", "todo", "bubbles", "win95", "weather", "snake"];
+
+/** Notes typed into the scratch buffer, closed, and opened again to find them kept. */
+const SCRATCH: Step[] = [
+  { pause: 600 },
+  { type: "- check rounding at 0% and 100%" },
+  { key: "Enter" },
+  { type: "- ask about the lamp's shipping fee" },
+  { pause: 2000 },
+  { key: "Escape" },
+  { pause: 900 },
+  { type: "/scratch", instant: true },
+  { pause: 300 },
+  { key: "Enter" },
+  { pause: 2500 },
+];
 
 /** Every plugin, by section, in the order the gallery shows them. */
 const PLUGINS: Plugin[] = [
-  { slug: "light", category: "Themes" },
-  { slug: "mono", category: "Themes", poster: 1, cmd: "mono amber" },
-  { slug: "vaporwave", category: "Themes" },
-  { slug: "huedrift", category: "Themes", title: "Hue drift" },
-  { slug: "nightshift", category: "Themes", title: "Night shift", live: true, cmd: "nightshift on" },
-  { slug: "colorblind", category: "Themes", live: true, cmd: "colorblind deutan" },
-  { slug: "bloom", category: "Themes", live: true },
+  { slug: "scratch", category: "Everyday", poster: 1, cmd: "scratch", then: { steps: SCRATCH } },
+  { slug: "autoformat", category: "Everyday", title: "Auto-format" },
+  { slug: "lualine", category: "Everyday", file: "docs/shots/plugins/lualine.lua", summary: "A lualine-style statusline with the mode, working directory, branch and changed-file counts." },
+  { slug: "xray", category: "Everyday", title: "X-ray", poster: 0.95, then: { steps: [{ pause: 500 }, { hover: 4000 }, { glide: { to: /price_cents/, hold: 3500 } }] } },
+  { slug: "focus", category: "Everyday", poster: 0.44, then: "hover" },
+  { slug: "away", category: "Everyday", poster: 0.57, then: "blur" },
+  { slug: "nightshift", category: "Everyday", title: "Night shift", live: true, cmd: "nightshift on" },
+  { slug: "colorblind", category: "Everyday", live: true, cmd: "colorblind deutan" },
 
-  { slug: "panels", category: "Interface" },
-  { slug: "timeline", category: "Interface" },
-  { slug: "bubbles", category: "Interface" },
+  { slug: "todo", category: "Agent tools", title: "Plan", live: true, ask: "plan a test for 0% off" },
+  { slug: "chart", category: "Agent tools", ask: "how big is each file?" },
+  { slug: "crates", category: "Agent tools", title: "Crate lookup", file: "docs/shots/plugins/crates.lua", live: true, ask: "which decimal crate should I use for our money math?", summary: "A new tool for the agent: the latest version, downloads and description of a crate, from crates.io." },
 
-  { slug: "lualine", category: "Interface", file: "docs/shots/plugins/lualine.lua", summary: "A lualine-style statusline with the mode, working directory, branch and changed-file counts." },
-  { slug: "glitch-spinner", category: "Interface", poster: 0.12, title: "Glitch spinner", file: "docs/shots/plugins/glitch.lua", live: true, summary: "A working indicator whose status words decode in from noise, flicker, then corrupt into the next." },
-  { slug: "pills", category: "Interface", live: true },
-  { slug: "airline", category: "Interface", live: true, ready: /READY/ },
-  { slug: "marquee", category: "Interface" },
-  { slug: "filled-prompt", category: "Interface", title: "Filled prompt", done: /tests pass\./ },
-  { slug: "shell-prompt", category: "Interface", title: "Shell prompt", done: /● done/, live: true },
-  { slug: "toasts", category: "Interface", poster: 0.2, live: true },
+  { slug: "light", category: "Make it yours" },
+  { slug: "mono", category: "Make it yours", poster: 1, cmd: "mono amber" },
+  { slug: "huedrift", category: "Make it yours", title: "Hue drift" },
+  { slug: "panels", category: "Make it yours" },
+  { slug: "timeline", category: "Make it yours" },
+  { slug: "bubbles", category: "Make it yours" },
+  { slug: "shell-prompt", category: "Make it yours", title: "Shell prompt", done: /● done/, live: true },
+  { slug: "win95", category: "Make it yours", title: "Windows 95", live: true },
+  { slug: "c64", category: "Make it yours", title: "Commodore 64", live: true },
 
-  { slug: "c64", category: "Interface", title: "Commodore 64", live: true },
-  { slug: "win95", category: "Interface", title: "Windows 95", live: true },
-
-  { slug: "crates", category: "Tools and hooks", title: "Crate lookup", file: "docs/shots/plugins/crates.lua", live: true, ask: "which decimal crate should I use for our money math?", summary: "A new tool for the agent: the latest version, downloads and description of a crate, from crates.io." },
-  { slug: "todo", category: "Tools and hooks", title: "Plan", live: true, ask: "plan a test for 0% off" },
-  { slug: "chart", category: "Tools and hooks", ask: "how big is each file?" },
-
-  { slug: "autoformat", category: "Tools and hooks", title: "Auto-format" },
-
-  { slug: "whichkey", category: "Tools and hooks", poster: 0.56, title: "Which-key", then: { steps: [{ pause: 800 }, { key: "C-Space" }, { pause: 3000 }, { key: "Escape" }, { pause: 1200 }] } },
-  { slug: "queue-chips", category: "Tools and hooks", title: "Queue chips", live: true, script: [{ pause: 300 }, ...say("give me a quick tour"), { pause: 1500 }, { type: "also add a test for 0% off" }, { key: "Enter" }, { pause: 400 }, { type: "and update the changelog" }, { key: "Enter" }, { pause: 9000 }] },
-
-  { slug: "weather", category: "Effects", poster: 0.71, cmd: "weather rain", then: { steps: ["snow", "autumn", "spring"].flatMap((kind): Step[] => [{ pause: 4500 }, { type: `/weather ${kind}`, instant: true }, { pause: 300 }, { key: "Enter" }]).concat([{ pause: 4500 }]) } },
-  { slug: "matrix", category: "Effects", poster: 0.57, cmd: "matrix" },
-  { slug: "bounce", category: "Effects", poster: 0.43, title: "DVD", cmd: "dvd" },
-  { slug: "rainbow", category: "Effects", poster: 0.43, cmd: "rainbow" },
-  { slug: "flashlight", category: "Effects", poster: 0.71, cmd: "flashlight", then: "hover" },
-  { slug: "donut", category: "Effects", poster: 0.71, file: "runtime/lua/smelt/plugins/donut.lua", cmd: "donut", summary: "Andy Sloane's donut.c, spinning over everything on screen." },
-  { slug: "barrelroll", category: "Effects", poster: 0.42, title: "Barrel roll", file: "runtime/lua/smelt/plugins/barrelroll.lua", bundled: true, cmd: "barrelroll", repeat: 3 },
-  { slug: "flip", category: "Effects", poster: 0.25, cmd: "flip", repeat: 4 },
-  { slug: "bigclock", category: "Effects", poster: 0.57, title: "Big clock", cmd: "bigclock" },
-
-  { slug: "screensaver", category: "Effects", poster: 0.57, live: true, script: [{ pause: 300 }, ...say(LAMP), { pause: 800 }, { type: "/screensaver" }, { key: "Enter" }, { pause: 14000 }, { key: "Escape" }, { pause: 1500 }] },
-  { slug: "confetti", category: "Effects", poster: 0.78, cmd: "confetti", then: { steps: [{ pause: 6000 }] } },
-  { slug: "lightning", category: "Effects", poster: /[╱╲]/g, ask: "run the checkout tests" },
-  { slug: "gravity", category: "Effects", poster: 0.11, cmd: "clear", again: 2, ask: "what does apply_discount do?" },
-  { slug: "dissolve", category: "Effects", poster: 0.33, cmd: "clear", again: 2, ask: "what does apply_discount do?" },
-  { slug: "away", category: "Effects", poster: 0.57, then: "blur" },
-
-  { slug: "decode", category: "Live effects", poster: 0.3, ask: "how does the discount math work?", live: true },
-  { slug: "freshink", category: "Live effects", poster: 0.3, ask: "how does the discount math work?", title: "Fresh ink", live: true },
-  { slug: "sparkler", category: "Live effects", poster: 0.3, ask: "how does the discount math work?", live: true },
-  { slug: "cat", category: "Live effects", live: true },
-
-  { slug: "trail", category: "Live effects", poster: 0.56, then: "hover" },
-  { slug: "xray", category: "Live effects", title: "X-ray", poster: 0.95, then: { steps: [{ pause: 500 }, { hover: 4000 }, { glide: { to: /price_cents/, hold: 3500 } }] } },
-  { slug: "focus", category: "Live effects", poster: 0.44, then: "hover" },
-  { slug: "sparks", category: "Live effects", poster: 0.33, then: { type: "now make the tests cover rounding at the edges" } },
-
-  { slug: "snake", category: "Games", poster: 0.6, file: "runtime/lua/smelt/plugins/snake.lua", bundled: true, cmd: "snake", then: { steer: 9000 }, summary: "Snake in a floating window while the agent works. Steer with hjkl or the arrows." },
-  { slug: "invaders", category: "Games", poster: 0.4, cmd: "invaders" },
-  { slug: "pong", category: "Games", poster: 0.4, cmd: "pong" },
-  { slug: "breakout", category: "Games", poster: 0.6, cmd: "breakout" },
-  { slug: "flappy", category: "Games", poster: 0.6, cmd: "flappy" },
+  { slug: "weather", category: "Showcase", poster: 0.71, cmd: "weather rain", then: { steps: ["snow", "autumn", "spring"].flatMap((kind): Step[] => [{ pause: 4500 }, { type: `/weather ${kind}`, instant: true }, { pause: 300 }, { key: "Enter" }]).concat([{ pause: 4500 }]) } },
+  { slug: "flip", category: "Showcase", poster: 0.25, cmd: "flip", repeat: 4 },
+  { slug: "flashlight", category: "Showcase", poster: 0.71, cmd: "flashlight", then: "hover" },
+  { slug: "dissolve", category: "Showcase", poster: 0.33, cmd: "clear", again: 2, ask: "what does apply_discount do?" },
+  { slug: "freshink", category: "Showcase", poster: 0.3, ask: "how does the discount math work?", title: "Fresh ink", live: true },
+  { slug: "snake", category: "Showcase", poster: 0.6, file: "runtime/lua/smelt/plugins/snake.lua", bundled: true, cmd: "snake", then: { steer: 9000 }, summary: "Snake in a floating window while the agent works. Steer with hjkl or the arrows." },
 ];
 
 const sourceOf = (p: Plugin) => p.file ?? `docs/shots/gallery/${p.slug}.lua`;
@@ -164,7 +138,6 @@ function say(text: string): Step[] {
 }
 
 function steps(p: Plugin): Step[] {
-  if (p.script) return p.script;
   const command: Step[] = p.cmd
     ? Array.from({ length: p.repeat ?? 1 }, (_, i): Step[] => [{ pause: i ? 1500 : 400 }, { type: `/${p.cmd}` }, { key: "Enter" }]).flat()
     : [];
@@ -175,17 +148,13 @@ function steps(p: Plugin): Step[] {
   const then: Step[] =
     p.then === "hover"
       ? [{ pause: 500 }, { hover: 7000 }]
-      : p.then === "scroll"
-        ? [-8, 8, -8, 8].flatMap((lines): Step[] => [{ pause: 1100 }, { wheel: { at: /lamp/, lines, gap: 70 } }]).concat([{ pause: 1500 }])
-        : p.then === "blur"
-          ? Array.from({ length: 3 }, (): Step[] => [{ pause: 700 }, { focus: false }, { pause: 1500 }, { focus: true }]).flat().concat([{ pause: 1000 }])
-          : p.then && "type" in p.then
-            ? [{ pause: 600 }, { type: p.then.type }, { pause: 3000 }]
-            : p.then && "steer" in p.then
-              ? [{ steer: p.then.steer }]
-              : p.then && "steps" in p.then
-                ? p.then.steps
-                : [{ pause: 7000 }];
+      : p.then === "blur"
+        ? Array.from({ length: 3 }, (): Step[] => [{ pause: 700 }, { focus: false }, { pause: 1500 }, { focus: true }]).flat().concat([{ pause: 1000 }])
+        : p.then && "steer" in p.then
+          ? [{ steer: p.then.steer }]
+          : p.then && "steps" in p.then
+            ? p.then.steps
+            : [{ pause: 7000 }];
   return [
     { pause: 300 },
     ...(p.live ? command : []),
@@ -329,7 +298,8 @@ async function writeIndex() {
     const pointer = r.frames.slice(0, at + 1).findLast((f) => f.p)?.p;
     stills[p.slug] = { cols: r.cols, rows: r.rows, ...(r.scheme ? { scheme: r.scheme } : {}), frames: [{ ms: 1000, l: screen(r, at), ...(pointer ? { p: pointer } : {}) }] };
     const { summary, detail } = describe(p);
-    const cmd = readFileSync(path.join(repo, sourceOf(p)), "utf8").match(/smelt\.cmd\.register\(\s*"([^"]+)"/)?.[1];
+    // The command the recording runs, else the first one the plugin registers.
+    const cmd = p.cmd?.split(" ")[0] ?? readFileSync(path.join(repo, sourceOf(p)), "utf8").match(/smelt\.cmd\.register\(\s*"([^"]+)"/)?.[1];
     items.push({
       slug: p.slug,
       title: p.title ?? p.slug.charAt(0).toUpperCase() + p.slug.slice(1),

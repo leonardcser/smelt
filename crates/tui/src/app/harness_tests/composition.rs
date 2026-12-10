@@ -371,15 +371,7 @@ fn gallery_api_consumers() {
         std::env::var_os("SMELT_GALLERY_DIR").expect("set SMELT_GALLERY_DIR"),
     );
     for name in [
-        "panels",
-        "timeline",
-        "bubbles",
-        "mono",
-        "huedrift",
-        "c64",
-        "vaporwave",
-        "light",
-        "win95",
+        "panels", "timeline", "bubbles", "mono", "huedrift", "c64", "light", "win95",
     ] {
         let mut app = TestApp::builder().with_vim(false).build();
         app.set_terminal_size(80, 30);

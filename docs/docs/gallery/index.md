@@ -3,7 +3,7 @@ hide:
   - navigation
   - toc
 title: "Plugin gallery"
-description: "A gallery of smelt Lua plugins: themes, statuslines, layouts, tools, screen effects and games. Pick one to see it running and read its source."
+description: "A gallery of smelt Lua plugins: everyday tools, new tools for the agent, restyles and what the engine can do. Pick one to see it running and read its source."
 ---
 
 # Plugin gallery

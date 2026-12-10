@@ -23,7 +23,7 @@ Source: https://github.com/leonardcser/smelt
 
 ## Gallery
 
-- [Plugin gallery](https://smeltagent.dev/latest/gallery/): small Lua plugins, each recorded running: themes, bars, layouts, effects and games
+- [Plugin gallery](https://smeltagent.dev/latest/gallery/): small Lua plugins, each recorded running: everyday tools, agent tools, restyles and engine showcases
 
 ## Customize
 

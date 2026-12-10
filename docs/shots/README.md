@@ -46,12 +46,12 @@ normal docs builds do not need Bun or Chromium.
 The gallery page (`docs/docs/gallery/index.md`) shows the plugins in `gallery/`, each recorded in
 its own smelt at 60x26, in the default theme, over the same scripted exchange: the lamp fix and a
 thanks. `src/gallery.ts` lists them, with their section and how each is set off (a command, the
-mouse, scrolling), and writes `replays/gallery/<slug>.json`, every card's poster in
+mouse, the terminal losing focus), and writes `replays/gallery/<slug>.json`, every card's poster in
 `replays/gallery/stills.json` and the cards in `assets/gallery.json`.
 
 ```bash
 bun run gallery                  # every plugin
-bun run gallery -- rain pong     # only these, then the posters and the cards
+bun run gallery -- scratch xray  # only these, then the posters and the cards
 bun run gallery -- --index       # only the posters and the cards
 ```
 
