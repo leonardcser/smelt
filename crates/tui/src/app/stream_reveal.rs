@@ -32,16 +32,17 @@ struct Pace {
 
 impl Pace {
     /// `glyphs` new glyphs arrived at `now`. They type out over the gap that
-    /// preceded them, expecting the next arrival after the same gap.
+    /// preceded them, expecting the next arrival after the same gap. An
+    /// arrival that shows no glyphs, such as one under an overlay, still
+    /// marks where the next gap starts.
     fn grow(&mut self, glyphs: usize, now: Instant) {
+        let last_arrival = self.last_arrival.replace(now);
         if glyphs == 0 {
             return;
         }
-        let spread = self
-            .last_arrival
+        let spread = last_arrival
             .map_or(MAX_SPREAD, |last| now.saturating_duration_since(last))
             .clamp(MIN_SPREAD, MAX_SPREAD);
-        self.last_arrival = Some(now);
         let was_idle = self.hidden == 0;
         self.hidden += glyphs;
         // A frame may already have spent time past `now`; do not spend it twice.
@@ -112,8 +113,17 @@ struct Segment {
     /// Rows the segment had when last measured, or `None` until then, when
     /// what it already holds counts as shown.
     rows: Option<RowIndex>,
-    /// Glyphs per row on screen, by row within the segment.
-    glyphs: HashMap<RowIndex, u32>,
+    /// How each row on screen showed, by row within the segment.
+    shown: HashMap<RowIndex, RowView>,
+}
+
+/// What a screen row of a window's text shows.
+#[derive(Clone, Copy)]
+struct RowView {
+    glyphs: u32,
+    /// Names which of the row's cells other windows cover, such as an
+    /// overlay. Glyphs counted under different covers do not compare.
+    cover: u64,
 }
 
 #[derive(Default)]
@@ -175,7 +185,7 @@ impl<K: Hash + Eq> StreamReveal<K> {
                 Baseline::Header => Some(1),
                 Baseline::Current => None,
             },
-            glyphs: HashMap::new(),
+            shown: HashMap::new(),
         });
     }
 
@@ -217,9 +227,10 @@ impl<K: Hash + Eq> StreamReveal<K> {
     /// rows while it is laid out.
     ///
     /// Glyphs are counted on screen, the same way presenting hides them, so
-    /// only what shows can type in. Text that lands off screen shows at once,
-    /// and of a burst taller than the window, only what shows types in, at
-    /// the burst's rate.
+    /// only what shows can type in. Text that lands off screen or under an
+    /// overlay shows at once, and so does text an overlay uncovers. Of a
+    /// burst taller than the window, only what shows types in, at the
+    /// burst's rate.
     pub(crate) fn measure(
         &mut self,
         composed: &ComposedFrame,
@@ -257,11 +268,11 @@ impl<K: Hash + Eq> StreamReveal<K> {
             for segment in &mut stream.segments {
                 if rewrapped {
                     segment.rows = None;
-                    segment.glyphs.clear();
+                    segment.shown.clear();
                 }
                 let Some((start, rows)) = layout(segment.id) else {
-                    interrupted |= !segment.glyphs.is_empty();
-                    segment.glyphs.clear();
+                    interrupted |= !segment.shown.is_empty();
+                    segment.shown.clear();
                     continue;
                 };
                 interrupted |= segment.rows.is_some_and(|old| rows < old);
@@ -270,7 +281,7 @@ impl<K: Hash + Eq> StreamReveal<K> {
                 }
                 let known = segment.rows;
                 new_rows += known.map_or(0, |known| rows.saturating_sub(known));
-                let mut glyphs = HashMap::new();
+                let mut screen = HashMap::new();
                 let first = start.max(on_screen.start);
                 let end = (start + rows).min(on_screen.end);
                 for row in first..end {
@@ -278,28 +289,36 @@ impl<K: Hash + Eq> StreamReveal<K> {
                         break;
                     };
                     let y = painted.text.y + (row - painted.scroll_top) as u16;
-                    let count = row_glyphs(composed.grid(), composed, painted, y);
+                    let view = row_view(composed, painted, y);
+                    let count = view.glyphs;
                     let row = row - start;
                     let is_new = known.is_some_and(|known| row >= known);
                     new_rows_shown += RowIndex::from(is_new);
-                    let before =
-                        segment
-                            .glyphs
-                            .get(&row)
-                            .copied()
-                            .unwrap_or(if is_new { 0 } else { count });
+                    let last = segment.shown.get(&row);
+                    // An overlay opened, closed or moved over the row, or the
+                    // row scrolled under one. What it uncovered shows at once,
+                    // and hidden glyphs stay below the row.
+                    let recovered = last.is_some_and(|last| last.cover != view.cover);
+                    if recovered {
+                        shown = 0;
+                    }
+                    let before = match last {
+                        Some(last) if !recovered => last.glyphs,
+                        None if is_new => 0,
+                        _ => count,
+                    };
                     peak = peak.max(gained);
                     gained += i64::from(count) - i64::from(before);
                     if before > 0 {
                         fresh_tail = 0;
                     }
                     fresh_tail += count.saturating_sub(before) as usize;
-                    glyphs.insert(row, count);
+                    screen.insert(row, view);
                     shown += count as usize;
                     stream.tail_rows.push(y);
                 }
                 segment.rows = Some(rows);
-                segment.glyphs = glyphs;
+                segment.shown = screen;
             }
             interrupted |= gained < peak;
             if interrupted {
@@ -354,26 +373,46 @@ impl<K: Hash + Eq> StreamReveal<K> {
     }
 }
 
-/// Whether screen cell `(x, y)` of `grid` holds a glyph of `painted`'s text.
-/// Blanks, the right halves of wide glyphs and cells the window does not
-/// show, such as those under an overlay, do not count.
-fn is_glyph(grid: &Grid, composed: &ComposedFrame, painted: PaintedWindow, x: u16, y: u16) -> bool {
-    if composed
+/// Whether screen cell `(x, y)` shows `painted`'s text rather than another
+/// window, such as an overlay, or chrome.
+fn owns(composed: &ComposedFrame, painted: PaintedWindow, x: u16, y: u16) -> bool {
+    composed
         .owner(x, y)
-        .is_none_or(|owner| owner.win != painted.win)
-    {
-        return false;
-    }
-    let symbol = &grid.cell(x, y).symbol;
+        .is_some_and(|owner| owner.win == painted.win)
+}
+
+/// Whether screen cell `(x, y)` holds a glyph of `painted`'s text. Blanks,
+/// the right halves of wide glyphs and cells the window does not show do not
+/// count.
+fn is_glyph(composed: &ComposedFrame, painted: PaintedWindow, x: u16, y: u16) -> bool {
+    owns(composed, painted, x, y) && shows_glyph(composed, x, y)
+}
+
+/// Whether screen cell `(x, y)` starts a visible glyph, whoever owns it.
+fn shows_glyph(composed: &ComposedFrame, x: u16, y: u16) -> bool {
+    let symbol = &composed.grid().cell(x, y).symbol;
     !symbol.is_continuation() && !symbol.as_str().chars().all(char::is_whitespace)
 }
 
-/// Glyphs on screen row `y` of `painted`'s text.
-fn row_glyphs(grid: &Grid, composed: &ComposedFrame, painted: PaintedWindow, y: u16) -> u32 {
+/// What screen row `y` of `painted`'s text shows.
+fn row_view(composed: &ComposedFrame, painted: PaintedWindow, y: u16) -> RowView {
     let text = painted.text;
-    (text.x..text.right())
-        .filter(|&x| is_glyph(grid, composed, painted, x, y))
-        .count() as u32
+    let mut glyphs = 0;
+    // The columns where the row turns covered or uncovered name its cover.
+    let mut cover = std::hash::DefaultHasher::new();
+    let mut covered = false;
+    for x in text.x..text.right() {
+        let owned = owns(composed, painted, x, y);
+        if owned == covered {
+            covered = !owned;
+            std::hash::Hasher::write_u16(&mut cover, x);
+        }
+        glyphs += u32::from(owned && shows_glyph(composed, x, y));
+    }
+    RowView {
+        glyphs,
+        cover: std::hash::Hasher::finish(&cover),
+    }
 }
 
 /// Blank each row's hidden suffix, scanning from the right.
@@ -392,9 +431,7 @@ fn hide_tail(
             return;
         }
         let last = text.right().saturating_sub(1);
-        let fill = composed
-            .owner(last, y)
-            .is_some_and(|owner| owner.win == painted.win)
+        let fill = owns(composed, painted, last, y)
             .then(|| composed.grid().cell(last, y))
             .filter(|cell| cell.symbol.as_str().chars().all(char::is_whitespace))
             .map(|cell| cell.style);
@@ -402,7 +439,7 @@ fn hide_tail(
             if left == 0 {
                 break;
             }
-            if !is_glyph(composed.grid(), composed, painted, x, y) {
+            if !is_glyph(composed, painted, x, y) {
                 continue;
             }
             let wide = composed.grid().cell(x, y).symbol.width() > 1;
@@ -475,6 +512,27 @@ mod tests {
         assert_eq!(
             pace.hidden, 9,
             "idle time does not reveal the next chunk at once"
+        );
+    }
+
+    #[test]
+    fn arrivals_that_show_nothing_keep_the_pace() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        pace.grow(4, start);
+        // Deltas keep arriving every 40ms under an overlay.
+        let mut now = start;
+        for _ in 0..50 {
+            now += Duration::from_millis(40);
+            pace.grow(0, now);
+            pace.advance(now);
+        }
+        now += Duration::from_millis(40);
+        pace.grow(5, now);
+        assert_eq!(
+            pace.deadline,
+            Some(now + Duration::from_millis(50)),
+            "the next delta types out over the gap since the last arrival"
         );
     }
 
@@ -620,6 +678,98 @@ mod tests {
         let mut frame = next.grid().clone();
         assert!(!reveal.present(&mut frame, &next, now + MAX_SPREAD));
         assert_eq!(frame.row(2), next.grid().row(2));
+    }
+
+    /// Like [`screen`], under an overlay showing `over` on screen rows
+    /// `covered`.
+    fn screen_under(
+        rows: &[&str],
+        scroll_top: RowIndex,
+        covered: std::ops::Range<u16>,
+        over: &str,
+    ) -> (ComposedFrame, PaintedWindow) {
+        let window = painted(4, scroll_top);
+        let overlay = PaintedWindow {
+            win: crate::smelt_edit::WinId(8),
+            buf: crate::smelt_edit::BufId(8),
+            text: crate::smelt_edit::Rect::new(0, covered.start, 8, covered.len() as u16),
+            scroll_top: 0,
+        };
+        let mut grid = Grid::new(8, 4);
+        for (y, row) in rows.iter().enumerate() {
+            let y = y as u16;
+            let row = if covered.contains(&y) { over } else { row };
+            grid.as_mut_slice().put_str(0, y, row, Style::default());
+        }
+        (ComposedFrame::new(grid, vec![window, overlay]), window)
+    }
+
+    #[test]
+    fn text_an_overlay_uncovers_shows_at_once() {
+        let start = Instant::now();
+        let mut reveal = StreamReveal::<()>::default();
+        reveal.track((), 1, Baseline::Current);
+        let (base, window) = screen(&["ab"], 0);
+        reveal.measure(&base, Some(window), |_| Some((0, 1)), start);
+
+        // An overlay covers the stream's tail while it keeps streaming.
+        let mut now = start;
+        for (rows, count) in [(&["ab", "cd"][..], 2), (&["ab", "cdef", "gh"][..], 3)] {
+            now += Duration::from_millis(30);
+            let (covered, window) = screen_under(rows, 0, 1..4, "overlay");
+            reveal.arrive(&(), now);
+            reveal.measure(&covered, Some(window), |_| Some((0, count)), now);
+            let mut frame = covered.grid().clone();
+            reveal.present(&mut frame, &covered, now);
+            assert_eq!(frame.row(0), covered.grid().row(0), "shown text stays");
+        }
+
+        // It closes as the next delta arrives on an uncovered row.
+        now += Duration::from_millis(30);
+        let (uncovered, window) = screen(&["ab", "cdef", "ghij"], 0);
+        reveal.arrive(&(), now);
+        reveal.measure(&uncovered, Some(window), |_| Some((0, 3)), now);
+        let mut frame = uncovered.grid().clone();
+        reveal.present(&mut frame, &uncovered, now);
+        assert_eq!(
+            frame.row(1),
+            uncovered.grid().row(1),
+            "what streamed under the overlay shows at once"
+        );
+        assert_eq!(frame.row(2), uncovered.grid().row(2));
+
+        // Later deltas type in again.
+        now += Duration::from_millis(30);
+        let (next, window) = screen(&["ab", "cdef", "ghijklmn"], 0);
+        reveal.arrive(&(), now);
+        reveal.measure(&next, Some(window), |_| Some((0, 3)), now);
+        let mut frame = next.grid().clone();
+        assert!(reveal.present(&mut frame, &next, now));
+        assert_eq!(frame.cell(3, 2).symbol, 'j');
+        assert_eq!(frame.cell(7, 2).symbol, ' ');
+    }
+
+    #[test]
+    fn text_scrolling_out_from_under_an_overlay_shows_at_once() {
+        let start = Instant::now();
+        let mut reveal = StreamReveal::<()>::default();
+        reveal.track((), 1, Baseline::Current);
+        // A 4-row segment whose bottom row sits under an overlay.
+        let (base, window) = screen_under(&["ab", "cd", "ef", "gh"], 0, 3..4, "overlay");
+        reveal.measure(&base, Some(window), |_| Some((0, 4)), start);
+
+        // A new row scrolls the segment up: its old bottom row uncovers.
+        let now = start + Duration::from_millis(30);
+        let (scrolled, window) = screen_under(&["cd", "ef", "gh", "ij"], 1, 3..4, "overlay");
+        reveal.arrive(&(), now);
+        reveal.measure(&scrolled, Some(window), |_| Some((0, 5)), now);
+        let mut frame = scrolled.grid().clone();
+        reveal.present(&mut frame, &scrolled, now);
+        assert_eq!(
+            frame.row(2),
+            scrolled.grid().row(2),
+            "the row the overlay uncovered shows at once"
+        );
     }
 
     #[test]
