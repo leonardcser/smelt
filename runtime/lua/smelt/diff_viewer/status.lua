@@ -49,19 +49,41 @@ function Status:set_label(text)
   self.viewer:render_header()
 end
 
-function Status:show_commit(commit)
-  self:set_label(commit.id:sub(1, 8) .. " " .. display(commit.subject))
+-- The `smelt.git.diff` options of `commit`.
+function Status:commit_opts(commit)
   local viewer = self.viewer
-  local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = commit.id }
-  preview.load(self, commit.id, opts, function(diff, err)
+  return { cwd = viewer.cwd, paths = viewer.paths, revision = commit.id }
+end
+
+-- Show the commit of sidebar row `row`.
+function Status:show_commit(row, commit)
+  self:set_label(commit.id:sub(1, 8) .. " " .. display(commit.subject))
+  preview.load(self, commit.id, self:commit_opts(commit), function(diff, err)
     if not diff then
       preview.failed(self, err)
-    elseif diff:file_count() > 0 then
+      return
+    end
+    if diff:file_count() > 0 then
       preview.show_diff(self, diff, commit.id)
     else
       preview.notice(self, "No changes", nil, commit.id)
     end
+    self:preload(row, diff)
   end)
+end
+
+-- Keep the patches of the commit of row `row`, which shows `diff`, and of
+-- the commits on the rows next to it.
+function Status:preload(row, diff)
+  local targets = {}
+  for r = row - 1, row + 1 do
+    local node = self.tree:node(r)
+    if node and node.commit then
+      targets[#targets + 1] = { key = node.commit.id, opts = self:commit_opts(node.commit),
+        diff = r == row and diff or nil }
+    end
+  end
+  preview.preload(self, targets)
 end
 
 -- Show what sidebar `row` names: a file, a commit, or a heading or folder.
@@ -71,7 +93,7 @@ function Status:show_row(row, from_top)
   if not node then return end
   self.row = row
   if node.commit then
-    self:show_commit(node.commit)
+    self:show_commit(row, node.commit)
     return
   end
   self:set_label(nil)

@@ -3,8 +3,8 @@
 -- the sidebar; Backspace returns to the list.
 --
 -- Selecting is idempotent: the preview loads a commit only when it neither
--- shows nor loads it, and the last loaded patch is kept, so returning to it
--- costs nothing.
+-- shows nor loads it. The patches of the selected entry and the ones next to
+-- it stay loaded, so stepping through the list shows each at once.
 
 local preview = require("smelt.diff_viewer.preview")
 local tree = require("smelt.diff_viewer.tree")
@@ -61,7 +61,7 @@ end
 
 function List:empty_text()
   if self.error then return self.error end
-  if not self.loaded then return "Loading" end
+  if not self.loaded then return "" end
   if self.name == "branch" then return "Up to date with " .. display(self.base or "the base") end
   return "No commits"
 end
@@ -98,13 +98,16 @@ function List:redraw()
   self.sidebar:set_cursor(row)
 end
 
--- The preview key and `smelt.git.diff` target of a list entry, if any.
+-- The preview key and `smelt.git.diff` options of a list entry, if any.
 function List:target(entry)
   if not entry or entry.more then return end
+  local viewer = self.viewer
+  local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = entry.id }
   if entry.combined then
-    return "combined " .. (self.base_id or "") .. "..." .. self.head, self.head, self.base_id
+    opts.revision, opts.base = self.head, self.base_id
+    return "combined " .. (self.base_id or "") .. "..." .. self.head, opts
   end
-  return entry.id, entry.id
+  return entry.id, opts
 end
 
 function List:entry_info(entry)
@@ -149,7 +152,7 @@ function List:select()
   local row = self.sidebar:cursor() or 1
   self.row = row
   local entry = self.entries[row]
-  local key, revision, base_id = self:target(entry)
+  local key, opts = self:target(entry)
   if key and preview.has(self, key) then return end
   if not key then
     self.title = nil
@@ -164,29 +167,41 @@ function List:select()
   self.info_buf:set_lines(self:entry_info(entry))
   self.info:set_scroll(1)
   viewer:render_header()
-  local kept = self.kept
-  if kept and kept.key == key then
-    self:show_entry(key, kept.diff)
-    return
-  end
-  local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = revision, base = base_id }
   preview.load(self, key, opts, function(diff, err, loading)
     if not diff then
       preview.failed(self, err)
       return
     end
-    self.kept = { key = key, diff = diff }
-    if entry.combined then
-      local additions, deletions, binary = diff:totals()
-      self.totals = { additions = additions, deletions = deletions, binary = binary }
-      self:redraw()
-    end
+    self:count(entry, diff)
     if loading.open and viewer:current() == self then
       self:open_files(diff)
     else
       self:show_entry(key, diff)
     end
+    self:preload(row, diff)
   end)
+end
+
+-- The combined changes give their line totals once their patch loads.
+function List:count(entry, diff)
+  if not entry.combined then return end
+  local additions, deletions, binary = diff:totals()
+  self.totals = { additions = additions, deletions = deletions, binary = binary }
+  self:redraw()
+end
+
+-- Keep the patches of row `row`, which shows `diff`, and of the rows next
+-- to it.
+function List:preload(row, diff)
+  local targets = {}
+  for r = row - 1, row + 1 do
+    local entry = self.entries[r]
+    local key, opts = self:target(entry)
+    if key then
+      targets[#targets + 1] = { key = key, opts = opts, entry = entry, diff = r == row and diff or nil }
+    end
+  end
+  preview.preload(self, targets, function(target, loaded) self:count(target.entry, loaded) end)
 end
 
 -- Move the list cursor `delta` entries.
@@ -334,8 +349,9 @@ function List:activate()
   end
   local key = self:target(entry)
   local loading = preview.loading(self)
-  if self.kept and self.kept.key == key then
-    self:open_files(self.kept.diff)
+  local kept = preview.kept(self, key)
+  if kept then
+    self:open_files(kept)
   elseif loading and loading.key == key then
     loading.open = true
   end
