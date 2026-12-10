@@ -1,198 +1,17 @@
-mod auth;
-mod auth_storage;
-pub mod codex;
-pub mod copilot;
-pub mod kimi_code;
-
-use crate::log;
-pub(crate) use auth::LoginCallbacks;
-pub use protocol::TokenUsage;
-
-/// The variables that can hold OAuth provider credentials instead of the
-/// files under `smelt_paths::auth_dir()`.
-pub const CREDENTIAL_ENVS: [&str; 3] = [
-    codex::CODEX_TOKENS_ENV,
-    copilot::COPILOT_TOKENS_ENV,
-    kimi_code::TOKENS_ENV,
-];
+use crate::auth::{codex, copilot, kimi_code};
+use crate::{
+    normalize_api_base, AuthKind, BackendKind, CacheConfig, ChatOptions, ChatProvider,
+    ChatRequestOptions, ChatResponse, CopilotInitiator, ProviderClient, ProviderError,
+    ProviderKind, ToolDefinition,
+};
+use protocol::log;
 use protocol::{Message, ModelConfig, ReasoningEffort};
 use reqwest::Client;
-#[cfg(test)]
-use smelt_provider::sanitize_tool_call_arguments;
-use smelt_provider::{ChatProvider, ChatResponse, CopilotInitiator};
-use std::path::Path;
-#[cfg(test)]
-use std::time::Duration;
 
-#[cfg(test)]
-use smelt_provider::WireApi;
-#[cfg(test)]
-use smelt_provider::{api_key_auth, ApiKeyAuth};
-use smelt_provider::{
-    normalize_api_base, AgentKind, AuthKind, BackendKind, CacheConfig, ChatOptions,
-    ChatRequestOptions, ProviderClient, ProviderKind, ToolDefinition,
-};
-
-#[cfg(test)]
-use smelt_provider::{context_window_from_models_entry, models_entry_matches};
-
-#[cfg(test)]
-use smelt_provider::collect_indexed_tool_calls;
-#[cfg(test)]
-use smelt_provider::{
-    format_epoch_local, format_rate_limit, json_as_u64, parse_resets_at, parse_retry_from_body,
-    quota_exceeded_message, unix_now, CancellationToken,
-};
-
-type EngineChatResponse = ChatResponse;
-
-const MANAGED_MODEL_CACHE_SCHEMA_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ManagedModelRefreshError {
-    Retryable(String),
-    Terminal(String),
-    Unauthenticated(String),
-}
-
-impl ManagedModelRefreshError {
-    pub(crate) fn retryable(message: impl Into<String>) -> Self {
-        Self::Retryable(message.into())
-    }
-
-    pub(crate) fn terminal(message: impl Into<String>) -> Self {
-        Self::Terminal(message.into())
-    }
-
-    pub(crate) fn unauthenticated(message: impl Into<String>) -> Self {
-        Self::Unauthenticated(message.into())
-    }
-
-    pub(crate) fn into_message(self) -> String {
-        match self {
-            Self::Retryable(message) | Self::Terminal(message) | Self::Unauthenticated(message) => {
-                message
-            }
-        }
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ManagedModelCache<T> {
-    schema_version: u32,
-    provider_kind: String,
-    fetched_at: u64,
-    account_fingerprint: String,
-    models: Vec<T>,
-}
-
-pub(crate) fn load_managed_model_cache<T>(
-    path: &Path,
-    provider_kind: &str,
-    account_fingerprint: &str,
-) -> Vec<T>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let Ok(data) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(cache) = serde_json::from_slice::<ManagedModelCache<T>>(&data) else {
-        return Vec::new();
-    };
-    if cache.schema_version != MANAGED_MODEL_CACHE_SCHEMA_VERSION
-        || cache.provider_kind != provider_kind
-        || cache.account_fingerprint != account_fingerprint
-    {
-        return Vec::new();
-    }
-    cache.models
-}
-
-pub(crate) fn save_managed_model_cache<T>(
-    path: &Path,
-    provider_kind: &str,
-    account_fingerprint: String,
-    models: &[T],
-) -> Result<(), String>
-where
-    T: serde::Serialize + Clone,
-{
-    let cache = ManagedModelCache {
-        schema_version: MANAGED_MODEL_CACHE_SCHEMA_VERSION,
-        provider_kind: provider_kind.to_string(),
-        fetched_at: smelt_provider::unix_now(),
-        account_fingerprint,
-        models: models.to_vec(),
-    };
-    let json = serde_json::to_vec_pretty(&cache).map_err(|error| error.to_string())?;
-    smelt_paths::write_atomic(path, &json).map_err(|error| error.to_string())
-}
-
-use smelt_provider::ProviderError;
-#[cfg(test)]
-use smelt_provider::{backoff_delay, retry_delay_for};
-
-#[cfg(test)]
-pub(crate) mod test_http {
-    pub(crate) async fn spawn_json_response(
-        body: impl Into<String>,
-    ) -> (String, tokio::task::JoinHandle<String>) {
-        spawn_http_response("200 OK", body).await
-    }
-
-    pub(crate) async fn spawn_http_response(
-        status: impl Into<String>,
-        body: impl Into<String>,
-    ) -> (String, tokio::task::JoinHandle<String>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let status = status.into();
-        let body = body.into();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = Vec::new();
-            loop {
-                let mut chunk = [0u8; 1024];
-                let n = stream.read(&mut chunk).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                let req = String::from_utf8_lossy(&buf);
-                let Some((headers, request_body)) = req.split_once("\r\n\r\n") else {
-                    continue;
-                };
-                let content_len = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.split_once(':').and_then(|(name, value)| {
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                    })
-                    .unwrap_or(0);
-                if request_body.len() >= content_len {
-                    break;
-                }
-            }
-            let req = String::from_utf8_lossy(&buf).to_string();
-            let resp = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(resp.as_bytes()).await.unwrap();
-            req
-        });
-        (format!("http://{addr}"), task)
-    }
-}
-
+/// A configured model provider: its endpoint, credentials and backend,
+/// ready to send authenticated chat requests.
 #[derive(Clone)]
-pub struct EngineProvider {
+pub struct Provider {
     api_base: String,
     api_key: String,
     client: ProviderClient,
@@ -203,19 +22,19 @@ pub struct EngineProvider {
     turn_state: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
-struct EngineChatAuth {
+struct ChatAuth {
     is_codex: bool,
     is_copilot: bool,
     request_api_key: String,
-    codex_auth: Option<smelt_provider::codex::CodexTokens>,
+    codex_auth: Option<crate::codex::CodexTokens>,
     codex_401_retried: bool,
-    copilot_auth: Option<smelt_provider::copilot::CopilotTokens>,
+    copilot_auth: Option<crate::copilot::CopilotTokens>,
     copilot_401_retried: bool,
     copilot_initiator: CopilotInitiator,
     copilot_has_images: bool,
 }
 
-struct EngineChatAttempt<'a, 'opts> {
+struct ChatAttempt<'a, 'opts> {
     messages: &'a [Message],
     tools: &'a [ToolDefinition],
     model: &'a str,
@@ -223,21 +42,15 @@ struct EngineChatAttempt<'a, 'opts> {
     request_opts: &'a ChatRequestOptions,
     opts: &'opts ChatOptions<'opts>,
     config: &'a ModelConfig,
-    copilot_model: Option<&'a smelt_provider::copilot::CopilotModel>,
+    copilot_model: Option<&'a crate::copilot::CopilotModel>,
 }
 
-impl EngineProvider {
-    pub(crate) fn supports_mid_turn_reasoning_changes(&self) -> bool {
+impl Provider {
+    pub fn supports_mid_turn_reasoning_changes(&self) -> bool {
         self.backend.supports_mid_turn_reasoning_changes()
     }
 
-    pub fn new(
-        api_base: String,
-        api_key: String,
-        provider_type: &str,
-        client: Client,
-        _clock: std::sync::Arc<dyn crate::clock::Clock>,
-    ) -> Self {
+    pub fn new(api_base: String, api_key: String, provider_type: &str, client: Client) -> Self {
         let api_base = normalize_api_base(&api_base);
         let backend = BackendKind::from_config_and_url(provider_type, &api_base);
         let auth = backend.http().and_then(|kind| kind.descriptor().auth);
@@ -252,28 +65,29 @@ impl EngineProvider {
         }
     }
 
-    pub(crate) fn reset_turn_state(&self) {
+    pub fn backend(&self) -> BackendKind {
+        self.backend
+    }
+
+    pub fn reset_turn_state(&self) {
         *self.turn_state.lock().unwrap() = None;
     }
 
-    #[cfg(test)]
-    pub(crate) fn api_base(&self) -> &str {
+    pub fn api_base(&self) -> &str {
         &self.api_base
     }
 
-    #[cfg(test)]
-    pub(crate) fn model_config(&self) -> &ModelConfig {
+    pub fn model_config(&self) -> &ModelConfig {
         &self.model_config
     }
 
-    #[cfg(test)]
-    pub(crate) fn api_key(&self) -> &str {
+    pub fn api_key(&self) -> &str {
         &self.api_key
     }
 
     pub fn with_transport(
         mut self,
-        transport: Option<std::sync::Arc<dyn smelt_provider::ChatTransport>>,
+        transport: Option<std::sync::Arc<dyn crate::ChatTransport>>,
     ) -> Self {
         self.client = self.client.with_transport(transport);
         self
@@ -284,7 +98,7 @@ impl EngineProvider {
         self
     }
 
-    pub(crate) fn tool_calling(&self) -> bool {
+    pub fn tool_calling(&self) -> bool {
         self.model_config.tool_calling()
     }
 
@@ -304,7 +118,7 @@ impl EngineProvider {
         }
     }
 
-    pub(crate) async fn chat(
+    pub async fn chat(
         &self,
         messages: &[Message],
         tools: &[ToolDefinition],
@@ -312,7 +126,7 @@ impl EngineProvider {
         effort: ReasoningEffort,
         request_opts: &ChatRequestOptions,
         opts: &ChatOptions<'_>,
-    ) -> Result<EngineChatResponse, ProviderError> {
+    ) -> Result<ChatResponse, ProviderError> {
         let is_copilot = self.backend.http() == Some(ProviderKind::Copilot);
         let copilot_model = is_copilot.then(|| copilot::cached_model(model)).flatten();
         let config = self
@@ -322,7 +136,7 @@ impl EngineProvider {
         let mut auth = self.prepare_chat_auth(messages).await?;
 
         loop {
-            let attempt = EngineChatAttempt {
+            let attempt = ChatAttempt {
                 messages,
                 tools,
                 model,
@@ -347,10 +161,7 @@ impl EngineProvider {
         }
     }
 
-    async fn prepare_chat_auth(
-        &self,
-        messages: &[Message],
-    ) -> Result<EngineChatAuth, ProviderError> {
+    async fn prepare_chat_auth(&self, messages: &[Message]) -> Result<ChatAuth, ProviderError> {
         let is_codex = self.backend.http() == Some(ProviderKind::Codex);
         let is_copilot = self.backend.http() == Some(ProviderKind::Copilot);
         let codex_auth = if is_codex {
@@ -386,7 +197,7 @@ impl EngineProvider {
             CopilotInitiator::User
         };
 
-        Ok(EngineChatAuth {
+        Ok(ChatAuth {
             is_codex,
             is_copilot,
             request_api_key,
@@ -401,9 +212,9 @@ impl EngineProvider {
 
     async fn send_chat_attempt(
         &self,
-        attempt: EngineChatAttempt<'_, '_>,
-        auth: &EngineChatAuth,
-    ) -> Result<EngineChatResponse, ProviderError> {
+        attempt: ChatAttempt<'_, '_>,
+        auth: &ChatAuth,
+    ) -> Result<ChatResponse, ProviderError> {
         let kind = self.backend.http().ok_or_else(|| {
             ProviderError::InvalidResponse(
                 "claude-code requires the subprocess agent backend".into(),
@@ -446,7 +257,7 @@ impl EngineProvider {
             }
             None => ChatProvider::none(kind),
         };
-        let request = smelt_provider::ChatRequest {
+        let request = crate::ChatRequest {
             provider,
             api_base: &self.api_base,
             model: attempt.model,
@@ -462,10 +273,7 @@ impl EngineProvider {
         self.client.chat(request, attempt.opts).await
     }
 
-    async fn refresh_after_auth_error(
-        &self,
-        auth: &mut EngineChatAuth,
-    ) -> Result<bool, ProviderError> {
+    async fn refresh_after_auth_error(&self, auth: &mut ChatAuth) -> Result<bool, ProviderError> {
         if auth.is_codex && !auth.codex_401_retried {
             auth.codex_401_retried = true;
             let Some(stale) = auth.codex_auth.as_ref() else {
@@ -505,7 +313,7 @@ impl EngineProvider {
         Ok(false)
     }
 
-    fn store_response_metadata(&self, response: &EngineChatResponse, auth: &EngineChatAuth) {
+    fn store_response_metadata(&self, response: &ChatResponse, auth: &ChatAuth) {
         if !auth.is_codex {
             return;
         }
@@ -520,7 +328,7 @@ impl EngineProvider {
     async fn resolve_model_config(
         &self,
         model: &str,
-        copilot_model: Option<&smelt_provider::copilot::CopilotModel>,
+        copilot_model: Option<&crate::copilot::CopilotModel>,
     ) -> ModelConfig {
         let mut config = self.model_config.clone();
         if config.max_tokens.is_some() {
@@ -539,11 +347,9 @@ impl EngineProvider {
             return config;
         }
 
-        if let Some(tokens) = smelt_provider::catalog::output_tokens(
-            self.backend.as_config_str(),
-            &self.api_base,
-            model,
-        ) {
+        if let Some(tokens) =
+            crate::catalog::output_tokens(self.backend.as_config_str(), &self.api_base, model)
+        {
             config.max_tokens = Some(tokens);
         }
         config
@@ -556,24 +362,24 @@ impl EngineProvider {
         model: &str,
     ) -> ReasoningEffort {
         let supports_reasoning = config.supports_reasoning.or_else(|| {
-            smelt_provider::catalog::supports_reasoning(
-                self.backend.as_config_str(),
-                &self.api_base,
-                model,
-            )
+            crate::catalog::supports_reasoning(self.backend.as_config_str(), &self.api_base, model)
         });
-        smelt_provider::effective_reasoning_effort(
+        crate::effective_reasoning_effort(
             requested,
             self.backend.as_config_str(),
             supports_reasoning,
         )
     }
 
+    /// The context window of `model`: the configured value, else what the
+    /// HTTP provider reports, else the models.dev catalog. Agent backends
+    /// report their own window through their process, which this layer does
+    /// not run, so they fall through to the catalog.
     pub async fn fetch_context_window(&self, model: &str) -> Result<Option<u32>, String> {
         let provider_label = self.backend.as_config_str();
         if let Some(v) = self.model_config.context_window {
-            crate::log::entry(
-                crate::log::Level::Info,
+            log::entry(
+                log::Level::Info,
                 "fetch_context_window",
                 &serde_json::json!({
                     "model": model,
@@ -589,10 +395,7 @@ impl EngineProvider {
         // if it doesn't expose a window field.
         let http_error = |error: reqwest::Error| error.without_url().to_string();
         let from_provider = match self.backend {
-            BackendKind::Agent(AgentKind::ClaudeCode) => {
-                crate::claude_code::context_window(model).await?
-            }
-            BackendKind::Agent(AgentKind::Acp) => None,
+            BackendKind::Agent(_) => None,
             BackendKind::Http(kind) => match kind {
                 ProviderKind::OpenAiCompatible => self
                     .client
@@ -640,11 +443,10 @@ impl EngineProvider {
                 ProviderKind::Copilot => copilot::cached_context_window(model),
             },
         };
-        let result = from_provider.or_else(|| {
-            smelt_provider::catalog::context_window(provider_label, &self.api_base, model)
-        });
-        crate::log::entry(
-            crate::log::Level::Info,
+        let result = from_provider
+            .or_else(|| crate::catalog::context_window(provider_label, &self.api_base, model));
+        log::entry(
+            log::Level::Info,
             "fetch_context_window",
             &serde_json::json!({
                 "model": model,
@@ -666,23 +468,21 @@ fn messages_have_images(messages: &[Message]) -> bool {
     })
 }
 
-pub fn slugify(title: &str) -> String {
-    title
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::{context_window_from_models_entry, models_entry_matches};
+    use crate::error::{
+        backoff_delay, format_epoch_local, format_rate_limit, json_as_u64, parse_resets_at,
+        parse_retry_from_body,
+    };
+    use crate::{
+        api_key_auth, collect_indexed_tool_calls, quota_exceeded_message, retry_delay_for,
+        sanitize_tool_call_arguments, unix_now, AgentKind, ApiKeyAuth, CancellationToken, WireApi,
+    };
     use protocol::{Content, Role};
     use serde_json::json;
+    use std::time::Duration;
 
     fn http_kind(provider_type: &str) -> ProviderKind {
         BackendKind::from_config(provider_type).http().unwrap()
@@ -705,12 +505,11 @@ mod tests {
 
     #[test]
     fn kimi_code_api_base_uses_anthropic_messages_wire_even_for_old_configs() {
-        let provider = EngineProvider::new(
-            smelt_provider::kimi_code::API_BASE.to_string(),
+        let provider = Provider::new(
+            crate::kimi_code::API_BASE.to_string(),
             "token".to_string(),
             "openai-compatible",
-            smelt_provider::http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
+            crate::http_client(),
         );
 
         assert_eq!(provider.backend, BackendKind::Http(ProviderKind::KimiCode));
@@ -722,19 +521,17 @@ mod tests {
 
     #[test]
     fn kimi_code_defers_mid_turn_reasoning_changes() {
-        let kimi = EngineProvider::new(
-            smelt_provider::kimi_code::API_BASE.to_string(),
+        let kimi = Provider::new(
+            crate::kimi_code::API_BASE.to_string(),
             "token".to_string(),
             "kimi-code",
-            smelt_provider::http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
+            crate::http_client(),
         );
-        let openai = EngineProvider::new(
+        let openai = Provider::new(
             "https://api.openai.com/v1".to_string(),
             "token".to_string(),
             "openai",
-            smelt_provider::http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
+            crate::http_client(),
         );
 
         assert!(!kimi.supports_mid_turn_reasoning_changes());
@@ -784,12 +581,11 @@ mod tests {
 
     #[test]
     fn provider_normalizes_endpoint_shaped_api_base() {
-        let provider = EngineProvider::new(
+        let provider = Provider::new(
             "https://api.cerebras.ai/v1/chat/completions".to_string(),
             "token".to_string(),
             "openai-compatible",
-            smelt_provider::http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
+            crate::http_client(),
         );
 
         assert_eq!(provider.api_base(), "https://api.cerebras.ai/v1");
@@ -1151,18 +947,6 @@ mod tests {
         assert!(obj["tool_calls"][0]["function"]["arguments"].is_object());
     }
 
-    // ---- slugify ----
-
-    #[test]
-    fn slugify_lowercases_and_replaces_nonalnum_with_dashes() {
-        assert_eq!(slugify("Hello, World!"), "hello-world");
-    }
-
-    #[test]
-    fn slugify_collapses_consecutive_separators() {
-        assert_eq!(slugify("a---b   c"), "a-b-c");
-    }
-
     // ---- messages_have_images ----
 
     #[test]
@@ -1213,29 +997,22 @@ mod tests {
     // ---- Provider basics ----
 
     fn http_client() -> Client {
-        smelt_provider::http_client()
+        crate::http_client()
     }
 
     #[test]
     fn provider_new_strips_trailing_slashes_from_api_base() {
-        let p = EngineProvider::new(
-            "https://x/".into(),
-            "k".into(),
-            "openai",
-            http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
-        );
+        let p = Provider::new("https://x/".into(), "k".into(), "openai", http_client());
         assert_eq!(p.api_base, "https://x");
     }
 
     #[tokio::test]
     async fn native_backend_has_no_http_provider_or_wire_capabilities() {
-        let provider = EngineProvider::new(
+        let provider = Provider::new(
             "http://127.0.0.1:1".into(),
             String::new(),
             "claude-code",
             http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
         );
         assert_eq!(provider.backend, BackendKind::Agent(AgentKind::ClaudeCode));
         assert!(provider.auth.is_none());
@@ -1259,13 +1036,7 @@ mod tests {
 
     #[test]
     fn provider_new_resolves_kind_from_provider_type() {
-        let p = EngineProvider::new(
-            "https://x".into(),
-            "k".into(),
-            "anthropic",
-            http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
-        );
+        let p = Provider::new("https://x".into(), "k".into(), "anthropic", http_client());
         assert_eq!(p.backend, BackendKind::Http(ProviderKind::Anthropic));
     }
 
@@ -1275,14 +1046,7 @@ mod tests {
             tool_calling: Some(false),
             ..Default::default()
         };
-        let p = EngineProvider::new(
-            "".into(),
-            "".into(),
-            "openai",
-            http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
-        )
-        .with_model_config(cfg);
+        let p = Provider::new("".into(), "".into(), "openai", http_client()).with_model_config(cfg);
         assert!(!p.tool_calling());
     }
 
@@ -1304,13 +1068,13 @@ mod tests {
                 ("404 Not Found", "", None),
                 ("405 Method Not Allowed", "", None),
             ] {
-                let (api_base, server) = test_http::spawn_http_response(status, body).await;
-                let provider = EngineProvider::new(
+                let (api_base, server) =
+                    smelt_test_support::http::spawn_http_response(status, body).await;
+                let provider = Provider::new(
                     format!("{api_base}/v1"),
                     "test-key".into(),
                     provider_type,
                     http_client(),
-                    std::sync::Arc::new(crate::clock::RealClock),
                 );
 
                 assert_eq!(
@@ -1336,13 +1100,13 @@ mod tests {
         for provider_type in ["anthropic", "openai-compatible"] {
             for status in ["401 Unauthorized", "503 Service Unavailable", "200 OK"] {
                 let (api_base, server) =
-                    test_http::spawn_http_response(status, "private-response-body").await;
-                let provider = EngineProvider::new(
+                    smelt_test_support::http::spawn_http_response(status, "private-response-body")
+                        .await;
+                let provider = Provider::new(
                     format!("{api_base}/private-endpoint-token/v1"),
                     "private-api-key".into(),
                     provider_type,
                     http_client(),
-                    std::sync::Arc::new(crate::clock::RealClock),
                 );
 
                 let error = provider
@@ -1362,15 +1126,14 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
         for provider_type in ["anthropic", "openai-compatible"] {
-            let provider = EngineProvider::new(
+            let provider = Provider::new(
                 api_base.clone(),
                 String::new(),
                 provider_type,
-                smelt_provider::http_client_builder()
+                crate::http_client_builder()
                     .timeout(Duration::from_millis(50))
                     .build()
                     .unwrap(),
-                std::sync::Arc::new(crate::clock::RealClock),
             );
 
             let error = provider
@@ -1386,15 +1149,14 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
         for provider_type in ["anthropic", "anthropic-compatible", "openai-compatible"] {
-            let provider = EngineProvider::new(
+            let provider = Provider::new(
                 api_base.clone(),
                 String::new(),
                 provider_type,
-                smelt_provider::http_client_builder()
+                crate::http_client_builder()
                     .timeout(Duration::from_millis(50))
                     .build()
                     .unwrap(),
-                std::sync::Arc::new(crate::clock::RealClock),
             )
             .with_model_config(ModelConfig {
                 context_window: Some(16_384),
@@ -1469,13 +1231,7 @@ mod tests {
 
     #[test]
     fn provider_reset_turn_state_clears_to_none() {
-        let p = EngineProvider::new(
-            "".into(),
-            "".into(),
-            "codex",
-            http_client(),
-            std::sync::Arc::new(crate::clock::RealClock),
-        );
+        let p = Provider::new("".into(), "".into(), "codex", http_client());
         *p.turn_state.lock().unwrap() = Some("abc".into());
         p.reset_turn_state();
         assert!(p.turn_state.lock().unwrap().is_none());

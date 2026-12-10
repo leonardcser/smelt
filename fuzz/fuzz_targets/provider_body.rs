@@ -8,7 +8,7 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use protocol::{Content, Message, ModelConfig, ReasoningBlock, ReasoningEffort, Role};
 use smelt_fuzz::cache_common::{build_tools, ArbTool};
-use smelt_provider::{
+use smelt_llm::{
     fuzz_api_key_auth, fuzz_build_anthropic_body, fuzz_build_chat_completions_body,
     fuzz_build_openai_body, fuzz_chat_reasoning_origin, fuzz_extract_tool_calls,
     fuzz_parse_catalog, normalize_api_base, CacheConfig, ProviderKind,
@@ -58,8 +58,7 @@ fn run(input: Input) {
     } else {
         &input.model
     };
-    let Some(provider) = smelt_provider::BackendKind::from_config(&input.provider_type).http()
-    else {
+    let Some(provider) = smelt_llm::BackendKind::from_config(&input.provider_type).http() else {
         return;
     };
     let origin = fuzz_chat_reasoning_origin(provider, &input.api_base, model);
@@ -358,9 +357,9 @@ fn assert_provider_helpers(input: &Input) {
     );
 
     let configured =
-        smelt_provider::BackendKind::from_config_and_url(&input.provider_type, &input.api_base);
+        smelt_llm::BackendKind::from_config_and_url(&input.provider_type, &input.api_base);
     let normalized_kind =
-        smelt_provider::BackendKind::from_config_and_url(&input.provider_type, &normalized);
+        smelt_llm::BackendKind::from_config_and_url(&input.provider_type, &normalized);
     assert_eq!(
         configured, normalized_kind,
         "API normalization changed provider routing"

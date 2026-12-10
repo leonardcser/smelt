@@ -1,9 +1,9 @@
-//! Regenerate the models.dev snapshot embedded in `smelt-provider`.
+//! Regenerate the models.dev snapshot embedded in `smelt-llm`.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-const SNAPSHOT: &str = "crates/provider/data/models.catalog";
+const SNAPSHOT: &str = "crates/llm/data/models.catalog";
 
 pub(crate) fn run(args: Vec<String>) {
     let json = match args.first() {
@@ -11,7 +11,7 @@ pub(crate) fn run(args: Vec<String>) {
         None => download(),
     };
     let snapshot =
-        smelt_provider::catalog::write_snapshot(&json).expect("input is not a models.dev catalog");
+        smelt_llm::catalog::write_snapshot(&json).expect("input is not a models.dev catalog");
     let path = crate::repo_root().join(SNAPSHOT);
     std::fs::write(&path, &snapshot).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     eprintln!(
@@ -24,13 +24,13 @@ pub(crate) fn run(args: Vec<String>) {
 fn download() -> String {
     let output = Command::new("curl")
         .args(["--fail", "--silent", "--show-error", "--location"])
-        .arg(smelt_provider::catalog::MODELS_API_URL)
+        .arg(smelt_llm::catalog::MODELS_API_URL)
         .output()
         .expect("run curl");
     if !output.status.success() {
         panic!(
             "download {}: {}",
-            smelt_provider::catalog::MODELS_API_URL,
+            smelt_llm::catalog::MODELS_API_URL,
             String::from_utf8_lossy(&output.stderr)
         );
     }

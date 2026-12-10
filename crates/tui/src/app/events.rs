@@ -212,8 +212,8 @@ impl TuiApp {
                 true
             }
             EventOutcome::CancelAgent => {
-                engine::log::entry(
-                    engine::log::Level::Info,
+                protocol::log::entry(
+                    protocol::log::Level::Info,
                     "agent_stop",
                     &serde_json::json!({
                         "reason": "user_cancel",
@@ -227,7 +227,7 @@ impl TuiApp {
                 false
             }
             EventOutcome::ContinueTurn => {
-                let sent_at_ms = engine::clock::unix_time_ms(self.core.clock.as_ref());
+                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
                 let turn = self.begin_agent_turn("", protocol::Content::text(""), sent_at_ms);
                 self.conversation.set_active(turn);
                 false
@@ -240,7 +240,7 @@ impl TuiApp {
                 mut submission,
                 cut,
             } => {
-                let sent_at_ms = engine::clock::unix_time_ms(self.core.clock.as_ref());
+                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
                 self.clear_prompt_prediction();
                 let accepted = match self.prompt_work_state() {
                     PromptWorkState::TurnActive
@@ -872,7 +872,7 @@ impl TuiApp {
         cut: crate::input::PromptCut,
         target: QueueStage,
     ) -> EventOutcome {
-        let sent_at_ms = engine::clock::unix_time_ms(self.core.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
         self.clear_prompt_prediction();
         let text = submission.content.text_content().into_owned();
         if self.prompt_work_state() == PromptWorkState::Paused

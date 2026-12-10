@@ -479,17 +479,17 @@ impl PromptHeightState {
 pub enum AppEvent {
     ManagedModelsRefreshCompleted {
         token: smelt_core::RefreshToken,
-        outcome: engine::auth::ManagedModelsRefreshOutcome,
+        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     },
     ManagedModelsRetry {
-        provider: engine::auth::AuthProvider,
+        provider: smelt_llm::auth::AuthProvider,
         auth_revision: u64,
         desired_revision: u64,
     },
     ClaudeCodeModelsListed(Result<Vec<protocol::ModelMetadata>, String>),
     ManagedAuthChecked {
         snapshots: Vec<(
-            engine::auth::AuthProvider,
+            smelt_llm::auth::AuthProvider,
             Option<u64>,
             Vec<protocol::ModelMetadata>,
         )>,
@@ -1341,7 +1341,7 @@ impl TuiApp {
 
     pub(crate) fn active_provider_supports_mid_turn_reasoning_changes(&self) -> bool {
         self.core.config.active_model().is_some_and(|model| {
-            smelt_provider::BackendKind::from_config_and_url(&model.provider_type, &model.api_base)
+            smelt_llm::BackendKind::from_config_and_url(&model.provider_type, &model.api_base)
                 .supports_mid_turn_reasoning_changes()
         })
     }
@@ -1959,7 +1959,7 @@ impl TuiApp {
         engine: EngineHandle,
         shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         lua: crate::lua::LuaRuntime,
-        clock: Arc<dyn engine::clock::Clock>,
+        clock: Arc<dyn protocol::clock::Clock>,
         env: Arc<engine::env::RuntimeEnv>,
         options: TuiAppOptions,
     ) -> Self {
@@ -3148,8 +3148,8 @@ impl TuiApp {
     }
 
     pub(crate) fn notify_session_save_failure(&mut self, session_id: &str, message: &str) {
-        engine::log::entry(
-            engine::log::Level::Error,
+        protocol::log::entry(
+            protocol::log::Level::Error,
             "session_save_failed",
             &serde_json::json!({
                 "session_id": session_id,
@@ -3200,7 +3200,7 @@ impl TuiApp {
         let Some(active) = self.core.config.active_model() else {
             return;
         };
-        let Some(hint) = smelt_provider::api_base_normalization_hint(&active.api_base) else {
+        let Some(hint) = smelt_llm::api_base_normalization_hint(&active.api_base) else {
             return;
         };
         let key = format!(
@@ -3881,7 +3881,7 @@ impl TuiApp {
                     ));
                 }
             } else {
-                let sent_at_ms = engine::clock::unix_time_ms(self.core.clock.as_ref());
+                let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
                 let content = Content::text(msg.clone());
                 let pending_mcp = self
                     .core

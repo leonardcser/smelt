@@ -160,19 +160,19 @@ fn response_to_json(resp: &http::Response) -> serde_json::Value {
                 | "application/x-www-form-urlencoded"
         );
     let utf8 = std::str::from_utf8(&resp.body).ok();
-    let (body, body_encoding) = if let Some(body) =
-        utf8.filter(|_| textual || content_type.is_empty())
-    {
-        (body.to_owned(), None)
-    } else {
-        let data_url = engine::image::data_url_from_bytes(&resp.body, "application/octet-stream");
-        let encoded = data_url
-            .split_once(',')
-            .map(|(_, encoded)| encoded)
-            .unwrap_or_default()
-            .to_owned();
-        (encoded, Some("base64"))
-    };
+    let (body, body_encoding) =
+        if let Some(body) = utf8.filter(|_| textual || content_type.is_empty()) {
+            (body.to_owned(), None)
+        } else {
+            let data_url =
+                smelt_llm::image::data_url_from_bytes(&resp.body, "application/octet-stream");
+            let encoded = data_url
+                .split_once(',')
+                .map(|(_, encoded)| encoded)
+                .unwrap_or_default()
+                .to_owned();
+            (encoded, Some("base64"))
+        };
     serde_json::json!({
         "status": resp.status,
         "final_url": resp.final_url,

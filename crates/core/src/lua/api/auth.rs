@@ -77,7 +77,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 }
 
 struct AuthRequest {
-    provider: engine::auth::AuthProvider,
+    provider: smelt_llm::auth::AuthProvider,
     method: String,
     path: String,
     body: Option<Vec<u8>>,
@@ -87,11 +87,11 @@ fn parse_usage_provider(provider: &str) -> LuaResult<engine::usage::UsageProvide
     engine::usage::UsageProvider::parse(provider).map_err(mlua::Error::external)
 }
 
-fn parse_provider(provider: &str) -> LuaResult<engine::auth::AuthProvider> {
+fn parse_provider(provider: &str) -> LuaResult<smelt_llm::auth::AuthProvider> {
     match provider {
-        "codex" => Ok(engine::auth::AuthProvider::Codex),
-        "copilot" => Ok(engine::auth::AuthProvider::Copilot),
-        "kimi-code" => Ok(engine::auth::AuthProvider::KimiCode),
+        "codex" => Ok(smelt_llm::auth::AuthProvider::Codex),
+        "copilot" => Ok(smelt_llm::auth::AuthProvider::Copilot),
+        "kimi-code" => Ok(smelt_llm::auth::AuthProvider::KimiCode),
         other => Err(mlua::Error::external(format!(
             "unsupported authenticated provider: {other}"
         ))),
@@ -119,11 +119,11 @@ fn spawn_authenticated_request(shared: &Arc<LuaShared>, task_id: u64, req: AuthR
     let cancel = crate::lua::current_task_cancel().unwrap_or_default();
     let sink = shared.resume_sink();
     tokio::spawn(async move {
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         let payload = tokio::select! {
             biased;
             _ = cancel.cancelled() => serde_json::json!({ "__cancelled": true }),
-            result = engine::auth::authenticated_request(req.provider, &req.method, &req.path, req.body, &client) => match result {
+            result = smelt_llm::auth::authenticated_request(req.provider, &req.method, &req.path, req.body, &client) => match result {
                 Ok(resp) => serde_json::json!({ "status": resp.status, "body": resp.body }),
                 Err(err) => serde_json::json!({ "err": err }),
             },

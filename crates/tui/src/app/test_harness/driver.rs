@@ -179,7 +179,7 @@ impl TestApp {
             .globals()
             .set(
                 "animation_now",
-                engine::clock::unix_time_ms(self.tui.core.clock.as_ref()),
+                protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
             )
             .unwrap();
         self.tui.tick_timers();

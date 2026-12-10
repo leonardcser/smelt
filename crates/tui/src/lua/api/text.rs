@@ -166,7 +166,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "slugify",
         "Lowercase `s`, replace non-alphanumeric runs with `-`, drop empty segments. Same algorithm the title plugin uses for fallback slugs.",
         &["s"],
-        |_, s: String| Ok(engine::provider::slugify(&s)),
+        |_, s: String| Ok(smelt_buffer::text::slugify(&s)),
     )?;
     m.fn_(
         "truncate",

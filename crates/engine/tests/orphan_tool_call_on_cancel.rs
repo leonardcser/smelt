@@ -105,7 +105,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),

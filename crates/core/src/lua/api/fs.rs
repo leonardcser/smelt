@@ -668,7 +668,7 @@ impl FsOp {
 fn classify_file_sample(sample: &[u8], has_more: bool) -> &'static str {
     if sample.starts_with(b"%PDF-") {
         "pdf"
-    } else if engine::image::sniff_image_mime(sample).is_some() {
+    } else if smelt_llm::image::sniff_image_mime(sample).is_some() {
         "image"
     } else {
         match std::str::from_utf8(sample) {

@@ -1705,7 +1705,7 @@ mod tests {
         })
         .expect("headless runtime state");
         let (engine, _cmd_rx, _event_tx) = engine::EngineHandle::for_test();
-        let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
+        let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
         let mut core = smelt_core::Core::new(
             state,
             smelt_core::StartupOverrides::default(),
@@ -1810,11 +1810,11 @@ mod tests {
     fn next_generation_shares_the_session_clock() {
         let runtime = LuaRuntime::new();
         let wall_time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
-        let clock = Arc::new(engine::clock::VirtualClock::new(
+        let clock = Arc::new(protocol::clock::VirtualClock::new(
             std::time::Instant::now(),
             wall_time,
         ));
-        let shared_clock: Arc<dyn engine::clock::Clock> = clock.clone();
+        let shared_clock: Arc<dyn protocol::clock::Clock> = clock.clone();
         runtime.core_shared().set_clock(shared_clock);
 
         let candidate = runtime.next_generation(None);

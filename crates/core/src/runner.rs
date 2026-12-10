@@ -6,7 +6,6 @@
 //! over JSON-RPC.
 
 use std::future::Future;
-use std::sync::Arc;
 
 use protocol::{Content, EngineEvent, UiCommand};
 
@@ -378,7 +377,7 @@ impl<C: Client> Runner<C> {
     fn save(&mut self) {
         let metadata = self.core.config.session_metadata(
             self.session.session(),
-            engine::clock::unix_time_ms(self.core.clock.as_ref()),
+            protocol::clock::unix_time_ms(self.core.clock.as_ref()),
         );
         self.report_persistence();
         if let Err(error) = self.session.save(metadata) {
@@ -414,7 +413,7 @@ impl<C: Client> Runner<C> {
         loop {
             let metadata = self.core.config.session_metadata(
                 self.session.session(),
-                engine::clock::unix_time_ms(self.core.clock.as_ref()),
+                protocol::clock::unix_time_ms(self.core.clock.as_ref()),
             );
             if let Some(report) = self.session.drain_report() {
                 if let Some(Err(cause)) = report.startup {
@@ -700,23 +699,20 @@ impl<C: Client> Runner<C> {
     /// The context window of the active model, asked of its provider.
     fn discover_context_window(&self) -> impl Future<Output = Option<u32>> + use<C> {
         let target = self.core.config.active_model().cloned();
-        let clock = Arc::clone(&self.core.clock);
         async move {
             let target = target?;
-            let client = smelt_provider::http_client_builder()
+            let client = smelt_llm::http_client_builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .ok()?;
-            let provider = engine::EngineProvider::new(
+            let provider = smelt_llm::Provider::new(
                 target.api_base,
                 std::env::var(&target.api_key_env).unwrap_or_default(),
                 &target.provider_type,
                 client,
-                clock,
             )
             .with_model_config(target.config);
-            provider
-                .fetch_context_window(&target.model_name)
+            engine::fetch_context_window(&provider, &target.model_name)
                 .await
                 .ok()
                 .flatten()
@@ -816,15 +812,15 @@ impl<C: Client> Runner<C> {
             ..
         } = self.project_context();
         let model_target = crate::session_host::model::target(&mut self.core)?;
-        let native_prompt = smelt_provider::BackendKind::is_agent(&model_target.provider_type)
-            .then(|| {
+        let native_prompt =
+            smelt_llm::BackendKind::is_agent(&model_target.provider_type).then(|| {
                 crate::session_host::prompt::native(
                     &self.core,
                     &self.prompt_inputs,
                     &self.lua.system_prompt_fragments(),
                 )
             });
-        let claude_code = smelt_provider::BackendKind::is_claude_code(&model_target.provider_type);
+        let claude_code = smelt_llm::BackendKind::is_claude_code(&model_target.provider_type);
         let identity = self.core.config.context_token_identity();
         self.session
             .document_mut()

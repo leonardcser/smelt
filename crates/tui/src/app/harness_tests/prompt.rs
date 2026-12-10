@@ -2375,7 +2375,7 @@ fn cursor_on_image_attachment_floats_its_picture_above_the_label() {
     app.type_text("see ");
     app.insert_image_attachment(
         "red.png".into(),
-        engine::image::data_url_from_bytes(&png, "image/png"),
+        smelt_llm::image::data_url_from_bytes(&png, "image/png"),
     );
     app.type_text(" ok");
     app.render_silent();

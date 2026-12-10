@@ -11,8 +11,8 @@
 use crate::app::{AppFocus, TuiApp};
 use crate::smelt_edit::{ModalId, OverlayId, VimMode, WinId};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
-use engine::clock::VirtualClock;
 use engine::EngineHandle;
+use protocol::clock::VirtualClock;
 use protocol::{AgentMode, EngineEvent, ReasoningEffort, UiCommand};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -592,7 +592,7 @@ impl TestAppBuilder {
             engine,
             shared_session,
             lua,
-            Arc::clone(&clock) as Arc<dyn engine::clock::Clock>,
+            Arc::clone(&clock) as Arc<dyn protocol::clock::Clock>,
             env,
             crate::app::TuiAppOptions {
                 startup_selections: selections,

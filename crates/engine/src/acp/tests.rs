@@ -26,8 +26,10 @@ impl Fixture {
     }
 
     fn handle(&self) -> crate::EngineHandle {
-        let mut config =
-            EngineConfig::new(self.root.path().into(), Arc::new(crate::clock::RealClock));
+        let mut config = EngineConfig::new(
+            self.root.path().into(),
+            Arc::new(protocol::clock::RealClock),
+        );
         config.host_callbacks = HostCallbacks::Enabled;
         crate::start(config, Box::new(crate::tools::EmptyDispatcher))
     }

@@ -38,7 +38,7 @@ impl StartupOverrides {
         if let Some(value) = &self.provider_type {
             model.provider_type = value.clone();
         } else if self.api_base.is_some() {
-            model.provider_type = smelt_provider::ProviderKind::detect_from_url(&model.api_base)
+            model.provider_type = smelt_llm::ProviderKind::detect_from_url(&model.api_base)
                 .as_config_str()
                 .to_string();
         }
@@ -121,7 +121,7 @@ impl ActiveModel {
     }
 
     pub fn reasoning_catalog(&self) -> ModelCatalogMetadata {
-        smelt_provider::reasoning_catalog(
+        smelt_llm::reasoning_catalog(
             &self.provider_type,
             &self.api_base,
             &self.model_name,
@@ -133,7 +133,7 @@ impl ActiveModel {
     /// The model for auxiliary requests, such as titles and predictions, that
     /// name none.
     pub fn auxiliary(&self, available_models: &[config::ResolvedModel]) -> Self {
-        let backend = smelt_provider::BackendKind::from_config(&self.provider_type);
+        let backend = smelt_llm::BackendKind::from_config(&self.provider_type);
         let latest = available_models
             .iter()
             .filter(|model| {
@@ -147,9 +147,7 @@ impl ActiveModel {
             .max_by(|(a, name_a, _), (b, name_b, _)| a.cmp(b).then_with(|| name_a.cmp(name_b)));
         let (name, source) = match latest {
             Some((_, name, model)) => (name, Some(model)),
-            None if backend
-                == smelt_provider::BackendKind::Agent(smelt_provider::AgentKind::ClaudeCode) =>
-            {
+            None if backend == smelt_llm::BackendKind::Agent(smelt_llm::AgentKind::ClaudeCode) => {
                 ("haiku", None)
             }
             None => return self.clone(),
@@ -179,7 +177,7 @@ impl ActiveModel {
 
     /// The input modalities the model takes, by configuration and catalog.
     pub fn input_modalities(&self) -> Vec<String> {
-        smelt_provider::resolved_input_modalities(
+        smelt_llm::resolved_input_modalities(
             &self.config,
             &self.provider_type,
             &self.api_base,
@@ -205,10 +203,10 @@ impl ActiveModel {
 }
 
 fn auxiliary_model_version(
-    backend: smelt_provider::BackendKind,
+    backend: smelt_llm::BackendKind,
     model: &config::ResolvedModel,
 ) -> Option<(&str, Vec<u32>)> {
-    use smelt_provider::{AgentKind, BackendKind, ClaudeModelFamily, ProviderKind};
+    use smelt_llm::{AgentKind, BackendKind, ClaudeModelFamily, ProviderKind};
     match backend {
         BackendKind::Http(ProviderKind::Codex) => {
             Some((&model.model_name, codex_luna_version(&model.model_name)?))
@@ -222,7 +220,7 @@ fn auxiliary_model_version(
             if name == "haiku" {
                 return Some((name, Vec::new()));
             }
-            let version = smelt_provider::parse_claude_model_version(name)?;
+            let version = smelt_llm::parse_claude_model_version(name)?;
             (version.family == Some(ClaudeModelFamily::Haiku)).then(|| {
                 (
                     name,
@@ -521,7 +519,7 @@ fn direct_model(startup: &StartupOverrides, model_name: &str) -> Result<ActiveMo
         }
     };
     let provider_type = startup.provider_type.clone().unwrap_or_else(|| {
-        smelt_provider::ProviderKind::detect_from_url(&api_base)
+        smelt_llm::ProviderKind::detect_from_url(&api_base)
             .as_config_str()
             .to_string()
     });
@@ -557,14 +555,14 @@ pub fn managed_model_selection_is_pending(
     let managed_provider = providers.iter().any(|provider| {
         provider.name.as_deref() == Some(provider_name)
             && matches!(
-                smelt_provider::BackendKind::from_config_and_url(
+                smelt_llm::BackendKind::from_config_and_url(
                     provider.provider_type.as_deref().unwrap_or_default(),
                     provider.api_base.as_deref().unwrap_or_default(),
                 ),
-                smelt_provider::BackendKind::Http(
-                    smelt_provider::ProviderKind::Codex
-                        | smelt_provider::ProviderKind::Copilot
-                        | smelt_provider::ProviderKind::KimiCode
+                smelt_llm::BackendKind::Http(
+                    smelt_llm::ProviderKind::Codex
+                        | smelt_llm::ProviderKind::Copilot
+                        | smelt_llm::ProviderKind::KimiCode
                 )
             )
     });
@@ -1864,7 +1862,7 @@ mod tests {
                 },
                 config::ProviderConfig {
                     name: Some("second-kimi".into()),
-                    api_base: Some(smelt_provider::kimi_code::API_BASE.into()),
+                    api_base: Some(smelt_llm::kimi_code::API_BASE.into()),
                     ..Default::default()
                 },
             ],

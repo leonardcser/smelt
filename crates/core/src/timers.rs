@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engine::clock::Clock;
 use mlua::Lua;
+use protocol::clock::Clock;
 
 use crate::lua::LuaHandle;
 
@@ -143,8 +143,8 @@ impl Timers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::clock::{MonoClock, VirtualClock};
     use mlua::Lua;
+    use protocol::clock::{MonoClock, VirtualClock};
     use std::time::SystemTime;
 
     fn handle(lua: &Lua, src: &str) -> LuaHandle {

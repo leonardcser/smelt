@@ -2076,8 +2076,7 @@ impl LuaRuntime {
         let checked = tool_name
             .split_once('/')
             .filter(|(provider, _)| {
-                self.shared.agent_of_provider(provider)
-                    == Some(smelt_provider::AgentKind::ClaudeCode)
+                self.shared.agent_of_provider(provider) == Some(smelt_llm::AgentKind::ClaudeCode)
             })
             .and_then(|(_, native)| engine::claude_code_checked_as(native, args));
         if let Some((tool, args)) = checked {
@@ -2457,7 +2456,7 @@ impl LuaRuntime {
 
     /// Current wall-clock time for one top-level transcript render pass.
     pub fn transcript_now_ms(&self) -> u64 {
-        engine::clock::unix_time_ms(self.shared.clock().as_ref())
+        protocol::clock::unix_time_ms(self.shared.clock().as_ref())
     }
 
     fn args_to_lua_table(

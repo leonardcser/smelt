@@ -1,23 +1,19 @@
-use crate::log;
+use protocol::log;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::kimi_code::{self as kimi_protocol, KimiHeaders, KimiRequestError};
+use crate::kimi_code::{KimiCodeModelInfo, KimiCodeTokens};
+use crate::usage::ManagedUsageReport;
 use rand::RngExt;
-use smelt_provider::kimi_code::{self as kimi_protocol, KimiHeaders, KimiRequestError};
-use smelt_provider::kimi_code::{KimiCodeModelInfo, KimiCodeTokens};
-use smelt_provider::usage::ManagedUsageReport;
 
-use smelt_provider::unix_now;
+use crate::unix_now;
 
-use super::{auth_storage::CredStore, LoginCallbacks};
+use super::{storage::CredStore, LoginProgress};
 
-const API_BASE: &str = smelt_provider::kimi_code::API_BASE;
-const OAUTH_HOST: &str = smelt_provider::kimi_code::OAUTH_HOST;
+const API_BASE: &str = crate::kimi_code::API_BASE;
+const OAUTH_HOST: &str = crate::kimi_code::OAUTH_HOST;
 pub(crate) const TOKENS_ENV: &str = "SMELT_KIMI_CODE_TOKENS";
-
-pub fn is_api_base(api_base: &str) -> bool {
-    smelt_provider::is_kimi_code_api_base(api_base)
-}
 
 fn cred_store() -> &'static CredStore {
     static STORE: OnceLock<CredStore> = OnceLock::new();
@@ -74,17 +70,13 @@ fn delete_tokens() {
     cred_store().delete();
 }
 
-pub fn is_logged_in() -> bool {
-    load_tokens().is_some()
-}
-
 pub fn logout() {
     delete_tokens();
 }
 
 pub fn api_base() -> String {
     let base = std::env::var("KIMI_CODE_BASE_URL").unwrap_or_else(|_| API_BASE.to_string());
-    smelt_provider::normalize_api_base(&base)
+    crate::normalize_api_base(&base)
 }
 
 fn device_id_path() -> PathBuf {
@@ -156,7 +148,7 @@ fn oauth_host() -> String {
     let host = std::env::var("KIMI_CODE_OAUTH_HOST")
         .or_else(|_| std::env::var("KIMI_OAUTH_HOST"))
         .unwrap_or_else(|_| OAUTH_HOST.to_string());
-    smelt_provider::normalize_api_base(&host)
+    crate::normalize_api_base(&host)
 }
 
 pub(crate) fn protocol_headers() -> KimiHeaders {
@@ -185,20 +177,20 @@ fn protocol_env() -> kimi_protocol::KimiAuthEnv {
 
 pub(crate) async fn login(
     client: &reqwest::Client,
-    callbacks: &LoginCallbacks<'_>,
+    progress: &LoginProgress<'_>,
 ) -> Result<KimiCodeTokens, String> {
-    login_with_env(client, callbacks, &EngineKimiEnv::production()).await
+    login_with_env(client, progress, &EngineKimiEnv::production()).await
 }
 
 async fn login_with_env(
     client: &reqwest::Client,
-    callbacks: &LoginCallbacks<'_>,
+    progress: &LoginProgress<'_>,
     env: &EngineKimiEnv,
 ) -> Result<KimiCodeTokens, String> {
-    let progress = kimi_protocol::KimiLoginProgress {
-        on_prompt: callbacks.on_prompt,
+    let wire_progress = kimi_protocol::KimiLoginProgress {
+        on_prompt: progress.on_prompt,
     };
-    let outcome = kimi_protocol::login(client, &progress, &env.protocol).await?;
+    let outcome = kimi_protocol::login(client, &wire_progress, &env.protocol).await?;
     save_tokens_to(&outcome.tokens, &env.token_store)?;
     if !outcome.models.is_empty() {
         let account_fingerprint = crate::auth::model_cache_fingerprint(
@@ -294,18 +286,11 @@ pub(crate) fn load_cached_model_info_for(account_fingerprint: &str) -> Vec<KimiC
 }
 
 fn load_cached_model_info_from(path: &Path, account_fingerprint: &str) -> Vec<KimiCodeModelInfo> {
-    super::load_managed_model_cache(
+    super::model_cache::load_managed_model_cache(
         path,
         crate::auth::AuthProvider::KimiCode.provider_type(),
         account_fingerprint,
     )
-}
-
-pub fn load_cached_models() -> Vec<String> {
-    load_cached_model_info()
-        .into_iter()
-        .map(|model| model.id)
-        .collect()
 }
 
 fn save_models_cache_to(
@@ -313,7 +298,7 @@ fn save_models_cache_to(
     account_fingerprint: String,
     models: &[KimiCodeModelInfo],
 ) -> Result<(), String> {
-    super::save_managed_model_cache(
+    super::model_cache::save_managed_model_cache(
         cache_path,
         crate::auth::AuthProvider::KimiCode.provider_type(),
         account_fingerprint,
@@ -337,18 +322,20 @@ pub(crate) fn save_models_cache_for(
 
 pub(crate) async fn fetch_models_fresh(
     client: &reqwest::Client,
-) -> Result<Vec<KimiCodeModelInfo>, super::ManagedModelRefreshError> {
+) -> Result<Vec<KimiCodeModelInfo>, super::model_cache::ManagedModelRefreshError> {
     fetch_models_fresh_with_env(client, &EngineKimiEnv::production()).await
 }
 
 async fn fetch_models_fresh_with_env(
     client: &reqwest::Client,
     env: &EngineKimiEnv,
-) -> Result<Vec<KimiCodeModelInfo>, super::ManagedModelRefreshError> {
+) -> Result<Vec<KimiCodeModelInfo>, super::model_cache::ManagedModelRefreshError> {
     let Some(tokens) = load_tokens_from(&env.token_store) else {
-        return Err(super::ManagedModelRefreshError::unauthenticated(
-            "not logged in to Kimi Code",
-        ));
+        return Err(
+            super::model_cache::ManagedModelRefreshError::unauthenticated(
+                "not logged in to Kimi Code",
+            ),
+        );
     };
     let token = if tokens.expires_at > (env.protocol.now)().saturating_add(60) {
         tokens.access_token
@@ -360,7 +347,7 @@ async fn fetch_models_fresh_with_env(
         fresh.account_scope = Some(account_scope(&tokens));
         let token = fresh.access_token.clone();
         save_tokens_to(&fresh, &env.token_store)
-            .map_err(super::ManagedModelRefreshError::terminal)?;
+            .map_err(super::model_cache::ManagedModelRefreshError::terminal)?;
         token
     };
     kimi_protocol::fetch_models_with_token(client, &env.protocol, &token)
@@ -368,12 +355,16 @@ async fn fetch_models_fresh_with_env(
         .map_err(managed_refresh_error)
 }
 
-fn managed_refresh_error(error: KimiRequestError) -> super::ManagedModelRefreshError {
+fn managed_refresh_error(error: KimiRequestError) -> super::model_cache::ManagedModelRefreshError {
     match error {
-        KimiRequestError::Retryable(message) => super::ManagedModelRefreshError::retryable(message),
-        KimiRequestError::Terminal(message) => super::ManagedModelRefreshError::terminal(message),
+        KimiRequestError::Retryable(message) => {
+            super::model_cache::ManagedModelRefreshError::retryable(message)
+        }
+        KimiRequestError::Terminal(message) => {
+            super::model_cache::ManagedModelRefreshError::terminal(message)
+        }
         KimiRequestError::Unauthenticated(message) => {
-            super::ManagedModelRefreshError::unauthenticated(format!(
+            super::model_cache::ManagedModelRefreshError::unauthenticated(format!(
                 "{message}; run `smelt auth` to sign in again"
             ))
         }
@@ -383,7 +374,7 @@ fn managed_refresh_error(error: KimiRequestError) -> super::ManagedModelRefreshE
 pub async fn fetch_model_info(client: &reqwest::Client) -> Result<Vec<KimiCodeModelInfo>, String> {
     let models = fetch_models_fresh(client)
         .await
-        .map_err(super::ManagedModelRefreshError::into_message)?;
+        .map_err(super::model_cache::ManagedModelRefreshError::into_message)?;
     if let Err(error) = save_models_cache(&models) {
         log::entry(
             log::Level::Warn,
@@ -392,13 +383,6 @@ pub async fn fetch_model_info(client: &reqwest::Client) -> Result<Vec<KimiCodeMo
         );
     }
     Ok(models)
-}
-
-pub async fn fetch_models(client: &reqwest::Client) -> Vec<String> {
-    match fetch_model_info(client).await {
-        Ok(models) => models.into_iter().map(|model| model.id).collect(),
-        Err(_) => Vec::new(),
-    }
 }
 
 pub(crate) fn cached_context_window(model: &str) -> Option<u32> {
@@ -411,7 +395,7 @@ pub(crate) fn cached_context_window(model: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::test_http::{spawn_http_response, spawn_json_response};
+    use smelt_test_support::http::{spawn_http_response, spawn_json_response};
 
     fn fixed_now() -> u64 {
         1_000
@@ -459,7 +443,7 @@ mod tests {
         };
         save_tokens_to(&tokens, &env.token_store).unwrap();
 
-        let token = access_token_with_env(&smelt_provider::http_client(), &env)
+        let token = access_token_with_env(&crate::http_client(), &env)
             .await
             .unwrap();
 
@@ -488,7 +472,7 @@ mod tests {
         };
         save_tokens_to(&tokens, &env.token_store).unwrap();
 
-        let token = access_token_with_env(&smelt_provider::http_client(), &env)
+        let token = access_token_with_env(&crate::http_client(), &env)
             .await
             .unwrap();
 
@@ -535,13 +519,13 @@ mod tests {
         };
         save_tokens_to(&tokens, &env.token_store).unwrap();
 
-        let error = fetch_models_fresh_with_env(&smelt_provider::http_client(), &env)
+        let error = fetch_models_fresh_with_env(&crate::http_client(), &env)
             .await
             .unwrap_err();
 
         assert!(matches!(
             error,
-            super::super::ManagedModelRefreshError::Unauthenticated(message)
+            super::super::model_cache::ManagedModelRefreshError::Unauthenticated(message)
                 if message.contains("run `smelt auth`")
         ));
         let request = task.await.unwrap();

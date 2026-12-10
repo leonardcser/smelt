@@ -3156,10 +3156,10 @@ dependencies = [
  "sha2",
  "smelt-core",
  "smelt-engine",
+ "smelt-llm",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-test-support",
  "smelt-transcript",
@@ -3219,11 +3219,11 @@ dependencies = [
  "shlex",
  "smelt-buffer",
  "smelt-engine",
+ "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-sandbox",
  "smelt-store",
  "smelt-test-support",
@@ -3255,18 +3255,15 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "image",
  "libc",
- "rand",
  "reqwest",
  "serde",
  "serde_json",
  "serial_test",
- "sha2",
+ "smelt-llm",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-test-support",
  "smelt-text",
@@ -3274,6 +3271,37 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "smelt-llm"
+version = "0.0.0-dev"
+dependencies = [
+ "atomic-write-file",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "image",
+ "rand",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smelt-paths",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-test-support",
+ "smelt-text",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "webpki-root-certs",
+ "zstd",
 ]
 
 [[package]]
@@ -3318,34 +3346,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "smelt-text",
-]
-
-[[package]]
-name = "smelt-provider"
-version = "0.0.0-dev"
-dependencies = [
- "atomic-write-file",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "futures-util",
- "rand",
- "reqwest",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "smelt-perf",
- "smelt-protocol",
- "smelt-text",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "url",
- "webpki-root-certs",
- "zstd",
 ]
 
 [[package]]
@@ -3399,6 +3399,7 @@ name = "smelt-test-support"
 version = "0.0.0-dev"
 dependencies = [
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -3457,11 +3458,11 @@ dependencies = [
  "smelt-core",
  "smelt-edit",
  "smelt-engine",
+ "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-term",
  "smelt-test-support",
@@ -3492,7 +3493,7 @@ dependencies = [
  "smelt-buffer",
  "smelt-core",
  "smelt-edit",
- "smelt-engine",
+ "smelt-llm",
  "smelt-mermaid",
  "smelt-perf",
  "smelt-protocol",
@@ -4617,9 +4618,9 @@ dependencies = [
  "serde",
  "serde_json",
  "smelt-core",
+ "smelt-llm",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-tui",
  "tempfile",

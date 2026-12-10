@@ -23,7 +23,7 @@ const ROWS: u16 = 12;
 /// The preview picture of an attachment, from the picture cache or built now.
 fn preview_picture(attachment: &Attachment) -> Option<Arc<Picture>> {
     picture::fitted(attachment.content_key(), COLS, ROWS, Align::Bottom, || {
-        engine::image::decode_data_url(attachment.data_url())
+        smelt_llm::image::decode_data_url(attachment.data_url())
     })
 }
 
@@ -139,7 +139,7 @@ mod tests {
         image::RgbaImage::from_pixel(64, 32, image::Rgba([0, 128, 255, 255]))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let data_url = engine::image::data_url_from_bytes(&png, "image/png");
+        let data_url = smelt_llm::image::data_url_from_bytes(&png, "image/png");
         let attachment = Attachment::image("blue.png".into(), data_url.clone());
         prewarm(attachment).join().unwrap();
         // Same content, so the same cache key: a hit never decodes this one.

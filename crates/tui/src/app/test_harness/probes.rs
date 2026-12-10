@@ -93,7 +93,7 @@ impl TestApp {
             overrides: smelt_core::custom_commands::CommandOverrides::default(),
         };
         self.ensure_writer_ready();
-        let sent_at_ms = engine::clock::unix_time_ms(self.tui.core.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
         let turn = self.tui.begin_custom_command_turn(cmd, sent_at_ms);
         self.tui.conversation.set_active(turn);
         self.wait_for_turn_dispatch();

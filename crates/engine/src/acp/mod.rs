@@ -42,7 +42,7 @@ use protocol::{
 };
 use rpc::Rpc;
 use serde_json::{json, Value};
-use smelt_provider::AgentKind;
+use smelt_llm::AgentKind;
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -142,7 +142,7 @@ impl Runtime<'_> {
     }
 
     fn now_ms(&self) -> u64 {
-        crate::clock::unix_time_ms(self.session.config.clock.as_ref())
+        protocol::clock::unix_time_ms(self.session.config.clock.as_ref())
     }
 
     fn working(&self) -> bool {
@@ -695,8 +695,7 @@ impl Runtime<'_> {
                 self.send_change(change).await?;
             }
             UiCommand::SetTurnModel { target, .. } => {
-                if smelt_provider::BackendKind::agent_of(&target.provider_type)
-                    != Some(AgentKind::Acp)
+                if smelt_llm::BackendKind::agent_of(&target.provider_type) != Some(AgentKind::Acp)
                     || target.provider != self.payload.model_target.provider
                 {
                     return Err("Changing agents requires a new turn. Cancel this turn before switching models.".into());
@@ -920,7 +919,7 @@ fn user_content(content: &Content) -> Result<Vec<Value>, Failure> {
             .map(|part| match part {
                 protocol::ContentPart::Text { text } => Ok(json!({"type":"text", "text":text})),
                 protocol::ContentPart::ImageUrl { url, .. } => {
-                    let (mime, data) = crate::image::split_data_url(url)
+                    let (mime, data) = smelt_llm::image::split_data_url(url)
                         .ok_or("ACP agents take image attachments as base64 data URLs")?;
                     Ok(json!({"type":"image", "mimeType":mime, "data":data}))
                 }

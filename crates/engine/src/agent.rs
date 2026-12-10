@@ -1,7 +1,6 @@
-use crate::log;
-use crate::provider::EngineProvider;
 use crate::tools::{ToolContext, ToolDispatcher, ToolResult};
 use crate::EngineConfig;
+use protocol::log;
 use protocol::Decision;
 #[cfg(test)]
 use protocol::ModelConfig;
@@ -11,7 +10,8 @@ use protocol::{
     ToolInvocation, ToolOutcome, TurnMeta, UiCommand,
 };
 use serde_json::Value;
-use smelt_provider::{
+use smelt_llm::Provider;
+use smelt_llm::{
     quota_exceeded_message, sort_tools_for_cache_stability, CancellationToken, ChatOptions,
     ChatRequestOptions, ChatResponse, CompletedReasoningPart, FunctionSchema, ProviderError,
     ProviderStreamEvent, ReasoningStreamEvent, RequestAttemptInfo, ResponseFormat,
@@ -39,7 +39,7 @@ fn dispatch_request_audit(
     session_id: &str,
     ctx: crate::request_log::RequestContext,
     info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_provider::ResolvedPricing,
+    pricing: &smelt_llm::ResolvedPricing,
     mode: protocol::RequestAuditMode,
 ) {
     let Some((entry, payload_mode)) = crate::request_log::entry(ctx, info, pricing, mode) else {
@@ -139,12 +139,12 @@ pub(crate) async fn engine_task(
 ) {
     // Some openai-compatible endpoints gate on User-Agent (e.g. api.kimi.com).
     // Per-request header() calls (Copilot, Codex) still override this.
-    let client = smelt_provider::http_client_builder()
+    let client = smelt_llm::http_client_builder()
         .user_agent(concat!("smelt/", env!("CARGO_PKG_VERSION")))
         .build()
-        .unwrap_or_else(|_| smelt_provider::http_client());
+        .unwrap_or_else(|_| smelt_llm::http_client());
     if config.transport.is_none() {
-        smelt_provider::catalog::init(Some(smelt_paths::cache_dir().join("web")), client.clone());
+        smelt_llm::catalog::init(Some(smelt_paths::cache_dir().join("web")), client.clone());
     }
 
     let _ = event_tx.send(EngineEvent::Ready);
@@ -463,7 +463,7 @@ fn spawn_engine_ask(
     host_tx: &crate::HostCallSender,
     cancel: CancellationToken,
 ) {
-    if let Some(agent) = smelt_provider::BackendKind::agent_of(&task.target.provider_type) {
+    if let Some(agent) = smelt_llm::BackendKind::agent_of(&task.target.provider_type) {
         crate::native::spawn_ask(agent, config, task, event_tx, cancel);
         return;
     }
@@ -553,7 +553,7 @@ fn spawn_engine_ask(
                         send_usage(&usage_tx, &log_target, usage.as_ref().clone(), None, true);
                     }
                 }
-                let resolved = smelt_provider::resolve_pricing(
+                let resolved = smelt_llm::resolve_pricing(
                     info.model,
                     &log_target.provider_type,
                     &log_target.api_base,
@@ -737,13 +737,12 @@ fn build_provider(
     target: &ModelTarget,
     client: &reqwest::Client,
     config: &EngineConfig,
-) -> EngineProvider {
-    EngineProvider::new(
+) -> Provider {
+    Provider::new(
         target.api_base.clone(),
         target.api_key.clone(),
         &target.provider_type,
         client.clone(),
-        std::sync::Arc::clone(&config.clock),
     )
     .with_transport(config.transport.clone())
     .with_model_config(target.config.clone())
@@ -815,8 +814,8 @@ fn pair_invocations_in_order(
                 // path (concurrent, sequential, inline-classify) writes
                 // an outcome before pair_invocations_in_order runs. If it
                 // fires, our reasoning was wrong - log so we can find out.
-                crate::log::entry(
-                    crate::log::Level::Warn,
+                protocol::log::entry(
+                    protocol::log::Level::Warn,
                     "agent_invocation_missing",
                     &serde_json::json!({
                         "call_id": tc.id,
@@ -878,8 +877,8 @@ fn warn_if_replacement_has_orphans(replacement: &[Message], site: &str) {
         i += 1;
     }
     if !orphans.is_empty() {
-        crate::log::entry(
-            crate::log::Level::Warn,
+        protocol::log::entry(
+            protocol::log::Level::Warn,
             "host_hook_orphan_tool_calls",
             &serde_json::json!({
                 "site": site,
@@ -977,7 +976,7 @@ impl ToolReplayGuard {
 }
 
 struct Turn<'a> {
-    provider: EngineProvider,
+    provider: Provider,
     dispatcher: &'a dyn ToolDispatcher,
     cmd_rx: &'a mut mpsc::UnboundedReceiver<UiCommand>,
     event_tx: &'a crate::EngineEventSender,
@@ -1182,7 +1181,7 @@ impl<'a> Turn<'a> {
         image_placement: Option<protocol::history::ImagePlacement>,
     ) {
         let sent_at_ms =
-            sent_at_ms.unwrap_or_else(|| crate::clock::unix_time_ms(self.config.clock.as_ref()));
+            sent_at_ms.unwrap_or_else(|| protocol::clock::unix_time_ms(self.config.clock.as_ref()));
         let mut item =
             protocol::history_item_from_user_content(content).with_sent_at_ms(sent_at_ms);
         if let HistoryItem::User {
@@ -1552,7 +1551,7 @@ impl<'a> Turn<'a> {
                 }
                 let sent_at_ms = input
                     .sent_at_ms()
-                    .unwrap_or_else(|| crate::clock::unix_time_ms(self.config.clock.as_ref()));
+                    .unwrap_or_else(|| protocol::clock::unix_time_ms(self.config.clock.as_ref()));
                 let input = input.with_sent_at_ms(sent_at_ms);
                 let first_index = self.public_history_len();
                 self.push_current_turn_input(input);
@@ -2114,7 +2113,7 @@ impl<'a> Turn<'a> {
                 tc,
                 args,
                 start: self.config.clock.instant_now(),
-                called_at_ms: crate::clock::unix_time_ms(self.config.clock.as_ref()),
+                called_at_ms: protocol::clock::unix_time_ms(self.config.clock.as_ref()),
             });
             let call = &plan.calls[call_index];
 
@@ -2587,7 +2586,7 @@ impl<'a> Turn<'a> {
                 |delta: ProviderStreamEvent<'_>| provider_stream.apply(delta, self.event_tx);
             // Resolve pricing once so the request-log sidecar can record an
             // estimated cost alongside usage on success.
-            let pricing = smelt_provider::resolve_pricing(
+            let pricing = smelt_llm::resolve_pricing(
                 &self.model_target.model,
                 &self.model_target.provider_type,
                 &self.model_target.api_base,
@@ -3082,7 +3081,7 @@ fn send_usage(
     tokens_per_sec: Option<f64>,
     background: bool,
 ) {
-    let resolved = smelt_provider::resolve_pricing(
+    let resolved = smelt_llm::resolve_pricing(
         &target.model,
         &target.provider_type,
         &target.api_base,
@@ -3224,7 +3223,7 @@ mod tests {
         let (tx, mut rx) = test_event_channel();
         let provider_stream = ProviderStreamState::default();
 
-        smelt_provider::parse_openai_stream_events(&stream_events, &mut |event| {
+        smelt_llm::parse_openai_stream_events(&stream_events, &mut |event| {
             provider_stream.apply(event, &tx);
         })
         .expect("valid Codex response stream");
@@ -3496,16 +3495,16 @@ mod tests {
 
     #[test]
     fn virtual_clock_captures_one_wall_timestamp_per_invocation() {
-        let clock = crate::clock::VirtualClock::new(
+        let clock = protocol::clock::VirtualClock::new(
             std::time::Instant::now(),
             std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123),
         );
 
-        let captured = crate::clock::unix_time_ms(&clock);
+        let captured = protocol::clock::unix_time_ms(&clock);
         clock.advance(std::time::Duration::from_secs(5));
 
         assert_eq!(captured, 1_700_000_000_123);
-        assert_eq!(crate::clock::unix_time_ms(&clock), 1_700_000_005_123);
+        assert_eq!(protocol::clock::unix_time_ms(&clock), 1_700_000_005_123);
     }
 
     #[test]
@@ -3587,7 +3586,7 @@ mod tests {
         }
     }
 
-    fn test_engine_config(clock: std::sync::Arc<dyn crate::clock::Clock>) -> EngineConfig {
+    fn test_engine_config(clock: std::sync::Arc<dyn protocol::clock::Clock>) -> EngineConfig {
         EngineConfig {
             system_prompt_override: Some("sys".into()),
             ..EngineConfig::new(std::path::PathBuf::from("/tmp"), clock)
@@ -3596,20 +3595,12 @@ mod tests {
 
     #[test]
     fn current_turn_input_classifies_notes_and_preserves_commands() {
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         let dispatcher = crate::tools::EmptyDispatcher::new();
         let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, host_tx, _output_rx) = crate::output_channel(crate::HostCallbacks::Enabled);
-        let clock: std::sync::Arc<dyn crate::clock::Clock> =
-            std::sync::Arc::new(crate::clock::RealClock);
-        let mut config = test_engine_config(clock.clone());
-        let provider = EngineProvider::new(
-            "https://x".into(),
-            "k".into(),
-            "openai",
-            client.clone(),
-            clock,
-        );
+        let mut config = test_engine_config(std::sync::Arc::new(protocol::clock::RealClock));
+        let provider = Provider::new("https://x".into(), "k".into(), "openai", client.clone());
         let mut turn = Turn {
             provider,
             dispatcher: &dispatcher,
@@ -3814,20 +3805,12 @@ mod tests {
 
     #[tokio::test]
     async fn sequential_tool_wait_replays_ordered_context_updates_before_result() {
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         let dispatcher = crate::tools::EmptyDispatcher::new();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, host_tx, _output_rx) = crate::output_channel(crate::HostCallbacks::Enabled);
-        let clock: std::sync::Arc<dyn crate::clock::Clock> =
-            std::sync::Arc::new(crate::clock::RealClock);
-        let mut config = test_engine_config(clock.clone());
-        let provider = EngineProvider::new(
-            "https://x".into(),
-            "k".into(),
-            "openai",
-            client.clone(),
-            clock,
-        );
+        let mut config = test_engine_config(std::sync::Arc::new(protocol::clock::RealClock));
+        let provider = Provider::new("https://x".into(), "k".into(), "openai", client.clone());
         let target_tool = protocol::ToolDef {
             name: "target_tool".into(),
             description: "target".into(),
@@ -3950,7 +3933,7 @@ mod tests {
             ),
             "",
         );
-        let mut config = test_engine_config(std::sync::Arc::new(crate::clock::RealClock));
+        let mut config = test_engine_config(std::sync::Arc::new(protocol::clock::RealClock));
         config.host_callbacks = crate::HostCallbacks::Disabled;
         let mut handle = crate::start(config, Box::new(crate::tools::EmptyDispatcher::new()));
 
@@ -4037,9 +4020,9 @@ mod tests {
         };
         let config = EngineConfig::new(
             std::path::PathBuf::from("/tmp"),
-            std::sync::Arc::new(crate::clock::RealClock),
+            std::sync::Arc::new(protocol::clock::RealClock),
         );
-        let provider = build_provider(&target, &smelt_provider::http_client(), &config);
+        let provider = build_provider(&target, &smelt_llm::http_client(), &config);
 
         assert_eq!(provider.api_base(), "https://target.example/v1");
         assert_eq!(provider.api_key(), "target-key");

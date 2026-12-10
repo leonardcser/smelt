@@ -1015,7 +1015,7 @@ impl TuiApp {
             .session_control
             .begin_turn(&self.conversation.session().id, turn_id);
 
-        let native_prompt = smelt_provider::BackendKind::is_agent(&turn.model_target.provider_type)
+        let native_prompt = smelt_llm::BackendKind::is_agent(&turn.model_target.provider_type)
             .then(|| self.native_system_prompt());
         let payload = protocol::StartTurnPayload {
             turn_id,
@@ -1483,7 +1483,7 @@ impl TuiApp {
             return false;
         }
         let scope = self.conversation.turn_command().clone();
-        let sent_at_ms = engine::clock::unix_time_ms(self.core.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
         let turn = self.begin_command_request_turn(
             String::new(),
             String::new(),
@@ -1749,7 +1749,7 @@ impl TuiApp {
             completion.exit_code,
             completion.termination,
         )
-        .ended_at(engine::clock::unix_time_ms(self.core.clock.as_ref()));
+        .ended_at(protocol::clock::unix_time_ms(self.core.clock.as_ref()));
         let note = protocol::HistoryNote::delivery(event, completion.output);
         if self.agent_is_running() || self.conversation.turn_pause().is_some() {
             self.queue_history_append(crate::app::PendingHistoryAppend::delivered(note));
@@ -1842,8 +1842,8 @@ impl TuiApp {
                     self.conversation.remove_pending_tool(invocation_id);
                     false
                 } else {
-                    engine::log::entry(
-                        engine::log::Level::Info,
+                    protocol::log::entry(
+                        protocol::log::Level::Info,
                         "agent_stop",
                         &serde_json::json!({
                             "reason": "confirm_denied",
@@ -3595,7 +3595,7 @@ mod tests {
                 Some(9),
                 protocol::JobTermination::Exited,
             )
-            .ended_at(engine::clock::unix_time_ms(app.tui.core.clock.as_ref())),
+            .ended_at(protocol::clock::unix_time_ms(app.tui.core.clock.as_ref())),
             "",
         ));
         let after = app
@@ -3674,7 +3674,7 @@ mod tests {
                 Some(1),
                 protocol::JobTermination::Exited,
             )
-            .ended_at(engine::clock::unix_time_ms(app.tui.core.clock.as_ref())),
+            .ended_at(protocol::clock::unix_time_ms(app.tui.core.clock.as_ref())),
             "",
         );
         assert_eq!(current_note, expected_note);

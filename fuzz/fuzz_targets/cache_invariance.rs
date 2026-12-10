@@ -6,8 +6,8 @@
 //! a `/mode` switch that re-rendered the system prompt with a flipped
 //! field order silently invalidates the cache and burns tokens.
 //!
-//! The provider module ships hand-written tests
-//! (`crates/engine/src/provider/anthropic.rs::cache_*`) that lock down
+//! The llm crate ships hand-written tests
+//! (`crates/llm/src/anthropic.rs::cache_*`) that lock down
 //! specific scenarios. This target fuzzes the *property* over random
 //! histories: actions that are *supposed* to be cache-stable must leave
 //! the prefix bytes byte-identical (ignoring the moving `cache_control`
@@ -27,7 +27,7 @@ use libfuzzer_sys::fuzz_target;
 use protocol::{mode_change_note, Content, Message, ModelConfig, ReasoningEffort};
 use serde_json::Value;
 use smelt_fuzz::cache_common::{mode_at, ArbTool, StableAction};
-use smelt_provider::{fuzz_build_anthropic_body, CacheConfig, ToolDefinition};
+use smelt_llm::{fuzz_build_anthropic_body, CacheConfig, ToolDefinition};
 
 #[derive(Debug, Arbitrary)]
 struct Input {

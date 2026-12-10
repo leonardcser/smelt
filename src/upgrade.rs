@@ -240,10 +240,10 @@ async fn execute(
             .await
             .map(Outcome::Following);
     }
-    let client = smelt_provider::http_client_builder()
+    let client = smelt_llm::http_client_builder()
         .user_agent(concat!("smelt-upgrade/", env!("CARGO_PKG_VERSION")))
         .build()
-        .unwrap_or_else(|_| smelt_provider::http_client());
+        .unwrap_or_else(|_| smelt_llm::http_client());
     let source = Source::default();
     let build = Build::current();
     if matches!(args.command, Some(UpgradeCommand::Check)) {
@@ -1300,7 +1300,7 @@ mod tests {
     async fn stable_check_follows_the_latest_release_redirect() {
         let server = MockServer::start().await;
         serve_latest_release(&server, "v0.6.3").await;
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
 
         let report = check(
             &client,
@@ -1349,7 +1349,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         let error = check(
             &client,
             &source(&server),
@@ -1397,7 +1397,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         let api = server.uri();
 
         let status = |sha: &'static str| {
@@ -1494,7 +1494,7 @@ mod tests {
             build: &Build,
             policy: InstallPolicy,
         ) -> Result<Report, String> {
-            let client = smelt_provider::http_client();
+            let client = smelt_llm::http_client();
             match upgrade_inner(
                 &client,
                 &source(server),

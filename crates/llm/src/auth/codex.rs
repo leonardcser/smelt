@@ -1,14 +1,14 @@
-use crate::log;
+use protocol::log;
 use std::sync::OnceLock;
 
-const ISSUER: &str = smelt_provider::codex::ISSUER;
-use smelt_provider::codex::{CodexModel, CodexTokens};
+const ISSUER: &str = crate::codex::ISSUER;
+use crate::codex::{CodexModel, CodexTokens};
 
 pub(crate) const CODEX_TOKENS_ENV: &str = "SMELT_CODEX_TOKENS";
 
-use smelt_provider::unix_now;
+use crate::unix_now;
 
-use super::{auth_storage::CredStore, LoginCallbacks};
+use super::{storage::CredStore, LoginProgress};
 
 fn cred_store() -> &'static CredStore {
     static STORE: OnceLock<CredStore> = OnceLock::new();
@@ -55,15 +55,14 @@ pub(crate) fn delete_tokens() {
 /// authorization URL, waits for the callback, exchanges the code for tokens, and saves them.
 pub(crate) async fn browser_login(
     client: &reqwest::Client,
-    callbacks: &LoginCallbacks<'_>,
+    progress: &LoginProgress<'_>,
 ) -> Result<CodexTokens, String> {
     let env = CodexAuthEnv::production();
-    let progress = smelt_provider::codex::CodexLoginProgress {
-        on_prompt: callbacks.on_prompt,
-        on_progress: callbacks.on_progress,
+    let wire_progress = crate::codex::CodexLoginProgress {
+        on_prompt: progress.on_prompt,
+        on_progress: progress.on_message,
     };
-    let tokens =
-        smelt_provider::codex::browser_login(client, &progress, &env.issuer, env.now).await?;
+    let tokens = crate::codex::browser_login(client, &wire_progress, &env.issuer, env.now).await?;
     save_tokens_to(&tokens, &env.token_store).map_err(|e| format!("failed to save tokens: {e}"))?;
     Ok(tokens)
 }
@@ -81,7 +80,7 @@ async fn refresh_tokens_with_env(
     env: &CodexAuthEnv,
 ) -> Result<CodexTokens, String> {
     let previous = load_tokens_from(&env.token_store);
-    let result = smelt_provider::codex::refresh_tokens(
+    let result = crate::codex::refresh_tokens(
         client,
         refresh_token,
         previous.as_ref(),
@@ -117,7 +116,7 @@ pub(crate) fn load_cached_models() -> Vec<CodexModel> {
 }
 
 pub(crate) fn load_cached_models_for(account_fingerprint: &str) -> Vec<CodexModel> {
-    super::load_managed_model_cache(
+    super::model_cache::load_managed_model_cache(
         &smelt_paths::model_cache_path("codex.json"),
         crate::auth::AuthProvider::Codex.provider_type(),
         account_fingerprint,
@@ -128,7 +127,7 @@ pub(crate) fn save_models_cache_for(
     account_fingerprint: String,
     models: &[CodexModel],
 ) -> Result<(), String> {
-    super::save_managed_model_cache(
+    super::model_cache::save_managed_model_cache(
         &smelt_paths::model_cache_path("codex.json"),
         crate::auth::AuthProvider::Codex.provider_type(),
         account_fingerprint,
@@ -140,21 +139,21 @@ pub(crate) async fn fetch_models_fresh(
     client: &reqwest::Client,
 ) -> Result<Vec<CodexModel>, String> {
     let (access_token, account_id) = ensure_access_token(client).await?;
-    smelt_provider::codex::fetch_models(client, &access_token, account_id.as_deref()).await
+    crate::codex::fetch_models(client, &access_token, account_id.as_deref()).await
 }
 
 /// Device-code flow for headless environments.
 pub(crate) async fn device_code_login(
     client: &reqwest::Client,
-    callbacks: &LoginCallbacks<'_>,
+    progress: &LoginProgress<'_>,
 ) -> Result<CodexTokens, String> {
     let env = CodexAuthEnv::production();
-    let progress = smelt_provider::codex::CodexLoginProgress {
-        on_prompt: callbacks.on_prompt,
-        on_progress: callbacks.on_progress,
+    let wire_progress = crate::codex::CodexLoginProgress {
+        on_prompt: progress.on_prompt,
+        on_progress: progress.on_message,
     };
     let tokens =
-        smelt_provider::codex::device_code_login(client, &progress, &env.issuer, env.now).await?;
+        crate::codex::device_code_login(client, &wire_progress, &env.issuer, env.now).await?;
     save_tokens_to(&tokens, &env.token_store).map_err(|e| format!("failed to save tokens: {e}"))?;
     Ok(tokens)
 }
@@ -187,11 +186,11 @@ async fn ensure_access_token(client: &reqwest::Client) -> Result<(String, Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::test_http::spawn_json_response;
-    use base64::Engine;
-    use smelt_provider::codex::{
+    use crate::codex::{
         extract_account_id, merge_token_response, parse_jwt_claims, parse_jwt_expiration,
     };
+    use base64::Engine;
+    use smelt_test_support::http::spawn_json_response;
 
     fn jwt_with(payload: &serde_json::Value) -> String {
         let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"{\"alg\":\"none\"}");
@@ -304,7 +303,7 @@ mod tests {
         let env = test_env(issuer, tmp.path().join("tokens.json"));
         save_tokens_to(&previous_tokens(), &env.token_store).unwrap();
 
-        let out = refresh_tokens_with_env(&smelt_provider::http_client(), "prev-refresh", &env)
+        let out = refresh_tokens_with_env(&crate::http_client(), "prev-refresh", &env)
             .await
             .unwrap();
 
@@ -325,27 +324,26 @@ mod tests {
 
     #[test]
     fn provider_classify_refresh_error_expired() {
-        let s =
-            smelt_provider::codex::classify_refresh_error(r#"{"error":"refresh_token_expired"}"#);
+        let s = crate::codex::classify_refresh_error(r#"{"error":"refresh_token_expired"}"#);
         assert!(s.contains("expired"));
         assert!(s.contains("smelt auth"));
     }
 
     #[test]
     fn provider_classify_refresh_error_reused() {
-        let s = smelt_provider::codex::classify_refresh_error("refresh_token_reused");
+        let s = crate::codex::classify_refresh_error("refresh_token_reused");
         assert!(s.contains("already used"));
     }
 
     #[test]
     fn provider_classify_refresh_error_invalidated() {
-        let s = smelt_provider::codex::classify_refresh_error("refresh_token_invalidated detail");
+        let s = crate::codex::classify_refresh_error("refresh_token_invalidated detail");
         assert!(s.contains("revoked"));
     }
 
     #[test]
     fn provider_classify_refresh_error_unknown_returns_raw_body_prefixed() {
-        let s = smelt_provider::codex::classify_refresh_error("server is on fire");
+        let s = crate::codex::classify_refresh_error("server is on fire");
         assert!(s.starts_with("token refresh error:"));
         assert!(s.contains("server is on fire"));
     }
@@ -384,7 +382,7 @@ mod tests {
     #[test]
     fn merge_token_response_reuses_previous_refresh_token_when_missing() {
         let access = jwt_with(&serde_json::json!({"exp": 1_700_000_000_u64}));
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: Some(access.clone()),
             refresh_token: None,
             id_token: None,
@@ -401,7 +399,7 @@ mod tests {
     fn merge_token_response_prefers_jwt_exp_over_expires_in() {
         let jwt_exp = 1_800_000_000_u64;
         let access = jwt_with(&serde_json::json!({"exp": jwt_exp}));
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: Some(access),
             refresh_token: Some("new-refresh".into()),
             id_token: None,
@@ -415,7 +413,7 @@ mod tests {
     #[test]
     fn merge_token_response_falls_back_to_expires_in_when_jwt_has_no_exp() {
         let access = jwt_with(&serde_json::json!({}));
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: Some(access),
             refresh_token: Some("r".into()),
             id_token: None,
@@ -427,7 +425,7 @@ mod tests {
 
     #[test]
     fn merge_token_response_errors_when_no_access_token_anywhere() {
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: None,
             refresh_token: Some("r".into()),
             id_token: None,
@@ -440,7 +438,7 @@ mod tests {
     #[test]
     fn merge_token_response_errors_when_no_refresh_token_anywhere() {
         let access = jwt_with(&serde_json::json!({"exp": 1_700_000_000_u64}));
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: Some(access),
             refresh_token: None,
             id_token: None,
@@ -459,7 +457,7 @@ mod tests {
 
     #[test]
     fn apply_headers_includes_bearer_and_optional_account_id() {
-        let client = smelt_provider::http_client();
+        let client = crate::http_client();
         let req = CodexTokens {
             access_token: "access-token".into(),
             refresh_token: "refresh-token".into(),
@@ -482,7 +480,7 @@ mod tests {
     fn merge_token_response_prefers_new_account_id_from_id_token() {
         let access = jwt_with(&serde_json::json!({"exp": 1_800_000_000_u64}));
         let id = jwt_with(&serde_json::json!({"chatgpt_account_id": "new-acct"}));
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: Some(access),
             refresh_token: Some("new-refresh".into()),
             id_token: Some(id),
@@ -496,7 +494,7 @@ mod tests {
 
     #[test]
     fn merge_token_response_reuses_previous_access_token_when_missing() {
-        let resp = smelt_provider::codex::TokenResponse {
+        let resp = crate::codex::TokenResponse {
             access_token: None,
             refresh_token: Some("new-refresh".into()),
             id_token: None,

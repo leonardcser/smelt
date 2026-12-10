@@ -824,8 +824,8 @@ impl TuiApp {
                     return EngineOutputDrainOutcome::Drained;
                 }
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                    engine::log::entry(
-                        engine::log::Level::Warn,
+                    protocol::log::entry(
+                        protocol::log::Level::Warn,
                         "engine_stop",
                         &serde_json::json!({
                             "reason": "channel_disconnected",

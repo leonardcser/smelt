@@ -5,9 +5,7 @@
 //! Claude Code's control protocol reports usage but not reset credits.
 
 use serde_json::{json, Value};
-use smelt_provider::usage::{
-    parse_iso_time_ms, UsageResetCredit, UsageResetCredits, UsageResetOption,
-};
+use smelt_llm::usage::{parse_iso_time_ms, UsageResetCredit, UsageResetCredits, UsageResetOption};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -80,7 +78,7 @@ pub fn usage_scope() -> Option<String> {
         }
     }
     let scope = account().map(|(organization, user)| {
-        crate::auth::account_fingerprint(
+        smelt_llm::auth::account_fingerprint(
             "claude-code",
             "account",
             &format!("{organization}\0{user}"),
@@ -530,8 +528,8 @@ mod tests {
     #[tokio::test]
     async fn claims_send_the_grant_and_idempotency_key() {
         let (host, request) =
-            crate::provider::test_http::spawn_json_response(r#"{"result":"reset"}"#).await;
-        let client = smelt_provider::http_client();
+            smelt_test_support::http::spawn_json_response(r#"{"result":"reset"}"#).await;
+        let client = smelt_llm::http_client();
         let message = claim(&client, &host, &login(), "2.1.0", "grant-1", "smelt-1")
             .await
             .unwrap();
@@ -549,8 +547,8 @@ mod tests {
     #[tokio::test]
     async fn usage_is_read_with_claude_code_login() {
         let (host, request) =
-            crate::provider::test_http::spawn_json_response(r#"{"five_hour":{}}"#).await;
-        let client = smelt_provider::http_client();
+            smelt_test_support::http::spawn_json_response(r#"{"five_hour":{}}"#).await;
+        let client = smelt_llm::http_client();
         let report = usage(&client, &host, &login(), "2.1.0").await.unwrap();
         assert!(report["five_hour"].is_object());
         let request = request.await.unwrap();
@@ -559,14 +557,14 @@ mod tests {
         assert!(request.contains("claude-cli/2.1.0"));
 
         let (host, _) =
-            crate::provider::test_http::spawn_http_response("429 Too Many Requests", "{}").await;
+            smelt_test_support::http::spawn_http_response("429 Too Many Requests", "{}").await;
         let error = usage(&client, &host, &login(), "2.1.0").await.unwrap_err();
         assert!(error.contains("rate limited"), "{error}");
     }
 
     #[tokio::test]
     async fn malformed_ids_are_never_sent() {
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         let host = "http://127.0.0.1:9";
         for (grant, request) in [("Grant", "id"), ("grant", "bad id"), ("", "id")] {
             assert!(claim(&client, host, &login(), "2.1.0", grant, request)
@@ -578,12 +576,12 @@ mod tests {
 
     #[tokio::test]
     async fn refused_claims_say_why() {
-        let client = smelt_provider::http_client();
+        let client = smelt_llm::http_client();
         for (status, expected) in [
             ("429 Too Many Requests", "rate limiting"),
             ("401 Unauthorized", "Sign in"),
         ] {
-            let (host, _) = crate::provider::test_http::spawn_http_response(status, "{}").await;
+            let (host, _) = smelt_test_support::http::spawn_http_response(status, "{}").await;
             let error = claim(&client, &host, &login(), "2.1.0", "grant", "id")
                 .await
                 .unwrap_err();

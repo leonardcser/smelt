@@ -205,7 +205,7 @@ impl Core {
     }
 
     fn native_elapsed_ms(&self, process: &NativeProcess) -> u64 {
-        engine::clock::unix_time_ms(self.clock.as_ref()).saturating_sub(process.started_at_ms)
+        protocol::clock::unix_time_ms(self.clock.as_ref()).saturating_sub(process.started_at_ms)
     }
 
     fn send_native(&self, command: impl FnOnce(String) -> UiCommand) -> bool {

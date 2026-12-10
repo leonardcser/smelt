@@ -94,7 +94,7 @@ async fn run_responses(
 
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),

@@ -9,7 +9,7 @@ use crate::{agent, EngineConfig, EngineEventSender};
 use agent_client_protocol_schema::v1 as acp;
 use protocol::{Content, EngineEvent};
 use serde_json::json;
-use smelt_provider::CancellationToken;
+use smelt_llm::CancellationToken;
 use std::collections::HashMap;
 use std::time::Duration;
 

@@ -403,7 +403,7 @@ fn enter_on_an_empty_prompt_keeps_a_queued_prompt_while_a_plugin_is_busy() {
 fn esc_esc_on_a_clean_turn_interrupts_and_spares_native_background_work() {
     let mut app = TestApp::builder().build();
     let session_id = native_background_session(&mut app);
-    let now = engine::clock::unix_time_ms(app.tui.core.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.feed_one(SourceEvent::engine(native_shell(now, true)));
     native_session(&mut app, true, false);
     app.type_text("next question");
@@ -549,7 +549,7 @@ async fn native_background_shells_wait_without_blocking_completion() {
 
     let mut app = TestApp::builder().build();
     app.tui.core.session_control.initialize().unwrap();
-    let now = engine::clock::unix_time_ms(app.tui.core.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.start_turn(1);
     let socket = app.tui.core.session_control.agent_env()[CONTROL_SOCKET_ENV].clone();
     let session = native_session(&mut app, true, true);
@@ -578,7 +578,7 @@ async fn native_background_shells_wait_without_blocking_completion() {
 fn native_shells_join_the_process_list_and_stop_through_their_agent() {
     let mut app = TestApp::builder().build();
     let session_id = native_background_session(&mut app);
-    let now = engine::clock::unix_time_ms(app.tui.core.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.feed_one(SourceEvent::engine(native_shell(now - 65_000, true)));
     let (id, command, elapsed, text, running): (String, String, u64, String, bool) = app
         .eval_lua(
@@ -647,7 +647,7 @@ fn ps_dialog_lists_a_shell_the_agent_starts_while_it_is_open() {
     let frame = app.render_to_frame().text();
     assert!(frame.contains("(no jobs)"), "{frame}");
 
-    let now = engine::clock::unix_time_ms(app.tui.core.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.feed_one(SourceEvent::engine(native_shell(now, true)));
     let frame = app.advance_animation(1000).text();
     assert!(frame.contains("npm run dev"), "{frame}");

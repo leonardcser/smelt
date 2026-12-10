@@ -1964,7 +1964,7 @@ fn lua_generation_swap_keeps_host_toast_and_attachment_preview() {
         .unwrap();
     app.insert_image_attachment(
         "[blue.png]".into(),
-        engine::image::data_url_from_bytes(&png, "image/png"),
+        smelt_llm::image::data_url_from_bytes(&png, "image/png"),
     );
     app.press(KeyCode::Left);
     app.render_silent();

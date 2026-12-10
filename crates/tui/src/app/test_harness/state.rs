@@ -49,7 +49,7 @@ impl TestApp {
 
     pub fn start_submitted_turn(&mut self, text: &str) {
         self.ensure_writer_ready();
-        let sent_at_ms = engine::clock::unix_time_ms(self.tui.core.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
         let turn = self
             .tui
             .begin_agent_turn(text, protocol::Content::text(text), sent_at_ms);
@@ -280,7 +280,7 @@ impl TestApp {
             .try_queue_turn(crate::app::QueuedInput::request_from_text(
                 text.clone(),
                 text,
-                engine::clock::unix_time_ms(self.tui.core.clock.as_ref()),
+                protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
             ));
     }
 
@@ -1049,7 +1049,7 @@ impl TestApp {
     pub(crate) fn handle_managed_auth_checked(
         &mut self,
         snapshots: Vec<(
-            engine::auth::AuthProvider,
+            smelt_llm::auth::AuthProvider,
             Option<u64>,
             Vec<protocol::ModelMetadata>,
         )>,
@@ -1244,7 +1244,7 @@ impl TestApp {
 
     pub(crate) fn managed_model_status(
         &self,
-        provider: engine::auth::AuthProvider,
+        provider: smelt_llm::auth::AuthProvider,
     ) -> smelt_core::ManagedModelsStatus {
         self.tui.managed_model_catalog().provider(provider).status
     }
@@ -1257,7 +1257,7 @@ impl TestApp {
     pub(crate) fn handle_managed_model_refresh(
         &mut self,
         token: smelt_core::RefreshToken,
-        outcome: engine::auth::ManagedModelsRefreshOutcome,
+        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     ) {
         self.tui.handle_managed_models_refresh(token, outcome);
     }

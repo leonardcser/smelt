@@ -28,7 +28,7 @@ pub fn system(
     behavior: engine::SystemPromptBehavior,
 ) -> String {
     let active = core.config.active_model();
-    if active.is_some_and(|model| smelt_provider::BackendKind::is_agent(&model.provider_type)) {
+    if active.is_some_and(|model| smelt_llm::BackendKind::is_agent(&model.provider_type)) {
         return native(core, inputs, fragments).append;
     }
     let mut prompt = engine::assemble_system_prompt(

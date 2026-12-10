@@ -75,7 +75,7 @@ impl TestApp {
         command: smelt_core::custom_commands::CustomCommand,
     ) -> bool {
         self.ensure_writer_ready();
-        let sent_at_ms = engine::clock::unix_time_ms(self.tui.core.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
         let turn = self.tui.begin_custom_command_turn(command, sent_at_ms);
         self.tui.conversation.set_active(turn);
         self.wait_for_turn_dispatch();
@@ -98,7 +98,7 @@ impl TestApp {
                 overrides,
             },
             start,
-            engine::clock::unix_time_ms(self.tui.core.clock.as_ref()),
+            protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
         );
         self.tui.conversation.set_active(turn);
         self.wait_for_turn_dispatch();
@@ -350,7 +350,7 @@ impl TestApp {
     /// Append a canonical user turn and its transcript block without a real
     /// engine roundtrip.
     pub fn push_user_block(&mut self, text: &str) {
-        let sent_at_ms = engine::clock::unix_time_ms(self.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.clock.as_ref());
         self.tui.stage_request_history_item(
             protocol::HistoryItem::user(protocol::Content::text(text)).with_sent_at_ms(sent_at_ms),
             Some(smelt_transcript::transcript_model::Block::User {
@@ -364,7 +364,7 @@ impl TestApp {
 
     /// Append a command-marked user block to the transcript history.
     pub fn push_command_block(&mut self, text: &str) {
-        let sent_at_ms = engine::clock::unix_time_ms(self.clock.as_ref());
+        let sent_at_ms = protocol::clock::unix_time_ms(self.clock.as_ref());
         self.tui
             .push_block(smelt_transcript::transcript_model::Block::User {
                 text: text.to_string(),
@@ -479,7 +479,7 @@ impl TestApp {
     }
 
     fn tool_called_at_ms(&self) -> u64 {
-        engine::clock::unix_time_ms(self.clock.as_ref())
+        protocol::clock::unix_time_ms(self.clock.as_ref())
     }
 
     pub fn tool_started(
@@ -590,7 +590,7 @@ impl TestApp {
                 .try_queue_request(crate::app::QueuedInput::request_from_text(
                     text.to_string(),
                     text.to_string(),
-                    engine::clock::unix_time_ms(self.tui.core.clock.as_ref()),
+                    protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
                 ));
             let _ = self.tui.prompt.steer_requests();
         }

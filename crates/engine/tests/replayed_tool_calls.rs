@@ -5,7 +5,7 @@ use protocol::{
     AgentMode, Content, EngineEvent, HistoryItem, ModelConfig, ModelTarget, ReasoningEffort,
     RequestRuntimeConfig, StartTurnPayload, UiCommand,
 };
-use smelt_provider::{FunctionSchema, ToolDefinition};
+use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -218,7 +218,7 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),
@@ -329,7 +329,7 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),

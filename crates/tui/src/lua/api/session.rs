@@ -321,7 +321,7 @@ pub(super) fn register(
             crate::lua::with_session_host(|host| {
                 let slug = opts
                     .slug
-                    .unwrap_or_else(|| engine::provider::slugify(&title));
+                    .unwrap_or_else(|| smelt_buffer::text::slugify(&title));
                 host.set_session_title(title, slug, opts.history_count);
             });
             Ok(())
@@ -694,8 +694,8 @@ pub(super) fn register(
         "Cancel any in-flight agent and clear the session to a blank slate. Logs an `agent_stop` event with reason `user_cancel_and_clear`.",
         &[],
         |_, ()| -> LuaResult<()> {
-            engine::log::entry(
-                engine::log::Level::Info,
+            protocol::log::entry(
+                protocol::log::Level::Info,
                 "agent_stop",
                 &serde_json::json!({ "reason": "user_cancel_and_clear" }),
             );

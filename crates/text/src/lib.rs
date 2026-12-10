@@ -314,6 +314,19 @@ pub fn trim_whitespace(s: &str) -> &str {
     trim_end_whitespace(trim_start_whitespace(s))
 }
 
+/// Lowercase `title` and join its alphanumeric runs with single dashes.
+pub fn slugify(title: &str) -> String {
+    title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// Byte offset → character index. Tolerates a `byte_idx` that lands mid-char
 /// (it snaps backwards) and clamps past `s.len()`.
 pub fn char_pos(s: &str, byte_idx: usize) -> usize {
@@ -882,5 +895,15 @@ mod tests {
     fn byte_of_char_past_end_returns_len() {
         assert_eq!(byte_of_char("abc", 100), 3);
         assert_eq!(byte_of_char("", 5), 0);
+    }
+
+    #[test]
+    fn slugify_lowercases_and_replaces_nonalnum_with_dashes() {
+        assert_eq!(slugify("Hello, World!"), "hello-world");
+    }
+
+    #[test]
+    fn slugify_collapses_consecutive_separators() {
+        assert_eq!(slugify("a---b   c"), "a-b-c");
     }
 }

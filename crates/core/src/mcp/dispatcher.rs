@@ -1,7 +1,7 @@
 use crate::mcp::{McpManager, McpToolDef};
 use engine::tools::{ToolContext, ToolDispatcher, ToolFuture, ToolResult};
 use serde_json::Value;
-use smelt_provider::{FunctionSchema, ToolDefinition};
+use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
 use std::sync::Arc;
 

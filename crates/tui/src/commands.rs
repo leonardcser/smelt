@@ -236,7 +236,7 @@ impl TuiApp {
         let sent_at_ms = ctx
             .sent_at_ms
             .or_else(smelt_core::lua::current_command_sent_at_ms)
-            .unwrap_or_else(|| engine::clock::unix_time_ms(self.core.clock.as_ref()));
+            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.core.clock.as_ref()));
         let name = name.to_string();
         let arg = arg.map(str::to_string);
         let next_turn_id = self.conversation.next_turn_id();
@@ -596,17 +596,11 @@ impl TuiApp {
         let api_base = refresh.target.api_base.clone();
         let provider_type = refresh.target.provider_type.clone();
         let model = refresh.target.model.clone();
-        let clock = std::sync::Arc::clone(&self.core.clock);
         tokio::spawn(async move {
-            let provider = engine::EngineProvider::new(
-                api_base,
-                api_key,
-                &provider_type,
-                refresh.client,
-                clock,
-            )
-            .with_model_config(refresh.target.config.clone());
-            let result = provider.fetch_context_window(&model).await;
+            let provider =
+                smelt_llm::Provider::new(api_base, api_key, &provider_type, refresh.client)
+                    .with_model_config(refresh.target.config.clone());
+            let result = engine::fetch_context_window(&provider, &model).await;
             let _ = refresh.sender.send(ContextWindowUpdate {
                 revision: refresh.revision,
                 target: refresh.target,
@@ -705,7 +699,7 @@ impl TuiApp {
 
     pub(crate) fn fast_mode_supported(&self) -> bool {
         self.core.config.active_model().is_some_and(|model| {
-            smelt_provider::BackendKind::from_config(&model.provider_type).supports_fast_mode()
+            smelt_llm::BackendKind::from_config(&model.provider_type).supports_fast_mode()
                 && model.config.supports_fast_mode == Some(true)
         })
     }
@@ -771,10 +765,11 @@ impl TuiApp {
     pub(crate) fn mode_note_text(&mut self, mode: &AgentMode) -> String {
         let mode_name = mode.as_str().to_string();
         // Claude Code brings its own plan mode instructions.
-        let native_plan = *mode == AgentMode::plan()
-            && self.core.config.active_model().is_some_and(|model| {
-                smelt_provider::BackendKind::is_claude_code(&model.provider_type)
-            });
+        let native_plan =
+            *mode == AgentMode::plan()
+                && self.core.config.active_model().is_some_and(|model| {
+                    smelt_llm::BackendKind::is_claude_code(&model.provider_type)
+                });
         if native_plan {
             format!("now in {mode_name} mode. smelt's permission policy applies; continue using Claude Code's native tools and smelt's complementary tools.")
         } else {

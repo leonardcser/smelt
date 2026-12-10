@@ -46,8 +46,10 @@ impl Fixture {
     }
 
     fn handle(&self) -> crate::EngineHandle {
-        let mut config =
-            EngineConfig::new(self.root.path().into(), Arc::new(crate::clock::RealClock));
+        let mut config = EngineConfig::new(
+            self.root.path().into(),
+            Arc::new(protocol::clock::RealClock),
+        );
         config.host_callbacks = HostCallbacks::Enabled;
         crate::start(config, Box::new(crate::tools::EmptyDispatcher))
     }
@@ -956,7 +958,7 @@ async fn idle_native_processes_are_released_and_resumed_on_the_next_turn() {
     let fixture = Fixture::new("text");
     let mut config = EngineConfig::new(
         fixture.root.path().into(),
-        Arc::new(crate::clock::RealClock),
+        Arc::new(protocol::clock::RealClock),
     );
     config.native_idle_timeout = Duration::from_millis(200);
     let mut handle = crate::start(config, Box::new(crate::tools::EmptyDispatcher));
@@ -1209,7 +1211,7 @@ async fn models_are_listed_by_claude_code_and_cached_until_it_changes() {
 #[serial(claude_code)]
 async fn usage_is_reported_by_claude_code_without_a_model_request() {
     let fixture = Fixture::new("text");
-    let usage = super::usage(&smelt_provider::http_client()).await.unwrap();
+    let usage = super::usage(&smelt_llm::http_client()).await.unwrap();
     let rows: Vec<_> = usage
         .limits
         .iter()
@@ -2508,7 +2510,7 @@ async fn background_shell_keeps_claude_code_until_it_wakes_smelt() {
     let fixture = Fixture::new("shell-background");
     let mut config = EngineConfig::new(
         fixture.root.path().into(),
-        Arc::new(crate::clock::RealClock),
+        Arc::new(protocol::clock::RealClock),
     );
     config.host_callbacks = HostCallbacks::Enabled;
     // Shorter than the first output read, which needs the process.

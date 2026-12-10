@@ -732,7 +732,7 @@ impl TuiApp {
                     .sessions
                     .store()
                     .record_usage(&smelt_store::UsageEntry {
-                        timestamp_ms: engine::clock::unix_time_ms(self.core.clock.as_ref()),
+                        timestamp_ms: protocol::clock::unix_time_ms(self.core.clock.as_ref()),
                         calls: 1,
                         prompt_tokens: usage.prompt_tokens.unwrap_or(0).into(),
                         completion_tokens: usage.completion_tokens.unwrap_or(0).into(),

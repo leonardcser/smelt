@@ -1066,8 +1066,8 @@ impl TreeCoverage {
 /// Give up on watching `root`: the caller drops the watcher, which frees all
 /// its OS watches, and searches rescan the index when it gets stale.
 fn stop_watching(state: &SharedProjectState, root: &Path, reason: &str) {
-    engine::log::entry(
-        engine::log::Level::Warn,
+    protocol::log::entry(
+        protocol::log::Level::Warn,
         "workspace_watch_stopped",
         &serde_json::json!({ "root": root, "reason": reason }),
     );

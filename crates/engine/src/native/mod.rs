@@ -15,7 +15,7 @@ use protocol::{
     StartTurnPayload, ToolEvaluation, UiCommand,
 };
 use serde_json::Value;
-use smelt_provider::{AgentKind, BackendKind, CancellationToken};
+use smelt_llm::{AgentKind, BackendKind, CancellationToken};
 use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;

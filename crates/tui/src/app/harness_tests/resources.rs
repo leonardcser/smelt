@@ -1893,15 +1893,15 @@ async fn installing_the_runtime_http_client_starts_managed_refreshes() {
     ));
     app.reconcile_committed_lua_runtime().unwrap();
     app.handle_managed_auth_checked(vec![(
-        engine::auth::AuthProvider::Codex,
-        engine::auth::credential_fingerprint(engine::auth::AuthProvider::Codex),
+        smelt_llm::auth::AuthProvider::Codex,
+        smelt_llm::auth::credential_fingerprint(smelt_llm::auth::AuthProvider::Codex),
         Vec::new(),
     )]);
 
-    app.install_http_client(smelt_provider::http_client());
+    app.install_http_client(smelt_llm::http_client());
 
     assert_eq!(
-        app.managed_model_status(engine::auth::AuthProvider::Codex),
+        app.managed_model_status(smelt_llm::auth::AuthProvider::Codex),
         smelt_core::ManagedModelsStatus::Refreshing
     );
 }
@@ -1925,11 +1925,11 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
     ));
     app.reconcile_committed_lua_runtime().unwrap();
     app.handle_managed_auth_checked(vec![(
-        engine::auth::AuthProvider::Codex,
-        engine::auth::credential_fingerprint(engine::auth::AuthProvider::Codex),
+        smelt_llm::auth::AuthProvider::Codex,
+        smelt_llm::auth::credential_fingerprint(smelt_llm::auth::AuthProvider::Codex),
         Vec::new(),
     )]);
-    let provider = engine::auth::AuthProvider::Codex;
+    let provider = smelt_llm::auth::AuthProvider::Codex;
     let first = app
         .begin_managed_model_refreshes()
         .pop()
@@ -1937,8 +1937,8 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
 
     app.handle_managed_model_refresh(
         first,
-        engine::auth::ManagedModelsRefreshOutcome::Failed(
-            engine::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Failed(
+            smelt_llm::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
         ),
     );
     assert!(app.activate_managed_model_retry_for_harness(first));
@@ -1948,8 +1948,8 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         .expect("retry refresh token");
     app.handle_managed_model_refresh(
         second,
-        engine::auth::ManagedModelsRefreshOutcome::Failed(
-            engine::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Failed(
+            smelt_llm::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
         ),
     );
 
@@ -1960,8 +1960,8 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         .expect("changed-error refresh token");
     app.handle_managed_model_refresh(
         changed_error,
-        engine::auth::ManagedModelsRefreshOutcome::Failed(
-            engine::auth::ManagedModelsRefreshFailure::Retryable("different failure".into()),
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Failed(
+            smelt_llm::auth::ManagedModelsRefreshFailure::Retryable("different failure".into()),
         ),
     );
 
@@ -1972,14 +1972,14 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         .expect("successful refresh token");
     app.handle_managed_model_refresh(
         success,
-        engine::auth::ManagedModelsRefreshOutcome::Fresh {
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
             models: Vec::new(),
             cache_warning: None,
         },
     );
     app.handle_managed_auth_checked(vec![(
         provider,
-        engine::auth::credential_fingerprint(provider),
+        smelt_llm::auth::credential_fingerprint(provider),
         vec![protocol::ModelMetadata {
             id: "cached-after-success".into(),
             display_name: None,
@@ -1997,8 +1997,8 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         .expect("post-success refresh token");
     app.handle_managed_model_refresh(
         after_success,
-        engine::auth::ManagedModelsRefreshOutcome::Failed(
-            engine::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Failed(
+            smelt_llm::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
         ),
     );
 
@@ -2023,8 +2023,8 @@ async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle
         .expect("re-enabled refresh token");
     app.handle_managed_model_refresh(
         after_reenable,
-        engine::auth::ManagedModelsRefreshOutcome::Failed(
-            engine::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Failed(
+            smelt_llm::auth::ManagedModelsRefreshFailure::Retryable("same failure".into()),
         ),
     );
 
@@ -2057,8 +2057,8 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
     ));
     app.reconcile_committed_lua_runtime().unwrap();
     app.handle_managed_auth_checked(vec![(
-        engine::auth::AuthProvider::Codex,
-        engine::auth::credential_fingerprint(engine::auth::AuthProvider::Codex),
+        smelt_llm::auth::AuthProvider::Codex,
+        smelt_llm::auth::credential_fingerprint(smelt_llm::auth::AuthProvider::Codex),
         Vec::new(),
     )]);
     app.set_model_selection_for_harness(smelt_core::ModelSelectionState {
@@ -2073,7 +2073,7 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
 
     app.handle_app_event(crate::app::AppEvent::ManagedModelsRefreshCompleted {
         token,
-        outcome: engine::auth::ManagedModelsRefreshOutcome::Fresh {
+        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
             models: vec![protocol::ModelMetadata {
                 id: "fresh-model".into(),
                 display_name: Some("Fresh Model".into()),
@@ -2114,7 +2114,11 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
         "#,
     ));
 
-    app.handle_managed_auth_checked(vec![(engine::auth::AuthProvider::Codex, None, Vec::new())]);
+    app.handle_managed_auth_checked(vec![(
+        smelt_llm::auth::AuthProvider::Codex,
+        None,
+        Vec::new(),
+    )]);
     assert!(app
         .core_probe()
         .config
@@ -2132,8 +2136,8 @@ fn managed_model_refresh_event_updates_the_running_catalog() {
     ));
 
     app.handle_managed_auth_checked(vec![(
-        engine::auth::AuthProvider::Codex,
-        engine::auth::credential_fingerprint(engine::auth::AuthProvider::Codex),
+        smelt_llm::auth::AuthProvider::Codex,
+        smelt_llm::auth::credential_fingerprint(smelt_llm::auth::AuthProvider::Codex),
         vec![protocol::ModelMetadata {
             id: "fresh-model".into(),
             display_name: Some("Fresh Model".into()),
@@ -2169,7 +2173,7 @@ fn expired_kimi_auth_preserves_selected_codex_model() {
     app.reconcile_committed_lua_runtime().unwrap();
     app.handle_managed_auth_checked(vec![
         (
-            engine::auth::AuthProvider::Codex,
+            smelt_llm::auth::AuthProvider::Codex,
             Some(11),
             vec![protocol::ModelMetadata {
                 id: "gpt-5.6-sol".into(),
@@ -2183,7 +2187,7 @@ fn expired_kimi_auth_preserves_selected_codex_model() {
             }],
         ),
         (
-            engine::auth::AuthProvider::KimiCode,
+            smelt_llm::auth::AuthProvider::KimiCode,
             Some(22),
             vec![protocol::ModelMetadata {
                 id: "kimi-for-coding".into(),
@@ -2202,17 +2206,17 @@ fn expired_kimi_auth_preserves_selected_codex_model() {
     let kimi_refresh = app
         .begin_managed_model_refreshes()
         .into_iter()
-        .find(|token| token.provider == engine::auth::AuthProvider::KimiCode)
+        .find(|token| token.provider == smelt_llm::auth::AuthProvider::KimiCode)
         .expect("Kimi refresh token");
     app.handle_managed_model_refresh(
         kimi_refresh,
-        engine::auth::ManagedModelsRefreshOutcome::Unauthenticated(
+        smelt_llm::auth::ManagedModelsRefreshOutcome::Unauthenticated(
             "Kimi refresh token expired".into(),
         ),
     );
 
     assert_eq!(
-        app.managed_model_status(engine::auth::AuthProvider::KimiCode),
+        app.managed_model_status(smelt_llm::auth::AuthProvider::KimiCode),
         smelt_core::ManagedModelsStatus::Unauthenticated
     );
     assert!(app

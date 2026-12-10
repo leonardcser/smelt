@@ -3265,7 +3265,7 @@ mod checkpoint_tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
         let source_id = app.session_id();
-        let clock_before = engine::clock::unix_time_ms(app.tui.core.clock.as_ref());
+        let clock_before = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
         let release = app.pause_persistence();
         app.tui.show_user_message("stale visible block", Vec::new());
         let mut session = app.new_session();
@@ -3288,7 +3288,7 @@ mod checkpoint_tests {
         assert!(close_deadline_notice);
         assert!(unflushed);
         assert_eq!(
-            engine::clock::unix_time_ms(app.tui.core.clock.as_ref()),
+            protocol::clock::unix_time_ms(app.tui.core.clock.as_ref()),
             clock_before
         );
         assert!(matches!(
@@ -3303,7 +3303,7 @@ mod checkpoint_tests {
         assert!(loaded_text.contains("loaded assistant"));
         assert!(!loaded_text.contains("stale visible block"));
         assert_eq!(
-            engine::clock::unix_time_ms(app.tui.core.clock.as_ref()),
+            protocol::clock::unix_time_ms(app.tui.core.clock.as_ref()),
             clock_before
         );
     }
@@ -4386,7 +4386,7 @@ mod checkpoint_tests {
 
         app.type_text("fresh user");
         let submitted = user("fresh user")
-            .with_sent_at_ms(engine::clock::unix_time_ms(app.tui.core.clock.as_ref()));
+            .with_sent_at_ms(protocol::clock::unix_time_ms(app.tui.core.clock.as_ref()));
         app.press(crossterm::event::KeyCode::Enter);
         app.wait_for_turn_dispatch();
 

@@ -3,7 +3,7 @@
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use smelt_fuzz::arb::{short_bytes, short_string};
-use smelt_provider::{
+use smelt_llm::{
     fuzz_parse_provider_response, fuzz_parse_provider_stream, fuzz_parse_sse_event,
     CancellationToken, FuzzProviderSummary, FuzzSseDecoder, FuzzSseSummary, ProviderError,
 };

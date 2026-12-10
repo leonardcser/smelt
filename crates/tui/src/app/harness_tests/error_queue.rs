@@ -268,7 +268,7 @@ fn with_advancing_clock(app: TestApp) -> TestApp {
         .unwrap()
         .set(
             "now_ms",
-            lua.create_function(move |_, ()| Ok(engine::clock::unix_time_ms(clock.as_ref())))
+            lua.create_function(move |_, ()| Ok(protocol::clock::unix_time_ms(clock.as_ref())))
                 .unwrap(),
         )
         .unwrap();
@@ -532,7 +532,7 @@ fn scheduled_limit_recovery_reports_waiting_until_resume_or_cancellation() {
         for cancel in [false, true] {
             let mut app = isolated_app();
             start_canonical_turn(&mut app);
-            let reset_at_ms = engine::clock::unix_time_ms(app.clock.as_ref()) + 5_000;
+            let reset_at_ms = protocol::clock::unix_time_ms(app.clock.as_ref()) + 5_000;
             app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
                 message: "limit reached".into(),
                 kind: Some(kind),
@@ -586,7 +586,7 @@ fn quota_pause_blocks_idle_dispatch_and_keeps_both_queue_stages_visible() {
     app.type_text("next turn");
     app.press(crossterm::event::KeyCode::Enter);
     let _ = app.drain_engine_sends();
-    let reset_at_ms = engine::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
+    let reset_at_ms = protocol::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
     quota_error(&mut app, Some(reset_at_ms));
 
     assert!(!app.start_next_queued_input_if_idle());
@@ -712,7 +712,7 @@ fn quota_retry_resumes_original_work_without_consuming_the_turn_queue() {
     start_canonical_turn(&mut app);
     let original_history = app.session_history().to_vec();
     app.feed_one(SourceEvent::Tick(1_000));
-    let sent_at_ms = engine::clock::unix_time_ms(app.clock.as_ref());
+    let sent_at_ms = protocol::clock::unix_time_ms(app.clock.as_ref());
     app.steer("pending steering");
     app.push_queued_message("next turn".into());
     let _ = app.drain_engine_sends();
@@ -940,7 +940,7 @@ fn quota_recovery_resumes_at_the_reported_reset_and_then_backs_off() {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "wait for the reset");
         start_canonical_turn(&mut app);
-        let reset = engine::clock::unix_time_ms(app.clock.as_ref()) + 150_000;
+        let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + 150_000;
         quota_error(&mut app, Some(reset));
         assert!(!has_started_turn(&run_due_timers(&mut app, 150_999)));
         assert!(has_started_turn(&run_due_timers(&mut app, 1)));
@@ -966,7 +966,7 @@ fn quota_retry_starts_at_its_deadline_while_the_writer_is_paused() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "retain reset while finalizing");
     start_canonical_turn(&mut app);
-    let reset = engine::clock::unix_time_ms(app.clock.as_ref()) + 150_000;
+    let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + 150_000;
     quota_error(&mut app, Some(reset));
     assert!(has_started_turn(&run_due_timers(&mut app, 151_000)));
 
@@ -1018,7 +1018,7 @@ fn quota_retry_waits_for_busy_work_and_drafts_without_losing_the_continuation() 
             let mut app = isolated_app();
             create_auto_goal(&mut app, "wait for idle");
             start_canonical_turn(&mut app);
-            let reset = engine::clock::unix_time_ms(app.clock.as_ref()) + reset_delay;
+            let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + reset_delay;
             quota_error(&mut app, Some(reset));
             if draft {
                 app.type_text("unfinished draft");
@@ -1181,7 +1181,7 @@ fn quota_recovery_follows_the_latest_reported_reset() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "follow the reset");
     start_canonical_turn(&mut app);
-    let now = engine::clock::unix_time_ms(app.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.clock.as_ref());
     let reset = now + 150_000;
     quota_error(&mut app, Some(reset));
     assert!(has_started_turn(&run_due_timers(&mut app, 151_000)));
@@ -1199,7 +1199,7 @@ fn quota_retry_keeps_its_reset_across_policy_changes_and_reload() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "preserve the next attempt");
     start_canonical_turn(&mut app);
-    let now = engine::clock::unix_time_ms(app.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.clock.as_ref());
     quota_error(&mut app, Some(now + 3_600_000));
     assert!(!has_started_turn(&run_due_timers(&mut app, 30_000)));
     assert!(app.run_lua(r#"smelt.settings.auto_continue = "off""#));
@@ -1217,7 +1217,7 @@ fn cancelling_quota_retry_clears_the_schedule_without_losing_queued_work() {
     create_auto_goal(&mut app, "cancel periodic retries");
     start_canonical_turn(&mut app);
     app.push_queued_message("keep queued".into());
-    let reset = engine::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
+    let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
     quota_error(&mut app, Some(reset));
     assert!(has_started_turn(&run_due_timers(&mut app, 3_601_000)));
     quota_error(&mut app, Some(reset));
@@ -1238,7 +1238,7 @@ fn quota_recovery_starts_fresh_after_success_or_manual_resume() {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "reset recovered backoff");
         start_canonical_turn(&mut app);
-        let reset = engine::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
+        let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
         quota_error(&mut app, Some(reset));
         assert!(has_started_turn(&run_due_timers(&mut app, 3_601_000)));
         if manual {
@@ -1312,7 +1312,7 @@ fn paused_turn_resumes_when_the_provider_usage_has_room() {
             end
         "#
         )));
-        let reset = engine::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
+        let reset = protocol::clock::unix_time_ms(app.clock.as_ref()) + 3_600_000;
         quota_error(&mut app, Some(reset));
         assert!(!has_started_turn(&run_due_timers(&mut app, 299_999)));
         assert!(!has_started_turn(&run_due_timers(&mut app, 1)));
@@ -1363,7 +1363,7 @@ fn nearby_quota_and_rate_limit_resets_preempt_the_first_periodic_retry() {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "wait for the reset");
         start_canonical_turn(&mut app);
-        let now = engine::clock::unix_time_ms(app.clock.as_ref());
+        let now = protocol::clock::unix_time_ms(app.clock.as_ref());
         app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
             message: "provider limit".into(),
             kind: Some(kind),
@@ -1430,7 +1430,7 @@ fn quota_pause_status_redraws_on_deadline_and_cancellation() {
     let mut app = isolated_app();
     assert!(app.run_lua(r#"smelt.settings.auto_continue = "always""#));
     start_canonical_turn(&mut app);
-    let now = engine::clock::unix_time_ms(app.clock.as_ref());
+    let now = protocol::clock::unix_time_ms(app.clock.as_ref());
     quota_error(&mut app, Some(now + 5_000));
     assert!(app.run_lua(
         r#"
@@ -1645,7 +1645,7 @@ fn lua_reload_rebuilds_quota_schedule_without_reviving_cancelled_retries() {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "reload while paused");
         start_canonical_turn(&mut app);
-        let now = engine::clock::unix_time_ms(app.clock.as_ref());
+        let now = protocol::clock::unix_time_ms(app.clock.as_ref());
         quota_error(&mut app, Some(now + 5_000));
         if cancelled {
             assert!(app.run_lua("smelt.engine.cancel()"));

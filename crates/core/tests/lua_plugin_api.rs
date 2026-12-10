@@ -13,7 +13,7 @@
 use smelt_core::lua::{
     LuaRuntime, LuaShared, TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult, ToolVisibility,
 };
-use smelt_provider::{
+use smelt_llm::{
     CacheConfig, CancellationToken, ChatOptions, ChatProvider, ChatRequest, FunctionSchema,
     ProviderClient, ProviderKind, ToolDefinition,
 };
@@ -527,7 +527,7 @@ async fn lua_tool_schema_reaches_openai_compatible_request_with_array_required_f
     let cancel = CancellationToken::new();
     let options = ChatOptions::new(&cancel);
 
-    ProviderClient::new(smelt_provider::http_client())
+    ProviderClient::new(smelt_llm::http_client())
         .chat(
             ChatRequest {
                 provider: ChatProvider::api_key(ProviderKind::OpenAiCompatible, "test-key"),

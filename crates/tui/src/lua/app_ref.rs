@@ -496,7 +496,7 @@ impl AgentLuaHost<'_> {
         command: smelt_core::custom_commands::CustomCommand,
     ) {
         let sent_at_ms = smelt_core::lua::current_command_sent_at_ms()
-            .unwrap_or_else(|| engine::clock::unix_time_ms(self.app.core.clock.as_ref()));
+            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.app.core.clock.as_ref()));
         if self.app.prompt_input_is_busy()
             || self.app.prompt_work_state() == crate::app::PromptWorkState::Paused
         {
@@ -540,7 +540,7 @@ impl AgentLuaHost<'_> {
             return false;
         }
         let sent_at_ms = smelt_core::lua::current_command_sent_at_ms()
-            .unwrap_or_else(|| engine::clock::unix_time_ms(self.app.core.clock.as_ref()));
+            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.app.core.clock.as_ref()));
         let turn = self
             .app
             .begin_custom_command_continuation(command, sent_at_ms);
@@ -1276,7 +1276,7 @@ impl SessionLuaHost<'_> {
     pub(crate) fn context_breakdown(&self) -> Result<serde_json::Value, String> {
         let app = &*self.app;
         let model = app.core.config.active_model();
-        let native = model.is_some_and(|m| smelt_provider::BackendKind::is_agent(&m.provider_type));
+        let native = model.is_some_and(|m| smelt_llm::BackendKind::is_agent(&m.provider_type));
         let tools_enabled = model.is_none_or(|m| m.config.tool_calling());
         let mut sections = Vec::new();
         let mut accounted = 0usize;
@@ -1361,7 +1361,7 @@ impl SessionLuaHost<'_> {
                     .is_none_or(|modes| modes.contains(&app.core.config.mode))
             })
             .map(|tool| {
-                smelt_provider::ToolDefinition::new(smelt_provider::FunctionSchema {
+                smelt_llm::ToolDefinition::new(smelt_llm::FunctionSchema {
                     name: tool.name.clone(),
                     description: tool.description.clone(),
                     parameters: tool.parameters.clone(),
@@ -1376,13 +1376,11 @@ impl SessionLuaHost<'_> {
                         .iter()
                         .any(|p| p.override_core && p.name == name);
                     if !overridden {
-                        tools.push(smelt_provider::ToolDefinition::new(
-                            smelt_provider::FunctionSchema {
-                                name,
-                                description: tool.description,
-                                parameters: tool.input_schema,
-                            },
-                        ));
+                        tools.push(smelt_llm::ToolDefinition::new(smelt_llm::FunctionSchema {
+                            name,
+                            description: tool.description,
+                            parameters: tool.input_schema,
+                        }));
                     }
                 }
             }

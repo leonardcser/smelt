@@ -62,7 +62,7 @@ fn default_ui_frame_benchmark_suite() {
                 .globals()
                 .set(
                     "animation_now",
-                    engine::clock::unix_time_ms(app.clock.as_ref()),
+                    protocol::clock::unix_time_ms(app.clock.as_ref()),
                 )
                 .unwrap();
             let before = smelt_perf::alloc::thread_snapshot();

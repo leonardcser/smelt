@@ -1,6 +1,6 @@
 use crate::config::{Config, ResolvedModel};
-use engine::auth::{AuthProvider, ManagedModelsRefreshFailure, ManagedModelsRefreshOutcome};
 use protocol::ModelMetadata;
+use smelt_llm::auth::{AuthProvider, ManagedModelsRefreshFailure, ManagedModelsRefreshOutcome};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +108,7 @@ impl ManagedProviderModels {
     }
 
     fn new(provider: AuthProvider, desired: bool, desired_revision: u64) -> Self {
-        let (credential_fingerprint, mut models) = engine::auth::cached_model_snapshot(provider);
+        let (credential_fingerprint, mut models) = smelt_llm::auth::cached_model_snapshot(provider);
         let authenticated = credential_fingerprint.is_some();
         normalize_models(&mut models);
         let status = if authenticated {
@@ -471,7 +471,7 @@ impl ManagedModels {
                 AuthProvider::Codex => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
                     provider_type: Some(provider_type.clone()),
-                    api_base: Some(smelt_provider::codex::CODEX_API_BASE.into()),
+                    api_base: Some(smelt_llm::codex::CODEX_API_BASE.into()),
                     api_key_env: None,
                     models: Vec::new(),
                     agent: None,
@@ -479,7 +479,7 @@ impl ManagedModels {
                 AuthProvider::Copilot => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
                     provider_type: Some(provider_type.clone()),
-                    api_base: Some(smelt_provider::copilot::DEFAULT_COPILOT_API_BASE.into()),
+                    api_base: Some(smelt_llm::copilot::DEFAULT_COPILOT_API_BASE.into()),
                     api_key_env: None,
                     models: Vec::new(),
                     agent: None,
@@ -487,7 +487,7 @@ impl ManagedModels {
                 AuthProvider::KimiCode => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
                     provider_type: Some(provider_type),
-                    api_base: Some(smelt_provider::kimi_code::API_BASE.into()),
+                    api_base: Some(smelt_llm::kimi_code::API_BASE.into()),
                     api_key_env: None,
                     models: vec![protocol::ModelConfig {
                         name: Some("kimi-for-coding".into()),

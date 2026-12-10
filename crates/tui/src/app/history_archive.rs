@@ -157,7 +157,7 @@ impl TuiApp {
     }
 
     pub(super) fn start_archived_continuation(&mut self, seed: String) {
-        let now = engine::clock::unix_time_ms(self.core.clock.as_ref());
+        let now = protocol::clock::unix_time_ms(self.core.clock.as_ref());
         let turn = self.begin_agent_turn(
             "continue with archived history",
             protocol::Content::text(seed.clone()),

@@ -1,4 +1,5 @@
 pub mod bench;
+pub mod http;
 
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};

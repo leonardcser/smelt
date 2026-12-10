@@ -1,12 +1,15 @@
-//! Provider chat integrations for smelt.
+//! Everything smelt needs to talk to models.
 //!
 //! This crate owns API request/response shaping, streaming parsers, provider
-//! error classification, and provider-specific protocol helpers. It does not
-//! own smelt credential persistence, transcript state, UI policy, or tool
-//! execution.
+//! error classification, provider-specific protocol helpers, OAuth accounts
+//! for managed providers ([`auth`]), image attachments ([`image`]), and the
+//! configured [`Provider`] that ties them together into authenticated chat
+//! requests. It does not own transcript state, UI policy, agent backends, or
+//! tool execution.
 
 mod anthropic;
 mod anthropic_models;
+pub mod auth;
 mod cache;
 pub mod catalog;
 mod chat_completions;
@@ -20,10 +23,12 @@ mod event;
 mod extract;
 mod format;
 mod http;
+pub mod image;
 pub mod kimi_code;
 mod kind;
 mod openai;
 mod pricing;
+mod provider;
 mod response;
 mod sse;
 mod tool;
@@ -70,6 +75,7 @@ pub use kind::{
 pub use openai::parse_stream_events as parse_openai_stream_events;
 pub use pricing::{resolve as resolve_pricing, ModelPricing, PricingSource, ResolvedPricing};
 pub(crate) use protocol::ModelConfig;
+pub use provider::Provider;
 #[cfg(not(feature = "test-support"))]
 pub(crate) use response::{
     collect_indexed_tool_calls, non_empty, non_empty_blocks, sanitize_tool_call_arguments,

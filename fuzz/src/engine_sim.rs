@@ -9,8 +9,8 @@
 
 use arbitrary::Arbitrary;
 use bytes::Bytes;
-use engine::clock::VirtualClock;
 use engine::{EngineConfig, EngineHandle, HostCallbacks};
+use protocol::clock::VirtualClock;
 use protocol::{
     AgentMode, Content, Decision, EngineEvent, HistoryItem, InvocationId, ModelConfig,
     ModelHistorySource, ModelTarget, ReasoningEffort, RequestRuntimeConfig, StartTurnInput,
@@ -18,7 +18,7 @@ use protocol::{
     ToolVisibility, TurnHistory, UiCommand,
 };
 use serde_json::{json, Value};
-use smelt_provider::ChatTransport;
+use smelt_llm::ChatTransport;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;

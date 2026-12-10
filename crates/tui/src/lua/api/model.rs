@@ -21,8 +21,7 @@ fn has_modality(values: &[String], modality: &str) -> bool {
 }
 
 fn pdf_tool_results(provider_type: &str, api_base: &str) -> bool {
-    smelt_provider::BackendKind::from_config_and_url(provider_type, api_base)
-        .supports_pdf_tool_results()
+    smelt_llm::BackendKind::from_config_and_url(provider_type, api_base).supports_pdf_tool_results()
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
@@ -101,7 +100,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             else {
                 return Ok(None);
             };
-            let resolved = smelt_provider::resolve_pricing(
+            let resolved = smelt_llm::resolve_pricing(
                 active.catalog_name(),
                 &active.provider_type,
                 &active.api_base,
@@ -133,7 +132,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 return Ok(None);
             };
             let modalities = active.input_modalities();
-            let catalog = smelt_provider::catalog::lookup(
+            let catalog = smelt_llm::catalog::lookup(
                 &active.provider_type,
                 &active.api_base,
                 active.catalog_name(),

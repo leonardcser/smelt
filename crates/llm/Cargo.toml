@@ -1,12 +1,12 @@
 [package]
-name = "smelt-provider"
+name = "smelt-llm"
 version = "0.0.0-dev"
 edition = "2021"
 rust-version.workspace = true
 publish = false
 
 [lib]
-name = "smelt_provider"
+name = "smelt_llm"
 
 [dependencies]
 smelt-protocol = { workspace = true }
@@ -29,6 +29,8 @@ chrono = "0.4.45"
 zstd = "0.14.3"
 tempfile.workspace = true
 bytes = "1.12.1"
+smelt-paths.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 # Platforms where reqwest's verifier reads the system CA bundle from disk.
 [target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))'.dependencies]
@@ -40,4 +42,5 @@ fuzz = []
 test-support = []
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+smelt-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "test-util"] }

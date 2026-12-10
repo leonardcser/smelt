@@ -187,7 +187,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
     });
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),
@@ -421,7 +421,7 @@ struct BlockingDispatcher {
 }
 
 impl engine::tools::ToolDispatcher for BlockingDispatcher {
-    fn definitions(&self) -> Vec<smelt_provider::ToolDefinition> {
+    fn definitions(&self) -> Vec<smelt_llm::ToolDefinition> {
         Vec::new()
     }
 
@@ -455,7 +455,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),
@@ -696,7 +696,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),
@@ -859,7 +859,7 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
         model: "test-model".into(),
@@ -1007,7 +1007,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
         let config = EngineConfig {
             system_prompt_override: Some("test system".into()),
             host_callbacks: engine::HostCallbacks::Disabled,
-            ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+            ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
         };
         let target = ModelTarget {
             model: "original-model".into(),
@@ -1179,7 +1179,7 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let original_target = ModelTarget {
         model: "original-model".into(),
@@ -1270,7 +1270,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let original_target = ModelTarget {
         model: "sequential-original".into(),
@@ -1408,7 +1408,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         ];
         write_sse_response(&mut sock, &sse(&events)).await;
     });
-    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock));
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
     let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
     handle.send(UiCommand::EngineAsk {

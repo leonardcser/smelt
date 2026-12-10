@@ -376,7 +376,7 @@ mod tests {
         tool_calling: bool,
     ) -> (HeadlessApp, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
         let (engine, cmd_rx, _event_tx) = engine::EngineHandle::for_test();
-        let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
+        let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
         let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
         let core = Core::new(
@@ -540,7 +540,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn headless_startup_dispatches_complete_target_and_request_config() {
         let (engine, mut cmd_rx, event_tx) = engine::EngineHandle::for_test();
-        let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
+        let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
         let mut config = runtime_state(false);
         let active = config.active_model_mut().unwrap();
@@ -697,7 +697,7 @@ mod tests {
             StartupOverrides::default(),
             engine,
             FrontendKind::Headless,
-            Arc::new(engine::clock::RealClock),
+            Arc::new(protocol::clock::RealClock),
             env,
         );
         core.sessions = crate::session::SessionStorage::new(root.to_path_buf());

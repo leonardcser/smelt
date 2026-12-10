@@ -39,7 +39,7 @@ flaky test is fixed, repeat it under load with `--stress-count <n>`.
 - App regressions: topical `app/harness_tests` modules, not harness internals.
 - Storybook: appearance and interactions; review snapshot diffs before accepting.
 - Subprocess tests: CLI and real terminal behavior, with an independent parser.
-- Protocol tests: `smelt-provider`; engine tests cover orchestration/persistence.
+- Protocol tests: `smelt-llm`; engine tests cover orchestration/persistence.
 - Fuzz seeds: `fuzz/seeds/<target>/regression/`; see the [fuzz guide](fuzz/README.md).
 
 ## Async tests

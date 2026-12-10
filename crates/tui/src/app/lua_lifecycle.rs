@@ -647,8 +647,8 @@ impl TuiApp {
                 if let Err(error) | Ok(Some(error)) =
                     self.bring_up_lua(&plan, self.launch_lua_inputs())
                 {
-                    engine::log::entry(
-                        engine::log::Level::Error,
+                    protocol::log::entry(
+                        protocol::log::Level::Error,
                         "lua_bundled_launch_failed",
                         &serde_json::json!({ "error": error.message }),
                     );
@@ -879,8 +879,8 @@ impl TuiApp {
         // open could never close. The safe point waits for modals; close any
         // that a forced reload finds.
         if self.ui.active_modal().is_some() {
-            engine::log::entry(
-                engine::log::Level::Error,
+            protocol::log::entry(
+                protocol::log::Level::Error,
                 "lua_bring_up_with_open_modal",
                 &serde_json::json!({ "kind": kind.name() }),
             );

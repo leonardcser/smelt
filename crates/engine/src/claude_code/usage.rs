@@ -4,7 +4,7 @@
 use super::account;
 use super::transport::{self, Process};
 use serde_json::{json, Value};
-use smelt_provider::usage::{parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow};
+use smelt_llm::usage::{parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow};
 use std::time::Duration;
 
 /// Asks the installed Claude Code for its account's usage report without

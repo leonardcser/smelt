@@ -240,8 +240,8 @@ impl Agent {
             | EngineEvent::Steered { delta, .. } => {
                 let index = delta.first_index.get();
                 if index > self.session.history.len() {
-                    engine::log::entry(
-                        engine::log::Level::Warn,
+                    protocol::log::entry(
+                        protocol::log::Level::Warn,
                         "agent_history_gap",
                         &serde_json::json!({
                             "agent": &self.info.id,

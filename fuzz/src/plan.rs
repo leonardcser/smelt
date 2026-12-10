@@ -201,6 +201,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             };
             let ev = SourceEvent::engine(EngineEvent::TokenUsage {
                 usage,
+                model: String::new(),
                 tokens_per_sec: Some(f64::from(tps)),
                 cost_usd: Some(cost_usd),
                 background,

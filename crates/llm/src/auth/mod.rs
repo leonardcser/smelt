@@ -1,38 +1,20 @@
-//! Authentication façade for provider login/logout and cached model lists.
+//! OAuth accounts for managed providers: login and logout, stored
+//! credentials, cached model lists, and subscription usage.
 
-use crate::opener::{self, OpenResult};
-use crate::provider;
+pub(crate) mod codex;
+pub(crate) mod copilot;
+pub(crate) mod kimi_code;
+mod model_cache;
+mod storage;
+mod usage;
 
-fn present_auth_link(progress: &LoginProgress<'_>, url: &str, code: &str) {
-    present_auth_link_with_opener(progress, url, code, || opener::open_url_if_available(url));
-}
-
-fn present_auth_link_with_opener<F>(progress: &LoginProgress<'_>, url: &str, code: &str, opener: F)
-where
-    F: FnOnce() -> OpenResult,
-{
-    match opener() {
-        OpenResult::Opened => {
-            if code.is_empty() {
-                (progress.on_message)("Opened authorization page in your browser.");
-            } else {
-                (progress.on_message)(&format!(
-                    "Opened authorization page in your browser. Enter code if prompted: {code}"
-                ));
-            }
-            // Fall through: always print the URL too. Auto-open is not reliable
-            // everywhere (e.g. WSL2 reports success without a visible page).
-        }
-        OpenResult::Unavailable(reason) => {
-            (progress.on_message)(&format!("Browser auto-open unavailable ({reason})."));
-        }
-        OpenResult::Failed(err) => {
-            (progress.on_message)(&format!("Could not open browser automatically: {err}"));
-        }
-    }
-
-    (progress.on_prompt)(url, code);
-}
+/// The variables that can hold OAuth provider credentials instead of the
+/// files under `smelt_paths::auth_dir()`.
+pub const CREDENTIAL_ENVS: [&str; 3] = [
+    codex::CODEX_TOKENS_ENV,
+    copilot::COPILOT_TOKENS_ENV,
+    kimi_code::TOKENS_ENV,
+];
 
 /// Which OAuth-based provider to authenticate with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -132,9 +114,9 @@ pub async fn login(
 
 pub fn logout(provider: AuthProvider) {
     match provider {
-        AuthProvider::Codex => provider::codex::delete_tokens(),
-        AuthProvider::Copilot => provider::copilot::delete_tokens(),
-        AuthProvider::KimiCode => provider::kimi_code::logout(),
+        AuthProvider::Codex => codex::delete_tokens(),
+        AuthProvider::Copilot => copilot::delete_tokens(),
+        AuthProvider::KimiCode => kimi_code::logout(),
     }
 }
 
@@ -168,20 +150,18 @@ pub fn cached_model_snapshot(kind: AuthProvider) -> (Option<u64>, Vec<AuthModelI
 
 fn cached_model_info_for(kind: AuthProvider, account_fingerprint: &str) -> Vec<AuthModelInfo> {
     match kind {
-        AuthProvider::Codex => provider::codex::load_cached_models_for(account_fingerprint)
+        AuthProvider::Codex => codex::load_cached_models_for(account_fingerprint)
             .into_iter()
             .map(Into::into)
             .collect(),
-        AuthProvider::Copilot => provider::copilot::load_cached_models_for(account_fingerprint)
+        AuthProvider::Copilot => copilot::load_cached_models_for(account_fingerprint)
             .into_iter()
             .map(Into::into)
             .collect(),
-        AuthProvider::KimiCode => {
-            provider::kimi_code::load_cached_model_info_for(account_fingerprint)
-                .into_iter()
-                .map(Into::into)
-                .collect()
-        }
+        AuthProvider::KimiCode => kimi_code::load_cached_model_info_for(account_fingerprint)
+            .into_iter()
+            .map(Into::into)
+            .collect(),
     }
 }
 
@@ -203,11 +183,11 @@ fn short_fingerprint(fingerprint: &str) -> Option<u64> {
 pub(crate) fn model_cache_account_fingerprint(provider: AuthProvider) -> Option<String> {
     match provider {
         AuthProvider::Codex => {
-            let tokens = provider::codex::load_tokens()?;
+            let tokens = codex::load_tokens()?;
             Some(codex_account_scope(&tokens))
         }
         AuthProvider::Copilot => {
-            let tokens = provider::copilot::load_tokens()?;
+            let tokens = copilot::load_tokens()?;
             Some(model_cache_fingerprint(
                 provider,
                 "refresh_token",
@@ -215,7 +195,7 @@ pub(crate) fn model_cache_account_fingerprint(provider: AuthProvider) -> Option<
             ))
         }
         AuthProvider::KimiCode => {
-            let tokens = provider::kimi_code::load_tokens()?;
+            let tokens = kimi_code::load_tokens()?;
             Some(model_cache_fingerprint(
                 provider,
                 "refresh_token",
@@ -226,15 +206,16 @@ pub(crate) fn model_cache_account_fingerprint(provider: AuthProvider) -> Option<
 }
 
 /// Login identity for usage reports, independent of routine token rotation.
-pub(crate) fn usage_scope(provider: AuthProvider) -> Option<String> {
+pub fn usage_scope(provider: AuthProvider) -> Option<String> {
     match provider {
-        AuthProvider::KimiCode => provider::kimi_code::load_tokens()
-            .map(|tokens| provider::kimi_code::account_scope(&tokens)),
+        AuthProvider::KimiCode => {
+            kimi_code::load_tokens().map(|tokens| kimi_code::account_scope(&tokens))
+        }
         _ => model_cache_account_fingerprint(provider),
     }
 }
 
-fn codex_account_scope(tokens: &smelt_provider::codex::CodexTokens) -> String {
+fn codex_account_scope(tokens: &crate::codex::CodexTokens) -> String {
     match &tokens.account_id {
         Some(account_id) => model_cache_fingerprint(AuthProvider::Codex, "account_id", account_id),
         None => {
@@ -243,12 +224,12 @@ fn codex_account_scope(tokens: &smelt_provider::codex::CodexTokens) -> String {
     }
 }
 
-pub(crate) async fn redeem_usage_reset(
+pub async fn redeem_usage_reset(
     scope: &str,
     request_id: &str,
     client: &reqwest::Client,
 ) -> Result<String, String> {
-    let tokens = provider::codex::ensure_access_token_full(client).await?;
+    let tokens = codex::ensure_access_token_full(client).await?;
     usage::redeem(
         &tokens,
         scope,
@@ -256,7 +237,7 @@ pub(crate) async fn redeem_usage_reset(
         client,
         &format!(
             "{}/wham/rate-limit-reset-credits/consume",
-            smelt_provider::codex::CHATGPT_BACKEND_API_BASE
+            crate::codex::CHATGPT_BACKEND_API_BASE
         ),
     )
     .await
@@ -271,11 +252,7 @@ pub(crate) fn model_cache_fingerprint(
 }
 
 /// A one-way hash of a provider login's identity, safe to log and cache by.
-pub(crate) fn account_fingerprint(
-    provider_type: &str,
-    identity_kind: &str,
-    identity: &str,
-) -> String {
+pub fn account_fingerprint(provider_type: &str, identity_kind: &str, identity: &str) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
 
@@ -312,19 +289,17 @@ pub async fn authenticated_request(
             Err("authenticated Copilot requests are not supported".to_string())
         }
         AuthProvider::KimiCode => {
-            provider::kimi_code::authenticated_request(method, path, body, client).await
+            kimi_code::authenticated_request(method, path, body, client).await
         }
     }
 }
 
-mod usage;
-
-pub(crate) async fn managed_usage(
+pub async fn managed_usage(
     provider: AuthProvider,
     client: &reqwest::Client,
-) -> Result<smelt_provider::usage::ManagedUsageReport, String> {
+) -> Result<crate::usage::ManagedUsageReport, String> {
     match provider {
-        AuthProvider::KimiCode => provider::kimi_code::managed_usage(client).await,
+        AuthProvider::KimiCode => kimi_code::managed_usage(client).await,
         AuthProvider::Codex => usage::codex(client).await,
         AuthProvider::Copilot => {
             Err("managed usage is not supported for this provider".to_string())
@@ -338,10 +313,10 @@ async fn codex_authenticated_request(
     body: Option<Vec<u8>>,
     client: &reqwest::Client,
 ) -> Result<AuthenticatedResponse, String> {
-    let tokens = provider::codex::ensure_access_token_full(client).await?;
+    let tokens = codex::ensure_access_token_full(client).await?;
     let url = format!(
         "{}{}",
-        smelt_provider::codex::CHATGPT_BACKEND_API_BASE,
+        crate::codex::CHATGPT_BACKEND_API_BASE,
         authenticated_path(path)?
     );
     send_authenticated_request(client, method, url, body, |req| tokens.apply_headers(req)).await
@@ -390,38 +365,38 @@ pub async fn refresh_model_info_outcome_for(
         return ManagedModelsRefreshOutcome::CredentialsChanged;
     }
     match kind {
-        AuthProvider::Codex => match provider::codex::fetch_models_fresh(client).await {
+        AuthProvider::Codex => match codex::fetch_models_fresh(client).await {
             Ok(models) => finish_model_refresh(
                 kind,
                 expected_fingerprint,
                 models,
-                provider::codex::save_models_cache_for,
+                codex::save_models_cache_for,
             ),
             Err(error) => model_refresh_failure(
                 kind,
                 expected_fingerprint,
-                provider::ManagedModelRefreshError::retryable(error),
+                model_cache::ManagedModelRefreshError::retryable(error),
             ),
         },
-        AuthProvider::Copilot => match provider::copilot::fetch_models_fresh(client).await {
+        AuthProvider::Copilot => match copilot::fetch_models_fresh(client).await {
             Ok(models) => finish_model_refresh(
                 kind,
                 expected_fingerprint,
                 models,
-                provider::copilot::save_models_cache_for,
+                copilot::save_models_cache_for,
             ),
             Err(error) => model_refresh_failure(
                 kind,
                 expected_fingerprint,
-                provider::ManagedModelRefreshError::retryable(error),
+                model_cache::ManagedModelRefreshError::retryable(error),
             ),
         },
-        AuthProvider::KimiCode => match provider::kimi_code::fetch_models_fresh(client).await {
+        AuthProvider::KimiCode => match kimi_code::fetch_models_fresh(client).await {
             Ok(models) => finish_model_refresh(
                 kind,
                 expected_fingerprint,
                 models,
-                provider::kimi_code::save_models_cache_for,
+                kimi_code::save_models_cache_for,
             ),
             Err(error) => model_refresh_failure(kind, expected_fingerprint, error),
         },
@@ -453,7 +428,7 @@ where
 fn model_refresh_failure(
     kind: AuthProvider,
     expected_fingerprint: u64,
-    error: provider::ManagedModelRefreshError,
+    error: model_cache::ManagedModelRefreshError,
 ) -> ManagedModelsRefreshOutcome {
     let Some(account_fingerprint) = model_cache_account_fingerprint(kind) else {
         return ManagedModelsRefreshOutcome::CredentialsChanged;
@@ -462,13 +437,13 @@ fn model_refresh_failure(
         return ManagedModelsRefreshOutcome::CredentialsChanged;
     }
     let failure = match error {
-        provider::ManagedModelRefreshError::Retryable(message) => {
+        model_cache::ManagedModelRefreshError::Retryable(message) => {
             ManagedModelsRefreshFailure::Retryable(message)
         }
-        provider::ManagedModelRefreshError::Terminal(message) => {
+        model_cache::ManagedModelRefreshError::Terminal(message) => {
             ManagedModelsRefreshFailure::Terminal(message)
         }
-        provider::ManagedModelRefreshError::Unauthenticated(message) => {
+        model_cache::ManagedModelRefreshError::Unauthenticated(message) => {
             return ManagedModelsRefreshOutcome::Unauthenticated(message);
         }
     };
@@ -485,16 +460,9 @@ async fn codex_login(
     client: &reqwest::Client,
     progress: &LoginProgress<'_>,
 ) -> Result<LoginDetails, String> {
-    let on_prompt = |url: &str, code: &str| {
-        present_auth_link(progress, url, code);
-    };
-    let callbacks = provider::LoginCallbacks {
-        on_prompt: &on_prompt,
-        on_progress: progress.on_message,
-    };
     let tokens = match method {
-        LoginMethod::Browser => provider::codex::browser_login(client, &callbacks).await?,
-        LoginMethod::DeviceCode => provider::codex::device_code_login(client, &callbacks).await?,
+        LoginMethod::Browser => codex::browser_login(client, progress).await?,
+        LoginMethod::DeviceCode => codex::device_code_login(client, progress).await?,
     };
     Ok(LoginDetails {
         account_id: tokens.account_id,
@@ -506,14 +474,7 @@ async fn copilot_login(
     client: &reqwest::Client,
     progress: &LoginProgress<'_>,
 ) -> Result<LoginDetails, String> {
-    let on_prompt = |url: &str, code: &str| {
-        present_auth_link(progress, url, code);
-    };
-    let callbacks = provider::LoginCallbacks {
-        on_prompt: &on_prompt,
-        on_progress: progress.on_message,
-    };
-    let tokens = provider::copilot::device_code_login(client, &callbacks).await?;
+    let tokens = copilot::device_code_login(client, progress).await?;
     Ok(LoginDetails {
         api_base: Some(tokens.api_base),
         expires_at: Some(tokens.expires_at.to_string()),
@@ -525,16 +486,9 @@ async fn kimi_code_login(
     client: &reqwest::Client,
     progress: &LoginProgress<'_>,
 ) -> Result<LoginDetails, String> {
-    let on_prompt = |url: &str, code: &str| {
-        present_auth_link(progress, url, code);
-    };
-    let callbacks = provider::LoginCallbacks {
-        on_prompt: &on_prompt,
-        on_progress: progress.on_message,
-    };
-    let tokens = provider::kimi_code::login(client, &callbacks).await?;
+    let tokens = kimi_code::login(client, progress).await?;
     Ok(LoginDetails {
-        api_base: Some(provider::kimi_code::api_base()),
+        api_base: Some(kimi_code::api_base()),
         expires_at: Some(tokens.expires_at.to_string()),
         ..Default::default()
     })
@@ -543,110 +497,7 @@ async fn kimi_code_login(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    #[test]
-    fn present_auth_link_opens_when_browser_available() {
-        let prompts = Mutex::new(Vec::<(String, String)>::new());
-        let messages = Mutex::new(Vec::<String>::new());
-        let opened = Mutex::new(Vec::<String>::new());
-        let on_prompt = |url: &str, code: &str| {
-            prompts
-                .lock()
-                .unwrap()
-                .push((url.to_string(), code.to_string()));
-        };
-        let on_message = |msg: &str| messages.lock().unwrap().push(msg.to_string());
-        let progress = LoginProgress {
-            on_prompt: &on_prompt,
-            on_message: &on_message,
-        };
-
-        present_auth_link_with_opener(&progress, "https://example.test/auth", "ABCD-1234", || {
-            opened
-                .lock()
-                .unwrap()
-                .push("https://example.test/auth".to_string());
-            OpenResult::Opened
-        });
-
-        assert_eq!(
-            *opened.lock().unwrap(),
-            vec!["https://example.test/auth".to_string()]
-        );
-        assert_eq!(
-            *prompts.lock().unwrap(),
-            vec![(
-                "https://example.test/auth".to_string(),
-                "ABCD-1234".to_string()
-            )]
-        );
-        assert_eq!(
-            messages.lock().unwrap().as_slice(),
-            &["Opened authorization page in your browser. Enter code if prompted: ABCD-1234"]
-        );
-    }
-
-    #[test]
-    fn present_auth_link_shows_prompt_when_browser_unavailable() {
-        let prompts = Mutex::new(Vec::<(String, String)>::new());
-        let messages = Mutex::new(Vec::<String>::new());
-        let on_prompt = |url: &str, code: &str| {
-            prompts
-                .lock()
-                .unwrap()
-                .push((url.to_string(), code.to_string()));
-        };
-        let on_message = |msg: &str| messages.lock().unwrap().push(msg.to_string());
-        let progress = LoginProgress {
-            on_prompt: &on_prompt,
-            on_message: &on_message,
-        };
-
-        present_auth_link_with_opener(&progress, "https://example.test/auth", "", || {
-            OpenResult::Unavailable("headless")
-        });
-
-        assert_eq!(
-            prompts.lock().unwrap().as_slice(),
-            &[("https://example.test/auth".to_string(), String::new())]
-        );
-        assert_eq!(
-            messages.lock().unwrap().as_slice(),
-            &["Browser auto-open unavailable (headless)."]
-        );
-    }
-
-    #[test]
-    fn present_auth_link_falls_back_to_prompt_when_open_fails() {
-        let prompts = Mutex::new(Vec::<(String, String)>::new());
-        let messages = Mutex::new(Vec::<String>::new());
-        let on_prompt = |url: &str, code: &str| {
-            prompts
-                .lock()
-                .unwrap()
-                .push((url.to_string(), code.to_string()));
-        };
-        let on_message = |msg: &str| messages.lock().unwrap().push(msg.to_string());
-        let progress = LoginProgress {
-            on_prompt: &on_prompt,
-            on_message: &on_message,
-        };
-
-        present_auth_link_with_opener(&progress, "https://example.test/auth", "CODE", || {
-            OpenResult::Failed("missing opener".to_string())
-        });
-
-        assert_eq!(
-            prompts.lock().unwrap().as_slice(),
-            &[("https://example.test/auth".to_string(), "CODE".to_string())]
-        );
-        assert_eq!(
-            messages.lock().unwrap().as_slice(),
-            &["Could not open browser automatically: missing opener"]
-        );
-    }
 
     #[test]
     fn changed_credentials_prevent_a_stale_refresh_from_writing_cache() {
@@ -728,7 +579,7 @@ mod tests {
     #[tokio::test]
     async fn send_authenticated_request_sends_get_with_auth_and_accept() {
         let (url, task) = spawn_one_response(r#"{"ok":true}"#).await;
-        let client = smelt_provider::http_client();
+        let client = crate::http_client();
 
         let resp = send_authenticated_request(&client, "GET", url, None, |req| {
             req.header("Authorization", "Bearer test-token")
@@ -750,7 +601,7 @@ mod tests {
     #[tokio::test]
     async fn send_authenticated_request_sends_post_body() {
         let (url, task) = spawn_one_response("done").await;
-        let client = smelt_provider::http_client();
+        let client = crate::http_client();
 
         let resp =
             send_authenticated_request(&client, "POST", url, Some(b"payload".to_vec()), |req| req)
@@ -770,7 +621,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_authenticated_request_rejects_unsupported_method_before_network() {
-        let client = smelt_provider::http_client();
+        let client = crate::http_client();
         let err = send_authenticated_request(
             &client,
             "DELETE",

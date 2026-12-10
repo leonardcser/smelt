@@ -40,14 +40,15 @@ use crate::native::{
     edited_file, emit_complete, emit_error, history_items, imported_history, input_history,
     is_continuation, until, Failure, CONTINUE_PROMPT,
 };
-use crate::{agent, log, EngineConfig, EngineEventSender};
+use crate::{agent, EngineConfig, EngineEventSender};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
+use protocol::log;
 use protocol::{
     Content, Decision, EngineAskError, EngineAskErrorKind, EngineEvent, HistoryItem,
     ReasoningEffort, StartTurnInput, StartTurnPayload, SteerId, ToolEvaluation, UiCommand,
 };
 use serde_json::{json, Value};
-use smelt_provider::CancellationToken;
+use smelt_llm::CancellationToken;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -530,7 +531,7 @@ impl Runtime<'_> {
         if task.inherited.is_none()
             || self.turn.is_none()
             || self.payload.ephemeral
-            || !smelt_provider::BackendKind::is_claude_code(&task.target.provider_type)
+            || !smelt_llm::BackendKind::is_claude_code(&task.target.provider_type)
         {
             return None;
         }
@@ -979,7 +980,7 @@ impl Runtime<'_> {
                     UiCommand::StartTurn(payload)
                         if self.turn.is_none()
                             && payload.session_id == self.payload.session_id
-                            && crate::native::agent_of(&payload) == Some(smelt_provider::AgentKind::ClaudeCode) =>
+                            && crate::native::agent_of(&payload) == Some(smelt_llm::AgentKind::ClaudeCode) =>
                     {
                         self.payload = *payload;
                         if !self.open().await? {
@@ -1117,7 +1118,7 @@ impl Runtime<'_> {
     }
 
     async fn frame(&mut self, frame: Value) -> Result<(), Failure> {
-        let now_ms = crate::clock::unix_time_ms(self.session.config.clock.as_ref());
+        let now_ms = protocol::clock::unix_time_ms(self.session.config.clock.as_ref());
         self.native.limits.frame(&frame);
         if frame["type"] == "system" && frame["subtype"] == "session_state_changed" {
             self.native.session_state = frame["state"].as_str().map(str::to_owned);
@@ -1451,7 +1452,7 @@ impl Runtime<'_> {
                 self.mode = mode;
             }
             UiCommand::SetTurnModel { target, .. } => {
-                if !smelt_provider::BackendKind::is_claude_code(&target.provider_type) {
+                if !smelt_llm::BackendKind::is_claude_code(&target.provider_type) {
                     return Err("Changing agent backends requires a new turn. Cancel this turn before switching models.".into());
                 }
                 self.switch_model(target.model.clone()).await?;
@@ -1935,11 +1936,11 @@ impl Runtime<'_> {
                 .namespaced
                 .then(|| self.payload.model_target.provider.clone()),
             native: call.native.then(|| protocol::NativeTool {
-                origin: smelt_provider::AgentKind::ClaudeCode.as_config_str().into(),
+                origin: smelt_llm::AgentKind::ClaudeCode.as_config_str().into(),
                 name: gate.tool_name.clone(),
             }),
             args: call.args,
-            called_at_ms: crate::clock::unix_time_ms(self.session.config.clock.as_ref()),
+            called_at_ms: protocol::clock::unix_time_ms(self.session.config.clock.as_ref()),
             summary: metadata.summary,
             access: metadata.access,
         });
@@ -2122,7 +2123,7 @@ pub fn tool_call(
 ) -> crate::native::NativeToolCall {
     crate::native::NativeToolCall {
         provider: provider.into(),
-        agent: smelt_provider::AgentKind::ClaudeCode,
+        agent: smelt_llm::AgentKind::ClaudeCode,
         tool: name.into(),
         args: args.clone(),
         checked_as: catalog::checked_as(name, args).map(|(tool, args)| (tool.to_owned(), args)),
@@ -2150,7 +2151,7 @@ fn user_content(content: &Content) -> Result<Vec<Value>, String> {
         Content::Parts(parts) => parts.iter().map(|part| match part {
             protocol::ContentPart::Text { text } => Ok(json!({"type":"text","text":text})),
             protocol::ContentPart::ImageUrl { url, .. } => {
-                let (mime, data) = crate::image::split_data_url(url).ok_or("Claude Code requires image attachments as base64 data URLs")?;
+                let (mime, data) = smelt_llm::image::split_data_url(url).ok_or("Claude Code requires image attachments as base64 data URLs")?;
                 Ok(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}))
             }
         }).collect(),

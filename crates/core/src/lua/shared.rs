@@ -308,7 +308,7 @@ pub struct LuaShared {
     /// reads the same flag.
     live: Arc<AtomicBool>,
     candidate_skills: Mutex<Option<Arc<engine::SkillLoader>>>,
-    staged_logs: Mutex<Vec<(engine::log::Level, String, serde_json::Value)>>,
+    staged_logs: Mutex<Vec<(protocol::log::Level, String, serde_json::Value)>>,
     staged_notices: Mutex<Vec<Notice>>,
     /// Environment writes made while external effects are staged. `None`
     /// records a removal. Applied when the generation activates.
@@ -400,7 +400,7 @@ pub struct SessionServices {
     pub transcript_groups_generation: Arc<AtomicU64>,
     /// Clock used by transcript rendering without re-entering the scoped
     /// frontend host.
-    clock: Arc<Mutex<Arc<dyn engine::clock::Clock>>>,
+    clock: Arc<Mutex<Arc<dyn protocol::clock::Clock>>>,
     /// Wall-clock limit of one pump; `None` bounds it by work count alone.
     pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     lua_handle_ledger: Arc<LuaHandleLedger>,
@@ -428,7 +428,7 @@ impl SessionServices {
             next_callback_id: Arc::new(AtomicU64::new(1)),
             transcript_renderer_generation: Arc::new(AtomicU64::new(0)),
             transcript_groups_generation: Arc::new(AtomicU64::new(0)),
-            clock: Arc::new(Mutex::new(Arc::new(engine::clock::RealClock))),
+            clock: Arc::new(Mutex::new(Arc::new(protocol::clock::RealClock))),
             pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
             http_client: Arc::new(crate::http::Client::default()),
@@ -447,14 +447,14 @@ impl Default for LuaShared {
 impl LuaShared {
     /// The agent that provider `name` runs: by its registered type, or else by
     /// the type its name spells, as for the providers smelt adds itself.
-    pub fn agent_of_provider(&self, name: &str) -> Option<smelt_provider::AgentKind> {
+    pub fn agent_of_provider(&self, name: &str) -> Option<smelt_llm::AgentKind> {
         let providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
         let provider_type = providers
             .iter()
             .find(|provider| provider.name.as_deref() == Some(name))
             .and_then(|provider| provider.provider_type.as_deref())
             .unwrap_or(name);
-        smelt_provider::BackendKind::agent_of(provider_type)
+        smelt_llm::BackendKind::agent_of(provider_type)
     }
 
     /// Registries for one generation of `session`. Session services are
@@ -610,7 +610,7 @@ impl LuaShared {
         true
     }
 
-    pub fn set_clock(&self, clock: Arc<dyn engine::clock::Clock>) {
+    pub fn set_clock(&self, clock: Arc<dyn protocol::clock::Clock>) {
         *self
             .session
             .clock
@@ -618,7 +618,7 @@ impl LuaShared {
             .unwrap_or_else(|error| error.into_inner()) = clock;
     }
 
-    pub fn clock(&self) -> Arc<dyn engine::clock::Clock> {
+    pub fn clock(&self) -> Arc<dyn protocol::clock::Clock> {
         Arc::clone(
             &self
                 .session
@@ -717,9 +717,14 @@ impl LuaShared {
             .clone()
     }
 
-    pub fn log_entry(&self, level: engine::log::Level, event: String, payload: serde_json::Value) {
+    pub fn log_entry(
+        &self,
+        level: protocol::log::Level,
+        event: String,
+        payload: serde_json::Value,
+    ) {
         if self.is_live() {
-            engine::log::entry(level, &event, &payload);
+            protocol::log::entry(level, &event, &payload);
         } else {
             self.staged_logs
                 .lock()
@@ -736,7 +741,7 @@ impl LuaShared {
                 .unwrap_or_else(|error| error.into_inner()),
         );
         for (level, event, payload) in logs {
-            engine::log::entry(level, &event, &payload);
+            protocol::log::entry(level, &event, &payload);
         }
     }
 

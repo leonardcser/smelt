@@ -10,7 +10,7 @@ struct ManagedModelRefreshNotification {
 
 pub(super) struct ManagedModelState {
     catalog: smelt_core::ManagedModels,
-    refresh_notifications: HashMap<engine::auth::AuthProvider, ManagedModelRefreshNotification>,
+    refresh_notifications: HashMap<smelt_llm::auth::AuthProvider, ManagedModelRefreshNotification>,
     next_auth_check: std::time::Instant,
     auth_check_in_flight: bool,
 }
@@ -45,7 +45,7 @@ impl ManagedModelState {
     fn apply_auth_snapshots(
         &mut self,
         snapshots: Vec<(
-            engine::auth::AuthProvider,
+            smelt_llm::auth::AuthProvider,
             Option<u64>,
             Vec<protocol::ModelMetadata>,
         )>,
@@ -75,12 +75,12 @@ impl ManagedModelState {
     fn apply_refresh(
         &mut self,
         token: smelt_core::RefreshToken,
-        outcome: engine::auth::ManagedModelsRefreshOutcome,
+        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     ) -> Option<bool> {
         self.catalog.apply(token, outcome)
     }
 
-    fn clear_refresh_notification(&mut self, provider: engine::auth::AuthProvider) {
+    fn clear_refresh_notification(&mut self, provider: smelt_llm::auth::AuthProvider) {
         self.refresh_notifications.remove(&provider);
     }
 
@@ -100,18 +100,18 @@ impl ManagedModelState {
 
     pub(super) fn provider(
         &self,
-        provider: engine::auth::AuthProvider,
+        provider: smelt_llm::auth::AuthProvider,
     ) -> &smelt_core::ManagedProviderModels {
         self.catalog.provider(provider)
     }
 
-    fn retry_delay(&self, provider: engine::auth::AuthProvider) -> Option<std::time::Duration> {
+    fn retry_delay(&self, provider: smelt_llm::auth::AuthProvider) -> Option<std::time::Duration> {
         self.catalog.retry_delay(provider)
     }
 
     fn activate_retry(
         &mut self,
-        provider: engine::auth::AuthProvider,
+        provider: smelt_llm::auth::AuthProvider,
         auth_revision: u64,
         desired_revision: u64,
     ) -> bool {
@@ -176,7 +176,7 @@ impl TuiApp {
                 .into_iter()
                 .map(|provider| {
                     let (fingerprint, cached_models) =
-                        engine::auth::cached_model_snapshot(provider);
+                        smelt_llm::auth::cached_model_snapshot(provider);
                     (provider, fingerprint, cached_models)
                 })
                 .collect();
@@ -188,7 +188,7 @@ impl TuiApp {
     pub(crate) fn handle_managed_auth_checked(
         &mut self,
         snapshots: Vec<(
-            engine::auth::AuthProvider,
+            smelt_llm::auth::AuthProvider,
             Option<u64>,
             Vec<protocol::ModelMetadata>,
         )>,
@@ -251,7 +251,7 @@ impl TuiApp {
             let client = client.clone();
             let tx = self.platform.app_event_sender();
             tokio::spawn(async move {
-                let outcome = engine::auth::refresh_model_info_outcome_for(
+                let outcome = smelt_llm::auth::refresh_model_info_outcome_for(
                     token.provider,
                     &client,
                     token.credential_fingerprint(),
@@ -265,46 +265,46 @@ impl TuiApp {
     pub(crate) fn handle_managed_models_refresh(
         &mut self,
         token: smelt_core::RefreshToken,
-        outcome: engine::auth::ManagedModelsRefreshOutcome,
+        outcome: smelt_llm::auth::ManagedModelsRefreshOutcome,
     ) {
         let credentials_changed = matches!(
             &outcome,
-            engine::auth::ManagedModelsRefreshOutcome::CredentialsChanged
+            smelt_llm::auth::ManagedModelsRefreshOutcome::CredentialsChanged
         );
         let refresh_succeeded = matches!(
             &outcome,
-            engine::auth::ManagedModelsRefreshOutcome::Fresh {
+            smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
                 cache_warning: None,
                 ..
             }
         );
         let credentials_rejected = matches!(
             &outcome,
-            engine::auth::ManagedModelsRefreshOutcome::Unauthenticated(_)
+            smelt_llm::auth::ManagedModelsRefreshOutcome::Unauthenticated(_)
         );
         let warning = match &outcome {
-            engine::auth::ManagedModelsRefreshOutcome::Fresh {
+            smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
                 cache_warning: Some(warning),
                 ..
             }
-            | engine::auth::ManagedModelsRefreshOutcome::Unauthenticated(warning) => {
+            | smelt_llm::auth::ManagedModelsRefreshOutcome::Unauthenticated(warning) => {
                 Some(warning.clone())
             }
-            engine::auth::ManagedModelsRefreshOutcome::CachedFallback { failure, .. }
-            | engine::auth::ManagedModelsRefreshOutcome::Failed(failure) => {
+            smelt_llm::auth::ManagedModelsRefreshOutcome::CachedFallback { failure, .. }
+            | smelt_llm::auth::ManagedModelsRefreshOutcome::Failed(failure) => {
                 Some(failure.message().to_string())
             }
-            engine::auth::ManagedModelsRefreshOutcome::Fresh {
+            smelt_llm::auth::ManagedModelsRefreshOutcome::Fresh {
                 cache_warning: None,
                 ..
             }
-            | engine::auth::ManagedModelsRefreshOutcome::CredentialsChanged => None,
+            | smelt_llm::auth::ManagedModelsRefreshOutcome::CredentialsChanged => None,
         };
         let Some(catalog_changed) = self.managed_models.apply_refresh(token, outcome) else {
             return;
         };
         if credentials_rejected {
-            engine::auth::discard_credentials_if_current(
+            smelt_llm::auth::discard_credentials_if_current(
                 token.provider,
                 token.credential_fingerprint(),
             );
@@ -354,7 +354,7 @@ impl TuiApp {
 
     pub(crate) fn handle_managed_models_retry(
         &mut self,
-        provider: engine::auth::AuthProvider,
+        provider: smelt_llm::auth::AuthProvider,
         auth_revision: u64,
         desired_revision: u64,
     ) {
@@ -367,10 +367,10 @@ impl TuiApp {
     }
 }
 
-fn managed_provider_label(provider: engine::auth::AuthProvider) -> &'static str {
+fn managed_provider_label(provider: smelt_llm::auth::AuthProvider) -> &'static str {
     match provider {
-        engine::auth::AuthProvider::Codex => "Codex",
-        engine::auth::AuthProvider::Copilot => "Copilot",
-        engine::auth::AuthProvider::KimiCode => "Kimi Code",
+        smelt_llm::auth::AuthProvider::Codex => "Codex",
+        smelt_llm::auth::AuthProvider::Copilot => "Copilot",
+        smelt_llm::auth::AuthProvider::KimiCode => "Kimi Code",
     }
 }

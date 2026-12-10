@@ -5,7 +5,7 @@
 use super::{emit_complete, emit_failure, Failure};
 use crate::{agent, EngineConfig, EngineEventSender, HostCallSender};
 use protocol::{EngineEvent, UiCommand};
-use smelt_provider::CancellationToken;
+use smelt_llm::CancellationToken;
 use std::time::Duration;
 use tokio::sync::mpsc;
 

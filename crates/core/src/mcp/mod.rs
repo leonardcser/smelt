@@ -1,7 +1,7 @@
 pub mod dispatcher;
 
-use engine::log;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};
+use protocol::log;
 use rmcp::model::{CallToolRequestParams, ServerPeerInfo};
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
@@ -972,7 +972,7 @@ fn image_attachments(content: &[rmcp::model::ContentBlock]) -> Vec<protocol::Too
         .iter()
         .filter_map(|item| match item {
             rmcp::model::ContentBlock::Image(image) => {
-                engine::image::image_attachment_from_base64(&image.data, &image.mime_type)
+                smelt_llm::image::image_attachment_from_base64(&image.data, &image.mime_type)
             }
             _ => None,
         })

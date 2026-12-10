@@ -277,6 +277,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                         cache_write_tokens: None,
                         reasoning_tokens: None,
                     },
+                    model: String::new(),
                     tokens_per_sec: None,
                     cost_usd: Some(cost_usd),
                     background,

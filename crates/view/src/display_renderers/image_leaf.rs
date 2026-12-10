@@ -57,7 +57,7 @@ fn image_block(spec: &RetainedImageSpec, width: u16) -> Option<ImageBlock> {
         width,
         rows,
         picture::Align::Top,
-        || engine::image::decode_base64_image(&spec.content.snapshot()),
+        || smelt_llm::image::decode_base64_image(&spec.content.snapshot()),
     );
     Some(match picture {
         Some(picture) => ImageBlock::Picture(picture),
@@ -128,7 +128,7 @@ mod tests {
         RgbaImage::from_pixel(w, h, image::Rgba(rgba))
             .save(&path)
             .unwrap();
-        let snapshot = engine::image::display_snapshot(path.to_str().unwrap()).unwrap();
+        let snapshot = smelt_llm::image::display_snapshot(path.to_str().unwrap()).unwrap();
         RetainedImageSpec {
             content: TranscriptContent::from(snapshot.data),
             label: format!("[image: shot.png {w}x{h}]"),

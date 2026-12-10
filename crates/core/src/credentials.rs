@@ -55,7 +55,8 @@ pub fn lookup_api_key(
 /// The credential problem that stops `model` from running, if any: a managed
 /// provider without a login, or a missing static API key.
 pub fn auth_error(model: &ActiveModel, managed_models: &ManagedModels) -> Option<String> {
-    if let Some(provider) = engine::auth::AuthProvider::from_provider_type(&model.provider_type) {
+    if let Some(provider) = smelt_llm::auth::AuthProvider::from_provider_type(&model.provider_type)
+    {
         return (!managed_models.provider(provider).authenticated)
             .then(|| format!("not logged in to managed provider {provider:?}"));
     }

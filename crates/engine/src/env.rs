@@ -1,6 +1,6 @@
 //! Process-level environment captured behind an indirection so callers
 //! that make state-machine decisions don't touch `std::env` /
-//! `std::process` directly. Pairs with [`crate::clock`]: clock answers
+//! `std::process` directly. Pairs with [`protocol::clock`]: clock answers
 //! "what time is it"; this answers "who am I, where am I, how many
 //! cores have I".
 //!

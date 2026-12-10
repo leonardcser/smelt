@@ -1244,7 +1244,7 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
     let engine = engine::start(
         engine::EngineConfig::new(
             engine_cwd.path().to_path_buf(),
-            Arc::new(engine::clock::RealClock),
+            Arc::new(protocol::clock::RealClock),
         ),
         Box::new(engine::tools::EmptyDispatcher),
     );
@@ -1464,7 +1464,10 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
     )
     .unwrap();
     let engine = engine::start(
-        engine::EngineConfig::new(cwd.path().to_path_buf(), Arc::new(engine::clock::RealClock)),
+        engine::EngineConfig::new(
+            cwd.path().to_path_buf(),
+            Arc::new(protocol::clock::RealClock),
+        ),
         Box::new(engine::tools::EmptyDispatcher),
     );
     let mut app = TestApp::builder()
@@ -1645,7 +1648,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     let engine = engine::start(
         engine::EngineConfig::new(
             engine_cwd.path().to_path_buf(),
-            Arc::new(engine::clock::RealClock),
+            Arc::new(protocol::clock::RealClock),
         ),
         Box::new(engine::tools::EmptyDispatcher),
     );
@@ -2141,7 +2144,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
             let engine = engine::start(
                 engine::EngineConfig::new(
                     cwd.path().to_path_buf(),
-                    Arc::new(engine::clock::RealClock),
+                    Arc::new(protocol::clock::RealClock),
                 ),
                 Box::new(engine::tools::EmptyDispatcher),
             );

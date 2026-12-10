@@ -391,7 +391,7 @@ pub struct ResolvedModel {
 
 impl ResolvedModel {
     pub fn reasoning_catalog(&self) -> ModelCatalogMetadata {
-        smelt_provider::reasoning_catalog(
+        smelt_llm::reasoning_catalog(
             &self.provider_type,
             &self.api_base,
             &self.model_name,
@@ -554,7 +554,7 @@ fn is_kimi_code_provider(provider: &ProviderConfig) -> bool {
         || provider
             .api_base
             .as_deref()
-            .is_some_and(smelt_provider::is_kimi_code_api_base)
+            .is_some_and(smelt_llm::is_kimi_code_api_base)
 }
 
 pub(crate) fn is_managed_provider_kind(provider: &ProviderConfig, kind: &str) -> bool {
@@ -584,8 +584,8 @@ impl Config {
                 ..ModelConfig::default()
             }];
             let models = if provider.models.is_empty()
-                && smelt_provider::BackendKind::agent_of(&provider_type)
-                    == Some(smelt_provider::AgentKind::Acp)
+                && smelt_llm::BackendKind::agent_of(&provider_type)
+                    == Some(smelt_llm::AgentKind::Acp)
             {
                 &default_model[..]
             } else {
@@ -726,9 +726,7 @@ impl Config {
         models: &[DynamicModel],
     ) {
         let Some(provider) = self.providers.iter().find(|p| {
-            smelt_provider::BackendKind::is_claude_code(
-                p.provider_type.as_deref().unwrap_or_default(),
-            )
+            smelt_llm::BackendKind::is_claude_code(p.provider_type.as_deref().unwrap_or_default())
         }) else {
             return;
         };
@@ -737,9 +735,7 @@ impl Config {
 
     pub fn has_claude_code_provider(&self) -> bool {
         self.providers.iter().any(|p| {
-            smelt_provider::BackendKind::is_claude_code(
-                p.provider_type.as_deref().unwrap_or_default(),
-            )
+            smelt_llm::BackendKind::is_claude_code(p.provider_type.as_deref().unwrap_or_default())
         })
     }
 
@@ -793,10 +789,10 @@ impl Config {
         models: impl Fn(&str) -> Vec<DynamicModel>,
     ) {
         for provider in &self.providers {
-            let kind = smelt_provider::BackendKind::agent_of(
+            let kind = smelt_llm::BackendKind::agent_of(
                 provider.provider_type.as_deref().unwrap_or_default(),
             );
-            if let (Some(smelt_provider::AgentKind::Acp), Some(name)) = (kind, &provider.name) {
+            if let (Some(smelt_llm::AgentKind::Acp), Some(name)) = (kind, &provider.name) {
                 self.inject_dynamic_models(resolved, provider, "acp", &models(name));
             }
         }

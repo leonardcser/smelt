@@ -2,7 +2,7 @@
 //! result. Separate slots prevent the render loop from mistaking a completed
 //! turn for an ongoing animation (which would pin CPU at 60 Hz).
 
-use engine::clock::Clock;
+use protocol::clock::Clock;
 use protocol::TurnMeta;
 use smelt_transcript::paused_timer::PausedTimer;
 use std::sync::Arc;
@@ -397,7 +397,7 @@ fn avg(samples: &[f64]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::clock::VirtualClock;
+    use protocol::clock::VirtualClock;
     use std::time::SystemTime;
 
     /// Build a `WorkingState` whose time advances only via `clock.advance`.

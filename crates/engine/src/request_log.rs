@@ -1,7 +1,7 @@
 //! Persistent provider request audit for session introspection.
 
 use protocol::request_log::{RequestError, RequestLogEntry, RequestResponse};
-use smelt_provider::{ProviderError, RequestAttemptInfo};
+use smelt_llm::{ProviderError, RequestAttemptInfo};
 use std::io::Write;
 
 #[derive(Default)]
@@ -34,7 +34,7 @@ pub fn serialized_json_len(value: &impl serde::Serialize) -> usize {
 pub fn entry(
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_provider::ResolvedPricing,
+    pricing: &smelt_llm::ResolvedPricing,
     mode: protocol::RequestAuditMode,
 ) -> Option<(RequestLogEntry, smelt_store::RequestAuditPayloadMode)> {
     let _perf = smelt_perf::perf::begin("engine:request_audit:build_entry");
@@ -60,7 +60,7 @@ pub fn append(
     writer: &mut smelt_store::SessionWriter,
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_provider::ResolvedPricing,
+    pricing: &smelt_llm::ResolvedPricing,
     mode: protocol::RequestAuditMode,
 ) -> Result<Option<i64>, smelt_store::StoreError> {
     let Some((entry, payload_mode)) = entry(ctx, info, pricing, mode) else {
@@ -82,7 +82,7 @@ pub struct RequestContext {
 fn build_entry(
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_provider::ResolvedPricing,
+    pricing: &smelt_llm::ResolvedPricing,
     include_payloads: bool,
 ) -> RequestLogEntry {
     let timestamp_ms = std::time::SystemTime::now()
@@ -256,8 +256,8 @@ fn truncate_error_body(body: &str) -> String {
 mod tests {
     use super::*;
     use protocol::TokenUsage;
-    use smelt_provider::{ChatResponse, ProviderError, ProviderKind, RequestAttemptInfo};
-    use smelt_provider::{ModelPricing, PricingSource, ResolvedPricing};
+    use smelt_llm::{ChatResponse, ProviderError, ProviderKind, RequestAttemptInfo};
+    use smelt_llm::{ModelPricing, PricingSource, ResolvedPricing};
 
     const SESSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -337,7 +337,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 usage: sample_usage(),
                 tokens_per_sec: None,
-                metadata: smelt_provider::ChatResponseMetadata {
+                metadata: smelt_llm::ChatResponseMetadata {
                     finish_reason: Some("stop".into()),
                     stop_reason: Some(StopReason::TokenId(248044)),
                     system_fingerprint: Some("v".repeat(256)),

@@ -22,4 +22,4 @@ process-wrap = { version = "11", default-features = false, features = ["tokio1",
 tempfile.workspace = true
 libc.workspace = true
 clap = { version = "4", features = ["derive"] }
-smelt-provider.workspace = true
+smelt-llm.workspace = true

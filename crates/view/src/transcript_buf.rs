@@ -4504,8 +4504,8 @@ pub mod tests {
     /// projection passes, however slowly the test runs.
     fn test_lua() -> smelt_core::lua::runtime::LuaRuntime {
         let lua = smelt_core::lua::runtime::LuaRuntime::new();
-        let clock: std::sync::Arc<dyn engine::clock::Clock> =
-            std::sync::Arc::new(engine::clock::VirtualClock::new(
+        let clock: std::sync::Arc<dyn protocol::clock::Clock> =
+            std::sync::Arc::new(protocol::clock::VirtualClock::new(
                 std::time::Instant::now(),
                 std::time::SystemTime::now(),
             ));

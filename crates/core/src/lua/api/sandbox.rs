@@ -104,7 +104,7 @@ fn credential_env() -> Vec<String> {
     .unwrap_or_default();
     let mut names: Vec<String> = configured
         .into_iter()
-        .chain(engine::provider::CREDENTIAL_ENVS.map(String::from))
+        .chain(smelt_llm::auth::CREDENTIAL_ENVS.map(String::from))
         .filter(|name| !name.is_empty())
         .collect();
     names.sort_unstable();

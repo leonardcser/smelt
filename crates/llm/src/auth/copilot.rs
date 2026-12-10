@@ -1,15 +1,15 @@
 //! GitHub Copilot authentication storage and cached model access.
 
-use crate::log;
+use protocol::log;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use smelt_provider::copilot::{self, CopilotAuthConfig, CopilotLoginProgress};
-use smelt_provider::copilot::{CopilotModel, CopilotTokens};
+use crate::copilot::{self, CopilotAuthConfig, CopilotLoginProgress};
+use crate::copilot::{CopilotModel, CopilotTokens};
 
-use smelt_provider::unix_now;
+use crate::unix_now;
 
-use super::{auth_storage::CredStore, LoginCallbacks};
+use super::{storage::CredStore, LoginProgress};
 
 pub(crate) const COPILOT_TOKENS_ENV: &str = "SMELT_COPILOT_TOKENS";
 
@@ -54,17 +54,18 @@ pub(crate) fn delete_tokens() {
 
 pub(crate) async fn device_code_login(
     client: &reqwest::Client,
-    callbacks: &LoginCallbacks<'_>,
+    progress: &LoginProgress<'_>,
 ) -> Result<CopilotTokens, String> {
-    let progress = CopilotLoginProgress {
-        on_prompt: callbacks.on_prompt,
-        on_progress: callbacks.on_progress,
+    let wire_progress = CopilotLoginProgress {
+        on_prompt: progress.on_prompt,
+        on_progress: progress.on_message,
     };
     let tokens =
-        copilot::device_code_login(client, &progress, &CopilotAuthEnv::production().config).await?;
+        copilot::device_code_login(client, &wire_progress, &CopilotAuthEnv::production().config)
+            .await?;
     save_tokens_to(&tokens, cred_store()).map_err(|e| format!("failed to save tokens: {e}"))?;
 
-    (callbacks.on_progress)("Fetching Copilot models…");
+    (progress.on_message)("Fetching Copilot models…");
     let models =
         match copilot::fetch_available_models(client, &tokens.access_token, &tokens.api_base).await
         {
@@ -79,7 +80,7 @@ pub(crate) async fn device_code_login(
             }
         };
     if !models.is_empty() {
-        (callbacks.on_progress)(&format!("Fetched {} Copilot models", models.len()));
+        (progress.on_message)(&format!("Fetched {} Copilot models", models.len()));
         let account_fingerprint = crate::auth::model_cache_fingerprint(
             crate::auth::AuthProvider::Copilot,
             "refresh_token",
@@ -155,7 +156,7 @@ pub(crate) fn load_cached_models_for(account_fingerprint: &str) -> Vec<CopilotMo
 }
 
 fn load_cached_models_from(path: &Path, account_fingerprint: &str) -> Vec<CopilotModel> {
-    let models = super::load_managed_model_cache(
+    let models = super::model_cache::load_managed_model_cache(
         path,
         crate::auth::AuthProvider::Copilot.provider_type(),
         account_fingerprint,
@@ -178,7 +179,7 @@ fn save_models_cache_to(
     account_fingerprint: String,
     models: &[CopilotModel],
 ) -> Result<(), String> {
-    super::save_managed_model_cache(
+    super::model_cache::save_managed_model_cache(
         path,
         crate::auth::AuthProvider::Copilot.provider_type(),
         account_fingerprint,
@@ -222,8 +223,8 @@ pub(crate) fn cached_output_tokens(model: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::test_http::spawn_json_response;
-    use smelt_provider::copilot::parse_models_response;
+    use crate::copilot::parse_models_response;
+    use smelt_test_support::http::spawn_json_response;
 
     fn fixed_now() -> u64 {
         1_000
@@ -252,10 +253,9 @@ mod tests {
         .await;
         let env = test_env(token_url, tmp.path().join("tokens.json"));
 
-        let tokens =
-            refresh_tokens_with_env(&smelt_provider::http_client(), "github-refresh", &env)
-                .await
-                .unwrap();
+        let tokens = refresh_tokens_with_env(&crate::http_client(), "github-refresh", &env)
+            .await
+            .unwrap();
 
         assert_eq!(tokens.refresh_token, "github-refresh");
         assert_eq!(tokens.expires_at, 1_500);

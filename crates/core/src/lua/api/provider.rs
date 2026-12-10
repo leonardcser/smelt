@@ -246,7 +246,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Declare a provider named `name`. Re-registering replaces the previous entry of the same name. Returns a `Reg` whose `:remove()` drops the provider.",
             &["name", "cfg"],
             move |_lua, (name, cfg): (String, LuaProviderConfig)| -> LuaResult<LuaReg> {
-                let acp = cfg.provider_type == smelt_provider::AgentKind::Acp.as_config_str();
+                let acp = cfg.provider_type == smelt_llm::AgentKind::Acp.as_config_str();
                 let agent = match (acp, cfg.command) {
                     (true, Some(program)) => Some(protocol::AgentCommand {
                         program,

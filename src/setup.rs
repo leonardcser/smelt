@@ -1,7 +1,7 @@
 //! Interactive setup: first-run wizard and `smelt auth` subcommand.
 
-use engine::auth::{AuthProvider, LoginMethod, LoginProgress};
 use smelt_core::config::{RememberConfig, ResolvedSettings, SettingValue, SETTINGS};
+use smelt_llm::auth::{AuthProvider, LoginMethod, LoginProgress};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -357,20 +357,25 @@ async fn run_login(kind: AuthProvider) -> bool {
         }
     };
 
-    let on_prompt = |url: &str, code: &str| {
+    let print_prompt = |url: &str, code: &str| {
         println!("  Authorization URL:\n\n    {url}\n");
         if !code.is_empty() {
             println!("  Enter code if prompted: {code}\n");
         }
     };
     let on_message = |msg: &str| println!("  {msg}");
+    let printed = LoginProgress {
+        on_prompt: &print_prompt,
+        on_message: &on_message,
+    };
+    let on_prompt = |url: &str, code: &str| present_auth_link(&printed, url, code);
     let progress = LoginProgress {
         on_prompt: &on_prompt,
         on_message: &on_message,
     };
 
-    let client = smelt_provider::http_client();
-    match engine::auth::login(kind, method, &client, &progress).await {
+    let client = smelt_llm::http_client();
+    match smelt_llm::auth::login(kind, method, &client, &progress).await {
         Ok(_details) => {
             println!("\nLogged in successfully!");
             true
@@ -382,8 +387,41 @@ async fn run_login(kind: AuthProvider) -> bool {
     }
 }
 
+fn present_auth_link(progress: &LoginProgress<'_>, url: &str, code: &str) {
+    present_auth_link_with_opener(progress, url, code, || {
+        engine::opener::open_url_if_available(url)
+    });
+}
+
+fn present_auth_link_with_opener<F>(progress: &LoginProgress<'_>, url: &str, code: &str, opener: F)
+where
+    F: FnOnce() -> engine::opener::OpenResult,
+{
+    match opener() {
+        engine::opener::OpenResult::Opened => {
+            if code.is_empty() {
+                (progress.on_message)("Opened authorization page in your browser.");
+            } else {
+                (progress.on_message)(&format!(
+                    "Opened authorization page in your browser. Enter code if prompted: {code}"
+                ));
+            }
+            // Fall through: always print the URL too. Auto-open is not reliable
+            // everywhere (e.g. WSL2 reports success without a visible page).
+        }
+        engine::opener::OpenResult::Unavailable(reason) => {
+            (progress.on_message)(&format!("Browser auto-open unavailable ({reason})."));
+        }
+        engine::opener::OpenResult::Failed(err) => {
+            (progress.on_message)(&format!("Could not open browser automatically: {err}"));
+        }
+    }
+
+    (progress.on_prompt)(url, code);
+}
+
 fn run_logout(kind: AuthProvider, label: &str) {
-    engine::auth::logout(kind);
+    smelt_llm::auth::logout(kind);
     println!("\nLogged out of {label}.");
 }
 
@@ -393,7 +431,7 @@ pub fn has_authed_provider() -> bool {
         || PROVIDERS
             .iter()
             .filter_map(|provider| provider.oauth)
-            .any(engine::auth::is_logged_in)
+            .any(smelt_llm::auth::is_logged_in)
 }
 
 pub fn print_default_config() {
@@ -824,6 +862,7 @@ fn write_initial_config(path: &Path, provider: &NewProvider) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn provider(name: &str, model: &str) -> NewProvider {
         NewProvider {
@@ -833,6 +872,108 @@ mod tests {
             api_key_env: Some("OPENAI_API_KEY".to_string()),
             models: vec![model.to_string()],
         }
+    }
+
+    #[test]
+    fn present_auth_link_opens_when_browser_available() {
+        let prompts = Mutex::new(Vec::<(String, String)>::new());
+        let messages = Mutex::new(Vec::<String>::new());
+        let opened = Mutex::new(Vec::<String>::new());
+        let on_prompt = |url: &str, code: &str| {
+            prompts
+                .lock()
+                .unwrap()
+                .push((url.to_string(), code.to_string()));
+        };
+        let on_message = |msg: &str| messages.lock().unwrap().push(msg.to_string());
+        let progress = LoginProgress {
+            on_prompt: &on_prompt,
+            on_message: &on_message,
+        };
+
+        present_auth_link_with_opener(&progress, "https://example.test/auth", "ABCD-1234", || {
+            opened
+                .lock()
+                .unwrap()
+                .push("https://example.test/auth".to_string());
+            engine::opener::OpenResult::Opened
+        });
+
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec!["https://example.test/auth".to_string()]
+        );
+        assert_eq!(
+            *prompts.lock().unwrap(),
+            vec![(
+                "https://example.test/auth".to_string(),
+                "ABCD-1234".to_string()
+            )]
+        );
+        assert_eq!(
+            messages.lock().unwrap().as_slice(),
+            &["Opened authorization page in your browser. Enter code if prompted: ABCD-1234"]
+        );
+    }
+
+    #[test]
+    fn present_auth_link_shows_prompt_when_browser_unavailable() {
+        let prompts = Mutex::new(Vec::<(String, String)>::new());
+        let messages = Mutex::new(Vec::<String>::new());
+        let on_prompt = |url: &str, code: &str| {
+            prompts
+                .lock()
+                .unwrap()
+                .push((url.to_string(), code.to_string()));
+        };
+        let on_message = |msg: &str| messages.lock().unwrap().push(msg.to_string());
+        let progress = LoginProgress {
+            on_prompt: &on_prompt,
+            on_message: &on_message,
+        };
+
+        present_auth_link_with_opener(&progress, "https://example.test/auth", "", || {
+            engine::opener::OpenResult::Unavailable("headless")
+        });
+
+        assert_eq!(
+            prompts.lock().unwrap().as_slice(),
+            &[("https://example.test/auth".to_string(), String::new())]
+        );
+        assert_eq!(
+            messages.lock().unwrap().as_slice(),
+            &["Browser auto-open unavailable (headless)."]
+        );
+    }
+
+    #[test]
+    fn present_auth_link_falls_back_to_prompt_when_open_fails() {
+        let prompts = Mutex::new(Vec::<(String, String)>::new());
+        let messages = Mutex::new(Vec::<String>::new());
+        let on_prompt = |url: &str, code: &str| {
+            prompts
+                .lock()
+                .unwrap()
+                .push((url.to_string(), code.to_string()));
+        };
+        let on_message = |msg: &str| messages.lock().unwrap().push(msg.to_string());
+        let progress = LoginProgress {
+            on_prompt: &on_prompt,
+            on_message: &on_message,
+        };
+
+        present_auth_link_with_opener(&progress, "https://example.test/auth", "CODE", || {
+            engine::opener::OpenResult::Failed("missing opener".to_string())
+        });
+
+        assert_eq!(
+            prompts.lock().unwrap().as_slice(),
+            &[("https://example.test/auth".to_string(), "CODE".to_string())]
+        );
+        assert_eq!(
+            messages.lock().unwrap().as_slice(),
+            &["Could not open browser automatically: missing opener"]
+        );
     }
 
     #[test]

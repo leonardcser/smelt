@@ -54,9 +54,9 @@ pub struct Core {
     /// the engine's tool dispatch path.
     pub mcp: Option<Arc<crate::mcp::McpManager>>,
     /// Source of monotonic + wall-clock time. Same instance backs the
-    /// engine task; swap in [`engine::clock::VirtualClock`] for tests
+    /// engine task; swap in [`protocol::clock::VirtualClock`] for tests
     /// that need to drive time deterministically.
-    pub clock: Arc<dyn engine::clock::Clock>,
+    pub clock: Arc<dyn protocol::clock::Clock>,
     /// When this runtime started, on `clock`. [`Core::monotonic_ms`] counts from here.
     started_at: std::time::Instant,
     /// When this runtime started, in Unix milliseconds.
@@ -77,7 +77,7 @@ impl Core {
         startup_overrides: StartupOverrides,
         engine: EngineHandle,
         frontend: FrontendKind,
-        clock: Arc<dyn engine::clock::Clock>,
+        clock: Arc<dyn protocol::clock::Clock>,
         env: Arc<engine::env::RuntimeEnv>,
     ) -> Self {
         let cwd = env.cwd().to_str().map(String::from).unwrap_or_default();
@@ -121,7 +121,7 @@ impl Core {
             permissions: crate::permissions::Permissions::with_credentials(smelt_paths::auth_dir()),
             mcp: None,
             started_at: clock.instant_now(),
-            started_at_ms: engine::clock::unix_time_ms(clock.as_ref()),
+            started_at_ms: protocol::clock::unix_time_ms(clock.as_ref()),
             clock,
             recent,
             sessions,

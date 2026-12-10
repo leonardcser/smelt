@@ -7,13 +7,17 @@
 //! - [`note`]: stable markers for synthetic model-visible history notes
 //! - [`usage`]: token usage, turn metadata, per-turn overrides
 //! - [`event`]: the wire contract - `EngineEvent` and `UiCommand`
+//! - [`clock`]: monotonic and wall clocks, real and virtual
+//! - [`log`]: leveled structured log events and a pluggable sink
 
 pub mod agents;
 pub use agents::{AgentCapabilities, AgentInfo, AgentOwner, AgentStatus};
+pub mod clock;
 pub mod content;
 pub mod event;
 pub mod history;
 pub mod history_identity;
+pub mod log;
 pub mod message;
 pub mod mode;
 pub mod model;

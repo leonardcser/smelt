@@ -210,7 +210,7 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = model_target(addr);
 
@@ -296,7 +296,7 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
     let config = EngineConfig {
         system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
-        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(engine::clock::RealClock))
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = model_target(addr);
 

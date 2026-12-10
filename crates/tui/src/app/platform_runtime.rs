@@ -102,8 +102,8 @@ impl PlatformRuntime {
             None => None,
             Some(Ok(publisher)) => Some(publisher),
             Some(Err(error)) => {
-                engine::log::entry(
-                    engine::log::Level::Warn,
+                protocol::log::entry(
+                    protocol::log::Level::Warn,
                     "public_status_init_failed",
                     &serde_json::json!({ "error": error.to_string() }),
                 );
@@ -254,7 +254,7 @@ impl PlatformRuntime {
 
     #[cfg(test)]
     pub(super) fn enable_context_window_refresh_for_harness(&mut self) {
-        self.install_http_client(smelt_provider::http_client());
+        self.install_http_client(smelt_llm::http_client());
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         self.context_window_tx = Some(sender);
         self.context_window_rx = Some(receiver);
@@ -357,8 +357,8 @@ impl PlatformRuntime {
             return;
         };
         if let Err(error) = publisher.publish(update) {
-            engine::log::entry(
-                engine::log::Level::Warn,
+            protocol::log::entry(
+                protocol::log::Level::Warn,
                 "public_status_publish_failed",
                 &serde_json::json!({ "error": error.to_string() }),
             );

@@ -23,12 +23,12 @@ pub(super) fn read_images(data: &str) -> Result<Option<Vec<(String, String)>>, S
 
     let mut images = Vec::with_capacity(paths.len());
     for path in paths {
-        let data_url = engine::image::read_supported_image_as_data_url(&path)
+        let data_url = smelt_llm::image::read_supported_image_as_data_url(&path)
             .map_err(|e| format!("cannot read image {path}: {e}"))?;
         let Some(data_url) = data_url else {
             return Ok(None);
         };
-        images.push((engine::image::image_label_from_path(&path), data_url));
+        images.push((smelt_llm::image::image_label_from_path(&path), data_url));
     }
     Ok(Some(images))
 }

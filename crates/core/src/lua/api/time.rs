@@ -4,9 +4,9 @@ use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
-use engine::clock::WallZone;
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
+use protocol::clock::WallZone;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -89,7 +89,7 @@ fn zone(shared: &LuaShared, utc: Option<bool>) -> WallZone {
 }
 
 fn now_ms(shared: &LuaShared) -> i64 {
-    engine::clock::unix_time_ms(shared.clock().as_ref()) as i64
+    protocol::clock::unix_time_ms(shared.clock().as_ref()) as i64
 }
 
 /// The time `opts` names, or `None` when it is out of range.

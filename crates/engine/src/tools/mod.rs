@@ -1,5 +1,5 @@
 use serde_json::Value;
-use smelt_provider::ToolDefinition;
+use smelt_llm::ToolDefinition;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;

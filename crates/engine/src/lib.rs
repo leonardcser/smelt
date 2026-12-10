@@ -1,6 +1,5 @@
 mod acp;
 mod agent;
-pub mod auth;
 mod claude_code;
 pub use acp::cached_models as acp_cached_models;
 pub use agent_client_protocol_schema::v1 as acp_schema;
@@ -12,12 +11,9 @@ pub use claude_code::models_stale as claude_code_models_stale;
 pub use claude_code::plan_directory as claude_code_plan_directory;
 pub use claude_code::refresh_models as claude_code_refresh_models;
 pub use claude_code::tool_call as claude_code_tool_call;
-pub mod clock;
 pub mod env;
 pub mod host;
-pub mod image;
 pub mod jsonrpc;
-pub mod log;
 mod native;
 mod native_prompt;
 pub mod ndjson;
@@ -25,7 +21,6 @@ pub use native::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
 pub mod opener;
 
-pub mod provider;
 mod request_log;
 pub(crate) mod result_dedup;
 pub(crate) mod skills;
@@ -45,9 +40,34 @@ use tokio::sync::mpsc;
 /// without depending on `reqwest` directly.
 pub use reqwest::Client as HttpClient;
 
-pub use provider::EngineProvider;
 pub use request_log::serialized_json_len;
 pub use skills::SkillLoader;
+
+/// The context window of `model` on `provider`. The Claude Code agent backend
+/// reports its own window; every other backend answers through
+/// [`smelt_llm::Provider::fetch_context_window`].
+pub async fn fetch_context_window(
+    provider: &smelt_llm::Provider,
+    model: &str,
+) -> Result<Option<u32>, String> {
+    let claude_code = smelt_llm::BackendKind::Agent(smelt_llm::AgentKind::ClaudeCode);
+    if provider.backend() == claude_code && provider.model_config().context_window.is_none() {
+        if let Some(window) = claude_code::context_window(model).await? {
+            protocol::log::entry(
+                protocol::log::Level::Info,
+                "fetch_context_window",
+                &serde_json::json!({
+                    "model": model,
+                    "provider": claude_code.as_config_str(),
+                    "from_provider": window,
+                    "result": window,
+                }),
+            );
+            return Ok(Some(window));
+        }
+    }
+    provider.fetch_context_window(model).await
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemPromptBehavior {
@@ -238,20 +258,20 @@ pub struct EngineConfig {
     /// lives on `Core::skills` for tool execution.
     pub skill_section: Option<String>,
     /// Source of monotonic + wall-clock time. Production uses
-    /// [`clock::RealClock`]; deterministic-simulation harnesses inject a
-    /// [`clock::VirtualClock`] so scenarios can replay against advanced time.
-    pub clock: Arc<dyn clock::Clock>,
+    /// [`protocol::clock::RealClock`]; deterministic-simulation harnesses inject a
+    /// [`protocol::clock::VirtualClock`] so scenarios can replay against advanced time.
+    pub clock: Arc<dyn protocol::clock::Clock>,
     /// Replaces the network for provider chat requests. Production leaves this
     /// unset; deterministic harnesses answer requests in-process, which also
     /// keeps the engine from fetching the model catalog.
-    pub transport: Option<Arc<dyn smelt_provider::ChatTransport>>,
+    pub transport: Option<Arc<dyn smelt_llm::ChatTransport>>,
     /// How long a native agent process may sit idle before it is released.
     /// The session's next turn relaunches it and resumes the conversation.
     pub native_idle_timeout: std::time::Duration,
 }
 
 impl EngineConfig {
-    pub fn new(cwd: PathBuf, clock: Arc<dyn clock::Clock>) -> Self {
+    pub fn new(cwd: PathBuf, clock: Arc<dyn protocol::clock::Clock>) -> Self {
         Self {
             instructions: None,
             system_prompt_override: None,

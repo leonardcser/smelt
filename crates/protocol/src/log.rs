@@ -1,13 +1,17 @@
+//! Leveled, structured log events.
+//!
+//! Callers emit events with [`entry`]. Where they go is up to the program:
+//! it installs one process-wide sink with [`set_sink`]. Without a sink,
+//! entries are dropped after the level check, so libraries can log freely.
+
 use serde::Serialize;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOG_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
+type Sink = Box<dyn Fn(&Record<'_>) + Send + Sync>;
+
+static SINK: OnceLock<Sink> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -21,6 +25,23 @@ impl Level {
     pub fn enabled(self) -> bool {
         self as u8 >= LOG_LEVEL.load(Ordering::Relaxed)
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// One log event, as handed to the sink.
+#[derive(Debug)]
+pub struct Record<'a> {
+    pub level: Level,
+    pub event: &'a str,
+    pub data: serde_json::Value,
 }
 
 pub fn set_level(level: Level) {
@@ -37,88 +58,23 @@ pub fn parse_level(s: &str) -> Option<Level> {
     }
 }
 
-const MAX_LOG_FILES: usize = 20;
-
-fn log_path() -> &'static PathBuf {
-    LOG_PATH.get_or_init(|| {
-        let dir = dirs();
-        let _ = fs::create_dir_all(&dir);
-        rotate_logs(&dir);
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        dir.join(format!("{ts}-{}.jsonl", std::process::id()))
-    })
-}
-
-fn rotate_logs(dir: &std::path::Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut logs: Vec<_> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "jsonl"))
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            Some((name, e.path()))
-        })
-        .collect();
-    if logs.len() <= MAX_LOG_FILES {
-        return;
-    }
-    logs.sort_by(|a, b| a.0.cmp(&b.0));
-    let to_remove = logs.len() - MAX_LOG_FILES;
-    for (_, path) in &logs[..to_remove] {
-        let _ = fs::remove_file(path);
-    }
-}
-
-fn dirs() -> PathBuf {
-    smelt_paths::state_dir().join("logs")
-}
-
-pub fn logs_dir() -> PathBuf {
-    let dir = dirs();
-    let _ = fs::create_dir_all(&dir);
-    dir
+/// Install the process-wide sink that receives every enabled entry. Only
+/// the first call takes effect; returns whether this call installed it.
+pub fn set_sink(sink: impl Fn(&Record<'_>) + Send + Sync + 'static) -> bool {
+    SINK.set(Box::new(sink)).is_ok()
 }
 
 pub fn entry(level: Level, event: &str, data: &impl Serialize) {
     if !level.enabled() {
         return;
     }
-    // Tests don't isolate `XDG_STATE_HOME`; writing to the real (or cwd-relative)
-    // state dir from a unit test leaves stray `.local/state/smelt/logs/...jsonl`
-    // files behind. Disk logging is a side effect tests have no reason to want.
-    if cfg!(test) {
-        return;
-    }
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-
-    let payload = serde_json::json!({
-        "ts": ts,
-        "level": format!("{:?}", level).to_lowercase(),
-        "event": event,
-        "data": data,
-    });
-
-    let Ok(line) = serde_json::to_string(&payload) else {
+    let Some(sink) = SINK.get() else {
         return;
     };
-
-    let Ok(mut f) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path())
-    else {
+    let Ok(data) = serde_json::to_value(data) else {
         return;
     };
-
-    let _ = writeln!(f, "{line}");
+    sink(&Record { level, event, data });
 }
 
 #[cfg(test)]
@@ -169,5 +125,29 @@ mod tests {
         set_level(Level::Error);
         assert_eq!(LOG_LEVEL.load(Ordering::Relaxed), Level::Error as u8);
         LOG_LEVEL.store(prev, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn entries_reach_the_installed_sink_above_the_level() {
+        use std::sync::Mutex;
+        static SEEN: Mutex<Vec<(Level, String, serde_json::Value)>> = Mutex::new(Vec::new());
+        let prev = LOG_LEVEL.load(Ordering::Relaxed);
+        set_level(Level::Info);
+        assert!(set_sink(|record| {
+            SEEN.lock()
+                .unwrap()
+                .push((record.level, record.event.to_owned(), record.data.clone()));
+        }));
+        entry(Level::Debug, "hidden", &serde_json::json!({}));
+        entry(Level::Warn, "shown", &serde_json::json!({ "n": 1 }));
+        LOG_LEVEL.store(prev, Ordering::Relaxed);
+        assert_eq!(
+            *SEEN.lock().unwrap(),
+            [(
+                Level::Warn,
+                "shown".to_owned(),
+                serde_json::json!({ "n": 1 })
+            )]
+        );
     }
 }

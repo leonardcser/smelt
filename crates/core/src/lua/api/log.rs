@@ -12,7 +12,7 @@ use crate::lua::LuaShared;
 fn emit(
     lua: &Lua,
     shared: &LuaShared,
-    level: engine::log::Level,
+    level: protocol::log::Level,
     event: String,
     data: Option<mlua::Value>,
 ) {
@@ -38,7 +38,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Write a JSONL log entry at Info level. `event` is a short stable name; `data` is an optional table serialized into the entry body.",
         &["event", "data"],
         move |lua, (event, data): (String, Option<mlua::Value>)| -> LuaResult<()> {
-            emit(lua, &info_logs, engine::log::Level::Info, event, data);
+            emit(lua, &info_logs, protocol::log::Level::Info, event, data);
             Ok(())
         },
     )?;
@@ -48,7 +48,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Write a JSONL log entry at Warn level.",
         &["event", "data"],
         move |lua, (event, data): (String, Option<mlua::Value>)| -> LuaResult<()> {
-            emit(lua, &warn_logs, engine::log::Level::Warn, event, data);
+            emit(lua, &warn_logs, protocol::log::Level::Warn, event, data);
             Ok(())
         },
     )?;
@@ -58,7 +58,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Write a JSONL log entry at Error level.",
         &["event", "data"],
         move |lua, (event, data): (String, Option<mlua::Value>)| -> LuaResult<()> {
-            emit(lua, &error_logs, engine::log::Level::Error, event, data);
+            emit(lua, &error_logs, protocol::log::Level::Error, event, data);
             Ok(())
         },
     )?;

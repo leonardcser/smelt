@@ -1,11 +1,11 @@
 //! Account usage read through smelt-managed authentication.
 
 use super::AuthenticatedResponse;
-use serde_json::Value;
-use smelt_provider::codex::CodexTokens;
-use smelt_provider::usage::{
+use crate::codex::CodexTokens;
+use crate::usage::{
     parse_iso_time_ms, ManagedUsageReport, ManagedUsageRow, UsageResetCredit, UsageResetCredits,
 };
+use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 async fn codex_json(
@@ -13,7 +13,7 @@ async fn codex_json(
     tokens: &CodexTokens,
     path: &str,
 ) -> Result<Value, String> {
-    let url = format!("{}{path}", smelt_provider::codex::CHATGPT_BACKEND_API_BASE);
+    let url = format!("{}{path}", crate::codex::CHATGPT_BACKEND_API_BASE);
     let response = super::send_authenticated_request(client, "GET", url, None, |request| {
         tokens.apply_headers(request)
     })
@@ -34,7 +34,7 @@ fn parse_response(response: &AuthenticatedResponse) -> Result<Value, String> {
 }
 
 pub(super) async fn codex(client: &reqwest::Client) -> Result<ManagedUsageReport, String> {
-    let tokens = crate::provider::codex::ensure_access_token_full(client).await?;
+    let tokens = super::codex::ensure_access_token_full(client).await?;
     let payload = codex_json(client, &tokens, "/wham/usage").await?;
     let mut report = parse_codex(&payload)?;
     if let Some(credits) = &mut report.reset_credits {
@@ -305,11 +305,10 @@ mod tests {
 
     #[tokio::test]
     async fn redemption_uses_confirmed_credentials_and_idempotency_key() {
-        let (host, request) = crate::provider::test_http::spawn_json_response(
-            r#"{"code":"reset","windows_reset":2}"#,
-        )
-        .await;
-        let tokens = smelt_provider::codex::CodexTokens {
+        let (host, request) =
+            smelt_test_support::http::spawn_json_response(r#"{"code":"reset","windows_reset":2}"#)
+                .await;
+        let tokens = crate::codex::CodexTokens {
             access_token: "fixture-access".into(),
             refresh_token: "fixture-refresh".into(),
             account_id: Some("confirmed-account".into()),
@@ -317,7 +316,7 @@ mod tests {
             last_refresh: 0,
         };
         let scope = super::super::codex_account_scope(&tokens);
-        let client = smelt_provider::http_client();
+        let client = crate::http_client();
         let url = format!("{host}/wham/rate-limit-reset-credits/consume");
         assert!(
             redeem(&tokens, "different-account", "operation-1", &client, &url)

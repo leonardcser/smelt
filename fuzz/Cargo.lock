@@ -3055,11 +3055,11 @@ dependencies = [
  "shlex",
  "smelt-buffer",
  "smelt-engine",
+ "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-sandbox",
  "smelt-store",
  "smelt-text",
@@ -3090,17 +3090,14 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "image",
  "libc",
- "rand 0.10.3",
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
+ "smelt-llm",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-text",
  "tokio",
@@ -3125,8 +3122,8 @@ dependencies = [
  "smelt-core",
  "smelt-edit",
  "smelt-engine",
+ "smelt-llm",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-style",
  "smelt-term",
@@ -3136,6 +3133,36 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+]
+
+[[package]]
+name = "smelt-llm"
+version = "0.0.0-dev"
+dependencies = [
+ "atomic-write-file",
+ "base64",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "image",
+ "rand 0.10.3",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smelt-paths",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-text",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "webpki-root-certs",
+ "zstd",
 ]
 
 [[package]]
@@ -3176,34 +3203,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "smelt-text",
-]
-
-[[package]]
-name = "smelt-provider"
-version = "0.0.0-dev"
-dependencies = [
- "atomic-write-file",
- "base64",
- "bytes",
- "chrono",
- "futures-util",
- "rand 0.10.3",
- "reqwest",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "smelt-perf",
- "smelt-protocol",
- "smelt-text",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "url",
- "webpki-root-certs",
- "zstd",
 ]
 
 [[package]]
@@ -3251,6 +3250,7 @@ name = "smelt-test-support"
 version = "0.0.0-dev"
 dependencies = [
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -3305,11 +3305,11 @@ dependencies = [
  "smelt-core",
  "smelt-edit",
  "smelt-engine",
+ "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-provider",
  "smelt-store",
  "smelt-term",
  "smelt-test-support",
@@ -3340,7 +3340,7 @@ dependencies = [
  "smelt-buffer",
  "smelt-core",
  "smelt-edit",
- "smelt-engine",
+ "smelt-llm",
  "smelt-mermaid",
  "smelt-perf",
  "smelt-protocol",

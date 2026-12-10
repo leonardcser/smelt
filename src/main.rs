@@ -1,3 +1,4 @@
+mod logging;
 mod restart;
 mod setup;
 mod startup;
@@ -682,6 +683,7 @@ fn main() {
     // Do this before starting any threads.
     let program_resume_token = std::env::var_os(tui::program_resume::TOKEN_ENV);
     std::env::remove_var(tui::program_resume::TOKEN_ENV);
+    logging::install();
     let program_resume = program_resume_token
         .clone()
         .and_then(tui::program_resume::ProgramResume::new);
@@ -769,8 +771,8 @@ async fn async_main(
     let data_dir = env.data_dir().clone();
     std::thread::spawn(move || {
         if let Err(e) = smelt_core::lua::ensure_builtins_extracted(&data_dir) {
-            engine::log::entry(
-                engine::log::Level::Warn,
+            protocol::log::entry(
+                protocol::log::Level::Warn,
                 "builtins_extract_failed",
                 &serde_json::json!({ "error": e.to_string() }),
             );
@@ -924,7 +926,7 @@ async fn async_main(
         std::process::exit(1);
     }
 
-    let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
+    let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
     let resolved_startup = if args.without_ui() {
         tui::lua::register_host_extensions(&mut lua_runtime);
         lua_runtime.load_host_bootstrap();
@@ -961,8 +963,8 @@ async fn async_main(
             .configure_detached(runtime.lsp.clone(), &cwd, env.home());
     }
 
-    if let Some(level) = engine::log::parse_level(&args.log_level) {
-        engine::log::set_level(level);
+    if let Some(level) = protocol::log::parse_level(&args.log_level) {
+        protocol::log::set_level(level);
     } else {
         eprintln!(
             "warning: invalid --log-level {}, defaulting to info",
@@ -995,10 +997,10 @@ async fn async_main(
     // TLS roots takes milliseconds, so it overlaps service startup.
     let startup_http_client = (!args.without_ui()).then(|| {
         std::thread::spawn(|| {
-            smelt_provider::http_client_builder()
+            smelt_llm::http_client_builder()
                 .user_agent(concat!("smelt/", env!("CARGO_PKG_VERSION")))
                 .build()
-                .unwrap_or_else(|_| smelt_provider::http_client())
+                .unwrap_or_else(|_| smelt_llm::http_client())
         })
     });
     let services_startup = smelt_perf::perf::begin("startup:services");
@@ -1417,7 +1419,7 @@ impl StderrRedirect {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            let path = engine::log::logs_dir().join("stderr.log");
+            let path = logging::logs_dir().join("stderr.log");
             let Ok(file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
