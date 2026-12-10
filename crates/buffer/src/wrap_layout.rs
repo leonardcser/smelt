@@ -206,73 +206,60 @@ impl WrappedLayout {
         }
     }
 
-    /// Rebuild only logical rows from `start` to the end of `buf`, preserving
-    /// the already-computed prefix. This is useful for append/replace-suffix
-    /// edits such as transcript streaming, where rescanning a long immutable
-    /// prefix dominates frame time.
-    pub fn replace_suffix_from_buffer(
+    /// Re-lay out the logical rows `old` became, `old.start..new_end` of
+    /// `buf`, keeping every other row's layout. `cursor_padding` is as in
+    /// [`Self::from_buffer_with_cursor_padding`].
+    pub fn replace_rows_from_buffer(
         &mut self,
         buf: &Buffer,
-        start: usize,
+        old: std::ops::Range<usize>,
+        new_end: usize,
         width: u16,
         wrap: bool,
+        cursor_padding: bool,
     ) {
-        self.replace_suffix_from_buffer_with(buf, start, width, wrap, false);
-    }
-
-    /// Like [`Self::replace_suffix_from_buffer`], preserving cursor-padding
-    /// semantics used by prompt-style wrapped inputs.
-    pub fn replace_suffix_from_buffer_with_cursor_padding(
-        &mut self,
-        buf: &Buffer,
-        start: usize,
-        width: u16,
-        wrap: bool,
-    ) {
-        self.replace_suffix_from_buffer_with(buf, start, width, wrap, true);
-    }
-
-    fn replace_suffix_from_buffer_with(
-        &mut self,
-        buf: &Buffer,
-        start: usize,
-        width: u16,
-        wrap: bool,
-        reserve_full_width_cursor_row: bool,
-    ) {
-        let line_count = buf.line_count();
-        let start = start.min(self.chunks_per_row.len()).min(line_count);
-        let visual_count = self
+        let rows = self.chunks_per_row.len();
+        let start = old.start.min(rows);
+        let old_end = old.end.clamp(start, rows);
+        let new_end = new_end.clamp(start, buf.line_count());
+        let first_visual = self
             .row_starts
             .get(start)
             .copied()
             .unwrap_or(self.visual_count);
-        self.chunks_per_row.truncate(start);
-        self.row_starts.truncate(start);
-        self.row_max_widths.truncate(start);
-        self.visual_count = visual_count;
-        let mut max_row_width = self.row_max_widths.iter().copied().max().unwrap_or(0);
-
-        for idx in start..line_count {
-            self.row_starts.push(self.visual_count);
+        let mut visual = first_visual;
+        let mut chunks = Vec::with_capacity(new_end - start);
+        let mut starts = Vec::with_capacity(new_end - start);
+        let mut widths = Vec::with_capacity(new_end - start);
+        for idx in start..new_end {
             let line = buf.get_line(idx).unwrap_or_default();
             let row_wraps = wrap && !buf.decoration_at(idx).pre_formatted;
-            let (chunks, row_max) =
-                layout_line(line, width, row_wraps, reserve_full_width_cursor_row);
-            self.visual_count += chunks.len();
-            self.chunks_per_row.push(chunks);
-            self.row_max_widths.push(row_max);
-            max_row_width = max_row_width.max(row_max);
+            let (row_chunks, row_max) = layout_line(line, width, row_wraps, cursor_padding);
+            starts.push(visual);
+            visual += row_chunks.len();
+            chunks.push(row_chunks);
+            widths.push(row_max);
         }
-
+        let old_visual = self
+            .row_starts
+            .get(old_end)
+            .copied()
+            .unwrap_or(self.visual_count);
+        let shift = visual as isize - old_visual as isize;
+        self.chunks_per_row.splice(start..old_end, chunks);
+        self.row_max_widths.splice(start..old_end, widths);
+        self.row_starts.splice(start..old_end, starts);
+        for row_start in &mut self.row_starts[new_end..] {
+            *row_start = row_start.saturating_add_signed(shift);
+        }
+        self.visual_count = self.visual_count.saturating_add_signed(shift);
         if self.chunks_per_row.is_empty() {
             self.chunks_per_row.push(vec![(0, 0)]);
             self.row_starts.push(0);
             self.row_max_widths.push(0);
             self.visual_count = 1;
-            max_row_width = 0;
         }
-        self.max_row_width = max_row_width;
+        self.max_row_width = self.row_max_widths.iter().copied().max().unwrap_or(0);
     }
 
     pub fn visual_count(&self) -> usize {
@@ -476,26 +463,26 @@ mod tests {
     }
 
     #[test]
-    fn replace_suffix_from_buffer_matches_full_rebuild() {
+    fn replacing_rows_matches_full_rebuild() {
         use crate::buffer::{BufCreateOpts, BufId, Buffer};
         let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
         buf.set_all_lines(vec![
             "stable prefix row".to_string(),
-            "another stable prefix row".to_string(),
-            "old tail".to_string(),
+            "old middle".to_string(),
+            "a stable suffix row that wraps".to_string(),
         ]);
-        let mut incremental = WrappedLayout::from_buffer(&buf, 8, true);
+        let mut incremental = WrappedLayout::from_buffer_with_cursor_padding(&buf, 8, true);
 
         buf.set_lines(
+            1,
             2,
-            3,
             vec![
-                "new tail wraps differently".to_string(),
+                "new middle wraps differently".to_string(),
                 "short".to_string(),
             ],
         );
-        incremental.replace_suffix_from_buffer(&buf, 2, 8, true);
-        let full = WrappedLayout::from_buffer(&buf, 8, true);
+        incremental.replace_rows_from_buffer(&buf, 1..2, 3, 8, true, true);
+        let full = WrappedLayout::from_buffer_with_cursor_padding(&buf, 8, true);
 
         assert_eq!(incremental.visual_count(), full.visual_count());
         assert_eq!(incremental.max_row_width(), full.max_row_width());

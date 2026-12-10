@@ -1,154 +1,120 @@
 //! Source ↔ display coordinate mapping.
 //!
-//! [`ProjectionMaps`] holds a parser-populated source-char ↔ display-char map
-//! used when source bytes don't equal display bytes (e.g. the prompt's
-//! attachment markers expanding to `[label]`). Buffers without maps fall
-//! through to identity walks of `Buffer::lines()` inside
-//! [`Buffer::display_cursor_pos`] / [`Buffer::byte_at_display_pos`]. The maps
-//! are indexed by display characters internally; `Buffer` converts public
-//! columns to and from terminal cells.
+//! [`ProjectionMaps`] maps source bytes to display rows for parsers whose
+//! display differs from their source (e.g. the prompt's attachment markers
+//! expanding to `[label]`). Each display row shows one source line, and each
+//! display char stands for one source char except where a source char
+//! expands. Rows hold only what is local to them, so an edit re-projects the
+//! rows it touched and leaves the others as they are. Buffers without maps
+//! fall through to identity walks of `Buffer::lines()` inside
+//! [`Buffer::display_cursor_pos`] / [`Buffer::byte_at_display_pos`]. Columns
+//! here count display chars; `Buffer` converts them to and from terminal cells.
 
 use crate::buffer::{Buffer, SelectionRange};
 use crate::{cell_width, text};
 
-/// A parser-certified restart boundary in source and display space.
-/// The prefix before this point can be retained when later source bytes change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProjectionCheckpoint {
-    pub source_byte: usize,
-    pub source_char: usize,
-    pub display_char: usize,
-    pub row: usize,
+/// How one display row shows its source line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowProjection {
+    /// Source byte where the line starts.
+    pub source_start: usize,
+    /// Whether a parse can start over at this row, without the rows before.
+    pub restart: bool,
+    /// Source chars shown as more or fewer than one display char, in order:
+    /// `(byte offset in the line, display chars)`.
+    pub expansions: Vec<(usize, usize)>,
 }
 
-/// Bidirectional source↔display char maps + per-row offsets.
-/// Stored on [`Buffer`] after parse for buffers whose source-byte stream
-/// doesn't match their display rows 1:1.
+/// One [`RowProjection`] per display row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectionMaps {
-    /// `source_char_to_display_char[n] = display-char index of source char n`.
-    /// Length = `source.chars().count() + 1`; final entry = total display chars.
-    pub source_char_to_display_char: Vec<usize>,
-    /// `display_char_to_source_char[n] = source-char index of display char n`.
-    /// Length = total display chars + 1.
-    pub display_char_to_source_char: Vec<usize>,
-    /// Display-char offset at the start of each wrapped row.
-    pub row_offsets: Vec<usize>,
-    /// Ordered parser restart boundaries. Empty for projections that do not
-    /// support incremental updates.
-    pub checkpoints: Vec<ProjectionCheckpoint>,
+    rows: Vec<RowProjection>,
 }
 
 impl ProjectionMaps {
-    pub fn checkpoint_at(&self, source_byte: usize) -> ProjectionCheckpoint {
-        self.checkpoints
-            .partition_point(|point| point.source_byte <= source_byte)
-            .checked_sub(1)
-            .and_then(|index| self.checkpoints.get(index))
-            .copied()
-            .unwrap_or_default()
+    pub fn new(rows: Vec<RowProjection>) -> Self {
+        Self { rows }
     }
 
-    /// Replace the projection suffix, retaining prefix allocations and indexes.
-    pub fn replace_suffix(&mut self, point: ProjectionCheckpoint, suffix: Self) {
-        self.source_char_to_display_char
-            .truncate(point.source_char + 1);
-        self.source_char_to_display_char.extend(
-            suffix
-                .source_char_to_display_char
-                .into_iter()
-                .skip(1)
-                .map(|offset| point.display_char + offset),
-        );
-        self.display_char_to_source_char
-            .truncate(point.display_char + 1);
-        self.display_char_to_source_char.extend(
-            suffix
-                .display_char_to_source_char
-                .into_iter()
-                .skip(1)
-                .map(|offset| point.source_char + offset),
-        );
-        self.row_offsets.truncate(point.row);
-        self.row_offsets.extend(
-            suffix
-                .row_offsets
-                .into_iter()
-                .map(|offset| point.display_char + offset),
-        );
-        self.checkpoints.truncate(
-            self.checkpoints
-                .partition_point(|old| old.source_byte < point.source_byte),
-        );
-        self.checkpoints.extend(
-            suffix
-                .checkpoints
-                .into_iter()
-                .map(|next| ProjectionCheckpoint {
-                    source_byte: point.source_byte + next.source_byte,
-                    source_char: point.source_char + next.source_char,
-                    display_char: point.display_char + next.display_char,
-                    row: point.row + next.row,
-                }),
-        );
+    pub fn rows(&self) -> &[RowProjection] {
+        &self.rows
+    }
+
+    /// The row whose line holds `source_byte`.
+    pub fn row_at(&self, source_byte: usize) -> usize {
+        self.rows
+            .partition_point(|row| row.source_start <= source_byte)
+            .saturating_sub(1)
+    }
+
+    /// The last row at or before the one holding `source_byte` where a parse
+    /// can start over.
+    pub fn restart_row_at(&self, source_byte: usize) -> Option<usize> {
+        let rows = &self.rows[..self.rows.len().min(self.row_at(source_byte) + 1)];
+        rows.iter().rposition(|row| row.restart)
+    }
+
+    /// Replace `range` of rows with `rows`, moving the lines of the rows after
+    /// by `shift` source bytes.
+    pub fn splice(
+        &mut self,
+        range: std::ops::Range<usize>,
+        rows: Vec<RowProjection>,
+        shift: isize,
+    ) {
+        let kept = range.start + rows.len();
+        self.rows.splice(range, rows);
+        for row in &mut self.rows[kept..] {
+            row.source_start = row.source_start.saturating_add_signed(shift);
+        }
     }
 
     /// Map a source byte offset to a display `(row, col)` pair. `col` is in
     /// display chars; `Buffer::display_cursor_pos` converts it to cells for
     /// callers.
     pub fn cursor_pos(&self, source: &str, src_byte: usize) -> (usize, usize) {
-        if self.row_offsets.is_empty() {
+        if self.rows.is_empty() {
             return (0, 0);
         }
         let src_byte = text::snap(source, src_byte);
-        let point = self.checkpoint_at(src_byte);
-        let src_char = point.source_char
-            + text::char_pos(
-                text::slice(source, point.source_byte..source.len()),
-                src_byte.saturating_sub(point.source_byte),
-            );
-        let display_char = self
-            .source_char_to_display_char
-            .get(src_char)
-            .copied()
-            .or_else(|| self.source_char_to_display_char.last().copied())
-            .unwrap_or(0);
-        let row = self
-            .row_offsets
-            .partition_point(|&o| o <= display_char)
-            .saturating_sub(1);
-        let col = display_char - self.row_offsets[row];
-        (row, col)
+        let index = self.row_at(src_byte);
+        let row = &self.rows[index];
+        let start = row.source_start.min(src_byte);
+        let mut col = text::slice(source, start..src_byte).chars().count();
+        for &(at, display) in &row.expansions {
+            if start + at >= src_byte {
+                break;
+            }
+            col = col + display - 1;
+        }
+        (index, col)
     }
 
     /// Map a display `(row, col)` (display chars within the row) to a source
-    /// byte offset.
+    /// byte offset. A column inside an expanded char maps to its start.
     pub fn byte_at(&self, source: &str, row: usize, col: usize) -> usize {
-        if self.row_offsets.is_empty() {
+        let Some(index) = self.rows.len().checked_sub(1).map(|last| row.min(last)) else {
             return 0;
+        };
+        let start = self.rows[index].source_start.min(source.len());
+        let end = self
+            .rows
+            .get(index + 1)
+            .map_or(source.len(), |next| next.source_start.saturating_sub(1))
+            .clamp(start, source.len());
+        let mut expansions = self.rows[index].expansions.iter().peekable();
+        let mut display = 0;
+        for (offset, _) in text::slice(source, start..end).char_indices() {
+            let width = match expansions.next_if(|(at, _)| *at == offset) {
+                Some(&(_, width)) => width,
+                None => 1,
+            };
+            if width > 0 && col < display + width {
+                return start + offset;
+            }
+            display += width;
         }
-        let row = row.min(self.row_offsets.len().saturating_sub(1));
-        let display_char = self.row_offsets[row] + col;
-        let src_char = self
-            .display_char_to_source_char
-            .get(display_char)
-            .copied()
-            .or_else(|| self.display_char_to_source_char.last().copied())
-            .unwrap_or(0);
-        let point = self
-            .checkpoints
-            .partition_point(|point| point.source_char <= src_char)
-            .checked_sub(1)
-            .and_then(|index| self.checkpoints.get(index))
-            .copied()
-            .unwrap_or_default();
-        text::snap(
-            source,
-            point.source_byte.saturating_add(text::byte_of_char(
-                text::slice(source, point.source_byte..source.len()),
-                src_char.saturating_sub(point.source_char),
-            )),
-        )
+        end
     }
 }
 
@@ -424,22 +390,35 @@ mod tests {
 
     #[test]
     fn projection_maps_round_trip_through_expansion() {
-        // Source: "a<M>b" (3 chars). Marker expands to "[X]" (3 display chars).
-        // Display: "a[X]b" (5 display chars).
-        let maps = ProjectionMaps {
-            source_char_to_display_char: vec![0, 1, 4, 5],
-            display_char_to_source_char: vec![0, 1, 1, 1, 2, 3],
-            row_offsets: vec![0],
-            ..Default::default()
-        };
-        let source = "a\u{FFFC}b";
-        // Cursor at start of "b" (source byte after the marker).
+        // Source "a<M>b\nc": the marker shows as "[X]" (3 display chars).
         let marker_len = '\u{FFFC}'.len_utf8();
+        let source = "a\u{FFFC}b\nc";
+        let maps = ProjectionMaps::new(vec![
+            RowProjection {
+                source_start: 0,
+                restart: true,
+                expansions: vec![(1, 3)],
+            },
+            RowProjection {
+                source_start: 2 + marker_len + 1,
+                restart: true,
+                expansions: Vec::new(),
+            },
+        ]);
         let b_byte = 1 + marker_len;
-        let (row, col) = maps.cursor_pos(source, b_byte);
-        assert_eq!((row, col), (0, 4));
-        // Reverse: display col 4 → source byte at start of "b".
-        let back = maps.byte_at(source, 0, 4);
-        assert_eq!(back, b_byte);
+        assert_eq!(maps.cursor_pos(source, b_byte), (0, 4));
+        assert_eq!(maps.byte_at(source, 0, 4), b_byte);
+        assert_eq!(
+            maps.byte_at(source, 0, 2),
+            1,
+            "inside the label is its start"
+        );
+        assert_eq!(
+            maps.byte_at(source, 0, 99),
+            b_byte + 1,
+            "past the end is the line end"
+        );
+        assert_eq!(maps.cursor_pos(source, source.len()), (1, 1));
+        assert_eq!(maps.byte_at(source, 1, 0), source.len() - 1);
     }
 }

@@ -1647,25 +1647,15 @@ impl Window {
                 && prev_cursor_padding == self.wrap_cursor_padding
             {
                 if let Some(edit) = buf.last_line_edit() {
-                    if edit.before_tick == prev_tick
-                        && edit.after_tick == buf.changedtick()
-                        && edit.old_end == edit.old_line_count
-                    {
-                        if self.wrap_cursor_padding {
-                            self.layout.replace_suffix_from_buffer_with_cursor_padding(
-                                buf,
-                                edit.start,
-                                width,
-                                self.wrap(),
-                            );
-                        } else {
-                            self.layout.replace_suffix_from_buffer(
-                                buf,
-                                edit.start,
-                                width,
-                                self.wrap(),
-                            );
-                        }
+                    if edit.before_tick == prev_tick && edit.after_tick == buf.changedtick() {
+                        self.layout.replace_rows_from_buffer(
+                            buf,
+                            edit.start..edit.old_end,
+                            edit.new_end,
+                            width,
+                            self.wrap(),
+                            self.wrap_cursor_padding,
+                        );
                         self.layout_key = Some(key);
                         return;
                     }
@@ -8232,12 +8222,14 @@ mod tests {
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
         buf.set_source("abcdef".into());
         buf.set_all_lines(vec!["x".into()]);
-        buf.set_projection_maps(smelt_buffer::coords::ProjectionMaps {
-            source_char_to_display_char: vec![0, 1, 1, 1, 1, 1, 1],
-            display_char_to_source_char: vec![0, 6],
-            row_offsets: vec![0],
-            ..Default::default()
-        });
+        // "abcdef" shows as one display char.
+        buf.set_projection_maps(smelt_buffer::coords::ProjectionMaps::new(vec![
+            smelt_buffer::coords::RowProjection {
+                source_start: 0,
+                restart: true,
+                expansions: (1..6).map(|at| (at, 0)).collect(),
+            },
+        ]));
         w.ensure_layout(&buf, 20);
 
         let rect = Rect::new(0, 0, 20, 1);

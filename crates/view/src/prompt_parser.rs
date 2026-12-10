@@ -2,11 +2,12 @@
 //! display rows, highlights them, and writes source↔display coord maps to the
 //! buffer for cursor mapping. Window layout owns soft wrapping.
 
-use crate::prompt_spans::{build_display_spans, spans_to_string, Span, TAB_DISPLAY};
+use crate::prompt_spans::{build_display_spans, Span, TAB_DISPLAY};
+use smelt_buffer::attached::SourceEdit;
 use smelt_buffer::attachment::{Attachment, ATTACHMENT_MARKER};
 use smelt_buffer::buffer::{Buffer, BufferParser, LineCursorPolicy, LineDecoration, SpanMeta};
 use smelt_buffer::cell_width;
-use smelt_buffer::coords::{ProjectionCheckpoint, ProjectionMaps};
+use smelt_buffer::coords::{ProjectionMaps, RowProjection};
 use smelt_buffer::theme::{intern, HlGroup};
 use std::sync::{Arc, Mutex};
 
@@ -27,110 +28,6 @@ impl PromptBufferParser {
             commands,
         }
     }
-}
-
-/// Build coordinate maps and restart points outside multi-line tokens.
-fn build_coord_maps(source: &str, spans: &[Span], row_offsets: Vec<usize>) -> ProjectionMaps {
-    fn map_expanded_source_char(
-        s2d: &mut Vec<usize>,
-        d2s: &mut Vec<usize>,
-        s_cur: &mut usize,
-        d_cur: &mut usize,
-        display_chars: usize,
-    ) {
-        let source_char = *s_cur;
-        *s_cur += 1;
-        if display_chars == 0 {
-            s2d.push(*d_cur);
-            return;
-        }
-        for _ in 0..display_chars.saturating_sub(1) {
-            *d_cur += 1;
-            d2s.push(source_char);
-        }
-        *d_cur += 1;
-        d2s.push(*s_cur);
-        s2d.push(*d_cur);
-    }
-
-    let mut s2d = vec![0usize];
-    let mut d2s = vec![0usize];
-    let mut s_cur = 0usize;
-    let mut d_cur = 0usize;
-    let mut source_chars = source.chars();
-    let mut restart_safe = true;
-    let mut source_byte = 0;
-    let mut row = 0;
-    let mut checkpoints = vec![ProjectionCheckpoint::default()];
-    for span in spans {
-        if matches!(span, Span::AtQuoteStart(_)) {
-            restart_safe = false;
-        }
-        match span {
-            Span::Plain(t) | Span::AtRef(t) | Span::AtToken(t) | Span::AtQuoteStart(t) => {
-                for ch in t.chars() {
-                    source_byte += source_chars
-                        .next()
-                        .expect("prompt span source character")
-                        .len_utf8();
-                    s_cur += 1;
-                    d_cur += 1;
-                    s2d.push(d_cur);
-                    d2s.push(s_cur);
-                    if ch == '\n' {
-                        row += 1;
-                        if restart_safe && matches!(span, Span::Plain(_)) {
-                            checkpoints.push(ProjectionCheckpoint {
-                                source_byte,
-                                source_char: s_cur,
-                                display_char: d_cur,
-                                row,
-                            });
-                        }
-                    }
-                }
-            }
-            Span::Tab | Span::Attachment(_) => {
-                source_byte += source_chars
-                    .next()
-                    .expect("prompt span source character")
-                    .len_utf8();
-                let label = match span {
-                    Span::Attachment(label) => label.as_str(),
-                    _ => TAB_DISPLAY,
-                };
-                map_expanded_source_char(
-                    &mut s2d,
-                    &mut d2s,
-                    &mut s_cur,
-                    &mut d_cur,
-                    label.chars().count(),
-                );
-                row += label.bytes().filter(|&byte| byte == b'\n').count();
-            }
-        }
-    }
-    ProjectionMaps {
-        source_char_to_display_char: s2d,
-        display_char_to_source_char: d2s,
-        row_offsets,
-        checkpoints,
-    }
-}
-
-/// Split the flat display buffer into display rows. Newline characters
-/// delimit rows and are not part of any rendered row. Row offsets are in the
-/// flat display-character stream, including newline delimiters.
-fn display_rows_and_offsets(buf: &str) -> (Vec<String>, Vec<usize>) {
-    let mut offsets = vec![0];
-    let mut chars_seen = 0usize;
-    for ch in buf.chars() {
-        chars_seen += 1;
-        if ch == '\n' {
-            offsets.push(chars_seen);
-        }
-    }
-    (buf.split('\n').map(str::to_string).collect(), offsets)
 }
 
 /// A highlighted cell range on a display row, relative to the first projected row.
@@ -175,35 +72,87 @@ fn span_highlights(spans: &[Span]) -> Vec<PromptHighlight> {
     out
 }
 
-struct PromptDisplayRows {
-    spans: Vec<Span>,
+/// The display rows of a stretch of source that starts at a line start.
+struct ProjectedRows {
     lines: Vec<String>,
-    row_offsets: Vec<usize>,
-    ghost: bool,
+    rows: Vec<RowProjection>,
+    highlights: Vec<PromptHighlight>,
+    /// No `@"` is left open, so the lines after can be projected on their own.
+    closed: bool,
 }
 
-fn build_prompt_display_rows(
-    source: &str,
-    attachments: &[Attachment],
-    placeholder: Option<&str>,
-) -> PromptDisplayRows {
-    if source.is_empty() {
-        if let Some(text) = placeholder.filter(|text| !text.is_empty()) {
-            return PromptDisplayRows {
-                spans: Vec::new(),
-                lines: vec![text.to_string()],
-                row_offsets: vec![0],
-                ghost: true,
-            };
+impl ProjectedRows {
+    /// Project `source`, which starts at byte `base` of the whole prompt and
+    /// holds `attachments`' markers.
+    fn new(source: &str, base: usize, attachments: &[Attachment]) -> Self {
+        let spans = build_display_spans(source, attachments);
+        let mut out = Self {
+            lines: vec![String::new()],
+            rows: vec![RowProjection {
+                source_start: base,
+                restart: true,
+                expansions: Vec::new(),
+            }],
+            highlights: span_highlights(&spans),
+            closed: true,
+        };
+        let mut source_chars = source.chars();
+        let mut byte = 0;
+        let mut line_start = 0;
+        for span in &spans {
+            if matches!(span, Span::AtQuoteStart(_)) {
+                out.closed = false;
+            }
+            match span {
+                Span::Plain(t) | Span::AtRef(t) | Span::AtToken(t) | Span::AtQuoteStart(t) => {
+                    for ch in t.chars() {
+                        byte += source_chars
+                            .next()
+                            .expect("prompt span source character")
+                            .len_utf8();
+                        if ch == '\n' {
+                            line_start = byte;
+                            out.lines.push(String::new());
+                            out.rows.push(RowProjection {
+                                source_start: base + byte,
+                                restart: out.closed && matches!(span, Span::Plain(_)),
+                                expansions: Vec::new(),
+                            });
+                        } else {
+                            out.lines.last_mut().expect("a projected line").push(ch);
+                        }
+                    }
+                }
+                Span::Tab | Span::Attachment(_) => {
+                    let label = match span {
+                        Span::Attachment(label) => label.as_str(),
+                        _ => TAB_DISPLAY,
+                    };
+                    out.rows
+                        .last_mut()
+                        .expect("a projected row")
+                        .expansions
+                        .push((byte - line_start, label.chars().count()));
+                    out.lines
+                        .last_mut()
+                        .expect("a projected line")
+                        .push_str(label);
+                    byte += source_chars
+                        .next()
+                        .expect("prompt span source character")
+                        .len_utf8();
+                }
+            }
         }
+        out
     }
-    let spans = build_display_spans(source, attachments);
-    let (lines, row_offsets) = display_rows_and_offsets(&spans_to_string(&spans));
-    PromptDisplayRows {
-        spans,
-        lines,
-        row_offsets,
-        ghost: false,
+
+    /// Drop the row the source's final newline starts, which belongs to the
+    /// lines kept after it.
+    fn without_last_row(mut self) -> Self {
+        self.lines.pop();
+        self.rows.pop();
+        self
     }
 }
 
@@ -217,20 +166,95 @@ impl BufferParser for PromptBufferParser {
     }
 
     fn parse(&self, buf: &mut Buffer, source: &str, _width: u16) {
-        self.parse_from(buf, source, ProjectionCheckpoint::default());
+        let placeholder = self.placeholder.lock().unwrap().clone();
+        match placeholder.filter(|text| source.is_empty() && !text.is_empty()) {
+            Some(text) => show_placeholder(buf, text),
+            None => {
+                let rows = ProjectedRows::new(source, 0, &buf.attachments);
+                let row_count = buf.line_count();
+                self.install(buf, source, 0..row_count, rows, 0);
+            }
+        }
     }
 
-    fn parse_incremental(&self, buf: &mut Buffer, source: &str, _width: u16, start: usize) -> bool {
+    fn parse_incremental(
+        &self,
+        buf: &mut Buffer,
+        source: &str,
+        _width: u16,
+        edit: SourceEdit,
+    ) -> bool {
+        if source.is_empty() {
+            return false;
+        }
         let Some(maps) = buf.projection_maps() else {
             return false;
         };
-        let point = maps.checkpoint_at(start);
-        if point.row == 0 {
+        let Some(mut first) = maps.restart_row_at(edit.start) else {
             return false;
+        };
+        // The first row's highlights read the text up to its first non-blank.
+        let leading_blank = source.len() - smelt_buffer::text::trim_start_whitespace(source).len();
+        if maps.rows()[first].source_start <= leading_blank {
+            first = 0;
         }
-        self.parse_from(buf, source, point);
+        let from = maps.rows()[first].source_start;
+        let shift = edit.new_end as isize - edit.old_end as isize;
+        // Old rows from the line after the edit on stay when the new parse
+        // reaches that line in the same state the old one did.
+        let line_end = source[edit.new_end..]
+            .find('\n')
+            .map(|i| edit.new_end + i + 1);
+        let kept = line_end.and_then(|end| {
+            let old = end.checked_add_signed(-shift)?;
+            let row = maps.row_at(old);
+            let restarts = maps.rows()[row].source_start == old && maps.rows()[row].restart;
+            restarts.then_some((end, row))
+        });
+        let attachments = &buf.attachments[markers_in(source, &buf.attachments, from)..];
+        let (rows, old_end) = match kept {
+            Some((end, row)) => {
+                let rows = ProjectedRows::new(&source[from..end], from, attachments);
+                if rows.closed {
+                    (rows.without_last_row(), row)
+                } else {
+                    (
+                        ProjectedRows::new(&source[from..], from, attachments),
+                        maps.rows().len(),
+                    )
+                }
+            }
+            None => (
+                ProjectedRows::new(&source[from..], from, attachments),
+                maps.rows().len(),
+            ),
+        };
+        self.install(buf, source, first..old_end, rows, shift);
         true
     }
+}
+
+/// Attachment markers in `source[..end]`.
+fn markers_in(source: &str, attachments: &[Attachment], end: usize) -> usize {
+    if attachments.is_empty() {
+        return 0;
+    }
+    source[..end].matches(ATTACHMENT_MARKER).count()
+}
+
+/// Show `text` dimmed in place of an empty prompt.
+fn show_placeholder(buf: &mut Buffer, text: String) {
+    let cells = cell_width::text_width_u16(&text);
+    buf.set_all_lines(vec![text]);
+    buf.add_highlight_group_with_meta(0, 0, cells, intern("GhostText"), SpanMeta::unselectable());
+    buf.set_decoration(
+        0,
+        LineDecoration {
+            cursor_policy: LineCursorPolicy::PreserveRequested,
+            ..Default::default()
+        },
+    );
+    buf.set_projection_maps(ProjectionMaps::new(vec![RowProjection::default()]));
 }
 
 impl PromptBufferParser {
@@ -264,92 +288,49 @@ impl PromptBufferParser {
         out
     }
 
-    fn parse_from(&self, buf: &mut Buffer, source: &str, point: ProjectionCheckpoint) {
-        let suffix = smelt_buffer::text::slice(source, point.source_byte..source.len());
-        smelt_perf::perf::record_value("prompt:projected_source_bytes", suffix.len() as u64);
-        let attachment_start = smelt_buffer::text::slice(source, 0..point.source_byte)
-            .matches(ATTACHMENT_MARKER)
-            .count();
-        let placeholder = self.placeholder.lock().unwrap().clone();
-        let PromptDisplayRows {
-            spans,
+    /// Put `projected` in place of the display rows `old`, whose lines' source
+    /// moved by `shift` bytes after them.
+    fn install(
+        &self,
+        buf: &mut Buffer,
+        source: &str,
+        old: std::ops::Range<usize>,
+        projected: ProjectedRows,
+        shift: isize,
+    ) {
+        smelt_perf::perf::record_value("prompt:projected_rows", projected.rows.len() as u64);
+        let ProjectedRows {
             lines,
-            row_offsets,
-            ghost,
-        } = build_prompt_display_rows(
-            suffix,
-            buf.attachments.get(attachment_start..).unwrap_or_default(),
-            placeholder.as_deref().filter(|_| point.row == 0),
-        );
-
-        // Theme-group extmarks: the renderer resolves group → style at paint
-        // time, so live theme updates flow through without re-parsing.
-        let highlights = if ghost {
-            let ghost_group = intern("GhostText");
-            lines
-                .iter()
-                .enumerate()
-                .map(|(row, line)| PromptHighlight {
-                    row,
-                    cells: 0..cell_width::text_width_u16(line),
-                    group: ghost_group,
-                    meta: SpanMeta::unselectable(),
-                })
-                .collect()
-        } else {
-            let mut highlights = span_highlights(&spans);
-            if let Some(first) = lines.first().filter(|_| point.row == 0) {
-                highlights.extend(self.first_line_highlights(source, first));
-            }
-            highlights
-        };
-        let display_chars: usize = lines.iter().map(|line| line.chars().count()).sum();
-        let line_count = lines.len();
-
-        if point.row == 0 {
-            buf.set_all_lines(lines);
-        } else {
-            buf.set_lines(point.row, buf.line_count(), lines);
+            rows,
+            mut highlights,
+            ..
+        } = projected;
+        let first = old.start;
+        if first == 0 {
+            highlights.extend(self.first_line_highlights(source, &lines[0]));
         }
-        for highlight in highlights.into_iter().filter(|h| !h.cells.is_empty()) {
+        let row_count = rows.len();
+        buf.set_lines(first, old.end, lines);
+        for highlight in highlights
+            .into_iter()
+            .filter(|h| h.row < row_count && !h.cells.is_empty())
+        {
             buf.add_highlight_group_with_meta(
-                point.row + highlight.row,
+                first + highlight.row,
                 highlight.cells.start,
                 highlight.cells.end,
                 highlight.group,
                 highlight.meta,
             );
         }
-
-        if ghost {
-            for row in 0..line_count {
-                buf.set_decoration(
-                    row,
-                    LineDecoration {
-                        cursor_policy: LineCursorPolicy::PreserveRequested,
-                        ..Default::default()
-                    },
-                );
+        let maps = match buf.take_projection_maps() {
+            Some(mut maps) => {
+                maps.splice(old, rows, shift);
+                maps
             }
-            buf.set_projection_maps(ProjectionMaps {
-                source_char_to_display_char: vec![0],
-                display_char_to_source_char: vec![0; display_chars + 1],
-                row_offsets,
-                checkpoints: Vec::new(),
-            });
-            return;
-        }
-
-        let maps = build_coord_maps(suffix, &spans, row_offsets);
-        if point.row == 0 {
-            buf.set_projection_maps(maps);
-        } else {
-            let mut retained = buf
-                .take_projection_maps()
-                .expect("incremental prompt projection");
-            retained.replace_suffix(point, maps);
-            buf.set_projection_maps(retained);
-        }
+            None => ProjectionMaps::new(rows),
+        };
+        buf.set_projection_maps(maps);
     }
 }
 

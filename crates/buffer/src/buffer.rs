@@ -48,15 +48,15 @@ pub trait BufferParser: Send + Sync {
     /// `source` at the given render `width`.
     fn parse(&self, buf: &mut Buffer, source: &str, width: u16);
 
-    /// Update an existing projection after source edits. Bytes before `start`
-    /// are unchanged since the last parse, and the width is unchanged. Return
-    /// false without mutating `buf` to request a full parse instead.
+    /// Update an existing projection after the source changed only within
+    /// `edit`, at an unchanged width. Return false without mutating `buf` to
+    /// request a full parse instead.
     fn parse_incremental(
         &self,
         _buf: &mut Buffer,
         _source: &str,
         _width: u16,
-        _start: usize,
+        _edit: crate::attached::SourceEdit,
     ) -> bool {
         false
     }
@@ -735,6 +735,22 @@ impl NamespaceState {
         }
     }
 
+    /// Move every mark starting on row `from` or below by `shift` rows.
+    fn shift_rows(&mut self, from: usize, shift: isize) {
+        for (row, ids) in self.by_row.split_off(&from) {
+            for id in &ids {
+                if let Some(mark) = self.extmarks.get_mut(id) {
+                    mark.start_row = mark.start_row.saturating_add_signed(shift);
+                    mark.end_row = mark.end_row.saturating_add_signed(shift);
+                }
+            }
+            self.by_row
+                .entry(row.saturating_add_signed(shift))
+                .or_default()
+                .extend(ids);
+        }
+    }
+
     /// Marks on `row` in `(id, mark)` form. Order is row-insertion order;
     /// callers needing `(priority, ns, id)` sorting apply it themselves.
     fn marks_at(&self, row: usize) -> impl Iterator<Item = (ExtmarkId, &Extmark)> + '_ {
@@ -810,6 +826,16 @@ impl ExtmarkStore {
 
     fn del_extmark(&mut self, ns: NsId, id: ExtmarkId) -> Option<Extmark> {
         self.namespaces.get_mut(&ns)?.remove_mark(id)
+    }
+
+    /// Move every mark on row `from` or below by `shift` rows.
+    fn shift_rows(&mut self, from: usize, shift: isize) {
+        if shift == 0 {
+            return;
+        }
+        for state in self.namespaces.values_mut() {
+            state.shift_rows(from, shift);
+        }
     }
 
     fn clear_namespace(&mut self, ns: NsId, line_start: usize, line_end: usize) {
@@ -1106,7 +1132,7 @@ impl Buffer {
     pub fn text_mut(&mut self) -> crate::attached::AttachedTextMut<'_> {
         if self.parser.is_none() && self.source.is_empty() && !self.lines_is_blank() {
             self.source = self.lines.join("\n");
-            self.source_changes.record(0);
+            self.source_changes.touch();
         }
         crate::attached::AttachedTextMut::tracked(
             &mut self.source,
@@ -1172,8 +1198,8 @@ impl Buffer {
             .is_some_and(|(_, w, key)| w == width && key == dependency_key)
             && self
                 .source_changes
-                .changed_from
-                .is_some_and(|start| parser.parse_incremental(self, &source, width, start));
+                .edit(source.len())
+                .is_some_and(|edit| parser.parse_incremental(self, &source, width, edit));
         if !incremental {
             // Full parsers start with no stale rows, highlights or mappings.
             self.set_all_lines(vec![String::new()]);
@@ -1181,7 +1207,7 @@ impl Buffer {
             parser.parse(self, &source, width);
         }
         self.source = source;
-        self.source_changes.changed_from = None;
+        self.source_changes.settle();
         self.last_render = Some((self.source_changes.revision, width, dependency_key));
         true
     }
@@ -1204,6 +1230,8 @@ impl Buffer {
         self.lines.get(idx).map(|s| s.as_str())
     }
 
+    /// Replace rows `start..end` with `replacement`. Extmarks and range layers
+    /// on the replaced rows go; those below move with their rows.
     pub fn set_lines(&mut self, start: usize, end: usize, replacement: Vec<String>) {
         self.rendered_rows = Arc::new(RenderedRowMetadata::default());
         let end = end.min(self.lines.len());
@@ -1224,8 +1252,13 @@ impl Buffer {
         for ns in [self.ns_highlights, self.ns_decorations, self.ns_virt_text] {
             self.extmarks.clear_namespace(ns, start, end);
         }
+        let shift = inserted_len as isize - (end - start) as isize;
+        self.extmarks.shift_rows(end, shift);
         for layer in &mut self.range_layers {
             layer.retain(|r| r.line < start || r.line >= end);
+            for range in layer.iter_mut().filter(|r| r.line >= end) {
+                range.line = range.line.saturating_add_signed(shift);
+            }
         }
         self.changedtick += 1;
         self.lines_tick += 1;
@@ -1378,7 +1411,7 @@ impl Buffer {
 
     // ── Editable buffer API ──────────────────────────────────────────
 
-    /// Call after mutating source via [`Self::edit_refs`] or [`Self::text_mut`].
+    /// Call after mutating source via [`Self::text_mut`].
     /// Re-projects source into lines and extmarks:
     ///   - With parser: update the projection from the recorded source edits.
     ///   - Without parser: identity split of `source` into `lines`.
@@ -1386,8 +1419,49 @@ impl Buffer {
         if self.parser.is_some() {
             self.ensure_rendered_at(width);
         } else {
-            self.install_source_lines();
+            self.sync_lines_to_source();
         }
+    }
+
+    /// Re-split only the lines the pending source edit touched.
+    fn sync_lines_to_source(&mut self) {
+        let Some(edit) = self.source_changes.edit(self.source.len()) else {
+            return;
+        };
+        self.source_changes.settle();
+        let old_len = edit.old_end + (self.source.len() - edit.new_end);
+        if self.text_len() != old_len {
+            // The lines no longer show the source the edit applies to.
+            self.install_source_lines();
+            return;
+        }
+        // The rows holding the edit, and the byte where the first one starts.
+        let mut first = None;
+        let mut last = None;
+        let mut row_start = 0;
+        for (row, line) in self.lines.iter().enumerate() {
+            let row_end = row_start + line.len();
+            if first.is_none() && edit.start <= row_end {
+                first = Some((row, row_start));
+            }
+            if edit.old_end <= row_end {
+                last = Some(row);
+                break;
+            }
+            row_start = row_end + 1;
+        }
+        let (Some((first, from)), Some(last)) = (first, last) else {
+            self.install_source_lines();
+            return;
+        };
+        let to = self.source[edit.new_end..]
+            .find('\n')
+            .map_or(self.source.len(), |i| edit.new_end + i);
+        let lines = self.source[from..to]
+            .split('\n')
+            .map(String::from)
+            .collect();
+        self.set_lines(first, last + 1, lines);
     }
 
     /// Map an editable-space byte offset to a display `(row, byte_col)` where
@@ -1954,6 +2028,46 @@ mod tests {
     }
 
     #[test]
+    fn set_lines_moves_marks_below_with_their_rows() {
+        let mut buf = make_buf();
+        buf.set_all_lines(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+        buf.add_highlight(0, 0, 1, SpanStyle::default());
+        buf.add_highlight(1, 0, 1, SpanStyle::default());
+        buf.add_highlight(3, 0, 1, SpanStyle::default());
+        buf.set_lines(1, 2, vec!["x".into(), "y".into(), "z".into()]);
+        let rows: Vec<usize> = (0..buf.line_count())
+            .filter(|&row| !buf.highlights_at(row).is_empty())
+            .collect();
+        assert_eq!(rows, [0, 5]);
+        buf.set_lines(1, 5, Vec::new());
+        let rows: Vec<usize> = (0..buf.line_count())
+            .filter(|&row| !buf.highlights_at(row).is_empty())
+            .collect();
+        assert_eq!(rows, [0, 1]);
+    }
+
+    #[test]
+    fn edits_without_a_parser_keep_lines_split_from_the_source() {
+        let mut buf = make_buf();
+        buf.set_text("one\ntwo\nthree".into());
+        let edits: [(std::ops::Range<usize>, &str); 6] = [
+            (4..4, "new\n"),
+            (0..3, ""),
+            (2..9, "\n\n"),
+            (0..0, "start "),
+            (5..5, "\u{65e5}"),
+            (0..100, "all"),
+        ];
+        for (range, text) in edits {
+            let end = range.end.min(buf.source().len());
+            buf.text_mut().replace_range(range.start..end, text);
+            buf.sync_after_edit(80);
+            let split: Vec<&str> = buf.source().split('\n').collect();
+            assert_eq!(buf.lines(), split, "after {text:?}");
+        }
+    }
+
+    #[test]
     fn set_text_without_parser_shows_the_text() {
         let mut buf = make_buf();
         buf.set_all_lines(vec!["stale".into(), "rows".into()]);
@@ -1979,9 +2093,9 @@ mod tests {
                 buf: &mut Buffer,
                 source: &str,
                 _: u16,
-                start: usize,
+                edit: crate::attached::SourceEdit,
             ) -> bool {
-                self.0.lock().unwrap().push(Some(start));
+                self.0.lock().unwrap().push(Some(edit.start));
                 buf.set_all_lines(vec![source.into()]);
                 true
             }
@@ -2572,24 +2686,26 @@ mod tests {
         assert_eq!(second.call_log().len(), 1);
     }
 
+    fn identity_rows(starts: &[usize]) -> crate::coords::ProjectionMaps {
+        crate::coords::ProjectionMaps::new(
+            starts
+                .iter()
+                .map(|&source_start| crate::coords::RowProjection {
+                    source_start,
+                    restart: true,
+                    expansions: Vec::new(),
+                })
+                .collect(),
+        )
+    }
+
     #[test]
     fn byte_at_display_pos_clamps_col_to_row_width_under_projection() {
-        // Source "aaa\nbbb" (7 chars, 7 bytes); display char stream "aaa\nbbb"
-        // is one continuous run in the ProjectionMaps tables. Without per-row
-        // clamping, `byte_at(0, 5)` would index past row 0 (3 chars) into row
-        // 1's chars and resolve to a byte inside "bbb" - wrong row. With the
-        // clamp, the column collapses to the row's display-char count.
+        // A column past the end of row 0 must not run into row 1.
         let mut buf = make_buf();
         buf.set_source("aaa\nbbb".into());
         buf.set_all_lines(vec!["aaa".into(), "bbb".into()]);
-        let s2d: Vec<usize> = (0..=7).collect();
-        let d2s: Vec<usize> = (0..=7).collect();
-        buf.set_projection_maps(crate::coords::ProjectionMaps {
-            source_char_to_display_char: s2d,
-            display_char_to_source_char: d2s,
-            row_offsets: vec![0, 4],
-            ..Default::default()
-        });
+        buf.set_projection_maps(identity_rows(&[0, 4]));
         // Click well past EOL on row 0 must land at end of "aaa", not in "bbb".
         assert_eq!(buf.byte_at_display_pos(0, 99), 3);
         // Click within row 0 still resolves normally.
@@ -2623,14 +2739,7 @@ mod tests {
         let mut buf = make_buf();
         buf.set_source("abc".into());
         buf.set_all_lines(vec!["a\0日".into()]);
-        let s2d: Vec<usize> = (0..=3).collect();
-        let d2s: Vec<usize> = (0..=3).collect();
-        buf.set_projection_maps(crate::coords::ProjectionMaps {
-            source_char_to_display_char: s2d,
-            display_char_to_source_char: d2s,
-            row_offsets: vec![0],
-            ..Default::default()
-        });
+        buf.set_projection_maps(identity_rows(&[0]));
 
         assert_eq!(buf.display_cursor_pos(2), (0, 2));
         assert_eq!(buf.display_cursor_pos(3), (0, 4));

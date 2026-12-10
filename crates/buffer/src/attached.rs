@@ -181,20 +181,78 @@ fn strip_markers(text: String) -> String {
     }
 }
 
+/// The part of a source that changed since it was last rendered: bytes
+/// before `start` and from `old_end` (as last rendered) or `new_end` (now) on
+/// are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceEdit {
+    pub start: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct SourceChanges {
     pub revision: u64,
-    pub changed_from: Option<usize>,
+    pending: Option<PendingEdit>,
+}
+
+/// Edits since the last render, coalesced into one changed span.
+#[derive(Clone, Copy)]
+struct PendingEdit {
+    /// Unchanged leading bytes.
+    start: usize,
+    /// Unchanged trailing bytes.
+    tail: usize,
+    /// Source length when last rendered.
+    old_len: usize,
 }
 
 impl SourceChanges {
-    pub fn record(&mut self, start: usize) {
+    /// Record that `removed` bytes at `start`, in a source `len` bytes long,
+    /// were replaced.
+    pub fn record(&mut self, start: usize, removed: usize, len: usize) {
         self.revision = self.revision.wrapping_add(1);
-        self.changed_from = Some(
-            self.changed_from
-                .map_or(start, |previous| previous.min(start)),
-        );
+        let tail = len - start - removed;
+        self.pending = Some(match self.pending {
+            None => PendingEdit {
+                start,
+                tail,
+                old_len: len,
+            },
+            Some(pending) => PendingEdit {
+                start: pending.start.min(start),
+                tail: pending.tail.min(tail),
+                old_len: pending.old_len,
+            },
+        });
     }
+
+    /// Note a source change that leaves its rendering as it is.
+    pub fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// What changed since the last render, for a source now `len` bytes long.
+    pub fn edit(&self, len: usize) -> Option<SourceEdit> {
+        self.pending.map(|pending| SourceEdit {
+            start: pending.start,
+            old_end: pending.old_len - pending.tail,
+            new_end: len - pending.tail,
+        })
+    }
+
+    /// Mark the source as rendered.
+    pub fn settle(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// What an edit replaces, noted before it happens.
+struct Before {
+    range: Range<usize>,
+    old: Option<AttachedText>,
+    len: usize,
 }
 
 pub struct AttachedTextMut<'a> {
@@ -246,24 +304,27 @@ impl<'a> AttachedTextMut<'a> {
         out
     }
 
-    fn record_change(&mut self, start: usize) {
-        if let Some(changes) = self.changes.as_mut() {
-            changes.record(start);
+    /// Note what `range` holds before an edit replaces it.
+    fn before_edit(&self, range: Range<usize>) -> Before {
+        let records = self
+            .history
+            .as_ref()
+            .is_some_and(|history| history.records());
+        Before {
+            old: records.then(|| self.slice(range.clone())),
+            range,
+            len: self.source.len(),
         }
     }
 
-    /// What `range` holds before an edit replaces it, when edits are recorded.
-    fn before_edit(&self, range: Range<usize>) -> Option<AttachedText> {
-        self.history
-            .as_ref()
-            .is_some_and(|history| history.records())
-            .then(|| self.slice(range))
-    }
-
-    /// Record that `source[at..at + new_len]` was `old` before an edit.
-    fn record_edit(&mut self, at: usize, old: Option<AttachedText>, new_len: usize) {
+    /// Record that the text `before` described is now `new_len` bytes.
+    fn record_edit(&mut self, before: Before, new_len: usize) {
+        let Before { range, old, len } = before;
+        if let Some(changes) = self.changes.as_deref_mut() {
+            changes.record(range.start, range.len(), len);
+        }
         if let (Some(history), Some(old)) = (self.history.as_deref_mut(), old) {
-            history.record(at, old, new_len, self.source);
+            history.record(range.start, old, new_len, self.source);
         }
     }
 
@@ -354,11 +415,10 @@ impl<'a> AttachedTextMut<'a> {
         if self.is_empty_overall() {
             return;
         }
-        let old = self.before_edit(0..self.source.len());
-        self.record_change(0);
+        let edit = self.before_edit(0..self.source.len());
         self.source.clear();
         self.attachments.clear();
-        self.record_edit(0, old, 0);
+        self.record_edit(edit, 0);
     }
 
     /// Wholesale swap. The caller asserts `source` and `ids` are paired.
@@ -366,12 +426,11 @@ impl<'a> AttachedTextMut<'a> {
         if *self.source == source && *self.attachments == attachments {
             return;
         }
-        let old = self.before_edit(0..self.source.len());
-        self.record_change(0);
+        let edit = self.before_edit(0..self.source.len());
         *self.source = source;
         *self.attachments = attachments;
         self.check();
-        self.record_edit(0, old, self.source.len());
+        self.record_edit(edit, self.source.len());
     }
 
     /// Replace `source[range]` with `new`. Attachments whose markers
@@ -384,8 +443,7 @@ impl<'a> AttachedTextMut<'a> {
         if &self.source[start..end] == new {
             return;
         }
-        let old = self.before_edit(start..end);
-        self.record_change(start);
+        let edit = self.before_edit(start..end);
         let before = self.markers_in(0..start);
         let removed = self.markers_in(start..end);
         let kept = markers_in(new, self.attachments, 0..new.len());
@@ -394,7 +452,7 @@ impl<'a> AttachedTextMut<'a> {
         let drain_end = (before + drop).min(self.attachments.len());
         self.attachments.drain(before..drain_end);
         self.check();
-        self.record_edit(start, old, new.len());
+        self.record_edit(edit, new.len());
     }
 
     /// Insert a plain string at `pos`. `s` must not contain
@@ -406,10 +464,9 @@ impl<'a> AttachedTextMut<'a> {
         );
         let p = text::snap(self.source, pos);
         if !s.is_empty() {
-            let old = self.before_edit(p..p);
-            self.record_change(p);
+            let edit = self.before_edit(p..p);
             self.source.insert_str(p, s);
-            self.record_edit(p, old, s.len());
+            self.record_edit(edit, s.len());
         }
         p
     }
@@ -422,10 +479,9 @@ impl<'a> AttachedTextMut<'a> {
             "AttachedTextMut::insert: char is attachment marker; use insert_marker"
         );
         let p = text::snap(self.source, pos);
-        let old = self.before_edit(p..p);
-        self.record_change(p);
+        let edit = self.before_edit(p..p);
         self.source.insert(p, c);
-        self.record_edit(p, old, c.len_utf8());
+        self.record_edit(edit, c.len_utf8());
         p
     }
 
@@ -453,8 +509,7 @@ impl<'a> AttachedTextMut<'a> {
         if start == end && new.is_empty() {
             return start..start;
         }
-        let old = self.before_edit(start..end);
-        self.record_change(start);
+        let edit = self.before_edit(start..end);
         let before = self.markers_in(0..start);
         let removed = self.markers_in(start..end);
         self.attachments
@@ -462,7 +517,7 @@ impl<'a> AttachedTextMut<'a> {
         self.source.replace_range(start..end, &new);
         self.check();
         let new_len = new.len();
-        self.record_edit(start, old, new_len);
+        self.record_edit(edit, new_len);
         start..start + new_len
     }
 
@@ -470,13 +525,12 @@ impl<'a> AttachedTextMut<'a> {
     /// matching ordinal position. Returns the snapped offset of the marker.
     pub fn insert_marker(&mut self, pos: usize, attachment: Attachment) -> usize {
         let p = text::snap(self.source, pos);
-        let old = self.before_edit(p..p);
-        self.record_change(p);
+        let edit = self.before_edit(p..p);
         let idx = self.markers_in(0..p);
         self.attachments.insert(idx, attachment);
         self.source.insert(p, ATTACHMENT_MARKER);
         self.check();
-        self.record_edit(p, old, ATTACHMENT_MARKER.len_utf8());
+        self.record_edit(edit, ATTACHMENT_MARKER.len_utf8());
         p
     }
 
@@ -486,11 +540,10 @@ impl<'a> AttachedTextMut<'a> {
         if self.attachments.is_empty() {
             return Vec::new();
         }
-        let old = self.before_edit(0..self.source.len());
-        self.record_change(0);
+        let edit = self.before_edit(0..self.source.len());
         let drained = core::mem::take(self.attachments);
         *self.source = self.source.replace(ATTACHMENT_MARKER, "");
-        self.record_edit(0, old, self.source.len());
+        self.record_edit(edit, self.source.len());
         drained
     }
 
@@ -576,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn tracked_edits_record_the_earliest_changed_byte() {
+    fn tracked_edits_record_the_changed_span() {
         let mut source = "a中bc".to_string();
         let mut ids = Vec::new();
         let mut changed = SourceChanges::default();
@@ -587,9 +640,17 @@ mod tests {
             text.replace_range(4..5, "yy");
             text.insert_str(2, "z");
         }
-        assert_eq!(changed.changed_from, Some(1));
+        assert_eq!(source, "az中yycx");
+        let edit = changed.edit(source.len());
+        assert_eq!(
+            edit,
+            Some(SourceEdit {
+                start: 1,
+                old_end: 6,
+                new_end: 9
+            })
+        );
         assert_eq!(changed.revision, 3);
-        assert!(source.starts_with('a'));
     }
 
     #[test]
@@ -606,7 +667,7 @@ mod tests {
             text.install("a中bc".into(), Vec::new());
         }
         assert_eq!(changes.revision, 0);
-        assert_eq!(changes.changed_from, None);
+        assert_eq!(changes.edit(source.len()), None);
         {
             let mut text =
                 AttachedTextMut::tracked(&mut source, &mut ids, &mut changes, None, true);
@@ -614,7 +675,14 @@ mod tests {
             text.clear();
         }
         assert_eq!(changes.revision, 1);
-        assert_eq!(changes.changed_from, Some(0));
+        assert_eq!(
+            changes.edit(0),
+            Some(SourceEdit {
+                start: 0,
+                old_end: 6,
+                new_end: 0
+            })
+        );
     }
 
     #[test]
