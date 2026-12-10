@@ -760,14 +760,10 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
         .reasoning_effort
         .as_deref()
         .and_then(ReasoningEffort::parse);
-    let explicit_reasoning_effort = inputs
-        .startup
-        .reasoning_effort
-        .as_ref()
-        .or(configured_reasoning_effort.as_ref());
-    if let (Some(effort), Some(model)) =
-        (explicit_reasoning_effort, model_selection.active.as_ref())
-    {
+    if let (Some(effort), Some(model)) = (
+        inputs.startup.reasoning_effort.as_ref(),
+        model_selection.active.as_ref(),
+    ) {
         if !model.reasoning_catalog().supports_reasoning_effort(effort) {
             return Err(ResolveError(format!(
                 "reasoning effort '{}' is not supported by model '{}'",
@@ -1477,6 +1473,29 @@ mod tests {
             error.0,
             "reasoning effort 'ultra' is not supported by model 'test/model-a'"
         );
+    }
+
+    #[test]
+    fn unsupported_configured_reasoning_falls_back_to_model_default() {
+        let mut config = provider_config();
+        config.defaults.reasoning_effort = Some("medium".into());
+        let mut models = config.resolve_models();
+        models[0].catalog.supported_reasoning_efforts =
+            vec![ReasoningEffort::Low, ReasoningEffort::High];
+        models[0].catalog.default_reasoning_effort = Some(ReasoningEffort::High);
+
+        let state = resolve_runtime(RuntimeInputs {
+            config: &config,
+            startup: &StartupOverrides::default(),
+            available_models: &models,
+            registered_modes: &[],
+            selections: &RuntimeSelections::default(),
+            previous: None,
+            headless: false,
+        })
+        .unwrap();
+
+        assert_eq!(state.reasoning_effort, ReasoningEffort::High);
     }
 
     #[test]
