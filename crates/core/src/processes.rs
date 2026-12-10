@@ -2,19 +2,9 @@
 //! native agent such as Claude Code runs inside its own process.
 
 use crate::actions::{Effect, Target};
-use crate::process::{JobInfo, JobOutput};
 use crate::runtime::Core;
 use protocol::{BackgroundOutcome, NativeProcess, UiCommand};
-
-/// Where work a tool call left running in the background stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BackgroundJobState {
-    Running,
-    Ended(BackgroundOutcome, Option<std::time::Duration>),
-    /// Nothing runs it anymore and nothing reported how it ended, such as a
-    /// job of a session that ended.
-    Gone,
-}
+use smelt_tools::process::{BackgroundJobState, JobInfo, JobOutput};
 
 impl Core {
     /// Running jobs, then the native session's shell commands, without

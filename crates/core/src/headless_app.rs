@@ -444,7 +444,7 @@ mod tests {
         std::fs::write(&path, &raw).unwrap();
         let path = path.to_str().unwrap();
         app.core.files.record_read(path, raw.clone(), (0, 1));
-        let mtime = crate::fs::file_mtime_ms(path).unwrap();
+        let mtime = smelt_tools::fs::file_mtime_ms(path).unwrap();
         let lua = &app.lua;
         lua.lua
             .load(include_str!(

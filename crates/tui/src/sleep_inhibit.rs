@@ -111,7 +111,7 @@ fn hold_inhibitor(
         .current_dir("/");
     // Without a controlling terminal, helpers such as the polkit agent cannot
     // prompt on smelt's tty, and job-control signals stay away.
-    smelt_core::process::without_controlling_terminal(&mut command);
+    smelt_tools::process::without_controlling_terminal(&mut command);
     std::thread::Builder::new()
         .name("smelt-sleep-inhibit".into())
         .spawn({

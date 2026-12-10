@@ -74,7 +74,7 @@ impl Restart {
 
     /// The command a user can run instead when the restart fails.
     pub fn hint(&self) -> Option<String> {
-        smelt_core::process::shell_join(&self.argv)
+        smelt_tools::process::shell_join(&self.argv)
     }
 }
 

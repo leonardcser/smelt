@@ -19,7 +19,7 @@ pub(crate) fn describe(error: &LuaError, file: &Path) -> String {
     }
     let location = traceback
         .and_then(caller)
-        .unwrap_or_else(|| crate::path_display::display_path(&file.to_string_lossy()));
+        .unwrap_or_else(|| smelt_tools::path_display::display_path(&file.to_string_lossy()));
     format!("{location}: {message}")
 }
 
@@ -27,7 +27,7 @@ pub(crate) fn describe(error: &LuaError, file: &Path) -> String {
 pub(crate) fn chunk_name(file: &Path) -> String {
     format!(
         "@{}",
-        crate::path_display::display_path(&file.to_string_lossy())
+        smelt_tools::path_display::display_path(&file.to_string_lossy())
     )
 }
 

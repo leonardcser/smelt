@@ -958,7 +958,7 @@ impl TestApp {
         termination: protocol::JobTermination,
     ) {
         self.tui
-            .handle_job_completed(smelt_core::process::JobCompletion {
+            .handle_job_completed(smelt_tools::process::JobCompletion {
                 id,
                 exit_code,
                 termination,

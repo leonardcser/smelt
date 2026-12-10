@@ -404,7 +404,7 @@ pub struct SessionServices {
     /// Wall-clock limit of one pump; `None` bounds it by work count alone.
     pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     lua_handle_ledger: Arc<LuaHandleLedger>,
-    pub(crate) http_client: Arc<crate::http::Client>,
+    pub(crate) http_client: Arc<smelt_tools::http::Client>,
     /// Launch declarations, frozen once argv was parsed against them.
     launch: Arc<std::sync::OnceLock<LaunchInputs>>,
     /// Frontend that hosts the session. Fixed when the launcher builds the
@@ -431,7 +431,7 @@ impl SessionServices {
             clock: Arc::new(Mutex::new(Arc::new(protocol::clock::RealClock))),
             pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
-            http_client: Arc::new(crate::http::Client::default()),
+            http_client: Arc::new(smelt_tools::http::Client::default()),
             launch: Arc::new(std::sync::OnceLock::new()),
             frontend,
         }

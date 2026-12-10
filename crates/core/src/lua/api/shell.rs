@@ -210,7 +210,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Quote `argv`, such as `{ \"git\", \"commit\", \"-m\", \"a b\" }`, into one POSIX shell command line that runs it. Raises when an argument contains a NUL byte.",
         &["argv"],
         |_, argv: Vec<String>| {
-            crate::process::shell_join(&argv).ok_or_else(|| {
+            smelt_tools::process::shell_join(&argv).ok_or_else(|| {
                 mlua::Error::runtime("smelt.shell.join: arguments cannot contain NUL bytes")
             })
         },
@@ -236,10 +236,10 @@ mod tests {
     #[test]
     fn join_quotes_only_arguments_that_need_it() {
         assert_eq!(
-            crate::process::shell_join(&["smelt", "--resume", "a b", "it's"]).as_deref(),
+            smelt_tools::process::shell_join(&["smelt", "--resume", "a b", "it's"]).as_deref(),
             Some("smelt --resume 'a b' \"it's\"")
         );
-        assert_eq!(crate::process::shell_join(&["a\0b"]), None);
+        assert_eq!(smelt_tools::process::shell_join(&["a\0b"]), None);
     }
 
     #[test]

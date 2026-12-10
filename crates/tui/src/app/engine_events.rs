@@ -43,7 +43,7 @@ fn live_output_truncated(live: &smelt_transcript::transcript_content::Transcript
         .checked_sub(1)
         .and_then(|last| read.line(last))
         .is_some_and(|line| {
-            line.trim_end_matches('\n') == smelt_core::process::LIVE_OUTPUT_TRUNCATION_NOTICE
+            line.trim_end_matches('\n') == smelt_tools::process::LIVE_OUTPUT_TRUNCATION_NOTICE
         })
 }
 

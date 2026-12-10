@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::fs::FileStateCache;
+use smelt_tools::fs::FileStateCache;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtFileRef {
@@ -83,7 +83,7 @@ pub fn resolve_at_path(cwd: &str, token: &str) -> Option<PathBuf> {
 
 pub struct ExpandedFileRefs {
     pub text: String,
-    pub observations: Vec<(String, crate::fs::FileState)>,
+    pub observations: Vec<(String, smelt_tools::fs::FileState)>,
 }
 
 pub fn expand_at_file_refs(text: &str, cwd: &str, files: &FileStateCache) -> String {
@@ -125,9 +125,9 @@ pub fn prepare_at_file_refs(text: &str, cwd: &str) -> ExpandedFileRefs {
         };
         observations.push((
             path_str.clone(),
-            crate::fs::FileState {
+            smelt_tools::fs::FileState {
                 content: raw.clone(),
-                mtime_ms: crate::fs::file_mtime_ms(&path_str).unwrap_or(0),
+                mtime_ms: smelt_tools::fs::file_mtime_ms(&path_str).unwrap_or(0),
                 read_range: Some((1, usize::MAX)),
             },
         ));
@@ -147,13 +147,13 @@ fn render_attached_file(path: &Path, raw: &str) -> Result<String, String> {
     let display = path.display().to_string();
     let path_attr = xml_escape(&display);
     let call = render_synthetic_read_call(&display);
-    if crate::notebook::is_notebook_path(&display) {
-        let body = crate::notebook::render_notebook_text_from_raw(raw, 1, usize::MAX)?;
+    if smelt_tools::notebook::is_notebook_path(&display) {
+        let body = smelt_tools::notebook::render_notebook_text_from_raw(raw, 1, usize::MAX)?;
         Ok(format!(
             "\n\n{call}\n\n<attached_file path=\"{path_attr}\" tool=\"read_file\" already_read=\"true\" source=\"user_attachment\">\n{body}\n</attached_file>"
         ))
     } else {
-        let body = crate::fs::render_text_window(raw, 1, usize::MAX)
+        let body = smelt_tools::fs::render_text_window(raw, 1, usize::MAX)
             .unwrap_or_else(|| "offset beyond end of file".into());
         Ok(format!(
             "\n\n{call}\n\n<attached_file path=\"{path_attr}\" tool=\"read_file\" already_read=\"true\" source=\"user_attachment\">\n{body}\n</attached_file>"
@@ -275,7 +275,7 @@ mod tests {
         let _ = expand_at_file_refs("edit @note.txt", &tmp.path().to_string_lossy(), &cache);
         let path = file.to_string_lossy();
 
-        crate::fs::checked_edit_file(&path, "hello", "hi", false, &cache, None).unwrap();
+        smelt_tools::fs::checked_edit_file(&path, "hello", "hi", false, &cache, None).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "hi\nworld");
     }
 }

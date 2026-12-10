@@ -4,8 +4,8 @@ use super::{
     confirms::Confirms, engine_client::EngineClient, runtime_state::RuntimeState, signals,
     signals::Signals, timers::Timers, NullSink, Osc52Sink, StartupOverrides, SystemSink,
 };
-use crate::process::JobSupervisor;
 use engine::{EngineHandle, SkillLoader};
+use smelt_tools::process::JobSupervisor;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub struct Core {
     pub engine: EngineClient,
     pub frontend: FrontendKind,
     pub skills: Option<Arc<SkillLoader>>,
-    pub files: crate::fs::FileStateCache,
+    pub files: smelt_tools::fs::FileStateCache,
     pub workspace_files: crate::workspace_files::WorkspaceFiles,
     pub jobs: JobSupervisor,
     pub session_control: crate::session_control::SessionControl,
@@ -114,7 +114,7 @@ impl Core {
             engine: EngineClient::new(engine, confirms_flag),
             frontend,
             skills: None,
-            files: crate::fs::FileStateCache::new(),
+            files: smelt_tools::fs::FileStateCache::new(),
             workspace_files,
             jobs: JobSupervisor::new(),
             session_control: crate::session_control::SessionControl::default(),

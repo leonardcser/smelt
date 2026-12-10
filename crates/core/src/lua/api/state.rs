@@ -56,7 +56,7 @@ fn state_path(plugin_state_dir: &Path, name: &str) -> PathBuf {
 }
 
 fn save_state_json(path: &Path, serialized: &str) -> std::io::Result<()> {
-    crate::fs::write_atomic(path, serialized.as_bytes())
+    smelt_tools::fs::write_atomic(path, serialized.as_bytes())
 }
 
 #[cfg(test)]

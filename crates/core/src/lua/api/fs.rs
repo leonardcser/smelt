@@ -142,7 +142,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         move |_, (p, noun): (String, String)| -> LuaResult<Option<String>> {
             let p = staleness_context.resolve_project_path(p);
             Ok(crate::host::try_with_core(|core| {
-                crate::fs::staleness_error(&core.files, &p.to_string_lossy(), &noun)
+                smelt_tools::fs::staleness_error(&core.files, &p.to_string_lossy(), &noun)
             })
             .flatten())
         },
@@ -178,7 +178,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                                         "is_file": true,
                                         "len": meta.len(),
                                         "kind": file_kind,
-                                        "mtime_ms": crate::fs::file_mtime_ms(&path.to_string_lossy()).unwrap_or(0),
+                                        "mtime_ms": smelt_tools::fs::file_mtime_ms(&path.to_string_lossy()).unwrap_or(0),
                                     })
                                 }
                                 Err(err) => serde_json::json!({ "err": err.to_string() }),
@@ -202,8 +202,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 s.resume_sink().spawn_blocking_resolve(task_id, move || {
                     match std::fs::read_to_string(&path) {
                         Ok(content) => {
-                            let mtime_ms =
-                                crate::fs::file_mtime_ms(&path.to_string_lossy()).unwrap_or(0);
+                            let mtime_ms = smelt_tools::fs::file_mtime_ms(&path.to_string_lossy())
+                                .unwrap_or(0);
                             serde_json::json!({ "content": content, "mtime_ms": mtime_ms })
                         }
                         Err(err) => serde_json::json!({ "err": err.to_string() }),
@@ -230,8 +230,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 };
                 let path = s.resolve_project_path(path);
                 s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match crate::fs::checked_write_file(&path.to_string_lossy(), &contents, &files)
-                    {
+                    match smelt_tools::fs::checked_write_file(
+                        &path.to_string_lossy(),
+                        &contents,
+                        &files,
+                    ) {
                         Ok(bytes) => serde_json::json!({ "bytes": bytes }),
                         Err(err) => serde_json::json!({ "err": err }),
                     }
@@ -251,7 +254,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let path = s.resolve_project_path(path);
                 s.resume_sink().spawn_blocking_resolve(task_id, move || {
                     let Some(files) = files else { return serde_json::json!({ "err": "edit_file: no app context" }); };
-                    match crate::fs::checked_plan_edit_file(&path.to_string_lossy(), &old_string, &new_string, replace_all, &files) {
+                    match smelt_tools::fs::checked_plan_edit_file(&path.to_string_lossy(), &old_string, &new_string, replace_all, &files) {
                         Ok(prepared) => serde_json::json!({ "old_content": prepared.outcome.old_content, "new_content": prepared.outcome.new_content, "mtime_ms": prepared.mtime_ms }),
                         Err(error) => serde_json::json!({ "err": error }),
                     }
@@ -293,7 +296,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 };
                 let path = s.resolve_project_path(path);
                 s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match crate::fs::checked_edit_file(
+                    match smelt_tools::fs::checked_edit_file(
                         &path.to_string_lossy(),
                         &old_string,
                         &new_string,
@@ -575,7 +578,7 @@ impl FsOp {
         Ok(match self {
             FsOp::Read { path, max_bytes } => match max_bytes {
                 Some(max_bytes) => {
-                    crate::fs::read_to_string_limited(path, max_bytes).map_err(io)?
+                    smelt_tools::fs::read_to_string_limited(path, max_bytes).map_err(io)?
                 }
                 None => std::fs::read_to_string(path).map_err(io)?,
             }
@@ -589,7 +592,10 @@ impl FsOp {
                 } else {
                     "other"
                 };
-                let mtime_ms = meta.modified().map(crate::fs::system_time_ms).map_err(io)?;
+                let mtime_ms = meta
+                    .modified()
+                    .map(smelt_tools::fs::system_time_ms)
+                    .map_err(io)?;
                 serde_json::json!({ "kind": kind, "size": meta.len(), "mtime_ms": mtime_ms })
             }
             FsOp::ReadDir { path } => {
@@ -607,7 +613,7 @@ impl FsOp {
                 timeout,
                 readable,
             } => {
-                let mut search = crate::fs::glob_with_limits(
+                let mut search = smelt_tools::fs::glob_with_limits(
                     &pattern,
                     &path.to_string_lossy(),
                     max,

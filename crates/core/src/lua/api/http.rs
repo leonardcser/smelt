@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::http;
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
+use smelt_tools::http;
 
 pub(super) fn register(
     lua: &Lua,

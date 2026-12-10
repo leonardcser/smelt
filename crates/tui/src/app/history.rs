@@ -3381,7 +3381,7 @@ mod checkpoint_tests {
             .jobs
             .spawn_background(
                 "sleep 30",
-                &smelt_core::process::ShellSpec::default(),
+                &smelt_tools::process::ShellSpec::default(),
                 &app.tui.core.env.cwd(),
                 std::time::Instant::now(),
             )
@@ -5166,7 +5166,7 @@ mod checkpoint_tests {
             async move {
                 jobs.spawn_background_with_notification(
                     "sleep 30",
-                    &smelt_core::process::ShellSpec::default(),
+                    &smelt_tools::process::ShellSpec::default(),
                     &cwd,
                     std::time::Instant::now(),
                     notify,

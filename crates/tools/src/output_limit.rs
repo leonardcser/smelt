@@ -75,7 +75,7 @@ impl OutputLimiter {
         format!("{TRUNCATION_NOTICE}: {}\n\n{body}", parts.join(", "))
     }
 
-    pub(crate) fn retained_memory_bytes(&self) -> usize {
+    pub fn retained_memory_bytes(&self) -> usize {
         self.lines
             .iter()
             .map(String::capacity)
@@ -118,7 +118,7 @@ pub fn limit_text_tail_with_max_bytes(text: &str, max_bytes: usize) -> String {
 }
 
 fn suffix_with_byte_budget(content: &str, max_bytes: usize) -> String {
-    smelt_buffer::text::grapheme_suffix(content, max_bytes).to_string()
+    smelt_text::grapheme_suffix(content, max_bytes).to_string()
 }
 
 #[cfg(test)]

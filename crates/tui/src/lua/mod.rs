@@ -1799,7 +1799,7 @@ mod tests {
 
         let (content, is_error) = completion.expect("headless notebook tool completion");
         assert!(!is_error, "headless notebook edit failed: {content}");
-        let edited = smelt_core::notebook::parse(
+        let edited = smelt_tools::notebook::parse(
             &std::fs::read_to_string(&notebook_path).expect("edited notebook"),
         )
         .expect("valid edited notebook JSON");

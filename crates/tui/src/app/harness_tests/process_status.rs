@@ -634,7 +634,7 @@ async fn completed_background_process_output_expands_in_transcript() {
         .jobs
         .spawn_background(
             "printf '\\033[32mbackground stdout\\033[0m\\n'; printf 'background stderr\\n' >&2; exit 7",
-            &smelt_core::process::ShellSpec::default(),
+            &smelt_tools::process::ShellSpec::default(),
             &app.tui.core.env.cwd(),
             std::time::Instant::now(),
         )
@@ -772,7 +772,7 @@ fn job_completion_after_final_request_starts_follow_up_turn() {
 
     app.tui
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_core::process::JobCompletion {
+            smelt_tools::process::JobCompletion {
                 id: "4242".into(),
                 exit_code: Some(1),
                 termination: protocol::JobTermination::Exited,
@@ -812,7 +812,7 @@ fn platform_completion_before_ready_turn_complete_starts_follow_up_turn() {
 
     app.tui
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_core::process::JobCompletion {
+            smelt_tools::process::JobCompletion {
                 id: "4242".into(),
                 exit_code: Some(1),
                 termination: protocol::JobTermination::Exited,
@@ -849,7 +849,7 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
 
     app.tui
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-            smelt_core::process::JobCompletion {
+            smelt_tools::process::JobCompletion {
                 id: "4242".into(),
                 exit_code: Some(0),
                 termination: protocol::JobTermination::Exited,
@@ -879,7 +879,7 @@ fn mid_turn_job_completions_wait_dimmed_under_the_transcript() {
     for (id, code) in [("4242", 0), ("4243", 1)] {
         app.tui
             .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
-                smelt_core::process::JobCompletion {
+                smelt_tools::process::JobCompletion {
                     id: id.into(),
                     exit_code: Some(code),
                     termination: protocol::JobTermination::Exited,

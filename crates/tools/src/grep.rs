@@ -10,7 +10,7 @@ use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Mode {
+pub enum Mode {
     #[default]
     Content,
     FilesWithMatches,
@@ -18,40 +18,40 @@ pub(crate) enum Mode {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Options {
-    pub(crate) mode: Mode,
-    pub(crate) case_insensitive: bool,
-    pub(crate) multiline: bool,
-    pub(crate) line_numbers: bool,
-    pub(crate) before_context: u32,
-    pub(crate) after_context: u32,
-    pub(crate) context: u32,
-    pub(crate) glob: Option<String>,
-    pub(crate) file_type: Option<String>,
-    pub(crate) include_ignored: bool,
-    pub(crate) timeout: Option<Duration>,
+pub struct Options {
+    pub mode: Mode,
+    pub case_insensitive: bool,
+    pub multiline: bool,
+    pub line_numbers: bool,
+    pub before_context: u32,
+    pub after_context: u32,
+    pub context: u32,
+    pub glob: Option<String>,
+    pub file_type: Option<String>,
+    pub include_ignored: bool,
+    pub timeout: Option<Duration>,
     /// Run `rg` in this sandbox, so it skips the paths it hides.
-    pub(crate) sandbox: Option<smelt_sandbox::Policy>,
+    pub sandbox: Option<smelt_sandbox::Policy>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Output {
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-    pub(crate) exit_code: i32,
-    pub(crate) timed_out: bool,
+pub struct Output {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub timed_out: bool,
 }
 
 /// Result of [`run_async`]: `Done` for natural completion or timeout,
 /// `Cancelled` when the cancellation token fired and the child was
 /// killed before producing a status.
-pub(crate) enum RunOutcome {
+pub enum RunOutcome {
     Done(Output),
     Cancelled,
 }
 
 /// Version-control folders that searches skip, and smelt's worktrees.
-pub(crate) const VCS_DIRS: [&str; 6] = [".git", ".jj", ".hg", ".svn", ".sl", ".worktrees"];
+pub const VCS_DIRS: [&str; 6] = [".git", ".jj", ".hg", ".svn", ".sl", ".worktrees"];
 
 fn append_hard_excludes(args: &mut Vec<String>, path: &Path) {
     for dir in VCS_DIRS {
@@ -75,7 +75,7 @@ fn is_noop_glob(glob: &str) -> bool {
 /// `CancellationToken`. `path` defaults to `.` when empty. The child is
 /// killed (SIGKILL via `start_kill`) on cancel or timeout, and the
 /// future resolves once `wait()` completes.
-pub(crate) async fn run_async(
+pub async fn run_async(
     pattern: &str,
     path: impl AsRef<Path>,
     cwd: &Path,
@@ -230,20 +230,21 @@ fn skip_hidden_errors(output: &mut Output) {
     }
 }
 
+/// Whether ripgrep is installed.
+pub fn rg_available() -> bool {
+    std::process::Command::new("rg")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
-
-    fn rg_available() -> bool {
-        std::process::Command::new("rg")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
 
     async fn run(pattern: &str, path: &Path, opts: &Options) -> Output {
         match run_async(pattern, path, path, opts, CancellationToken::new())
@@ -253,56 +254,6 @@ mod tests {
             RunOutcome::Done(out) => out,
             RunOutcome::Cancelled => panic!("unexpected cancellation"),
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn the_search_sandbox_skips_paths_the_rules_hide() {
-        use crate::permissions::{Access, Layer, PathRule, Permissions, Rule};
-        if !rg_available() || smelt_sandbox::backend().is_err() {
-            return;
-        }
-        // Outside the temp directories, which are always "allow".
-        let Some(workspace) = smelt_test_support::tempdir_outside(&crate::permissions::temp_dirs())
-        else {
-            eprintln!("skipped: no directory outside the temp directories");
-            return;
-        };
-        let ws = workspace.path().canonicalize().unwrap();
-        std::fs::create_dir_all(ws.join("secrets")).unwrap();
-        std::fs::create_dir_all(ws.join("app")).unwrap();
-        std::fs::write(ws.join(".gitignore"), "*.key\n").unwrap();
-        for file in [
-            "secrets/notes",
-            "id.key",
-            "app/id.key",
-            "public.key",
-            "notes.txt",
-        ] {
-            std::fs::write(ws.join(file), "needle\n").unwrap();
-        }
-
-        let rule = |pattern, rule| PathRule::parse(pattern, rule, Layer::Global, &ws, &ws).unwrap();
-        let rules = Permissions::default().rules(vec![
-            rule("secrets", Rule::Ask),
-            rule("**/*.key", Rule::Ask),
-            rule("**/public.key", Rule::Allow),
-        ]);
-        let opts = Options {
-            mode: Mode::FilesWithMatches,
-            include_ignored: true,
-            sandbox: rules.scanning(&ws).sandbox(Access::Read),
-            ..Default::default()
-        };
-        let out = run("needle", &ws, &opts).await;
-        let mut found: Vec<&str> = out
-            .stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix(ws.to_str().unwrap()))
-            .collect();
-        found.sort_unstable();
-        assert_eq!(found, ["/notes.txt", "/public.key"], "{out:?}");
-        assert_eq!(out.exit_code, 0, "{out:?}");
     }
 
     #[tokio::test]

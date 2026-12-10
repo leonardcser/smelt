@@ -206,7 +206,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::fs::{staleness_error, FileStateCache};
-use crate::tools::str_arg;
+use crate::str_arg;
 
 #[derive(Debug, Clone)]
 struct NotebookCellSnapshot {
@@ -365,7 +365,7 @@ pub fn render_notebook_text_from_raw(
     }
 }
 
-pub(crate) struct NbResult {
+pub struct NbResult {
     content: String,
     is_error: bool,
     metadata: Option<Value>,
@@ -393,7 +393,7 @@ impl NbResult {
 }
 
 #[cfg(test)]
-pub(crate) fn read_notebook(path: &str, offset: usize, limit: usize) -> NbResult {
+pub fn read_notebook(path: &str, offset: usize, limit: usize) -> NbResult {
     let raw = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(e) => return NbResult::err(e.to_string()),

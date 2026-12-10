@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
-use crate::process;
+use smelt_tools::process;
 
 /// The sandbox for a command: the one of the tool call that starts it (see
 /// `smelt.sandbox`), unless `opts.sandbox` is false.

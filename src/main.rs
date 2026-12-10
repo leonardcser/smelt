@@ -1045,7 +1045,7 @@ async fn async_main(
                 guard
                     .as_ref()
                     .and_then(|session| session.resume_argv.as_deref())
-                    .and_then(smelt_core::process::shell_join)
+                    .and_then(smelt_tools::process::shell_join)
             });
             let _ = std::io::stdout().execute(crossterm::event::DisableMouseCapture);
             let _ = std::io::stdout().execute(crossterm::terminal::LeaveAlternateScreen);

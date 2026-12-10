@@ -26,7 +26,7 @@ fn now_secs() -> u64 {
 }
 
 /// Return the cached body for `key`, or `None` if missing or expired (expired entries deleted).
-pub(crate) fn get(cache_root: &Path, key: &str) -> Option<String> {
+pub fn get(cache_root: &Path, key: &str) -> Option<String> {
     let path = key_path(cache_root, key);
     let contents = std::fs::read_to_string(&path).ok()?;
     let (first_line, rest) = contents.split_once('\n')?;
@@ -39,12 +39,12 @@ pub(crate) fn get(cache_root: &Path, key: &str) -> Option<String> {
 }
 
 /// Cache `value` under `key` with the default TTL (15 minutes).
-pub(crate) fn put(cache_root: &Path, key: &str, value: &str) {
+pub fn put(cache_root: &Path, key: &str, value: &str) {
     put_with_ttl(cache_root, key, value, DEFAULT_TTL);
 }
 
 /// Cache `value` under `key` with an explicit TTL.
-pub(crate) fn put_with_ttl(cache_root: &Path, key: &str, value: &str, ttl: Duration) {
+pub fn put_with_ttl(cache_root: &Path, key: &str, value: &str, ttl: Duration) {
     let path = key_path(cache_root, key);
     let expires = now_secs() + ttl.as_secs();
     let data = format!("{expires}\n{value}");

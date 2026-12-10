@@ -1467,7 +1467,7 @@ impl LspClient {
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
-        crate::process::without_controlling_terminal(cmd.as_std_mut());
+        smelt_tools::process::without_controlling_terminal(cmd.as_std_mut());
         cmd.kill_on_drop(true);
         let mut child = cmd
             .spawn()
@@ -1690,7 +1690,7 @@ impl LspClient {
         match timeout(Duration::from_secs(2), child.wait()).await {
             Ok(_) => {}
             Err(_) => {
-                crate::process::kill_child_process_group(&child);
+                smelt_tools::process::kill_child_process_group(&child);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
             }
@@ -2051,11 +2051,11 @@ fn apply_workspace_edit(edit: &Value) -> Result<(), String> {
     for (uri, edits) in by_uri {
         let path = uri_to_path(&uri)?;
         let path_str = path.to_string_lossy().to_string();
-        let _lock = crate::fs::try_flock(&path_str)?;
-        let content = crate::fs::read_to_string(&path)
+        let _lock = smelt_tools::fs::try_flock(&path_str)?;
+        let content = smelt_tools::fs::read_to_string(&path)
             .map_err(|e| format!("read {}: {e}", path.display()))?;
         let new_content = apply_text_edits(&content, &edits)?;
-        crate::fs::write(&path, new_content.as_bytes())
+        smelt_tools::fs::write(&path, new_content.as_bytes())
             .map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     Ok(())

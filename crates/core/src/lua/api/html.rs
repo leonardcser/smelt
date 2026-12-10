@@ -3,10 +3,10 @@
 
 use mlua::prelude::*;
 
-use crate::html;
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::options::validate_keys;
+use smelt_tools::html;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::supported(

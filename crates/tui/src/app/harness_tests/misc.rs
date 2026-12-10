@@ -1210,7 +1210,7 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
     for line in [
         "line 1",
         "line 2",
-        smelt_core::process::LIVE_OUTPUT_TRUNCATION_NOTICE,
+        smelt_tools::process::LIVE_OUTPUT_TRUNCATION_NOTICE,
     ] {
         app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
             invocation_id,

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -32,6 +32,7 @@ smelt-lua-doc-derive = { path = "crates/lua-doc-derive" }
 smelt-test-support = { path = "crates/test-support" }
 smelt-mermaid = { path = "crates/mermaid" }
 smelt-sandbox = { path = "crates/sandbox" }
+smelt-tools = { path = "crates/tools" }
 
 # Async / runtime
 tokio = { version = "1", default-features = false }
@@ -108,6 +109,7 @@ semver = "1.0.28"
 sha2.workspace = true
 atomic-write-file = "0.3"
 smelt-kernel.workspace = true
+smelt-tools.workspace = true
 
 [profile.release]
 strip = true

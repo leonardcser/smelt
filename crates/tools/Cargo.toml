@@ -1,0 +1,35 @@
+[package]
+name = "smelt-tools"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "smelt_tools"
+
+[dependencies]
+dirs.workspace = true
+ego-tree = "0.11"
+glob.workspace = true
+globset.workspace = true
+ignore.workspace = true
+libc.workspace = true
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
+reqwest.workspace = true
+scraper = "0.29.0"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+shlex = "2.0.1"
+smelt-llm.workspace = true
+smelt-paths.workspace = true
+smelt-protocol.workspace = true
+smelt-sandbox.workspace = true
+smelt-text.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process", "fs"] }
+tokio-util = { workspace = true, features = ["rt"] }
+url.workspace = true
+
+[dev-dependencies]
+smelt-test-support.workspace = true
+tempfile.workspace = true

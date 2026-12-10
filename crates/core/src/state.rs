@@ -135,7 +135,7 @@ impl RecentLock {
 }
 
 fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
-    crate::fs::write_atomic(path, contents.as_bytes())
+    smelt_tools::fs::write_atomic(path, contents.as_bytes())
 }
 
 #[cfg(test)]

@@ -787,7 +787,7 @@ fn path_matches_glob(file_path: &str, pattern: &str, cwd: &Path) -> bool {
 }
 
 pub(super) fn display_path(file_path: &str, cwd: &Path, home: &Path) -> String {
-    crate::path_display::display_path_from(file_path, cwd, home)
+    smelt_tools::path_display::display_path_from(file_path, cwd, home)
 }
 
 fn trim_preview(preview: &str) -> Option<String> {

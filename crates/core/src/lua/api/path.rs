@@ -153,7 +153,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Return a user-friendly rendering of `p` for UI display (e.g. with the home dir abbreviated to `~`).",
         &["p"],
         move |_, p: String| {
-            Ok(crate::path_display::display_path_from(
+            Ok(smelt_tools::path_display::display_path_from(
                 &p,
                 &display_context.evaluation_cwd(),
                 &display_context.runtime_home(),
@@ -166,7 +166,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     // Absolute paths that may still collapse to the cwd or home directory
     // return an empty string until enough path has arrived.
     m.private_fn("__display_streaming", &["p"], move |_, p: String| {
-        Ok(crate::path_display::display_path_streaming_from(
+        Ok(smelt_tools::path_display::display_path_streaming_from(
             &p,
             &streaming_display_context.evaluation_cwd(),
             &streaming_display_context.runtime_home(),

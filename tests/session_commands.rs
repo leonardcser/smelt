@@ -56,17 +56,17 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
         !run(env).await.status.success(),
         "stale shell must not complete a later turn"
     );
-    let mut shell = smelt_core::process::ShellSpec {
+    let mut shell = smelt_tools::process::ShellSpec {
         env: control.shell_env(),
         ..Default::default()
     };
     shell
         .env
         .insert("SMELT_TEST_BIN".into(), env!("CARGO_BIN_EXE_smelt").into());
-    let output = smelt_core::process::JobSupervisor::new()
+    let output = smelt_tools::process::JobSupervisor::new()
         .run(
             "exec \"$SMELT_TEST_BIN\" session complete",
-            smelt_core::process::JobRunConfig {
+            smelt_tools::process::JobRunConfig {
                 timeout: Some(std::time::Duration::from_secs(10)),
                 shell,
                 cwd: std::path::PathBuf::from("/"),

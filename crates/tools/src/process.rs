@@ -27,27 +27,27 @@ pub fn shell_join<S: AsRef<str>>(argv: &[S]) -> Option<String> {
     shlex::try_join(argv.iter().map(AsRef::as_ref)).ok()
 }
 
-pub(crate) const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 const OVERSIZED_GRAPHEME_NOTICE: &str =
     "[process output truncated; oversized grapheme and following text discarded]";
 
 /// Defaults: 30s timeout, inherit env, no stdin, capture stdout+stderr.
 #[derive(Debug, Clone)]
-pub(crate) struct Options {
-    pub(crate) cwd: PathBuf,
-    pub(crate) env: HashMap<String, String>,
-    pub(crate) timeout: Option<Duration>,
-    pub(crate) stdin: Option<String>,
-    pub(crate) max_output_bytes: Option<usize>,
-    pub(crate) sandbox: Option<smelt_sandbox::Policy>,
+pub struct Options {
+    pub cwd: PathBuf,
+    pub env: HashMap<String, String>,
+    pub timeout: Option<Duration>,
+    pub stdin: Option<String>,
+    pub max_output_bytes: Option<usize>,
+    pub sandbox: Option<smelt_sandbox::Policy>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Output {
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-    pub(crate) exit_code: i32,
-    pub(crate) timed_out: bool,
+pub struct Output {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub timed_out: bool,
 }
 
 const DEFAULT_NONINTERACTIVE_ENV: &[(&str, &str)] = &[
@@ -73,7 +73,7 @@ fn apply_default_noninteractive_env(command: &mut std::process::Command) {
 /// `RunOutcome::Cancelled` once the wait completes.
 /// Stdout/stderr are read concurrently so the child can't deadlock on
 /// a full pipe.
-pub(crate) async fn run_async(
+pub async fn run_async(
     cmd: &str,
     args: &[String],
     opts: &Options,
@@ -247,19 +247,19 @@ fn trim_output_tail(output: &mut String, max_bytes: usize) -> bool {
         return true;
     }
 
-    let Some((last_start, last)) = smelt_buffer::cell_width::grapheme_indices(output).next_back()
+    let Some((last_start, last)) = smelt_text::cell_width::grapheme_indices(output).next_back()
     else {
         return true;
     };
     let retaining = last.len() <= max_bytes;
     if !retaining {
-        smelt_buffer::text::replace_range(output, last_start..output.len(), "");
+        smelt_text::replace_range(output, last_start..output.len(), "");
     }
 
-    let keep = smelt_buffer::text::grapheme_suffix(output, max_bytes).len();
+    let keep = smelt_text::grapheme_suffix(output, max_bytes).len();
     let remove = output.len() - keep;
     if remove > 0 {
-        smelt_buffer::text::replace_range(output, 0..remove, "");
+        smelt_text::replace_range(output, 0..remove, "");
     }
     retaining
 }
@@ -267,7 +267,7 @@ fn trim_output_tail(output: &mut String, max_bytes: usize) -> bool {
 /// Result of [`run_async`]: `Done` for natural completion or timeout,
 /// `Cancelled` when the cancellation token fired and the child was
 /// killed before producing a status.
-pub(crate) enum RunOutcome {
+pub enum RunOutcome {
     Done(Output),
     Cancelled,
 }
@@ -507,11 +507,11 @@ where
     fn take_truncated_line(&mut self) -> String {
         let complete_bytes = complete_utf8_prefix_len(&self.buffer);
         let decoded = String::from_utf8_lossy(&self.buffer[..complete_bytes]);
-        let prefix_end = smelt_buffer::cell_width::grapheme_indices(&decoded)
+        let prefix_end = smelt_text::cell_width::grapheme_indices(&decoded)
             .next_back()
             .map(|(start, _)| start)
             .unwrap_or(0);
-        let mut line = smelt_buffer::text::slice(&decoded, 0..prefix_end).to_string();
+        let mut line = smelt_text::slice(&decoded, 0..prefix_end).to_string();
         if !line.is_empty() {
             line.push(' ');
         }
@@ -768,7 +768,7 @@ fn kill_process_group(_child: &tokio::process::Child) {}
 ///
 /// Children spawned through [`without_controlling_terminal`] are session leaders,
 /// so their pid is also their process group id. No-op on non-Unix platforms.
-pub(crate) fn kill_child_process_group(child: &tokio::process::Child) {
+pub fn kill_child_process_group(child: &tokio::process::Child) {
     let process_group = child.id().and_then(|pid| i32::try_from(pid).ok());
     kill_optional_process_group(process_group);
 }
@@ -1620,8 +1620,7 @@ impl JobSupervisor {
         self.0.jobs.lock().unwrap().remove(id);
     }
 
-    pub(crate) fn job_state(&self, id: &str) -> Option<crate::processes::BackgroundJobState> {
-        use crate::processes::BackgroundJobState;
+    pub fn job_state(&self, id: &str) -> Option<BackgroundJobState> {
         let jobs = self.0.jobs.lock().unwrap();
         let job = jobs.get(id)?;
         Some(match job.lifecycle {
@@ -2080,6 +2079,16 @@ fn kill_optional_process_group(process_group: Option<i32>) {
 
 #[cfg(not(unix))]
 fn kill_optional_process_group(_process_group: Option<i32>) {}
+
+/// Where work a tool call left running in the background stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundJobState {
+    Running,
+    Ended(protocol::BackgroundOutcome, Option<std::time::Duration>),
+    /// Nothing runs it anymore and nothing reported how it ended, such as a
+    /// job of a session that ended.
+    Gone,
+}
 
 #[cfg(test)]
 mod tests {

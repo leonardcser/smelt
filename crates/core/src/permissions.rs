@@ -449,7 +449,7 @@ impl PathRules {
             // Ignore rules above the root may ignore the root itself.
             .parents(false)
             .filter_entry(|entry| {
-                !crate::grep::VCS_DIRS
+                !smelt_tools::grep::VCS_DIRS
                     .iter()
                     .any(|dir| entry.file_name() == *dir)
             })
@@ -812,5 +812,60 @@ mod tests {
         hidden.sort();
         assert_eq!(hidden, vec![ws.join(".env"), ws.join("app/.env")]);
         assert!(rules.sandbox(Access::Full).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_search_sandbox_skips_paths_the_rules_hide() {
+        use smelt_tools::grep::{run_async, Mode, Options};
+        if !smelt_tools::grep::rg_available() || smelt_sandbox::backend().is_err() {
+            return;
+        }
+        // Outside the temp directories, which are always "allow".
+        let Some(workspace) = smelt_test_support::tempdir_outside(&temp_dirs()) else {
+            eprintln!("skipped: no directory outside the temp directories");
+            return;
+        };
+        let ws = workspace.path().canonicalize().unwrap();
+        std::fs::create_dir_all(ws.join("secrets")).unwrap();
+        std::fs::create_dir_all(ws.join("app")).unwrap();
+        std::fs::write(ws.join(".gitignore"), "*.key\n").unwrap();
+        for file in [
+            "secrets/notes",
+            "id.key",
+            "app/id.key",
+            "public.key",
+            "notes.txt",
+        ] {
+            std::fs::write(ws.join(file), "needle\n").unwrap();
+        }
+
+        let rule = |pattern, rule| PathRule::parse(pattern, rule, Layer::Global, &ws, &ws).unwrap();
+        let rules = Permissions::default().rules(vec![
+            rule("secrets", Rule::Ask),
+            rule("**/*.key", Rule::Ask),
+            rule("**/public.key", Rule::Allow),
+        ]);
+        let opts = Options {
+            mode: Mode::FilesWithMatches,
+            include_ignored: true,
+            sandbox: rules.scanning(&ws).sandbox(Access::Read),
+            ..Default::default()
+        };
+        let smelt_tools::grep::RunOutcome::Done(out) =
+            run_async("needle", &ws, &ws, &opts, Default::default())
+                .await
+                .unwrap()
+        else {
+            panic!("unexpected cancellation");
+        };
+        let mut found: Vec<&str> = out
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(ws.to_str().unwrap()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, ["/notes.txt", "/public.key"], "{out:?}");
+        assert_eq!(out.exit_code, 0, "{out:?}");
     }
 }

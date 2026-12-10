@@ -3065,6 +3065,7 @@ dependencies = [
  "smelt-sandbox",
  "smelt-store",
  "smelt-text",
+ "smelt-tools",
  "smelt-transcript",
  "smelt-worktree",
  "tempfile",
@@ -3279,6 +3280,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "smelt-tools"
+version = "0.0.0-dev"
+dependencies = [
+ "dirs",
+ "ego-tree",
+ "glob",
+ "globset",
+ "ignore",
+ "libc",
+ "process-wrap",
+ "reqwest",
+ "scraper",
+ "serde",
+ "serde_json",
+ "shlex",
+ "smelt-llm",
+ "smelt-paths",
+ "smelt-protocol",
+ "smelt-sandbox",
+ "smelt-text",
+ "tokio",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
 name = "smelt-transcript"
 version = "0.0.0-dev"
 dependencies = [
@@ -3331,6 +3358,7 @@ dependencies = [
  "smelt-store",
  "smelt-term",
  "smelt-test-support",
+ "smelt-tools",
  "smelt-transcript",
  "smelt-view",
  "smelt-worktree",

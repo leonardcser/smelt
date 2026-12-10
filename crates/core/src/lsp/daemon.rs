@@ -312,7 +312,7 @@ async fn spawn_daemon_with(
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        crate::process::without_controlling_terminal(&mut command);
+        smelt_tools::process::without_controlling_terminal(&mut command);
         match command.spawn() {
             Ok(_) => return Ok(()),
             Err(err)

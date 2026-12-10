@@ -16,15 +16,15 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 
-pub(crate) mod cache;
+pub mod cache;
 
 #[derive(Debug, Default)]
-pub(crate) struct Client {
+pub struct Client {
     clients: Mutex<HashMap<usize, reqwest::Client>>,
 }
 
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
     Client(String),
     Transport(reqwest::Error),
     Deadline(Duration),
@@ -51,26 +51,26 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[derive(Debug, Clone)]
-pub(crate) struct Response {
-    pub(crate) status: u16,
-    pub(crate) final_url: String,
-    pub(crate) headers: HashMap<String, String>,
-    pub(crate) body: Vec<u8>,
-    pub(crate) truncated: bool,
+pub struct Response {
+    pub status: u16,
+    pub final_url: String,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+    pub truncated: bool,
 }
 
 /// Defaults: 30s total timeout, up to 10 redirects, no retries, and a 10 MB body.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Options {
-    pub(crate) timeout: Option<Duration>,
-    pub(crate) max_redirects: Option<usize>,
-    pub(crate) max_response_bytes: Option<usize>,
-    pub(crate) max_retries: Option<usize>,
-    pub(crate) headers: HashMap<String, String>,
+pub struct Options {
+    pub timeout: Option<Duration>,
+    pub max_redirects: Option<usize>,
+    pub max_response_bytes: Option<usize>,
+    pub max_retries: Option<usize>,
+    pub headers: HashMap<String, String>,
 }
 
 impl Client {
-    pub(crate) async fn get(&self, url: &str, opts: &Options) -> Result<Response, Error> {
+    pub async fn get(&self, url: &str, opts: &Options) -> Result<Response, Error> {
         let timeout = opts.timeout.unwrap_or(DEFAULT_TIMEOUT);
         tokio::time::timeout(timeout, self.get_with_retries(url, opts))
             .await
@@ -95,12 +95,7 @@ impl Client {
     }
 
     /// Body is sent verbatim. Set `Content-Type` via `opts.headers` when needed.
-    pub(crate) async fn post(
-        &self,
-        url: &str,
-        body: Vec<u8>,
-        opts: &Options,
-    ) -> Result<Response, Error> {
+    pub async fn post(&self, url: &str, body: Vec<u8>, opts: &Options) -> Result<Response, Error> {
         let timeout = opts.timeout.unwrap_or(DEFAULT_TIMEOUT);
         let request = request(self.client(opts)?, reqwest::Method::POST, url, opts).body(body);
         tokio::time::timeout(timeout, finish(request, opts, false))

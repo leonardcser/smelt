@@ -2,7 +2,7 @@
 //! links, plain text, and a markdown projection for LLM consumption.
 
 use scraper::{ElementRef, Html, Selector};
-use smelt_buffer::{cell_width, text};
+use smelt_text::{self as text, cell_width};
 use std::collections::HashSet;
 use url::Url;
 
@@ -14,7 +14,7 @@ fn trim_owned(value: String) -> String {
     text::trim_whitespace(&value).to_owned()
 }
 
-pub(crate) fn title(html: &str) -> Option<String> {
+pub fn title(html: &str) -> Option<String> {
     let doc = Html::parse_document(html);
     let sel = Selector::parse("title").ok()?;
     doc.select(&sel)
@@ -24,7 +24,7 @@ pub(crate) fn title(html: &str) -> Option<String> {
 }
 
 /// Extract `<a href>` targets, resolved against `base_url`. Output preserves insertion order, deduplicated.
-pub(crate) fn links(html: &str, base_url: Option<&str>) -> Vec<String> {
+pub fn links(html: &str, base_url: Option<&str>) -> Vec<String> {
     let doc = Html::parse_document(html);
     let Ok(sel) = Selector::parse("a[href]") else {
         return Vec::new();
@@ -53,15 +53,15 @@ pub(crate) fn links(html: &str, base_url: Option<&str>) -> Vec<String> {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct DdgResult {
-    pub(crate) title: String,
-    pub(crate) link: String,
-    pub(crate) description: String,
+pub struct DdgResult {
+    pub title: String,
+    pub link: String,
+    pub description: String,
 }
 
 /// Parse `html.duckduckgo.com/html/` results. Returns at most 20 entries;
 /// ads and rows with empty title or unresolvable link are skipped.
-pub(crate) fn parse_ddg_results(html: &str) -> Vec<DdgResult> {
+pub fn parse_ddg_results(html: &str) -> Vec<DdgResult> {
     let doc = Html::parse_document(html);
     let result_sel =
         match Selector::parse("div.result:not(.result--ad), div.web-result:not(.result--ad)") {
@@ -137,7 +137,7 @@ fn extract_ddg_url(ddg_url: &str) -> String {
 
 /// Plain-text DOM projection: skips script/style, collapses whitespace,
 /// block elements introduce newlines. Not a faithful renderer.
-pub(crate) fn to_text(html: &str) -> String {
+pub fn to_text(html: &str) -> String {
     let doc = Html::parse_document(html);
     let mut out = String::new();
     if let Some(root) = doc.tree.root().first_child() {
@@ -194,13 +194,13 @@ fn walk(node: &ego_tree::NodeRef<scraper::node::Node>, out: &mut String) {
 /// outbound links (deduplicated, fragment-stripped, capped at 50; `javascript:` /
 /// `mailto:` / `tel:` / fragment-only targets dropped).
 #[derive(Debug, Clone)]
-pub(crate) struct Markdown {
-    pub(crate) title: Option<String>,
-    pub(crate) content: String,
-    pub(crate) links: Vec<String>,
+pub struct Markdown {
+    pub title: Option<String>,
+    pub content: String,
+    pub links: Vec<String>,
 }
 
-pub(crate) fn to_markdown(html: &str, base_url: Option<&str>) -> Markdown {
+pub fn to_markdown(html: &str, base_url: Option<&str>) -> Markdown {
     let doc = Html::parse_document(html);
 
     let title = Selector::parse("title").ok().and_then(|sel| {

@@ -441,9 +441,9 @@ impl TuiApp {
             let out = supervisor
                 .run(
                     &cmd,
-                    smelt_core::process::JobRunConfig {
+                    smelt_tools::process::JobRunConfig {
                         timeout: None,
-                        shell: smelt_core::process::ShellSpec::default(),
+                        shell: smelt_tools::process::ShellSpec::default(),
                         cwd,
                         started_at,
                         cancel: Some(cancel),

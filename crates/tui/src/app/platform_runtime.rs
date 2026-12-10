@@ -6,7 +6,7 @@ use crate::app::{
 pub(super) enum PlatformEvent {
     App(AppEvent),
     ContextWindow(Box<ContextWindowUpdate>),
-    JobCompleted(smelt_core::process::JobCompletion),
+    JobCompleted(smelt_tools::process::JobCompletion),
 }
 
 pub(crate) struct ContextWindowRefresh {
@@ -65,7 +65,7 @@ pub(super) struct PlatformRuntime {
     sessions: smelt_core::session::SessionStorage,
     inspect_server: std::sync::Arc<std::sync::Mutex<Option<crate::inspect_server::Server>>>,
     sleep_inhibitor: crate::sleep_inhibit::SleepInhibitor,
-    job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_core::process::JobCompletion>,
+    job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_tools::process::JobCompletion>,
     app_event_tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
     app_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<AppEvent>>,
     public_status: Option<smelt_core::public_status::StatusPublisher>,
@@ -83,7 +83,9 @@ impl PlatformRuntime {
         env: &engine::env::RuntimeEnv,
         agent_session: bool,
         sessions: smelt_core::session::SessionStorage,
-        job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_core::process::JobCompletion>,
+        job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<
+            smelt_tools::process::JobCompletion,
+        >,
         app_events: Option<(
             tokio::sync::mpsc::UnboundedSender<AppEvent>,
             tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
@@ -301,7 +303,7 @@ impl PlatformRuntime {
             .prepare(Some(target), ContextWindowRequest::Reconcile)
     }
 
-    pub(super) fn drain_job_completions(&mut self) -> Vec<smelt_core::process::JobCompletion> {
+    pub(super) fn drain_job_completions(&mut self) -> Vec<smelt_tools::process::JobCompletion> {
         let mut completions = Vec::new();
         while let Ok(completion) = self.job_completion_rx.try_recv() {
             completions.push(completion);
@@ -739,7 +741,7 @@ mod tests {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         let (completion_tx, completion_rx) = tokio::sync::mpsc::unbounded_channel();
-        let supervisor = smelt_core::process::JobSupervisor::new();
+        let supervisor = smelt_tools::process::JobSupervisor::new();
         supervisor.set_completion_sender(completion_tx);
         let mut platform = PlatformRuntime::new(
             &env,
@@ -753,7 +755,7 @@ mod tests {
             let id = supervisor
                 .spawn_background(
                     command,
-                    &smelt_core::process::ShellSpec::default(),
+                    &smelt_tools::process::ShellSpec::default(),
                     root.path(),
                     std::time::Instant::now(),
                 )

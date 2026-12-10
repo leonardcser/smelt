@@ -24,7 +24,7 @@ pub fn render_text_window(content: &str, offset: usize, limit: usize) -> Option<
             .iter()
             .enumerate()
             .map(|(i, line)| {
-                let line = smelt_buffer::text::grapheme_prefix(line, TEXT_WINDOW_LINE_LIMIT);
+                let line = smelt_text::grapheme_prefix(line, TEXT_WINDOW_LINE_LIMIT);
                 format!("{:4}\t{}", start + i + 1, line)
             })
             .collect::<Vec<_>>()
@@ -32,14 +32,11 @@ pub fn render_text_window(content: &str, offset: usize, limit: usize) -> Option<
     )
 }
 
-pub(crate) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
+pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     std::fs::read_to_string(path)
 }
 
-pub(crate) fn read_to_string_limited(
-    path: impl AsRef<Path>,
-    max_bytes: usize,
-) -> io::Result<String> {
+pub fn read_to_string_limited(path: impl AsRef<Path>, max_bytes: usize) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.by_ref()
@@ -47,24 +44,24 @@ pub(crate) fn read_to_string_limited(
         .read_to_end(&mut bytes)?;
     let decoded = String::from_utf8_lossy(&bytes);
     Ok(if bytes.len() > max_bytes {
-        smelt_buffer::text::grapheme_prefix(&decoded, max_bytes).to_string()
+        smelt_text::grapheme_prefix(&decoded, max_bytes).to_string()
     } else {
         decoded.into_owned()
     })
 }
 
-pub(crate) fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
     std::fs::write(path, contents)
 }
 
-pub(crate) use smelt_paths::write_atomic;
+pub use smelt_paths::write_atomic;
 
-pub(crate) struct GlobMatch {
+pub struct GlobMatch {
     pub mtime: std::time::SystemTime,
     pub path: String,
 }
 
-pub(crate) struct GlobSearch {
+pub struct GlobSearch {
     pub matches: Vec<GlobMatch>,
     pub scanned: usize,
     pub match_limit_hit: bool,
@@ -75,7 +72,7 @@ pub(crate) struct GlobSearch {
 /// Walk the narrowest literal subtree implied by `pattern`, honouring
 /// `.gitignore`, and match against paths relative to `search_dir`. Stops after
 /// `max` matches; returns unsorted.
-pub(crate) fn glob_with_limits(
+pub fn glob_with_limits(
     pattern: &str,
     search_dir: &str,
     max: usize,

@@ -364,7 +364,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 }
             }
             let display_path = |path: &str| {
-                crate::path_display::display_path_from(
+                smelt_tools::path_display::display_path_from(
                     path,
                     &summary_context.evaluation_cwd(),
                     &summary_context.runtime_home(),

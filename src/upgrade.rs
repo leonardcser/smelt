@@ -473,7 +473,7 @@ async fn start_background(channel: Channel, policy: InstallPolicy) -> Result<Sna
 }
 
 fn detach_worker(command: &mut Command) {
-    smelt_core::process::without_controlling_terminal(command);
+    smelt_tools::process::without_controlling_terminal(command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

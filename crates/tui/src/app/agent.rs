@@ -425,7 +425,7 @@ impl PendingTurnSubmitState {
 struct PreparedRequestInput {
     history: protocol::TurnHistory,
     content: Content,
-    observations: Vec<(String, smelt_core::fs::FileState)>,
+    observations: Vec<(String, smelt_tools::fs::FileState)>,
 }
 
 pub struct TurnInputPrepared {
@@ -1738,7 +1738,7 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn handle_job_completed(&mut self, completion: smelt_core::process::JobCompletion) {
+    pub(crate) fn handle_job_completed(&mut self, completion: smelt_tools::process::JobCompletion) {
         if !self.core.jobs.acknowledge_completion(&completion.id) {
             return;
         }
@@ -1775,14 +1775,18 @@ impl TuiApp {
                 .called_at_ms
                 .is_some_and(|at| !self.core.started_since_launch(at))
             {
-                processes::BackgroundJobState::Gone
+                smelt_tools::process::BackgroundJobState::Gone
             } else {
                 self.core.background_job_state(&session, &job.job_id)
             };
             let (outcome, elapsed) = match state {
-                processes::BackgroundJobState::Running => continue,
-                processes::BackgroundJobState::Ended(outcome, elapsed) => (outcome, elapsed),
-                processes::BackgroundJobState::Gone => (protocol::BackgroundOutcome::Stopped, None),
+                smelt_tools::process::BackgroundJobState::Running => continue,
+                smelt_tools::process::BackgroundJobState::Ended(outcome, elapsed) => {
+                    (outcome, elapsed)
+                }
+                smelt_tools::process::BackgroundJobState::Gone => {
+                    (protocol::BackgroundOutcome::Stopped, None)
+                }
             };
             let ended_at_ms = job
                 .called_at_ms
@@ -1861,7 +1865,7 @@ impl TuiApp {
     fn prompt_path(&self, path: &std::path::Path) -> String {
         let cwd = self.core.env.cwd();
         let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-        let shown = smelt_core::path_display::display_path_from(
+        let shown = smelt_tools::path_display::display_path_from(
             &path.to_string_lossy(),
             &cwd,
             self.core.env.home(),
@@ -3504,7 +3508,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
         app.tui
-            .handle_job_completed(smelt_core::process::JobCompletion {
+            .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "1234".into(),
                 exit_code: Some(0),
                 termination: protocol::JobTermination::Exited,
@@ -3525,7 +3529,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
         app.tui
-            .handle_job_completed(smelt_core::process::JobCompletion {
+            .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "proc_123".into(),
                 exit_code: None,
                 termination: protocol::JobTermination::OutOfMemory,
@@ -3545,7 +3549,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
         app.tui
-            .handle_job_completed(smelt_core::process::JobCompletion {
+            .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: String::new(),
                 exit_code: None,
                 termination: protocol::JobTermination::Signaled,
@@ -3580,7 +3584,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         app.tui
-            .handle_job_completed(smelt_core::process::JobCompletion {
+            .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "4242".into(),
                 exit_code: Some(9),
                 termination: protocol::JobTermination::Exited,
@@ -3644,7 +3648,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
         app.tui
-            .handle_job_completed(smelt_core::process::JobCompletion {
+            .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "751225".into(),
                 exit_code: Some(1),
                 termination: protocol::JobTermination::Exited,
@@ -3777,7 +3781,7 @@ mod tests {
         let id = supervisor
             .spawn_background(
                 "echo alive; sleep 30",
-                &smelt_core::process::ShellSpec::default(),
+                &smelt_tools::process::ShellSpec::default(),
                 &app.tui.core.env.cwd(),
                 std::time::Instant::now(),
             )

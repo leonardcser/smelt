@@ -1,10 +1,10 @@
 //! Internal ripgrep wrapper for the grep tool. `rg` exit 1 (no match) is not an error; check `exit_code`.
 
-use crate::grep;
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
 use mlua::prelude::*;
+use smelt_tools::grep;
 use std::sync::Arc;
 use std::time::Duration;
 
