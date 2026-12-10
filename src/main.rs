@@ -1123,9 +1123,9 @@ async fn async_main(
                 instructions: prompt_inputs.instructions.clone(),
                 system_prompt_override: prompt_inputs.system_prompt_override.clone(),
                 system_prompt_behavior: if args.without_ui() {
-                    engine::SystemPromptBehavior::Autonomous
+                    smelt_kernel::SystemPromptBehavior::Autonomous
                 } else {
-                    engine::SystemPromptBehavior::Interactive
+                    smelt_kernel::SystemPromptBehavior::Interactive
                 },
                 host_callbacks: engine::HostCallbacks::Enabled,
                 skill_section: prompt_inputs.skill_section.clone(),

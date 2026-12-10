@@ -884,7 +884,7 @@ mod tests {
     fn append_request_audit(
         sessions: &smelt_core::session::SessionStorage,
         id: &str,
-        mode: smelt_store::RequestAuditPayloadMode,
+        mode: protocol::request_log::RequestAuditPayloadMode,
     ) -> i64 {
         let mut writer = sessions.store().writer(id).expect("open session writer");
         writer
@@ -998,7 +998,7 @@ mod tests {
         append_request_audit(
             &state.sessions,
             NEWER_SESSION_ID,
-            smelt_store::RequestAuditPayloadMode::Full,
+            protocol::request_log::RequestAuditPayloadMode::Full,
         );
 
         let (head, body) = fetch(
@@ -1039,7 +1039,7 @@ mod tests {
         let attempt_id = append_request_audit(
             &state.sessions,
             NEWER_SESSION_ID,
-            smelt_store::RequestAuditPayloadMode::Full,
+            protocol::request_log::RequestAuditPayloadMode::Full,
         );
         let session_prefix = &NEWER_SESSION_ID[..12];
 
@@ -1083,7 +1083,7 @@ mod tests {
         let attempt_id = append_request_audit(
             &state.sessions,
             NEWER_SESSION_ID,
-            smelt_store::RequestAuditPayloadMode::Full,
+            protocol::request_log::RequestAuditPayloadMode::Full,
         );
         let conn = rusqlite::Connection::open(state.sessions.store().database_path()).unwrap();
         conn.execute(
@@ -1118,7 +1118,7 @@ mod tests {
         let attempt_id = append_request_audit(
             &state.sessions,
             NEWER_SESSION_ID,
-            smelt_store::RequestAuditPayloadMode::SUMMARY,
+            protocol::request_log::RequestAuditPayloadMode::SUMMARY,
         );
         let prefix = format!("/api/sessions/{NEWER_SESSION_ID}");
         let (head, body) = fetch(&state.sessions, &format!("{prefix}/requests")).await;

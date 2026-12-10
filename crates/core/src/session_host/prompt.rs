@@ -25,13 +25,13 @@ pub fn system(
     core: &Core,
     inputs: &PromptInputs,
     fragments: &[String],
-    behavior: engine::SystemPromptBehavior,
+    behavior: smelt_kernel::SystemPromptBehavior,
 ) -> String {
     let active = core.config.active_model();
     if active.is_some_and(|model| smelt_llm::BackendKind::is_agent(&model.provider_type)) {
         return native(core, inputs, fragments).append;
     }
-    let mut prompt = engine::assemble_system_prompt(
+    let mut prompt = smelt_kernel::assemble_system_prompt(
         inputs.system_prompt_override.as_deref(),
         behavior,
         capabilities(core),
@@ -56,8 +56,8 @@ pub fn project_context(
     visibility: crate::lua::ToolVisibility,
 ) -> protocol::AgentProjectContext {
     let behavior = match visibility {
-        crate::lua::ToolVisibility::Interactive => engine::SystemPromptBehavior::Interactive,
-        crate::lua::ToolVisibility::Headless => engine::SystemPromptBehavior::Autonomous,
+        crate::lua::ToolVisibility::Interactive => smelt_kernel::SystemPromptBehavior::Interactive,
+        crate::lua::ToolVisibility::Headless => smelt_kernel::SystemPromptBehavior::Autonomous,
     };
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
@@ -70,8 +70,8 @@ pub fn project_context(
 }
 
 /// What the active model can do, as the prompt describes it.
-pub fn capabilities(core: &Core) -> engine::SystemPromptCapabilities {
-    engine::SystemPromptCapabilities::from_tool_calling(
+pub fn capabilities(core: &Core) -> smelt_kernel::SystemPromptCapabilities {
+    smelt_kernel::SystemPromptCapabilities::from_tool_calling(
         core.config
             .active_model()
             .is_none_or(|model| model.config.tool_calling()),

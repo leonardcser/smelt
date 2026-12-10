@@ -12,7 +12,6 @@ name = "engine"
 smelt-paths = { workspace = true }
 smelt-protocol = { workspace = true }
 smelt-llm = { workspace = true }
-smelt-store = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "net", "process"] }
 reqwest = { workspace = true, features = ["stream"] }
 serde = { workspace = true }
@@ -28,6 +27,7 @@ agent-client-protocol-schema = { version = "1.24.0", default-features = false }
 hyper = { version = "1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 http-body-util = "0.1.5"
+smelt-kernel.workspace = true
 
 [features]
 # Exposes `fuzz_build_anthropic_body` / `fuzz_build_openai_body` for the
@@ -37,7 +37,6 @@ fuzz = []
 
 [dev-dependencies]
 smelt-llm = { workspace = true, features = ["test-support"] }
-smelt-store = { workspace = true }
 smelt-test-support = { workspace = true }
 serial_test = "4.0.1"
 tempfile.workspace = true

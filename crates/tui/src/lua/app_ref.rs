@@ -1292,9 +1292,9 @@ impl SessionLuaHost<'_> {
                 add("system", "System prompt override", prompt);
             }
         } else if !native {
-            let base = engine::build_system_prompt(
-                engine::SystemPromptBehavior::Interactive,
-                engine::SystemPromptCapabilities::from_tool_calling(tools_enabled),
+            let base = smelt_kernel::build_system_prompt(
+                smelt_kernel::SystemPromptBehavior::Interactive,
+                smelt_kernel::SystemPromptCapabilities::from_tool_calling(tools_enabled),
                 None,
                 None,
             );
@@ -1390,13 +1390,13 @@ impl SessionLuaHost<'_> {
         let tool_rows: Vec<_> = tools
             .iter()
             .map(|tool| {
-                let bytes = engine::serialized_json_len(tool);
+                let bytes = smelt_kernel::serialized_json_len(tool);
                 tool_bytes += bytes;
                 serde_json::json!({ "name": tool.function.name, "bytes": bytes })
             })
             .collect();
         let messages = app.model_history_messages()?;
-        let history_bytes = engine::serialized_json_len(&messages);
+        let history_bytes = smelt_kernel::serialized_json_len(&messages);
         Ok(serde_json::json!({
             "sections": sections,
             "system_bytes": system_bytes,

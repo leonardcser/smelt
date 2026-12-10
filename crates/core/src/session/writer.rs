@@ -170,7 +170,7 @@ enum Command {
 
 struct QueuedAudit {
     entry: protocol::request_log::RequestLogEntry,
-    mode: smelt_store::RequestAuditPayloadMode,
+    mode: protocol::request_log::RequestAuditPayloadMode,
 }
 
 struct Shared {
@@ -286,7 +286,7 @@ impl SessionSaver {
     pub fn append_request_audit(
         &mut self,
         entry: protocol::request_log::RequestLogEntry,
-        mode: smelt_store::RequestAuditPayloadMode,
+        mode: protocol::request_log::RequestAuditPayloadMode,
     ) -> Result<(), PersistenceCause> {
         self.tx
             .send(Command::Audit(Box::new(QueuedAudit { entry, mode })))
@@ -680,7 +680,7 @@ mod tests {
             }))
             .unwrap();
         let audit = persistence
-            .append_request_audit(entry, smelt_store::RequestAuditPayloadMode::Full)
+            .append_request_audit(entry, protocol::request_log::RequestAuditPayloadMode::Full)
             .unwrap_err();
         assert_eq!(audit.class, PersistenceFailureClass::Ownership);
     }
@@ -704,7 +704,7 @@ mod tests {
             }))
             .unwrap();
         persistence
-            .append_request_audit(entry, smelt_store::RequestAuditPayloadMode::Full)
+            .append_request_audit(entry, protocol::request_log::RequestAuditPayloadMode::Full)
             .unwrap();
         persistence
             .submit(history_save(1, 0, &["a"], false))

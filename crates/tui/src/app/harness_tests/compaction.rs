@@ -29,7 +29,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         app.dispatch_host_call(if trigger == "prepare" {
             engine::HostCall::PrepareRequest {
                 turn_id,
-                messages: engine::PreparedRequestMessages::model_only(messages),
+                messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
                 estimated_tokens: 400_000,
                 reply: tx,
             }
@@ -59,7 +59,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         app.drive_lua_tasks();
         assert!(ask_messages(app.drain_engine_sends()).is_empty());
         assert!(matches!(rx.try_recv().expect("compaction finished"),
-            engine::HostRequestDecision::Abort(message) if message.contains("/compact")
+            smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
         ));
         assert_eq!(protocol::history_to_messages(&app.model_history()).len(), 3);
         assert_ne!(app.working_probe().phase_label(), Some("compacting"));
@@ -220,7 +220,7 @@ fn compaction_preserves_full_model_message_prefix() {
         match trigger {
             "auto" => app.dispatch_host_call(engine::HostCall::PrepareRequest {
                 turn_id: app.current_turn_id().expect("active request turn"),
-                messages: engine::PreparedRequestMessages::model_only(full_history.clone()),
+                messages: smelt_kernel::PreparedRequestMessages::model_only(full_history.clone()),
                 estimated_tokens: 200,
                 reply: tx,
             }),
@@ -743,7 +743,7 @@ fn auto_compaction_requests_frame_before_coalesced_response_clears_preview() {
     {
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(messages),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
             estimated_tokens: 200,
             reply: tx,
         });
@@ -842,7 +842,7 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     assert!(
         app.inject_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::new(Vec::new(), 0),
+            messages: smelt_kernel::PreparedRequestMessages::new(Vec::new(), 0),
             estimated_tokens: 0,
             reply: tx,
         })
@@ -878,7 +878,7 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     app.wait_for_project_context();
     assert!(matches!(
         rx.try_recv().expect("prepare request reply"),
-        engine::HostRequestDecision::Continue
+        smelt_kernel::RequestDecision::Continue
     ));
 }
 
@@ -902,7 +902,7 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
     {
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(messages),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
             estimated_tokens: 200,
             reply: tx,
         });
@@ -930,7 +930,7 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
     }
     assert!(matches!(
         rx.try_recv().expect("first prepare reply"),
-        engine::HostRequestDecision::ReplaceModelHistory { .. }
+        smelt_kernel::RequestDecision::ReplaceModelHistory { .. }
     ));
     let checkpoint = app
         .conversation_probe()
@@ -949,7 +949,7 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
     {
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(messages),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
             estimated_tokens: 200,
             reply: tx,
         });
@@ -964,7 +964,7 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
     );
     assert!(matches!(
         rx.try_recv().expect("second prepare reply"),
-        engine::HostRequestDecision::Continue
+        smelt_kernel::RequestDecision::Continue
     ));
 }
 
@@ -1838,7 +1838,7 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
             let delayed = match kind {
                 "prepare" => engine::HostCall::PrepareRequest {
                     turn_id: 42,
-                    messages: engine::PreparedRequestMessages::model_only(Vec::new()),
+                    messages: smelt_kernel::PreparedRequestMessages::model_only(Vec::new()),
                     estimated_tokens: 200,
                     reply,
                 },
@@ -1866,7 +1866,7 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
                 current_response = Some(response);
                 app.dispatch_host_call(engine::HostCall::PrepareRequest {
                     turn_id: app.current_turn_id().expect("replacement turn"),
-                    messages: engine::PreparedRequestMessages::model_only(Vec::new()),
+                    messages: smelt_kernel::PreparedRequestMessages::model_only(Vec::new()),
                     estimated_tokens: 0,
                     reply,
                 });
@@ -1892,7 +1892,7 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
             } else {
                 assert!(matches!(
                     response.try_recv().unwrap(),
-                    engine::HostRequestDecision::Stop
+                    smelt_kernel::RequestDecision::Stop
                 ));
             }
             if let Some(mut current_response) = current_response {
@@ -1919,14 +1919,14 @@ fn request_hook_drop_clears_pending_work() {
     let (reply, mut response) = tokio::sync::oneshot::channel();
     app.dispatch_host_call(engine::HostCall::PrepareRequest {
         turn_id: app.current_turn_id().expect("active request turn"),
-        messages: engine::PreparedRequestMessages::model_only(Vec::new()),
+        messages: smelt_kernel::PreparedRequestMessages::model_only(Vec::new()),
         estimated_tokens: 0,
         reply,
     });
     assert!(app.run_lua("pending_reply = nil; collectgarbage('collect')"));
     assert!(matches!(
         response.try_recv(),
-        Ok(engine::HostRequestDecision::Continue)
+        Ok(smelt_kernel::RequestDecision::Continue)
     ));
     assert_eq!(app.working_probe().phase_label(), Some("working"));
 }
@@ -1942,7 +1942,7 @@ fn non_compaction_request_hook_does_not_defer_force_pop() {
     let (reply, _response) = tokio::sync::oneshot::channel();
     app.dispatch_host_call(engine::HostCall::PrepareRequest {
         turn_id: app.current_turn_id().expect("active request turn"),
-        messages: engine::PreparedRequestMessages::model_only(Vec::new()),
+        messages: smelt_kernel::PreparedRequestMessages::model_only(Vec::new()),
         estimated_tokens: 0,
         reply,
     });
@@ -1976,7 +1976,7 @@ fn late_compaction_callbacks_preserve_new_preview() {
         let (tx, _rx) = tokio::sync::oneshot::channel();
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(messages),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
             estimated_tokens: 200,
             reply: tx,
         });

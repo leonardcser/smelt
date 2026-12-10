@@ -1,6 +1,9 @@
-//! Persistent provider request audit for session introspection.
+//! Audit entries for provider requests, which a host may persist for
+//! session introspection.
 
-use protocol::request_log::{RequestError, RequestLogEntry, RequestResponse};
+use protocol::request_log::{
+    RequestAuditPayloadMode, RequestError, RequestLogEntry, RequestResponse,
+};
 use smelt_llm::{ProviderError, RequestAttemptInfo};
 use std::io::Write;
 
@@ -31,22 +34,22 @@ pub fn serialized_json_len(value: &impl serde::Serialize) -> usize {
 }
 
 /// Build one request audit entry and choose its storage payload mode.
-pub fn entry(
+pub(crate) fn entry(
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
     pricing: &smelt_llm::ResolvedPricing,
     mode: protocol::RequestAuditMode,
-) -> Option<(RequestLogEntry, smelt_store::RequestAuditPayloadMode)> {
-    let _perf = smelt_perf::perf::begin("engine:request_audit:build_entry");
+) -> Option<(RequestLogEntry, RequestAuditPayloadMode)> {
+    let _perf = smelt_perf::perf::begin("kernel:request_audit:build_entry");
     let (payload_mode, include_payloads) = match mode {
         protocol::RequestAuditMode::Off => return None,
         protocol::RequestAuditMode::Summary => (
-            smelt_store::RequestAuditPayloadMode::Summary {
+            RequestAuditPayloadMode::Summary {
                 raw_body_size: Some(info.body_bytes as u64),
             },
             false,
         ),
-        protocol::RequestAuditMode::Full => (smelt_store::RequestAuditPayloadMode::Full, true),
+        protocol::RequestAuditMode::Full => (RequestAuditPayloadMode::Full, true),
     };
     Some((
         build_entry(ctx, info, pricing, include_payloads),
@@ -54,29 +57,29 @@ pub fn entry(
     ))
 }
 
-/// Append one request attempt to the session's request audit.
-#[cfg(test)]
-pub fn append(
-    writer: &mut smelt_store::SessionWriter,
+/// Hands the audit entry of one request attempt to `hooks`, unless `mode`
+/// turns auditing off.
+pub(crate) fn report(
+    hooks: &dyn crate::Hooks,
+    session_id: &str,
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
     pricing: &smelt_llm::ResolvedPricing,
     mode: protocol::RequestAuditMode,
-) -> Result<Option<i64>, smelt_store::StoreError> {
-    let Some((entry, payload_mode)) = entry(ctx, info, pricing, mode) else {
-        return Ok(None);
-    };
-    writer.append_request(&entry, payload_mode).map(Some)
+) {
+    if let Some((entry, payload)) = entry(ctx, info, pricing, mode) {
+        hooks.audit(session_id, entry, payload);
+    }
 }
 
 /// Static context for a logical request.
-pub struct RequestContext {
-    pub request_id: u64,
-    pub kind: String,
-    pub turn_id: Option<u64>,
-    pub ask_id: Option<u64>,
-    pub history_len: Option<usize>,
-    pub background: bool,
+pub(crate) struct RequestContext {
+    pub(crate) request_id: u64,
+    pub(crate) kind: &'static str,
+    pub(crate) turn_id: Option<u64>,
+    pub(crate) ask_id: Option<u64>,
+    pub(crate) history_len: Option<usize>,
+    pub(crate) background: bool,
 }
 
 fn build_entry(
@@ -150,7 +153,7 @@ fn build_entry(
 
     RequestLogEntry {
         request_id: ctx.request_id,
-        kind: ctx.kind,
+        kind: ctx.kind.to_string(),
         turn_id: ctx.turn_id,
         ask_id: ctx.ask_id,
         history_len: ctx.history_len,
@@ -261,6 +264,20 @@ mod tests {
 
     const SESSION_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+    /// Append one request attempt to the session's request audit.
+    fn append(
+        writer: &mut smelt_store::SessionWriter,
+        ctx: RequestContext,
+        info: &RequestAttemptInfo<'_>,
+        pricing: &smelt_llm::ResolvedPricing,
+        mode: protocol::RequestAuditMode,
+    ) -> Result<Option<i64>, smelt_store::StoreError> {
+        let Some((entry, payload_mode)) = entry(ctx, info, pricing, mode) else {
+            return Ok(None);
+        };
+        writer.append_request(&entry, payload_mode).map(Some)
+    }
+
     fn open_writer(root: &std::path::Path) -> smelt_store::SessionWriter {
         let mut writer = smelt_store::Store::new(root).writer(SESSION_ID).unwrap();
         writer
@@ -368,7 +385,7 @@ mod tests {
                 };
                 let ctx = RequestContext {
                     request_id: 1,
-                    kind: "turn".into(),
+                    kind: "turn",
                     turn_id: Some(1),
                     ask_id: None,
                     history_len: Some(1),
@@ -474,7 +491,7 @@ mod tests {
         };
         let ctx = RequestContext {
             request_id: 7,
-            kind: "turn".into(),
+            kind: "turn",
             turn_id: Some(7),
             ask_id: None,
             history_len: Some(3),
@@ -499,7 +516,7 @@ mod tests {
         assert!(response.raw.is_none());
         assert_eq!(
             mode,
-            smelt_store::RequestAuditPayloadMode::Summary {
+            RequestAuditPayloadMode::Summary {
                 raw_body_size: Some(serde_json::to_vec(&body).unwrap().len() as u64),
             }
         );
@@ -546,7 +563,7 @@ mod tests {
         };
         let ctx = RequestContext {
             request_id: 7,
-            kind: "turn".into(),
+            kind: "turn",
             turn_id: Some(7),
             ask_id: None,
             history_len: Some(3),
@@ -603,7 +620,7 @@ mod tests {
         };
         let ctx = RequestContext {
             request_id: 7,
-            kind: "turn".into(),
+            kind: "turn",
             turn_id: Some(7),
             ask_id: None,
             history_len: Some(3),
@@ -634,7 +651,7 @@ mod tests {
         };
         let ctx_err = RequestContext {
             request_id: 7,
-            kind: "turn".into(),
+            kind: "turn",
             turn_id: Some(7),
             ask_id: None,
             history_len: Some(3),

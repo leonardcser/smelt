@@ -1,4 +1,4 @@
-use protocol::request_log::RequestLogEntry;
+use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::db::{self, signed, unsigned};
@@ -86,7 +86,7 @@ impl SessionWriter {
     pub fn append_request(
         &mut self,
         entry: &RequestLogEntry,
-        mode: crate::RequestAuditPayloadMode,
+        mode: RequestAuditPayloadMode,
     ) -> Result<i64> {
         let sid = self.sid.ok_or_else(|| StoreError::NotFound {
             session_id: self.session_id.clone(),
@@ -796,7 +796,7 @@ mod tests {
             .commit(&identity("a"), &SessionCommit::default())
             .unwrap();
         writer
-            .append_request(&request(1), crate::RequestAuditPayloadMode::Full)
+            .append_request(&request(1), RequestAuditPayloadMode::Full)
             .unwrap();
 
         // Another connection holds the write lock and commits a change while
@@ -811,7 +811,7 @@ mod tests {
             other.execute_batch("COMMIT").unwrap();
         });
 
-        let appended = writer.append_request(&request(2), crate::RequestAuditPayloadMode::Full);
+        let appended = writer.append_request(&request(2), RequestAuditPayloadMode::Full);
         committer.join().unwrap();
         appended.unwrap();
     }

@@ -2319,8 +2319,9 @@ fn spawn_auxiliary(
             Ok(answer) => {
                 let message =
                     protocol::Message::assistant(Some(Content::text(answer.text)), None, None);
-                if agent::is_empty_answer(&message) {
-                    let error = agent::empty_answer_error(answer.stop_reason.as_deref());
+                if message.is_empty_answer() {
+                    let error =
+                        protocol::EngineAskError::empty_answer(answer.stop_reason.as_deref());
                     (None, Some(error))
                 } else {
                     (Some(message), None)

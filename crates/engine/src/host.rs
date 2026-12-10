@@ -10,73 +10,8 @@
 //! pending map and paired `*Response` variants on `UiCommand`.
 
 use protocol::Message;
-use std::sync::Arc;
+use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 use tokio::sync::oneshot;
-
-#[derive(Debug)]
-pub enum HostRequestDecision {
-    Continue,
-    /// End the turn without sending another request or acknowledging pending
-    /// steering inputs. The host retains those inputs for a subsequent turn.
-    Stop,
-    Replace {
-        messages: Vec<Message>,
-        coordinates: protocol::ModelHistoryCoordinates,
-    },
-    /// Replace the model view without discarding canonical message metadata.
-    ReplaceModelHistory {
-        history: Vec<protocol::HistoryItem>,
-        coordinates: protocol::ModelHistoryCoordinates,
-    },
-    Abort(String),
-}
-
-impl HostRequestDecision {
-    pub fn replace_canonical_history(messages: Vec<Message>) -> Self {
-        Self::Replace {
-            messages,
-            coordinates: protocol::ModelHistoryCoordinates::canonical(),
-        }
-    }
-
-    pub fn replace_model_history(
-        history: Vec<protocol::HistoryItem>,
-        coordinates: protocol::ModelHistoryCoordinates,
-    ) -> Self {
-        Self::ReplaceModelHistory {
-            history,
-            coordinates,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct PreparedRequestMessages {
-    messages: Arc<Vec<Message>>,
-    model_start: usize,
-}
-
-impl PreparedRequestMessages {
-    pub fn new(messages: Vec<Message>, model_start: usize) -> Self {
-        let model_start = model_start.min(messages.len());
-        Self {
-            messages: Arc::new(messages),
-            model_start,
-        }
-    }
-
-    pub fn model_only(messages: Vec<Message>) -> Self {
-        Self::new(messages, 0)
-    }
-
-    pub fn wire(&self) -> &[Message] {
-        self.messages.as_slice()
-    }
-
-    pub fn model(&self) -> &[Message] {
-        &self.messages[self.model_start..]
-    }
-}
 
 /// One callback from the engine to the frontend host. Request/reply variants
 /// carry their originating turn, which the host validates before running hooks.
@@ -122,7 +57,7 @@ pub enum HostCall {
     RecoverFromContextLimit {
         turn_id: u64,
         messages: Vec<Message>,
-        reply: oneshot::Sender<HostRequestDecision>,
+        reply: oneshot::Sender<RequestDecision>,
     },
 
     /// Append a provider request audit row through the host's session writer.
@@ -130,7 +65,7 @@ pub enum HostCall {
         /// The session whose request this was; a host showing another session drops it.
         session_id: String,
         entry: Box<protocol::request_log::RequestLogEntry>,
-        payload_mode: smelt_store::RequestAuditPayloadMode,
+        payload_mode: protocol::request_log::RequestAuditPayloadMode,
     },
 
     /// Engine is about to send a model request. The host may replace
@@ -141,32 +76,6 @@ pub enum HostCall {
         turn_id: u64,
         messages: PreparedRequestMessages,
         estimated_tokens: u32,
-        reply: oneshot::Sender<HostRequestDecision>,
+        reply: oneshot::Sender<RequestDecision>,
     },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prepared_request_exposes_wire_and_model_views() {
-        let wire = vec![
-            Message::system("system"),
-            Message::user(protocol::Content::text("hello")),
-        ];
-        let messages = PreparedRequestMessages::new(wire.clone(), 1);
-
-        assert_eq!(messages.wire(), wire.as_slice());
-        assert_eq!(messages.model(), &wire[1..]);
-    }
-
-    #[test]
-    fn prepared_request_clamps_model_start() {
-        let wire = vec![Message::system("system")];
-        let messages = PreparedRequestMessages::new(wire.clone(), usize::MAX);
-
-        assert_eq!(messages.wire(), wire.as_slice());
-        assert!(messages.model().is_empty());
-    }
 }

@@ -1630,7 +1630,7 @@ fn request_audit_with_equal_body_and_response_keeps_both() {
     app.dispatch_host_call(engine::HostCall::RequestAudit {
         session_id: session_id.clone(),
         entry: Box::new(audit),
-        payload_mode: smelt_store::RequestAuditPayloadMode::Full,
+        payload_mode: protocol::request_log::RequestAuditPayloadMode::Full,
     });
     app.flush_persist();
 
@@ -1660,7 +1660,7 @@ fn stale_request_audit_after_session_switch_is_dropped() {
     app.dispatch_host_call(engine::HostCall::RequestAudit {
         session_id: old_id.clone(),
         entry: Box::new(request_audit_entry(42)),
-        payload_mode: smelt_store::RequestAuditPayloadMode::SUMMARY,
+        payload_mode: protocol::request_log::RequestAuditPayloadMode::SUMMARY,
     });
     app.flush_persist();
 
@@ -2150,7 +2150,7 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     resumed.dispatch_host_call(engine::HostCall::PrepareRequest {
         turn_id: resumed.current_turn_id().expect("active request turn"),
-        messages: engine::PreparedRequestMessages::model_only(messages),
+        messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
         estimated_tokens: 2_000,
         reply: tx,
     });
@@ -2162,7 +2162,7 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
     );
     assert!(matches!(
         rx.try_recv().expect("prepare request reply"),
-        engine::HostRequestDecision::Continue
+        smelt_kernel::RequestDecision::Continue
     ));
     assert_eq!(resumed.session_snapshot().context_tokens, Some(100));
     assert_eq!(
@@ -2436,7 +2436,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
     let history = resumed.model_history();
     resumed.dispatch_host_call(engine::HostCall::PrepareRequest {
         turn_id,
-        messages: engine::PreparedRequestMessages::model_only(protocol::history_to_messages(
+        messages: smelt_kernel::PreparedRequestMessages::model_only(protocol::history_to_messages(
             &history,
         )),
         estimated_tokens: 2_000,
@@ -2450,7 +2450,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
     );
     assert!(matches!(
         rx.try_recv().expect("prepare request reply"),
-        engine::HostRequestDecision::Continue
+        smelt_kernel::RequestDecision::Continue
     ));
 }
 
@@ -3554,7 +3554,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     {
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(messages),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
             estimated_tokens: 200,
             reply: tx,
         });
@@ -3586,7 +3586,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
         .try_recv()
         .expect("compaction prepare reply should be ready")
     {
-        engine::HostRequestDecision::ReplaceModelHistory {
+        smelt_kernel::RequestDecision::ReplaceModelHistory {
             history,
             coordinates,
         } => (history, coordinates),

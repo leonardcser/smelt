@@ -118,7 +118,7 @@ impl Transcript {
         self.calls
             .entry(id.to_owned())
             .or_insert_with(|| Tracked {
-                invocation: crate::agent::next_invocation_id(),
+                invocation: protocol::InvocationId::next(),
                 call: call(),
                 started_at: now_ms,
                 finished: false,

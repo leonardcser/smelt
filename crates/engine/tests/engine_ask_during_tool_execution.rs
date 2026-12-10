@@ -252,7 +252,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
                 reply,
                 ..
             })) => {
-                reply.send(engine::HostRequestDecision::Continue).unwrap();
+                reply.send(smelt_kernel::RequestDecision::Continue).unwrap();
             }
             Some(engine::EngineOutput::HostCall(engine::HostCall::ProviderResponse {
                 reply: response,

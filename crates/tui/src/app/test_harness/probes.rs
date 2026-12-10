@@ -513,7 +513,7 @@ impl TestApp {
         {
             self.dispatch_host_call(engine::HostCall::PrepareRequest {
                 turn_id: self.current_turn_id().expect("active request turn"),
-                messages: engine::PreparedRequestMessages::model_only(full_history),
+                messages: smelt_kernel::PreparedRequestMessages::model_only(full_history),
                 estimated_tokens: 200,
                 reply: tx,
             });
@@ -555,7 +555,7 @@ impl TestApp {
             .try_recv()
             .expect("compaction prepare reply should be ready")
         {
-            engine::HostRequestDecision::ReplaceModelHistory { history, .. } => history,
+            smelt_kernel::RequestDecision::ReplaceModelHistory { history, .. } => history,
             decision => panic!("expected compaction replacement, got {decision:?}"),
         };
         assert!(!replacement.is_empty(), "compaction replacement is empty");

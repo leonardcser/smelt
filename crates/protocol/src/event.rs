@@ -100,6 +100,19 @@ pub struct EngineAskError {
     pub message: String,
 }
 
+impl EngineAskError {
+    /// The model gave no answer, stopping for `stop_reason` when it said why.
+    pub fn empty_answer(stop_reason: Option<&str>) -> Self {
+        Self {
+            kind: EngineAskErrorKind::EmptyAnswer,
+            message: match stop_reason {
+                Some(reason) => format!("The model returned no answer (stop reason: {reason})"),
+                None => "The model returned no answer".into(),
+            },
+        }
+    }
+}
+
 /// How a registered tool interacts with concurrent tool execution.
 ///
 /// `Concurrent` (default): runs alongside other tools via the engine's
@@ -129,6 +142,12 @@ pub struct InvocationId(u64);
 impl InvocationId {
     pub const fn new(id: u64) -> Self {
         Self(id)
+    }
+
+    /// A new identity, unique in this process.
+    pub fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 
     pub const fn get(self) -> u64 {

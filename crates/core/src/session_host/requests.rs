@@ -9,14 +9,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use engine::{HostCall, HostRequestDecision, PreparedRequestMessages};
+use engine::HostCall;
 use protocol::Message;
+use smelt_kernel::PreparedRequestMessages;
 use tokio::sync::oneshot;
 
 use super::SessionFrontend;
 use crate::context_estimate::PrepareContextEstimate;
 
-type Reply = oneshot::Sender<HostRequestDecision>;
+type Reply = oneshot::Sender<smelt_kernel::RequestDecision>;
 
 /// A turn as one run of it: cancelling work starts another run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +138,7 @@ fn resolve<F: SessionFrontend>(
     frontend: &mut F,
     hook: &Rc<PendingHook>,
     decision: RequestDecision,
-) -> HostRequestDecision {
+) -> smelt_kernel::RequestDecision {
     hook.messages.borrow_mut().take();
     let hooks = frontend.request_hooks();
     let owned = hooks
@@ -150,13 +151,13 @@ fn resolve<F: SessionFrontend>(
     let current = owned && frontend.active_run() == Some(hook.run);
     let held = frontend.request_hook_resolved(current.then_some(&decision));
     if !current || held {
-        return HostRequestDecision::Stop;
+        return smelt_kernel::RequestDecision::Stop;
     }
     match decision {
-        RequestDecision::Continue => HostRequestDecision::Continue,
-        RequestDecision::Stop => HostRequestDecision::Stop,
+        RequestDecision::Continue => smelt_kernel::RequestDecision::Continue,
+        RequestDecision::Stop => smelt_kernel::RequestDecision::Stop,
         RequestDecision::ReplaceCanonical(messages) => {
-            HostRequestDecision::replace_canonical_history(messages)
+            smelt_kernel::RequestDecision::replace_canonical_history(messages)
         }
         RequestDecision::ReplaceModelHistory => {
             match frontend
@@ -165,13 +166,14 @@ fn resolve<F: SessionFrontend>(
                 .model_history_read()
                 .read()
             {
-                Ok(source) => {
-                    HostRequestDecision::replace_model_history(source.items, source.coordinates)
-                }
-                Err(error) => HostRequestDecision::Abort(error),
+                Ok(source) => smelt_kernel::RequestDecision::replace_model_history(
+                    source.items,
+                    source.coordinates,
+                ),
+                Err(error) => smelt_kernel::RequestDecision::Abort(error),
             }
         }
-        RequestDecision::Abort(message) => HostRequestDecision::Abort(message),
+        RequestDecision::Abort(message) => smelt_kernel::RequestDecision::Abort(message),
     }
 }
 
@@ -247,7 +249,7 @@ pub fn dispatch<F: SessionFrontend>(frontend: &mut F, call: HostCall) {
             reply,
         } => {
             if !active(frontend, turn_id) {
-                let _ = reply.send(HostRequestDecision::Stop);
+                let _ = reply.send(smelt_kernel::RequestDecision::Stop);
                 return;
             }
             recover_from_context_limit(frontend, messages, reply);
@@ -274,7 +276,7 @@ pub fn dispatch<F: SessionFrontend>(frontend: &mut F, call: HostCall) {
             reply,
         } => {
             if !active(frontend, turn_id) {
-                let _ = reply.send(HostRequestDecision::Stop);
+                let _ = reply.send(smelt_kernel::RequestDecision::Stop);
                 return;
             }
             prepare(
@@ -314,14 +316,14 @@ pub fn prepare<F: SessionFrontend>(
         .into_iter()
         .next()
     else {
-        let _ = reply.send(HostRequestDecision::Continue);
+        let _ = reply.send(smelt_kernel::RequestDecision::Continue);
         return;
     };
     let messages = if context_changed {
         match frontend.open_session().document().model_messages() {
             Ok(messages) => PreparedRequestMessages::model_only(messages),
             Err(error) => {
-                let _ = reply.send(HostRequestDecision::Abort(error));
+                let _ = reply.send(smelt_kernel::RequestDecision::Abort(error));
                 return;
             }
         }
@@ -366,7 +368,7 @@ fn recover_from_context_limit<F: SessionFrontend>(
         .into_iter()
         .next()
     else {
-        let _ = reply.send(HostRequestDecision::Continue);
+        let _ = reply.send(smelt_kernel::RequestDecision::Continue);
         return;
     };
     call_hook(
@@ -387,7 +389,7 @@ fn call_hook<F: SessionFrontend>(
 ) {
     cancel(frontend);
     let Some(run) = frontend.active_run() else {
-        let _ = reply.send(HostRequestDecision::Stop);
+        let _ = reply.send(smelt_kernel::RequestDecision::Stop);
         return;
     };
     let hook = Rc::new(PendingHook {

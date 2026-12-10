@@ -1,4 +1,4 @@
-pub(crate) const HOST_INSTRUCTIONS: &str = include_str!("prompts/host.txt");
+use smelt_kernel::HOST_INSTRUCTIONS;
 
 /// Compose host additions without inserting smelt's model-agent persona or tool
 /// conventions into a native agent's preset. An explicit override replaces only

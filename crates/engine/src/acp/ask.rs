@@ -30,8 +30,8 @@ pub(crate) fn spawn_ask(
         let (message, error) = match result {
             Ok(text) => {
                 let message = protocol::Message::assistant(Some(Content::text(text)), None, None);
-                if agent::is_empty_answer(&message) {
-                    (None, Some(agent::empty_answer_error(None)))
+                if message.is_empty_answer() {
+                    (None, Some(protocol::EngineAskError::empty_answer(None)))
                 } else {
                     (Some(message), None)
                 }

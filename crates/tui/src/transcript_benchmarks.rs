@@ -4790,7 +4790,7 @@ fn run_engine_request_materialization_hot_path(
 
             let prepared = {
                 let _perf = smelt_perf::perf::begin("bench:engine_request:prepare_messages");
-                engine::PreparedRequestMessages::new(
+                smelt_kernel::PreparedRequestMessages::new(
                     protocol::history_to_messages(&engine_history),
                     1,
                 )

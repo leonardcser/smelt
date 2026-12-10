@@ -1,7 +1,9 @@
 //! Provider request audit. Summary mode keeps metadata and stop diagnostics;
 //! full mode also keeps compressed request and response bodies.
 
-use protocol::request_log::{RequestError, RequestLogEntry, RequestResponse};
+use protocol::request_log::{
+    RequestAuditPayloadMode, RequestError, RequestLogEntry, RequestResponse,
+};
 use protocol::TokenUsage;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, ToSql};
 use serde_json::Value;
@@ -32,18 +34,6 @@ impl ResponsePayloadKind {
             _ => None,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RequestAuditPayloadMode {
-    Summary { raw_body_size: Option<u64> },
-    Full,
-}
-
-impl RequestAuditPayloadMode {
-    pub const SUMMARY: Self = Self::Summary {
-        raw_body_size: None,
-    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

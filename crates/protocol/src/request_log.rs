@@ -8,6 +8,19 @@ use crate::message::{Message, ToolCall};
 use crate::usage::TokenUsage;
 use serde::{Deserialize, Serialize};
 
+/// How much of a request audit entry is stored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestAuditPayloadMode {
+    Summary { raw_body_size: Option<u64> },
+    Full,
+}
+
+impl RequestAuditPayloadMode {
+    pub const SUMMARY: Self = Self::Summary {
+        raw_body_size: None,
+    };
+}
+
 /// One provider request attempt, suitable for SQLite audit storage and JSONL export.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogEntry {

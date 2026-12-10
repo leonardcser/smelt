@@ -2264,7 +2264,7 @@ impl TuiApp {
             &self.core,
             &self.prompt_inputs,
             &self.lua.system_prompt_fragments(),
-            engine::SystemPromptBehavior::Interactive,
+            smelt_kernel::SystemPromptBehavior::Interactive,
         )
     }
 

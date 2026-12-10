@@ -415,7 +415,7 @@ impl<R: RecordLog> OpenSession<R> {
     pub fn append_request_audit(
         &mut self,
         entry: protocol::request_log::RequestLogEntry,
-        payload_mode: smelt_store::RequestAuditPayloadMode,
+        payload_mode: protocol::request_log::RequestAuditPayloadMode,
     ) -> Result<bool, PersistenceCause> {
         if self.is_ephemeral() || self.is_read_only() {
             return Ok(false);

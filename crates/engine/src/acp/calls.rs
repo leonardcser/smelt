@@ -255,7 +255,7 @@ impl Runtime<'_> {
         let call = SmeltCall {
             policy_revision: self.policy_revision,
             call_id: format!("smelt-{}", agent::next_request_id()),
-            invocation_id: crate::agent::next_invocation_id(),
+            invocation_id: protocol::InvocationId::next(),
             tool_name: name,
             args,
             reply: McpReply { id, sender: reply },

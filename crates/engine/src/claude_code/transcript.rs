@@ -115,7 +115,7 @@ impl Transcript {
         self.calls
             .entry(id.to_owned())
             .or_insert_with(|| Call {
-                invocation: crate::agent::next_invocation_id(),
+                invocation: protocol::InvocationId::next(),
                 started_at: None,
                 native: None,
             })

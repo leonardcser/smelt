@@ -1,0 +1,27 @@
+[package]
+name = "smelt-kernel"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "smelt_kernel"
+
+[dependencies]
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smelt-llm.workspace = true
+smelt-perf.workspace = true
+smelt-protocol.workspace = true
+smelt-text.workspace = true
+tokio = { workspace = true, features = ["sync", "macros"] }
+
+[dev-dependencies]
+http = "1.6.0"
+reqwest.workspace = true
+smelt-llm = { workspace = true, features = ["test-support"] }
+smelt-store.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

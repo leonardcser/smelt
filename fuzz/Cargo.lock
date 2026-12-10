@@ -3055,6 +3055,7 @@ dependencies = [
  "shlex",
  "smelt-buffer",
  "smelt-engine",
+ "smelt-kernel",
  "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-paths",
@@ -3094,11 +3095,11 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
- "smelt-store",
  "smelt-text",
  "tokio",
  "url",
@@ -3133,6 +3134,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+]
+
+[[package]]
+name = "smelt-kernel"
+version = "0.0.0-dev"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "smelt-llm",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-text",
+ "tokio",
 ]
 
 [[package]]
@@ -3305,6 +3320,7 @@ dependencies = [
  "smelt-core",
  "smelt-edit",
  "smelt-engine",
+ "smelt-kernel",
  "smelt-llm",
  "smelt-lua-doc-derive",
  "smelt-paths",

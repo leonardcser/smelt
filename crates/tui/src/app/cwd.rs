@@ -540,7 +540,8 @@ mod tests {
     #[tokio::test]
     async fn bash_rename_of_cwd_keeps_the_next_request_and_relative_tools_working() {
         use crate::app::test_harness::{test_environment_guard, Action, SourceEvent, TestApp};
-        use engine::{HostCall, HostRequestDecision, PreparedRequestMessages};
+        use engine::HostCall;
+        use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 
         async fn wait_for_bash(app: &mut TestApp, call_id: &str) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -597,7 +598,7 @@ mod tests {
         });
         let decision = response.try_recv().unwrap();
         assert!(
-            matches!(decision, HostRequestDecision::Continue),
+            matches!(decision, RequestDecision::Continue),
             "{decision:?}"
         );
         assert_eq!(app.core_probe().env.cwd(), renamed);
@@ -647,7 +648,8 @@ mod tests {
     fn cwd_rename_refreshes_project_paths_at_workspace_boundaries() {
         use crate::app::test_harness::{test_environment_guard, TestApp};
         use crossterm::event::KeyCode;
-        use engine::{HostCall, HostRequestDecision, PreparedRequestMessages};
+        use engine::HostCall;
+        use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 
         for boundary in ["reload", "request", "auto_reload", "switch"] {
             let environment = test_environment_guard();
@@ -689,7 +691,7 @@ mod tests {
                 });
                 assert!(matches!(
                     response.try_recv().unwrap(),
-                    HostRequestDecision::Continue
+                    RequestDecision::Continue
                 ));
             } else {
                 match boundary {
@@ -728,7 +730,8 @@ mod tests {
     #[test]
     fn failed_rename_transition_keeps_committed_state_and_can_be_retried() {
         use crate::app::test_harness::{test_environment_guard, TestApp};
-        use engine::{HostCall, HostRequestDecision, PreparedRequestMessages};
+        use engine::HostCall;
+        use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 
         for boundary in ["request", "reload"] {
             let environment = test_environment_guard();
@@ -758,7 +761,7 @@ mod tests {
                     reply,
                 });
                 assert!(
-                    matches!(response.try_recv().unwrap(), HostRequestDecision::Abort(error)
+                    matches!(response.try_recv().unwrap(), RequestDecision::Abort(error)
                     if error.contains("rename config rejected"))
                 );
                 app.discard_turn(crate::app::TurnEnd::Cancelled);

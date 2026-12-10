@@ -75,12 +75,12 @@ fn assistant_message(text: &str) -> protocol::Message {
 }
 
 fn replacement_from_decision(
-    decision: engine::HostRequestDecision,
+    decision: smelt_kernel::RequestDecision,
     context: &str,
 ) -> Vec<protocol::Message> {
     match decision {
-        engine::HostRequestDecision::Replace { messages, .. } => messages,
-        engine::HostRequestDecision::ReplaceModelHistory { history, .. } => {
+        smelt_kernel::RequestDecision::Replace { messages, .. } => messages,
+        smelt_kernel::RequestDecision::ReplaceModelHistory { history, .. } => {
             protocol::history_to_messages(&history)
         }
         other => panic!("{context}: expected replacement, got {other:?}"),
@@ -522,7 +522,7 @@ async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary
     {
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(full_history.clone()),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(full_history.clone()),
             estimated_tokens: 200,
             reply: tx,
         });
@@ -574,7 +574,7 @@ async fn compaction_prepare_request_keeps_the_active_turn_guard_alive() {
     {
         app.dispatch_host_call(engine::HostCall::PrepareRequest {
             turn_id: app.current_turn_id().expect("active request turn"),
-            messages: engine::PreparedRequestMessages::model_only(full_history),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(full_history),
             estimated_tokens: 200,
             reply: tx,
         });
@@ -643,7 +643,7 @@ async fn compaction_context_limit_stops_without_reducing_history() {
 
     assert!(ask_messages(app.drain_engine_sends()).is_empty());
     assert!(matches!(rx.await.expect("recovery reply"),
-        engine::HostRequestDecision::Abort(message) if message.contains("/compact")
+        smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
     ));
 }
 
@@ -721,6 +721,6 @@ async fn compaction_context_limit_offers_archive_when_summary_cannot_fit() {
 
     assert!(matches!(
         rx.await.expect("recovery reply"),
-        engine::HostRequestDecision::Abort(message) if message.contains("/compact")
+        smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
     ));
 }

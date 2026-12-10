@@ -30,8 +30,8 @@ pub use error::{Result, StoreError};
 pub use history::is_user_turn;
 pub use reader::{SessionReader, StorageStats};
 pub use requests::{
-    RequestAuditOrder, RequestAuditPayloadMode, RequestAuditPayloads, RequestAuditQuery,
-    RequestAuditStats, RequestAuditSummary, ResponsePayloadKind,
+    RequestAuditOrder, RequestAuditPayloads, RequestAuditQuery, RequestAuditStats,
+    RequestAuditSummary, ResponsePayloadKind,
 };
 pub use transcript::{
     transcript_role, transcript_text_extent_profile, StoredTranscriptBlock, TranscriptBlockLookup,

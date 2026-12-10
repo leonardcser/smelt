@@ -1,0 +1,315 @@
+//! Drives whole turns through the public API against a scripted provider.
+
+use futures_util::future::BoxFuture;
+use futures_util::FutureExt;
+use protocol::clock::RealClock;
+use protocol::{
+    AgentMode, Content, EngineEvent, HistoryItem, ModelConfig, ModelHistoryCoordinates,
+    ModelTarget, ReasoningEffort, RequestRuntimeConfig, StartTurnInput, SteerId, ToolOutcome,
+};
+use serde_json::{json, Value};
+use smelt_kernel::{AllowAll, Control, Execution, NoHooks, Services, ToolCall, Tools, Turn};
+use smelt_llm::{ChatTransport, FunctionSchema, Provider, ToolDefinition};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{mpsc, Notify};
+
+/// Answers each request with the next scripted Anthropic event stream and
+/// keeps the request bodies.
+#[derive(Default)]
+struct Script {
+    replies: Mutex<VecDeque<Vec<Value>>>,
+    requests: Mutex<Vec<Value>>,
+}
+
+impl Script {
+    fn new(replies: Vec<Vec<Value>>) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(replies.into()),
+            requests: Mutex::default(),
+        })
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+struct Transport(Arc<Script>);
+
+impl ChatTransport for Transport {
+    fn send(
+        &self,
+        request: reqwest::Request,
+    ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, String>> + Send>> {
+        let body = request
+            .body()
+            .and_then(|body| body.as_bytes())
+            .map(|bytes| serde_json::from_slice(bytes).unwrap())
+            .unwrap_or(Value::Null);
+        self.0.requests.lock().unwrap().push(body);
+        let events = self
+            .0
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("a scripted reply for every request");
+        let stream: String = events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
+        let response = http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(reqwest::Body::from(stream))
+            .unwrap();
+        Box::pin(async move { Ok(reqwest::Response::from(response)) })
+    }
+}
+
+fn message_start() -> Value {
+    json!({"type": "message_start", "message": {
+        "id": "msg", "type": "message", "role": "assistant", "content": [], "model": "m",
+        "stop_reason": null, "usage": {"input_tokens": 5, "output_tokens": 1}}})
+}
+
+fn text_reply(text: &str) -> Vec<Value> {
+    vec![
+        message_start(),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 3}}),
+        json!({"type": "message_stop"}),
+    ]
+}
+
+fn tool_reply(id: &str, name: &str, args: Value) -> Vec<Value> {
+    vec![
+        message_start(),
+        json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
+        json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": args.to_string()}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 12}}),
+        json!({"type": "message_stop"}),
+    ]
+}
+
+fn model() -> ModelTarget {
+    ModelTarget {
+        model: "m".into(),
+        api_base: "http://scripted.invalid".into(),
+        api_key: "k".into(),
+        provider_type: "anthropic-compatible".into(),
+        provider: "scripted".into(),
+        config: ModelConfig::default(),
+        agent: None,
+    }
+}
+
+fn provider(script: &Arc<Script>) -> Provider {
+    let target = model();
+    Provider::new(
+        target.api_base,
+        target.api_key,
+        &target.provider_type,
+        smelt_llm::http_client(),
+    )
+    .with_transport(Some(Arc::new(Transport(Arc::clone(script)))))
+}
+
+fn turn(prompt: &str) -> Turn {
+    Turn {
+        turn_id: 1,
+        session_id: "session".into(),
+        history: Vec::new(),
+        coordinates: ModelHistoryCoordinates::canonical(),
+        input: StartTurnInput::user(Content::text(prompt)),
+        system_prompt: "You are a test.".into(),
+        mode: AgentMode::read(),
+        reasoning_effort: ReasoningEffort::default(),
+        fast_mode: false,
+        request_config: RequestRuntimeConfig::default(),
+        model: model(),
+    }
+}
+
+/// A `read_file` tool that answers with the path it was asked for. When
+/// gated, a call reports that it started and waits to be released.
+struct ReadFile {
+    execution: Execution,
+    started: Notify,
+    release: Notify,
+}
+
+impl ReadFile {
+    fn new(execution: Execution) -> Self {
+        Self {
+            execution,
+            started: Notify::new(),
+            release: Notify::new(),
+        }
+    }
+}
+
+impl Tools for ReadFile {
+    fn definitions(&self, _mode: &AgentMode) -> Vec<ToolDefinition> {
+        vec![ToolDefinition::new(FunctionSchema {
+            name: "read_file".into(),
+            description: "Read a file.".into(),
+            parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        })]
+    }
+
+    fn execution(&self, name: &str) -> Option<Execution> {
+        (name == "read_file").then_some(self.execution)
+    }
+
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+        async move {
+            if matches!(self.execution, Execution::Sequential) {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            let path = call.args["path"].as_str().unwrap_or_default();
+            ToolOutcome::new(format!("contents of {path}"), false, None)
+        }
+        .boxed()
+    }
+}
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<EngineEvent>>);
+
+impl Recorder {
+    fn record(&self, event: EngineEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+
+    /// The tool and turn milestones, in order.
+    fn milestones(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::ToolStarted { tool_name, .. } => Some(format!("started {tool_name}")),
+                EngineEvent::ToolFinished { result, .. } => {
+                    Some(format!("finished {}", result.content))
+                }
+                EngineEvent::Steered { ids, .. } => Some(format!("steered {ids:?}")),
+                EngineEvent::TextDelta { delta } => Some(format!("text {delta}")),
+                EngineEvent::TurnComplete { .. } => Some("complete".into()),
+                EngineEvent::TurnError { message, .. } => Some(format!("error {message}")),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn tool_call_result_reaches_the_model_and_the_history() {
+    let script = Script::new(vec![
+        tool_reply("call-1", "read_file", json!({"path": "a.txt"})),
+        text_reply("done"),
+    ]);
+    let tools = ReadFile::new(Execution::Concurrent);
+    let recorder = Recorder::default();
+    let events = |event| recorder.record(event);
+    let services = Services {
+        provider: provider(&script),
+        clock: &RealClock,
+        tools: &tools,
+        policy: &AllowAll,
+        hooks: &NoHooks,
+        events: &events,
+    };
+    let (_controls_tx, mut controls) = mpsc::unbounded_channel();
+
+    let outcome = smelt_kernel::run(turn("read a.txt"), services, &mut controls).await;
+
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        recorder.milestones(),
+        [
+            "started read_file",
+            "finished contents of a.txt",
+            "text done",
+            "complete"
+        ]
+    );
+    let [HistoryItem::User { .. }, HistoryItem::Assistant(call), HistoryItem::Assistant(answer)] =
+        outcome.history.as_slice()
+    else {
+        panic!("unexpected history: {:?}", outcome.history);
+    };
+    assert_eq!(call.invocations.len(), 1);
+    assert_eq!(call.invocations[0].call_id, "call-1");
+    assert_eq!(call.invocations[0].result.content, "contents of a.txt");
+    assert!(answer.invocations.is_empty());
+
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    let second = requests[1].to_string();
+    assert!(second.contains("tool_result"), "{second}");
+    assert!(second.contains("contents of a.txt"), "{second}");
+}
+
+#[tokio::test]
+async fn steer_during_a_sequential_tool_follows_its_result() {
+    let script = Script::new(vec![
+        tool_reply("call-1", "read_file", json!({"path": "a.txt"})),
+        text_reply("done"),
+    ]);
+    let tools = ReadFile::new(Execution::Sequential);
+    let recorder = Recorder::default();
+    let events = |event| recorder.record(event);
+    let services = Services {
+        provider: provider(&script),
+        clock: &RealClock,
+        tools: &tools,
+        policy: &AllowAll,
+        hooks: &NoHooks,
+        events: &events,
+    };
+    let (controls_tx, mut controls) = mpsc::unbounded_channel();
+
+    let host = async {
+        tools.started.notified().await;
+        controls_tx
+            .send(Control::Steer {
+                id: SteerId::new(7),
+                input: StartTurnInput::user(Content::text("also check b.txt")),
+            })
+            .unwrap();
+        tokio::task::yield_now().await;
+        tools.release.notify_one();
+    };
+    let (outcome, ()) = tokio::join!(
+        smelt_kernel::run(turn("read a.txt"), services, &mut controls),
+        host
+    );
+
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        recorder.milestones(),
+        [
+            "started read_file",
+            "finished contents of a.txt",
+            "steered [SteerId(7)]",
+            "text done",
+            "complete"
+        ]
+    );
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    let second = requests[1].to_string();
+    let result_at = second.find("contents of a.txt").expect("tool result sent");
+    let steer_at = second.find("also check b.txt").expect("steer sent");
+    assert!(result_at < steer_at, "{second}");
+}

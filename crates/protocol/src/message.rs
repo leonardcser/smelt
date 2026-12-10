@@ -49,6 +49,15 @@ impl ReasoningBlock {
 }
 
 impl Message {
+    /// Whether an answer has neither text nor tool calls to act on.
+    pub fn is_empty_answer(&self) -> bool {
+        self.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            && self
+                .content
+                .as_ref()
+                .is_none_or(|content| smelt_text::trim_whitespace(content.as_text()).is_empty())
+    }
+
     pub fn system(text: impl Into<String>) -> Self {
         Self::system_content(Content::text(text))
     }

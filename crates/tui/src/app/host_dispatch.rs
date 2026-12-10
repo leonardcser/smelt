@@ -6,7 +6,7 @@
 use crate::app::cwd::PreparedProjectContext;
 use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
 use crate::app::TuiApp;
-use engine::{HostCall, HostRequestDecision};
+use engine::HostCall;
 use smelt_core::session_host::requests::{self, PendingRequest, RequestDecision};
 use smelt_core::working::TurnPhase;
 
@@ -121,7 +121,10 @@ impl TuiApp {
     pub(super) fn cancel_request_hook(&mut self) {
         if let Some(project) = self.host_work.project_request.take() {
             self.discard_request_cwd_change(&project);
-            let _ = project.request.reply.send(HostRequestDecision::Stop);
+            let _ = project
+                .request
+                .reply
+                .send(smelt_kernel::RequestDecision::Stop);
         }
         requests::cancel(self);
         self.host_work.handoff_turn = None;
@@ -213,7 +216,10 @@ impl TuiApp {
     fn prepare_project_request(&mut self, request: PendingRequest) {
         if let Some(previous) = self.host_work.project_request.take() {
             self.discard_request_cwd_change(&previous);
-            let _ = previous.request.reply.send(HostRequestDecision::Stop);
+            let _ = previous
+                .request
+                .reply
+                .send(smelt_kernel::RequestDecision::Stop);
         }
         let target_cwd = self.current_project_cwd();
         let cancel_generation = self.conversation.cancel_generation();
@@ -253,7 +259,9 @@ impl TuiApp {
                 })
             }
             Err(error) => {
-                let _ = request.reply.send(HostRequestDecision::Abort(error));
+                let _ = request
+                    .reply
+                    .send(smelt_kernel::RequestDecision::Abort(error));
             }
         }
     }
@@ -286,7 +294,10 @@ impl TuiApp {
         {
             let project = self.host_work.project_request.take().unwrap();
             self.discard_request_cwd_change(&project);
-            let _ = project.request.reply.send(HostRequestDecision::Stop);
+            let _ = project
+                .request
+                .reply
+                .send(smelt_kernel::RequestDecision::Stop);
             return true;
         }
         let ProjectRefresh::Context {
@@ -351,13 +362,15 @@ impl TuiApp {
                 if self.active_agent_turn_id() != Some(request.turn_id)
                     || self.conversation.cancel_generation() != cancel_generation
                 {
-                    let _ = request.reply.send(HostRequestDecision::Stop);
+                    let _ = request.reply.send(smelt_kernel::RequestDecision::Stop);
                     return;
                 }
                 requests::prepare(self, request, context_changed);
             }
             Err(error) => {
-                let _ = request.reply.send(HostRequestDecision::Abort(error));
+                let _ = request
+                    .reply
+                    .send(smelt_kernel::RequestDecision::Abort(error));
             }
         }
     }
@@ -366,8 +379,8 @@ impl TuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::PreparedRequestMessages;
     use protocol::{Content, Message};
+    use smelt_kernel::PreparedRequestMessages;
     use tokio::sync::oneshot;
 
     /// Sends a provider request to a hook that keeps its reply function, and
@@ -375,7 +388,10 @@ mod tests {
     fn pending_prepare_reply(
         app: &mut crate::app::test_harness::TestApp,
         turn_id: u64,
-    ) -> (mlua::Function, oneshot::Receiver<HostRequestDecision>) {
+    ) -> (
+        mlua::Function,
+        oneshot::Receiver<smelt_kernel::RequestDecision>,
+    ) {
         app.tui.lua.core_shared().hooks.prepare_request.clear();
         assert!(app.run_lua(
             "smelt.engine.on_prepare_request(function(_, reply) _G.pending_reply = reply end)"
@@ -440,7 +456,7 @@ mod tests {
             app.wait_for_project_context();
             assert!(matches!(
                 response.try_recv().unwrap(),
-                HostRequestDecision::Continue
+                smelt_kernel::RequestDecision::Continue
             ));
             assert_eq!(app.core_probe().env.cwd(), renamed);
         }
@@ -464,7 +480,7 @@ mod tests {
             let mut response = response;
             assert!(matches!(
                 response.try_recv().unwrap(),
-                HostRequestDecision::Continue
+                smelt_kernel::RequestDecision::Continue
             ));
             preparing
         };
@@ -503,7 +519,7 @@ mod tests {
             reply,
         });
         assert!(
-            matches!(response.try_recv().unwrap(), HostRequestDecision::Abort(error)
+            matches!(response.try_recv().unwrap(), smelt_kernel::RequestDecision::Abort(error)
             if error.contains("resolve cwd"))
         );
         assert_eq!(app.core_probe().env.cwd(), cwd);
@@ -527,7 +543,7 @@ mod tests {
         crate::lua::scope_app(&mut app.tui, || ());
         assert!(matches!(
             response.try_recv().expect("deferred reply"),
-            HostRequestDecision::Continue
+            smelt_kernel::RequestDecision::Continue
         ));
     }
 
@@ -547,7 +563,7 @@ mod tests {
         assert_eq!(app.working_probe().phase_label(), Some("working"));
         assert!(matches!(
             response.try_recv().unwrap(),
-            HostRequestDecision::Continue
+            smelt_kernel::RequestDecision::Continue
         ));
     }
 
@@ -585,7 +601,7 @@ mod tests {
             crate::lua::scope_app(&mut app.tui, || callback.call::<()>(mlua::Value::Nil)).unwrap();
             assert!(matches!(
                 response.try_recv().unwrap(),
-                HostRequestDecision::Stop
+                smelt_kernel::RequestDecision::Stop
             ));
             if !cancel {
                 app.press(KeyCode::Enter);
@@ -673,11 +689,13 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{finish}, handoff={handoff}: {error}"));
                 match finish {
                     "abort" => assert!(
-                        matches!(decision, HostRequestDecision::Abort(message) if message == "terminal failure")
+                        matches!(decision, smelt_kernel::RequestDecision::Abort(message) if message == "terminal failure")
                     ),
-                    "cancel" => assert!(matches!(decision, HostRequestDecision::Stop)),
-                    _ if handoff => assert!(matches!(decision, HostRequestDecision::Stop)),
-                    _ => assert!(matches!(decision, HostRequestDecision::Continue)),
+                    "cancel" => assert!(matches!(decision, smelt_kernel::RequestDecision::Stop)),
+                    _ if handoff => {
+                        assert!(matches!(decision, smelt_kernel::RequestDecision::Stop))
+                    }
+                    _ => assert!(matches!(decision, smelt_kernel::RequestDecision::Continue)),
                 }
                 assert!(
                     app.tui.host_work.request_hooks.pending_run().is_none(),
@@ -768,7 +786,7 @@ mod tests {
             assert!(app.run_lua("pending_reply(nil)"));
             assert!(matches!(
                 response.try_recv().unwrap(),
-                HostRequestDecision::Continue
+                smelt_kernel::RequestDecision::Continue
             ));
             assert!(app.tui.host_work.request_hooks.pending_run().is_none());
         }
@@ -799,7 +817,7 @@ mod tests {
         assert!(app.run_lua("pending_reply(nil)"));
         assert!(matches!(
             response.try_recv().unwrap(),
-            HostRequestDecision::Continue
+            smelt_kernel::RequestDecision::Continue
         ));
 
         let error = app

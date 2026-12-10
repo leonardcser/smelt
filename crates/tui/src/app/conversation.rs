@@ -1336,7 +1336,11 @@ impl ConversationRuntime {
             }
             draft.text.push_str(&delta);
             draft.streaming = true;
-            self.render_summary_draft(&mut parts, index, engine::ReasoningSummaryPhase::Streaming);
+            self.render_summary_draft(
+                &mut parts,
+                index,
+                smelt_kernel::ReasoningSummaryPhase::Streaming,
+            );
         }
         self.summary_parts = parts;
         self.reveal.arrive(&key, arrived_at);
@@ -1346,13 +1350,13 @@ impl ConversationRuntime {
         &mut self,
         parts: &mut [SummaryPart],
         index: usize,
-        phase: engine::ReasoningSummaryPhase,
+        phase: smelt_kernel::ReasoningSummaryPhase,
     ) {
         let Some(draft) = parts[index].draft.as_ref() else {
             return;
         };
-        let (mut title, body) = engine::normalize_reasoning_summary(&draft.text, phase);
-        if phase == engine::ReasoningSummaryPhase::Streaming {
+        let (mut title, body) = smelt_kernel::normalize_reasoning_summary(&draft.text, phase);
+        if phase == smelt_kernel::ReasoningSummaryPhase::Streaming {
             title = title.or_else(|| draft.title.clone());
         }
         self.render_summary(parts, index, title, &body);
@@ -1437,7 +1441,7 @@ impl ConversationRuntime {
                 self.render_summary_draft(
                     &mut parts,
                     index,
-                    engine::ReasoningSummaryPhase::Finished,
+                    smelt_kernel::ReasoningSummaryPhase::Finished,
                 );
             }
         }
