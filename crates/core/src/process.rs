@@ -784,28 +784,19 @@ const MAX_COMPLETED_JOBS: usize = 64;
 const MAX_COMPLETED_JOB_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum IsolationBackend {
+    #[default]
     Auto,
     #[cfg(test)]
     ProcessGroup,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct SupervisorOptions {
     #[cfg(target_os = "linux")]
     backend: IsolationBackend,
     memory_max_bytes: Option<u64>,
-}
-
-impl Default for SupervisorOptions {
-    fn default() -> Self {
-        Self {
-            #[cfg(target_os = "linux")]
-            backend: IsolationBackend::Auto,
-            memory_max_bytes: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]

@@ -40,7 +40,7 @@ fn pty_terminal() -> vt100::Parser {
 fn open_pty() -> (File, File) {
     let mut master = -1;
     let mut slave = -1;
-    let size = libc::winsize {
+    let mut size = libc::winsize {
         ws_row: PTY_ROWS.get(),
         ws_col: PTY_COLS.get(),
         ws_xpixel: 0,
@@ -51,8 +51,8 @@ fn open_pty() -> (File, File) {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
-            &size,
+            std::ptr::null_mut(),
+            &mut size,
         )
     };
     assert_eq!(result, 0, "openpty: {}", std::io::Error::last_os_error());
