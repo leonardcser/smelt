@@ -408,6 +408,8 @@ pub type DynamicModel = protocol::ModelMetadata;
 pub enum ResolveModelRefError {
     NotFound {
         reference: String,
+        /// The closest known model, shown as a hint.
+        suggestion: Option<String>,
     },
     Ambiguous {
         reference: String,
@@ -418,7 +420,16 @@ pub enum ResolveModelRefError {
 impl std::fmt::Display for ResolveModelRefError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotFound { reference } => write!(f, "unknown model or provider: {reference}"),
+            Self::NotFound {
+                reference,
+                suggestion,
+            } => {
+                write!(f, "unknown model or provider: {reference}")?;
+                if let Some(suggestion) = suggestion {
+                    write!(f, ". Did you mean {suggestion}?")?;
+                }
+                Ok(())
+            }
             Self::Ambiguous { reference, matches } => write!(
                 f,
                 "ambiguous reference '{reference}'. Use provider/model ({})",
@@ -437,81 +448,101 @@ pub fn resolve_model_ref<'a>(
     resolve_model_ref_with_provider(models, reference, None)
 }
 
+/// Resolve a model by key, then by bare model name, then by the concrete id
+/// an alias resolves to (`claude-code/claude-opus-5-5` for `claude-code/opus`).
 pub fn resolve_model_ref_with_provider<'a>(
     models: &'a [ResolvedModel],
     reference: &str,
     provider: Option<&str>,
 ) -> Result<&'a ResolvedModel, ResolveModelRefError> {
-    if let Some(model) = models
+    let candidates: Vec<&ResolvedModel> = models
         .iter()
-        .find(|m| m.key == reference && provider.is_none_or(|p| m.provider_name == p))
-    {
+        .filter(|m| provider.is_none_or(|p| m.provider_name == p))
+        .collect();
+    if let Some(model) = candidates.iter().find(|m| m.key == reference) {
         return Ok(model);
     }
-
-    let mut first_match: Option<&ResolvedModel> = None;
-    let mut ambiguous_keys: Vec<String> = Vec::new();
-    for model in models
-        .iter()
-        .filter(|m| m.model_name == reference && provider.is_none_or(|p| m.provider_name == p))
-    {
-        if let Some(first) = first_match {
-            if ambiguous_keys.is_empty() {
-                ambiguous_keys.push(first.key.clone());
-            }
-            ambiguous_keys.push(model.key.clone());
-        } else {
-            first_match = Some(model);
-        }
-    }
-
-    if let Some(model) = first_match {
-        if ambiguous_keys.is_empty() {
-            Ok(model)
-        } else {
-            Err(ResolveModelRefError::Ambiguous {
-                reference: reference.to_string(),
-                matches: ambiguous_keys,
-            })
-        }
-    } else {
-        Err(ResolveModelRefError::NotFound {
-            reference: reference.to_string(),
+    let resolves_to_reference = |m: &&ResolvedModel| {
+        m.catalog.resolved.as_deref().is_some_and(|resolved| {
+            resolved == reference
+                || reference
+                    .strip_prefix(m.provider_name.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    == Some(resolved)
         })
-    }
+    };
+    let matching = |by: &dyn Fn(&&ResolvedModel) -> bool| {
+        unique_match(reference, candidates.iter().copied().filter(by))
+    };
+    matching(&|m| m.model_name == reference)
+        .or_else(|| matching(&resolves_to_reference))
+        .unwrap_or_else(|| {
+            Err(ResolveModelRefError::NotFound {
+                reference: reference.to_string(),
+                suggestion: closest_model(&candidates, reference),
+            })
+        })
+}
+
+/// The model whose key, display name or resolved id best fuzzy-matches
+/// `reference`, labelled for an error hint.
+fn closest_model(candidates: &[&ResolvedModel], reference: &str) -> Option<String> {
+    let haystacks: Vec<String> = candidates
+        .iter()
+        .map(|m| {
+            [
+                Some(m.key.as_str()),
+                m.display_name.as_deref(),
+                m.catalog.resolved.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+        })
+        .collect();
+    let best = candidates[*crate::fuzzy::fuzzy_rank(
+        reference,
+        &haystacks,
+        crate::fuzzy::CaseMatching::Ignore,
+    )
+    .first()?];
+    Some(match &best.display_name {
+        Some(display) => format!("{} ({display})", best.key),
+        None => best.key.clone(),
+    })
 }
 
 pub fn resolve_provider_ref<'a>(
     models: &'a [ResolvedModel],
     provider: &str,
 ) -> Result<&'a ResolvedModel, ResolveModelRefError> {
-    let mut first_match: Option<&ResolvedModel> = None;
-    let mut ambiguous_keys: Vec<String> = Vec::new();
-    for model in models.iter().filter(|m| m.provider_name == provider) {
-        if let Some(first) = first_match {
-            if ambiguous_keys.is_empty() {
-                ambiguous_keys.push(first.key.clone());
-            }
-            ambiguous_keys.push(model.key.clone());
-        } else {
-            first_match = Some(model);
-        }
-    }
-
-    if let Some(model) = first_match {
-        if ambiguous_keys.is_empty() {
-            Ok(model)
-        } else {
-            Err(ResolveModelRefError::Ambiguous {
-                reference: provider.to_string(),
-                matches: ambiguous_keys,
-            })
-        }
-    } else {
+    unique_match(
+        provider,
+        models.iter().filter(|m| m.provider_name == provider),
+    )
+    .unwrap_or_else(|| {
         Err(ResolveModelRefError::NotFound {
             reference: provider.to_string(),
+            suggestion: None,
         })
+    })
+}
+
+/// The single model in `matches`, an ambiguity error, or `None` when empty.
+fn unique_match<'a>(
+    reference: &str,
+    mut matches: impl Iterator<Item = &'a ResolvedModel>,
+) -> Option<Result<&'a ResolvedModel, ResolveModelRefError>> {
+    let first = matches.next()?;
+    let rest: Vec<String> = matches.map(|m| m.key.clone()).collect();
+    if rest.is_empty() {
+        return Some(Ok(first));
     }
+    Some(Err(ResolveModelRefError::Ambiguous {
+        reference: reference.to_string(),
+        matches: std::iter::once(first.key.clone()).chain(rest).collect(),
+    }))
 }
 
 fn is_kimi_code_provider(provider: &ProviderConfig) -> bool {

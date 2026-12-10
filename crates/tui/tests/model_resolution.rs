@@ -94,3 +94,37 @@ fn resolve_model_reference_rejects_ambiguous_bare_model_name() {
         }
     );
 }
+
+#[test]
+fn resolve_model_reference_accepts_concrete_id_behind_alias() {
+    let cfg = Config {
+        providers: vec![anthropic_provider()],
+        ..Default::default()
+    };
+    let mut resolved = cfg.resolve_models();
+    resolved[0].catalog.resolved = Some("claude-sonnet-4-5".to_string());
+
+    for reference in ["anthropic/claude-sonnet-4-5", "claude-sonnet-4-5"] {
+        let model = resolve_model_ref(&resolved, reference).unwrap();
+        assert_eq!(model.key, "anthropic/claude-sonnet-4");
+    }
+}
+
+#[test]
+fn unknown_model_error_suggests_the_closest_model() {
+    let cfg = Config {
+        providers: vec![openai_provider(), anthropic_provider()],
+        ..Default::default()
+    };
+    let mut resolved = cfg.resolve_models();
+    resolved[1].display_name = Some("Sonnet 4".to_string());
+
+    let err = resolve_model_ref(&resolved, "anthropic/sonnet-4").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "unknown model or provider: anthropic/sonnet-4. \
+         Did you mean anthropic/claude-sonnet-4 (Sonnet 4)?"
+    );
+    let err = resolve_model_ref(&resolved, "llama").unwrap_err();
+    assert_eq!(err.to_string(), "unknown model or provider: llama");
+}
