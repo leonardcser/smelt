@@ -36,8 +36,9 @@ pub trait GutterProvider: Send + Sync {
 }
 
 /// Line numbers, derived from each row's `SourceLine` metadata, with at least four
-/// digit columns per number. Unstamped buffers reserve no space. Diff buffers render
-/// old + new columns - the same provider works for both.
+/// digit columns per number. Unstamped buffers reserve no space, unless built with
+/// [`LineNumberGutter::every_line`], which numbers unstamped rows by position. Diff
+/// buffers render old + new columns - the same provider works for both.
 ///
 /// Layout:
 /// - plain (all rows linear or unset): `" N "` (one pad each side).
@@ -47,6 +48,7 @@ pub trait GutterProvider: Send + Sync {
 /// Widths are cached by `(BufId, changedtick)` so the full-buffer scan runs once per
 /// buffer mutation, not once per paint × row.
 pub struct LineNumberGutter {
+    every_line: bool,
     cache: Mutex<Option<WidthsCache>>,
 }
 
@@ -66,7 +68,26 @@ impl Default for LineNumberGutter {
 impl LineNumberGutter {
     pub const fn new() -> Self {
         Self {
+            every_line: false,
             cache: Mutex::new(None),
+        }
+    }
+
+    /// Number every row: stamped rows by their stamp, unstamped rows by their
+    /// 1-based position. For buffers whose rows are their own text lines.
+    pub const fn every_line() -> Self {
+        Self {
+            every_line: true,
+            cache: Mutex::new(None),
+        }
+    }
+
+    fn row_number(&self, buf: &Buffer, row: usize) -> Option<SourceLine> {
+        match buf.source_line_at(row) {
+            None if self.every_line => Some(SourceLine::Linear {
+                lineno: u32::try_from(row + 1).unwrap_or(u32::MAX),
+            }),
+            stamp => stamp,
         }
     }
 }
@@ -125,7 +146,7 @@ impl LineNumberGutter {
             Some(SourceLine::Synthetic) | None => Widths::default(),
         };
         for row in 0..buf.line_count() {
-            match buf.source_line_at(row) {
+            match self.row_number(buf, row) {
                 Some(SourceLine::Linear { lineno }) => {
                     w.new_digits = w.new_digits.max(digits_of(lineno));
                 }
@@ -169,7 +190,7 @@ impl GutterProvider for LineNumberGutter {
             return None;
         }
         let style = theme.get("Comment");
-        let text = match buf.source_line_at(row) {
+        let text = match self.row_number(buf, row) {
             // Rows without an explicit stamp render as blanks of the full width
             // so neighbouring stamped rows align cleanly.
             Some(SourceLine::Synthetic) | None => " ".repeat(total_width),
@@ -240,6 +261,18 @@ mod tests {
         let theme = Theme::new();
         assert_eq!(g.width(&buf), 0);
         assert!(g.cell(&buf, &theme, 0).is_none());
+    }
+
+    #[test]
+    fn every_line_gutter_numbers_unstamped_rows_by_position() {
+        let g = LineNumberGutter::every_line();
+        let mut buf = buf_with_lines(0, 3);
+        stamp_source_line(&mut buf, 1, SourceLine::Synthetic);
+        let theme = Theme::new();
+        assert_eq!(g.width(&buf), 6);
+        assert_eq!(g.cell(&buf, &theme, 0).unwrap().text, "    1 ");
+        assert_eq!(g.cell(&buf, &theme, 1).unwrap().text, "      ");
+        assert_eq!(g.cell(&buf, &theme, 2).unwrap().text, "    3 ");
     }
 
     #[test]

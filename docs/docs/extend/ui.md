@@ -274,7 +274,7 @@ win:focus()
 
 `:q` or `:wq` in Vim Normal mode closes the overlay. A modal overlay also closes
 on Esc in Normal mode and on Ctrl-C; pass `modal = false` to close it only with
-`:q`.
+`:q`. Pass `gutter = "line_numbers"` to the window to number its lines.
 
 ## Large read-only views
 
