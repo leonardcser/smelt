@@ -185,7 +185,7 @@ fun(text: string): nil
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Replace the prompt buffer with `text`. The cursor lands at the end and undo state is reset.
+Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.
 
 ## `smelt.prompt.steer`
 

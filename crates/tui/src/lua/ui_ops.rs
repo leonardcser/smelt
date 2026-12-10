@@ -776,7 +776,12 @@ fn declare_input_leaf(app: &mut TuiApp, leaf: WinId) {
         } => {
             if ctx.ui.has_win_event(ctx.win, WinEvent::Dismiss) {
                 let content = input_line(ctx.ui, ctx.win);
-                CallbackResult::Event(WinEvent::Dismiss, Payload::Text { content })
+                CallbackResult::Event(
+                    WinEvent::Dismiss,
+                    Payload::Text {
+                        content: content.into(),
+                    },
+                )
             } else {
                 CallbackResult::Pass
             }
@@ -825,13 +830,24 @@ fn fire_input_event(app: &mut TuiApp, leaf: WinId, event: WinEvent, content: Str
         |handle: crate::smelt_edit::LuaHandle, win: WinId, payload: &crate::smelt_edit::Payload| {
             lua.queue_invocation(handle, win, payload);
         };
-    app.ui
-        .fire_win_event(leaf, event, Payload::Text { content }, &mut lua_invoke);
+    app.ui.fire_win_event(
+        leaf,
+        event,
+        Payload::Text {
+            content: content.into(),
+        },
+        &mut lua_invoke,
+    );
 }
 
 fn edit_result(changed: Option<String>) -> CallbackResult {
     match changed {
-        Some(content) => CallbackResult::Event(WinEvent::TextChanged, Payload::Text { content }),
+        Some(content) => CallbackResult::Event(
+            WinEvent::TextChanged,
+            Payload::Text {
+                content: content.into(),
+            },
+        ),
         None => CallbackResult::Consumed,
     }
 }

@@ -2989,7 +2989,9 @@ impl TuiApp {
         self.ui.fire_win_event(
             win,
             event,
-            crate::smelt_edit::Payload::Text { content: text },
+            crate::smelt_edit::Payload::Text {
+                content: text.into(),
+            },
             &mut lua_invoke,
         );
         self.flush_lua_callbacks();

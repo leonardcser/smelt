@@ -82,7 +82,7 @@ prompt.set_cursor = nil
 ---@type fun(win: smelt.win.Win, enabled: boolean?): nil
 prompt.set_resize_handle = nil
 
---- Replace the prompt buffer with `text`. The cursor lands at the end and undo state is reset.
+--- Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(text: string): nil
 prompt.set_text = nil

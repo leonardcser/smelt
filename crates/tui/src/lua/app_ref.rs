@@ -182,11 +182,15 @@ impl ConversationLuaHost<'_> {
         self.app.lua.shared().queue_prompt_submit(text, stage)
     }
 
-    pub(crate) fn prompt_text(&self) -> String {
-        self.app
-            .prompt_buf()
-            .source()
-            .replace(smelt_buffer::attachment::ATTACHMENT_MARKER, "")
+    pub(crate) fn prompt_text(&self) -> std::borrow::Cow<'_, str> {
+        let buf = self.app.prompt_buf();
+        if buf.attachments.is_empty() {
+            return std::borrow::Cow::Borrowed(buf.source());
+        }
+        std::borrow::Cow::Owned(
+            buf.source()
+                .replace(smelt_buffer::attachment::ATTACHMENT_MARKER, ""),
+        )
     }
 
     pub(crate) fn prompt_cursor(&self) -> i64 {

@@ -110,8 +110,9 @@ pub enum Payload {
     Selection {
         index: usize,
     },
+    /// Text of a leaf. Shared, so firing it at many listeners copies none.
     Text {
-        content: String,
+        content: std::sync::Arc<str>,
     },
     /// Mouse event on a leaf. `x`/`y` are leaf-relative cell coordinates and
     /// may be negative for `PointerLeave` or a title press. `button` is `None`

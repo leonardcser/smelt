@@ -253,7 +253,7 @@ impl TuiApp {
             crate::app::PROMPT_WIN,
             crate::smelt_edit::WinEvent::TextChanged,
             crate::smelt_edit::Payload::Text {
-                content: current_text.to_string(),
+                content: std::sync::Arc::clone(&current_text),
             },
             &mut lua_invoke,
         );

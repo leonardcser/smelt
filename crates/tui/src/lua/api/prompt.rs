@@ -41,13 +41,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "text",
         "Return the prompt input buffer's current text. Internal attachment markers are stripped - plugins see only the user-visible characters.",
         &[],
-        |_, ()| {
-            Ok(crate::lua::try_with_conversation_host(|host| host.prompt_text()).unwrap_or_default())
+        |lua, ()| {
+            crate::lua::try_with_conversation_host(|host| lua.create_string(host.prompt_text().as_bytes()))
+                .unwrap_or_else(|| lua.create_string(""))
         },
     )?;
     m.live_only_fn(
         "set_text",
-        "Replace the prompt buffer with `text`. The cursor lands at the end and undo state is reset.",
+        "Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.",
         &["text"],
         |_, text: String| -> LuaResult<()> {
             crate::lua::with_conversation_host(|host| host.replace_prompt_text(text));

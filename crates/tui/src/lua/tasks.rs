@@ -59,7 +59,7 @@ impl LuaRuntime {
                 return None;
             }
         };
-        if let Err(e) = populate_payload_table(&payload_table, payload) {
+        if let Err(e) = populate_payload_table(&self.lua, &payload_table, payload) {
             self.record_error(format!("callback payload: {e}"));
             return None;
         }
@@ -94,8 +94,31 @@ impl LuaRuntime {
     }
 }
 
+/// Give `table` a `text` field that becomes a Lua string on first read, so a
+/// listener that never reads the text never copies it.
+fn set_lazy_text(
+    lua: &mlua::Lua,
+    table: &mlua::Table,
+    content: &std::sync::Arc<str>,
+) -> mlua::Result<()> {
+    let content = std::sync::Arc::clone(content);
+    let index = lua.create_function(move |lua, (table, key): (mlua::Table, mlua::Value)| {
+        if key.as_string().is_some_and(|key| key == "text") {
+            let text = lua.create_string(content.as_bytes())?;
+            table.raw_set("text", &text)?;
+            return Ok(mlua::Value::String(text));
+        }
+        Ok(mlua::Value::Nil)
+    })?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", index)?;
+    table.set_metatable(Some(meta))?;
+    Ok(())
+}
+
 /// Fill a Lua table with fields derived from `payload`.
 fn populate_payload_table(
+    lua: &mlua::Lua,
     table: &mlua::Table,
     payload: &crate::smelt_edit::Payload,
 ) -> mlua::Result<()> {
@@ -108,7 +131,7 @@ fn populate_payload_table(
         }
         crate::smelt_edit::Payload::Paste { content } => table.set("text", content.clone()),
         crate::smelt_edit::Payload::Selection { index } => table.set("index", *index + 1),
-        crate::smelt_edit::Payload::Text { content } => table.set("text", content.clone()),
+        crate::smelt_edit::Payload::Text { content } => set_lazy_text(lua, table, content),
         crate::smelt_edit::Payload::Mouse {
             x,
             y,
