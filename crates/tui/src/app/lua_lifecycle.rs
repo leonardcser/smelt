@@ -33,7 +33,7 @@ pub(crate) enum CwdOwner {
     /// reports the change.
     Tool {
         invocation: smelt_core::lua::ToolInvocationContext,
-        completion: Option<(String, smelt_core::lua::ToolOutcome)>,
+        completion: Option<(String, protocol::ToolOutcome)>,
     },
     /// A provider request that found the process cwd renamed: commits before
     /// the request continues.

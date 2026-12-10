@@ -44,9 +44,6 @@ pub(super) fn register(lua: &Lua, shared: &std::sync::Arc<crate::lua::LuaShared>
             Ok(())
         },
     )?;
-    m.private_fn("is_notebook_path", &["path"], |_, p: String| {
-        Ok(smelt_tools::notebook::is_notebook_path(&p))
-    })?;
 
     {
         let context = std::sync::Arc::clone(shared);

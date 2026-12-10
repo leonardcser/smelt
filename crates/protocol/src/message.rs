@@ -869,7 +869,7 @@ mod arc_string {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ToolOutcome {
     pub content: String,
     pub is_error: bool,

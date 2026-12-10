@@ -1,8 +1,8 @@
 use crate::mcp::{McpManager, McpToolDef};
 use futures_util::future::BoxFuture;
-use protocol::ToolOutcome;
+use protocol::{ToolExecutionMode, ToolOutcome};
 use serde_json::Value;
-use smelt_kernel::{Execution, ToolCall, Tools};
+use smelt_kernel::{ToolCall, Tools};
 use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::sync::Arc;
 
@@ -41,8 +41,8 @@ impl Tools for McpTools {
             .collect()
     }
 
-    fn execution(&self, name: &str) -> Option<Execution> {
-        self.def_for(name).map(|_| Execution::Concurrent)
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
+        self.def_for(name).map(|_| ToolExecutionMode::Concurrent)
     }
 
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {

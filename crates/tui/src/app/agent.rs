@@ -1677,10 +1677,10 @@ impl TuiApp {
         &mut self,
         invocation: smelt_core::lua::ToolInvocationContext,
         call_id: String,
-        outcome: smelt_core::lua::ToolOutcome,
+        outcome: protocol::ToolOutcome,
         cwd_change: Result<bool, String>,
     ) {
-        let smelt_core::lua::ToolOutcome {
+        let protocol::ToolOutcome {
             mut content,
             mut is_error,
             mut metadata,
@@ -1706,7 +1706,7 @@ impl TuiApp {
             &mut self.core,
             invocation,
             call_id,
-            smelt_core::lua::ToolOutcome {
+            protocol::ToolOutcome {
                 content,
                 is_error,
                 metadata,

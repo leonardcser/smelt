@@ -437,8 +437,8 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
             spec.set(
                 "execution_mode",
                 match tool.execution() {
-                    smelt_kernel::Execution::Concurrent => "concurrent",
-                    smelt_kernel::Execution::Sequential => "sequential",
+                    protocol::ToolExecutionMode::Concurrent => "concurrent",
+                    protocol::ToolExecutionMode::Sequential => "sequential",
                 },
             )?;
             spec.set("prepares", tool.prepares())?;

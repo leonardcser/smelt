@@ -113,21 +113,15 @@ impl EngineAskError {
     }
 }
 
-/// How a registered tool interacts with concurrent tool execution.
-///
-/// `Concurrent` (default): runs alongside other tools via the engine's
-/// `pending_tools` channel - good for pure data fetches with no UI.
-///
-/// `Sequential`: deferred until after every concurrent tool has
-/// finished, then dispatched one at a time. Used by tools that open a
-/// dialog and await a user reply - the user should see all other tool
-/// output before the prompt. `ask_user_question` is the canonical
-/// example.
+/// How an allowed tool call runs alongside the turn's other calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolExecutionMode {
+    /// Starts as soon as it is allowed, alongside the other calls.
     #[default]
     Concurrent,
+    /// Runs alone, after the concurrent calls, in the order it was allowed.
+    /// For tools that wait on a person, such as `ask_user_question`.
     Sequential,
 }
 

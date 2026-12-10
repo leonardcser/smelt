@@ -1,6 +1,7 @@
 //! The TUI as the frontend a conversation runs from.
 
-use smelt_core::lua::{ToolInvocationContext, ToolOutcome, ToolVisibility};
+use protocol::ToolOutcome;
+use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
 use smelt_core::session::OpenSession;
 use smelt_core::session_host::requests::{RequestDecision, RequestHooks, TurnRun};
 use smelt_core::session_host::SessionFrontend;

@@ -4,9 +4,9 @@ use crate::fs::FileStateCache;
 use crate::process::{JobSupervisor, ShellSpec};
 use futures_util::future::BoxFuture;
 use protocol::clock::{Clock, RealClock};
-use protocol::{Access, ToolOutcome};
+use protocol::{Access, ToolExecutionMode, ToolOutcome};
 use serde_json::Value;
-use smelt_kernel::{Execution, ToolCall, Tools};
+use smelt_kernel::{ToolCall, Tools};
 use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -127,8 +127,8 @@ pub trait Tool: Send + Sync {
     /// The paths a read call reads, or that any other call changes.
     fn paths(&self, args: &Args) -> Vec<String>;
 
-    fn execution(&self) -> Execution {
-        Execution::Concurrent
+    fn execution(&self) -> ToolExecutionMode {
+        ToolExecutionMode::Concurrent
     }
 
     /// Whether the tool has work to do before a call is allowed.
@@ -204,7 +204,7 @@ impl Tools for Toolset {
             .collect()
     }
 
-    fn execution(&self, name: &str) -> Option<Execution> {
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
         self.get(name).map(|tool| tool.execution())
     }
 

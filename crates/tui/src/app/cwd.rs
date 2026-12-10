@@ -387,7 +387,7 @@ impl TuiApp {
     pub(super) fn park_cwd_tool_completion(
         &mut self,
         call_id: String,
-        tool_completion: smelt_core::lua::ToolOutcome,
+        tool_completion: protocol::ToolOutcome,
     ) {
         let Some(CwdOwner::Tool { completion, .. }) = self
             .lua

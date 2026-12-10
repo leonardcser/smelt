@@ -424,10 +424,10 @@ impl smelt_kernel::Tools for BlockingTools {
         Vec::new()
     }
 
-    fn execution(&self, name: &str) -> Option<smelt_kernel::Execution> {
+    fn execution(&self, name: &str) -> Option<protocol::ToolExecutionMode> {
         self.releases
             .contains_key(name)
-            .then_some(smelt_kernel::Execution::Concurrent)
+            .then_some(protocol::ToolExecutionMode::Concurrent)
     }
 
     fn call<'a>(

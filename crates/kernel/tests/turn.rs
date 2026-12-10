@@ -5,10 +5,10 @@ use futures_util::FutureExt;
 use protocol::clock::RealClock;
 use protocol::{
     Content, EngineEvent, HistoryItem, ModelConfig, ModelHistoryCoordinates, ModelTarget,
-    ReasoningEffort, RequestRuntimeConfig, StartTurnInput, SteerId, ToolOutcome,
+    ReasoningEffort, RequestRuntimeConfig, StartTurnInput, SteerId, ToolExecutionMode, ToolOutcome,
 };
 use serde_json::{json, Value};
-use smelt_kernel::{AllowAll, Control, Execution, NoHooks, Services, ToolCall, Tools, Turn};
+use smelt_kernel::{AllowAll, Control, NoHooks, Services, ToolCall, Tools, Turn};
 use smelt_llm::{ChatTransport, FunctionSchema, ProviderClient, ToolDefinition};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -135,13 +135,13 @@ fn turn(prompt: &str) -> Turn {
 /// A `read_file` tool that answers with the path it was asked for. When
 /// gated, a call reports that it started and waits to be released.
 struct ReadFile {
-    execution: Execution,
+    execution: ToolExecutionMode,
     started: Notify,
     release: Notify,
 }
 
 impl ReadFile {
-    fn new(execution: Execution) -> Self {
+    fn new(execution: ToolExecutionMode) -> Self {
         Self {
             execution,
             started: Notify::new(),
@@ -159,13 +159,13 @@ impl Tools for ReadFile {
         })]
     }
 
-    fn execution(&self, name: &str) -> Option<Execution> {
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
         (name == "read_file").then_some(self.execution)
     }
 
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
         async move {
-            if matches!(self.execution, Execution::Sequential) {
+            if matches!(self.execution, ToolExecutionMode::Sequential) {
                 self.started.notify_one();
                 self.release.notified().await;
             }
@@ -211,7 +211,7 @@ async fn tool_call_result_reaches_the_model_and_the_history() {
         tool_reply("call-1", "read_file", json!({"path": "a.txt"})),
         text_reply("done"),
     ]);
-    let tools = ReadFile::new(Execution::Concurrent);
+    let tools = ReadFile::new(ToolExecutionMode::Concurrent);
     let recorder = Recorder::default();
     let events = |event| recorder.record(event);
     let services = Services {
@@ -259,7 +259,7 @@ async fn steer_during_a_sequential_tool_follows_its_result() {
         tool_reply("call-1", "read_file", json!({"path": "a.txt"})),
         text_reply("done"),
     ]);
-    let tools = ReadFile::new(Execution::Sequential);
+    let tools = ReadFile::new(ToolExecutionMode::Sequential);
     let recorder = Recorder::default();
     let events = |event| recorder.record(event);
     let services = Services {

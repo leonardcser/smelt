@@ -273,7 +273,7 @@ impl TestApp {
             &mut self.tui,
             invocation,
             call_id,
-            smelt_core::lua::ToolOutcome {
+            protocol::ToolOutcome {
                 content,
                 is_error,
                 metadata,

@@ -141,8 +141,8 @@ impl smelt_kernel::Tools for CountingTools {
         })]
     }
 
-    fn execution(&self, name: &str) -> Option<smelt_kernel::Execution> {
-        (name == TOOL_NAME).then_some(smelt_kernel::Execution::Concurrent)
+    fn execution(&self, name: &str) -> Option<protocol::ToolExecutionMode> {
+        (name == TOOL_NAME).then_some(protocol::ToolExecutionMode::Concurrent)
     }
 
     fn call<'a>(

@@ -33,8 +33,8 @@ pub use prompt::{
 };
 pub use request_log::serialized_json_len;
 pub use services::{
-    AllowAll, Events, Execution, Hooks, NoHooks, NoTools, Policy, PreparedRequestMessages,
-    RequestDecision, Services, ToolCall, Tools, Verdict,
+    AllowAll, Events, Hooks, NoHooks, NoTools, Policy, PreparedRequestMessages, RequestDecision,
+    Services, ToolCall, Tools, Verdict,
 };
 pub use stream::{normalize_reasoning_summary, ReasoningSummaryPhase};
 pub use turn::{run, Outcome, Turn};

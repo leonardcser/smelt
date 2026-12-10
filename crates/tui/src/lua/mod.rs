@@ -1760,7 +1760,7 @@ mod tests {
                 std::time::Instant::now(),
             )
         });
-        if let smelt_core::lua::ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+        if let smelt_core::lua::ToolExecResult::Immediate(protocol::ToolOutcome {
             content,
             is_error,
             ..
@@ -1779,7 +1779,7 @@ mod tests {
             completion = outputs.into_iter().find_map(|output| match output {
                 smelt_core::lua::TaskDriveOutput::ToolComplete {
                     outcome:
-                        smelt_core::lua::ToolOutcome {
+                        protocol::ToolOutcome {
                             content, is_error, ..
                         },
                     ..
@@ -3351,7 +3351,7 @@ mod tests {
             test_env(),
             std::time::Instant::now(),
         ) {
-            ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+            ToolExecResult::Immediate(protocol::ToolOutcome {
                 content,
                 is_error,
                 metadata,
@@ -3400,7 +3400,7 @@ mod tests {
             std::time::Instant::now(),
         ) {
             ToolExecResult::Pending => {}
-            ToolExecResult::Immediate(smelt_core::lua::ToolOutcome { .. }) => {
+            ToolExecResult::Immediate(protocol::ToolOutcome { .. }) => {
                 panic!("expected pending after yield")
             }
         }
@@ -3415,7 +3415,7 @@ mod tests {
                 invocation,
                 call_id,
                 outcome:
-                    smelt_core::lua::ToolOutcome {
+                    protocol::ToolOutcome {
                         content,
                         is_error,
                         metadata,
@@ -3477,7 +3477,7 @@ mod tests {
                         invocation,
                         call_id,
                         outcome:
-                            smelt_core::lua::ToolOutcome {
+                            protocol::ToolOutcome {
                                 content, is_error, ..
                             },
                         ..

@@ -12,8 +12,8 @@ use protocol::{
     ToolOutcome, ToolVisibility, TurnHistory, UiCommand,
 };
 use smelt_kernel::{
-    Control, Execution, Hooks, Policy, PreparedRequestMessages, RequestDecision, Services,
-    ToolCall, Tools, Turn, Verdict,
+    Control, Hooks, Policy, PreparedRequestMessages, RequestDecision, Services, ToolCall, Tools,
+    Turn, Verdict,
 };
 use smelt_llm::{CancellationToken, FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
@@ -360,12 +360,9 @@ impl Tools for Frontend<'_> {
         )
     }
 
-    fn execution(&self, name: &str) -> Option<Execution> {
-        match self.host_execution(name) {
-            Some(ToolExecutionMode::Sequential) => Some(Execution::Sequential),
-            Some(_) => Some(Execution::Concurrent),
-            None => self.core_tools.execution(name),
-        }
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
+        self.host_execution(name)
+            .or_else(|| self.core_tools.execution(name))
     }
 
     fn call<'c>(&'c self, call: &'c ToolCall) -> BoxFuture<'c, ToolOutcome> {

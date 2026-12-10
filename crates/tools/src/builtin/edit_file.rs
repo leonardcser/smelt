@@ -2,9 +2,9 @@ use crate::fs::{checked_edit_file, checked_plan_edit_file};
 use crate::tool::{blocking, bool_arg, str_arg};
 use crate::{Args, Context, Tool};
 use futures_util::future::BoxFuture;
+use protocol::ToolExecutionMode;
 use protocol::{Access, ToolDisplayContent, ToolOutcome};
 use serde_json::{json, Value};
-use smelt_kernel::Execution;
 
 /// Replaces exact text in a file the model has read and that has not
 /// changed since.
@@ -78,8 +78,8 @@ impl Tool for EditFile {
         vec![str_arg(args, "file_path").to_string()]
     }
 
-    fn execution(&self) -> Execution {
-        Execution::Sequential
+    fn execution(&self) -> ToolExecutionMode {
+        ToolExecutionMode::Sequential
     }
 
     fn prepares(&self) -> bool {

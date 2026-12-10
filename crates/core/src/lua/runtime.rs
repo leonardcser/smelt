@@ -10,8 +10,9 @@ use mlua::prelude::*;
 
 use crate::lua::{
     value, LuaShared, TaskCompletion, TaskDriveOutput, TaskEvent, ToolCallIds, ToolEnv,
-    ToolExecResult, ToolOutcome, TranscriptGroupSpec,
+    ToolExecResult, TranscriptGroupSpec,
 };
+use protocol::ToolOutcome;
 use smelt_transcript::content::block_layout::{
     BlockLayout, ContentRenderSpec, ContentSpec, LuaLeaf, TextSpec,
 };

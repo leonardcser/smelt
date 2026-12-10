@@ -54,35 +54,15 @@ pub struct ToolCallIds<'a> {
 /// Outcome of invoking a plugin tool handler.
 pub enum ToolExecResult {
     /// Handler returned synchronously; forward content to the engine immediately.
-    Immediate(ToolOutcome),
+    Immediate(protocol::ToolOutcome),
     /// Handler yielded; result arrives later via `drive_tasks() -> TaskDriveOutput::ToolComplete`.
     Pending,
-}
-
-/// What a Lua tool returned.
-#[derive(Debug, Clone, Default)]
-pub struct ToolOutcome {
-    pub content: String,
-    pub is_error: bool,
-    pub metadata: Option<serde_json::Value>,
-    pub display_content: Vec<protocol::ToolDisplayContent>,
-    pub attachments: Vec<protocol::ToolAttachment>,
-}
-
-impl ToolOutcome {
-    pub fn error(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: true,
-            ..Self::default()
-        }
-    }
 }
 
 pub(crate) fn tool_result_from_lua_table(
     lua: &mlua::Lua,
     result: &mlua::Table,
-) -> mlua::Result<ToolOutcome> {
+) -> mlua::Result<protocol::ToolOutcome> {
     let content = result.get("content").unwrap_or_default();
     let is_error = result.get("is_error").unwrap_or(false);
     let mut display_content = tool_display_content_from_lua(result)?;
@@ -92,7 +72,7 @@ pub(crate) fn tool_result_from_lua_table(
     let metadata = tool_metadata_from_lua(lua, &metadata_value, &mut display_content)?;
     protocol::validate_tool_display_content(&display_content).map_err(mlua::Error::external)?;
     let attachments = tool_attachments_from_lua(result)?;
-    Ok(ToolOutcome {
+    Ok(protocol::ToolOutcome {
         content,
         is_error,
         metadata,

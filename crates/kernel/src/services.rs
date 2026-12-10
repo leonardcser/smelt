@@ -5,7 +5,7 @@ use futures_util::future::BoxFuture;
 use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
 use protocol::{
     EngineEvent, HistoryItem, InvocationId, Message, ModelHistoryCoordinates, StyledLines,
-    ToolOutcome,
+    ToolExecutionMode, ToolOutcome,
 };
 use serde_json::Value;
 use smelt_llm::{ProviderClient, ToolDefinition};
@@ -26,16 +26,6 @@ pub struct Services<'a> {
     pub events: Events<'a>,
 }
 
-/// How an allowed call runs alongside the turn's other calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Execution {
-    /// Starts as soon as it is allowed, alongside the other calls.
-    Concurrent,
-    /// Runs alone, after the concurrent calls, in the order it was allowed.
-    /// For tools that wait on a person.
-    Sequential,
-}
-
 /// One call the model made.
 #[derive(Clone, Debug)]
 pub struct ToolCall {
@@ -54,7 +44,7 @@ pub trait Tools: Send + Sync {
     fn definitions(&self) -> Vec<ToolDefinition>;
 
     /// How tool `name` runs, or `None` when there is no such tool.
-    fn execution(&self, name: &str) -> Option<Execution>;
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode>;
 
     /// Runs an allowed call.
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome>;
@@ -74,7 +64,7 @@ impl Tools for NoTools {
         Vec::new()
     }
 
-    fn execution(&self, _name: &str) -> Option<Execution> {
+    fn execution(&self, _name: &str) -> Option<ToolExecutionMode> {
         None
     }
 

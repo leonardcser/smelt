@@ -688,7 +688,7 @@ fn execute_tool_does_not_hold_task_mutex_while_stepping_handler() {
         );
         match result {
             ToolExecResult::Pending => tx.send(Msg::ReturnedPending).unwrap(),
-            ToolExecResult::Immediate(smelt_core::lua::ToolOutcome { .. }) => {
+            ToolExecResult::Immediate(protocol::ToolOutcome { .. }) => {
                 tx.send(Msg::ReturnedImmediate).unwrap();
                 return;
             }
@@ -702,7 +702,7 @@ fn execute_tool_does_not_hold_task_mutex_while_stepping_handler() {
                     invocation,
                     call_id,
                     outcome:
-                        smelt_core::lua::ToolOutcome {
+                        protocol::ToolOutcome {
                             content, is_error, ..
                         },
                     ..
@@ -799,7 +799,7 @@ fn parallel_tool_execute_steps_the_new_task_not_an_older_ready_task() {
                 invocation,
                 call_id,
                 outcome:
-                    smelt_core::lua::ToolOutcome {
+                    protocol::ToolOutcome {
                         content, is_error, ..
                     },
                 ..
@@ -852,7 +852,7 @@ fn tool_execute_preserves_result_metadata() {
     );
 
     match result {
-        ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+        ToolExecResult::Immediate(protocol::ToolOutcome {
             content,
             is_error,
             metadata,
@@ -916,7 +916,7 @@ fn lsp_plugin_formats_semantic_results_as_text() {
     );
 
     let (content, is_error, metadata) = match result {
-        ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+        ToolExecResult::Immediate(protocol::ToolOutcome {
             content,
             is_error,
             metadata,
@@ -931,7 +931,7 @@ fn lsp_plugin_formats_semantic_results_as_text() {
                         invocation,
                         call_id,
                         outcome:
-                            smelt_core::lua::ToolOutcome {
+                            protocol::ToolOutcome {
                                 content,
                                 is_error,
                                 metadata,
@@ -997,7 +997,7 @@ fn lsp_plugin_formats_null_outline_result_as_empty_outline() {
     );
 
     let (content, is_error) = match result {
-        ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+        ToolExecResult::Immediate(protocol::ToolOutcome {
             content, is_error, ..
         }) => (content, is_error),
         ToolExecResult::Pending => {
@@ -1009,7 +1009,7 @@ fn lsp_plugin_formats_null_outline_result_as_empty_outline() {
                         invocation,
                         call_id,
                         outcome:
-                            smelt_core::lua::ToolOutcome {
+                            protocol::ToolOutcome {
                                 content, is_error, ..
                             },
                         ..
@@ -1169,7 +1169,7 @@ fn lsp_plugin_formats_reference_summaries_as_text() {
     );
 
     let (content, is_error, metadata) = match result {
-        ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+        ToolExecResult::Immediate(protocol::ToolOutcome {
             content,
             is_error,
             metadata,
@@ -1184,7 +1184,7 @@ fn lsp_plugin_formats_reference_summaries_as_text() {
                         invocation,
                         call_id,
                         outcome:
-                            smelt_core::lua::ToolOutcome {
+                            protocol::ToolOutcome {
                                 content,
                                 is_error,
                                 metadata,
@@ -1263,7 +1263,7 @@ fn lsp_plugin_truncates_large_structured_results() {
     );
 
     let (content, is_error, metadata) = match result {
-        ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+        ToolExecResult::Immediate(protocol::ToolOutcome {
             content,
             is_error,
             metadata,
@@ -1278,7 +1278,7 @@ fn lsp_plugin_truncates_large_structured_results() {
                         invocation,
                         call_id,
                         outcome:
-                            smelt_core::lua::ToolOutcome {
+                            protocol::ToolOutcome {
                                 content,
                                 is_error,
                                 metadata,
@@ -1403,7 +1403,7 @@ fn tool_preparation_yields_and_retains_independent_invocation_snapshots() {
             now,
         );
         assert!(
-            matches!(result, ToolExecResult::Immediate(smelt_core::lua::ToolOutcome { content, is_error: false, .. }) if content == expected)
+            matches!(result, ToolExecResult::Immediate(protocol::ToolOutcome { content, is_error: false, .. }) if content == expected)
         );
         assert!(rt
             .tool_preview_output("prepared_tool", &HashMap::new(), Some(invocation))
@@ -1621,7 +1621,7 @@ fn tool_timeout_completes_a_parked_tool_with_error() {
     let outs = rt.drive_tasks(now + Duration::from_millis(6));
     assert!(outs.iter().any(|out| matches!(
         out,
-        TaskDriveOutput::ToolComplete { invocation, call_id, outcome: smelt_core::lua::ToolOutcome { content, is_error: true, .. }, .. } if invocation.request_id == 9
+        TaskDriveOutput::ToolComplete { invocation, call_id, outcome: protocol::ToolOutcome { content, is_error: true, .. }, .. } if invocation.request_id == 9
             && call_id == "call-timeout"
             && content.contains("timed out")
     )));
@@ -1670,7 +1670,7 @@ fn tool_watchdog_uses_explicit_timeout_arg_metadata() {
     let outs = rt.drive_tasks(now + Duration::from_millis(1005));
     assert!(outs.iter().any(|out| matches!(
         out,
-        TaskDriveOutput::ToolComplete { invocation, call_id, outcome: smelt_core::lua::ToolOutcome { content, is_error: true, .. }, .. } if invocation.request_id == 10
+        TaskDriveOutput::ToolComplete { invocation, call_id, outcome: protocol::ToolOutcome { content, is_error: true, .. }, .. } if invocation.request_id == 10
             && call_id == "call-deadline"
             && content.contains("timed out after 1.0s")
     )));

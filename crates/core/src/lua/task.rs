@@ -1,8 +1,8 @@
 //! Cooperative Lua task runtime. A task wraps `mlua::Thread`; it runs until it yields
 //! a discriminated `{ __yield = "...", ... }` table and parks on a typed `TaskWait`.
 
-use crate::lua::ToolOutcome;
 use mlua::prelude::*;
+use protocol::ToolOutcome;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};

@@ -4,11 +4,13 @@
 
 use super::{withdraw_steers, Runner};
 use crate::control::Control;
-use crate::services::{Execution, ToolCall, Verdict};
+use crate::services::{ToolCall, Verdict};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
-use protocol::{EngineEvent, InvocationId, StyledLines, ToolInvocation, ToolOutcome};
+use protocol::{
+    EngineEvent, InvocationId, StyledLines, ToolExecutionMode, ToolInvocation, ToolOutcome,
+};
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -24,7 +26,7 @@ pub(super) struct ToolRound {
 struct PlannedCall {
     call: ToolCall,
     start: Instant,
-    execution: Option<Execution>,
+    execution: Option<ToolExecutionMode>,
 }
 
 enum Step {
@@ -120,7 +122,7 @@ impl Runner<'_> {
                             if let Some(message) = message {
                                 approval_messages.push((index, message));
                             }
-                            if planned.execution == Some(Execution::Sequential) {
+                            if planned.execution == Some(ToolExecutionMode::Sequential) {
                                 sequential.push(index);
                             } else {
                                 events(started(&planned.call));
@@ -380,7 +382,7 @@ mod tests {
                 called_at_ms,
             },
             start: Instant::now(),
-            execution: Some(Execution::Concurrent),
+            execution: Some(ToolExecutionMode::Concurrent),
         }
     }
 
