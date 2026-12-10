@@ -4,7 +4,7 @@
 use smelt_style::image::RasterImage;
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[derive(Default)]
@@ -433,15 +433,35 @@ pub fn placeholder_row(row: usize, cols: u16) -> String {
     text
 }
 
-/// Wrap an escape sequence for tmux to forward it to the outer terminal.
-/// tmux requires every ESC inside its DCS passthrough payload to be doubled.
-pub fn control_sequence(sequence: &[u8]) -> Vec<u8> {
-    if std::env::var_os("TMUX").is_none() {
-        return sequence.to_vec();
-    }
-    tmux_passthrough(sequence)
+/// How many tmux servers stand between smelt and the terminal, as with tmux
+/// attached from a pane of another tmux. Unset means one inside tmux, else none.
+static TMUX_LAYERS: AtomicU8 = AtomicU8::new(u8::MAX);
+
+/// Records how many tmux servers graphics pass through to reach the terminal,
+/// and returns whether that changed. Images sent before a change never arrived.
+pub fn set_tmux_layers(layers: u8) -> bool {
+    let changed = tmux_layers() != layers;
+    TMUX_LAYERS.store(layers, Ordering::Relaxed);
+    changed
 }
 
+fn tmux_layers() -> u8 {
+    match TMUX_LAYERS.load(Ordering::Relaxed) {
+        u8::MAX => u8::from(std::env::var_os("TMUX").is_some()),
+        layers => layers,
+    }
+}
+
+/// Wrap an escape sequence so each tmux on the way forwards it to the terminal.
+pub fn control_sequence(sequence: &[u8]) -> Vec<u8> {
+    wrap_for_tmux(sequence, tmux_layers())
+}
+
+fn wrap_for_tmux(sequence: &[u8], layers: u8) -> Vec<u8> {
+    (0..layers).fold(sequence.to_vec(), |sequence, _| tmux_passthrough(&sequence))
+}
+
+/// tmux requires every ESC inside its DCS passthrough payload to be doubled.
 fn tmux_passthrough(sequence: &[u8]) -> Vec<u8> {
     let mut wrapped = Vec::with_capacity(sequence.len() + 16);
     wrapped.extend_from_slice(b"\x1bPtmux;");
@@ -640,5 +660,14 @@ mod tests {
             tmux_passthrough(b"\x1b_Gi=31,a=q;AAAA\x1b\\"),
             b"\x1bPtmux;\x1b\x1b_Gi=31,a=q;AAAA\x1b\x1b\\\x1b\\"
         );
+    }
+
+    #[test]
+    fn graphics_through_nested_tmux_are_wrapped_once_per_tmux() {
+        assert_eq!(
+            wrap_for_tmux(b"\x1b_Ga=q\x1b\\", 2),
+            b"\x1bPtmux;\x1b\x1bPtmux;\x1b\x1b\x1b\x1b_Ga=q\x1b\x1b\x1b\x1b\\\x1b\x1b\\\x1b\\"
+        );
+        assert_eq!(wrap_for_tmux(b"\x1b_Ga=q\x1b\\", 0), b"\x1b_Ga=q\x1b\\");
     }
 }

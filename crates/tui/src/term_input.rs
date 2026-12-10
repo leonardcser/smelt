@@ -98,9 +98,9 @@ fn handle_reader_command(
 /// so the event loop can wait on input and replies at the same time.
 pub(crate) struct TerminalReplies {
     #[cfg(unix)]
-    probe_tx: tokio::sync::mpsc::UnboundedSender<bool>,
+    probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
     #[cfg(unix)]
-    probe_rx: tokio::sync::mpsc::UnboundedReceiver<bool>,
+    probe_rx: tokio::sync::mpsc::UnboundedReceiver<Option<u8>>,
     #[cfg(unix)]
     geometry_rx: tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>,
 }
@@ -108,8 +108,9 @@ pub(crate) struct TerminalReplies {
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TerminalReply {
-    /// Whether the terminal implements the kitty graphics protocol.
-    KittyGraphics(bool),
+    /// When the terminal implements the kitty graphics protocol, how many
+    /// tmux servers graphics pass through to reach it.
+    KittyGraphics(Option<u8>),
     /// Cell width and height in pixels.
     CellPixels((u32, u32)),
 }
@@ -212,8 +213,8 @@ impl TerminalReplies {
         #[cfg(unix)]
         {
             tokio::select! {
-                Some(supported) = self.probe_rx.recv(), if kitty_probe_pending => {
-                    TerminalReply::KittyGraphics(supported)
+                Some(layers) = self.probe_rx.recv(), if kitty_probe_pending => {
+                    TerminalReply::KittyGraphics(layers)
                 }
                 Some(pixels) = self.geometry_rx.recv() => TerminalReply::CellPixels(pixels),
                 else => std::future::pending().await,
@@ -319,39 +320,72 @@ fn kitty_probe_query() -> Vec<u8> {
 const TMUX_CLIENT_FORMAT: &str = "#{client_termname}\t#{client_termtype}\t#{allow-passthrough}";
 
 /// Inside tmux, asks tmux whether the attached client's terminal implements
-/// the kitty graphics protocol and passthrough lets graphics reach it.
+/// the kitty graphics protocol and passthrough lets graphics reach it, and
+/// how many tmux servers graphics pass through. A client that is itself a
+/// pane of another tmux, as when tmux is reached over SSH from a tmux pane,
+/// shows the terminal past that tmux only through the session's
+/// `TERM_PROGRAM`, which whoever attaches it can set.
 #[cfg(unix)]
-pub(crate) async fn tmux_client_supports_kitty() -> bool {
+pub(crate) async fn tmux_client_supports_kitty() -> Option<u8> {
+    let client = tmux_output(&["display-message", "-p", TMUX_CLIENT_FORMAT]).await?;
+    let outer = if tmux_client_is_tmux(&client) {
+        tmux_output(&["show-environment", "TERM_PROGRAM"]).await
+    } else {
+        None
+    };
+    tmux_kitty_layers(&client, outer.as_deref())
+}
+
+#[cfg(unix)]
+async fn tmux_output(args: &[&str]) -> Option<String> {
     let output = tokio::process::Command::new("tmux")
-        .args(["display-message", "-p", TMUX_CLIENT_FORMAT])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .output()
-        .await;
-    match output {
-        Ok(output) if output.status.success() => {
-            tmux_client_info_supports_kitty(&String::from_utf8_lossy(&output.stdout))
-        }
-        _ => false,
-    }
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Matches terminals that implement kitty graphics with Unicode placeholders,
-/// which is how images survive tmux redraws.
 #[cfg(unix)]
-fn tmux_client_info_supports_kitty(info: &str) -> bool {
-    let mut fields = info.trim_end_matches(['\r', '\n']).split('\t');
-    let termname = fields.next().unwrap_or_default();
-    let termtype = fields.next().unwrap_or_default();
-    let passthrough = fields.next().unwrap_or_default();
+fn tmux_client_fields(client: &str) -> (&str, &str, &str) {
+    let mut fields = client.trim_end_matches(['\r', '\n']).split('\t');
+    let mut next = || fields.next().unwrap_or_default();
+    (next(), next(), next())
+}
+
+#[cfg(unix)]
+fn tmux_client_is_tmux(client: &str) -> bool {
+    let (_, termtype, _) = tmux_client_fields(client);
+    termtype.starts_with("tmux ")
+}
+
+/// `client` answers [`TMUX_CLIENT_FORMAT`], and `outer` is the session's
+/// `TERM_PROGRAM` as `show-environment` prints it. Matches terminals that
+/// implement kitty graphics with Unicode placeholders, which is how images
+/// survive tmux redraws.
+#[cfg(unix)]
+fn tmux_kitty_layers(client: &str, outer: Option<&str>) -> Option<u8> {
+    let (termname, termtype, passthrough) = tmux_client_fields(client);
     if !matches!(passthrough, "on" | "all") {
-        return false;
+        return None;
     }
-    [termname, termtype].iter().any(|field| {
-        let field = field.to_ascii_lowercase();
-        field.contains("kitty") || field.contains("ghostty")
-    })
+    if [termname, termtype].into_iter().any(names_kitty_terminal) {
+        return Some(1);
+    }
+    let outer = outer?.trim_end().strip_prefix("TERM_PROGRAM=")?;
+    (tmux_client_is_tmux(client) && names_kitty_terminal(outer)).then_some(2)
+}
+
+#[cfg(unix)]
+fn names_kitty_terminal(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("kitty") || name.contains("ghostty")
 }
 
 #[cfg(unix)]
@@ -414,7 +448,7 @@ mod platform {
     pub(super) fn spawn_reader(
         pending: Vec<u8>,
         tx: tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: tokio::sync::mpsc::UnboundedSender<bool>,
+        probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
         geometry_tx: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
     ) -> io::Result<Shutdown> {
         spawn_reader_from_fd(open_input_fd()?, pending, tx, probe_tx, geometry_tx)
@@ -424,7 +458,7 @@ mod platform {
         fd: RawFd,
         pending: Vec<u8>,
         tx: tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: tokio::sync::mpsc::UnboundedSender<bool>,
+        probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
         geometry_tx: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
     ) -> io::Result<Shutdown> {
         let (shutdown_read_fd, shutdown_write_fd) = match open_shutdown_pipe() {
@@ -527,7 +561,7 @@ mod platform {
         pending: Vec<u8>,
         commands: std::sync::mpsc::Receiver<ReaderCommand>,
         tx: tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: tokio::sync::mpsc::UnboundedSender<bool>,
+        probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
         geometry_tx: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
     ) {
         let mut parser = Parser::new();
@@ -639,12 +673,12 @@ mod platform {
         parser: &mut Parser,
         bytes: &[u8],
         tx: &tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: &tokio::sync::mpsc::UnboundedSender<bool>,
+        probe_tx: &tokio::sync::mpsc::UnboundedSender<Option<u8>>,
         geometry_tx: &tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
     ) -> bool {
         let events = parser.advance(bytes);
         if let Some(supported) = parser.probe_response.take() {
-            let _ = probe_tx.send(supported);
+            let _ = probe_tx.send(supported.then_some(0));
         }
         if let Some(geometry) = parser.cell_geometry.take() {
             let _ = geometry_tx.send(geometry);
@@ -1634,17 +1668,42 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn tmux_client_info_detects_kitty_capable_terminals_with_passthrough() {
-        assert!(tmux_client_info_supports_kitty("xterm-ghostty\t\tall\n"));
-        assert!(tmux_client_info_supports_kitty("xterm-kitty\t\ton\n"));
-        assert!(tmux_client_info_supports_kitty(
-            "xterm-256color\tghostty 1.4.0\tall\n"
-        ));
-        assert!(!tmux_client_info_supports_kitty("xterm-ghostty\t\toff\n"));
-        assert!(!tmux_client_info_supports_kitty("xterm-256color\t\tall\n"));
-        assert!(!tmux_client_info_supports_kitty(
-            "xterm-256color\tWezTerm 20240203\tall\n"
-        ));
-        assert!(!tmux_client_info_supports_kitty(""));
+        assert_eq!(tmux_kitty_layers("xterm-ghostty\t\tall\n", None), Some(1));
+        assert_eq!(tmux_kitty_layers("xterm-kitty\t\ton\n", None), Some(1));
+        assert_eq!(
+            tmux_kitty_layers("xterm-256color\tghostty 1.4.0\tall\n", None),
+            Some(1)
+        );
+        assert_eq!(tmux_kitty_layers("xterm-ghostty\t\toff\n", None), None);
+        assert_eq!(tmux_kitty_layers("xterm-256color\t\tall\n", None), None);
+        assert_eq!(
+            tmux_kitty_layers("xterm-256color\tWezTerm 20240203\tall\n", None),
+            None
+        );
+        assert_eq!(tmux_kitty_layers("", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tmux_client_reaches_kitty_graphics_through_its_own_tmux() {
+        let nested = "tmux-256color\ttmux next-3.9\tall\n";
+        assert_eq!(
+            tmux_kitty_layers(nested, Some("TERM_PROGRAM=ghostty\n")),
+            Some(2)
+        );
+        assert_eq!(
+            tmux_kitty_layers(nested, Some("TERM_PROGRAM=WezTerm\n")),
+            None
+        );
+        assert_eq!(tmux_kitty_layers(nested, Some("-TERM_PROGRAM\n")), None);
+        assert_eq!(tmux_kitty_layers(nested, None), None);
+        assert_eq!(
+            tmux_kitty_layers(
+                "xterm-256color\tWezTerm 20240203\tall\n",
+                Some("TERM_PROGRAM=ghostty\n")
+            ),
+            None
+        );
     }
 
     #[cfg(unix)]
@@ -1655,7 +1714,7 @@ mod tests {
         writer.write_all(b"z\x1b_Gi=16777214;OK\x1b\\").unwrap();
         assert_eq!(
             reply_within(&mut replies, true, Duration::from_secs(1)),
-            Some(TerminalReply::KittyGraphics(true))
+            Some(TerminalReply::KittyGraphics(Some(0)))
         );
         assert_eq!(keys_text(&[recv_with_timeout(&mut input).unwrap()]), "z");
         assert!(input.try_recv().is_err());
@@ -1669,7 +1728,7 @@ mod tests {
         writer.write_all(b"\x1b[?62;4c").unwrap();
         assert_eq!(
             reply_within(&mut replies, true, Duration::from_secs(1)),
-            Some(TerminalReply::KittyGraphics(false))
+            Some(TerminalReply::KittyGraphics(None))
         );
     }
 
@@ -1683,7 +1742,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             reply_within(&mut replies, true, Duration::from_secs(1)),
-            Some(TerminalReply::KittyGraphics(true))
+            Some(TerminalReply::KittyGraphics(Some(0)))
         );
     }
 

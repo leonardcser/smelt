@@ -4304,7 +4304,11 @@ impl TuiApp {
                     {
                         use crate::term_input::TerminalReply;
                         match reply {
-                            TerminalReply::KittyGraphics(supported) => {
+                            TerminalReply::KittyGraphics(layers) => {
+                                let supported = layers.is_some();
+                                if layers.is_some_and(smelt_term::kitty::set_tmux_layers) {
+                                    self.ui.force_redraw();
+                                }
                                 smelt_view::display_layout::set_kitty_detected(supported);
                                 kitty_probe.answered(supported, |bytes| {
                                     matches!(self.platform.write_terminal_control(bytes), Ok(true))

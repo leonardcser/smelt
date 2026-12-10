@@ -81,6 +81,10 @@ smelt uses Kitty graphics only when it detects support.
 - **SSH:** the remote `TERM` is often `xterm-256color`. With Ghostty, set
   `shell-integration-features = ssh-terminfo`, or force graphics with
   `smelt.settings.kitty_graphics = "on"`.
+- **tmux inside tmux:** when tmux runs in a pane of another tmux, such as over
+  SSH, both need `allow-passthrough`. The inner tmux cannot see the terminal,
+  so set the inner session's `TERM_PROGRAM` to it when you attach:
+  `tmux set-environment TERM_PROGRAM ghostty \; attach`.
 
 Set `kitty_graphics = "off"` if graphics draw incorrectly.
 
