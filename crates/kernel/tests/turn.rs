@@ -4,12 +4,12 @@ use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 use protocol::clock::RealClock;
 use protocol::{
-    AgentMode, Content, EngineEvent, HistoryItem, ModelConfig, ModelHistoryCoordinates,
-    ModelTarget, ReasoningEffort, RequestRuntimeConfig, StartTurnInput, SteerId, ToolOutcome,
+    Content, EngineEvent, HistoryItem, ModelConfig, ModelHistoryCoordinates, ModelTarget,
+    ReasoningEffort, RequestRuntimeConfig, StartTurnInput, SteerId, ToolOutcome,
 };
 use serde_json::{json, Value};
 use smelt_kernel::{AllowAll, Control, Execution, NoHooks, Services, ToolCall, Tools, Turn};
-use smelt_llm::{ChatTransport, FunctionSchema, Provider, ToolDefinition};
+use smelt_llm::{ChatTransport, FunctionSchema, ProviderClient, ToolDefinition};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -112,15 +112,9 @@ fn model() -> ModelTarget {
     }
 }
 
-fn provider(script: &Arc<Script>) -> Provider {
-    let target = model();
-    Provider::new(
-        target.api_base,
-        target.api_key,
-        &target.provider_type,
-        smelt_llm::http_client(),
-    )
-    .with_transport(Some(Arc::new(Transport(Arc::clone(script)))))
+fn client(script: &Arc<Script>) -> ProviderClient {
+    ProviderClient::new(smelt_llm::http_client())
+        .with_transport(Some(Arc::new(Transport(Arc::clone(script)))))
 }
 
 fn turn(prompt: &str) -> Turn {
@@ -131,7 +125,6 @@ fn turn(prompt: &str) -> Turn {
         coordinates: ModelHistoryCoordinates::canonical(),
         input: StartTurnInput::user(Content::text(prompt)),
         system_prompt: "You are a test.".into(),
-        mode: AgentMode::read(),
         reasoning_effort: ReasoningEffort::default(),
         fast_mode: false,
         request_config: RequestRuntimeConfig::default(),
@@ -158,7 +151,7 @@ impl ReadFile {
 }
 
 impl Tools for ReadFile {
-    fn definitions(&self, _mode: &AgentMode) -> Vec<ToolDefinition> {
+    fn definitions(&self) -> Vec<ToolDefinition> {
         vec![ToolDefinition::new(FunctionSchema {
             name: "read_file".into(),
             description: "Read a file.".into(),
@@ -222,7 +215,7 @@ async fn tool_call_result_reaches_the_model_and_the_history() {
     let recorder = Recorder::default();
     let events = |event| recorder.record(event);
     let services = Services {
-        provider: provider(&script),
+        client: client(&script),
         clock: &RealClock,
         tools: &tools,
         policy: &AllowAll,
@@ -270,7 +263,7 @@ async fn steer_during_a_sequential_tool_follows_its_result() {
     let recorder = Recorder::default();
     let events = |event| recorder.record(event);
     let services = Services {
-        provider: provider(&script),
+        client: client(&script),
         clock: &RealClock,
         tools: &tools,
         policy: &AllowAll,

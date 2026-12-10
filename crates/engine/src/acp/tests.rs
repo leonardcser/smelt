@@ -31,7 +31,7 @@ impl Fixture {
             Arc::new(protocol::clock::RealClock),
         );
         config.host_callbacks = HostCallbacks::Enabled;
-        crate::start(config, Box::new(crate::tools::EmptyDispatcher))
+        crate::start(config, Box::new(smelt_kernel::NoTools))
     }
 
     /// Starts turn `turn` on the agent of `scenario`, holding `history`.
@@ -66,8 +66,8 @@ impl Fixture {
             session_id: "test-session".into(),
             artifact_dir: root.join("artifacts/test-session"),
             ephemeral: false,
-            system_prompt: None,
-            native_prompt: None,
+            system_prompt: String::new(),
+            native_prompt: Default::default(),
             tool_visibility: protocol::ToolVisibility::Interactive,
             tools: Vec::new(),
         }

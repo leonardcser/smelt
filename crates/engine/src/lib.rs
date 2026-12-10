@@ -21,7 +21,6 @@ pub use native::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
 pub mod opener;
 pub(crate) mod skills;
-pub mod tools;
 mod turn;
 pub mod usage;
 
@@ -73,17 +72,8 @@ pub enum HostCallbacks {
 }
 
 pub struct EngineConfig {
-    pub instructions: Option<protocol::Instructions>,
-    /// When set, replaces the built-in system prompt template entirely.
-    pub system_prompt_override: Option<String>,
-    pub system_prompt_behavior: smelt_kernel::SystemPromptBehavior,
     pub host_callbacks: HostCallbacks,
     pub cwd: PathBuf,
-    /// Pre-rendered "# Skills" block injected into the system prompt.
-    /// Built once on startup from the [`SkillLoader`] and refreshed through
-    /// [`protocol::UiCommand::UpdateAgentProjectContext`]. The loader itself
-    /// lives on `Core::skills` for tool execution.
-    pub skill_section: Option<String>,
     /// Source of monotonic + wall-clock time. Production uses
     /// [`protocol::clock::RealClock`]; deterministic-simulation harnesses inject a
     /// [`protocol::clock::VirtualClock`] so scenarios can replay against advanced time.
@@ -100,12 +90,8 @@ pub struct EngineConfig {
 impl EngineConfig {
     pub fn new(cwd: PathBuf, clock: Arc<dyn protocol::clock::Clock>) -> Self {
         Self {
-            instructions: None,
-            system_prompt_override: None,
-            system_prompt_behavior: smelt_kernel::SystemPromptBehavior::Interactive,
             host_callbacks: HostCallbacks::Enabled,
             cwd,
-            skill_section: None,
             clock,
             transport: None,
             native_idle_timeout: std::time::Duration::from_secs(5 * 60),
@@ -114,10 +100,6 @@ impl EngineConfig {
 
     fn install_project_context(&mut self, context: &protocol::AgentProjectContext) {
         self.cwd.clone_from(&context.cwd);
-        self.instructions.clone_from(&context.instructions);
-        self.skill_section.clone_from(&context.skill_section);
-        self.system_prompt_override
-            .clone_from(&context.system_prompt_override);
     }
 }
 
@@ -383,13 +365,40 @@ impl EventInjector {
     }
 }
 
+/// Runs `call` of a core tool. A tool that went away answers as an error.
+pub(crate) async fn run_core_tool(
+    tools: &dyn smelt_kernel::Tools,
+    call: smelt_kernel::ToolCall,
+) -> protocol::ToolOutcome {
+    if tools.execution(&call.name).is_none() {
+        return protocol::ToolOutcome::error(format!("tool not found: {}", call.name));
+    }
+    tools.call(&call).await
+}
+
+/// The call a running frontend tool makes of a core tool.
+pub(crate) fn nested_call(
+    parent_invocation_id: protocol::InvocationId,
+    parent_call_id: String,
+    name: String,
+    args: std::collections::HashMap<String, serde_json::Value>,
+) -> smelt_kernel::ToolCall {
+    smelt_kernel::ToolCall {
+        invocation_id: parent_invocation_id,
+        call_id: parent_call_id,
+        name,
+        args,
+        called_at_ms: 0,
+    }
+}
+
 /// Start the engine. Must be called from within a tokio runtime.
-pub fn start(config: EngineConfig, dispatcher: Box<dyn tools::ToolDispatcher>) -> EngineHandle {
+pub fn start(config: EngineConfig, core_tools: Box<dyn smelt_kernel::Tools>) -> EngineHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, host_tx, output_rx) = output_channel(config.host_callbacks);
     let task = tokio::spawn(agent::engine_task(
         config,
-        dispatcher,
+        core_tools,
         cmd_rx,
         event_tx.clone(),
         host_tx,

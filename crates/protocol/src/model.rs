@@ -21,6 +21,28 @@ pub struct ModelTarget {
     pub agent: Option<AgentCommand>,
 }
 
+impl ModelTarget {
+    /// Model `model` of a provider of type `provider_type` (such as
+    /// `anthropic` or `openai`) at `api_base`, with default settings.
+    pub fn new(
+        provider_type: impl Into<String>,
+        api_base: impl Into<String>,
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        let provider_type = provider_type.into();
+        Self {
+            model: model.into(),
+            api_base: api_base.into(),
+            api_key: api_key.into(),
+            provider: provider_type.clone(),
+            provider_type,
+            config: ModelConfig::default(),
+            agent: None,
+        }
+    }
+}
+
 /// The model of an ACP provider that lets the agent pick its own.
 pub const ACP_DEFAULT_MODEL: &str = "default";
 

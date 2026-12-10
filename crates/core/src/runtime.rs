@@ -49,7 +49,7 @@ pub struct Core {
     /// Workspace roots and session approvals read by the permission policy.
     pub permissions: crate::permissions::Permissions,
     /// MCP server registry. Shared `Arc` with the engine's
-    /// `McpDispatcher`; `None` when the user declared no MCP servers.
+    /// `McpTools`; `None` when the user declared no MCP servers.
     /// Lua introspection reads through this handle without locking out
     /// the engine's tool dispatch path.
     pub mcp: Option<Arc<crate::mcp::McpManager>>,

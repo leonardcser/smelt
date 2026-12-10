@@ -313,14 +313,16 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
         .collect();
     let context_index = commands
         .iter()
-        .position(|command| matches!(
-            command,
-            protocol::UiCommand::UpdateAgentProjectContext(context)
-                if context.cwd == target
-                    && context.instructions.as_ref().map(|instructions| instructions.text.as_str()).is_some_and(|text| text.contains("target cwd instructions"))
-                    && context.system_prompt.contains("target cwd prompt fragment")
-                    && context.tools.iter().any(|tool| tool.name == "target_cwd_probe")
-        ))
+        .position(|command| {
+            matches!(
+                command,
+                protocol::UiCommand::UpdateAgentProjectContext(context)
+                    if context.cwd == target
+                        && context.system_prompt.contains("target cwd instructions")
+                        && context.system_prompt.contains("target cwd prompt fragment")
+                        && context.tools.iter().any(|tool| tool.name == "target_cwd_probe")
+            )
+        })
         .expect("committed project context command");
     let result_index = commands
         .iter()

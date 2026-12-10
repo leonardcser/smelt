@@ -61,9 +61,6 @@ pub fn project_context(
     };
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
-        instructions: inputs.instructions.clone(),
-        skill_section: inputs.skill_section.clone(),
-        system_prompt_override: inputs.system_prompt_override.clone(),
         system_prompt: system(core, inputs, &lua.system_prompt_fragments(), behavior),
         tools: lua.tool_defs(crate::lua::ToolVisibility::Interactive),
     }

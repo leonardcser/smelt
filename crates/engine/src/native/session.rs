@@ -1,6 +1,6 @@
 //! What every native agent session shares with the engine: the channels it
 //! talks to the host through, the work state the host last heard of, and the
-//! dispatcher turn smelt's tools run in.
+//! core_tools turn smelt's tools run in.
 
 use super::{emit_complete, emit_failure, Failure};
 use crate::{agent, EngineConfig, EngineEventSender, HostCallSender};
@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 pub(crate) struct Session<'a> {
     pub(crate) config: &'a mut EngineConfig,
-    pub(crate) dispatcher: &'a dyn crate::tools::ToolDispatcher,
+    pub(crate) core_tools: &'a dyn smelt_kernel::Tools,
     pub(crate) commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
     pub(crate) tx: &'a EngineEventSender,
     pub(crate) host: &'a HostCallSender,
@@ -25,7 +25,7 @@ pub(crate) struct Session<'a> {
     /// process is announced.
     reported: Option<bool>,
     /// The turn smelt's tools run in.
-    dispatcher_turn: Option<u64>,
+    tools_turn: Option<u64>,
 }
 
 impl<'a> Session<'a> {
@@ -33,7 +33,7 @@ impl<'a> Session<'a> {
     pub(crate) fn new(
         id: String,
         config: &'a mut EngineConfig,
-        dispatcher: &'a dyn crate::tools::ToolDispatcher,
+        core_tools: &'a dyn smelt_kernel::Tools,
         commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
         tx: &'a EngineEventSender,
         host: &'a HostCallSender,
@@ -43,7 +43,7 @@ impl<'a> Session<'a> {
     ) -> Self {
         Self {
             config,
-            dispatcher,
+            core_tools,
             commands,
             tx,
             host,
@@ -52,7 +52,7 @@ impl<'a> Session<'a> {
             next_command,
             id,
             reported: None,
-            dispatcher_turn: None,
+            tools_turn: None,
         }
     }
 
@@ -102,9 +102,9 @@ impl<'a> Session<'a> {
 
     /// Runs smelt's tools in turn `turn_id` from now on.
     pub(crate) fn begin_turn(&mut self, turn_id: u64) {
-        self.dispatcher.begin_turn(turn_id);
-        if let Some(previous) = self.dispatcher_turn.replace(turn_id) {
-            self.dispatcher.end_turn(previous);
+        self.core_tools.begin_turn(turn_id);
+        if let Some(previous) = self.tools_turn.replace(turn_id) {
+            self.core_tools.end_turn(previous);
         }
     }
 
@@ -127,8 +127,8 @@ impl<'a> Session<'a> {
         if released {
             self.report_released();
         }
-        if let Some(turn_id) = self.dispatcher_turn {
-            self.dispatcher.end_turn(turn_id);
+        if let Some(turn_id) = self.tools_turn {
+            self.core_tools.end_turn(turn_id);
         }
     }
 
@@ -136,7 +136,7 @@ impl<'a> Session<'a> {
         agent::BackgroundCtx {
             config: self.config,
             http_client: self.client,
-            dispatcher: self.dispatcher,
+            core_tools: self.core_tools,
             event_tx: self.tx,
             host_tx: self.host,
             bg_cancel: self.bg_cancel.clone(),

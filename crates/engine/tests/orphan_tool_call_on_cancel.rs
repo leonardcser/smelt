@@ -103,7 +103,6 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
 
     // ── Engine ─────────────────────────────────────────────────────────
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -120,7 +119,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
         agent: None,
     };
 
-    let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
 
     // Wait for Ready.
     loop {
@@ -144,9 +143,9 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
 

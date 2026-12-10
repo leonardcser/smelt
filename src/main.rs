@@ -1102,8 +1102,8 @@ async fn async_main(
     );
 
     // Always create the manager (even with no servers) so `/reload` can
-    // add servers later through `smelt.mcp.register` and the dispatcher
-    // sees them live without the engine having to restart. Desired slots are
+    // add servers later through `smelt.mcp.register` and the core tools
+    // see them live without the engine having to restart. Desired slots are
     // published now; process launch and tool discovery continue asynchronously.
     // Without an agent session no tool runs, so no MCP server starts.
     let no_servers = std::collections::HashMap::new();
@@ -1115,23 +1115,12 @@ async fn async_main(
     let mcp_manager = smelt_core::mcp::McpManager::start_detached(mcp_servers, &cwd);
     // A Lua subcommand runs no agent, so no engine starts behind it.
     let engine_handle = if agent_session {
-        let dispatcher: Box<dyn engine::tools::ToolDispatcher> = Box::new(
-            smelt_core::mcp::dispatcher::McpDispatcher::new(Arc::clone(&mcp_manager)),
+        let core_tools: Box<dyn smelt_kernel::Tools> = Box::new(
+            smelt_core::mcp::tools::McpTools::new(Arc::clone(&mcp_manager)),
         );
         engine::start(
-            engine::EngineConfig {
-                instructions: prompt_inputs.instructions.clone(),
-                system_prompt_override: prompt_inputs.system_prompt_override.clone(),
-                system_prompt_behavior: if args.without_ui() {
-                    smelt_kernel::SystemPromptBehavior::Autonomous
-                } else {
-                    smelt_kernel::SystemPromptBehavior::Interactive
-                },
-                host_callbacks: engine::HostCallbacks::Enabled,
-                skill_section: prompt_inputs.skill_section.clone(),
-                ..engine::EngineConfig::new(cwd.clone(), Arc::clone(&clock))
-            },
-            dispatcher,
+            engine::EngineConfig::new(cwd.clone(), Arc::clone(&clock)),
+            core_tools,
         )
     } else {
         engine::EngineHandle::idle()

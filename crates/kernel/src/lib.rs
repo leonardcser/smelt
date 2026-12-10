@@ -8,6 +8,7 @@
 //! through [`Services::events`], steers it with [`Control`]s, and cancels it
 //! with [`Control::Cancel`] or by dropping the future.
 
+mod agent;
 mod ask;
 mod control;
 mod errors;
@@ -23,16 +24,17 @@ mod trim;
 mod turn;
 mod usage;
 
+pub use agent::Agent;
 pub use ask::{ask, Ask};
-pub use control::{Control, Controls, ModelSwitch};
+pub use control::{Control, Controls};
 pub use prompt::{
     assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
     HOST_INSTRUCTIONS,
 };
 pub use request_log::serialized_json_len;
 pub use services::{
-    AllowAll, Events, Execution, Hooks, NoHooks, Policy, PreparedRequestMessages, RequestDecision,
-    Services, ToolCall, Tools, Verdict,
+    AllowAll, Events, Execution, Hooks, NoHooks, NoTools, Policy, PreparedRequestMessages,
+    RequestDecision, Services, ToolCall, Tools, Verdict,
 };
 pub use stream::{normalize_reasoning_summary, ReasoningSummaryPhase};
 pub use turn::{run, Outcome, Turn};

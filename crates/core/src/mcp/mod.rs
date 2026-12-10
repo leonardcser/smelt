@@ -1,4 +1,4 @@
-pub mod dispatcher;
+pub mod tools;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};
 use protocol::log;
@@ -584,7 +584,7 @@ impl McpServer {
 }
 
 /// Owns the set of `McpServer`s. Held by both `Core` (for Lua
-/// introspection) and `McpDispatcher` (for tool dispatch) via `Arc`.
+/// introspection) and `McpTools` (for tool calls) via `Arc`.
 /// The server map sits behind a `std::sync::RwLock` so Lua callers can
 /// snapshot it without entering the tokio runtime; reconcile mutates
 /// the map under the same lock and only holds it for the swap, not

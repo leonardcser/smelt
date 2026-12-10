@@ -225,7 +225,7 @@ impl Runtime<'_> {
                         .is_none_or(|modes| modes.contains(&self.mode))
             }),
             &self.payload.tools,
-            self.session.dispatcher,
+            self.session.core_tools,
         )
     }
 
@@ -271,7 +271,7 @@ impl Runtime<'_> {
                 call,
                 &self.session_tx(),
                 &self.payload.tools,
-                self.session.dispatcher,
+                self.session.core_tools,
             ),
             Some(Next::Ask(id, call, metadata)) => {
                 self.request_approval(

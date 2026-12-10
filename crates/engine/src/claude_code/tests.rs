@@ -51,7 +51,7 @@ impl Fixture {
             Arc::new(protocol::clock::RealClock),
         );
         config.host_callbacks = HostCallbacks::Enabled;
-        crate::start(config, Box::new(crate::tools::EmptyDispatcher))
+        crate::start(config, Box::new(smelt_kernel::NoTools))
     }
 
     fn calls(&self) -> Vec<Value> {
@@ -120,8 +120,8 @@ fn payload(root: &Path, turn: u64, history: Vec<HistoryItem>) -> UiCommand {
         session_id: "test-session".into(),
         artifact_dir: root.join("artifacts/test-session"),
         ephemeral: false,
-        system_prompt: None,
-        native_prompt: None,
+        system_prompt: String::new(),
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
         tools: Vec::new(),
     }))
@@ -961,7 +961,7 @@ async fn idle_native_processes_are_released_and_resumed_on_the_next_turn() {
         Arc::new(protocol::clock::RealClock),
     );
     config.native_idle_timeout = Duration::from_millis(200);
-    let mut handle = crate::start(config, Box::new(crate::tools::EmptyDispatcher));
+    let mut handle = crate::start(config, Box::new(smelt_kernel::NoTools));
     let mut history = Vec::new();
     handle.send(payload(fixture.root.path(), 1, history.clone()));
     finish(&mut handle, &mut history).await;
@@ -1954,9 +1954,6 @@ async fn workspace_change_moves_claude_code_and_continues_the_turn() {
                 handle.send(UiCommand::UpdateAgentProjectContext(Box::new(
                     protocol::AgentProjectContext {
                         cwd: destination.clone(),
-                        instructions: None,
-                        skill_section: None,
-                        system_prompt_override: None,
                         system_prompt: String::new(),
                         tools: Vec::new(),
                     },
@@ -2319,11 +2316,11 @@ async fn claude_code_skips_instruction_files_that_smelt_sends() {
         else {
             unreachable!()
         };
-        request.native_prompt = Some(protocol::NativeSystemPrompt {
+        request.native_prompt = protocol::NativeSystemPrompt {
             override_prompt: None,
             append: "Instructions from AGENTS.md:\nrules".into(),
             loaded_files: files.clone(),
-        });
+        };
         handle.send(UiCommand::StartTurn(request));
         finish(&mut handle, &mut history).await;
     }
@@ -2515,7 +2512,7 @@ async fn background_shell_keeps_claude_code_until_it_wakes_smelt() {
     config.host_callbacks = HostCallbacks::Enabled;
     // Shorter than the first output read, which needs the process.
     config.native_idle_timeout = Duration::from_millis(200);
-    let mut handle = crate::start(config, Box::new(crate::tools::EmptyDispatcher));
+    let mut handle = crate::start(config, Box::new(smelt_kernel::NoTools));
     handle.send(payload(fixture.root.path(), 1, Vec::new()));
     let mut lists = Vec::new();
     let mut history = Vec::new();

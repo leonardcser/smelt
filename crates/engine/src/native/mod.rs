@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) async fn run_session(
     agent: AgentKind,
     config: &mut EngineConfig,
-    dispatcher: &dyn crate::tools::ToolDispatcher,
+    core_tools: &dyn smelt_kernel::Tools,
     payload: StartTurnPayload,
     commands: &mut mpsc::UnboundedReceiver<UiCommand>,
     tx: &EngineEventSender,
@@ -39,7 +39,7 @@ pub(crate) async fn run_session(
     let session = Session::new(
         payload.session_id.clone(),
         config,
-        dispatcher,
+        core_tools,
         commands,
         tx,
         host,

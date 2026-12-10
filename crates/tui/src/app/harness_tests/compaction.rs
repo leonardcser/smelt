@@ -1246,7 +1246,7 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
             engine_cwd.path().to_path_buf(),
             Arc::new(protocol::clock::RealClock),
         ),
-        Box::new(engine::tools::EmptyDispatcher),
+        Box::new(smelt_kernel::NoTools),
     );
     let mut app = TestApp::builder()
         .with_cwd(engine_cwd.path())
@@ -1468,7 +1468,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
             cwd.path().to_path_buf(),
             Arc::new(protocol::clock::RealClock),
         ),
-        Box::new(engine::tools::EmptyDispatcher),
+        Box::new(smelt_kernel::NoTools),
     );
     let mut app = TestApp::builder()
         .with_cwd(cwd.path())
@@ -1650,7 +1650,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
             engine_cwd.path().to_path_buf(),
             Arc::new(protocol::clock::RealClock),
         ),
-        Box::new(engine::tools::EmptyDispatcher),
+        Box::new(smelt_kernel::NoTools),
     );
     let mut app = TestApp::builder()
         .with_cwd(engine_cwd.path())
@@ -2146,7 +2146,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                     cwd.path().to_path_buf(),
                     Arc::new(protocol::clock::RealClock),
                 ),
-                Box::new(engine::tools::EmptyDispatcher),
+                Box::new(smelt_kernel::NoTools),
             );
             let mut app = TestApp::builder()
                 .with_cwd(cwd.path())

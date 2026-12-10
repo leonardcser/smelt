@@ -1,7 +1,7 @@
-use crate::tools::ToolDispatcher;
 use crate::EngineConfig;
 use protocol::{EngineEvent, ModelTarget, ReasoningEffort, RequestRuntimeConfig, UiCommand};
-use smelt_llm::{CancellationToken, Provider};
+use smelt_kernel::Tools;
+use smelt_llm::CancellationToken;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 
@@ -14,7 +14,7 @@ pub(crate) fn next_request_id() -> u64 {
 /// Main engine task. Runs in a tokio::spawn and processes commands/events.
 pub(crate) async fn engine_task(
     mut config: EngineConfig,
-    dispatcher: Box<dyn crate::tools::ToolDispatcher>,
+    core_tools: Box<dyn smelt_kernel::Tools>,
     mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
     event_tx: crate::EngineEventSender,
     host_tx: crate::HostCallSender,
@@ -51,7 +51,7 @@ pub(crate) async fn engine_task(
                     crate::native::run_session(
                         agent,
                         &mut config,
-                        dispatcher.as_ref(),
+                        core_tools.as_ref(),
                         *payload,
                         &mut cmd_rx,
                         &event_tx,
@@ -66,7 +66,7 @@ pub(crate) async fn engine_task(
                 crate::turn::run(
                     *payload,
                     &mut config,
-                    dispatcher.as_ref(),
+                    core_tools.as_ref(),
                     &mut cmd_rx,
                     &event_tx,
                     &host_tx,
@@ -88,7 +88,7 @@ pub(crate) async fn engine_task(
                 let ctx = BackgroundCtx {
                     config: &config,
                     http_client: &client,
-                    dispatcher: &*dispatcher,
+                    core_tools: &*core_tools,
                     event_tx: &event_tx,
                     host_tx: &host_tx,
                     bg_cancel: bg_cancel.clone(),
@@ -137,7 +137,7 @@ pub(crate) struct AskTask {
 pub(crate) struct BackgroundCtx<'a> {
     pub config: &'a EngineConfig,
     pub http_client: &'a reqwest::Client,
-    pub dispatcher: &'a dyn ToolDispatcher,
+    pub core_tools: &'a dyn Tools,
     pub event_tx: &'a crate::EngineEventSender,
     pub host_tx: &'a crate::HostCallSender,
     pub bg_cancel: CancellationToken,
@@ -205,7 +205,7 @@ pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
     spawn_engine_ask(
         ctx.config,
         ctx.http_client,
-        ctx.dispatcher,
+        ctx.core_tools,
         task,
         ctx.event_tx,
         ctx.host_tx,
@@ -216,7 +216,7 @@ pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
 fn spawn_engine_ask(
     config: &EngineConfig,
     client: &reqwest::Client,
-    dispatcher: &dyn ToolDispatcher,
+    core_tools: &dyn Tools,
     task: AskTask,
     event_tx: &crate::EngineEventSender,
     host_tx: &crate::HostCallSender,
@@ -252,9 +252,9 @@ fn spawn_engine_ask(
     let tools = if tools.is_empty() {
         Vec::new()
     } else {
-        crate::turn::tool_section(dispatcher.definitions(), &tools, &mode)
+        crate::turn::tool_section(core_tools.definitions(), &tools, &mode)
     };
-    let provider = build_provider(&target, client, config);
+    let client = provider_client(client, config);
     let ask = smelt_kernel::Ask {
         id,
         system,
@@ -275,28 +275,21 @@ fn spawn_engine_ask(
         let events = |event| {
             let _ = tx.send(event);
         };
-        let (message, error) =
-            match smelt_kernel::ask(ask, &provider, &cancel, &events, &hooks).await {
-                Ok(message) => (Some(message), None),
-                Err(error) => (None, Some(error)),
-            };
+        let (message, error) = match smelt_kernel::ask(ask, &client, &cancel, &events, &hooks).await
+        {
+            Ok(message) => (Some(message), None),
+            Err(error) => (None, Some(error)),
+        };
         let _ = tx.send(EngineEvent::EngineAskResponse { id, message, error });
     });
 }
 
-pub(crate) fn build_provider(
-    target: &ModelTarget,
+/// How the engine's turns and asks reach model providers.
+pub(crate) fn provider_client(
     client: &reqwest::Client,
     config: &EngineConfig,
-) -> Provider {
-    Provider::new(
-        target.api_base.clone(),
-        target.api_key.clone(),
-        &target.provider_type,
-        client.clone(),
-    )
-    .with_transport(config.transport.clone())
-    .with_model_config(target.config.clone())
+) -> smelt_llm::ProviderClient {
+    smelt_llm::ProviderClient::new(client.clone()).with_transport(config.transport.clone())
 }
 
 #[cfg(test)]
@@ -318,7 +311,6 @@ mod tests {
 
     fn test_engine_config(clock: std::sync::Arc<dyn protocol::clock::Clock>) -> EngineConfig {
         EngineConfig {
-            system_prompt_override: Some("sys".into()),
             ..EngineConfig::new(std::path::PathBuf::from("/tmp"), clock)
         }
     }
@@ -335,7 +327,7 @@ mod tests {
         );
         let mut config = test_engine_config(std::sync::Arc::new(protocol::clock::RealClock));
         config.host_callbacks = crate::HostCallbacks::Disabled;
-        let mut handle = crate::start(config, Box::new(crate::tools::EmptyDispatcher::new()));
+        let mut handle = crate::start(config, Box::new(smelt_kernel::NoTools));
 
         loop {
             match tokio::time::timeout(std::time::Duration::from_secs(1), handle.recv())
@@ -369,9 +361,9 @@ mod tests {
             session_id: "s".into(),
             artifact_dir: std::path::PathBuf::from("/tmp"),
             ephemeral: false,
-            native_prompt: None,
+            native_prompt: Default::default(),
             tool_visibility: protocol::ToolVisibility::Interactive,
-            system_prompt: Some("sys".into()),
+            system_prompt: "sys".into(),
             tools: Vec::new(),
         })));
 
@@ -401,32 +393,5 @@ mod tests {
         let c = next_request_id();
         assert!(b > a);
         assert!(c > b);
-    }
-
-    // ---- build_provider ----
-
-    #[test]
-    fn build_provider_uses_the_complete_target() {
-        let target = ModelTarget {
-            api_base: "https://target.example/v1/".into(),
-            api_key: "target-key".into(),
-            config: ModelConfig {
-                temperature: Some(0.9),
-                top_k: Some(7),
-                tool_calling: Some(false),
-                ..Default::default()
-            },
-            ..model_target()
-        };
-        let config = EngineConfig::new(
-            std::path::PathBuf::from("/tmp"),
-            std::sync::Arc::new(protocol::clock::RealClock),
-        );
-        let provider = build_provider(&target, &smelt_llm::http_client(), &config);
-
-        assert_eq!(provider.api_base(), "https://target.example/v1");
-        assert_eq!(provider.api_key(), "target-key");
-        assert_eq!(provider.model_config(), &target.config);
-        assert!(!provider.tool_calling());
     }
 }

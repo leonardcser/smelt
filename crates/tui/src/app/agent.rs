@@ -1015,8 +1015,7 @@ impl TuiApp {
             .session_control
             .begin_turn(&self.conversation.session().id, turn_id);
 
-        let native_prompt = smelt_llm::BackendKind::is_agent(&turn.model_target.provider_type)
-            .then(|| self.native_system_prompt());
+        let native_prompt = self.native_system_prompt();
         let payload = protocol::StartTurnPayload {
             turn_id,
             input: turn.input,
@@ -1030,7 +1029,7 @@ impl TuiApp {
             session_id: self.conversation.session().id.clone(),
             artifact_dir: self.current_artifact_dir(),
             ephemeral: self.ephemeral(),
-            system_prompt: Some(system_prompt),
+            system_prompt,
             native_prompt,
             tool_visibility: protocol::ToolVisibility::Interactive,
             tools,

@@ -2,7 +2,6 @@
 //! call, the user decides the ones it asks about, and the host or the engine
 //! runs it. Each agent answers the call its own way, through the call's `R`.
 
-use crate::tools::{ToolDispatcher, ToolResult};
 use crate::EngineEventSender;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use protocol::{
@@ -10,6 +9,7 @@ use protocol::{
     ToolOutcome,
 };
 use serde_json::Value;
+use smelt_kernel::Tools;
 use std::collections::HashMap;
 
 /// An agent's call of a smelt tool.
@@ -48,8 +48,8 @@ pub(crate) struct SmeltTools<'a, R> {
     /// Calls the host runs, by request ID.
     executions: HashMap<u64, Call<R>>,
     /// Calls the engine runs.
-    running: FuturesUnordered<BoxFuture<'a, (Call<R>, ToolResult)>>,
-    core: FuturesUnordered<BoxFuture<'a, (u64, ToolResult)>>,
+    running: FuturesUnordered<BoxFuture<'a, (Call<R>, ToolOutcome)>>,
+    core: FuturesUnordered<BoxFuture<'a, (u64, ToolOutcome)>>,
 }
 
 const STALE: &str = "Workspace or permission mode changed; retry the tool";
@@ -130,7 +130,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         call: Call<R>,
         tx: &EngineEventSender,
         tools: &[ToolDef],
-        dispatcher: &'a dyn ToolDispatcher,
+        core_tools: &'a dyn Tools,
     ) {
         if tools.iter().any(|tool| tool.name == call.tool_name) {
             let request_id = crate::agent::next_request_id();
@@ -144,17 +144,15 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             self.executions.insert(request_id, call);
             return;
         }
-        let result = dispatcher.dispatch(
-            &call.tool_name,
-            call.args.clone(),
-            &crate::tools::ToolContext,
-        );
+        let tool_call = smelt_kernel::ToolCall {
+            invocation_id: call.invocation_id,
+            call_id: call.call_id.clone(),
+            name: call.tool_name.clone(),
+            args: call.args.clone(),
+            called_at_ms: 0,
+        };
         self.running.push(Box::pin(async move {
-            let result = match result {
-                Some(result) => result.await,
-                None => ToolResult::err("Tool is no longer available"),
-            };
-            (call, result)
+            (call, crate::run_core_tool(core_tools, tool_call).await)
         }));
     }
 
@@ -163,30 +161,23 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         self.executions.remove(&id)
     }
 
-    /// Runs core tool `name` for the host's request `request_id`.
+    /// Runs `call` of a core tool for the host's request `request_id`.
     pub(crate) fn run_core(
         &mut self,
         request_id: u64,
-        name: &str,
-        args: HashMap<String, Value>,
-        dispatcher: &'a dyn ToolDispatcher,
+        call: smelt_kernel::ToolCall,
+        core_tools: &'a dyn Tools,
     ) {
-        let result = dispatcher.dispatch(name, args, &crate::tools::ToolContext);
-        let missing = format!("tool not found: {name}");
         self.core.push(Box::pin(async move {
-            let result = match result {
-                Some(result) => result.await,
-                None => ToolResult::err(missing),
-            };
-            (request_id, result)
+            (request_id, crate::run_core_tool(core_tools, call).await)
         }));
     }
 
     /// The next call or core tool the engine finished running.
     pub(crate) async fn finished(&mut self) -> Finished<R> {
         tokio::select! {
-            Some((call, result)) = self.running.next(), if !self.running.is_empty() => {
-                Finished::Call(call, ToolOutcome::new(result.content, result.is_error, result.metadata))
+            Some((call, outcome)) = self.running.next(), if !self.running.is_empty() => {
+                Finished::Call(call, outcome)
             }
             Some((request_id, result)) = self.core.next(), if !self.core.is_empty() => {
                 Finished::Core(EngineEvent::CoreToolResult {

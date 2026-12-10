@@ -402,14 +402,7 @@ impl Runtime<'_> {
             }
         };
         self.catalog = catalog;
-        let prompt = self.payload.native_prompt.take().unwrap_or_else(|| {
-            crate::build_native_system_prompt(
-                self.session.config.system_prompt_override.as_deref(),
-                self.session.config.instructions.as_ref(),
-                None,
-                &[],
-            )
-        });
+        let prompt = std::mem::take(&mut self.payload.native_prompt);
         let target = &self.payload.model_target;
         let launch = json!({
             "cwd": self.session.config.cwd,
@@ -1473,14 +1466,14 @@ impl Runtime<'_> {
             }
             UiCommand::CallCoreTool {
                 request_id,
+                parent_invocation_id,
+                parent_call_id,
                 tool_name,
                 args,
-                ..
             } => self.native.smelt_tools.run_core(
                 request_id,
-                &tool_name,
-                args,
-                self.session.dispatcher,
+                crate::nested_call(parent_invocation_id, parent_call_id, tool_name, args),
+                self.session.core_tools,
             ),
             UiCommand::AppendHistoryItem { .. } if self.turn.is_none() => {}
             // The note joins the conversation when Claude Code echoes it, so
@@ -1801,7 +1794,7 @@ impl Runtime<'_> {
                     call,
                     &tx,
                     &self.payload.tools,
-                    self.session.dispatcher,
+                    self.session.core_tools,
                 );
             }
             Some(Next::Ask(id, call, metadata)) => {
@@ -2068,7 +2061,7 @@ impl Runtime<'_> {
             .tools
             .iter()
             .any(|tool| tool.name == name && self.catalog.exposes(tool, &self.mode));
-        if exposed || self.session.dispatcher.contains(name) {
+        if exposed || self.session.core_tools.execution(name).is_some() {
             self.request_evaluation(call);
             Ok(())
         } else {
@@ -2085,7 +2078,7 @@ impl Runtime<'_> {
                 .iter()
                 .filter(|tool| self.catalog.exposes(tool, &self.mode)),
             &self.payload.tools,
-            self.session.dispatcher,
+            self.session.core_tools,
         )
     }
 

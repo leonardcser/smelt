@@ -913,6 +913,16 @@ impl<'de> Deserialize<'de> for ToolOutcome {
 }
 
 impl ToolOutcome {
+    /// A successful result whose text the model reads.
+    pub fn ok(content: impl Into<String>) -> Self {
+        Self::new(content.into(), false, None)
+    }
+
+    /// A failed result whose text tells the model what went wrong.
+    pub fn error(content: impl Into<String>) -> Self {
+        Self::new(content.into(), true, None)
+    }
+
     pub fn new(content: String, is_error: bool, metadata: Option<serde_json::Value>) -> Self {
         Self::from_parts(content, is_error, metadata, Vec::new(), Vec::new())
     }

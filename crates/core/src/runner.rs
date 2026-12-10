@@ -812,14 +812,11 @@ impl<C: Client> Runner<C> {
             ..
         } = self.project_context();
         let model_target = crate::session_host::model::target(&mut self.core)?;
-        let native_prompt =
-            smelt_llm::BackendKind::is_agent(&model_target.provider_type).then(|| {
-                crate::session_host::prompt::native(
-                    &self.core,
-                    &self.prompt_inputs,
-                    &self.lua.system_prompt_fragments(),
-                )
-            });
+        let native_prompt = crate::session_host::prompt::native(
+            &self.core,
+            &self.prompt_inputs,
+            &self.lua.system_prompt_fragments(),
+        );
         let claude_code = smelt_llm::BackendKind::is_claude_code(&model_target.provider_type);
         let identity = self.core.config.context_token_identity();
         self.session
@@ -847,7 +844,7 @@ impl<C: Client> Runner<C> {
                 session_id: self.session_id().to_owned(),
                 artifact_dir: self.session.artifact_dir(),
                 ephemeral: self.session.is_ephemeral(),
-                system_prompt: Some(system_prompt),
+                system_prompt,
                 native_prompt,
                 tool_visibility: self.tool_visibility(),
                 tools,

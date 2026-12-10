@@ -2,9 +2,8 @@
 //! its tools, policy and hooks. The frontend answers over the command
 //! channel, which this adapter reads while the turn runs.
 
-use crate::agent::{build_provider, dispatch_background_cmd, next_request_id, BackgroundCtx};
+use crate::agent::{dispatch_background_cmd, next_request_id, provider_client, BackgroundCtx};
 use crate::host::HostCall;
-use crate::tools::{ToolContext, ToolDispatcher, ToolResult};
 use crate::{EngineConfig, EngineEventSender, HostCallSender};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -13,8 +12,8 @@ use protocol::{
     ToolOutcome, ToolVisibility, TurnHistory, UiCommand,
 };
 use smelt_kernel::{
-    Control, Execution, Hooks, ModelSwitch, Policy, PreparedRequestMessages, RequestDecision,
-    Services, ToolCall, Tools, Turn, Verdict,
+    Control, Execution, Hooks, Policy, PreparedRequestMessages, RequestDecision, Services,
+    ToolCall, Tools, Turn, Verdict,
 };
 use smelt_llm::{CancellationToken, FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
@@ -31,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) async fn run(
     payload: StartTurnPayload,
     config: &mut EngineConfig,
-    dispatcher: &dyn ToolDispatcher,
+    core_tools: &dyn Tools,
     commands: &mut mpsc::UnboundedReceiver<UiCommand>,
     event_tx: &EngineEventSender,
     host_tx: &HostCallSender,
@@ -61,21 +60,7 @@ pub(crate) async fn run(
         });
         return;
     };
-    let provider = build_provider(&model_target, client, config);
-    let system_prompt = system_prompt
-        .or_else(|| config.system_prompt_override.clone())
-        .unwrap_or_else(|| {
-            smelt_kernel::build_system_prompt(
-                config.system_prompt_behavior,
-                smelt_kernel::SystemPromptCapabilities::from_tool_calling(provider.tool_calling()),
-                config
-                    .instructions
-                    .as_ref()
-                    .map(|instructions| instructions.text.as_str()),
-                config.skill_section.as_deref(),
-            )
-        });
-    let frontend = Frontend::new(dispatcher, event_tx, tool_visibility, tools);
+    let frontend = Frontend::new(core_tools, event_tx, tool_visibility, tools, mode);
     let hooks = HostHooks::new(host_tx.clone());
     let events = |event| {
         let _ = event_tx.send(event);
@@ -90,14 +75,13 @@ pub(crate) async fn run(
             coordinates: history.coordinates,
             input,
             system_prompt,
-            mode,
             reasoning_effort,
             fast_mode,
             request_config,
             model: model_target,
         },
         Services {
-            provider,
+            client: provider_client(client, config),
             clock: clock.as_ref(),
             tools: &frontend,
             policy: &frontend,
@@ -108,9 +92,9 @@ pub(crate) async fn run(
     );
     tokio::pin!(turn);
 
-    // Core tools the frontend runs through the dispatcher, such as from a
+    // Core tools the frontend runs through the core_tools, such as from a
     // Lua tool that is running.
-    let mut core_tools: FuturesUnordered<BoxFuture<'_, (u64, ToolResult)>> =
+    let mut nested_calls: FuturesUnordered<BoxFuture<'_, (u64, ToolOutcome)>> =
         FuturesUnordered::new();
     let mut commands_open = true;
     loop {
@@ -159,17 +143,19 @@ pub(crate) async fn run(
                     }
                     Some(UiCommand::CallCoreTool {
                         request_id,
+                        parent_invocation_id,
+                        parent_call_id,
                         tool_name,
                         args,
-                        ..
                     }) => {
-                        let result = dispatcher.dispatch(&tool_name, args, &ToolContext);
-                        core_tools.push(Box::pin(async move {
-                            let result = match result {
-                                Some(result) => result.await,
-                                None => ToolResult::err(format!("tool not found: {tool_name}")),
-                            };
-                            (request_id, result)
+                        let call = crate::nested_call(
+                            parent_invocation_id,
+                            parent_call_id,
+                            tool_name,
+                            args,
+                        );
+                        nested_calls.push(Box::pin(async move {
+                            (request_id, crate::run_core_tool(core_tools, call).await)
                         }));
                         None
                     }
@@ -184,15 +170,17 @@ pub(crate) async fn run(
                         Some(Control::ReasoningEffort(effort))
                     }
                     Some(UiCommand::SetFastMode { enabled }) => Some(Control::FastMode(enabled)),
-                    Some(UiCommand::SetMode { mode }) => Some(Control::Mode(mode)),
+                    Some(UiCommand::SetMode { mode }) => {
+                        *frontend.mode.lock().unwrap() = mode;
+                        None
+                    }
                     Some(UiCommand::SetTurnModel {
                         target,
                         system_prompt,
-                    }) => Some(Control::Model(Box::new(ModelSwitch {
-                        provider: build_provider(&target, client, config),
-                        target: *target,
+                    }) => Some(Control::Model {
+                        target,
                         system_prompt,
-                    }))),
+                    }),
                     Some(UiCommand::UpdateAgentProjectContext(context)) => {
                         config.install_project_context(&context);
                         let protocol::AgentProjectContext {
@@ -207,7 +195,7 @@ pub(crate) async fn run(
                         let ctx = BackgroundCtx {
                             config,
                             http_client: client,
-                            dispatcher,
+                            core_tools,
                             event_tx,
                             host_tx,
                             bg_cancel: bg_cancel.clone(),
@@ -221,12 +209,12 @@ pub(crate) async fn run(
                 }
             }
             _ = &mut turn => break,
-            Some((request_id, result)) = core_tools.next(), if !core_tools.is_empty() => {
+            Some((request_id, outcome)) = nested_calls.next(), if !nested_calls.is_empty() => {
                 let _ = event_tx.send(EngineEvent::CoreToolResult {
                     request_id,
-                    content: result.content,
-                    is_error: result.is_error,
-                    metadata: result.metadata,
+                    content: outcome.content,
+                    is_error: outcome.is_error,
+                    metadata: outcome.metadata,
                 });
             }
         }
@@ -300,13 +288,16 @@ impl<T> Replies<T> {
 }
 
 /// The frontend as the turn's tools and policy: its own tools (Lua) run on
-/// the frontend, the rest on the dispatcher (MCP), and the frontend's
+/// the frontend, the rest on the core_tools (MCP), and the frontend's
 /// permission policy decides every call.
 struct Frontend<'a> {
-    dispatcher: &'a dyn ToolDispatcher,
+    core_tools: &'a dyn Tools,
     events: &'a EngineEventSender,
     visibility: ToolVisibility,
     host_tools: Mutex<Vec<ToolDef>>,
+    /// The mode the frontend is in: it picks the frontend tools the model
+    /// sees and travels with each call the frontend evaluates.
+    mode: Mutex<AgentMode>,
     evaluations: Replies<ToolEvaluation>,
     decisions: Replies<(bool, Option<String>)>,
     results: Replies<ToolOutcome>,
@@ -314,16 +305,18 @@ struct Frontend<'a> {
 
 impl<'a> Frontend<'a> {
     fn new(
-        dispatcher: &'a dyn ToolDispatcher,
+        core_tools: &'a dyn Tools,
         events: &'a EngineEventSender,
         visibility: ToolVisibility,
         host_tools: Vec<ToolDef>,
+        mode: AgentMode,
     ) -> Self {
         let frontend = Self {
-            dispatcher,
+            core_tools,
             events,
             visibility,
             host_tools: Mutex::new(Vec::new()),
+            mode: Mutex::new(mode),
             evaluations: Replies::new(),
             decisions: Replies::new(),
             results: Replies::new(),
@@ -344,25 +337,26 @@ impl<'a> Frontend<'a> {
     }
 
     /// How the frontend runs tool `name`, when it runs it: a frontend tool
-    /// shadows a dispatcher tool of the same name only with `override_core`.
+    /// shadows a core_tools tool of the same name only with `override_core`.
     fn host_execution(&self, name: &str) -> Option<ToolExecutionMode> {
         self.host_tools
             .lock()
             .unwrap()
             .iter()
             .find(|tool| {
-                tool.name == name && (tool.override_core || !self.dispatcher.contains(name))
+                tool.name == name
+                    && (tool.override_core || self.core_tools.execution(name).is_none())
             })
             .map(|tool| tool.execution_mode)
     }
 }
 
 impl Tools for Frontend<'_> {
-    fn definitions(&self, mode: &AgentMode) -> Vec<ToolDefinition> {
+    fn definitions(&self) -> Vec<ToolDefinition> {
         tool_section(
-            self.dispatcher.definitions(),
+            self.core_tools.definitions(),
             &self.host_tools.lock().unwrap(),
-            mode,
+            &self.mode.lock().unwrap(),
         )
     }
 
@@ -370,10 +364,7 @@ impl Tools for Frontend<'_> {
         match self.host_execution(name) {
             Some(ToolExecutionMode::Sequential) => Some(Execution::Sequential),
             Some(_) => Some(Execution::Concurrent),
-            None => self
-                .dispatcher
-                .contains(name)
-                .then_some(Execution::Concurrent),
+            None => self.core_tools.execution(name),
         }
     }
 
@@ -393,30 +384,15 @@ impl Tools for Frontend<'_> {
                     .unwrap_or_else(|_| ToolOutcome::new("cancelled".into(), true, None))
             });
         }
-        let result = self
-            .dispatcher
-            .dispatch(&call.name, call.args.clone(), &ToolContext);
-        Box::pin(async move {
-            let result = match result {
-                Some(result) => result.await,
-                None => ToolResult::err("Tool is no longer available"),
-            };
-            ToolOutcome::from_parts(
-                result.content,
-                result.is_error,
-                result.metadata,
-                Vec::new(),
-                result.attachments,
-            )
-        })
+        self.core_tools.call(call)
     }
 
     fn begin_turn(&self, turn_id: u64) {
-        self.dispatcher.begin_turn(turn_id);
+        self.core_tools.begin_turn(turn_id);
     }
 
     fn end_turn(&self, turn_id: u64) {
-        self.dispatcher.end_turn(turn_id);
+        self.core_tools.end_turn(turn_id);
     }
 }
 
@@ -429,7 +405,7 @@ impl Policy for Frontend<'_> {
             call_id: call.call_id.clone(),
             tool_name: call.name.clone(),
             args: call.args.clone(),
-            mode: call.mode.clone(),
+            mode: self.mode.lock().unwrap().clone(),
         });
         Box::pin(async move {
             let ToolEvaluation { decision, metadata } =

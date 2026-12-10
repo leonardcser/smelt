@@ -6,7 +6,6 @@ use protocol::{
     RequestRuntimeConfig, StartTurnPayload, UiCommand,
 };
 use smelt_llm::{FunctionSchema, ToolDefinition};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -129,11 +128,11 @@ fn allow_evaluation(handle: &engine::EngineHandle, request_id: u64) {
     });
 }
 
-struct CountingDispatcher {
+struct CountingTools {
     executions: Arc<AtomicUsize>,
 }
 
-impl engine::tools::ToolDispatcher for CountingDispatcher {
+impl smelt_kernel::Tools for CountingTools {
     fn definitions(&self) -> Vec<ToolDefinition> {
         vec![ToolDefinition::new(FunctionSchema {
             name: TOOL_NAME.into(),
@@ -142,23 +141,16 @@ impl engine::tools::ToolDispatcher for CountingDispatcher {
         })]
     }
 
-    fn contains(&self, name: &str) -> bool {
-        name == TOOL_NAME
+    fn execution(&self, name: &str) -> Option<smelt_kernel::Execution> {
+        (name == TOOL_NAME).then_some(smelt_kernel::Execution::Concurrent)
     }
 
-    fn dispatch<'a>(
+    fn call<'a>(
         &'a self,
-        name: &str,
-        _args: HashMap<String, serde_json::Value>,
-        _ctx: &'a engine::tools::ToolContext,
-    ) -> Option<engine::tools::ToolFuture<'a>> {
-        if !self.contains(name) {
-            return None;
-        }
+        _call: &'a smelt_kernel::ToolCall,
+    ) -> futures_util::future::BoxFuture<'a, protocol::ToolOutcome> {
         self.executions.fetch_add(1, Ordering::SeqCst);
-        Some(Box::pin(async {
-            engine::tools::ToolResult::ok("executed")
-        }))
+        Box::pin(std::future::ready(protocol::ToolOutcome::ok("executed")))
     }
 }
 
@@ -216,7 +208,6 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
     let executions = Arc::new(AtomicUsize::new(0));
 
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -232,7 +223,7 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
         },
         agent: None,
     };
-    let dispatcher = CountingDispatcher {
+    let dispatcher = CountingTools {
         executions: Arc::clone(&executions),
     };
     let mut handle = engine::start(config, Box::new(dispatcher));
@@ -261,9 +252,9 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
 
@@ -327,7 +318,6 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
     let executions = Arc::new(AtomicUsize::new(0));
 
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -343,7 +333,7 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
         },
         agent: None,
     };
-    let dispatcher = CountingDispatcher {
+    let dispatcher = CountingTools {
         executions: Arc::clone(&executions),
     };
     let mut handle = engine::start(config, Box::new(dispatcher));
@@ -372,9 +362,9 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
 

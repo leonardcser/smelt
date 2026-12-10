@@ -9,7 +9,7 @@ use protocol::{
     RequestRuntimeConfig,
 };
 use smelt_llm::{
-    CancellationToken, ChatOptions, ChatRequestOptions, Provider, ProviderError,
+    CancellationToken, ChatOptions, ChatRequestOptions, Provider, ProviderClient, ProviderError,
     ProviderStreamEvent, RequestAttemptInfo, ResponseFormat, ToolDefinition,
 };
 
@@ -35,11 +35,11 @@ pub struct Ask {
     pub visible_retries: bool,
 }
 
-/// Sends `ask` to `provider` and returns the model's answer. Its usage is
-/// reported to `events` as background usage.
+/// Sends `ask` to its model through `client` and returns the model's answer.
+/// Its usage is reported to `events` as background usage.
 pub async fn ask(
     ask: Ask,
-    provider: &Provider,
+    client: &ProviderClient,
     cancel: &CancellationToken,
     events: Events<'_>,
     hooks: &dyn Hooks,
@@ -58,6 +58,7 @@ pub async fn ask(
         stream,
         visible_retries,
     } = ask;
+    let provider = Provider::for_model(&target, client);
     messages.insert(0, Message::system(&system));
     // Sorted like the turn's tools, so a request that carries them hits the
     // same prompt cache slot.

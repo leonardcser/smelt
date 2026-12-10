@@ -186,7 +186,6 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         Some(request)
     });
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
     let target = ModelTarget {
@@ -218,7 +217,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         visible_retries: false,
         inherited: None,
     };
-    let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
     handle.send(UiCommand::StartTurn(Box::new(StartTurnPayload {
         turn_id: 1,
@@ -233,9 +232,9 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
     let mut release = Some(release_tx);
@@ -416,31 +415,32 @@ fn allow_evaluation(handle: &engine::EngineHandle, request_id: u64) {
     });
 }
 
-struct BlockingDispatcher {
+struct BlockingTools {
     releases: HashMap<String, Arc<Semaphore>>,
 }
 
-impl engine::tools::ToolDispatcher for BlockingDispatcher {
+impl smelt_kernel::Tools for BlockingTools {
     fn definitions(&self) -> Vec<smelt_llm::ToolDefinition> {
         Vec::new()
     }
 
-    fn contains(&self, name: &str) -> bool {
-        self.releases.contains_key(name)
+    fn execution(&self, name: &str) -> Option<smelt_kernel::Execution> {
+        self.releases
+            .contains_key(name)
+            .then_some(smelt_kernel::Execution::Concurrent)
     }
 
-    fn dispatch<'a>(
+    fn call<'a>(
         &'a self,
-        name: &str,
-        _args: HashMap<String, serde_json::Value>,
-        _ctx: &'a engine::tools::ToolContext,
-    ) -> Option<engine::tools::ToolFuture<'a>> {
-        let release = Arc::clone(self.releases.get(name)?);
-        let name = name.to_string();
-        Some(Box::pin(async move {
+        call: &'a smelt_kernel::ToolCall,
+    ) -> futures_util::future::BoxFuture<'a, protocol::ToolOutcome> {
+        Box::pin(async move {
+            let Some(release) = self.releases.get(&call.name) else {
+                return protocol::ToolOutcome::error(format!("tool not found: {}", call.name));
+            };
             let _permit = release.acquire().await.expect("tool release semaphore");
-            engine::tools::ToolResult::ok(format!("{name} finished"))
-        }))
+            protocol::ToolOutcome::ok(format!("{} finished", call.name))
+        })
     }
 }
 
@@ -453,7 +453,6 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
     let server = tokio::spawn(run_server(listener, req_counter.clone(), request_tx));
 
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -470,7 +469,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
         agent: None,
     };
 
-    let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
 
     loop {
         match handle.recv().await {
@@ -506,9 +505,9 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: vec![tool],
     })));
 
@@ -690,11 +689,10 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
     });
 
     let release_tool = Arc::new(Semaphore::new(0));
-    let dispatcher = BlockingDispatcher {
+    let dispatcher = BlockingTools {
         releases: HashMap::from([(TOOL_NAME.to_string(), Arc::clone(&release_tool))]),
     };
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -723,9 +721,9 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
 
@@ -850,14 +848,13 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
 
     let release_a = Arc::new(Semaphore::new(0));
     let release_b = Arc::new(Semaphore::new(0));
-    let dispatcher = BlockingDispatcher {
+    let dispatcher = BlockingTools {
         releases: HashMap::from([
             (PARALLEL_TOOL_A.to_string(), Arc::clone(&release_a)),
             (PARALLEL_TOOL_B.to_string(), Arc::clone(&release_b)),
         ]),
     };
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -886,9 +883,9 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
 
@@ -1005,7 +1002,6 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
             requests
         });
         let config = EngineConfig {
-            system_prompt_override: Some("test system".into()),
             host_callbacks: engine::HostCallbacks::Disabled,
             ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
         };
@@ -1022,7 +1018,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
             model: "next-model".into(),
             ..target.clone()
         };
-        let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+        let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
         loop {
             match handle.recv().await {
                 Some(EngineEvent::Ready) => break,
@@ -1043,9 +1039,9 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
             session_id: "sess".into(),
             artifact_dir: PathBuf::from("/tmp"),
             ephemeral: false,
-                native_prompt: None,
+                native_prompt: Default::default(),
             tool_visibility: protocol::ToolVisibility::Interactive,
-            system_prompt: Some("test system".into()),
+            system_prompt: "test system".into(),
             tools: vec![ToolDef {
                 name: TOOL_NAME.into(),
                 description: "probe reasoning replay across a model switch".into(),
@@ -1177,7 +1173,6 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
     });
 
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -1203,7 +1198,7 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
         },
         ..original_target.clone()
     };
-    let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
 
     handle.send(UiCommand::StartTurn(Box::new(StartTurnPayload {
@@ -1222,9 +1217,9 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: Vec::new(),
     })));
 
@@ -1268,7 +1263,6 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
     let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(run_server(listener, counter, request_tx));
     let config = EngineConfig {
-        system_prompt_override: Some("test system".into()),
         host_callbacks: engine::HostCallbacks::Disabled,
         ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
     };
@@ -1289,7 +1283,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
         },
         ..original_target.clone()
     };
-    let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
     handle.send(UiCommand::StartTurn(Box::new(StartTurnPayload {
         turn_id: 1,
@@ -1304,9 +1298,9 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
         session_id: "sess".into(),
         artifact_dir: PathBuf::from("/tmp"),
         ephemeral: false,
-        native_prompt: None,
+        native_prompt: Default::default(),
         tool_visibility: protocol::ToolVisibility::Interactive,
-        system_prompt: Some("test system".into()),
+        system_prompt: "test system".into(),
         tools: vec![ToolDef {
             name: TOOL_NAME.into(),
             description: "sequential target switch".into(),
@@ -1409,7 +1403,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         write_sse_response(&mut sock, &sse(&events)).await;
     });
     let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
-    let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
     handle.send(UiCommand::EngineAsk {
         id: 7,

@@ -323,7 +323,7 @@ impl Runtime<'_> {
     /// smelt's instructions for the session, when the agent takes them.
     fn system_prompt(&mut self, capabilities: &acp::AgentCapabilities) -> Option<Value> {
         capabilities.session_capabilities.system_prompt.as_ref()?;
-        let prompt = self.payload.native_prompt.take()?;
+        let prompt = std::mem::take(&mut self.payload.native_prompt);
         let (mode, text) = match prompt.override_prompt {
             Some(text) => ("override", text),
             None => ("append", prompt.append),
@@ -718,12 +718,15 @@ impl Runtime<'_> {
             UiCommand::SetFastMode { .. } => {}
             UiCommand::CallCoreTool {
                 request_id,
+                parent_invocation_id,
+                parent_call_id,
                 tool_name,
                 args,
-                ..
-            } => self
-                .smelt_tools
-                .run_core(request_id, &tool_name, args, self.session.dispatcher),
+            } => self.smelt_tools.run_core(
+                request_id,
+                crate::nested_call(parent_invocation_id, parent_call_id, tool_name, args),
+                self.session.core_tools,
+            ),
             other => self.session.background(other),
         }
         Ok(true)

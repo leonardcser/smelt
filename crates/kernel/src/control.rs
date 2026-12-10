@@ -1,7 +1,6 @@
 //! Input a host sends a running turn.
 
-use protocol::{AgentMode, HistoryAppend, ModelTarget, ReasoningEffort, StartTurnInput, SteerId};
-use smelt_llm::Provider;
+use protocol::{HistoryAppend, ModelTarget, ReasoningEffort, StartTurnInput, SteerId};
 use tokio::sync::mpsc;
 
 /// Input for a running turn. The turn applies each at the next point where
@@ -22,19 +21,13 @@ pub enum Control {
     Append(HistoryAppend),
     ReasoningEffort(ReasoningEffort),
     FastMode(bool),
-    /// Switch modes. The next request offers the tools of the new mode.
-    Mode(AgentMode),
-    /// Continue on another model.
-    Model(Box<ModelSwitch>),
+    /// Continue on another model, with its system prompt.
+    Model {
+        target: Box<ModelTarget>,
+        system_prompt: String,
+    },
     /// Replace the system prompt, as when the project context changed.
     SystemPrompt(String),
-}
-
-/// The model a turn continues on, with its system prompt.
-pub struct ModelSwitch {
-    pub provider: Provider,
-    pub target: ModelTarget,
-    pub system_prompt: String,
 }
 
 /// How a running turn receives its [`Control`]s.

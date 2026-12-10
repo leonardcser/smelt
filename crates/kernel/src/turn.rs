@@ -4,7 +4,7 @@
 mod calls;
 mod history;
 
-use crate::control::{Control, Controls, ModelSwitch};
+use crate::control::{Control, Controls};
 use crate::errors::{classify_provider_error, is_context_window_error, provider_retry_at_ms};
 use crate::request_log::{serialized_json_len, RequestContext};
 use crate::services::{
@@ -17,13 +17,14 @@ use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
 use protocol::log;
 use protocol::{
-    AgentMode, AssistantStep, Content, EngineAskErrorKind, EngineEvent, HistoryItem, Message,
+    AssistantStep, Content, EngineAskErrorKind, EngineEvent, HistoryItem, Message,
     ModelHistoryCoordinates, ModelTarget, ReasoningEffort, ReasoningKind, RequestRuntimeConfig,
     StartTurnInput, TurnMeta,
 };
 use smelt_llm::{
     quota_exceeded_message, CancellationToken, ChatOptions, ChatRequestOptions, ChatResponse,
-    CompletedReasoningPart, ProviderError, ProviderStreamEvent, RequestAttemptInfo, ToolDefinition,
+    CompletedReasoningPart, Provider, ProviderClient, ProviderError, ProviderStreamEvent,
+    RequestAttemptInfo, ToolDefinition,
 };
 use std::future::Future;
 use std::time::Instant;
@@ -40,7 +41,6 @@ pub struct Turn {
     /// What the user said, or a note, to start the turn with.
     pub input: StartTurnInput,
     pub system_prompt: String,
-    pub mode: AgentMode,
     pub reasoning_effort: ReasoningEffort,
     pub fast_mode: bool,
     pub request_config: RequestRuntimeConfig,
@@ -96,7 +96,8 @@ impl Drop for TurnScope<'_> {
 }
 
 pub(crate) struct Runner<'a> {
-    provider: smelt_llm::Provider,
+    client: ProviderClient,
+    provider: Provider,
     clock: &'a dyn Clock,
     tools: &'a dyn Tools,
     policy: &'a dyn Policy,
@@ -111,7 +112,6 @@ pub(crate) struct Runner<'a> {
     /// single `HistoryItem::Assistant` when the round commits.
     history: Vec<HistoryItem>,
     coordinates: ModelHistoryCoordinates,
-    mode: AgentMode,
     reasoning_effort: ReasoningEffort,
     fast_mode: bool,
     turn_id: u64,
@@ -166,7 +166,7 @@ const MAX_UNUSABLE_RETRIES: u8 = 2;
 impl<'a> Runner<'a> {
     pub(crate) fn new(turn: Turn, services: Services<'a>, controls: &'a mut Controls) -> Self {
         let Services {
-            provider,
+            client,
             clock,
             tools,
             policy,
@@ -174,7 +174,8 @@ impl<'a> Runner<'a> {
             events,
         } = services;
         let mut runner = Self {
-            provider,
+            provider: Provider::for_model(&turn.model, &client),
+            client,
             clock,
             tools,
             policy,
@@ -184,7 +185,6 @@ impl<'a> Runner<'a> {
             cancel: CancellationToken::new(),
             history: Vec::new(),
             coordinates: turn.coordinates,
-            mode: turn.mode,
             reasoning_effort: turn.reasoning_effort,
             fast_mode: turn.fast_mode,
             turn_id: turn.turn_id,
@@ -560,7 +560,7 @@ impl Runner<'_> {
         if !self.provider.tool_calling() {
             return Vec::new();
         }
-        let mut defs = self.tools.definitions(&self.mode);
+        let mut defs = self.tools.definitions();
         smelt_llm::sort_tools_for_cache_stability(&mut defs);
         defs
     }
@@ -879,8 +879,10 @@ impl Runner<'_> {
             Control::Append(append) => self.queue_history_item(append),
             Control::ReasoningEffort(effort) => self.apply_reasoning_effort(effort),
             Control::FastMode(enabled) => self.fast_mode = enabled,
-            Control::Mode(mode) => self.mode = mode,
-            Control::Model(switch) => self.switch_model(*switch),
+            Control::Model {
+                target,
+                system_prompt,
+            } => self.switch_model(*target, system_prompt),
             Control::SystemPrompt(prompt) => self.install_system_prompt(prompt),
         }
     }
@@ -895,11 +897,11 @@ impl Runner<'_> {
         }
     }
 
-    fn switch_model(&mut self, switch: ModelSwitch) {
-        self.provider = switch.provider;
-        self.model = switch.target;
+    fn switch_model(&mut self, target: ModelTarget, system_prompt: String) {
+        self.provider = Provider::for_model(&target, &self.client);
+        self.model = target;
         self.model_revision = self.model_revision.wrapping_add(1);
-        self.install_system_prompt(switch.system_prompt);
+        self.install_system_prompt(system_prompt);
     }
 }
 

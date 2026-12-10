@@ -806,6 +806,24 @@ pub enum StartTurnInput {
     },
 }
 
+impl From<Content> for StartTurnInput {
+    fn from(content: Content) -> Self {
+        Self::user(content)
+    }
+}
+
+impl From<&str> for StartTurnInput {
+    fn from(text: &str) -> Self {
+        Self::user(Content::text(text))
+    }
+}
+
+impl From<String> for StartTurnInput {
+    fn from(text: String) -> Self {
+        Self::user(Content::text(text))
+    }
+}
+
 impl StartTurnInput {
     pub fn user(content: Content) -> Self {
         Self::User {
@@ -977,14 +995,11 @@ pub struct StartTurnPayload {
     /// Do not persist agent-backend conversations or session links for this turn.
     #[serde(default)]
     pub ephemeral: bool,
-    /// Full system prompt supplied by the frontend.
-    /// When present the engine uses this verbatim instead of rendering
-    /// its built-in template.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub system_prompt: Option<String>,
-    /// Backend-specific prompt composition captured with the dispatch snapshot.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native_prompt: Option<NativeSystemPrompt>,
+    /// The system prompt of a model smelt runs itself.
+    pub system_prompt: String,
+    /// What an agent backend appends to, or puts in place of, its own prompt.
+    #[serde(default)]
+    pub native_prompt: NativeSystemPrompt,
     #[serde(default)]
     pub tool_visibility: ToolVisibility,
     /// Complete tool registry before frontend availability filtering. Ownership
@@ -1003,9 +1018,6 @@ pub struct StartTurnPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProjectContext {
     pub cwd: PathBuf,
-    pub instructions: Option<Instructions>,
-    pub skill_section: Option<String>,
-    pub system_prompt_override: Option<String>,
     pub system_prompt: String,
     pub tools: Vec<ToolDef>,
 }
@@ -1327,14 +1339,13 @@ mod tests {
             session_id: "s".into(),
             artifact_dir: std::path::PathBuf::from("/tmp"),
             ephemeral: false,
-            system_prompt: None,
-            native_prompt: None,
+            system_prompt: String::new(),
+            native_prompt: NativeSystemPrompt::default(),
             tool_visibility: ToolVisibility::Interactive,
             tools: vec![],
         };
         let v = serde_json::to_value(&p).unwrap();
         assert!(v["input"].get("display").is_none());
-        assert!(v.get("system_prompt").is_none());
         assert!(v.get("tools").is_none());
         let decoded: StartTurnPayload = serde_json::from_value(v).unwrap();
         assert_eq!(decoded.model_target, target);

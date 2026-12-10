@@ -486,14 +486,13 @@ impl Sim {
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
         ));
         let config = EngineConfig {
-            system_prompt_override: Some("simulated system prompt".into()),
             host_callbacks: HostCallbacks::Disabled,
             transport: Some(Arc::new(ScriptedTransport {
                 wire: Arc::clone(&wire),
             })),
             ..EngineConfig::new(std::env::temp_dir(), clock.clone())
         };
-        let handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
+        let handle = engine::start(config, Box::new(smelt_kernel::NoTools));
         Self {
             policy: input.policy,
             ops: input.ops.into_iter().take(MAX_OPS).collect(),
@@ -620,9 +619,9 @@ impl Sim {
                 session_id: "sim-session".into(),
                 artifact_dir: std::env::temp_dir(),
                 ephemeral: false,
-                native_prompt: None,
+                native_prompt: Default::default(),
                 tool_visibility: ToolVisibility::Interactive,
-                system_prompt: Some("simulated system prompt".into()),
+                system_prompt: "simulated system prompt".into(),
                 tools: sim_tools(),
             })));
     }

@@ -62,18 +62,18 @@ pub(crate) fn tool(name: &str, description: &str, parameters: &Value) -> Value {
     json!({"name": name, "description": description, "inputSchema": parameters})
 }
 
-/// The tools the server lists: `exposed` Lua tools, then the dispatcher's
+/// The tools the server lists: `exposed` Lua tools, then the core_tools's
 /// tools no Lua tool shadows.
 pub(crate) fn tool_list<'a>(
     exposed: impl Iterator<Item = &'a ToolDef>,
     all: &[ToolDef],
-    dispatcher: &dyn crate::tools::ToolDispatcher,
+    core_tools: &dyn smelt_kernel::Tools,
 ) -> Vec<Value> {
     let mut tools: Vec<Value> = exposed
         .map(|tool| self::tool(&tool.name, &tool.description, &tool.parameters))
         .collect();
     tools.extend(
-        dispatcher
+        core_tools
             .definitions()
             .into_iter()
             .filter(|tool| !all.iter().any(|lua| lua.name == tool.function.name))

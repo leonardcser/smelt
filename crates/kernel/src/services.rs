@@ -4,11 +4,11 @@
 use futures_util::future::BoxFuture;
 use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
 use protocol::{
-    AgentMode, EngineEvent, HistoryItem, InvocationId, Message, ModelHistoryCoordinates,
-    StyledLines, ToolOutcome,
+    EngineEvent, HistoryItem, InvocationId, Message, ModelHistoryCoordinates, StyledLines,
+    ToolOutcome,
 };
 use serde_json::Value;
-use smelt_llm::{Provider, ToolDefinition};
+use smelt_llm::{ProviderClient, ToolDefinition};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -17,8 +17,8 @@ pub type Events<'a> = &'a (dyn Fn(EngineEvent) + Send + Sync);
 
 /// Everything a turn talks to.
 pub struct Services<'a> {
-    /// The provider of the turn's model.
-    pub provider: Provider,
+    /// How the turn reaches model providers.
+    pub client: ProviderClient,
     pub clock: &'a dyn protocol::clock::Clock,
     pub tools: &'a dyn Tools,
     pub policy: &'a dyn Policy,
@@ -44,15 +44,14 @@ pub struct ToolCall {
     pub call_id: String,
     pub name: String,
     pub args: HashMap<String, Value>,
-    /// The mode the turn was in when the model made the call.
-    pub mode: AgentMode,
     pub called_at_ms: u64,
 }
 
 /// The tools a turn offers the model.
 pub trait Tools: Send + Sync {
-    /// The tools the model may call in `mode`.
-    fn definitions(&self, mode: &AgentMode) -> Vec<ToolDefinition>;
+    /// The tools the model may call. Read before every request, so the set
+    /// may change during a turn.
+    fn definitions(&self) -> Vec<ToolDefinition>;
 
     /// How tool `name` runs, or `None` when there is no such tool.
     fn execution(&self, name: &str) -> Option<Execution>;
@@ -65,6 +64,26 @@ pub trait Tools: Send + Sync {
 
     /// The turn `turn_id` ended, however it ended.
     fn end_turn(&self, _turn_id: u64) {}
+}
+
+/// Offers the model no tools.
+pub struct NoTools;
+
+impl Tools for NoTools {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
+    fn execution(&self, _name: &str) -> Option<Execution> {
+        None
+    }
+
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(std::future::ready(ToolOutcome::error(format!(
+            "tool not found: {}",
+            call.name
+        ))))
+    }
 }
 
 /// Decides whether a call may run.

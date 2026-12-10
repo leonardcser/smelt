@@ -1,10 +1,8 @@
 //! Fakes for the kernel's unit tests.
 
-use crate::services::{AllowAll, Execution, NoHooks, ToolCall, Tools};
+use crate::services::{AllowAll, NoHooks, NoTools};
 use crate::turn::Runner;
-use futures_util::future::BoxFuture;
-use protocol::{AgentMode, EngineEvent, ModelConfig, ModelTarget, ToolOutcome};
-use smelt_llm::ToolDefinition;
+use protocol::{EngineEvent, ModelConfig, ModelTarget};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -34,35 +32,12 @@ pub(crate) fn model_target() -> ModelTarget {
     }
 }
 
-/// No tools at all.
-pub(crate) struct NoTools;
-
-impl Tools for NoTools {
-    fn definitions(&self, _mode: &AgentMode) -> Vec<ToolDefinition> {
-        Vec::new()
-    }
-
-    fn execution(&self, _name: &str) -> Option<Execution> {
-        None
-    }
-
-    fn call<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
-        unreachable!("no tool runs")
-    }
-}
-
 /// Runs `f` on a turn with system prompt "sys", no tools and no hooks.
 pub(crate) fn with_runner(f: impl FnOnce(&mut Runner<'_>)) {
     let (_controls_tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
     let events = |_: EngineEvent| {};
     let clock = protocol::clock::RealClock;
     let target = model_target();
-    let provider = smelt_llm::Provider::new(
-        target.api_base.clone(),
-        target.api_key.clone(),
-        &target.provider_type,
-        smelt_llm::http_client(),
-    );
     let mut runner = Runner::new(
         crate::Turn {
             turn_id: 1,
@@ -71,14 +46,13 @@ pub(crate) fn with_runner(f: impl FnOnce(&mut Runner<'_>)) {
             coordinates: protocol::ModelHistoryCoordinates::canonical(),
             input: protocol::StartTurnInput::user(protocol::Content::text("")),
             system_prompt: "sys".into(),
-            mode: AgentMode::read(),
             reasoning_effort: protocol::ReasoningEffort::Off,
             fast_mode: false,
             request_config: protocol::RequestRuntimeConfig::default(),
             model: target,
         },
         crate::Services {
-            provider,
+            client: smelt_llm::ProviderClient::new(smelt_llm::http_client()),
             clock: &clock,
             tools: &NoTools,
             policy: &AllowAll,

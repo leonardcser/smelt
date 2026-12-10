@@ -51,18 +51,43 @@ impl Provider {
     }
 
     pub fn new(api_base: String, api_key: String, provider_type: &str, client: Client) -> Self {
+        Self::reached_through(
+            api_base,
+            api_key,
+            provider_type,
+            ProviderClient::new(client),
+        )
+    }
+
+    fn reached_through(
+        api_base: String,
+        api_key: String,
+        provider_type: &str,
+        client: ProviderClient,
+    ) -> Self {
         let api_base = normalize_api_base(&api_base);
         let backend = BackendKind::from_config_and_url(provider_type, &api_base);
         let auth = backend.http().and_then(|kind| kind.descriptor().auth);
         Self {
             api_base,
             api_key,
-            client: ProviderClient::new(client),
+            client,
             backend,
             auth,
             model_config: Default::default(),
             turn_state: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// The provider that serves `model`, reached through `client`.
+    pub fn for_model(model: &protocol::ModelTarget, client: &ProviderClient) -> Self {
+        Self::reached_through(
+            model.api_base.clone(),
+            model.api_key.clone(),
+            &model.provider_type,
+            client.clone(),
+        )
+        .with_model_config(model.config.clone())
     }
 
     pub fn backend(&self) -> BackendKind {
@@ -501,6 +526,30 @@ mod tests {
             tool_metadata: None,
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn for_model_uses_the_complete_target() {
+        let target = protocol::ModelTarget {
+            model: "m".into(),
+            api_base: "https://target.example/v1/".into(),
+            api_key: "target-key".into(),
+            provider_type: "openai".into(),
+            provider: "openai".into(),
+            config: ModelConfig {
+                temperature: Some(0.9),
+                top_k: Some(7),
+                tool_calling: Some(false),
+                ..Default::default()
+            },
+            agent: None,
+        };
+        let provider = Provider::for_model(&target, &ProviderClient::new(http_client()));
+
+        assert_eq!(provider.api_base(), "https://target.example/v1");
+        assert_eq!(provider.api_key(), "target-key");
+        assert_eq!(provider.model_config(), &target.config);
+        assert!(!provider.tool_calling());
     }
 
     #[test]
