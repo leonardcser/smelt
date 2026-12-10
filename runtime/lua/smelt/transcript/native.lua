@@ -636,13 +636,26 @@ M.presentations = {
 -- Native tools whose calls start collapsed to their header.
 M.collapsed = { "Agent", "Task" }
 
---- Register the presentations for the native tools of a provider named
---- `provider`, and start the calls of `M.collapsed` collapsed unless the
+--- An ACP agent titles each of its calls, which says what the call does
+--- better than its arguments.
+local function acp_summary(args)
+  local title = text(args, "title")
+  return title and { { { text = title } } } or nil
+end
+
+-- The kinds of tool an ACP agent reports its calls as.
+M.acp_kinds = { "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other" }
+
+--- Register the presentations for the native tools of every Claude Code and
+--- ACP provider, and start the calls of `M.collapsed` collapsed unless the
 --- user's settings say otherwise.
----@type fun(provider: string)
-function M.register(provider)
+---@type fun()
+function M.register()
   for name, presentation in pairs(M.presentations) do
-    smelt.transcript.register_tool(provider .. "/" .. name, presentation)
+    smelt.transcript.register_tool("claude-code/" .. name, presentation)
+  end
+  for _, kind in ipairs(M.acp_kinds) do
+    smelt.transcript.register_tool("acp/" .. kind, { summary = acp_summary })
   end
   local transcript = smelt.settings and smelt.settings.transcript
   if type(transcript) ~= "table" then return end
@@ -650,7 +663,7 @@ function M.register(provider)
   if type(transcript.view.tools) ~= "table" then transcript.view.tools = {} end
   local tools = transcript.view.tools
   for _, name in ipairs(M.collapsed) do
-    local tool = provider .. "/" .. name
+    local tool = "claude-code/" .. name
     if tools[tool] == nil then tools[tool] = "collapsed" end
   end
 end

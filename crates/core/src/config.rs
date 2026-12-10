@@ -17,6 +17,8 @@ pub struct ProviderConfig {
     pub api_base: Option<String>,
     pub api_key_env: Option<String>,
     pub models: Vec<ModelConfig>,
+    /// How to start the agent of an `acp` provider.
+    pub agent: Option<protocol::AgentCommand>,
 }
 
 /// Value type of a settings slot. Drives parsing of `--set` overrides
@@ -383,6 +385,8 @@ pub struct ResolvedModel {
     pub provider_type: String,
     pub config: ModelConfig,
     pub catalog: ModelCatalogMetadata,
+    /// How to start the agent of an `acp` provider.
+    pub agent: Option<protocol::AgentCommand>,
 }
 
 impl ResolvedModel {
@@ -573,8 +577,22 @@ impl Config {
                 .unwrap_or_else(|| "openai-compatible".to_string());
             let api_base = provider.api_base.clone().unwrap_or_default();
             let api_key_env = provider.api_key_env.clone().unwrap_or_default();
+            // An ACP agent picks its own model unless told otherwise, and lists
+            // the others once a session starts.
+            let default_model = [ModelConfig {
+                name: Some(protocol::ACP_DEFAULT_MODEL.into()),
+                ..ModelConfig::default()
+            }];
+            let models = if provider.models.is_empty()
+                && smelt_provider::BackendKind::agent_of(&provider_type)
+                    == Some(smelt_provider::AgentKind::Acp)
+            {
+                &default_model[..]
+            } else {
+                &provider.models[..]
+            };
 
-            for model in &provider.models {
+            for model in models {
                 let model_name = model.name.clone().unwrap_or_default();
                 if model_name.is_empty() {
                     continue;
@@ -594,6 +612,7 @@ impl Config {
                     provider_type: provider_type.clone(),
                     config: model.clone(),
                     catalog: ModelCatalogMetadata::default(),
+                    agent: provider.agent.clone(),
                 });
             }
         }
@@ -683,6 +702,7 @@ impl Config {
                     ..ModelConfig::default()
                 },
                 catalog: model.catalog.clone(),
+                agent: provider.agent.clone(),
             });
         }
     }
@@ -765,6 +785,23 @@ impl Config {
         self.inject_dynamic_models(resolved, provider, "kimi-code", models);
     }
 
+    /// Adds the models each ACP provider's agent offered, as `models` lists
+    /// them by provider name.
+    pub fn inject_acp_models(
+        &self,
+        resolved: &mut Vec<ResolvedModel>,
+        models: impl Fn(&str) -> Vec<DynamicModel>,
+    ) {
+        for provider in &self.providers {
+            let kind = smelt_provider::BackendKind::agent_of(
+                provider.provider_type.as_deref().unwrap_or_default(),
+            );
+            if let (Some(smelt_provider::AgentKind::Acp), Some(name)) = (kind, &provider.name) {
+                self.inject_dynamic_models(resolved, provider, "acp", &models(name));
+            }
+        }
+    }
+
     /// Returns true if the config has a Kimi Code provider.
     pub fn has_kimi_code_provider(&self) -> bool {
         self.providers.iter().any(is_kimi_code_provider)
@@ -801,6 +838,7 @@ mod tests {
                         name: Some("glm-4.7".to_string()),
                         ..Default::default()
                     }],
+                    agent: None,
                 },
                 ProviderConfig {
                     name: Some("box".to_string()),
@@ -825,6 +863,7 @@ mod tests {
                             ..Default::default()
                         },
                     ],
+                    agent: None,
                 },
             ],
             ..Default::default()
@@ -851,6 +890,7 @@ mod tests {
                     context_window: Some(8_192),
                     ..Default::default()
                 }],
+                agent: None,
             }],
             ..Default::default()
         };

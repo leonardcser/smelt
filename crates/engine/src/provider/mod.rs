@@ -29,8 +29,8 @@ use smelt_provider::WireApi;
 #[cfg(test)]
 use smelt_provider::{api_key_auth, ApiKeyAuth};
 use smelt_provider::{
-    normalize_api_base, AuthKind, BackendKind, CacheConfig, ChatOptions, ChatRequestOptions,
-    ProviderClient, ProviderKind, ToolDefinition,
+    normalize_api_base, AgentKind, AuthKind, BackendKind, CacheConfig, ChatOptions,
+    ChatRequestOptions, ProviderClient, ProviderKind, ToolDefinition,
 };
 
 #[cfg(test)]
@@ -589,7 +589,10 @@ impl EngineProvider {
         // if it doesn't expose a window field.
         let http_error = |error: reqwest::Error| error.without_url().to_string();
         let from_provider = match self.backend {
-            BackendKind::ClaudeCode => crate::claude_code::context_window(model).await?,
+            BackendKind::Agent(AgentKind::ClaudeCode) => {
+                crate::claude_code::context_window(model).await?
+            }
+            BackendKind::Agent(AgentKind::Acp) => None,
             BackendKind::Http(kind) => match kind {
                 ProviderKind::OpenAiCompatible => self
                     .client
@@ -1234,7 +1237,7 @@ mod tests {
             http_client(),
             std::sync::Arc::new(crate::clock::RealClock),
         );
-        assert_eq!(provider.backend, BackendKind::ClaudeCode);
+        assert_eq!(provider.backend, BackendKind::Agent(AgentKind::ClaudeCode));
         assert!(provider.auth.is_none());
         assert!(!provider.supports_anthropic_cache());
         assert!(!provider.supports_mid_turn_reasoning_changes());

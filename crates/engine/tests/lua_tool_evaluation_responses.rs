@@ -31,6 +31,7 @@ fn model_target(addr: std::net::SocketAddr) -> ModelTarget {
             max_tokens: Some(4096),
             ..ModelConfig::default()
         },
+        agent: None,
     }
 }
 

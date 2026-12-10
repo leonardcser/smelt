@@ -4,16 +4,11 @@ use protocol::{AgentMode, ModelTarget, ReasoningEffort};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-/// How much of Claude Code's stderr is kept to explain an unexpected exit.
-const STDERR_TAIL_BYTES: usize = 4096;
-const STDERR_TAIL_LINES: usize = 8;
+use crate::native::stdio::Stdio;
+
+/// What an exit without stderr suggests checking.
+const EXIT_HINT: &str = "Check `claude auth status` and the installed CLI version.";
 
 pub(super) struct LaunchOptions<'a> {
     pub cwd: &'a Path,
@@ -38,15 +33,7 @@ pub(super) struct LaunchOptions<'a> {
     pub schema: Option<&'a Value>,
 }
 
-pub(super) struct Process {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-    frame: Vec<u8>,
-    stderr: tokio::task::JoinHandle<()>,
-    stderr_tail: Arc<Mutex<Vec<u8>>>,
-    pid: Option<u32>,
-}
+pub(super) struct Process(Stdio);
 
 pub(super) fn control(id: &str, request: Value) -> Value {
     json!({"type":"control_request", "request_id":id, "request":request})
@@ -144,7 +131,7 @@ impl Process {
         }) {
             return Err("Use the native claude.exe executable, not a shell launcher".into());
         }
-        let mut command = Command::new(executable);
+        let mut command = crate::native::stdio::command(executable);
         command
             .args([
                 "-p",
@@ -162,17 +149,9 @@ impl Process {
             .arg(&target.model)
             .args(["--permission-mode", permission_mode(mode)])
             .args(["--tools", if tools { "default" } else { "" }])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .current_dir(cwd)
-            .kill_on_drop(true)
-            .env("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1");
-        // Never inherit an outer smelt instance's control identity.
-        for key in protocol::event::CONTROL_ENV_KEYS {
-            command.env_remove(key);
-        }
-        command.envs(env);
+            .env("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1")
+            .envs(env);
         if !persist_session {
             command.arg("--no-session-persistence");
         }
@@ -236,52 +215,9 @@ impl Process {
                 .arg("--mcp-config")
                 .arg("{\"mcpServers\":{}}");
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.as_std_mut().process_group(0);
-        }
-        let mut child = command.spawn().map_err(|e| format!(
+        Stdio::spawn("Claude Code", command).map(Self).map_err(|e| format!(
             "could not start Claude Code: {e}. Install Claude Code, run `claude auth login`, or set SMELT_CLAUDE_CODE_EXECUTABLE to its executable path"
-        ))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or("Claude Code stdin is unavailable")?;
-        let stdout = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or("Claude Code stdout is unavailable")?,
-        );
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or("Claude Code stderr is unavailable")?;
-        // Drain all stderr, keeping only a bounded tail to explain an exit.
-        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
-        let tail = stderr_tail.clone();
-        let stderr = tokio::spawn(async move {
-            let mut buffer = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut buffer).await {
-                if n == 0 {
-                    break;
-                }
-                let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-                tail.extend_from_slice(&buffer[..n]);
-                let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
-                tail.drain(..excess);
-            }
-        });
-        Ok(Self {
-            pid: child.id(),
-            child,
-            stdin: Some(stdin),
-            stdout,
-            frame: Vec::new(),
-            stderr,
-            stderr_tail,
-        })
+        ))
     }
 
     /// Starts Claude Code on `model` without tools, persistence or a
@@ -296,6 +232,7 @@ impl Process {
                 provider_type: "claude-code".into(),
                 provider: "claude-code".into(),
                 config: Default::default(),
+                agent: None,
             },
             mode: &AgentMode::read(),
             effort: &ReasoningEffort::Off,
@@ -335,109 +272,21 @@ impl Process {
     }
 
     pub(super) async fn write(&mut self, message: Value) -> Result<(), String> {
-        let mut bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
-        bytes.push(b'\n');
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or("Claude Code control channel is closed")?;
-        tokio::time::timeout(Duration::from_secs(30), stdin.write_all(&bytes))
-            .await
-            .map_err(|_| "Claude Code stopped reading its control channel".to_string())?
-            .map_err(|e| format!("Claude Code control write failed: {e}"))
+        self.0.write(&message).await
     }
 
     pub(super) async fn read(&mut self) -> Result<Option<Value>, String> {
-        loop {
-            // Keep partial frames on the process: select! may cancel this read
-            // whenever a command or permission response arrives.
-            let available = self
-                .stdout
-                .fill_buf()
-                .await
-                .map_err(|e| format!("Claude Code output read failed: {e}"))?;
-            if available.is_empty() {
-                if self.frame.is_empty() {
-                    return Ok(None);
-                }
-                return Err("Claude Code exited with an incomplete output frame".into());
-            }
-            let end = available.iter().position(|b| *b == b'\n');
-            let n = end.map_or(available.len(), |end| end + 1);
-            if self.frame.len().saturating_add(n) > MAX_FRAME_BYTES {
-                return Err("Claude Code output frame exceeds 16 MiB".into());
-            }
-            self.frame.extend_from_slice(&available[..n]);
-            self.stdout.consume(n);
-            if end.is_none() {
-                continue;
-            }
-            let frame = std::mem::take(&mut self.frame);
-            // Some CLI builds emit diagnostic lines on stdout. Match the
-            // official SDK's handling, without exposing their contents in logs.
-            if frame.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-                continue;
-            }
-            return serde_json::from_slice(&frame)
-                .map(Some)
-                .map_err(|_| "Claude Code returned invalid JSON on its control channel".into());
-        }
+        self.0.read().await
     }
 
     /// Describes an exit that closed the output channel: `what`, then how the
     /// process ended and the last lines it wrote to stderr.
     pub(super) async fn exited(&mut self, what: &str) -> String {
-        let status = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr).await;
-        let mut message = match status {
-            Ok(Ok(status)) => format!("{what} ({status})."),
-            _ => format!("{what}."),
-        };
-        let tail = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
-        let tail = String::from_utf8_lossy(&tail);
-        let lines: Vec<_> = tail
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        if lines.is_empty() {
-            message.push_str(" Check `claude auth status` and the installed CLI version.");
-        } else {
-            message.push_str(" Claude Code stderr:");
-            for line in &lines[lines.len().saturating_sub(STDERR_TAIL_LINES)..] {
-                message.push('\n');
-                message.push_str(&redact(line));
-            }
-        }
-        message
+        self.0.exited(what, EXIT_HINT).await
     }
 
     pub(super) async fn close(&mut self) {
-        // End stdin first, then bound shutdown. kill_on_drop also covers unwinding.
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.shutdown().await;
-            drop(stdin);
-        }
-        if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
-            .await
-            .is_err()
-        {
-            self.kill_group();
-            let _ = self.child.kill().await;
-        }
-        self.kill_group();
-        self.pid = None;
-        self.stderr.abort();
-    }
-
-    fn kill_group(&self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            // This process group was created exclusively for this child at spawn.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
+        self.0.close().await;
     }
 }
 
@@ -454,24 +303,4 @@ fn memory_excludes(files: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     excludes
-}
-
-/// Masks anything that looks like a credential, since stderr reaches the
-/// transcript and logs.
-fn redact(line: &str) -> String {
-    let mut redacted = Vec::new();
-    let mut bearer = false;
-    for word in line.split(' ') {
-        let secret = bearer || word.contains("sk-ant-");
-        bearer = word.eq_ignore_ascii_case("bearer");
-        redacted.push(if secret { "[redacted]" } else { word });
-    }
-    redacted.join(" ")
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        self.kill_group();
-        self.stderr.abort();
-    }
 }

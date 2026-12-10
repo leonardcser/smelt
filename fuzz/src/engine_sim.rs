@@ -610,6 +610,7 @@ impl Sim {
                         supports_reasoning: Some(false),
                         ..ModelConfig::default()
                     },
+                    agent: None,
                 },
                 request_config: RequestRuntimeConfig::default(),
                 reasoning_effort: ReasoningEffort::Off,

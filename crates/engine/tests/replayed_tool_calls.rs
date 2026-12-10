@@ -230,6 +230,7 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
             max_tokens: Some(4096),
             ..ModelConfig::default()
         },
+        agent: None,
     };
     let dispatcher = CountingDispatcher {
         executions: Arc::clone(&executions),
@@ -340,6 +341,7 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
             max_tokens: Some(4096),
             ..ModelConfig::default()
         },
+        agent: None,
     };
     let dispatcher = CountingDispatcher {
         executions: Arc::clone(&executions),

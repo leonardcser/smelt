@@ -144,6 +144,7 @@ impl AppStoryCtx {
                 ..Default::default()
             },
             catalog: protocol::ModelCatalogMetadata::default(),
+            agent: None,
         };
         self.app.use_model(model);
     }
@@ -621,6 +622,7 @@ impl AppStoryCtx {
                             ..Default::default()
                         },
                         catalog: protocol::ModelCatalogMetadata::default(),
+                        agent: None,
                     },
                 )
                 .collect(),

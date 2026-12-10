@@ -647,9 +647,7 @@ impl HeadlessApp {
                 engine::EngineOutput::Event(ev) => ev,
                 engine::EngineOutput::HostCall(engine::HostCall::NativeToolEvaluation {
                     session_id,
-                    provider,
-                    tool_name,
-                    args,
+                    call,
                     mode,
                     reply,
                     ..
@@ -660,9 +658,7 @@ impl HeadlessApp {
                                 && self.core.native_session.as_deref() == Some(&session_id) =>
                         {
                             crate::host::scope_core(&mut self.core, || {
-                                crate::claude_code_policy::evaluate(
-                                    lua, mode, &provider, &tool_name, &args,
-                                )
+                                crate::native_policy::evaluate(lua, mode, &call)
                             })
                         }
                         _ => protocol::ToolEvaluation::deny(),
@@ -921,6 +917,7 @@ mod tests {
                     tool_calling: Some(tool_calling),
                     ..Default::default()
                 }],
+                agent: None,
             }],
             ..Default::default()
         };

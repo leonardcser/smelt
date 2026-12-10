@@ -2335,7 +2335,7 @@ impl TuiApp {
             .core
             .config
             .active_model()
-            .is_some_and(|model| smelt_provider::BackendKind::is_claude_code(&model.provider_type))
+            .is_some_and(|model| smelt_provider::BackendKind::is_agent(&model.provider_type))
         {
             return self.native_system_prompt().append;
         }

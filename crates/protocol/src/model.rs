@@ -15,6 +15,24 @@ pub struct ModelTarget {
     /// Configured provider name, the prefix of the model's key.
     pub provider: String,
     pub config: ModelConfig,
+    /// How to start the agent that runs the model, for agent providers that
+    /// are not built in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentCommand>,
+}
+
+/// The model of an ACP provider that lets the agent pick its own.
+pub const ACP_DEFAULT_MODEL: &str = "default";
+
+/// How to start an agent that runs as a subprocess of smelt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentCommand {
+    /// The executable, found on `PATH` unless it is a path.
+    pub program: String,
+    pub args: Vec<String>,
+    /// Set on the agent process, over smelt's environment.
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for ModelTarget {
@@ -26,6 +44,7 @@ impl std::fmt::Debug for ModelTarget {
             .field("provider_type", &self.provider_type)
             .field("provider", &self.provider)
             .field("config", &self.config)
+            .field("agent", &self.agent)
             .finish()
     }
 }
@@ -230,6 +249,7 @@ mod tests {
                 input_modalities: Some(vec!["text".into(), "image".into()]),
                 ..Default::default()
             },
+            agent: None,
         };
         let runtime = RequestRuntimeConfig {
             cache_ttl_long: true,
@@ -298,6 +318,7 @@ mod tests {
             provider_type: "openai".into(),
             provider: "openai".into(),
             config: ModelConfig::default(),
+            agent: None,
         };
 
         let debug = format!("{target:?}");

@@ -100,6 +100,10 @@ Code's API requests. See
 [the Claude Code provider docs](https://smeltagent.dev/latest/customize/providers/#claude-code)
 for configuration and limitations. smelt is not affiliated with Anthropic.
 
+**ACP agents** such as Antigravity: register the agent in `init.lua` and sign
+in with its own CLI. See
+[the ACP provider docs](https://smeltagent.dev/latest/customize/providers/#acp-agents).
+
 **API-key providers** (any OpenAI-compatible endpoint):
 
 ```bash

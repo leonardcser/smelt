@@ -165,9 +165,9 @@ pub(crate) async fn engine_task(
         };
         match cmd {
             UiCommand::StartTurn(payload) => {
-                if smelt_provider::BackendKind::is_claude_code(&payload.model_target.provider_type)
-                {
-                    crate::claude_code::run_session(
+                if let Some(agent) = crate::native::agent_of(&payload) {
+                    crate::native::run_session(
+                        agent,
                         &mut config,
                         dispatcher.as_ref(),
                         *payload,
@@ -460,8 +460,8 @@ fn spawn_engine_ask(
     host_tx: &crate::HostCallSender,
     cancel: CancellationToken,
 ) {
-    if smelt_provider::BackendKind::is_claude_code(&task.target.provider_type) {
-        crate::claude_code::spawn_ask(config, task, event_tx, cancel);
+    if let Some(agent) = smelt_provider::BackendKind::agent_of(&task.target.provider_type) {
+        crate::native::spawn_ask(agent, config, task, event_tx, cancel);
         return;
     }
     let AskTask {
@@ -2352,7 +2352,7 @@ impl<'a> Turn<'a> {
                                     call_id: call.tc.id.clone(),
                                     tool_name: call.tc.function.name.clone(),
                                     provider: None,
-                                    native_tool: None,
+                                    native: None,
                                     args: call.args.clone(),
                                     called_at_ms: call.called_at_ms,
                                     summary: metadata.summary,
@@ -3593,6 +3593,7 @@ mod tests {
             provider_type: "openai".into(),
             provider: "openai".into(),
             config: ModelConfig::default(),
+            agent: None,
         }
     }
 

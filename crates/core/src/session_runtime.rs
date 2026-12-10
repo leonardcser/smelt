@@ -730,7 +730,7 @@ pub enum TurnHistoryForm {
 
 impl TurnHistoryForm {
     pub fn for_provider(provider_type: &str) -> Self {
-        if smelt_provider::BackendKind::is_claude_code(provider_type) {
+        if smelt_provider::BackendKind::is_agent(provider_type) {
             Self::Identity
         } else {
             Self::Items

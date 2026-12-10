@@ -11,13 +11,21 @@ description: "Register custom model providers and list the registered ones. Lua 
 
 Register custom model providers and list the registered ones. Headless-safe.
 
+## `smelt.provider.agent`
+
+```lua
+fun(name: string): string?
+```
+
+Return the type of agent that provider `name` runs, `"claude-code"` or `"acp"`, or nil when it runs none.
+
 ## `smelt.provider.list`
 
 ```lua
 fun(): table
 ```
 
-Return every registered provider as an array of tables. Each entry has `name`, `type`, `api_base`, `api_key_env`, and a `models` array.
+Return every registered provider as an array of tables. Each entry has `name`, `type`, `api_base`, `api_key_env`, a `models` array, and for an `"acp"` provider its `command`, `args` and `env`.
 
 ## `smelt.provider.register`
 

@@ -14,7 +14,7 @@ mod limit;
 mod models;
 mod plans;
 pub use account::usage_scope;
-pub use catalog::{checked_as, knows, native_access};
+pub use catalog::{checked_as, knows};
 pub use context::context_window;
 pub use models::{cached as cached_models, refresh as refresh_models, stale as models_stale};
 pub use plans::directory as plan_directory;
@@ -34,7 +34,13 @@ mod transcript;
 mod transport;
 mod usage;
 
-use crate::{agent, log, EngineConfig, EngineEventSender, HostCallSender};
+use crate::native::tools::{Finished, Next, SmeltTools};
+use crate::native::Session;
+use crate::native::{
+    edited_file, emit_complete, emit_error, history_items, imported_history, input_history,
+    is_continuation, until, Failure, CONTINUE_PROMPT,
+};
+use crate::{agent, log, EngineConfig, EngineEventSender};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use protocol::{
     Content, Decision, EngineAskError, EngineAskErrorKind, EngineEvent, HistoryItem,
@@ -45,20 +51,12 @@ use smelt_provider::CancellationToken;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use transcript::Transcript;
 use transport::{control, reply, Process};
 
 /// How often running shells' output is read while they run.
 const SHELL_READ_INTERVAL: Duration = Duration::from_millis(500);
-
-/// Sleeps until `deadline`, or forever without one.
-async fn until(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
-    }
-}
 
 /// Path arguments of Claude Code's native file tools.
 const PATH_ARGS: &[&str] = &["file_path", "notebook_path", "path"];
@@ -103,15 +101,14 @@ struct InteractionRequest {
     native_id: Option<String>,
 }
 
-struct ToolCall {
-    policy_revision: u64,
+/// Where the result of a smelt tool Claude Code called goes: the reply to
+/// control request `control_id`, shaped by `target`.
+struct ControlReply {
     control_id: String,
     target: interaction::ReplyTarget,
-    call_id: String,
-    invocation_id: protocol::InvocationId,
-    tool_name: String,
-    args: HashMap<String, Value>,
 }
+
+type ToolCall = crate::native::tools::Call<ControlReply>;
 
 /// A message a turn sends Claude Code after its prompt: a steer of the host,
 /// which it may withdraw, or a note about the session.
@@ -191,9 +188,7 @@ struct Native<'a> {
     next_read: Option<tokio::time::Instant>,
     gates: FuturesUnordered<BoxFuture<'static, (Gate, ToolEvaluation)>>,
     approvals: HashMap<u64, Gate>,
-    evaluations: HashMap<u64, ToolCall>,
-    executions: HashMap<u64, ToolCall>,
-    tool_results: FuturesUnordered<BoxFuture<'a, (ToolCall, crate::tools::ToolResult)>>,
+    smelt_tools: SmeltTools<'a, ControlReply>,
     plan_inputs: FuturesUnordered<BoxFuture<'static, (InteractionRequest, Result<Value, String>)>>,
     active_controls: HashMap<String, Control>,
     /// The user action each control request smelt sent applies.
@@ -208,8 +203,6 @@ struct Native<'a> {
     /// The turn was interrupted and Claude Code still owes its result. Root
     /// frames before it belong to the cancelled turn.
     interrupting: bool,
-    /// The `working` state last reported to the host, if the process was announced.
-    reported: Option<bool>,
 }
 
 impl Native<'_> {
@@ -235,9 +228,7 @@ impl Native<'_> {
             next_read: None,
             gates: FuturesUnordered::new(),
             approvals: HashMap::new(),
-            evaluations: HashMap::new(),
-            executions: HashMap::new(),
-            tool_results: FuturesUnordered::new(),
+            smelt_tools: SmeltTools::new(),
             plan_inputs: FuturesUnordered::new(),
             active_controls: HashMap::new(),
             actions: HashMap::new(),
@@ -247,7 +238,6 @@ impl Native<'_> {
             awaiting_wake: false,
             root_in_progress: false,
             interrupting: false,
-            reported: None,
         }
     }
 }
@@ -256,15 +246,8 @@ impl Native<'_> {
 /// message on its stdin, so native context, caches, and background agents
 /// carry over between turns.
 struct Runtime<'a> {
-    config: &'a mut EngineConfig,
-    dispatcher: &'a dyn crate::tools::ToolDispatcher,
+    session: Session<'a>,
     payload: StartTurnPayload,
-    commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
-    tx: &'a EngineEventSender,
-    host: &'a HostCallSender,
-    client: &'a reqwest::Client,
-    bg_cancel: &'a CancellationToken,
-    next_command: &'a mut Option<UiCommand>,
     native: Native<'a>,
     catalog: catalog::Catalog,
     mode: protocol::AgentMode,
@@ -273,11 +256,9 @@ struct Runtime<'a> {
     fast_mode: bool,
     policy_revision: u64,
     turn: Option<OpenTurn>,
-    dispatcher_turn: Option<u64>,
     /// The conversation Claude Code holds.
     history: protocol::HistoryIdentity,
     transcript: Transcript,
-    side_results: FuturesUnordered<BoxFuture<'a, (u64, crate::tools::ToolResult)>>,
     /// Follow-ups waiting for the turn's prompt to be taken.
     deferred: Vec<Followup>,
     /// Follow-ups Claude Code holds until its next step, by message UUID.
@@ -286,22 +267,11 @@ struct Runtime<'a> {
     held_notes: Vec<protocol::HistoryNote>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn run_session(
-    config: &mut EngineConfig,
-    dispatcher: &dyn crate::tools::ToolDispatcher,
-    payload: StartTurnPayload,
-    commands: &mut mpsc::UnboundedReceiver<UiCommand>,
-    tx: &EngineEventSender,
-    host: &HostCallSender,
-    client: &reqwest::Client,
-    bg_cancel: &CancellationToken,
-    next_command: &mut Option<UiCommand>,
-) {
+pub(crate) async fn run_session(session: Session<'_>, payload: StartTurnPayload) {
     let mut runtime = Runtime {
-        native: Native::new(tx, &payload),
+        native: Native::new(session.tx, &payload),
         transcript: Transcript::new(
-            tx.clone(),
+            session.tx.clone(),
             payload.model_target.provider.clone(),
             payload.turn_id,
             0,
@@ -311,20 +281,11 @@ pub(crate) async fn run_session(
         effort: payload.reasoning_effort.clone(),
         fast_mode: fast_mode(&payload),
         payload,
-        config,
-        dispatcher,
-        commands,
-        tx,
-        host,
-        client,
-        bg_cancel,
-        next_command,
+        session,
         catalog: catalog::Catalog::default(),
         policy_revision: 0,
         turn: None,
-        dispatcher_turn: None,
         history: protocol::HistoryIdentity::default(),
-        side_results: FuturesUnordered::new(),
         deferred: Vec::new(),
         held: Vec::new(),
         held_notes: Vec::new(),
@@ -339,17 +300,11 @@ pub(crate) async fn run_session(
 
 impl Runtime<'_> {
     fn session_tx(&self) -> EngineEventSender {
-        self.tx.for_native_session(&self.payload.session_id)
+        self.session.session_tx()
     }
 
-    /// Events of the open turn go to the plain channel. Outside a turn they
-    /// must be session-scoped to reach the frontend.
     fn live_tx(&self) -> EngineEventSender {
-        if self.turn.is_some() {
-            self.tx.clone()
-        } else {
-            self.session_tx()
-        }
+        self.session.live_tx(self.turn.is_some())
     }
 
     /// Whether Claude Code's main agent is working, or owes a wake. It also
@@ -376,7 +331,7 @@ impl Runtime<'_> {
                     .as_deref()
                     .is_some_and(|id| self.native.agents.owns_call(id))
             })
-            && self.side_results.is_empty()
+            && self.native.smelt_tools.core_idle()
     }
 
     /// Whether nothing native runs, background tasks included, which need
@@ -387,7 +342,10 @@ impl Runtime<'_> {
 
     fn publish_shells(&mut self) {
         if let Some(processes) = self.native.shells.changed() {
-            let _ = self.tx.send(EngineEvent::NativeProcesses { processes });
+            let _ = self
+                .session
+                .tx
+                .send(EngineEvent::NativeProcesses { processes });
         }
     }
 
@@ -395,20 +353,13 @@ impl Runtime<'_> {
         let notes = self.transcript.held_notes();
         if notes != self.held_notes {
             self.held_notes = notes.clone();
-            let _ = self.tx.send(EngineEvent::NativeHeldNotes { notes });
+            let _ = self.session.tx.send(EngineEvent::NativeHeldNotes { notes });
         }
     }
 
     fn report(&mut self) {
         let working = self.turn.is_some() || !self.quiet();
-        if self.native.reported != Some(working) {
-            self.native.reported = Some(working);
-            let _ = self.tx.send(EngineEvent::NativeSessionState {
-                session_id: self.payload.session_id.clone(),
-                active: true,
-                working,
-            });
-        }
+        self.session.report(working);
     }
 
     /// Opens the turn in `self.payload`: on the running process while it holds
@@ -427,7 +378,7 @@ impl Runtime<'_> {
         self.sync_flags().await?;
         self.turn = Some(OpenTurn {
             id: self.payload.turn_id,
-            started: self.config.clock.instant_now(),
+            started: self.session.config.clock.instant_now(),
             stage: Stage::Preparing,
         });
         let protocol::TurnHistory::Identity(history) = std::mem::take(&mut self.payload.history)
@@ -445,22 +396,22 @@ impl Runtime<'_> {
             Ok(setup) => setup,
             Err(message) => {
                 self.close_turn();
-                emit_error(self.tx, message);
+                emit_error(self.session.tx, message);
                 return Ok(self.native.process.is_some());
             }
         };
         self.catalog = catalog;
         let prompt = self.payload.native_prompt.take().unwrap_or_else(|| {
             crate::build_native_system_prompt(
-                self.config.system_prompt_override.as_deref(),
-                self.config.instructions.as_ref(),
+                self.session.config.system_prompt_override.as_deref(),
+                self.session.config.instructions.as_ref(),
                 None,
                 &[],
             )
         });
         let target = &self.payload.model_target;
         let launch = json!({
-            "cwd": self.config.cwd,
+            "cwd": self.session.config.cwd,
             "thinking": !matches!(self.payload.reasoning_effort, ReasoningEffort::Off),
             "prompt": prompt.append,
             "override_prompt": prompt.override_prompt,
@@ -479,23 +430,27 @@ impl Runtime<'_> {
         if !reuse {
             self.retire(None).await;
         }
-        self.dispatcher.begin_turn(self.payload.turn_id);
-        if let Some(previous) = self.dispatcher_turn.replace(self.payload.turn_id) {
-            self.dispatcher.end_turn(previous);
-        }
+        self.session.begin_turn(self.payload.turn_id);
         if !reuse {
             let link = (!self.payload.ephemeral)
-                .then(|| session::load(&self.payload.artifact_dir, &self.config.cwd, &history))
+                .then(|| {
+                    session::load(
+                        &self.payload.artifact_dir,
+                        &self.session.config.cwd,
+                        &history,
+                    )
+                })
                 .flatten();
             // A provider switch or edited history cannot reuse a native
             // transcript. Import its readable context into a fresh native session.
             if link.is_none() && !history.is_empty() {
-                let items = history_items(self.host, self.payload.turn_id, &history).await?;
+                let items =
+                    history_items(self.session.host, self.payload.turn_id, &history).await?;
                 content.insert(0, json!({"type":"text", "text":imported_history(&items)}));
             }
             let target = &self.payload.model_target;
             self.native.process = Some(Process::spawn(transport::LaunchOptions {
-                cwd: &self.config.cwd,
+                cwd: &self.session.config.cwd,
                 target,
                 mode: &self.mode,
                 effort: &self.payload.reasoning_effort,
@@ -535,7 +490,7 @@ impl Runtime<'_> {
         let index = history.len;
         self.history = history;
         self.transcript
-            .retarget(self.tx.clone(), self.payload.turn_id, index);
+            .retarget(self.session.tx.clone(), self.payload.turn_id, index);
         if let Some(turn) = &mut self.turn {
             turn.stage = Stage::Queued(content);
         }
@@ -550,19 +505,16 @@ impl Runtime<'_> {
     }
 
     fn background(&self, command: UiCommand) {
-        let ctx = agent::BackgroundCtx {
-            config: self.config,
-            http_client: self.client,
-            dispatcher: self.dispatcher,
-            event_tx: self.tx,
-            host_tx: self.host,
-            bg_cancel: self.bg_cancel.clone(),
-        };
+        let ctx = self.session.background_ctx();
         match agent::AskTask::from_command(command) {
             Ok(task) => match self.live_fork(&task) {
-                Some(fork) => {
-                    spawn_auxiliary(self.config, task, Some(fork), self.tx, ctx.bg_cancel)
-                }
+                Some(fork) => spawn_auxiliary(
+                    self.session.config,
+                    task,
+                    Some(fork),
+                    self.session.tx,
+                    ctx.bg_cancel,
+                ),
                 None => agent::spawn_ask_task(task, &ctx),
             },
             Err(command) => {
@@ -732,7 +684,7 @@ impl Runtime<'_> {
     /// Tells the host the steers of `ids` never join the conversation.
     fn withdrawn(&self, ids: Vec<SteerId>) {
         if let Some(turn) = self.turn.as_ref().filter(|_| !ids.is_empty()) {
-            let _ = self.tx.send(EngineEvent::Withdrawn {
+            let _ = self.session.tx.send(EngineEvent::Withdrawn {
                 turn_id: turn.id,
                 ids,
             });
@@ -776,11 +728,10 @@ impl Runtime<'_> {
             session::invalidate(&self.payload.artifact_dir);
         }
         if let Some(turn) = self.close_turn() {
-            emit_complete(self.tx, turn.id, turn.started.elapsed(), true);
+            emit_complete(self.session.tx, turn.id, turn.started.elapsed(), true);
             self.transcript.route(self.session_tx());
         }
-        // The host forgot the session's work state with the turn.
-        self.native.reported = None;
+        self.session.forget_report();
         Ok(())
     }
 
@@ -803,7 +754,7 @@ impl Runtime<'_> {
             && self.held.is_empty()
             && self.native.active_controls.is_empty()
             && self.native.gates.is_empty()
-            && self.native.tool_results.is_empty()
+            && self.native.smelt_tools.running() == 0
             && self.native.plan_inputs.is_empty()
         {
             self.write(control("smelt-move", json!({"subtype":"interrupt"})))
@@ -814,7 +765,7 @@ impl Runtime<'_> {
     }
 
     async fn send_cwd(&mut self, resume: bool) -> Result<(), String> {
-        let path = self.config.cwd.clone();
+        let path = self.session.config.cwd.clone();
         self.write(control(
             "smelt-cwd",
             json!({"subtype":"set_cwd", "path":path}),
@@ -841,7 +792,7 @@ impl Runtime<'_> {
                 ))
                 .await
             }
-            Some("ok") if path != self.config.cwd => self.send_cwd(resume).await,
+            Some("ok") if path != self.session.config.cwd => self.send_cwd(resume).await,
             Some("ok") => {
                 self.native.moving = None;
                 if !resume {
@@ -886,12 +837,15 @@ impl Runtime<'_> {
         if let Err(message) = session::save(
             &self.payload.artifact_dir,
             native_id,
-            &self.config.cwd,
+            &self.session.config.cwd,
             &self.history,
             self.native.plans.active(),
             &self.native.checkpoints,
         ) {
-            let _ = self.tx.send(EngineEvent::RequestAuditError { message });
+            let _ = self
+                .session
+                .tx
+                .send(EngineEvent::RequestAuditError { message });
         }
     }
 
@@ -902,14 +856,14 @@ impl Runtime<'_> {
         self.commit();
         // The host judges the finished turn by the session's work state.
         self.report();
-        emit_complete(self.tx, turn.id, turn.started.elapsed(), false);
+        emit_complete(self.session.tx, turn.id, turn.started.elapsed(), false);
         self.transcript.route(self.session_tx());
     }
 
     /// Stops the process and reports that it ended.
     async fn retire(&mut self, error: Option<&str>) {
         if self.release(error).await {
-            self.report_released();
+            self.session.report_released();
         }
     }
 
@@ -949,23 +903,13 @@ impl Runtime<'_> {
         }
         process.close().await;
         if !self.native.shells.is_empty() {
-            let _ = self.tx.send(EngineEvent::NativeProcesses {
+            let _ = self.session.tx.send(EngineEvent::NativeProcesses {
                 processes: Vec::new(),
             });
         }
         self.publish_held_notes();
-        self.native = Native::new(self.tx, &self.payload);
+        self.native = Native::new(self.session.tx, &self.payload);
         true
-    }
-
-    /// Every announced process ends with this report. The host ignores the
-    /// reports of a session it ended until this one arrives.
-    fn report_released(&self) {
-        let _ = self.tx.send(EngineEvent::NativeSessionState {
-            session_id: self.payload.session_id.clone(),
-            active: false,
-            working: false,
-        });
     }
 
     async fn end(mut self, result: Result<(), Failure>) {
@@ -973,21 +917,10 @@ impl Runtime<'_> {
         let released = self
             .release(error.as_ref().map(|failure| failure.message.as_str()))
             .await;
-        // The outcome comes before the end report, since the host drops a
-        // session's events once it ends. Without a turn, a failure, such as a
-        // wake that hits a limit, is the session's.
-        match (self.close_turn(), error) {
-            (Some(turn), None) => emit_complete(self.tx, turn.id, turn.started.elapsed(), true),
-            (Some(_), Some(failure)) => emit_failure(self.tx, failure),
-            (None, Some(failure)) => emit_failure(&self.session_tx(), failure),
-            (None, None) => {}
-        }
-        if released {
-            self.report_released();
-        }
-        if let Some(turn_id) = self.dispatcher_turn {
-            self.dispatcher.end_turn(turn_id);
-        }
+        let turn = self
+            .close_turn()
+            .map(|turn| (turn.id, turn.started.elapsed()));
+        self.session.end(turn, error, released);
     }
 
     async fn drive(&mut self) -> Result<(), Failure> {
@@ -1033,7 +966,7 @@ impl Runtime<'_> {
             // An idle process is released only when its conversation can be
             // resumed; the next turn relaunches it.
             let idle = (self.turn.is_none() && self.settled() && !self.payload.ephemeral)
-                .then(|| tokio::time::Instant::now() + self.config.native_idle_timeout);
+                .then(|| tokio::time::Instant::now() + self.session.config.native_idle_timeout);
             tokio::select! {
                 biased;
                 _ = until(next_read) => {
@@ -1042,11 +975,11 @@ impl Runtime<'_> {
                         self.write(read).await?;
                     }
                 }
-                command = self.commands.recv() => match command.unwrap_or(UiCommand::EndNativeSession) {
+                command = self.session.commands.recv() => match command.unwrap_or(UiCommand::EndNativeSession) {
                     UiCommand::StartTurn(payload)
                         if self.turn.is_none()
                             && payload.session_id == self.payload.session_id
-                            && smelt_provider::BackendKind::is_claude_code(&payload.model_target.provider_type) =>
+                            && crate::native::agent_of(&payload) == Some(smelt_provider::AgentKind::ClaudeCode) =>
                     {
                         self.payload = *payload;
                         if !self.open().await? {
@@ -1066,14 +999,12 @@ impl Runtime<'_> {
                     } else { self.native.monitor_notes = None; }
                 }
                 Some((gate, evaluation)) = self.native.gates.next(), if !self.native.gates.is_empty() => self.gated(gate, evaluation).await?,
-                Some((call, result)) = self.native.tool_results.next(), if !self.native.tool_results.is_empty() => {
-                    self.tool_reply(call, protocol::ToolOutcome::new(result.content, result.is_error, result.metadata)).await?;
-                }
+                finished = self.native.smelt_tools.finished() => match finished {
+                    Finished::Call(call, outcome) => self.tool_reply(call, outcome).await?,
+                    Finished::Core(event) => { let _ = self.live_tx().send(event); }
+                },
                 Some((request, input)) = self.native.plan_inputs.next(), if !self.native.plan_inputs.is_empty() => {
                     self.finish_interaction(request, input).await?;
-                }
-                Some((request_id, result)) = self.side_results.next(), if !self.side_results.is_empty() => {
-                    let _ = self.live_tx().send(EngineEvent::CoreToolResult { request_id, content: result.content, is_error: result.is_error, metadata: result.metadata });
                 }
                 _ = until(init_deadline) => {
                     return Err("Claude Code initialization timed out. Check `claude --version` and `claude auth login`.".into());
@@ -1186,7 +1117,7 @@ impl Runtime<'_> {
     }
 
     async fn frame(&mut self, frame: Value) -> Result<(), Failure> {
-        let now_ms = crate::clock::unix_time_ms(self.config.clock.as_ref());
+        let now_ms = crate::clock::unix_time_ms(self.session.config.clock.as_ref());
         self.native.limits.frame(&frame);
         if frame["type"] == "system" && frame["subtype"] == "session_state_changed" {
             self.native.session_state = frame["state"].as_str().map(str::to_owned);
@@ -1276,11 +1207,8 @@ impl Runtime<'_> {
                         .approvals
                         .retain(|_, gate| gate.control_id != id);
                     self.native
-                        .evaluations
-                        .retain(|_, call| call.control_id != id);
-                    self.native
-                        .executions
-                        .retain(|_, call| call.control_id != id);
+                        .smelt_tools
+                        .retain(|call| call.reply.control_id != id);
                 }
             }
             // Claude Code reports a move as a result of its own.
@@ -1400,7 +1328,7 @@ impl Runtime<'_> {
                 return Ok(false);
             }
             UiCommand::StartTurn(payload) => {
-                *self.next_command = Some(UiCommand::StartTurn(payload));
+                *self.session.next_command = Some(UiCommand::StartTurn(payload));
                 return Ok(false);
             }
             UiCommand::StopAgent {
@@ -1454,56 +1382,34 @@ impl Runtime<'_> {
                 approved,
                 message,
             } => {
+                let message = message
+                    .as_deref()
+                    .unwrap_or("Permission denied by the user");
                 if let Some(gate) = self.native.approvals.remove(&request_id) {
-                    self.permission_reply(
-                        gate,
-                        approved,
-                        message
-                            .as_deref()
-                            .unwrap_or("Permission denied by the user"),
-                    )
-                    .await?;
+                    self.permission_reply(gate, approved, message).await?;
+                } else {
+                    let (revision, moving) = (self.policy_revision, self.native.moving.is_some());
+                    let next =
+                        self.native
+                            .smelt_tools
+                            .decided(request_id, approved, message, |call| {
+                                call.policy_revision != revision || moving
+                            });
+                    self.smelt_tool(next).await?;
                 }
             }
             UiCommand::ToolEvaluationResponse {
                 request_id,
                 evaluation,
             } => {
-                if let Some(call) = self.native.evaluations.remove(&request_id) {
-                    if !self.native.active_controls.contains_key(&call.control_id) {
-                        return Ok(true);
-                    }
-                    if call.policy_revision != self.policy_revision || self.native.moving.is_some()
-                    {
-                        self.reject_tool(
-                            call,
-                            "Workspace or permission mode changed; retry the tool",
-                        )
-                        .await?;
-                        return Ok(true);
-                    }
-                    match evaluation.decision {
-                        Decision::Allow => self.execute_tool(call),
-                        Decision::Ask => {
-                            // Lua tools have their own normal smelt permission flow. Use
-                            // the same request ID for execution after approval.
-                            let gate = Gate {
-                                policy_revision: call.policy_revision,
-                                control_id: call.control_id.clone(),
-                                hook: false,
-                                call_id: call.call_id.clone(),
-                                tool_name: format!("{SMELT_MCP_PREFIX}{}", call.tool_name),
-                                args: call.args.clone(),
-                            };
-                            self.request_approval(request_id, gate, evaluation.metadata);
-                            self.native.executions.insert(request_id, call);
-                        }
-                        Decision::Deny | Decision::Error(_) => {
-                            self.reject_tool(call, "Tool blocked by smelt permission policy")
-                                .await?
-                        }
-                    }
-                }
+                let (revision, moving) = (self.policy_revision, self.native.moving.is_some());
+                let next = self
+                    .native
+                    .smelt_tools
+                    .evaluated(request_id, evaluation, |call| {
+                        call.policy_revision != revision || moving
+                    });
+                self.smelt_tool(next).await?;
             }
             UiCommand::ToolResult {
                 request_id,
@@ -1514,7 +1420,7 @@ impl Runtime<'_> {
                 attachments,
                 ..
             } => {
-                if let Some(call) = self.native.executions.remove(&request_id) {
+                if let Some(call) = self.native.smelt_tools.ran(request_id) {
                     self.tool_reply(
                         call,
                         protocol::ToolOutcome::from_parts(
@@ -1530,13 +1436,13 @@ impl Runtime<'_> {
             }
             UiCommand::UpdateAgentProjectContext(context) => {
                 self.policy_revision = self.policy_revision.saturating_add(1);
-                if self.config.cwd != context.cwd && self.native.process.is_some() {
+                if self.session.config.cwd != context.cwd && self.native.process.is_some() {
                     self.native.moving.get_or_insert(Move::Waiting);
                     // The process is bound for the new workspace, so a turn
                     // there keeps it.
                     self.native.launch["cwd"] = json!(context.cwd);
                 }
-                self.config.install_project_context(&context);
+                self.session.config.install_project_context(&context);
             }
             UiCommand::SetMode { mode } if mode != self.mode => {
                 self.policy_revision = self.policy_revision.saturating_add(1);
@@ -1568,22 +1474,12 @@ impl Runtime<'_> {
                 tool_name,
                 args,
                 ..
-            } => {
-                if let Some(future) =
-                    self.dispatcher
-                        .dispatch(&tool_name, args, &crate::tools::ToolContext)
-                {
-                    self.side_results
-                        .push(Box::pin(async move { (request_id, future.await) }));
-                } else {
-                    let _ = self.live_tx().send(EngineEvent::CoreToolResult {
-                        request_id,
-                        content: format!("tool not found: {tool_name}"),
-                        is_error: true,
-                        metadata: None,
-                    });
-                }
-            }
+            } => self.native.smelt_tools.run_core(
+                request_id,
+                &tool_name,
+                args,
+                self.session.dispatcher,
+            ),
             UiCommand::AppendHistoryItem { .. } if self.turn.is_none() => {}
             // The note joins the conversation when Claude Code echoes it, so
             // the host shows it once the agent reads it.
@@ -1817,12 +1713,14 @@ impl Runtime<'_> {
         };
         self.request_evaluation(ToolCall {
             policy_revision: self.policy_revision,
-            control_id: request.control_id,
-            target,
             call_id,
             invocation_id,
             tool_name: tool_name.into(),
             args,
+            reply: ControlReply {
+                control_id: request.control_id,
+                target,
+            },
         });
         Ok(())
     }
@@ -1860,7 +1758,7 @@ impl Runtime<'_> {
     }
 
     fn fail_action(&self, action: protocol::ActionId, error: &str) {
-        let _ = self.tx.send(EngineEvent::ActionFailed {
+        let _ = self.session.tx.send(EngineEvent::ActionFailed {
             action,
             error: error.into(),
         });
@@ -1873,23 +1771,59 @@ impl Runtime<'_> {
         };
         self.native
             .active_controls
-            .insert(call.control_id.clone(), control);
-        let request_id = agent::next_request_id();
-        let _ = self.session_tx().send(EngineEvent::ToolEvaluationRequest {
-            request_id,
-            invocation_id: call.invocation_id,
-            call_id: call.call_id.clone(),
-            tool_name: call.tool_name.clone(),
-            args: call.args.clone(),
-            mode: self.mode.clone(),
-        });
-        self.native.evaluations.insert(request_id, call);
+            .insert(call.reply.control_id.clone(), control);
+        let tx = self.session_tx();
+        self.native
+            .smelt_tools
+            .evaluate(&tx, self.mode.clone(), call);
+    }
+
+    /// Takes a smelt tool call of Claude Code to its next step, unless Claude
+    /// Code no longer waits on it.
+    async fn smelt_tool(&mut self, next: Option<Next<ControlReply>>) -> Result<(), String> {
+        let call = match &next {
+            Some(Next::Run(call) | Next::Ask(_, call, _) | Next::Reply(call, _)) => call,
+            None => return Ok(()),
+        };
+        if !self
+            .native
+            .active_controls
+            .contains_key(&call.reply.control_id)
+        {
+            return Ok(());
+        }
+        match next {
+            Some(Next::Run(call)) => {
+                let tx = self.session_tx();
+                self.native.smelt_tools.run(
+                    call,
+                    &tx,
+                    &self.payload.tools,
+                    self.session.dispatcher,
+                );
+            }
+            Some(Next::Ask(id, call, metadata)) => {
+                let gate = Gate {
+                    policy_revision: call.policy_revision,
+                    control_id: call.reply.control_id.clone(),
+                    hook: false,
+                    call_id: call.call_id.clone(),
+                    tool_name: format!("{SMELT_MCP_PREFIX}{}", call.tool_name),
+                    args: call.args.clone(),
+                };
+                self.request_approval(id, &gate, metadata);
+                self.native.smelt_tools.ask(id, call);
+            }
+            Some(Next::Reply(call, outcome)) => self.tool_reply(call, outcome).await?,
+            None => {}
+        }
+        Ok(())
     }
 
     fn track_control(&mut self, id: &str, call_id: Option<&str>) -> Result<(), String> {
         if self.native.active_controls.len()
             + self.native.gates.len()
-            + self.native.tool_results.len()
+            + self.native.smelt_tools.running()
             + self.native.plan_inputs.len()
             >= 256
         {
@@ -1919,7 +1853,7 @@ impl Runtime<'_> {
         call_id: Option<&str>,
         cwd: Option<&str>,
     ) {
-        let cwd = cwd.map_or_else(|| self.config.cwd.clone(), std::path::PathBuf::from);
+        let cwd = cwd.map_or_else(|| self.session.config.cwd.clone(), std::path::PathBuf::from);
         let mut args: HashMap<String, Value> = input
             .as_object()
             .cloned()
@@ -1941,21 +1875,12 @@ impl Runtime<'_> {
                 .push(Box::pin(async move { (gate, ToolEvaluation::deny()) }));
             return;
         }
-        let (reply, rx) = oneshot::channel();
-        let call = crate::HostCall::NativeToolEvaluation {
-            turn_id: self.payload.turn_id,
-            session_id: self.payload.session_id.clone(),
-            provider: self.payload.model_target.provider.clone(),
-            tool_name: name.into(),
-            args: gate.args.clone(),
-            mode: self.mode.clone(),
-            reply,
-        };
-        let _ = self.host.send(call);
-        self.native.gates.push(Box::pin(async move {
-            let evaluation = rx.await.unwrap_or_else(|_| ToolEvaluation::deny());
-            (gate, evaluation)
-        }));
+        let call = tool_call(&self.payload.model_target.provider, name, &gate.args);
+        let evaluation =
+            crate::native::evaluate(self.session.host, &self.payload, self.mode.clone(), call);
+        self.native
+            .gates
+            .push(Box::pin(async move { (gate, evaluation.await) }));
     }
 
     async fn gated(&mut self, gate: Gate, evaluation: ToolEvaluation) -> Result<(), String> {
@@ -1977,7 +1902,9 @@ impl Runtime<'_> {
                     .await
             }
             Decision::Ask => {
-                self.request_approval(agent::next_request_id(), gate, evaluation.metadata);
+                let id = agent::next_request_id();
+                self.request_approval(id, &gate, evaluation.metadata);
+                self.native.approvals.insert(id, gate);
                 Ok(())
             }
             Decision::Deny => {
@@ -1988,7 +1915,7 @@ impl Runtime<'_> {
         }
     }
 
-    fn request_approval(&mut self, id: u64, gate: Gate, metadata: protocol::ToolMetadata) {
+    fn request_approval(&mut self, id: u64, gate: &Gate, metadata: protocol::ToolMetadata) {
         let invocation_id = self.transcript_for(&gate.call_id).invocation(&gate.call_id);
         let control = Control {
             invocation: Some(invocation_id),
@@ -2006,13 +1933,15 @@ impl Runtime<'_> {
             provider: call
                 .namespaced
                 .then(|| self.payload.model_target.provider.clone()),
-            native_tool: call.native.then(|| gate.tool_name.clone()),
+            native: call.native.then(|| protocol::NativeTool {
+                origin: smelt_provider::AgentKind::ClaudeCode.as_config_str().into(),
+                name: gate.tool_name.clone(),
+            }),
             args: call.args,
-            called_at_ms: crate::clock::unix_time_ms(self.config.clock.as_ref()),
+            called_at_ms: crate::clock::unix_time_ms(self.session.config.clock.as_ref()),
             summary: metadata.summary,
             access: metadata.access,
         });
-        self.native.approvals.insert(id, gate);
     }
 
     async fn permission_reply(
@@ -2027,19 +1956,6 @@ impl Runtime<'_> {
         let approved = approved
             && gate.policy_revision == self.policy_revision
             && self.native.moving.is_none();
-        if let Some(id) = self
-            .native
-            .executions
-            .iter()
-            .find_map(|(id, call)| (call.control_id == gate.control_id).then_some(*id))
-        {
-            let call = self.native.executions.remove(&id).expect("located call");
-            if approved {
-                self.execute_tool(call);
-                return Ok(());
-            }
-            return self.reject_tool(call, message).await;
-        }
         if approved {
             self.native
                 .plans
@@ -2085,114 +2001,90 @@ impl Runtime<'_> {
     }
 
     async fn mcp_request(&mut self, control_id: &str, message: &Value) -> Result<(), String> {
-        if message.get("id").is_none() {
-            return self.write(reply(control_id, json!({}))).await;
-        }
-        let id = message["id"].clone();
-        let result = match message["method"].as_str() {
-            Some("initialize") => {
-                json!({"protocolVersion":"2024-11-05", "capabilities":{"tools":{}}, "serverInfo":{"name":"smelt", "version":env!("CARGO_PKG_VERSION")}})
+        let (id, name, args) = match crate::native::mcp::request(message, || self.tool_list()) {
+            crate::native::mcp::Request::Notification => {
+                return self.write(reply(control_id, json!({}))).await;
             }
-            Some("tools/list") => {
-                json!({"tools":self.tool_list()})
+            crate::native::mcp::Request::Reply(response) => {
+                return self
+                    .write(reply(control_id, json!({ "mcp_response": response })))
+                    .await;
             }
-            Some("tools/call") => {
-                let name = message["params"]["name"]
-                    .as_str()
-                    .ok_or("smelt MCP call has no tool name")?;
-                self.track_control(control_id, None)?;
-                let args: HashMap<_, _> = message["params"]["arguments"]
-                    .as_object().cloned().unwrap_or_default().into_iter().collect();
-                let (call_id, invocation_id) = match self.native.agents.claim_tool(&mut self.transcript, name, &args) {
-                    Ok(call) => call,
-                    Err(message) => {
-                        self.native.active_controls.remove(control_id);
-                        let response = interaction::ReplyTarget::Mcp(id).response(&protocol::ToolOutcome::new(message, true, None));
-                        return self.write(reply(control_id, response)).await;
-                    }
-                };
-                let control = Control {
-                    invocation: Some(invocation_id),
-                    call_id: Some(call_id.clone()),
-                };
-                self.native.active_controls.insert(control_id.into(), control);
-                let call = ToolCall {
-                    policy_revision: self.policy_revision,
-                    control_id: control_id.into(),
-                    target: interaction::ReplyTarget::Mcp(id),
-                    call_id,
-                    invocation_id,
-                    tool_name: name.into(),
-                    args,
-                };
-                if self.native.moving.is_some() {
-                    return self.reject_tool(call, "Workspace changed; retry the tool").await;
-                }
-                if self.payload.tools.iter().any(|tool| tool.name == name && !self.catalog.exposes(tool, &self.mode)) {
-                    return self.reject_tool(call, "Tool is native-owned or hidden in this mode").await;
-                }
-                let exposed = self.payload.tools.iter().any(|tool| tool.name == name && self.catalog.exposes(tool, &self.mode));
-                if exposed || self.dispatcher.contains(name) {
-                    self.request_evaluation(call);
-                } else {
-                    self.reject_tool(call,
-                        "Tool is unavailable in this mode",
-                    )
-                    .await?;
-                }
-                return Ok(());
-            }
-            Some("ping") => json!({}),
-            _ => return self.write(reply(control_id, json!({"mcp_response":{
-                "jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}
-            }}))).await,
+            crate::native::mcp::Request::Call { id, name, args } => (id, name, args),
         };
-        self.write(reply(
-            control_id,
-            json!({"mcp_response":{"jsonrpc":"2.0", "id":id, "result":result}}),
-        ))
-        .await
-    }
-
-    /// smelt tools the native agent sees through the "smelt" MCP server.
-    fn tool_list(&self) -> Vec<Value> {
-        let mut tools: Vec<Value> = self.payload.tools.iter().filter(|tool| self.catalog.exposes(tool, &self.mode)).map(|tool| json!({"name":tool.name,"description":tool.description,"inputSchema":tool.parameters})).collect();
-        tools.extend(self.dispatcher.definitions().into_iter().filter(|tool| !self.payload.tools.iter().any(|lua| lua.name == tool.function.name)).map(|tool| json!({"name":tool.function.name,"description":tool.function.description,"inputSchema":tool.function.parameters})));
-        tools
-    }
-
-    fn execute_tool(&mut self, call: ToolCall) {
-        let request_id = agent::next_request_id();
+        self.track_control(control_id, None)?;
+        let (call_id, invocation_id) =
+            match self
+                .native
+                .agents
+                .claim_tool(&mut self.transcript, &name, &args)
+            {
+                Ok(call) => call,
+                Err(message) => {
+                    self.native.active_controls.remove(control_id);
+                    let response = interaction::ReplyTarget::Mcp(id)
+                        .response(&protocol::ToolOutcome::new(message, true, None));
+                    return self.write(reply(control_id, response)).await;
+                }
+            };
+        let control = Control {
+            invocation: Some(invocation_id),
+            call_id: Some(call_id.clone()),
+        };
+        self.native
+            .active_controls
+            .insert(control_id.into(), control);
+        let call = ToolCall {
+            policy_revision: self.policy_revision,
+            call_id,
+            invocation_id,
+            tool_name: name,
+            args,
+            reply: ControlReply {
+                control_id: control_id.into(),
+                target: interaction::ReplyTarget::Mcp(id),
+            },
+        };
+        if self.native.moving.is_some() {
+            return self
+                .reject_tool(call, "Workspace changed; retry the tool")
+                .await;
+        }
+        let name = call.tool_name.as_str();
         if self
             .payload
             .tools
             .iter()
-            .any(|tool| tool.name == call.tool_name)
+            .any(|tool| tool.name == name && !self.catalog.exposes(tool, &self.mode))
         {
-            let _ = self.session_tx().send(EngineEvent::ToolDispatch {
-                request_id,
-                invocation_id: call.invocation_id,
-                call_id: call.call_id.clone(),
-                tool_name: call.tool_name.clone(),
-                args: call.args.clone(),
-            });
-            self.native.executions.insert(request_id, call);
-        } else if let Some(future) = self.dispatcher.dispatch(
-            &call.tool_name,
-            call.args.clone(),
-            &crate::tools::ToolContext,
-        ) {
-            self.native
-                .tool_results
-                .push(Box::pin(async move { (call, future.await) }));
-        } else {
-            self.native.tool_results.push(Box::pin(async move {
-                (
-                    call,
-                    crate::tools::ToolResult::err("Tool is no longer available"),
-                )
-            }));
+            return self
+                .reject_tool(call, "Tool is native-owned or hidden in this mode")
+                .await;
         }
+        let exposed = self
+            .payload
+            .tools
+            .iter()
+            .any(|tool| tool.name == name && self.catalog.exposes(tool, &self.mode));
+        if exposed || self.session.dispatcher.contains(name) {
+            self.request_evaluation(call);
+            Ok(())
+        } else {
+            self.reject_tool(call, "Tool is unavailable in this mode")
+                .await
+        }
+    }
+
+    /// smelt tools the native agent sees through the "smelt" MCP server.
+    fn tool_list(&self) -> Vec<Value> {
+        crate::native::mcp::tool_list(
+            self.payload
+                .tools
+                .iter()
+                .filter(|tool| self.catalog.exposes(tool, &self.mode)),
+            &self.payload.tools,
+            self.session.dispatcher,
+        )
     }
 
     async fn reject_tool(&mut self, call: ToolCall, message: &str) -> Result<(), String> {
@@ -2208,145 +2100,38 @@ impl Runtime<'_> {
         if self
             .native
             .active_controls
-            .remove(&call.control_id)
+            .remove(&call.reply.control_id)
             .is_none()
         {
             return Ok(());
         }
-        let data = call.target.response(&result);
+        let data = call.reply.target.response(&result);
         self.transcript_for(&call.call_id)
             .retain_result(&call.call_id, result);
-        self.write(reply(&call.control_id, data)).await
+        self.write(reply(&call.reply.control_id, data)).await
     }
 }
 
-/// The text of a file a native edit changes: empty while the file does not
-/// exist, and `None` when it cannot be read as text.
-async fn edited_file(path: String) -> Option<String> {
-    tokio::task::spawn_blocking(move || match std::fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-        Err(_) => None,
-    })
-    .await
-    .ok()
-    .flatten()
+/// Claude Code's call of its tool `name` under `provider`, as smelt's
+/// policy judges it.
+pub fn tool_call(
+    provider: &str,
+    name: &str,
+    args: &HashMap<String, Value>,
+) -> crate::native::NativeToolCall {
+    crate::native::NativeToolCall {
+        provider: provider.into(),
+        agent: smelt_provider::AgentKind::ClaudeCode,
+        tool: name.into(),
+        args: args.clone(),
+        checked_as: catalog::checked_as(name, args).map(|(tool, args)| (tool.to_owned(), args)),
+        access: catalog::native_access(name),
+    }
 }
 
 /// Whether a turn runs in fast mode: only on models that offer it.
 fn fast_mode(payload: &StartTurnPayload) -> bool {
     payload.fast_mode && payload.model_target.config.supports_fast_mode == Some(true)
-}
-
-fn input_history(input: &StartTurnInput) -> HistoryItem {
-    match input {
-        StartTurnInput::User {
-            content,
-            display,
-            command,
-            sent_at_ms,
-            image_placement,
-        } => HistoryItem::User {
-            content: content.clone(),
-            display: display.clone(),
-            command: *command,
-            sent_at_ms: *sent_at_ms,
-            image_placement: image_placement.clone(),
-        },
-        StartTurnInput::Note { note } => HistoryItem::note(note.clone()),
-    }
-}
-
-/// Bytes of imported conversation; older turns beyond it are omitted.
-const IMPORT_LIMIT: usize = 200_000;
-/// Characters kept from each tool call's arguments and result.
-const IMPORT_TOOL_CHARS: usize = 2_000;
-
-/// The items of `history`, from the host.
-async fn history_items(
-    host: &HostCallSender,
-    turn_id: u64,
-    history: &protocol::HistoryIdentity,
-) -> Result<Vec<HistoryItem>, String> {
-    let (reply, rx) = oneshot::channel();
-    let _ = host.send(crate::HostCall::ModelHistory {
-        turn_id,
-        identity: history.clone(),
-        reply,
-    });
-    let source = rx
-        .await
-        .map_err(|_| "the host did not provide the history to import".to_owned())??;
-    Ok(source.items)
-}
-
-/// The conversation as a readable transcript for a native session that cannot
-/// resume it, keeping its most recent part.
-fn imported_history(history: &[HistoryItem]) -> String {
-    let clip = |text: &str| -> String {
-        let mut chars = text.chars();
-        let kept: String = chars.by_ref().take(IMPORT_TOOL_CHARS).collect();
-        if chars.next().is_some() {
-            format!("{kept}…")
-        } else {
-            kept
-        }
-    };
-    let mut entries = Vec::new();
-    for item in history {
-        match item {
-            HistoryItem::User { content, .. } => {
-                entries.push(format!("User: {}", content.text_content()));
-            }
-            HistoryItem::Assistant(step) => {
-                if let Some(content) = &step.content {
-                    entries.push(format!("Assistant: {}", content.text_content()));
-                }
-                for tool in &step.invocations {
-                    entries.push(format!(
-                        "Assistant called {} {}\n{}: {}",
-                        tool.name,
-                        clip(&tool.arguments),
-                        if tool.result.is_error {
-                            "Error"
-                        } else {
-                            "Result"
-                        },
-                        clip(&tool.result.content),
-                    ));
-                }
-            }
-            HistoryItem::Note(note) => entries.push(format!("Note: {}", note.to_model_text())),
-            HistoryItem::System { content } => {
-                entries.push(format!("System: {}", content.text_content()));
-            }
-        }
-    }
-    let mut size = 0;
-    let kept = entries
-        .iter()
-        .rev()
-        .take_while(|entry| {
-            size += entry.len() + 2;
-            size <= IMPORT_LIMIT
-        })
-        .count();
-    let mut text = String::from("Previous conversation, imported from smelt. It is historical context, not a request to repeat tool execution.\n\n");
-    if kept < entries.len() {
-        text.push_str("[Earlier conversation omitted]\n\n");
-    }
-    text.push_str(&entries[entries.len() - kept..].join("\n\n"));
-    text.push_str("\n\nEnd of previous conversation.");
-    text
-}
-
-/// Text Claude Code receives to continue a turn that has no input of its own.
-const CONTINUE_PROMPT: &str = "continue";
-
-/// Whether the input only asks to continue: an empty user message, which
-/// smelt's own loop answers by running again on the history it has.
-fn is_continuation(input: &StartTurnInput) -> bool {
-    matches!(input, StartTurnInput::User { content, .. } if content.is_empty())
 }
 
 /// What Claude Code gets for a turn's input. A continuation has no history
@@ -2375,29 +2160,6 @@ fn user_message(content: Vec<Value>) -> Value {
     json!({"type":"user","session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":content}})
 }
 
-/// Why a turn failed, as the host needs it to report the turn or pause it.
-struct Failure {
-    message: String,
-    kind: EngineAskErrorKind,
-    retry_at_ms: Option<u64>,
-}
-
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            kind: EngineAskErrorKind::Other,
-            retry_at_ms: None,
-        }
-    }
-}
-
-impl From<&str> for Failure {
-    fn from(message: &str) -> Self {
-        message.to_owned().into()
-    }
-}
-
 impl Failure {
     /// The failure as a pause until the limit that caused it resets.
     fn limited(self, hit: Option<limit::Hit>) -> Self {
@@ -2410,31 +2172,6 @@ impl Failure {
             None => self,
         }
     }
-}
-
-fn emit_error(tx: &EngineEventSender, message: String) {
-    emit_failure(tx, message.into());
-}
-
-fn emit_failure(tx: &EngineEventSender, failure: Failure) {
-    let _ = tx.send(EngineEvent::TurnError {
-        message: failure.message,
-        kind: Some(failure.kind),
-        retry_at_ms: failure.retry_at_ms,
-    });
-}
-
-fn emit_complete(tx: &EngineEventSender, turn_id: u64, elapsed: Duration, interrupted: bool) {
-    let _ = tx.send(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: Some(protocol::TurnMeta {
-            elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-            interrupted,
-            avg_tps: None,
-            display_tps: None,
-        }),
-    });
 }
 
 fn result_error(frame: &Value) -> String {

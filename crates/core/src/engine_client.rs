@@ -30,7 +30,7 @@ impl EngineClient {
         if let UiCommand::StartTurn(payload) = &cmd {
             // An independent agent can cancel a permission request while its UI is open.
             self.native_agent.store(
-                smelt_provider::BackendKind::is_claude_code(&payload.model_target.provider_type),
+                smelt_provider::BackendKind::is_agent(&payload.model_target.provider_type),
                 Ordering::Relaxed,
             );
         }

@@ -322,9 +322,16 @@ end
 
 --- Return a copy of the current presentation policy for `name`, or nil. Mutating
 --- the returned table has no effect; re-register the tool to change its presentation.
+--- An agent's tool `provider/tool` without one of its own takes the one
+--- registered for its kind of agent, as `claude-code/tool` or `acp/tool`.
 ---@type fun(name: string): smelt.transcript.ToolPresentation?
 function smelt.transcript.get_tool_presentation(name)
   local entry = tool_presentations[name]
+  if not entry then
+    local provider, tool = name:match("^([^/]+)/(.+)$")
+    local agent = provider and smelt.provider and smelt.provider.agent(provider)
+    entry = agent and tool_presentations[agent .. "/" .. tool]
+  end
   return entry and copy_tool_presentation(entry.presentation) or nil
 end
 
@@ -368,7 +375,7 @@ end
 rebuild_renderer()
 
 require("smelt.transcript.builtins").register()
-require("smelt.transcript.native").register("claude-code")
+require("smelt.transcript.native").register()
 
 package.loaded["smelt.transcript"] = smelt.transcript
 

@@ -399,9 +399,7 @@ impl TuiApp {
         match call {
             HostCall::NativeToolEvaluation {
                 session_id,
-                provider,
-                tool_name,
-                args,
+                call,
                 mode,
                 reply,
                 ..
@@ -412,9 +410,7 @@ impl TuiApp {
                 {
                     let lua = self.lua.execution();
                     crate::lua::scope_app(self, || {
-                        smelt_core::claude_code_policy::evaluate(
-                            &lua, mode, &provider, &tool_name, &args,
-                        )
+                        smelt_core::native_policy::evaluate(&lua, mode, &call)
                     })
                 } else {
                     protocol::ToolEvaluation::deny()

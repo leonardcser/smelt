@@ -1162,9 +1162,9 @@ Area for `slice:window`, in cells of the window's text from its top-left.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tool` | `string` | yes | Tool name. A Claude Code call that shares a smelt tool's capability uses that tool's name and arguments. |
+| `tool` | `string` | yes | Tool name. An agent's call that shares a smelt tool's capability uses that tool's name and arguments. |
 | `origin` | [smelt.permissions.Origin](types.md#smeltpermissionsorigin) | yes | Who runs the tool. |
-| `native_tool` | `string` |  | Claude Code's own name for the tool, such as `"Bash"`; set only when `origin` is `"claude-code"`. |
+| `native_tool` | `string` |  | The agent's own name for the tool, such as `"Bash"`; set only when an agent runs it. |
 | `args` | `table` | yes | Tool arguments. |
 | `access` | [smelt.permissions.Access](types.md#smeltpermissionsaccess) | yes | What the call may change. |
 | `mode` | [smelt.mode.Mode](types.md#smeltmodemode) | yes | The active mode. |
@@ -1315,7 +1315,10 @@ Spec accepted by `smelt.provider.register`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `type` | `string` |  | Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, etc.). `"claude-code"` runs the installed agent with its own authentication; omit `api_base` and `api_key_env`. |
+| `type` | `string` |  | Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, `"acp"`, etc.). `"claude-code"` runs the installed Claude Code, and `"acp"` runs `command` as an Agent Client Protocol agent; both use the agent's own authentication, so omit `api_base` and `api_key_env`. |
+| `command` | `string` |  | Executable of an `"acp"` agent, found on `PATH` unless it is a path. |
+| `args` | `string[]` |  | Arguments of `command`. |
+| `env` | `table<string, string>` |  | Environment variables set on the `command` process. |
 | `api_base` | `string` |  | Base URL the engine talks to. |
 | `api_key_env` | `string` |  | Environment variable that holds the bearer token. |
 | `models` | `string\|smelt.provider.Model[]` |  | Models offered by this provider. |
@@ -2090,9 +2093,10 @@ Variants: `"read"` \| `"write"`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
 
-Who runs the tool: smelt itself, an MCP server, or Claude Code natively.
+Who runs the tool: smelt itself, an MCP server, or an agent natively:
+Claude Code, or an agent that speaks the Agent Client Protocol.
 
-Variants: `"smelt"` \| `"mcp"` \| `"claude-code"`
+Variants: `"smelt"` \| `"mcp"` \| `"claude-code"` \| `"acp"`
 
 ### `smelt.permissions.Rule`
 

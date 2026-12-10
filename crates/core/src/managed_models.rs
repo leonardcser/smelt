@@ -459,6 +459,7 @@ impl ManagedModels {
                 } else {
                     Vec::new()
                 },
+                agent: None,
             });
         }
         for provider in Self::provider_kinds() {
@@ -473,6 +474,7 @@ impl ManagedModels {
                     api_base: Some(smelt_provider::codex::CODEX_API_BASE.into()),
                     api_key_env: None,
                     models: Vec::new(),
+                    agent: None,
                 },
                 AuthProvider::Copilot => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
@@ -480,6 +482,7 @@ impl ManagedModels {
                     api_base: Some(smelt_provider::copilot::DEFAULT_COPILOT_API_BASE.into()),
                     api_key_env: None,
                     models: Vec::new(),
+                    agent: None,
                 },
                 AuthProvider::KimiCode => crate::config::ProviderConfig {
                     name: Some(provider_type.clone()),
@@ -490,6 +493,7 @@ impl ManagedModels {
                         name: Some("kimi-for-coding".into()),
                         ..Default::default()
                     }],
+                    agent: None,
                 },
             };
             config.providers.push(managed);
@@ -498,6 +502,7 @@ impl ManagedModels {
 
     pub fn inject(&self, config: &Config, models: &mut Vec<ResolvedModel>) {
         config.inject_claude_code_models(models, &self.claude_code_models);
+        config.inject_acp_models(models, engine::acp_cached_models);
         for provider in Self::provider_kinds() {
             let state = self.provider(provider);
             if !state.desired || !state.authenticated {

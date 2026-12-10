@@ -238,6 +238,15 @@ pub enum Decision {
     Error(String),
 }
 
+/// A tool an agent runs itself rather than smelt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeTool {
+    /// The agent's provider type, such as `"claude-code"` or `"acp"`.
+    pub origin: String,
+    /// The agent's own name for the tool, such as Claude Code's `Bash`.
+    pub name: String,
+}
+
 /// What a tool call may change, from least to most.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
@@ -605,9 +614,9 @@ pub enum EngineEvent {
         tool_name: String,
         /// The provider that runs this tool natively, when it is not smelt's.
         provider: Option<String>,
-        /// The provider's own name for a tool it runs natively, such as
-        /// Claude Code's `Bash`, even when `tool_name` is a smelt tool.
-        native_tool: Option<String>,
+        /// The agent's own tool for a call it runs natively, even when
+        /// `tool_name` is a smelt tool.
+        native: Option<NativeTool>,
         args: HashMap<String, serde_json::Value>,
         called_at_ms: u64,
         /// Styled summary of the pending call - the dialog body header.
@@ -629,6 +638,10 @@ pub enum EngineEvent {
 
     /// The conversation's context size, counted without an LLM call.
     ContextTokens { tokens: u32 },
+
+    /// The models the agent of `provider` offers changed. The host reads
+    /// them from the agent's model cache.
+    AgentModelsChanged { provider: String },
 
     /// A native agent compacts its own context. smelt only reports it: the
     /// agent owns the summary and the canonical history is unchanged.
@@ -1270,6 +1283,7 @@ mod tests {
                 input_cost: Some(1.25),
                 ..Default::default()
             },
+            agent: None,
         };
         let request_config = RequestRuntimeConfig {
             cache_ttl_long: true,
@@ -1315,6 +1329,7 @@ mod tests {
                 supports_reasoning: Some(true),
                 ..Default::default()
             },
+            agent: None,
         };
         let request_config = RequestRuntimeConfig {
             cache_ttl_long: false,

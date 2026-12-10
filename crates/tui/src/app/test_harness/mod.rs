@@ -467,6 +467,7 @@ impl TestAppBuilder {
                     name: Some("test-model".into()),
                     ..Default::default()
                 }],
+                agent: None,
             })
             .into_iter()
             .collect();

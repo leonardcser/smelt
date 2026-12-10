@@ -1489,6 +1489,7 @@ mod tests {
                 provider_type: "openai".into(),
                 config: smelt_core::config::ModelConfig::default(),
                 catalog: protocol::ModelCatalogMetadata::default(),
+                agent: None,
             },
             smelt_core::config::ResolvedModel {
                 key: "old/old-model".into(),
@@ -1500,6 +1501,7 @@ mod tests {
                 provider_type: "openai".into(),
                 config: smelt_core::config::ModelConfig::default(),
                 catalog: protocol::ModelCatalogMetadata::default(),
+                agent: None,
             },
         ];
         let old_identity = app.active_context_token_identity();
@@ -1545,6 +1547,7 @@ mod tests {
             provider_type: "openai".into(),
             config: smelt_core::config::ModelConfig::default(),
             catalog: protocol::ModelCatalogMetadata::default(),
+            agent: None,
         }];
         let old_identity = app.active_context_token_identity();
         app.tui

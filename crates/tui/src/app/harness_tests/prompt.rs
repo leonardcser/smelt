@@ -297,6 +297,7 @@ fn partial_model_command_tab_then_enter_opens_model_picker() {
         provider_type: "anthropic".into(),
         config: protocol::ModelConfig::default(),
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     }]);
 
     app.type_text("/mode");
@@ -337,6 +338,7 @@ fn hidden_catalog_model_stays_out_of_picker_but_can_be_selected_explicitly() {
                 show_in_picker,
                 ..Default::default()
             },
+            agent: None,
         };
     app.set_available_models(vec![
         model("gpt-6-astra", "GPT-6-Astra", false),

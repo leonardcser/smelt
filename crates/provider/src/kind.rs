@@ -3,11 +3,38 @@ use crate::{
     ProviderStreamEvent,
 };
 
-/// Execution owner. Only HTTP backends have a wire protocol and host authentication.
+/// Execution owner. Only HTTP backends have a wire protocol and host
+/// authentication; an agent backend runs its own loop, tools and login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Http(ProviderKind),
+    Agent(AgentKind),
+}
+
+/// An installed coding agent smelt drives as a subprocess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentKind {
+    /// Claude Code, through the Agent SDK's stream-json control protocol.
     ClaudeCode,
+    /// Any agent that speaks the Agent Client Protocol over stdio.
+    Acp,
+}
+
+impl AgentKind {
+    pub fn from_config(provider_type: &str) -> Option<Self> {
+        match provider_type {
+            "claude-code" => Some(Self::ClaudeCode),
+            "acp" => Some(Self::Acp),
+            _ => None,
+        }
+    }
+
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Acp => "acp",
+        }
+    }
 }
 
 impl BackendKind {
@@ -15,30 +42,46 @@ impl BackendKind {
         Self::from_config_and_url(provider_type, "")
     }
 
+    /// The agent that runs a provider type, if an agent runs it.
+    pub fn agent_of(provider_type: &str) -> Option<AgentKind> {
+        AgentKind::from_config(provider_type)
+    }
+
     /// Whether a provider type is driven by the installed Claude Code agent.
     pub fn is_claude_code(provider_type: &str) -> bool {
-        Self::from_config(provider_type) == Self::ClaudeCode
+        Self::agent_of(provider_type) == Some(AgentKind::ClaudeCode)
+    }
+
+    /// Whether a provider type is driven by an installed agent.
+    pub fn is_agent(provider_type: &str) -> bool {
+        Self::agent_of(provider_type).is_some()
     }
 
     pub fn from_config_and_url(provider_type: &str, api_base: &str) -> Self {
-        if provider_type == "claude-code" {
-            Self::ClaudeCode
-        } else {
-            Self::Http(ProviderKind::from_config_and_url(provider_type, api_base))
+        match AgentKind::from_config(provider_type) {
+            Some(agent) => Self::Agent(agent),
+            None => Self::Http(ProviderKind::from_config_and_url(provider_type, api_base)),
         }
     }
 
     pub fn http(self) -> Option<ProviderKind> {
         match self {
             Self::Http(kind) => Some(kind),
-            Self::ClaudeCode => None,
+            Self::Agent(_) => None,
+        }
+    }
+
+    pub fn agent(self) -> Option<AgentKind> {
+        match self {
+            Self::Http(_) => None,
+            Self::Agent(agent) => Some(agent),
         }
     }
 
     pub fn as_config_str(self) -> &'static str {
         match self {
             Self::Http(kind) => kind.as_config_str(),
-            Self::ClaudeCode => "claude-code",
+            Self::Agent(agent) => agent.as_config_str(),
         }
     }
 
@@ -54,7 +97,10 @@ impl BackendKind {
 
     /// Whether the backend can run a model's fast mode when the model offers one.
     pub fn supports_fast_mode(self) -> bool {
-        matches!(self, Self::ClaudeCode | Self::Http(ProviderKind::Codex))
+        matches!(
+            self,
+            Self::Agent(AgentKind::ClaudeCode) | Self::Http(ProviderKind::Codex)
+        )
     }
 }
 
@@ -320,18 +366,21 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_identity_never_falls_back_to_http() {
-        assert_eq!(
-            BackendKind::from_config("claude-code"),
-            BackendKind::ClaudeCode
-        );
-        assert_eq!(
-            BackendKind::from_config_and_url("claude-code", "https://api.kimi.com/coding"),
-            BackendKind::ClaudeCode
-        );
-        assert!(BackendKind::ClaudeCode.http().is_none());
-        assert!(!BackendKind::ClaudeCode.supports_pdf_tool_results());
-        assert!(!BackendKind::ClaudeCode.supports_mid_turn_reasoning_changes());
+    fn agent_identity_never_falls_back_to_http() {
+        for (provider_type, agent) in [
+            ("claude-code", AgentKind::ClaudeCode),
+            ("acp", AgentKind::Acp),
+        ] {
+            let backend = BackendKind::Agent(agent);
+            assert_eq!(BackendKind::from_config(provider_type), backend);
+            assert_eq!(
+                BackendKind::from_config_and_url(provider_type, "https://api.kimi.com/coding"),
+                backend
+            );
+            assert!(backend.http().is_none());
+            assert!(!backend.supports_pdf_tool_results());
+            assert!(!backend.supports_mid_turn_reasoning_changes());
+        }
     }
 
     #[test]

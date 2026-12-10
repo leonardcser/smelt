@@ -424,6 +424,12 @@ impl TuiApp {
                 self.core.set_native_processes(processes);
                 return true;
             }
+            EngineEvent::AgentModelsChanged { .. } => {
+                if let Err(error) = self.reconcile_runtime_snapshot() {
+                    self.notify_workspace_error_sticky(error);
+                }
+                return true;
+            }
             EngineEvent::ActionFailed { action, error } => {
                 if let Some(message) = self.core.action_failed(action, &error) {
                     self.notify_error(message);
@@ -696,6 +702,7 @@ impl TuiApp {
             | EngineEvent::NativeSessionState { .. }
             | EngineEvent::NativeSessionEvent { .. }
             | EngineEvent::NativeProcesses { .. }
+            | EngineEvent::AgentModelsChanged { .. }
             | EngineEvent::ActionFailed { .. }
             | EngineEvent::NativeHeldNotes { .. }
             | EngineEvent::AgentUpdated { .. }
@@ -1042,7 +1049,7 @@ impl TuiApp {
                 call_id,
                 tool_name,
                 provider,
-                native_tool,
+                native,
                 args,
                 called_at_ms,
                 summary,
@@ -1068,7 +1075,7 @@ impl TuiApp {
                     call_id,
                     tool_name,
                     provider,
-                    native_tool,
+                    native,
                     args,
                     access,
                     summary,

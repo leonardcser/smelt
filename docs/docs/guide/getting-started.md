@@ -1,6 +1,6 @@
 ---
 title: "Install and get started"
-description: "Install smelt on Linux, macOS or Windows, log in with ChatGPT, GitHub Copilot or Kimi Code, run your installed Claude Code, or use any OpenAI-compatible endpoint, and run your first prompt."
+description: "Install smelt on Linux, macOS or Windows, log in with ChatGPT, GitHub Copilot or Kimi Code, run your installed Claude Code or an ACP agent such as Antigravity, or use any OpenAI-compatible endpoint, and run your first prompt."
 ---
 
 # Getting started
@@ -86,6 +86,11 @@ already pay for:
     Claude Code provides the agent, tools and context management. smelt
     provides the UI and permissions. See
     [Claude Code](../customize/providers.md#claude-code) for what to expect.
+
+=== "ACP agent"
+
+    Register an ACP agent such as Antigravity in `init.lua` and sign in with
+    its own CLI. See [ACP agents](../customize/providers.md#acp-agents).
 
 === "API key"
 

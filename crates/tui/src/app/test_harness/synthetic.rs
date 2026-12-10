@@ -567,7 +567,7 @@ impl TestApp {
             call_id,
             tool_name,
             provider: None,
-            native_tool: None,
+            native: None,
             args,
             called_at_ms,
             summary,

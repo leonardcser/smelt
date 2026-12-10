@@ -155,6 +155,7 @@ mod tests {
             provider_type: provider_type.into(),
             config: protocol::ModelConfig::default(),
             catalog: protocol::ModelCatalogMetadata::default(),
+            agent: None,
         })
     }
 

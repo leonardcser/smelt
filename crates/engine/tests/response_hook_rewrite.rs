@@ -103,6 +103,7 @@ async fn run_responses(
         provider_type: provider.into(),
         provider: provider.into(),
         config: ModelConfig::default(),
+        agent: None,
     };
     let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
     tokio::time::timeout(Duration::from_secs(10), async {

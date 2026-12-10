@@ -49,9 +49,9 @@ pub struct ConfirmRequest {
     pub tool_name: String,
     /// The provider that runs this tool natively, when it is not smelt's.
     pub provider: Option<String>,
-    /// The provider's own name for a tool it runs natively, such as Claude
-    /// Code's `Bash`, even when `tool_name` is a smelt tool.
-    pub native_tool: Option<String>,
+    /// The agent's own tool for a call it runs natively, even when
+    /// `tool_name` is a smelt tool.
+    pub native: Option<protocol::NativeTool>,
     pub args: std::collections::HashMap<String, serde_json::Value>,
     /// The access the permission policy resolved for this call.
     pub access: protocol::Access,

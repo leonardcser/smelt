@@ -786,9 +786,9 @@
 
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions.Call
----@field tool string Tool name. A Claude Code call that shares a smelt tool's capability uses that tool's name and arguments.
+---@field tool string Tool name. An agent's call that shares a smelt tool's capability uses that tool's name and arguments.
 ---@field origin smelt.permissions.Origin Who runs the tool.
----@field native_tool? string Claude Code's own name for the tool, such as `"Bash"`; set only when `origin` is `"claude-code"`.
+---@field native_tool? string The agent's own name for the tool, such as `"Bash"`; set only when an agent runs it.
 ---@field args table Tool arguments.
 ---@field access smelt.permissions.Access What the call may change.
 ---@field mode smelt.mode.Mode The active mode.
@@ -890,7 +890,10 @@
 --- Spec accepted by `smelt.provider.register`.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.provider.Config
----@field type? string Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, etc.). `"claude-code"` runs the installed agent with its own authentication; omit `api_base` and `api_key_env`.
+---@field type? string Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, `"acp"`, etc.). `"claude-code"` runs the installed Claude Code, and `"acp"` runs `command` as an Agent Client Protocol agent; both use the agent's own authentication, so omit `api_base` and `api_key_env`.
+---@field command? string Executable of an `"acp"` agent, found on `PATH` unless it is a path.
+---@field args? string[] Arguments of `command`.
+---@field env? table<string, string> Environment variables set on the `command` process.
 ---@field api_base? string Base URL the engine talks to.
 ---@field api_key_env? string Environment variable that holds the bearer token.
 ---@field models? string|smelt.provider.Model[] Models offered by this provider.
@@ -1413,9 +1416,10 @@
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Intent "read"|"write"
 
---- Who runs the tool: smelt itself, an MCP server, or Claude Code natively.
+--- Who runs the tool: smelt itself, an MCP server, or an agent natively:
+--- Claude Code, or an agent that speaks the Agent Client Protocol.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
----@alias smelt.permissions.Origin "smelt"|"mcp"|"claude-code"
+---@alias smelt.permissions.Origin "smelt"|"mcp"|"claude-code"|"acp"
 
 --- What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
 --- Classification: Supported - Primary alpha facade for user config and plugins.

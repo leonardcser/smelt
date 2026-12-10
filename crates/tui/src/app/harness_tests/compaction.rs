@@ -1270,6 +1270,7 @@ async fn real_engine_responses_compaction_streams_preview_before_response() {
             ],
             ..Default::default()
         },
+        agent: None,
     });
     assert!(app.run_lua(r#"smelt.reasoning.set("max")"#));
     for item in cache_sensitive_history() {
@@ -1485,6 +1486,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
             ..Default::default()
         },
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     };
     app.use_model(model.clone());
     let mut smaller = model.clone();
@@ -1663,6 +1665,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
         provider_type: "openai".into(),
         config: protocol::ModelConfig::default(),
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     });
     app.set_context_window(Some(200));
     let mut settings = app.core_probe().config.settings.clone();
@@ -2159,6 +2162,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                 provider_type: "openai".into(),
                 config: protocol::ModelConfig::default(),
                 catalog: protocol::ModelCatalogMetadata::default(),
+                agent: None,
             });
             app.set_context_window(Some(1_000_000));
             let mut settings = app.core_probe().config.settings.clone();

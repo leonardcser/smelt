@@ -117,6 +117,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
             max_tokens: Some(4096),
             ..ModelConfig::default()
         },
+        agent: None,
     };
 
     let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));

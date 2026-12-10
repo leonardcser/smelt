@@ -12,6 +12,7 @@ fn openai_provider() -> ProviderConfig {
             name: Some("gpt-5".to_string()),
             ..Default::default()
         }],
+        agent: None,
     }
 }
 
@@ -25,6 +26,7 @@ fn openrouter_provider() -> ProviderConfig {
             name: Some("anthropic/claude-sonnet-4".to_string()),
             ..Default::default()
         }],
+        agent: None,
     }
 }
 
@@ -38,6 +40,7 @@ fn anthropic_provider() -> ProviderConfig {
             name: Some("claude-sonnet-4".to_string()),
             ..Default::default()
         }],
+        agent: None,
     }
 }
 
@@ -79,6 +82,7 @@ fn resolve_model_reference_rejects_ambiguous_bare_model_name() {
                     name: Some("gpt-5".to_string()),
                     ..Default::default()
                 }],
+                agent: None,
             },
         ],
         ..Default::default()

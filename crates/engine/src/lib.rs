@@ -1,20 +1,24 @@
+mod acp;
 mod agent;
 pub mod auth;
 mod claude_code;
+pub use acp::cached_models as acp_cached_models;
 pub use claude_code::cached_models as claude_code_cached_models;
 pub use claude_code::checked_as as claude_code_checked_as;
 pub use claude_code::installed as claude_code_installed;
 pub use claude_code::knows as claude_code_knows;
 pub use claude_code::models_stale as claude_code_models_stale;
-pub use claude_code::native_access as claude_code_native_access;
 pub use claude_code::plan_directory as claude_code_plan_directory;
 pub use claude_code::refresh_models as claude_code_refresh_models;
+pub use claude_code::tool_call as claude_code_tool_call;
 pub mod clock;
 pub mod env;
 pub mod host;
 pub mod image;
 pub mod log;
+mod native;
 mod native_prompt;
+pub use native::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
 pub mod opener;
 

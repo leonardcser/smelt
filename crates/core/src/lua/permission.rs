@@ -147,8 +147,7 @@ fn call(
 
 /// Decide the call of `tool` with `args` in `mode`: run the policy
 /// `smelt.permissions.check` on what the call needs. See [`call`] for
-/// `access`. `native_tool` is Claude Code's own name for a call it runs
-/// natively.
+/// `access`. `native` names the agent that runs the call with its own tool.
 pub(super) fn check(
     lua: &Lua,
     shared: &LuaShared,
@@ -156,7 +155,7 @@ pub(super) fn check(
     args: mlua::Table,
     mode: &protocol::AgentMode,
     access: Option<Access>,
-    native_tool: Option<&str>,
+    native: Option<&protocol::NativeTool>,
 ) -> LuaResult<PermissionCheck> {
     let call = call(lua, shared, tool, &args, mode, access)?;
     let target = |path: PathBuf, intent: Intent| PermissionTarget {
@@ -190,13 +189,13 @@ pub(super) fn check(
     table.set("tool", tool)?;
     table.set(
         "origin",
-        match native_tool {
-            Some(_) => "claude-code",
+        match native {
+            Some(native) => native.origin.as_str(),
             None if call.mcp => "mcp",
             None => "smelt",
         },
     )?;
-    table.set("native_tool", native_tool)?;
+    table.set("native_tool", native.map(|native| native.name.as_str()))?;
     table.set("args", args)?;
     table.set("access", call.access.as_str())?;
     table.set("mode", LuaMode(call.mode.clone()))?;

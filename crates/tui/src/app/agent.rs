@@ -1034,9 +1034,8 @@ impl TuiApp {
             .session_control
             .begin_turn(&self.conversation.session().id, turn_id);
 
-        let native_prompt =
-            (smelt_provider::BackendKind::is_claude_code(&turn.model_target.provider_type))
-                .then(|| self.native_system_prompt());
+        let native_prompt = smelt_provider::BackendKind::is_agent(&turn.model_target.provider_type)
+            .then(|| self.native_system_prompt());
         let payload = protocol::StartTurnPayload {
             turn_id,
             input: turn.input,
@@ -2030,7 +2029,7 @@ impl TuiApp {
                 &req.args,
                 mode,
                 Some(req.access),
-                req.native_tool.as_deref(),
+                req.native.as_ref(),
             )
         }) {
             Ok(check) => (check.decision, check.target),

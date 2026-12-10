@@ -1310,8 +1310,7 @@ impl SessionLuaHost<'_> {
     pub(crate) fn context_breakdown(&self) -> Result<serde_json::Value, String> {
         let app = &*self.app;
         let model = app.core.config.active_model();
-        let native =
-            model.is_some_and(|m| smelt_provider::BackendKind::is_claude_code(&m.provider_type));
+        let native = model.is_some_and(|m| smelt_provider::BackendKind::is_agent(&m.provider_type));
         let tools_enabled = model.is_none_or(|m| m.config.tool_calling());
         let mut sections = Vec::new();
         let mut accounted = 0usize;

@@ -51,7 +51,7 @@ pub fn reasoning_catalog(
     }
     let backend = crate::BackendKind::from_config_and_url(provider_type, api_base);
     let claude_reasoning = match backend {
-        crate::BackendKind::ClaudeCode => true,
+        crate::BackendKind::Agent(agent) => agent == crate::AgentKind::ClaudeCode,
         crate::BackendKind::Http(kind) => {
             kind.wire_api().is_anthropic() || kind == crate::ProviderKind::Copilot
         }

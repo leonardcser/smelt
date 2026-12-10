@@ -475,6 +475,7 @@ mod tests {
                 supports_reasoning: Some(false),
                 ..Default::default()
             }],
+            agent: None,
         });
 
         let resolved = resolve_provisional(&inputs, config, &[]);

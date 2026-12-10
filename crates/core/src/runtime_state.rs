@@ -99,6 +99,8 @@ pub struct ActiveModel {
     pub config: ModelConfig,
     pub catalog: ModelCatalogMetadata,
     pub availability: ModelAvailability,
+    /// How to start the agent of an `acp` provider.
+    pub agent: Option<protocol::AgentCommand>,
 }
 
 impl ActiveModel {
@@ -114,6 +116,7 @@ impl ActiveModel {
             config: model.config.clone(),
             catalog: model.catalog.clone(),
             availability: ModelAvailability::Available,
+            agent: model.agent.clone(),
         }
     }
 
@@ -144,7 +147,11 @@ impl ActiveModel {
             .max_by(|(a, name_a, _), (b, name_b, _)| a.cmp(b).then_with(|| name_a.cmp(name_b)));
         let (name, source) = match latest {
             Some((_, name, model)) => (name, Some(model)),
-            None if backend == smelt_provider::BackendKind::ClaudeCode => ("haiku", None),
+            None if backend
+                == smelt_provider::BackendKind::Agent(smelt_provider::AgentKind::ClaudeCode) =>
+            {
+                ("haiku", None)
+            }
             None => return self.clone(),
         };
         let provider = self.key.strip_suffix(&self.model_name).unwrap_or_default();
@@ -192,6 +199,7 @@ impl ActiveModel {
             provider_type: self.provider_type.clone(),
             provider: self.provider_name.clone(),
             config,
+            agent: self.agent.clone(),
         }
     }
 }
@@ -200,12 +208,12 @@ fn auxiliary_model_version(
     backend: smelt_provider::BackendKind,
     model: &config::ResolvedModel,
 ) -> Option<(&str, Vec<u32>)> {
-    use smelt_provider::{BackendKind, ClaudeModelFamily, ProviderKind};
+    use smelt_provider::{AgentKind, BackendKind, ClaudeModelFamily, ProviderKind};
     match backend {
         BackendKind::Http(ProviderKind::Codex) => {
             Some((&model.model_name, codex_luna_version(&model.model_name)?))
         }
-        BackendKind::ClaudeCode => {
+        BackendKind::Agent(AgentKind::ClaudeCode) => {
             let name = model
                 .catalog
                 .resolved
@@ -503,6 +511,7 @@ fn direct_model(startup: &StartupOverrides, model_name: &str) -> Result<ActiveMo
         config: ModelConfig::default().with_overrides(&startup.model_config),
         catalog: ModelCatalogMetadata::default(),
         availability: ModelAvailability::Available,
+        agent: None,
     })
 }
 
@@ -840,6 +849,7 @@ mod tests {
             config: Default::default(),
             catalog: Default::default(),
             availability: ModelAvailability::Available,
+            agent: None,
         }
     }
 
@@ -884,6 +894,7 @@ mod tests {
             },
             catalog: ModelCatalogMetadata::default(),
             availability: ModelAvailability::Available,
+            agent: None,
         };
         assert_eq!(terra.auxiliary(&[]), terra);
         assert_eq!(
@@ -915,6 +926,7 @@ mod tests {
                 supported_reasoning_efforts: vec![ReasoningEffort::Low],
                 ..Default::default()
             },
+            agent: None,
         };
         let mut active = ActiveModel::from_resolved(&luna("gpt-6.1-terra"));
         active.api_base = "https://override.test/codex".into();
@@ -957,6 +969,7 @@ mod tests {
                 supported_reasoning_efforts: vec![ReasoningEffort::Low],
                 ..Default::default()
             },
+            agent: None,
         };
         let active = ActiveModel::from_resolved(&haiku("opus"));
         let mut alias = haiku("haiku");
@@ -1001,6 +1014,7 @@ mod tests {
             },
             catalog: ModelCatalogMetadata::default(),
             availability: ModelAvailability::Available,
+            agent: None,
         };
         let haiku = opus.auxiliary(&[]);
         assert_eq!(haiku.key, "claude-code/haiku");
@@ -1028,6 +1042,7 @@ mod tests {
                         ..Default::default()
                     },
                 ],
+                agent: None,
             }],
             ..Default::default()
         }

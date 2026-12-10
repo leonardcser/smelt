@@ -196,6 +196,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         provider_type: "anthropic-compatible".into(),
         provider: "anthropic-compatible".into(),
         config: ModelConfig::default(),
+        agent: None,
     };
     let runtime = RequestRuntimeConfig {
         request_audit: protocol::RequestAuditMode::Off,
@@ -465,6 +466,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
             max_tokens: Some(4096),
             ..ModelConfig::default()
         },
+        agent: None,
     };
 
     let mut handle = engine::start(config, Box::new(engine::tools::EmptyDispatcher));
@@ -701,6 +703,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         provider_type: "anthropic-compatible".into(),
         provider: "anthropic-compatible".into(),
         config: ModelConfig::default(),
+        agent: None,
     };
     let mut handle = engine::start(config, Box::new(dispatcher));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
@@ -862,6 +865,7 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
         provider_type: "anthropic-compatible".into(),
         provider: "anthropic-compatible".into(),
         config: ModelConfig::default(),
+        agent: None,
     };
     let mut handle = engine::start(config, Box::new(dispatcher));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
@@ -1009,6 +1013,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
             provider_type: "openai-compatible".into(),
             provider: "openai-compatible".into(),
             config: ModelConfig::default(),
+            agent: None,
         };
         let next_target = ModelTarget {
             model: "next-model".into(),
@@ -1183,6 +1188,7 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
             max_tokens: Some(111),
             ..Default::default()
         },
+        agent: None,
     };
     let switched_target = ModelTarget {
         model: "next-model".into(),
@@ -1270,6 +1276,7 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
         provider_type: "anthropic-compatible".into(),
         provider: "anthropic-compatible".into(),
         config: ModelConfig::default(),
+        agent: None,
     };
     let switched_target = ModelTarget {
         model: "sequential-next".into(),
@@ -1412,6 +1419,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
             provider_type: "anthropic-compatible".into(),
             provider: "anthropic-compatible".into(),
             config: ModelConfig::default(),
+            agent: None,
         }),
         request_config: RequestRuntimeConfig {
             request_audit: protocol::RequestAuditMode::Off,

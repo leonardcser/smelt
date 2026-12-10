@@ -1555,7 +1555,7 @@ fn confirm_req(request_id: u64) -> smelt_core::ConfirmRequest {
         call_id: format!("call-{request_id}"),
         tool_name: "test_tool".into(),
         provider: None,
-        native_tool: None,
+        native: None,
         args: std::collections::HashMap::new(),
         summary: protocol::StyledLines::from_plain("test tool"),
         request_id,
@@ -1643,7 +1643,7 @@ fn request_bash_permission(
             call_id: format!("call-{request_id}"),
             tool_name: "bash".into(),
             provider: None,
-            native_tool: None,
+            native: None,
             args: bash_permission_args(command),
             called_at_ms: 0,
             summary: protocol::StyledLines::from_plain(command.to_string()),
@@ -1663,7 +1663,10 @@ fn native_tool_permission_shows_its_provider_and_matches_rules_by_raw_name() {
             call_id: "call-7".into(),
             tool_name: "ToolSearch".into(),
             provider: Some("claude-code".into()),
-            native_tool: Some("ToolSearch".into()),
+            native: Some(protocol::NativeTool {
+                origin: "claude-code".into(),
+                name: "ToolSearch".into(),
+            }),
             args: std::collections::HashMap::from([("query".into(), serde_json::json!("x"))]),
             called_at_ms: 0,
             summary: protocol::StyledLines::from_plain("x"),
@@ -1743,7 +1746,10 @@ fn request_permission_recheck_sees_the_native_origin() {
     app.start_turn(1);
 
     let mut req = confirm_req(10);
-    req.native_tool = Some("NativeProbe".into());
+    req.native = Some(protocol::NativeTool {
+        origin: "claude-code".into(),
+        name: "NativeProbe".into(),
+    });
     let mut pending = Vec::new();
     dispatch_confirm_request(&mut app, req, &mut pending);
 
@@ -1788,7 +1794,7 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
             call_id: "call-12".into(),
             tool_name: "test_tool".into(),
             provider: None,
-            native_tool: None,
+            native: None,
             args: std::collections::HashMap::new(),
             called_at_ms: 0,
             summary: protocol::StyledLines::from_plain("test tool"),
@@ -1987,7 +1993,7 @@ fn lua_tool_paths_set_the_access_the_dialog_rechecks() {
             call_id: "call-91".into(),
             tool_name: "scoped_path_probe".into(),
             provider: None,
-            native_tool: None,
+            native: None,
             args: std::collections::HashMap::new(),
             called_at_ms: 0,
             summary: protocol::StyledLines::from_plain("path probe"),
@@ -2048,7 +2054,7 @@ fn approving_a_path_for_the_session_covers_later_calls_beneath_it() {
             call_id: "call-41".into(),
             tool_name: "path_writer".into(),
             provider: None,
-            native_tool: None,
+            native: None,
             args: args("a.txt"),
             called_at_ms: 0,
             summary: protocol::StyledLines::from_plain("a.txt"),
@@ -3707,7 +3713,7 @@ fn unprepared_edit_file_permission_previews_the_replacement() {
             call_id: "call-7".into(),
             tool_name: "edit_file".into(),
             provider: None,
-            native_tool: None,
+            native: None,
             args: std::collections::HashMap::from([
                 (
                     "file_path".into(),

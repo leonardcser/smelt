@@ -32,6 +32,8 @@ transcript.follow_tail = nil
 
 --- Return a copy of the current presentation policy for `name`, or nil. Mutating
 --- the returned table has no effect; re-register the tool to change its presentation.
+--- An agent's tool `provider/tool` without one of its own takes the one
+--- registered for its kind of agent, as `claude-code/tool` or `acp/tool`.
 ---@type fun(name: string): smelt.transcript.ToolPresentation?
 transcript.get_tool_presentation = nil
 

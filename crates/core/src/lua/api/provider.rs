@@ -210,9 +210,17 @@ impl LuaTypeTuple for LuaModelEntry {
 #[derive(Default, Debug, LuaOpts)]
 #[lua(name = "smelt.provider.Config")]
 pub struct LuaProviderConfig {
-    /// Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, etc.). `"claude-code"` runs the installed agent with its own authentication; omit `api_base` and `api_key_env`.
+    /// Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, `"acp"`, etc.). `"claude-code"` runs the installed Claude Code, and `"acp"` runs `command` as an Agent Client Protocol agent; both use the agent's own authentication, so omit `api_base` and `api_key_env`.
     #[lua(rename = "type", default)]
     pub provider_type: String,
+    /// Executable of an `"acp"` agent, found on `PATH` unless it is a path.
+    pub command: Option<String>,
+    /// Arguments of `command`.
+    #[lua(default)]
+    pub args: Vec<String>,
+    /// Environment variables set on the `command` process.
+    #[lua(default)]
+    pub env: std::collections::BTreeMap<String, String>,
     /// Base URL the engine talks to.
     #[lua(default)]
     pub api_base: String,
@@ -238,12 +246,32 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Declare a provider named `name`. Re-registering replaces the previous entry of the same name. Returns a `Reg` whose `:remove()` drops the provider.",
             &["name", "cfg"],
             move |_lua, (name, cfg): (String, LuaProviderConfig)| -> LuaResult<LuaReg> {
+                let acp = cfg.provider_type == smelt_provider::AgentKind::Acp.as_config_str();
+                let agent = match (acp, cfg.command) {
+                    (true, Some(program)) => Some(protocol::AgentCommand {
+                        program,
+                        args: cfg.args,
+                        env: cfg.env,
+                    }),
+                    (true, None) => {
+                        return Err(mlua::Error::external(format!(
+                            "smelt.provider.register: provider {name} of type \"acp\" needs a `command`"
+                        )))
+                    }
+                    (false, Some(_)) => {
+                        return Err(mlua::Error::external(format!(
+                            "smelt.provider.register: `command` is only for providers of type \"acp\", not {name}"
+                        )))
+                    }
+                    (false, None) => None,
+                };
                 let provider = ProviderConfig {
                     name: Some(name.clone()),
                     provider_type: Some(cfg.provider_type),
                     api_base: Some(cfg.api_base),
                     api_key_env: cfg.api_key_env,
                     models: cfg.models.into_iter().map(|m| m.0).collect(),
+                    agent,
                 };
                 let mut providers = shared.providers.lock().unwrap_or_else(|e| e.into_inner());
                 providers.retain(|p| p.name.as_deref() != Some(&name));
@@ -266,8 +294,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     {
         let shared = Arc::clone(shared);
         m.fn_(
+            "agent",
+            "Return the type of agent that provider `name` runs, `\"claude-code\"` or `\"acp\"`, or nil when it runs none.",
+            &["name"],
+            move |_lua, name: String| -> LuaResult<Option<&'static str>> {
+                Ok(shared.agent_of_provider(&name).map(|agent| agent.as_config_str()))
+            },
+        )?;
+    }
+
+    {
+        let shared = Arc::clone(shared);
+        m.fn_(
             "list",
-            "Return every registered provider as an array of tables. Each entry has `name`, `type`, `api_base`, `api_key_env`, and a `models` array.",
+            "Return every registered provider as an array of tables. Each entry has `name`, `type`, `api_base`, `api_key_env`, a `models` array, and for an `\"acp\"` provider its `command`, `args` and `env`.",
             &[],
             move |lua, ()| -> LuaResult<mlua::Table> {
                 let providers = shared.providers.lock().unwrap_or_else(|e| e.into_inner());
@@ -278,6 +318,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     t.set("type", p.provider_type.clone())?;
                     t.set("api_base", p.api_base.clone())?;
                     t.set("api_key_env", p.api_key_env.clone())?;
+                    if let Some(agent) = &p.agent {
+                        t.set("command", agent.program.clone())?;
+                        t.set("args", agent.args.clone())?;
+                        t.set("env", agent.env.clone())?;
+                    }
                     let models = lua.create_table()?;
                     for (j, m) in p.models.iter().enumerate() {
                         let row = lua.create_table()?;

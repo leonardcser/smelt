@@ -1,6 +1,6 @@
 ---
 title: "Providers and models"
-description: "Register OpenAI-compatible, Ollama, ChatGPT, GitHub Copilot, Claude Code and other providers in smelt, choose models, set reasoning, helper models and per-model options."
+description: "Register OpenAI-compatible, Ollama, ChatGPT, GitHub Copilot, Claude Code, ACP agents such as Antigravity and other providers in smelt, choose models, set reasoning, helper models and per-model options."
 ---
 
 # Providers and models
@@ -14,8 +14,9 @@ you can run plain `smelt` with no flags. For copy-paste setups see
 | ------------- | ----------- |
 | `type`        | One of the types below. Defaults to `openai-compatible`. |
 | `api_base`    | Base URL, without `/chat/completions`, `/responses` or `/messages` |
-| `api_key_env` | Environment variable holding the API key. Omit for OAuth providers (`codex`, `copilot`, `kimi-code`) and `claude-code`. |
-| `models`      | Model names. Optional for OAuth providers and `claude-code`, which list their own models. |
+| `api_key_env` | Environment variable holding the API key. Omit for OAuth providers (`codex`, `copilot`, `kimi-code`), `claude-code` and `acp`. |
+| `models`      | Model names. Optional for OAuth providers, `claude-code` and `acp`, which list their own models. |
+| `command`, `args`, `env` | The agent an `acp` provider starts. |
 
 Registering the same name again replaces the earlier entry.
 
@@ -27,6 +28,7 @@ Registering the same name again replaces the earlier entry.
 | `openai`               | `/v1/responses`                                    | OpenAI, OpenRouter |
 | `codex`                | ChatGPT backend (OAuth)                            | ChatGPT subscription |
 | `claude-code`          | Installed Claude Code executable                   | Claude Code, see [Claude Code](#claude-code) |
+| `acp`                  | Agent Client Protocol agent over stdio             | Antigravity and other ACP agents, see [ACP agents](#acp-agents) |
 | `anthropic-compatible` | `/v1/messages` with thinking                       | Anthropic-compatible APIs |
 | `anthropic`            | `/v1/messages` with thinking                       | Anthropic |
 | `copilot`              | GitHub Copilot (OAuth)                             | GitHub Copilot subscription |
@@ -87,6 +89,28 @@ smelt.tools.register({
 
 Use `claude_code = { enabled = false }` to hide a custom tool from this provider
 only.
+
+## ACP agents
+
+The `acp` provider runs any [Agent Client Protocol](https://agentclientprotocol.com)
+agent, such as Google's Antigravity, behind smelt's interface. The agent keeps
+its own loop, tools, models and login.
+
+```lua
+smelt.provider.register("antigravity", {
+  type = "acp",
+  command = "agy",
+  args = { "acp" },
+})
+```
+
+Sign in once with `agy`. `antigravity/default` is the agent's default model.
+Its other models appear in `/model` after the first session.
+
+- Tool calls show as `<provider>/<kind>`, such as `antigravity/execute`.
+- When the agent asks permission, smelt's permissions decide, checking the call
+  as the matching smelt tool (`execute` as `bash`, `edit` as `write_file`).
+- smelt offers its own tools over MCP if the agent accepts HTTP MCP servers.
 
 ## Choosing a model
 

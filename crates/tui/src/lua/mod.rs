@@ -1702,6 +1702,7 @@ mod tests {
                     tool_calling: Some(true),
                     ..Default::default()
                 }],
+                agent: None,
             }],
             ..Default::default()
         };
@@ -3283,6 +3284,39 @@ mod tests {
         assert_eq!(
             rt.tool_summary("echo_summary", &args).as_plain_text(),
             "lua:ok"
+        );
+    }
+
+    #[test]
+    fn agent_tools_take_the_summary_of_their_kind_of_agent() {
+        let rt = LuaRuntime::new();
+        rt.lua
+            .load(
+                r#"
+                smelt.provider.register("antigravity", { type = "acp", command = "agy" })
+                smelt.provider.register("work", { type = "claude-code" })
+                "#,
+            )
+            .exec()
+            .unwrap();
+        let summary = |tool: &str, args: serde_json::Value| {
+            let args = serde_json::from_value(args).unwrap();
+            rt.tool_summary(tool, &args).as_plain_text()
+        };
+        assert_eq!(
+            summary(
+                "antigravity/execute",
+                serde_json::json!({"title": "Run ls", "command": "ls"})
+            ),
+            "Run ls"
+        );
+        assert_eq!(
+            summary("work/TodoWrite", serde_json::json!({"todos": []})),
+            summary("claude-code/TodoWrite", serde_json::json!({"todos": []})),
+        );
+        assert_ne!(
+            summary("work/TodoWrite", serde_json::json!({"todos": []})),
+            summary("plain/TodoWrite", serde_json::json!({"todos": []})),
         );
     }
 

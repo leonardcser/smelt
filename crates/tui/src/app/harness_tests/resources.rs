@@ -168,6 +168,7 @@ fn model_switch_marks_missing_credentials_unavailable() {
         provider_type: "openai-compatible".into(),
         config: protocol::ModelConfig::default(),
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     });
     app.set_available_models(models);
 
@@ -982,6 +983,7 @@ fn restored_static_credentials_recover_without_model_reselection() {
         provider_type: "openai-compatible".into(),
         config: protocol::ModelConfig::default(),
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     });
     app.set_available_models(models);
     app.apply_model("restored/credentials", true);
@@ -1246,6 +1248,7 @@ async fn read_file_result(
             ..Default::default()
         },
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     });
     app.start_turn(1);
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
@@ -1391,6 +1394,7 @@ fn explicit_model_switch_sends_complete_context_only_for_an_active_turn() {
             ..Default::default()
         },
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     });
     app.set_available_models(models);
     let _ = app.drain_engine_sends();
@@ -1466,6 +1470,7 @@ fn custom_command_override_dispatches_its_complete_target_and_request_config() {
             ],
             ..Default::default()
         },
+        agent: None,
     }]);
     let _ = app.drain_engine_sends();
 
@@ -2273,6 +2278,7 @@ fn missing_credentials_error_follows_the_selected_model() {
         provider_type: "openai-compatible".into(),
         config: protocol::ModelConfig::default(),
         catalog: protocol::ModelCatalogMetadata::default(),
+        agent: None,
     });
     app.set_available_models(models);
 

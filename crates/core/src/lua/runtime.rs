@@ -1867,15 +1867,15 @@ impl LuaRuntime {
 
     /// Run `smelt.permissions.check` for one call in `mode`. Pass `access`
     /// when the caller already knows it: a native tool, or a pending request
-    /// checked again. Pass `native_tool`, Claude Code's own name for the
-    /// tool, for a call Claude Code runs natively. Call inside a host scope.
+    /// checked again. Pass `native`, the agent's own tool, for a call an
+    /// agent runs natively. Call inside a host scope.
     pub fn check_permission(
         &self,
         tool_name: &str,
         args: &HashMap<String, serde_json::Value>,
         mode: protocol::AgentMode,
         access: Option<protocol::Access>,
-        native_tool: Option<&str>,
+        native: Option<&protocol::NativeTool>,
     ) -> Result<PermissionCheck, String> {
         let _perf = smelt_perf::perf::begin("lua:permissions");
         self.args_to_lua_table(args)
@@ -1887,7 +1887,7 @@ impl LuaRuntime {
                     args,
                     &mode,
                     access,
-                    native_tool,
+                    native,
                 )
             })
             .map_err(|error| {
@@ -2025,6 +2025,10 @@ impl LuaRuntime {
     ) -> protocol::StyledLines {
         let checked = tool_name
             .split_once('/')
+            .filter(|(provider, _)| {
+                self.shared.agent_of_provider(provider)
+                    == Some(smelt_provider::AgentKind::ClaudeCode)
+            })
             .and_then(|(_, native)| engine::claude_code_checked_as(native, args));
         if let Some((tool, args)) = checked {
             let summary = self.summary_hook(tool, &args, final_args);

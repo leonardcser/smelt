@@ -441,6 +441,18 @@ impl Default for LuaShared {
 }
 
 impl LuaShared {
+    /// The agent that provider `name` runs: by its registered type, or else by
+    /// the type its name spells, as for the providers smelt adds itself.
+    pub fn agent_of_provider(&self, name: &str) -> Option<smelt_provider::AgentKind> {
+        let providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
+        let provider_type = providers
+            .iter()
+            .find(|provider| provider.name.as_deref() == Some(name))
+            .and_then(|provider| provider.provider_type.as_deref())
+            .unwrap_or(name);
+        smelt_provider::BackendKind::agent_of(provider_type)
+    }
+
     /// Registries for one generation of `session`. Session services are
     /// shared; every other field starts empty.
     pub fn new(session: &LuaSession) -> Self {

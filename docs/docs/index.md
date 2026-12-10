@@ -19,8 +19,8 @@ asks before anything risky.
 
 ### :lucide-cpu: Runs on any model
 
-Your ChatGPT, Copilot or Claude Code plan, any API, or a model on your
-own machine.
+Your ChatGPT, Copilot, Claude Code or Antigravity plan, any API, or a
+model on your own machine.
 
 </div>
 
@@ -182,6 +182,7 @@ Subscriptions
 - :fontawesome-brands-openai: ChatGPT
 - :simple-githubcopilot: GitHub Copilot
 - :simple-claude:{ .claude } Claude Code
+- :brand-antigravity: Antigravity
 - :brand-kimi: Kimi Code
 
 Systems
@@ -217,6 +218,7 @@ Terminal graphics
 Tools
 
 - :simple-modelcontextprotocol: MCP servers
+- :lucide-bot: ACP agents
 - ![](assets/integrations/herdr.svg) herdr
 - ![](assets/integrations/rex.webp) Rex
 

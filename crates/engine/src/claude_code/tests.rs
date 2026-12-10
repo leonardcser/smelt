@@ -108,6 +108,7 @@ fn payload(root: &Path, turn: u64, history: Vec<HistoryItem>) -> UiCommand {
             api_base: String::new(),
             api_key: String::new(),
             config: Default::default(),
+            agent: None,
         },
         request_config: Default::default(),
         reasoning_effort: ReasoningEffort::Off,
@@ -306,12 +307,10 @@ async fn foreground_child_isolated_transcript_and_policy_callbacks() {
                 assert_eq!(agent.owner, protocol::AgentOwner::ClaudeCode);
                 completed |= agent.status == protocol::AgentStatus::Completed;
             }
-            EngineOutput::HostCall(HostCall::NativeToolEvaluation {
-                tool_name, reply, ..
-            }) => {
-                evaluated |= tool_name == "Read";
+            EngineOutput::HostCall(HostCall::NativeToolEvaluation { call, reply, .. }) => {
+                evaluated |= call.tool == "Read";
                 let _ = reply.send(ToolEvaluation {
-                    decision: if tool_name == "Read" {
+                    decision: if call.tool == "Read" {
                         Decision::Deny
                     } else {
                         Decision::Allow
@@ -344,9 +343,11 @@ async fn a_background_child_waiting_on_smelt_leaves_the_main_agent_idle() {
             EngineOutput::Event(EngineEvent::NativeSessionState { working: state, .. }) => {
                 working = Some(state);
             }
-            EngineOutput::HostCall(HostCall::NativeToolEvaluation {
-                tool_name, reply, ..
-            }) if tool_name == "Read" => break reply,
+            EngineOutput::HostCall(HostCall::NativeToolEvaluation { call, reply, .. })
+                if call.tool == "Read" =>
+            {
+                break reply
+            }
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => {
                 let _ = reply.send(ToolEvaluation {
                     decision: Decision::Allow,
@@ -1883,25 +1884,6 @@ fn native_tools_of_their_own_keep_their_structured_result() {
 }
 
 #[test]
-fn imported_history_is_readable_and_keeps_the_latest_turns() {
-    let mut history = Vec::new();
-    for turn in 0..400 {
-        history.push(HistoryItem::user(Content::text(format!("question {turn}"))));
-        history.push(HistoryItem::Assistant(protocol::AssistantStep::terminal(
-            Some(Content::text("x".repeat(1_000))),
-            None,
-            Vec::new(),
-        )));
-    }
-    let text = imported_history(&history);
-    assert!(text.len() <= IMPORT_LIMIT + 1_000);
-    assert!(text.contains("[Earlier conversation omitted]"));
-    assert!(text.contains("User: question 399"));
-    assert!(!text.contains("User: question 0\n"));
-    assert!(text.ends_with("End of previous conversation."));
-}
-
-#[test]
 fn cumulative_cost_time_and_model_usage_are_counted_once() {
     let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
     let mut tracker = UsageTracker::default();
@@ -2504,7 +2486,7 @@ async fn rewinding_to_an_earlier_answer_forks_the_native_session_there() {
     assert_eq!(prompt["message"]["content"][0]["text"], "turn 3");
 }
 
-fn allow(reply: oneshot::Sender<ToolEvaluation>) {
+fn allow(reply: tokio::sync::oneshot::Sender<ToolEvaluation>) {
     let _ = reply.send(ToolEvaluation {
         decision: Decision::Allow,
         metadata: Default::default(),

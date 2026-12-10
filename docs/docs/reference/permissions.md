@@ -182,10 +182,12 @@ inside another macOS sandbox), commands run unconfined, so every `bash` call is
 Every call goes through `smelt.permissions.check(call)`, with
 `call = { tool, origin, native_tool, args, access, mode, paths }`:
 
-- `origin`: who runs the tool, `"smelt"`, `"mcp"` or `"claude-code"`;
-- `native_tool`: Claude Code's own name for the tool (`"Bash"`), set only for
-  `"claude-code"` calls. A native call that maps to a smelt tool has that
-  tool's `tool` and `args` (`Bash` is `bash`);
+- `origin`: who runs the tool, `"smelt"`, `"mcp"`, `"claude-code"` or
+  `"acp"`;
+- `native_tool`: the agent's own name for the tool, set only for agent calls:
+  Claude Code's tool (`"Bash"`) or an ACP agent's tool kind (`"execute"`). A
+  native call that maps to a smelt tool has that tool's `tool` and `args`
+  (`Bash` and `execute` are `bash`);
 - `paths`: `{ path, intent, access }` for each declared path, with `path`
   absolute.
 

@@ -28,7 +28,7 @@ pub use event::{
     CanonicalHistoryIndex, ClaudeCodeToolPolicy, Decision, EngineAskError, EngineAskErrorKind,
     EngineEvent, InheritedHistory, Instructions, InvocationId, ModelHistoryCoordinates,
     ModelHistoryIndex, ModelHistorySource, NativeCompaction, NativeProcess, NativeSystemPrompt,
-    ReasoningKind, StartTurnInput, StartTurnPayload, SteerId, ToolDef, ToolEvaluation,
+    NativeTool, ReasoningKind, StartTurnInput, StartTurnPayload, SteerId, ToolDef, ToolEvaluation,
     ToolExecutionMode, ToolMetadata, ToolVisibility, UiCommand,
 };
 pub use history::{
@@ -55,8 +55,8 @@ pub use message::{
 };
 pub use mode::{AgentMode, ReasoningEffort};
 pub use model::{
-    ModelCatalogMetadata, ModelConfig, ModelMetadata, ModelTarget, RequestAuditMode,
-    RequestRuntimeConfig,
+    AgentCommand, ModelCatalogMetadata, ModelConfig, ModelMetadata, ModelTarget, RequestAuditMode,
+    RequestRuntimeConfig, ACP_DEFAULT_MODEL,
 };
 pub use note::{
     context_note, delivery_note, mode_change_note, AGENT_NOTE_PREFIX, CONTEXT_NOTE_PREFIX,
