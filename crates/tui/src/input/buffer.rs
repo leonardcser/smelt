@@ -148,7 +148,7 @@ impl PromptState {
         if ctx.win.cpos() >= ctx.buf.source().len() {
             return;
         }
-        let target = crate::smelt_edit::text::word_forward_pos(
+        let target = crate::smelt_edit::text::word_end_after(
             ctx.buf.source(),
             ctx.win.cpos(),
             crate::smelt_edit::text::CharClass::Word,
@@ -201,7 +201,7 @@ impl PromptState {
     }
 
     pub(super) fn uppercase_word(&mut self, ctx: &mut PromptCtx<'_>) {
-        let end = crate::smelt_edit::text::word_forward_pos(
+        let end = crate::smelt_edit::text::word_end_after(
             ctx.buf.source(),
             ctx.win.cpos(),
             crate::smelt_edit::text::CharClass::Word,
@@ -223,7 +223,7 @@ impl PromptState {
     }
 
     pub(super) fn lowercase_word(&mut self, ctx: &mut PromptCtx<'_>) {
-        let end = crate::smelt_edit::text::word_forward_pos(
+        let end = crate::smelt_edit::text::word_end_after(
             ctx.buf.source(),
             ctx.win.cpos(),
             crate::smelt_edit::text::CharClass::Word,
@@ -241,7 +241,7 @@ impl PromptState {
     }
 
     pub(super) fn capitalize_word(&mut self, ctx: &mut PromptCtx<'_>) {
-        let end = crate::smelt_edit::text::word_forward_pos(
+        let end = crate::smelt_edit::text::word_end_after(
             ctx.buf.source(),
             ctx.win.cpos(),
             crate::smelt_edit::text::CharClass::Word,
@@ -291,7 +291,7 @@ impl PromptState {
         if ctx.win.cpos() >= ctx.buf.source().len() {
             return false;
         }
-        let target = crate::smelt_edit::text::word_forward_pos(
+        let target = crate::smelt_edit::text::word_end_after(
             ctx.buf.source(),
             ctx.win.cpos(),
             crate::smelt_edit::text::CharClass::Word,

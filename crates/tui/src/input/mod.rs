@@ -1138,7 +1138,7 @@ impl PromptState {
             TextAction::SelectWordForward => {
                 self.extend_selection(ctx.win);
                 let cpos = ctx.win.cpos();
-                let new_cpos = crate::smelt_edit::text::word_forward_pos(
+                let new_cpos = crate::smelt_edit::text::word_end_after(
                     ctx.buf.source(),
                     cpos,
                     crate::smelt_edit::text::CharClass::Word,
@@ -1880,7 +1880,7 @@ mod tests {
             ("hello", 0, &[SelectRight], 1, Some((0, 1))),
             ("hello", 0, &[SelectRight; 3], 3, Some((0, 3))),
             ("hello", 5, &[SelectLeft; 2], 3, Some((3, 5))),
-            ("hello world foo", 0, &[SelectWordForward], 6, Some((0, 6))),
+            ("hello world foo", 0, &[SelectWordForward], 5, Some((0, 5))),
             ("hello world", 11, &[SelectWordBackward], 6, Some((6, 11))),
             ("hello world", 5, &[SelectStartOfLine], 0, Some((0, 5))),
             ("hello world", 5, &[SelectEndOfLine], 11, Some((5, 11))),

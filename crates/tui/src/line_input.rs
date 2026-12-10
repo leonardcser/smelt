@@ -9,6 +9,8 @@ use smelt_buffer::attached::AttachedTextMut;
 use smelt_buffer::text;
 use smelt_buffer::undo::{UndoGroup, UndoHistory};
 
+use crate::smelt_edit::text::{word_backward_pos, word_end_after, CharClass};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LineEdit {
     text: String,
@@ -258,68 +260,11 @@ impl LineEdit {
     }
 
     fn prev_word_boundary(&self) -> usize {
-        let mut pos = text::snap_grapheme(&self.text, self.cursor);
-        if pos == 0 {
-            return 0;
-        }
-        while pos > 0 {
-            let prev = text::prev_grapheme_boundary(&self.text, pos);
-            let ch = text::slice(&self.text, prev..pos).chars().next();
-            if !matches!(ch, Some(c) if c.is_whitespace()) {
-                break;
-            }
-            pos = prev;
-        }
-        if pos == 0 {
-            return 0;
-        }
-        let prev = text::prev_grapheme_boundary(&self.text, pos);
-        let word = text::slice(&self.text, prev..pos)
-            .chars()
-            .next()
-            .is_some_and(is_word_char);
-        while pos > 0 {
-            let prev = text::prev_grapheme_boundary(&self.text, pos);
-            let ch = text::slice(&self.text, prev..pos).chars().next();
-            if ch.is_some_and(is_word_char) != word || ch.is_some_and(char::is_whitespace) {
-                break;
-            }
-            pos = prev;
-        }
-        pos
+        word_backward_pos(&self.text, self.cursor, CharClass::Word)
     }
 
     fn next_word_boundary(&self) -> usize {
-        let mut pos = text::snap_grapheme(&self.text, self.cursor);
-        let len = self.text.len();
-        if pos >= len {
-            return len;
-        }
-        while pos < len {
-            let next = text::next_grapheme_boundary(&self.text, pos);
-            let ch = text::slice(&self.text, pos..next).chars().next();
-            if !matches!(ch, Some(c) if c.is_whitespace()) {
-                break;
-            }
-            pos = next;
-        }
-        if pos >= len {
-            return len;
-        }
-        let next = text::next_grapheme_boundary(&self.text, pos);
-        let word = text::slice(&self.text, pos..next)
-            .chars()
-            .next()
-            .is_some_and(is_word_char);
-        while pos < len {
-            let next = text::next_grapheme_boundary(&self.text, pos);
-            let ch = text::slice(&self.text, pos..next).chars().next();
-            if ch.is_some_and(is_word_char) != word || ch.is_some_and(char::is_whitespace) {
-                break;
-            }
-            pos = next;
-        }
-        pos
+        word_end_after(&self.text, self.cursor, CharClass::Word)
     }
 }
 
@@ -410,10 +355,6 @@ pub(crate) fn normalize_single_line(input: &str) -> String {
         out.push(c);
     }
     out
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
 }
 
 #[cfg(test)]

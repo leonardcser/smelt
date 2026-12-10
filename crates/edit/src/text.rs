@@ -97,6 +97,22 @@ pub fn word_forward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
     graphemes.next().map_or(buf.len(), |(i, _)| cpos + i)
 }
 
+/// Just past the end of the word at or after `cpos`, like Alt+F in a shell:
+/// skips whitespace, then one run of the same class.
+pub fn word_end_after(buf: &str, cpos: usize, mode: CharClass) -> usize {
+    let cpos = snap_grapheme(buf, cpos);
+    let mut graphemes = grapheme_indices(&buf[cpos..])
+        .skip_while(|(_, g)| grapheme_class(g, mode) == 0)
+        .peekable();
+    let Some(&(_, first)) = graphemes.peek() else {
+        return buf.len();
+    };
+    let class = grapheme_class(first, mode);
+    graphemes
+        .find(|(_, g)| grapheme_class(g, mode) != class)
+        .map_or(buf.len(), |(i, _)| cpos + i)
+}
+
 pub fn word_backward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
     let cpos = snap_grapheme(buf, cpos);
     let mut graphemes = grapheme_indices(&buf[..cpos])
@@ -386,10 +402,31 @@ mod tests {
 
         assert_eq!(word_forward_pos(text, 0, CharClass::Word), next);
         assert_eq!(word_backward_pos(text, next, CharClass::Word), 0);
+        assert_eq!(word_end_after(text, 0, CharClass::Word), next - 1);
         assert_eq!(
             word_range_at_transparent(text, accent, &[]),
             Some((0, next - 1))
         );
+    }
+
+    #[test]
+    fn word_end_after_stops_past_the_next_word() {
+        let cases = [
+            ("foo bar", 0, 3),
+            ("foo bar", 3, 7),
+            ("foo bar", 1, 3),
+            ("foo.bar", 0, 3),
+            ("foo.bar", 3, 4),
+            ("foo   ", 3, 6),
+            ("", 0, 0),
+        ];
+        for (text, cpos, end) in cases {
+            assert_eq!(
+                word_end_after(text, cpos, CharClass::Word),
+                end,
+                "{text:?} {cpos}"
+            );
+        }
     }
 
     #[test]

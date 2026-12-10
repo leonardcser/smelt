@@ -1998,7 +1998,7 @@ impl TuiApp {
                 Some(crate::smelt_edit::text::line_end(&text, cpos))
             }
             TextAction::MoveWordForward | TextAction::SelectWordForward => {
-                Some(crate::smelt_edit::text::word_forward_pos(
+                Some(crate::smelt_edit::text::word_end_after(
                     &text,
                     cpos,
                     crate::smelt_edit::text::CharClass::Word,
