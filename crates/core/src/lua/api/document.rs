@@ -52,7 +52,7 @@ pub(super) fn register(
     m.fn_("text", "Index plain text once without creating a Lua table or buffer line per row. Attach the result with `win:document(source)` for viewport-only rendering and Vim navigation.", &["text"],
         |_, text: String| -> LuaResult<LuaDocument> { Ok(LuaDocument(Arc::new(TextDocument::new(text)))) })?;
     let file_shared = Arc::clone(shared);
-    m.fn_("file", "Read a file for previewing, up to `opts.max_bytes` (default 16 MiB; longer files end with a `[preview truncated]` row). Returns a document of numbered source lines, or `(nil, err)` where `err` is `\"binary\"` for binary files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first. Options: `{ max_bytes?, query?, regex?, line? }`. Lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background.", &["path", "opts"],
+    m.fn_("file", "Read a file for previewing, up to `opts.max_bytes` (default 16 MiB; longer files end with a `[preview truncated]` row). Returns a document of numbered source lines, or `(nil, err)` where `err` is `\"binary\"` for binary files and `\"not a file\"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first. Options: `{ max_bytes?, query?, regex?, line? }`. Lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background.", &["path", "opts"],
         move |_, (path, opts): (String, Option<mlua::Table>)| -> LuaResult<(Option<LuaDocument>, Option<String>)> {
             use super::files::field;
             let max_bytes = field::<usize>(&opts, "max_bytes")?.filter(|&n| n > 0).unwrap_or(16 << 20);
@@ -73,6 +73,7 @@ pub(super) fn register(
                     Ok((Some(LuaDocument(Arc::new(preview))), None))
                 }
                 Err(smelt_transcript::file_preview::OpenError::Binary) => Ok((None, Some("binary".into()))),
+                Err(smelt_transcript::file_preview::OpenError::NotFile) => Ok((None, Some("not a file".into()))),
                 Err(smelt_transcript::file_preview::OpenError::Io(err)) => Ok((None, Some(err))),
             }
         })?;

@@ -32,6 +32,8 @@ const BINARY_PROBE: usize = 8 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenError {
     Binary,
+    /// A directory, FIFO, device or socket, which reading could block on.
+    NotFile,
     Io(String),
 }
 
@@ -193,6 +195,10 @@ impl FilePreview {
     /// line boundary and a final row says so.
     pub fn open(path: &Path, max_bytes: usize, marks: Marks) -> Result<Self, OpenError> {
         let _perf = smelt_perf::perf::begin("file_preview:open");
+        let metadata = std::fs::metadata(path).map_err(|err| OpenError::Io(err.to_string()))?;
+        if !metadata.is_file() {
+            return Err(OpenError::NotFile);
+        }
         let file = std::fs::File::open(path).map_err(|err| OpenError::Io(err.to_string()))?;
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(
@@ -543,5 +549,9 @@ mod tests {
             FilePreview::open(&path.with_file_name("missing"), 1, Marks::default()),
             Err(OpenError::Io(_))
         ));
+        assert_eq!(
+            FilePreview::open(path.parent().unwrap(), 1, Marks::default()).err(),
+            Some(OpenError::NotFile)
+        );
     }
 }

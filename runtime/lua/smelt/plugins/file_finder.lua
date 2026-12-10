@@ -35,13 +35,10 @@ local function previewer(preview, preview_buf)
     if next_key == key then return end
     key = next_key
     if not path then return notice("(no file selected)") end
-    local info = smelt.fs.stat(path)
-    -- `stat` yields inside a task, and a newer selection may have shown since.
-    if key ~= next_key then return end
-    if not info or info.kind ~= "file" then return notice("(file unavailable)") end
     local doc, err = smelt.document.file(path, { query = opts.query, regex = opts.regex, line = opts.line })
     if not doc then
-      return notice(err == "binary" and "(binary file)" or ("Preview unavailable: " .. (err or "cannot read file")))
+      return notice(err == "binary" and "(binary file)" or err == "not a file" and "(not a file)"
+        or ("(file unavailable: " .. (err or "cannot read file") .. ")"))
     end
     preview:document(doc)
     local top = 1
