@@ -1,0 +1,26 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+─ questions ────────────────────────────────────────────────────────────────────
+ ← ✓ Auth method  Storage  Submit →
+  1. Auth method
+     OAuth
+  2. Storage
+     not answered
+  3. Submit answers
+     answer every question first
+ ○ read                                                                  3:1 40%

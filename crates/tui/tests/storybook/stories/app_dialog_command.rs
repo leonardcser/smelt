@@ -567,6 +567,49 @@ app_story!(ask_user_question_wrapped_options, |ctx| {
     ctx.assert_snapshot_named("narrow");
 });
 
+app_story!(ask_user_question_multiple_questions, |ctx| {
+    ctx.set_viewport(80, 22);
+    ctx.engine(EngineEvent::ToolDispatch {
+        invocation_id: protocol::InvocationId::new(1),
+        request_id: 1,
+        call_id: "aq-multi".into(),
+        tool_name: "ask_user_question".into(),
+        args: args([(
+            "questions",
+            json!([
+                {
+                    "header": "Auth method",
+                    "question": "Which authentication method should I use?",
+                    "options": [
+                        { "label": "OAuth",   "description": "redirect to provider login" },
+                        { "label": "API key", "description": "paste a secret token" },
+                    ],
+                    "multiSelect": false,
+                },
+                {
+                    "header": "Storage",
+                    "question": "Where should sessions live?",
+                    "options": [
+                        { "label": "Cookies",  "description": "signed, http-only" },
+                        { "label": "Database", "description": "server-side rows" },
+                    ],
+                    "multiSelect": false,
+                },
+            ]),
+        )]),
+    });
+    ctx.press_key(
+        crossterm::event::KeyCode::Char('1'),
+        crossterm::event::KeyModifiers::NONE,
+    );
+    ctx.assert_snapshot();
+    ctx.press_key(
+        crossterm::event::KeyCode::Right,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    ctx.assert_snapshot_named("submit");
+});
+
 app_story!(ask_user_question_dialog_expanded_max_height, |ctx| {
     ctx.set_viewport(80, 22);
     open_ask_user_question_dialog(ctx);

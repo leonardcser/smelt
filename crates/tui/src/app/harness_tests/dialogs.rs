@@ -2981,7 +2981,7 @@ fn ask_user_question_custom_input_accepts_question_mark() {
 }
 
 #[test]
-fn ask_user_question_multiple_questions_wakes_between_dialogs() {
+fn ask_user_question_multiple_questions_navigate_and_submit() {
     fn drain_wakeups(app: &mut TestApp) {
         for _ in 0..64 {
             if !app.try_receive_lua_wakeup() {
@@ -3047,11 +3047,33 @@ fn ask_user_question_multiple_questions_wakes_between_dialogs() {
         .active_modal
         .expect("second question dialog should open after first answer");
     assert_ne!(first, second);
+    assert!(app.render_to_frame().text().contains("Pick second?"));
+
+    app.press(KeyCode::Left);
+    drain_wakeups(&mut app);
+    let frame = app.render_to_frame();
+    assert!(frame.text().contains("Pick first?"), "{}", frame.text());
+    assert!(frame.text().contains("✓ First"), "{}", frame.text());
+    assert!(frame.text().contains("One ✓"), "{}", frame.text());
 
     app.press(KeyCode::Char('2'));
+    drain_wakeups(&mut app);
+    assert!(app.render_to_frame().text().contains("Pick second?"));
+
+    app.press(KeyCode::Char('2'));
+    drain_wakeups(&mut app);
+    let frame = app.render_to_frame();
+    assert!(frame.text().contains("Submit answers"), "{}", frame.text());
+    assert!(
+        app.actions().iter().all(|action| !matches!(action,
+            Action::EngineSend(cmd) if matches!(cmd.as_ref(), protocol::UiCommand::ToolResult { .. }))),
+        "answers are sent only from the submit step"
+    );
+
+    app.press(KeyCode::Enter);
     assert!(
         app.try_receive_lua_wakeup(),
-        "resolving the final dialog should wake the Lua task runtime"
+        "submitting should wake the Lua task runtime"
     );
     app.feed_one(SourceEvent::LuaWakeup);
     drain_wakeups(&mut app);
@@ -3080,7 +3102,7 @@ fn ask_user_question_multiple_questions_wakes_between_dialogs() {
     assert_eq!(result.1, "aq-questions");
     assert_eq!(
         result.2,
-        "q: Pick first?\na: One\n\nq: Pick second?\na: Four"
+        "q: Pick first?\na: Two\n\nq: Pick second?\na: Four"
     );
     assert!(!result.3);
 }

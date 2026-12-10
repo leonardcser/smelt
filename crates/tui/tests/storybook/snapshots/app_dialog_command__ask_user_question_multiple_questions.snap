@@ -1,0 +1,26 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+─ questions ────────────────────────────────────────────────────────────────────
+ ← ✓ Auth method  Storage  Submit →
+ Where should sessions live?
+  1. Cookies
+     signed, http-only
+  2. Database
+     server-side rows
+ press tab to add your own answer…
+ ○ read                                                                   1:1 0%
