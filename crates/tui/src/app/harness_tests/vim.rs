@@ -1367,3 +1367,52 @@ fn transcript_marks_return_to_where_they_were_set() {
     app.type_text("`b");
     assert_eq!(transcript_cursor(&app), below, "an unset mark stays put");
 }
+
+#[test]
+fn line_delete_in_insert_mode_is_its_own_undo_step() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.type_text("hello world");
+    app.press_mod(KeyCode::Backspace, KeyModifiers::SUPER);
+    assert_eq!(app.state().prompt_text, "");
+
+    app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
+    assert_eq!(app.state().prompt_text, "hello world");
+
+    app.type_text(" again");
+    app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    app.press(KeyCode::Esc);
+    app.type_char('u');
+    assert_eq!(app.state().prompt_text, "hello world again");
+}
+
+#[test]
+fn the_first_insert_session_undoes_to_an_empty_prompt() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.type_text("hello");
+    app.press(KeyCode::Esc);
+    app.type_char('u');
+    assert_eq!(app.state().prompt_text, "");
+}
+
+#[test]
+fn an_insert_session_without_edits_leaves_no_undo_step() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.type_text("hello");
+    app.press(KeyCode::Esc);
+    app.type_char('i');
+    app.press(KeyCode::Esc);
+    app.type_char('u');
+    assert_eq!(app.state().prompt_text, "");
+}
+
+#[test]
+fn a_change_and_the_text_typed_after_it_undo_together() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.type_text("hello world");
+    app.press(KeyCode::Esc);
+    app.type_text("bcwthere");
+    app.press(KeyCode::Esc);
+    assert_eq!(app.state().prompt_text, "hello there");
+    app.type_char('u');
+    assert_eq!(app.state().prompt_text, "hello world");
+}

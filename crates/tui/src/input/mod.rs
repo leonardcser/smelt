@@ -741,6 +741,19 @@ impl PromptState {
         clipboard: &mut crate::smelt_edit::Clipboard,
         now: std::time::Instant,
     ) -> Action {
+        let action = self.apply_text_action(ctx, action, history, clipboard, now);
+        Self::settle_undo_run(ctx);
+        action
+    }
+
+    fn apply_text_action(
+        &mut self,
+        ctx: &mut PromptCtx<'_>,
+        action: TextAction,
+        history: Option<&mut History>,
+        clipboard: &mut crate::smelt_edit::Clipboard,
+        now: std::time::Instant,
+    ) -> Action {
         if !matches!(action, TextAction::Yank | TextAction::YankPop) {
             clipboard.kill_ring.clear_yank();
         }
@@ -798,8 +811,10 @@ impl PromptState {
             TextAction::SubmitToRequestQueue => self.submit_action(ctx, QueueStage::Request),
             TextAction::InsertNewline => {
                 if self.selection_range(ctx.as_ref()).is_some() {
-                    self.save_undo(ctx);
+                    self.save_undo_for_typed_replacement(ctx);
                     self.delete_selection(ctx);
+                } else {
+                    self.save_undo_in_run(ctx, crate::smelt_edit::EditRun::Typing);
                 }
                 let p = ctx.buf.text_mut().insert(ctx.win.cpos(), '\n');
                 ctx.win.set_cpos(p + 1);
@@ -917,8 +932,8 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteCharForward => {
-                self.save_undo(ctx);
                 if self.has_selection(ctx.as_ref()) {
+                    self.save_undo(ctx);
                     self.delete_selection(ctx);
                 } else {
                     self.delete_char_forward(ctx);
@@ -926,7 +941,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteWordBackward => {
-                self.save_undo(ctx);
+                self.save_undo_force(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 } else {
@@ -935,7 +950,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteWordForward => {
-                self.save_undo(ctx);
+                self.save_undo_force(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 } else {
@@ -944,7 +959,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteToStartOfLine => {
-                self.save_undo(ctx);
+                self.save_undo_force(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 } else {
@@ -953,7 +968,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::KillToEndOfLine => {
-                self.save_undo(ctx);
+                self.save_undo_force(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     let deleted = self.delete_selection(ctx);
                     if let Some(text) = deleted {
@@ -965,7 +980,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::KillToStartOfLine => {
-                self.save_undo(ctx);
+                self.save_undo_force(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     let deleted = self.delete_selection(ctx);
                     if let Some(text) = deleted {
@@ -1182,6 +1197,19 @@ impl PromptState {
     /// Process a terminal event that no keymap scope claimed. Priority:
     /// vim → paste → insert.
     pub(crate) fn handle_event(
+        &mut self,
+        ctx: &mut PromptCtx<'_>,
+        ev: Event,
+        history: Option<&mut History>,
+        clipboard: &mut crate::smelt_edit::Clipboard,
+        now: std::time::Instant,
+    ) -> Action {
+        let action = self.apply_event(ctx, ev, history, clipboard, now);
+        Self::settle_undo_run(ctx);
+        action
+    }
+
+    fn apply_event(
         &mut self,
         ctx: &mut PromptCtx<'_>,
         ev: Event,

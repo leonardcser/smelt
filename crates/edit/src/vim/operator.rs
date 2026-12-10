@@ -181,7 +181,7 @@ pub(super) fn apply_charwise_op(
             ctx.yank_range(op, start, end, false);
             ctx.delete_range(start, end);
             *ctx.cpos = start;
-            enter_insert_mode(ctx);
+            enter_insert_mode(ctx, true);
             ctx.vim_state.reset_counts();
             return Action::Consumed;
         }
@@ -325,7 +325,7 @@ pub(super) fn apply_linewise_op(
             ctx.delete_range(content_start, end);
             *ctx.cpos = content_start;
             ctx.vim_state.auto_indent = content_start - start;
-            enter_insert_mode(ctx);
+            enter_insert_mode(ctx, true);
             return Action::Consumed;
         }
         Op::Yank => {

@@ -3068,3 +3068,44 @@ fn lua_history_entries_and_search_return_sequences() {
         "#,
     ));
 }
+
+fn undo(app: &mut TestApp) -> String {
+    app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
+    app.state().prompt_text
+}
+
+#[test]
+fn typing_undoes_one_word_at_a_time() {
+    let mut app = TestApp::builder().build();
+    app.type_text("hello world");
+    assert_eq!(undo(&mut app), "hello ");
+    assert_eq!(undo(&mut app), "");
+}
+
+#[test]
+fn a_burst_of_backspaces_undoes_in_one_step() {
+    let mut app = TestApp::builder().build();
+    app.type_text("hello");
+    app.press(KeyCode::Backspace);
+    app.press(KeyCode::Backspace);
+    assert_eq!(undo(&mut app), "hello");
+    assert_eq!(undo(&mut app), "");
+}
+
+#[test]
+fn moving_the_cursor_ends_the_typing_undo_step() {
+    let mut app = TestApp::builder().build();
+    app.type_text("ac");
+    app.press(KeyCode::Left);
+    app.type_text("b");
+    assert_eq!(undo(&mut app), "ac");
+}
+
+#[test]
+fn undo_skips_deletes_that_removed_nothing() {
+    let mut app = TestApp::builder().build();
+    app.type_text("hello");
+    app.press_mod(KeyCode::Backspace, KeyModifiers::SUPER);
+    app.press_mod(KeyCode::Backspace, KeyModifiers::SUPER);
+    assert_eq!(undo(&mut app), "hello");
+}

@@ -14,7 +14,7 @@ use super::text_objects::{
 use super::window::{
     BlockMotion, DocumentCommand, DocumentKeyResult, DocumentTextObject, ScrollTo,
 };
-use super::{Clipboard, UndoEntry, UndoHistory};
+use super::{Clipboard, EditRun, UndoEntry, UndoHistory};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use smelt_buffer::attached::{AttachedText, AttachedTextMut};
 use smelt_buffer::attachment::ATTACHMENT_MARKER;
@@ -189,6 +189,20 @@ impl VimContext<'_> {
             *self.cpos,
             self.buf.attachments(),
         ));
+    }
+
+    /// Snapshot to undo history before an edit of the insert session, unless
+    /// the session's undo step already holds it.
+    fn save_insert_undo(&mut self) {
+        if self
+            .history
+            .continues_run(EditRun::Insert, *self.cpos, self.buf.len())
+        {
+            self.history.continue_run(EditRun::Insert);
+        } else {
+            let entry = UndoEntry::snapshot(self.buf.as_str(), *self.cpos, self.buf.attachments());
+            self.history.save_in_run(EditRun::Insert, entry);
+        }
     }
 
     /// Install an undo/redo entry: swap source + attachments, restore cpos,
@@ -1035,7 +1049,14 @@ fn place_on_line(ctx: &mut VimContext<'_>, pos: usize, cell: usize) {
 
 // ── Mode transitions ────────────────────────────────────────────────
 
-fn enter_insert_mode(ctx: &mut VimContext<'_>) {
+/// Enter Insert mode. After a command that `changed` the text, what gets
+/// typed joins that change's undo step; otherwise the first edit starts one.
+fn enter_insert_mode(ctx: &mut VimContext<'_>, changed: bool) {
+    if changed {
+        ctx.history.continue_run(EditRun::Insert);
+    } else {
+        ctx.history.end_run();
+    }
     *ctx.mode = VimMode::Insert;
     ctx.vim_state.sub = SubState::Ready;
     let count = std::mem::replace(&mut ctx.vim_state.insert_count, 1);
@@ -1066,6 +1087,7 @@ fn clamp_cursor(ctx: &mut VimContext<'_>) {
 /// cursor back onto the last typed character.
 fn enter_normal(ctx: &mut VimContext<'_>) {
     finish_insert_session(ctx);
+    ctx.history.end_run();
     *ctx.mode = VimMode::Normal;
     ctx.vim_state.sub = SubState::Ready;
     ctx.vim_state.reset_counts();

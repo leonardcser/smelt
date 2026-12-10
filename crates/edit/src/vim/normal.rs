@@ -271,6 +271,7 @@ pub(super) fn repeat_last_change(ctx: &mut VimContext<'_>) -> Action {
         // The repeated change ended in Insert mode: type what was typed last
         // time, then leave as the user would.
         if let Some(text) = ctx.clipboard.kill_ring.last_insert().map(str::to_owned) {
+            ctx.save_insert_undo();
             let start = ctx.insert_str(*ctx.cpos, &text);
             *ctx.cpos = start + text.len();
         }
@@ -394,7 +395,10 @@ pub(super) fn handle_normal_char(c: char, ctx: &mut VimContext<'_>) -> Action {
         // ── Enter insert mode ───────────────────────────────────────
         'i' | 'I' | 'a' | 'A' | 'o' | 'O' => {
             let count = ctx.vim_state.take_count();
-            ctx.save_undo();
+            let opens_line = matches!(c, 'o' | 'O');
+            if opens_line {
+                ctx.save_undo();
+            }
             match c {
                 'I' => *ctx.cpos = first_non_blank(ctx.buf.as_str(), *ctx.cpos),
                 'a' if !ctx.buf.is_empty() && *ctx.cpos < ctx.buf.len() => {
@@ -406,7 +410,7 @@ pub(super) fn handle_normal_char(c: char, ctx: &mut VimContext<'_>) -> Action {
                 _ => {}
             }
             ctx.vim_state.insert_count = count;
-            enter_insert_mode(ctx);
+            enter_insert_mode(ctx, opens_line);
             ctx.vim_state
                 .record_change(RepeatCommand::Direct { command: c, count });
             Action::Consumed

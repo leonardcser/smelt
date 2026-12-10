@@ -155,6 +155,12 @@ impl Session {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return;
         }
+        self.ctx().save_insert_undo();
+        self.edit_in_insert(key);
+        self.history.settle_run(self.cpos, self.buf.len());
+    }
+
+    fn edit_in_insert(&mut self, key: KeyEvent) {
         let mut buf = AttachedTextMut::new(&mut self.buf, &mut self.attachments);
         match key.code {
             KeyCode::Char(c) => {

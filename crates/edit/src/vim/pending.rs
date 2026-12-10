@@ -110,7 +110,6 @@ pub(super) fn handle_waiting_g(key: KeyEvent, ctx: &mut VimContext<'_>) -> Actio
     }
     if matches!(key.code, KeyCode::Char('i' | 'I')) && *ctx.mode == VimMode::Normal {
         let count = ctx.vim_state.take_count();
-        ctx.save_undo();
         *ctx.cpos = if key.code == KeyCode::Char('I') {
             line_start(ctx.buf.as_str(), *ctx.cpos)
         } else {
@@ -119,7 +118,7 @@ pub(super) fn handle_waiting_g(key: KeyEvent, ctx: &mut VimContext<'_>) -> Actio
                 .map_or(*ctx.cpos, |end| end.min(ctx.buf.len()))
         };
         ctx.vim_state.insert_count = count;
-        enter_insert_mode(ctx);
+        enter_insert_mode(ctx, false);
         return Action::Consumed;
     }
     if key.code == KeyCode::Char('J') && *ctx.mode != VimMode::Normal {

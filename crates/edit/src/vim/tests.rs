@@ -120,8 +120,8 @@ impl TestHarness {
         }
     }
 
-    fn handle(&mut self, k: KeyEvent) -> Action {
-        let mut ctx = VimContext {
+    fn ctx(&mut self) -> VimContext<'_> {
+        VimContext {
             buf: AttachedTextMut::new(&mut self.buf, &mut self.attachments),
             cpos: &mut self.cpos,
             history: &mut self.history,
@@ -130,8 +130,19 @@ impl TestHarness {
             curswant: &mut self.curswant,
             vim_state: &mut self.vim_state,
             now: std::time::Instant::now(),
-        };
-        handle_key(k, &mut ctx)
+        }
+    }
+
+    fn handle(&mut self, k: KeyEvent) -> Action {
+        handle_key(k, &mut self.ctx())
+    }
+
+    /// Type `text` at the cursor in Insert mode, saving undo as the host does.
+    fn type_text(&mut self, text: &str) {
+        self.ctx().save_insert_undo();
+        self.buf.insert_str(self.cpos, text);
+        self.cpos += text.len();
+        self.history.settle_run(self.cpos, self.buf.len());
     }
 }
 
@@ -1866,8 +1877,7 @@ fn test_insert_undo_groups_entire_session() {
     let mut h = TestHarness::new("");
     h.handle(key('i'));
     assert_eq!(h.mode, VimMode::Insert);
-    h.buf.push_str("abc");
-    h.cpos = 3;
+    h.type_text("abc");
     let esc = KeyEvent {
         code: KeyCode::Esc,
         modifiers: KeyModifiers::empty(),
@@ -1908,8 +1918,7 @@ fn test_insert_after_change_single_undo() {
     h.handle(key('w'));
     assert_eq!(h.buf, " world");
     assert_eq!(h.mode, VimMode::Insert);
-    h.buf.insert_str(0, "hi");
-    h.cpos = 2;
+    h.type_text("hi");
     let esc = KeyEvent {
         code: KeyCode::Esc,
         modifiers: KeyModifiers::empty(),
