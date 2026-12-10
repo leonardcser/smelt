@@ -817,7 +817,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_search_sandbox_skips_paths_the_rules_hide() {
-        use smelt_tools::grep::{run_async, Mode, Options};
+        use smelt_tools::grep::{run, Mode, Options};
         if !smelt_tools::grep::rg_available() || smelt_sandbox::backend().is_err() {
             return;
         }
@@ -852,13 +852,7 @@ mod tests {
             sandbox: rules.scanning(&ws).sandbox(Access::Read),
             ..Default::default()
         };
-        let smelt_tools::grep::RunOutcome::Done(out) =
-            run_async("needle", &ws, &ws, &opts, Default::default())
-                .await
-                .unwrap()
-        else {
-            panic!("unexpected cancellation");
-        };
+        let out = run("needle", &ws, &ws, &opts).await.unwrap();
         let mut found: Vec<&str> = out
             .stdout
             .lines()

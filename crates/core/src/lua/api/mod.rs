@@ -23,7 +23,6 @@ mod files;
 mod frontend;
 mod fs;
 mod fuzzy;
-mod grep;
 mod html;
 mod http;
 mod image;
@@ -91,7 +90,6 @@ pub fn register_host_api(
     frontend::register(lua, smelt, shared)?;
     fs::register(lua, smelt, shared)?;
     fuzzy::register(lua, smelt)?;
-    grep::register(lua, shared)?;
     html::register(lua, smelt)?;
     http::register(lua, smelt, shared, cache_root)?;
     image::register(lua, smelt, shared)?;

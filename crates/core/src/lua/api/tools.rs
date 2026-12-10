@@ -491,8 +491,13 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
                 prepared => Some(value::to_json(lua, &prepared)?),
             };
             let cx = builtin_context(&s, prepared)?;
+            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
             s.resume_sink().spawn_resolve(task_id, async move {
-                outcome_json(tool.call(&args, &cx).await)
+                tokio::select! {
+                    outcome = tool.call(&args, &cx) => outcome_json(outcome),
+                    // Dropping the call stops its work.
+                    () = cancel.cancelled() => serde_json::json!({ "__cancelled": true }),
+                }
             });
             Ok(())
         },
@@ -513,14 +518,12 @@ fn builtin_context(
 ) -> LuaResult<smelt_tools::Context> {
     // Outside a session nothing remembers reads, so edits are refused.
     let files = crate::host::try_with_core(|core| core.files.clone()).unwrap_or_default();
-    let readable = super::sandbox::current_call(shared)?.map(|(rules, access)| {
-        Arc::new(move |path: &std::path::Path| rules.may_read(path, access))
-            as smelt_tools::Readable
-    });
+    let confinement = super::sandbox::CallConfinement::current(shared)?
+        .map(|call| Arc::new(call) as Arc<dyn smelt_tools::Confinement>);
     Ok(smelt_tools::Context {
         cwd: shared.evaluation_cwd(),
         files,
-        readable,
+        confinement,
         prepared,
     })
 }

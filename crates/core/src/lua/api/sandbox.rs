@@ -37,35 +37,71 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 }
 
 /// The sandbox for the commands that the tool call running now starts, or
-/// `None` outside a tool call. `scan_root` narrows where glob rules look for
-/// files to hide, for a command that reads only beneath it.
-///
-/// `None` also runs the command unconfined when the call may do anything
-/// (`full` with nothing to hide), or when this machine has no sandbox and
-/// the call is below `full`. Without a sandbox `bash` counts as `full`, so it
-/// asked first. Fails at `full` with paths to hide and no sandbox.
+/// `None` outside a tool call. See [`CallConfinement`].
 pub(crate) fn current(
     shared: &LuaShared,
     scan_root: Option<&std::path::Path>,
 ) -> LuaResult<Option<smelt_sandbox::Policy>> {
-    let Some((mut rules, access)) = current_call(shared)? else {
-        return Ok(None);
-    };
-    if let Some(root) = scan_root {
-        rules = rules.scanning(root);
+    use smelt_tools::Confinement;
+    match CallConfinement::current(shared)? {
+        Some(call) => call.sandbox(scan_root).map_err(LuaError::RuntimeError),
+        None => Ok(None),
     }
-    let Some(mut policy) = rules.sandbox(access) else {
-        return Ok(None);
-    };
-    match smelt_sandbox::backend() {
-        Ok(_) => {
-            policy.hidden_env = credential_env();
-            Ok(Some(policy))
+}
+
+/// What the tool call running now may touch: the path rules of its mode at
+/// its sandbox access.
+pub(crate) struct CallConfinement {
+    rules: PathRules,
+    access: Access,
+    hidden_env: Vec<String>,
+}
+
+impl CallConfinement {
+    /// The confinement of the tool call running now, or `None` outside a
+    /// tool call.
+    pub(crate) fn current(shared: &LuaShared) -> LuaResult<Option<Self>> {
+        Ok(current_call(shared)?.map(|(rules, access)| Self {
+            rules,
+            access,
+            hidden_env: credential_env(),
+        }))
+    }
+}
+
+impl smelt_tools::Confinement for CallConfinement {
+    fn may_read(&self, path: &std::path::Path) -> bool {
+        self.rules.may_read(path, self.access)
+    }
+
+    /// `root` narrows where glob rules look for files to hide, for a command
+    /// that reads only beneath it.
+    ///
+    /// `None` also runs the command unconfined when the call may do anything
+    /// (`full` with nothing to hide), or when this machine has no sandbox and
+    /// the call is below `full`. Without a sandbox `bash` counts as `full`, so
+    /// it asked first. Fails at `full` with paths to hide and no sandbox.
+    fn sandbox(
+        &self,
+        root: Option<&std::path::Path>,
+    ) -> Result<Option<smelt_sandbox::Policy>, String> {
+        let rules = match root {
+            Some(root) => self.rules.clone().scanning(root),
+            None => self.rules.clone(),
+        };
+        let Some(mut policy) = rules.sandbox(self.access) else {
+            return Ok(None);
+        };
+        match smelt_sandbox::backend() {
+            Ok(_) => {
+                policy.hidden_env = self.hidden_env.clone();
+                Ok(Some(policy))
+            }
+            Err(_) if self.access < Access::Full => Ok(None),
+            Err(reason) => Err(format!(
+                "the sandbox is unavailable ({reason}), so this command cannot run while a \"deny\" path rule exists"
+            )),
         }
-        Err(_) if access < Access::Full => Ok(None),
-        Err(reason) => Err(LuaError::RuntimeError(format!(
-            "the sandbox is unavailable ({reason}), so this command cannot run while a \"deny\" path rule exists"
-        ))),
     }
 }
 

@@ -70,7 +70,8 @@ fn apply_default_noninteractive_env(command: &mut std::process::Command) {
 /// child by cancelling the token - the child starts in its own session, so
 /// it has no controlling terminal and its process group can receive SIGTERM
 /// (then SIGKILL on the standard escalation). The future resolves with
-/// `RunOutcome::Cancelled` once the wait completes.
+/// `RunOutcome::Cancelled` once the wait completes. Dropping the future
+/// kills the child.
 /// Stdout/stderr are read concurrently so the child can't deadlock on
 /// a full pipe.
 pub async fn run_async(
@@ -98,7 +99,8 @@ pub async fn run_async(
     command
         .stdin(stdin_kind)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     configure_child_session(&mut command);
 
     let mut child = command.spawn()?;

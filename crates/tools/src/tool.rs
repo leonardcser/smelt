@@ -13,8 +13,15 @@ use std::sync::Arc;
 /// The arguments of a tool call.
 pub type Args = HashMap<String, Value>;
 
-/// Whether a search may list a path.
-pub type Readable = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+/// What a call may touch, beyond its own checks.
+pub trait Confinement: Send + Sync {
+    /// Whether the call may read `path`. Searches leave out the rest.
+    fn may_read(&self, path: &Path) -> bool;
+
+    /// The sandbox the commands of the call run in, hiding only what lies
+    /// beneath `root` when set. `None` runs them unconfined.
+    fn sandbox(&self, root: Option<&Path>) -> Result<Option<smelt_sandbox::Policy>, String>;
+}
 
 /// Where a call runs.
 #[derive(Clone)]
@@ -24,8 +31,8 @@ pub struct Context {
     /// The files the model has read, so an edit can refuse a file it has
     /// not read or that changed since.
     pub files: FileStateCache,
-    /// Searches leave out the paths it rejects. `None` lists every path.
-    pub readable: Option<Readable>,
+    /// What the call may touch. `None` leaves it unconfined.
+    pub confinement: Option<Arc<dyn Confinement>>,
     /// What `Tool::prepare` returned for this call.
     pub prepared: Option<Value>,
 }
@@ -35,7 +42,7 @@ impl Context {
         Self {
             cwd: cwd.into(),
             files: FileStateCache::new(),
-            readable: None,
+            confinement: None,
             prepared: None,
         }
     }
@@ -63,7 +70,18 @@ impl Context {
     }
 
     pub fn may_read(&self, path: &Path) -> bool {
-        self.readable.as_ref().is_none_or(|readable| readable(path))
+        self.confinement
+            .as_ref()
+            .is_none_or(|confinement| confinement.may_read(path))
+    }
+
+    /// The sandbox the commands of the call run in. See
+    /// [`Confinement::sandbox`].
+    pub fn sandbox(&self, root: Option<&Path>) -> Result<Option<smelt_sandbox::Policy>, String> {
+        match &self.confinement {
+            Some(confinement) => confinement.sandbox(root),
+            None => Ok(None),
+        }
     }
 }
 

@@ -127,3 +127,28 @@ async fn edit_file_refuses_a_file_changed_after_preparation() {
     assert_eq!(edited.content, "edited a.txt");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello there");
 }
+
+#[tokio::test]
+async fn grep_lists_matching_files_and_pages_content() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "needle one\nhay\nneedle two\n").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "hay\n").unwrap();
+    let tools = toolset(&dir);
+
+    let files = call(&tools, "grep", json!({ "pattern": "needle" })).await;
+    assert_eq!(files.content, "a.txt", "{files:?}");
+    assert_eq!(files.metadata.unwrap()["display_count"]["value"], 1);
+
+    let lines = call(
+        &tools,
+        "grep",
+        json!({ "pattern": "needle", "output_mode": "content", "offset": 1 }),
+    )
+    .await;
+    assert!(lines.content.ends_with(":3:needle two"), "{lines:?}");
+    assert!(!lines.content.contains("needle one"), "{lines:?}");
+
+    let none = call(&tools, "grep", json!({ "pattern": "absent" })).await;
+    assert_eq!(none.content, "no matches found");
+    assert!(!none.is_error);
+}

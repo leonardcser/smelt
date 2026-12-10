@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -42,14 +41,6 @@ pub struct Output {
     pub timed_out: bool,
 }
 
-/// Result of [`run_async`]: `Done` for natural completion or timeout,
-/// `Cancelled` when the cancellation token fired and the child was
-/// killed before producing a status.
-pub enum RunOutcome {
-    Done(Output),
-    Cancelled,
-}
-
 /// Version-control folders that searches skip, and smelt's worktrees.
 pub const VCS_DIRS: [&str; 6] = [".git", ".jj", ".hg", ".svn", ".sl", ".worktrees"];
 
@@ -71,17 +62,15 @@ fn is_noop_glob(glob: &str) -> bool {
     matches!(glob.trim(), "" | "*" | "**" | "**/*" | "./*" | "./**/*")
 }
 
-/// Run `rg <pattern> <path>` with the given options, honoring a
-/// `CancellationToken`. `path` defaults to `.` when empty. The child is
-/// killed (SIGKILL via `start_kill`) on cancel or timeout, and the
-/// future resolves once `wait()` completes.
-pub async fn run_async(
+/// Run `rg <pattern> <path>` with the given options. `path` resolves
+/// against `cwd` and defaults to it when empty. The child is killed on
+/// timeout, and when the future is dropped.
+pub async fn run(
     pattern: &str,
     path: impl AsRef<Path>,
     cwd: &Path,
     opts: &Options,
-    cancel: CancellationToken,
-) -> io::Result<RunOutcome> {
+) -> io::Result<Output> {
     let path: PathBuf = {
         let path = path.as_ref();
         if path.as_os_str().is_empty() {
@@ -149,6 +138,7 @@ pub async fn run_async(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
 
     let mut stdout = child.stdout.take().expect("stdout piped");
@@ -170,13 +160,6 @@ pub async fn run_async(
 
     tokio::select! {
         biased;
-        _ = cancel.cancelled() => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            Ok(RunOutcome::Cancelled)
-        }
         _ = &mut deadline => {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -187,12 +170,12 @@ pub async fn run_async(
             } else {
                 stderr_buf
             };
-            Ok(RunOutcome::Done(Output {
+            Ok(Output {
                 stdout: stdout_buf,
                 stderr: stderr_msg,
                 exit_code: -1,
                 timed_out: true,
-            }))
+            })
         }
         status = child.wait() => {
             let stdout_buf = stdout_task.await.unwrap_or_default();
@@ -206,7 +189,7 @@ pub async fn run_async(
             if opts.sandbox.is_some() {
                 skip_hidden_errors(&mut output);
             }
-            Ok(RunOutcome::Done(output))
+            Ok(output)
         }
     }
 }
@@ -246,14 +229,8 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    async fn run(pattern: &str, path: &Path, opts: &Options) -> Output {
-        match run_async(pattern, path, path, opts, CancellationToken::new())
-            .await
-            .unwrap()
-        {
-            RunOutcome::Done(out) => out,
-            RunOutcome::Cancelled => panic!("unexpected cancellation"),
-        }
+    async fn search(pattern: &str, path: &Path, opts: &Options) -> Output {
+        run(pattern, path, path, opts).await.unwrap()
     }
 
     #[tokio::test]
@@ -267,7 +244,7 @@ mod tests {
             line_numbers: true,
             ..Default::default()
         };
-        let out = run("beta", tmp.path(), &opts).await;
+        let out = search("beta", tmp.path(), &opts).await;
         assert!(out.stdout.contains("beta"));
         assert_eq!(out.exit_code, 0);
         assert!(!out.timed_out);
@@ -286,7 +263,7 @@ mod tests {
             mode: Mode::FilesWithMatches,
             ..Default::default()
         };
-        let out = run("alpha", tmp.path(), &opts).await;
+        let out = search("alpha", tmp.path(), &opts).await;
         assert!(out.stdout.contains("a.txt"));
         assert!(out.stdout.contains("b.txt"));
         assert!(!out.stdout.contains("c.txt"));
@@ -318,8 +295,8 @@ mod tests {
         };
 
         let (first, second) = tokio::join!(
-            run("needle", tmp.path(), &broad),
-            run("needle", tmp.path(), &broad)
+            search("needle", tmp.path(), &broad),
+            search("needle", tmp.path(), &broad)
         );
         for out in [first, second] {
             assert!(out.stdout.contains("src/a.txt"), "stdout: {}", out.stdout);
@@ -332,7 +309,7 @@ mod tests {
             assert!(!out.timed_out);
         }
 
-        let out = run("needle", tmp.path(), &rust).await;
+        let out = search("needle", tmp.path(), &rust).await;
         assert!(out.stdout.contains("src/a.rs"), "stdout: {}", out.stdout);
         assert!(
             !out.stdout.contains("target/generated.rs"),
@@ -358,7 +335,7 @@ mod tests {
             ..Default::default()
         };
 
-        let out = run("needle", tmp.path(), &opts).await;
+        let out = search("needle", tmp.path(), &opts).await;
         assert!(out.stdout.contains("src/a.txt"), "stdout: {}", out.stdout);
         assert!(
             out.stdout.contains("target/generated.txt"),
@@ -379,7 +356,7 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("a.txt"), "needle\n").unwrap();
 
-        let out = run("needle", &src, &Options::default()).await;
+        let out = search("needle", &src, &Options::default()).await;
         assert!(out.stdout.contains("needle"), "stdout: {}", out.stdout);
         assert_eq!(out.exit_code, 0);
         assert!(!out.timed_out);
@@ -392,7 +369,7 @@ mod tests {
         }
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "alpha\n").unwrap();
-        let out = run("zzznomatch", tmp.path(), &Options::default()).await;
+        let out = search("zzznomatch", tmp.path(), &Options::default()).await;
         assert_eq!(out.exit_code, 1);
     }
 
@@ -404,33 +381,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("runtime.txt"), "cwd needle\n").unwrap();
 
-        let outcome = run_async(
-            "cwd needle",
-            ".",
-            tmp.path(),
-            &Options::default(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let RunOutcome::Done(output) = outcome else {
-            panic!("unexpected cancellation");
-        };
-        assert!(output.stdout.contains("runtime.txt"), "{}", output.stdout);
-    }
-
-    #[tokio::test]
-    async fn run_async_returns_cancelled_when_token_fired() {
-        if !rg_available() {
-            return;
-        }
-        let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("a.txt"), "alpha\n").unwrap();
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let outcome = run_async("alpha", tmp.path(), tmp.path(), &Options::default(), cancel)
+        let output = run("cwd needle", ".", tmp.path(), &Options::default())
             .await
             .unwrap();
-        assert!(matches!(outcome, RunOutcome::Cancelled));
+        assert!(output.stdout.contains("runtime.txt"), "{}", output.stdout);
     }
 }

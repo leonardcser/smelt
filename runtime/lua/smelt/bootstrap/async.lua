@@ -380,17 +380,3 @@ function smelt.auth.redeem_usage_reset(provider, opts)
   end)
   return result and result.message, err
 end
-
--- Run ripgrep with `pattern` over `path` off the main thread. Yields the
--- calling coroutine until the child exits; must be called from inside
--- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `mode`,
--- `case_insensitive`, `multiline`, `line_numbers`, `before_context`,
--- `after_context`, `context`, `glob`, `type`, `include_ignored`,
--- `timeout_ms`. Returns
--- `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
--- `(nil, err)` on spawn failure. Cancellation kills the child (SIGKILL)
--- and `smelt.task.external` raises `{ kind = "cancelled" }`. Exit code 1 (no match)
--- is not an error - inspect `exit_code` on the result.
-function internal.grep.run(pattern, path, opts)
-  return external_or_err(function(id) internal.grep.__start_run(id, pattern, path, opts) end)
-end

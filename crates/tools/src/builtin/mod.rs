@@ -2,11 +2,13 @@
 
 mod edit_file;
 mod glob;
+mod grep;
 mod read_file;
 mod write_file;
 
 pub use edit_file::EditFile;
 pub use glob::Glob;
+pub use grep::Grep;
 pub use read_file::ReadFile;
 pub use write_file::WriteFile;
 
@@ -20,6 +22,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(WriteFile),
         Arc::new(EditFile),
         Arc::new(Glob),
+        Arc::new(Grep),
     ]
 }
 

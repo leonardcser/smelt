@@ -15,4 +15,4 @@ pub mod path_display;
 pub mod process;
 mod tool;
 
-pub use tool::{Args, Context, Readable, Tool, Toolset};
+pub use tool::{Args, Confinement, Context, Tool, Toolset};
