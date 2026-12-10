@@ -780,7 +780,9 @@ fn launch(cwd: Option<&std::path::Path>) -> TestApp {
 #[macro_export]
 macro_rules! app_story {
     ($name:ident, |$ctx:ident| $body:block) => {
-        #[tokio::test]
+        // Multi-threaded like the app, so background work runs while the
+        // story waits on it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn $name() {
             let snapshot_id = format!(
                 "{}__{}",

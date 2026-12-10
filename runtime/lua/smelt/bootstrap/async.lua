@@ -163,17 +163,6 @@ function smelt.image.display_snapshot_async(path)
   return nil, result.err
 end
 
--- Render the Jupyter notebook at `path` off the main thread as cell-by-cell
--- text starting at `offset` for at most `limit` cells, matching the output of
--- the `read_file` tool. Returns `text, nil, raw_json, mtime_ms` or `nil, err`.
-function internal.notebook.read(path, offset, limit)
-  local result = smelt.task.external(function(id)
-    internal.notebook.__start_read(id, path, offset, limit)
-  end)
-  if result.content ~= nil then return result.content, nil, result.raw, result.mtime_ms end
-  return nil, result.err
-end
-
 -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
 -- the main thread and persist the new file under the per-path advisory lock.
 -- Returns `{ message, metadata }` or `nil, err`. `expected_mtime_ms` rejects

@@ -11,6 +11,7 @@ name = "smelt_tools"
 [dependencies]
 dirs.workspace = true
 ego-tree = "0.11"
+futures-util.workspace = true
 glob.workspace = true
 globset.workspace = true
 ignore.workspace = true
@@ -21,6 +22,7 @@ scraper = "0.29.0"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shlex = "2.0.1"
+smelt-kernel.workspace = true
 smelt-llm.workspace = true
 smelt-paths.workspace = true
 smelt-protocol.workspace = true

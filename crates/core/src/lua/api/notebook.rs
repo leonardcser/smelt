@@ -51,42 +51,6 @@ pub(super) fn register(lua: &Lua, shared: &std::sync::Arc<crate::lua::LuaShared>
     {
         let context = std::sync::Arc::clone(shared);
         let sink = shared.resume_sink();
-        m.private_fn(
-            "__start_read",
-            &["task_id", "path", "offset", "limit"],
-            move |_, (task_id, path, offset, limit): (u64, String, u64, u64)| -> LuaResult<()> {
-                let path = context.resolve_project_path(path);
-                sink.clone().spawn_blocking_resolve(
-                    task_id,
-                    move || match std::fs::read_to_string(&path) {
-                        Ok(raw) => match smelt_tools::notebook::render_notebook_text_from_raw(
-                            &raw,
-                            offset as usize,
-                            limit as usize,
-                        ) {
-                            Ok(content) => {
-                                let mtime_ms =
-                                    smelt_tools::fs::file_mtime_ms(&path.to_string_lossy())
-                                        .unwrap_or(0);
-                                serde_json::json!({
-                                    "content": content,
-                                    "raw": raw,
-                                    "mtime_ms": mtime_ms,
-                                })
-                            }
-                            Err(err) => serde_json::json!({ "err": err }),
-                        },
-                        Err(err) => serde_json::json!({ "err": err.to_string() }),
-                    },
-                );
-                Ok(())
-            },
-        )?;
-    }
-
-    {
-        let context = std::sync::Arc::clone(shared);
-        let sink = shared.resume_sink();
         m.private_live_only_fn(
             "__start_apply_edit",
             &["task_id", "args", "expected_mtime_ms"],

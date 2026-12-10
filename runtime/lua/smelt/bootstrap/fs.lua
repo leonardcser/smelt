@@ -85,23 +85,6 @@ function smelt.fs.copy(from, to)
   return run("copy", true, { from = from, to = to })
 end
 
--- Read `path` off the main thread with its modification time, for the file
--- tools' staleness tracking. Returns `content, nil, mtime_ms` or `nil, err`.
-function internal.fs.read_tracked(path)
-  local result = smelt.task.external(function(id) internal.fs.__start_read(id, path) end)
-  if result.content ~= nil then return result.content, nil, result.mtime_ms end
-  return nil, result.err
-end
-
--- Classify the file at `path` off the main thread for the read tool:
--- `{ is_file, len, kind, mtime_ms }` with `kind` one of `"text"`, `"image"`,
--- `"pdf"` or `"binary"`, or `nil, err`.
-function internal.fs.file_info(path)
-  local result = smelt.task.external(function(id) internal.fs.__start_file_info(id, path) end)
-  if result.err ~= nil then return nil, result.err end
-  return result, nil
-end
-
 --- Watch `path` for changes. Calls `handler(event)` for each event, where
 --- `event = { kind, detail?, paths }`. `kind` is one of `"create" | "modify" | "remove" | "rename" | "access" | "other" | "any"`;
 --- `detail` carries notify's sub-kind when one is reported (e.g. `kind = "create"` → `detail = "file" | "folder"`).

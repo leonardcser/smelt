@@ -1,4 +1,4 @@
--- Built-in glob tool. Gitignore-aware pattern matching; results sorted newest-first.
+-- Built-in glob tool: the Rust built-in with its transcript presentation.
 
 local transcript_defaults = require("smelt.transcript.defaults")
 
@@ -32,88 +32,6 @@ smelt.transcript.register_tool("glob", {
   compact = glob_collapsed_detail,
 })
 
-smelt.tools.register(__smelt_internal.tools.with_watchdog({
-  name = "glob",
-  description = "Fast file pattern matching tool that works with any codebase size. Returns matching file paths sorted by modification time.",
-  override = true,
-  access = "read",
-  paths = function(args)
-    local path = args.path or ""
-    return { path ~= "" and path or "." }
-  end,
-  parameters = {
-    type = "object",
-    properties = {
-      pattern = {
-        type = "string",
-        description = "The glob pattern to match files against (supports **), e.g. **/*.rs",
-      },
-      path = {
-        type = "string",
-        description = "The directory to search in. If not specified, the current working directory will be used.",
-      },
-      timeout_ms = {
-        type = "integer",
-        description = "Timeout in milliseconds (default: 30000)",
-      },
-    },
-    required = { "pattern" },
-  },
-  summary = function(args, ctx)
-    return describe(args, ctx)
-  end,
-  execute = function(args, ctx)
-    local pattern = args.pattern or ""
-    if pattern == "" then
-      return { content = "missing required parameter: pattern", is_error = true }
-    end
-    local path = args.path or ""
-    local max = tonumber(args.max) or 200
-    local timeout_ms = tonumber(args.timeout_ms) or 30000
-    local results, err = smelt.fs.glob(pattern, path, {
-      max = max,
-      max_scanned = tonumber(args.max_scanned) or 100000,
-      timeout_ms = timeout_ms,
-    })
-    if err then
-      return { content = err, is_error = true }
-    end
-    local paths = __smelt_internal.tools.compact_cwd_paths(results and results.paths or {})
-    if results and results.timed_out then
-      return {
-        content = string.format(
-          "timed out after %.1fs while scanning %d files%s",
-          timeout_ms / 1000,
-          results.scanned or 0,
-          #paths > 0 and ("\n" .. table.concat(paths, "\n")) or ""
-        ),
-        is_error = true,
-        metadata = { display_count = { value = #paths, unit = "file" } },
-      }
-    end
-    if results and results.scan_limit_hit then
-      local suffix = #paths > 0 and ("\n" .. table.concat(paths, "\n")) or ""
-      return {
-        content = string.format("search stopped after scanning %d files%s", results.scanned or 0, suffix),
-        metadata = { display_count = { value = #paths, unit = "file" } },
-      }
-    end
-    if results and results.truncated then
-      local suffix = #paths > 0 and ("\n" .. table.concat(paths, "\n")) or ""
-      return {
-        content = string.format("showing first %d matches%s", #paths, suffix),
-        metadata = { display_count = { value = #paths, unit = "file" } },
-      }
-    end
-    if #paths == 0 then
-      return {
-        content = "no matches found",
-        metadata = { display_count = { value = 0, unit = "file" } },
-      }
-    end
-    return {
-      content = table.concat(paths, "\n"),
-      metadata = { display_count = { value = #paths, unit = "file" } },
-    }
-  end,
-}, { default_ms = 30000, max_ms = 120000, grace_ms = 5000 }))
+local def = smelt.tools.builtin("glob")
+def.summary = describe
+smelt.tools.register(__smelt_internal.tools.with_watchdog(def, { default_ms = 30000, max_ms = 120000, grace_ms = 5000 }))

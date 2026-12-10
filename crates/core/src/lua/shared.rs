@@ -259,8 +259,9 @@ pub struct LuaShared {
     pub task_inbox: Mutex<VecDeque<TaskEvent>>,
     /// Cross-thread inbox: tokio tasks push `(external_id, json)`; main loop drains to `task_inbox`.
     pub json_inbox: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
-    /// `spawn_blocking_resolve` jobs whose payload is not yet in `json_inbox`.
-    blocking_in_flight: Arc<AtomicUsize>,
+    /// `spawn_blocking_resolve` and `spawn_resolve` jobs whose payload is not
+    /// yet in `json_inbox`.
+    jobs_in_flight: Arc<AtomicUsize>,
     /// Wakes the main loop when a coroutine resume payload is queued.
     waker: Waker,
     pub providers: Mutex<Vec<crate::config::ProviderConfig>>,
@@ -484,7 +485,7 @@ impl LuaShared {
             work_quota: Mutex::new(None),
             task_inbox: Mutex::new(VecDeque::new()),
             json_inbox: Arc::new(Mutex::new(VecDeque::new())),
-            blocking_in_flight: Arc::new(AtomicUsize::new(0)),
+            jobs_in_flight: Arc::new(AtomicUsize::new(0)),
             waker: Waker::default(),
             providers: Mutex::new(Vec::new()),
             modes: Mutex::new(crate::modes::Modes::default()),
@@ -1034,10 +1035,11 @@ impl LuaShared {
                 .is_empty()
     }
 
-    /// Whether a `spawn_blocking_resolve` job is still running. Once this is
-    /// false, every finished job's payload is visible to `has_pending_task_events`.
-    pub fn has_blocking_work_in_flight(&self) -> bool {
-        self.blocking_in_flight.load(Ordering::Acquire) > 0
+    /// Whether a `spawn_blocking_resolve` or `spawn_resolve` job is still
+    /// running. Once this is false, every finished job's payload is visible to
+    /// `has_pending_task_events`.
+    pub fn has_work_in_flight(&self) -> bool {
+        self.jobs_in_flight.load(Ordering::Acquire) > 0
     }
 
     pub fn waker(&self) -> &Waker {
@@ -1050,7 +1052,7 @@ impl LuaShared {
         LuaResumeSink {
             inbox: Arc::clone(&self.json_inbox),
             waker: self.waker.clone(),
-            blocking_in_flight: Arc::clone(&self.blocking_in_flight),
+            jobs_in_flight: Arc::clone(&self.jobs_in_flight),
         }
     }
 }
@@ -1084,20 +1086,20 @@ impl Waker {
 pub struct LuaResumeSink {
     inbox: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
     waker: Waker,
-    blocking_in_flight: Arc<AtomicUsize>,
+    jobs_in_flight: Arc<AtomicUsize>,
 }
 
-/// Counts one blocking job until its payload is queued or its work panics.
-struct BlockingJob(Arc<AtomicUsize>);
+/// Counts one job until its payload is queued or its work panics.
+struct Job(Arc<AtomicUsize>);
 
-impl BlockingJob {
+impl Job {
     fn start(counter: &Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Ordering::AcqRel);
         Self(Arc::clone(counter))
     }
 }
 
-impl Drop for BlockingJob {
+impl Drop for Job {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
@@ -1119,9 +1121,23 @@ impl LuaResumeSink {
     where
         F: FnOnce() -> serde_json::Value + Send + 'static,
     {
-        let job = BlockingJob::start(&self.blocking_in_flight);
+        let job = Job::start(&self.jobs_in_flight);
         tokio::task::spawn_blocking(move || {
             let payload = work();
+            self.resolve_json(task_id, payload);
+            drop(job);
+        });
+    }
+
+    /// Run `work` on the async runtime and resolve `task_id` with the JSON
+    /// payload it produces.
+    pub fn spawn_resolve<F>(self, task_id: u64, work: F)
+    where
+        F: std::future::Future<Output = serde_json::Value> + Send + 'static,
+    {
+        let job = Job::start(&self.jobs_in_flight);
+        tokio::spawn(async move {
+            let payload = work.await;
             self.resolve_json(task_id, payload);
             drop(job);
         });

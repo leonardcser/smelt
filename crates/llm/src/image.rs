@@ -4,7 +4,8 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".svg",
 ];
 
-fn has_image_extension(path: &str) -> bool {
+/// Whether `path` names an image by its extension.
+pub fn has_image_extension(path: &str) -> bool {
     let lower = path.to_lowercase();
     IMAGE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }

@@ -14,6 +14,34 @@ function smelt.tools.call(name, args, opts)
   end)
 end
 
+--- The definition of built-in tool `name`, ready for `smelt.tools.register`.
+--- Its `execute`, `access`, `paths` and, for tools that prepare, `prepare`
+--- and `preflight` run the built-in. Add presentation fields such as
+--- `summary`, or wrap `execute`, before registering it.
+---@type fun(name: string): smelt.tools.ToolDef
+function smelt.tools.builtin(name)
+  local def = internal.tools.__builtin(name)
+  if not def then error("smelt.tools.builtin: no built-in tool named `" .. tostring(name) .. "`", 2) end
+  def.override = true
+  def.access = function(args) return internal.tools.__builtin_access(name, args) end
+  def.paths = function(args) return internal.tools.__builtin_paths(name, args) end
+  if def.prepares then
+    def.prepare = function(args)
+      return smelt.task.external(function(id) internal.tools.__start_builtin_prepare(id, name, args) end)
+    end
+    def.preflight = function(_, prepared) return prepared and prepared.err end
+  end
+  def.prepares = nil
+  def.execute = function(args, ctx)
+    local prepared = ctx and ctx.prepared
+    if prepared and prepared.err then prepared = nil end
+    return smelt.task.external(function(id)
+      internal.tools.__start_builtin_call(id, name, args, prepared)
+    end)
+  end
+  return def
+end
+
 --- Format a path for a tool summary. During argument streaming, paths that may
 --- collapse to the current working directory or home directory return an empty
 --- string; once final, all paths use `smelt.path.display`.

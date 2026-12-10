@@ -394,6 +394,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(String::new())
         },
     )?;
+    register_builtins(&m, shared)?;
     m.private_live_only_fn(
         "__send_call",
         &["request_id", "parent_call_id", "tool_name", "args"],
@@ -417,4 +418,137 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
     Ok(())
+}
+
+/// The private half of `smelt.tools.builtin`: what a built-in Rust tool
+/// declares, and its preparation and calls run off the main thread.
+fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
+    m.private_fn(
+        "__builtin",
+        &["name"],
+        |lua, name: String| -> LuaResult<Option<mlua::Table>> {
+            let Some(tool) = smelt_tools::builtin::get(&name) else {
+                return Ok(None);
+            };
+            let spec = lua.create_table()?;
+            spec.set("name", tool.name())?;
+            spec.set("description", tool.description())?;
+            spec.set("parameters", value::from_json(lua, &tool.parameters())?)?;
+            spec.set(
+                "execution_mode",
+                match tool.execution() {
+                    smelt_kernel::Execution::Concurrent => "concurrent",
+                    smelt_kernel::Execution::Sequential => "sequential",
+                },
+            )?;
+            spec.set("prepares", tool.prepares())?;
+            Ok(Some(spec))
+        },
+    )?;
+    m.private_fn(
+        "__builtin_access",
+        &["name", "args"],
+        |lua, (name, args): (String, mlua::Table)| -> LuaResult<&'static str> {
+            let tool = builtin(&name)?;
+            Ok(tool.access(&value::table_to_object(lua, &args)?).as_str())
+        },
+    )?;
+    m.private_fn(
+        "__builtin_paths",
+        &["name", "args"],
+        |lua, (name, args): (String, mlua::Table)| -> LuaResult<Vec<String>> {
+            let tool = builtin(&name)?;
+            Ok(tool.paths(&value::table_to_object(lua, &args)?))
+        },
+    )?;
+    let s = Arc::clone(shared);
+    m.private_live_only_fn(
+        "__start_builtin_prepare",
+        &["task_id", "name", "args"],
+        move |lua, (task_id, name, args): (u64, String, mlua::Table)| -> LuaResult<()> {
+            let tool = builtin(&name)?;
+            let args = value::table_to_object(lua, &args)?;
+            let cx = builtin_context(&s, None)?;
+            s.resume_sink().spawn_resolve(task_id, async move {
+                tool.prepare(&args, &cx)
+                    .await
+                    .unwrap_or_else(|err| serde_json::json!({ "err": err }))
+            });
+            Ok(())
+        },
+    )?;
+    let s = Arc::clone(shared);
+    m.private_live_only_fn(
+        "__start_builtin_call",
+        &["task_id", "name", "args", "prepared"],
+        move |lua,
+              (task_id, name, args, prepared): (u64, String, mlua::Table, mlua::Value)|
+              -> LuaResult<()> {
+            let tool = builtin(&name)?;
+            let args = value::table_to_object(lua, &args)?;
+            let prepared = match prepared {
+                mlua::Value::Nil => None,
+                prepared => Some(value::to_json(lua, &prepared)?),
+            };
+            let cx = builtin_context(&s, prepared)?;
+            s.resume_sink().spawn_resolve(task_id, async move {
+                outcome_json(tool.call(&args, &cx).await)
+            });
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn builtin(name: &str) -> LuaResult<Arc<dyn smelt_tools::Tool>> {
+    smelt_tools::builtin::get(name)
+        .ok_or_else(|| LuaError::external(format!("no built-in tool named `{name}`")))
+}
+
+/// Where a built-in tool call runs: the project, the files the session has
+/// read and, inside a tool call, the files the call may read.
+fn builtin_context(
+    shared: &LuaShared,
+    prepared: Option<serde_json::Value>,
+) -> LuaResult<smelt_tools::Context> {
+    // Outside a session nothing remembers reads, so edits are refused.
+    let files = crate::host::try_with_core(|core| core.files.clone()).unwrap_or_default();
+    let readable = super::sandbox::current_call(shared)?.map(|(rules, access)| {
+        Arc::new(move |path: &std::path::Path| rules.may_read(path, access))
+            as smelt_tools::Readable
+    });
+    Ok(smelt_tools::Context {
+        cwd: shared.evaluation_cwd(),
+        files,
+        readable,
+        prepared,
+    })
+}
+
+/// `outcome` as the table a Lua tool returns.
+fn outcome_json(outcome: protocol::ToolOutcome) -> serde_json::Value {
+    let display_content: serde_json::Map<String, serde_json::Value> = outcome
+        .display_content
+        .iter()
+        .map(|field| (field.name.clone(), field.content.as_str().into()))
+        .collect();
+    let attachments: Vec<serde_json::Value> = outcome
+        .attachments
+        .iter()
+        .map(|attachment| {
+            serde_json::json!({
+                "modality": attachment.modality().as_str(),
+                "mime": attachment.mime(),
+                "data_url": attachment.data_url(),
+                "label": attachment.label(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "content": outcome.content,
+        "is_error": outcome.is_error,
+        "metadata": outcome.metadata,
+        "display_content": display_content,
+        "attachments": attachments,
+    })
 }

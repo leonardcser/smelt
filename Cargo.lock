@@ -3435,6 +3435,7 @@ version = "0.0.0-dev"
 dependencies = [
  "dirs",
  "ego-tree",
+ "futures-util",
  "glob",
  "globset",
  "ignore",
@@ -3445,6 +3446,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shlex",
+ "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
  "smelt-protocol",

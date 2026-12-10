@@ -1,4 +1,4 @@
--- Built-in write_file tool. Refuses to overwrite unread files and detects mtime drift.
+-- Built-in write_file tool: the Rust built-in with its file preview and transcript presentation.
 
 local transcript_defaults = require("smelt.transcript.defaults")
 
@@ -52,55 +52,9 @@ smelt.transcript.register_tool("write_file", {
   end,
 })
 
-smelt.tools.register({
-  name = "write_file",
-  description = "Writes a file to the local filesystem. This tool will overwrite the existing file if there is one at the provided path.",
-  override = true,
-  access = "write",
-  parameters = {
-    type = "object",
-    properties = {
-      file_path = {
-        type = "string",
-        description = "The absolute path to the file to write (must be absolute, not relative)",
-      },
-      content = {
-        type = "string",
-        description = "The content to write to the file",
-      },
-    },
-    required = { "file_path", "content" },
-  },
-  summary = function(args, ctx)
-    return smelt.tools.path_summary(args.file_path or "", ctx)
-  end,
-  paths = function(args)
-    return { args.file_path or "" }
-  end,
-  preview = function(args)
-    return argument_file_view(args)
-  end,
-  execute = function(args)
-    local path = args.file_path or ""
-    local content = args.content or ""
-
-    if path == "" then
-      return { content = "missing required parameter: file_path", is_error = true }
-    end
-    if __smelt_internal.notebook.is_notebook_path(path) then
-      return {
-        content = "cannot use write_file on a Jupyter notebook; use edit_notebook instead",
-        is_error = true,
-      }
-    end
-
-    local result = smelt.task.external(function(id)
-      __smelt_internal.fs.__start_write_file(id, path, content)
-    end)
-    if result.err then
-      return { content = result.err, is_error = true }
-    end
-
-    return string.format("wrote %d bytes to %s", result.bytes or #content, smelt.path.display(path))
-  end,
-})
+local def = smelt.tools.builtin("write_file")
+def.summary = function(args, ctx)
+  return smelt.tools.path_summary(args.file_path or "", ctx)
+end
+def.preview = argument_file_view
+smelt.tools.register(def)

@@ -206,7 +206,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::fs::{staleness_error, FileStateCache};
-use crate::str_arg;
+use crate::tool::str_arg;
 
 #[derive(Debug, Clone)]
 struct NotebookCellSnapshot {
@@ -686,7 +686,7 @@ fn run_edit(
     cwd: &Path,
     home: &Path,
 ) -> NbResult {
-    let path = str_arg(args, "notebook_path");
+    let path = str_arg(args, "notebook_path").to_string();
 
     if path.is_empty() {
         return NbResult::err("notebook_path is required");
@@ -700,16 +700,16 @@ fn run_edit(
     }
 
     let edit_mode = {
-        let m = str_arg(args, "edit_mode");
+        let m = str_arg(args, "edit_mode").to_string();
         if m.is_empty() {
             "replace".to_string()
         } else {
             m
         }
     };
-    let new_source = str_arg(args, "new_source");
-    let cell_id = str_arg(args, "cell_id");
-    let cell_type = str_arg(args, "cell_type");
+    let new_source = str_arg(args, "new_source").to_string();
+    let cell_id = str_arg(args, "cell_id").to_string();
+    let cell_type = str_arg(args, "cell_type").to_string();
     let cell_number = args.get("cell_number").and_then(|v| v.as_i64());
 
     if !matches!(edit_mode.as_str(), "replace" | "insert" | "delete") {

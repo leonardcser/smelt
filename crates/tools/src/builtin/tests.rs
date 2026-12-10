@@ -1,0 +1,129 @@
+use crate::{Args, Context, Toolset};
+use protocol::ToolOutcome;
+use serde_json::{json, Value};
+use smelt_kernel::{ToolCall, Tools};
+use tempfile::TempDir;
+
+fn args(value: Value) -> Args {
+    serde_json::from_value(value).unwrap()
+}
+
+async fn call(tools: &Toolset, name: &str, value: Value) -> ToolOutcome {
+    let call = ToolCall {
+        invocation_id: protocol::InvocationId::new(1),
+        call_id: "call".into(),
+        name: name.into(),
+        args: args(value),
+        called_at_ms: 0,
+    };
+    tools.call(&call).await
+}
+
+fn toolset(dir: &TempDir) -> Toolset {
+    Toolset::builtin(dir.path())
+}
+
+#[tokio::test]
+async fn glob_lists_matches_relative_to_the_working_directory() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "").unwrap();
+    let tools = toolset(&dir);
+
+    let found = call(&tools, "glob", json!({ "pattern": "**/*.rs" })).await;
+    assert_eq!(found.content, "src/a.rs");
+    assert_eq!(found.metadata.unwrap()["display_count"]["value"], 1);
+
+    let none = call(&tools, "glob", json!({ "pattern": "*.md" })).await;
+    assert_eq!(none.content, "no matches found");
+}
+
+#[tokio::test]
+async fn read_file_numbers_lines_and_skips_an_unchanged_reread() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+    let tools = toolset(&dir);
+
+    let first = call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
+    assert_eq!(first.content, "   1\tone\n   2\ttwo");
+
+    let again = call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
+    assert!(again.content.starts_with("file unchanged since last read"));
+
+    let window = call(
+        &tools,
+        "read_file",
+        json!({ "file_path": "a.txt", "offset": 2, "limit": 1 }),
+    )
+    .await;
+    assert_eq!(window.content, "   2\ttwo");
+}
+
+#[tokio::test]
+async fn read_file_attaches_images_and_refuses_binary_files() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    std::fs::write(dir.path().join("a.bin"), b"\x00\xff\x00").unwrap();
+    let tools = toolset(&dir);
+
+    let image = call(&tools, "read_file", json!({ "file_path": "a.png" })).await;
+    assert!(!image.is_error);
+    assert_eq!(image.attachments.len(), 1);
+    assert_eq!(image.attachments[0].mime(), "image/png");
+
+    let binary = call(&tools, "read_file", json!({ "file_path": "a.bin" })).await;
+    assert!(binary.is_error);
+    assert_eq!(binary.content, "cannot read binary file as text: a.bin");
+}
+
+#[tokio::test]
+async fn write_file_replaces_only_a_file_the_model_has_read() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "old").unwrap();
+    let tools = toolset(&dir);
+    let write = json!({ "file_path": "a.txt", "content": "new" });
+
+    let refused = call(&tools, "write_file", write.clone()).await;
+    assert!(refused.is_error);
+
+    call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
+    let written = call(&tools, "write_file", write).await;
+    assert_eq!(written.content, "wrote 3 bytes to a.txt");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "new"
+    );
+
+    let created = call(
+        &tools,
+        "write_file",
+        json!({ "file_path": "new/b.txt", "content": "b" }),
+    )
+    .await;
+    assert!(!created.is_error, "{}", created.content);
+}
+
+#[tokio::test]
+async fn edit_file_refuses_a_file_changed_after_preparation() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "hello world").unwrap();
+    let tools = toolset(&dir);
+    let edit = args(json!({ "file_path": "a.txt", "old_string": "world", "new_string": "there" }));
+    call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
+    let tool = tools.get("edit_file").unwrap();
+
+    let prepared = tool.prepare(&edit, tools.context()).await.unwrap();
+    assert_eq!(prepared["new_content"], "hello there");
+
+    let mut stale = tools.context().clone();
+    stale.prepared = Some(json!({ "mtime_ms": prepared["mtime_ms"].as_u64().unwrap() + 1 }));
+    assert!(tool.call(&edit, &stale).await.is_error);
+
+    let mut cx: Context = tools.context().clone();
+    cx.prepared = Some(prepared);
+    let edited = tool.call(&edit, &cx).await;
+    assert_eq!(edited.content, "edited a.txt");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello there");
+}

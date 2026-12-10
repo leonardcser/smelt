@@ -1571,14 +1571,6 @@ mod tests {
             smelt_core::lua::module::internal_api_function(&runtime.lua, "smelt.notebook", name)
                 .expect("internal notebook function")
         };
-        let notebook_error = notebook("read")
-            .call::<()>(("missing.ipynb", 0, 1))
-            .expect_err("notebook reads need a task")
-            .to_string();
-        assert!(
-            !notebook_error.contains("requires an active terminal UI"),
-            "notebook reads must remain Host-tier: {notebook_error}"
-        );
         let notebook_error = notebook("apply_edit")
             .call::<()>(runtime.lua.create_table().unwrap())
             .expect_err("notebook edits need a task")

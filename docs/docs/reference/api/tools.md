@@ -11,6 +11,19 @@ description: "Register, patch, call, and list plugin tools for the engine. Lua A
 
 Register, patch, call, and list plugin tools for the engine.
 
+## `smelt.tools.builtin`
+
+```lua
+fun(name: string): smelt.tools.ToolDef
+```
+
+Types: [`smelt.tools.ToolDef`](types.md#smelttoolstooldef)
+
+The definition of built-in tool `name`, ready for `smelt.tools.register`.
+Its `execute`, `access`, `paths` and, for tools that prepare, `prepare`
+and `preflight` run the built-in. Add presentation fields such as
+`summary`, or wrap `execute`, before registering it.
+
 ## `smelt.tools.call`
 
 ```lua

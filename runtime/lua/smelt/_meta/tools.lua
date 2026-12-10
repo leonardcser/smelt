@@ -8,6 +8,14 @@
 ---@class smelt.tools
 local tools = {}
 
+--- The definition of built-in tool `name`, ready for `smelt.tools.register`.
+--- Its `execute`, `access`, `paths` and, for tools that prepare, `prepare`
+--- and `preflight` run the built-in. Add presentation fields such as
+--- `summary`, or wrap `execute`, before registering it.
+---@see smelt.tools.register
+---@type fun(name: string): smelt.tools.ToolDef
+tools.builtin = nil
+
 --- Call another tool from within `execute`. Pass `opts.parent_call_id` so
 --- streamed output groups under the parent invocation. Returns
 --- `{ content, is_error, metadata? }`.

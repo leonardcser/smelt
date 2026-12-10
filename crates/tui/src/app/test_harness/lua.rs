@@ -200,14 +200,14 @@ impl TestApp {
                 std::time::Instant::now() < deadline,
                 "Lua work did not settle"
             );
-            if self.tui.lua.shared().has_blocking_work_in_flight() {
-                self.advance_lua(deadline, "blocking Lua work");
+            if self.tui.lua.shared().has_work_in_flight() {
+                self.advance_lua(deadline, "Lua work in flight");
             }
         }
     }
 
     fn lua_work_runnable(&self) -> bool {
-        self.lua_work_ready() || self.tui.lua.shared().has_blocking_work_in_flight()
+        self.lua_work_ready() || self.tui.lua.shared().has_work_in_flight()
     }
 
     /// Lua work that can run now. Results from other threads are not ready

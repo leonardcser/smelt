@@ -1,15 +1,9 @@
--- Built-in edit_file tool. Exact-string find/replace under flock + mtime staleness check.
+-- Built-in edit_file tool: the Rust built-in with its diff preview and transcript presentation.
 
 local transcript_defaults = require("smelt.transcript.defaults")
 
 local function edit_fields(args)
   return args.file_path or "", args.old_string or "", args.new_string or "", args.replace_all == true
-end
-
-local function prepare_edit(args)
-  return smelt.task.external(function(id)
-    __smelt_internal.fs.__start_prepare_edit_file(id, edit_fields(args))
-  end)
 end
 
 local function argument_field(block, name)
@@ -128,65 +122,10 @@ smelt.transcript.register_tool("edit_file", {
   end,
 })
 
-smelt.tools.register({
-  name = "edit_file",
-  description = "Perform exact string replacements in files. By default, old_string must be unique; set replace_all to replace every match.",
-  override = true,
-  execution_mode = "sequential",
-  access = "write",
-  parameters = {
-    type = "object",
-    properties = {
-      file_path = {
-        type = "string",
-        description = "The absolute path to the file to modify",
-      },
-      old_string = {
-        type = "string",
-        description = "The text to replace",
-      },
-      new_string = {
-        type = "string",
-        description = "Replacement text. Must differ from old_string.",
-      },
-      replace_all = {
-        type = "boolean",
-        description = "Replace every old_string match. Defaults to false.",
-      },
-    },
-    required = { "file_path", "old_string", "new_string" },
-  },
-  summary = function(args, ctx)
-    return smelt.tools.path_summary(args.file_path or "", ctx)
-  end,
-  prepare = prepare_edit,
-  preflight = function(_, prepared)
-    return prepared and prepared.err
-  end,
-  paths = function(args)
-    return { args.file_path or "" }
-  end,
-  preview = planned_diff,
-  preview_output = planned_output,
-  execute = function(args, ctx)
-    local path, old_string, new_string, do_all = edit_fields(args)
-    local prepared = ctx and ctx.prepared
-    local result = smelt.task.external(function(id)
-      __smelt_internal.fs.__start_edit_file(id, path, old_string, new_string, do_all, prepared and prepared.mtime_ms)
-    end)
-    if result.err then
-      return { content = result.err, is_error = true }
-    end
-
-    return {
-      content = string.format("edited %s", smelt.path.display(path)),
-      metadata = {
-        path = path,
-      },
-      display_content = {
-        old_content = result.old_content or "",
-        new_content = result.new_content or "",
-      },
-    }
-  end,
-})
+local def = smelt.tools.builtin("edit_file")
+def.summary = function(args, ctx)
+  return smelt.tools.path_summary(args.file_path or "", ctx)
+end
+def.preview = planned_diff
+def.preview_output = planned_output
+smelt.tools.register(def)

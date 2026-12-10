@@ -6,11 +6,10 @@ use std::time::{Duration, Instant};
 
 pub const TEXT_WINDOW_LINE_LIMIT: usize = 2000;
 
+/// Lines `offset..offset + limit` of `content`, 1-based, each numbered and cut
+/// to `TEXT_WINDOW_LINE_LIMIT` graphemes. `None` when `offset` is past the end.
 pub fn render_text_window(content: &str, offset: usize, limit: usize) -> Option<String> {
-    let mut lines: Vec<&str> = content.lines().collect();
-    if content.ends_with('\n') {
-        lines.push("");
-    }
+    let lines: Vec<&str> = content.lines().collect();
     if lines.is_empty() {
         return (offset <= 1).then(String::new);
     }
@@ -30,6 +29,45 @@ pub fn render_text_window(content: &str, offset: usize, limit: usize) -> Option<
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// What a file holds, judged from its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Text,
+    Image,
+    Pdf,
+    Binary,
+}
+
+/// What the regular file at `path` holds.
+pub fn file_kind(path: &Path) -> Result<FileKind, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut sample = Vec::with_capacity(8192);
+    std::fs::File::open(path)
+        .and_then(|file| file.take(8192).read_to_end(&mut sample))
+        .map_err(|e| e.to_string())?;
+    Ok(classify_sample(&sample, meta.len() > sample.len() as u64))
+}
+
+/// What a file holds, judged from `sample`, its first bytes. `has_more` when
+/// the file goes on past the sample.
+fn classify_sample(sample: &[u8], has_more: bool) -> FileKind {
+    if sample.starts_with(b"%PDF-") {
+        FileKind::Pdf
+    } else if smelt_llm::image::sniff_image_mime(sample).is_some() {
+        FileKind::Image
+    } else {
+        match std::str::from_utf8(sample) {
+            Ok(_) => FileKind::Text,
+            // A sample may stop inside a valid multibyte character.
+            Err(err) if has_more && err.error_len().is_none() => FileKind::Text,
+            Err(_) => FileKind::Binary,
+        }
+    }
 }
 
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
@@ -215,6 +253,25 @@ fn literal_prefix_before_meta(pattern: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn file_sample_split_inside_utf8_character_is_text() {
+        let content = format!("{}─", "a".repeat(8191));
+        let sample = &content.as_bytes()[..8192];
+
+        assert!(std::str::from_utf8(sample).is_err());
+        assert_eq!(classify_sample(sample, true), FileKind::Text);
+    }
+
+    #[test]
+    fn incomplete_utf8_at_end_of_file_is_binary() {
+        assert_eq!(classify_sample(b"text\xe2", false), FileKind::Binary);
+    }
+
+    #[test]
+    fn malformed_utf8_inside_sample_is_binary() {
+        assert_eq!(classify_sample(b"text\xffmore", true), FileKind::Binary);
+    }
 
     #[test]
     fn render_text_window_truncates_long_lines_on_grapheme_boundary() {

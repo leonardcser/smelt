@@ -1,0 +1,209 @@
+//! The `Tool` trait, and `Toolset`, which offers tools to a turn.
+
+use crate::fs::FileStateCache;
+use futures_util::future::BoxFuture;
+use protocol::{Access, ToolOutcome};
+use serde_json::Value;
+use smelt_kernel::{Execution, ToolCall, Tools};
+use smelt_llm::{FunctionSchema, ToolDefinition};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The arguments of a tool call.
+pub type Args = HashMap<String, Value>;
+
+/// Whether a search may list a path.
+pub type Readable = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// Where a call runs.
+#[derive(Clone)]
+pub struct Context {
+    /// Relative paths resolve against it.
+    pub cwd: PathBuf,
+    /// The files the model has read, so an edit can refuse a file it has
+    /// not read or that changed since.
+    pub files: FileStateCache,
+    /// Searches leave out the paths it rejects. `None` lists every path.
+    pub readable: Option<Readable>,
+    /// What `Tool::prepare` returned for this call.
+    pub prepared: Option<Value>,
+}
+
+impl Context {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            files: FileStateCache::new(),
+            readable: None,
+            prepared: None,
+        }
+    }
+
+    /// `path` resolved against the working directory.
+    pub fn resolve(&self, path: &str) -> PathBuf {
+        let path = Path::new(path);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.cwd.join(path)
+        }
+    }
+
+    /// `path` relative to the working directory when it is inside it.
+    pub fn relative<'a>(&self, path: &'a str) -> &'a str {
+        let cwd = self.cwd.to_string_lossy();
+        let cwd = cwd.trim_end_matches(['/', '\\']);
+        if cwd.is_empty() {
+            return path;
+        }
+        path.strip_prefix(cwd)
+            .and_then(|rest| rest.strip_prefix(['/', '\\']))
+            .unwrap_or(path)
+    }
+
+    pub fn may_read(&self, path: &Path) -> bool {
+        self.readable.as_ref().is_none_or(|readable| readable(path))
+    }
+}
+
+/// A tool the model can call.
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &str;
+
+    fn description(&self) -> &str;
+
+    /// The JSON schema of the arguments.
+    fn parameters(&self) -> Value;
+
+    /// What a call may change.
+    fn access(&self, args: &Args) -> Access;
+
+    /// The paths a read call reads, or that any other call changes.
+    fn paths(&self, args: &Args) -> Vec<String>;
+
+    fn execution(&self) -> Execution {
+        Execution::Concurrent
+    }
+
+    /// Whether the tool has work to do before a call is allowed.
+    fn prepares(&self) -> bool {
+        false
+    }
+
+    /// Work done before a call is allowed, such as planning an edit so the
+    /// person allowing it sees the change. An error rejects the call. `call`
+    /// gets the result in `Context::prepared`; a call without one does the
+    /// work itself.
+    fn prepare<'a>(
+        &'a self,
+        _args: &'a Args,
+        _cx: &'a Context,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(std::future::ready(Ok(Value::Null)))
+    }
+
+    fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome>;
+}
+
+/// Tools offered to a turn, all running in one context.
+pub struct Toolset {
+    tools: Vec<Arc<dyn Tool>>,
+    cx: Context,
+}
+
+impl Toolset {
+    /// No tools, running in `cx`.
+    pub fn new(cx: Context) -> Self {
+        Self {
+            tools: Vec::new(),
+            cx,
+        }
+    }
+
+    /// The built-in tools, running in `cwd`.
+    pub fn builtin(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            tools: crate::builtin::all(),
+            cx: Context::new(cwd),
+        }
+    }
+
+    /// Adds `tool`, replacing a tool of the same name.
+    pub fn with(mut self, tool: impl Tool + 'static) -> Self {
+        self.tools.retain(|existing| existing.name() != tool.name());
+        self.tools.push(Arc::new(tool));
+        self
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+        self.tools.iter().find(|tool| tool.name() == name)
+    }
+
+    pub fn context(&self) -> &Context {
+        &self.cx
+    }
+}
+
+impl Tools for Toolset {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        self.tools
+            .iter()
+            .map(|tool| {
+                ToolDefinition::new(FunctionSchema {
+                    name: tool.name().to_string(),
+                    description: tool.description().to_string(),
+                    parameters: tool.parameters(),
+                })
+            })
+            .collect()
+    }
+
+    fn execution(&self, name: &str) -> Option<Execution> {
+        self.get(name).map(|tool| tool.execution())
+    }
+
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+        match self.get(&call.name) {
+            Some(tool) => tool.call(&call.args, &self.cx),
+            None => Box::pin(std::future::ready(ToolOutcome::error(format!(
+                "unknown tool: {}",
+                call.name
+            )))),
+        }
+    }
+}
+
+/// The string argument `key`, or `""`.
+pub(crate) fn str_arg<'a>(args: &'a Args, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The integer argument `key`, or `None`. Accepts whole floats and numeric
+/// strings, as models send both.
+pub(crate) fn int_arg(args: &Args, key: &str) -> Option<i64> {
+    match args.get(key)? {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.floor() as i64)),
+        Value::String(s) => s.trim().parse::<f64>().ok().map(|f| f.floor() as i64),
+        _ => None,
+    }
+}
+
+/// The boolean argument `key`, or `None`. Accepts `"true"` and `"false"`.
+pub(crate) fn bool_arg(args: &Args, key: &str) -> Option<bool> {
+    match args.get(key)? {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) if s == "true" => Some(true),
+        Value::String(s) if s == "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Runs blocking `work` off the async runtime.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+}
