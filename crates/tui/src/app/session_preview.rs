@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::transcript::{LoadedTranscript, TranscriptDocument, TranscriptStoreAddress};
 use super::transcript_record_loader::{TranscriptWindowLoadResult, TranscriptWindowRequest};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionPreviewRender {
     pub(crate) id: String,
     pub(crate) cache_key: String,
@@ -500,6 +500,15 @@ impl super::TuiApp {
         &mut self,
         request: SessionPreviewRender,
     ) -> SessionPreviewRenderOutcome {
+        // Restarting the same load would only delay it.
+        if self
+            .session_preview
+            .active
+            .as_ref()
+            .is_some_and(|active| active.render == request)
+        {
+            return SessionPreviewRenderOutcome::Pending;
+        }
         let mut active = self.session_preview.begin(request);
         let mut cached = self
             .conversation
@@ -581,11 +590,10 @@ impl super::TuiApp {
             return outcome;
         }
 
+        // Another session's preview stays blank until this one loads, which
+        // is usually too quick for a message to read.
         if active.follow_tail {
-            self.install_session_preview_message(
-                &active,
-                vec!["  Loading session preview...".into()],
-            );
+            self.install_session_preview_message(&active, vec![String::new()]);
         }
         self.request_session_preview_worker(
             active.generation,
@@ -884,6 +892,15 @@ impl super::TuiApp {
     #[cfg(any(test, feature = "harness"))]
     pub(super) fn session_preview_is_pending(&self) -> bool {
         self.session_preview.is_pending()
+    }
+
+    #[cfg(test)]
+    pub(super) fn delay_session_preview_loads(&mut self, delay: std::time::Duration) {
+        let event_tx = self.platform.app_event_sender();
+        self.session_preview
+            .worker
+            .get_or_insert_with(|| SessionPreviewWorker::spawn(event_tx))
+            .set_delay(delay);
     }
 }
 

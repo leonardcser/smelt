@@ -1830,10 +1830,9 @@ fn run_resume_command_to_dialog(app: &mut TestApp) -> f64 {
     elapsed_ms(start.elapsed())
 }
 
-fn run_resume_preview_timer(app: &mut TestApp) -> f64 {
+fn run_resume_preview_settle(app: &mut TestApp) -> f64 {
     let start = std::time::Instant::now();
     app.feed_one(SourceEvent::Tick(50));
-    app.tick_timers();
     app.settle_lua();
     app.render_silent();
     elapsed_ms(start.elapsed())
@@ -1906,14 +1905,14 @@ fn resume_dialog_open_benchmark_suite() {
     );
 
     smelt_perf::perf::clear();
-    let preview_ms = run_resume_preview_timer(&mut app);
+    let preview_ms = run_resume_preview_settle(&mut app);
     let preview_snapshot = smelt_perf::perf::snapshot();
     print_resume_perf("preview", &preview_snapshot);
     smelt_perf::perf::set_enabled(false);
     assert_eq!(
         duration_count(&preview_snapshot, "session:load_full"),
         0,
-        "delayed resume preview refresh must not full-load the selected session"
+        "settling the resume preview must not full-load the selected session"
     );
     let preview_render_count = duration_count(&open_snapshot, "session:render_preview_into")
         + duration_count(&preview_snapshot, "session:render_preview_into");

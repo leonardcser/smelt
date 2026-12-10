@@ -210,7 +210,7 @@ smelt.cmd.register("resume", function()
 
     local ui_size = smelt.terminal.size()
     local show_preview = (ui_size.width or 80) >= PREVIEW_MIN_TERM_WIDTH
-    local preview_buf, preview_leaf
+    local preview_buf, preview_leaf, preview
     if show_preview then
       preview_buf = smelt.buf.new({ readonly = true })
       preview_buf:set_lines({ "" })
@@ -218,9 +218,8 @@ smelt.cmd.register("resume", function()
         surface = "selectable_text",
         pad_left = 0, pad_right = 0, wrap = false, scrollbar = true,
       })
+      preview = require("smelt.session_preview").new(preview_buf, preview_leaf)
     end
-
-    local preview_timer = nil
 
     local list = smelt.list.new({
       surface    = "list_inert",
@@ -248,35 +247,16 @@ smelt.cmd.register("resume", function()
     end
 
     local function render_preview()
-      if preview_timer then
-        preview_timer:remove()
-        preview_timer = nil
-      end
       if not show_preview then return end
       local e = list:selected()
       if not e then
+        preview:clear()
         preview_buf:set_lines({ "  (no session selected)" })
         preview_leaf:set_scroll(1)
         return
       end
       local width, height = preview_size()
-      smelt.session.render_preview_into(e.id, {
-        buf = preview_buf,
-        win = preview_leaf,
-        width = width,
-        height = height,
-        updated_at_ms = e.updated_at_ms,
-      })
-    end
-
-    local function schedule_preview()
-      if not show_preview then return end
-      if preview_timer then preview_timer:remove() end
-      preview_timer = smelt.timer.after(40, function()
-        preview_timer = nil
-        if resolved then return end
-        render_preview()
-      end)
+      preview:render(e.id, { width = width, height = height, updated_at_ms = e.updated_at_ms })
     end
 
     -- Session the last refilter selected. Late content matches keep a row the
@@ -288,7 +268,7 @@ smelt.cmd.register("resume", function()
       select_bottom()
       local e = list:selected()
       auto_selected_id = e and e.id
-      schedule_preview()
+      render_preview()
     end
 
     local function merge_content(q, ids)
@@ -299,7 +279,7 @@ smelt.cmd.register("resume", function()
       local e = list:selected()
       if e and e.id ~= auto_selected_id then
         list:set_items(visible_tree(), { key = function(e) return e.id end })
-        schedule_preview()
+        render_preview()
       else
         refilter()
       end
@@ -325,10 +305,7 @@ smelt.cmd.register("resume", function()
       if resolved then return end
       resolved = true
       if content_search then content_search:remove() end
-      if preview_timer then
-        preview_timer:remove()
-        preview_timer = nil
-      end
+      if preview then preview:cancel() end
       if overlay then overlay:close() end
       smelt.task.resume(task_id, value)
     end
@@ -345,10 +322,10 @@ smelt.cmd.register("resume", function()
       query = (raw and raw.text) or ""
       if not search_content() then refilter() end
     end)
-    list_leaf:on("selection_changed", function() schedule_preview() end)
+    list_leaf:on("selection_changed", function() render_preview() end)
     list_leaf:on("resized", function() select_bottom() end)
     if show_preview then
-      preview_leaf:on("resized", function() schedule_preview() end)
+      preview_leaf:on("resized", function() render_preview() end)
     end
     input_leaf:on("submit", function() submit() end)
     list_leaf:on("submit", function() submit() end)
@@ -356,10 +333,8 @@ smelt.cmd.register("resume", function()
     list_leaf:on("dismiss", function() close(nil) end)
     if show_preview then preview_leaf:on("dismiss", function() close(nil) end) end
 
-    input_leaf:scope("list.nav", smelt.list.nav(function(delta)
-      list:move_cursor(delta)
-      schedule_preview()
-    end))
+    -- Moving the cursor fires `selection_changed`, which renders the preview.
+    input_leaf:scope("list.nav", smelt.list.nav(function(delta) list:move_cursor(delta) end))
 
     local function delete_selected()
       local e = list:selected()

@@ -146,6 +146,7 @@ function M.open()
     return win, buf
   end
   local preview, preview_buf = window("readonly_text")
+  local transcript_view = require("smelt.session_preview").new(preview_buf, preview)
   local problem, problem_buf = window("selectable_text")
   preview_buf:set_lines({ "Select an agent to view its transcript." })
   local split = ui.split("horizontal", { key = "agent_view", size = 34, min_first = 24, min_second = 32 })
@@ -217,12 +218,13 @@ function M.open()
     local run = list:selected()
     local rect = preview:rect()
     if not run or not rect or rect.height < 1 then return end
-    local ok, result = pcall(smelt.session.render_preview_into, run.session_id, {
-      buf = preview_buf, win = preview, width = preview:content_width() or 80, height = rect.height,
+    local ok, result = pcall(transcript_view.render, transcript_view, run.session_id, {
+      width = preview:content_width() or 80, height = rect.height,
     })
     if not ok then preview_buf:set_lines({ "Transcript unavailable:", tostring(result) })
-    elseif not result or result.status == "pending" then preview_buf:set_lines({ "Loading transcript..." })
-    elseif result.status == "ready" and result.total_rows == 0 then preview_buf:set_lines({ "Waiting for the first response..." }) end
+    elseif result and result.status == "ready" and result.total_rows == 0 then
+      preview_buf:set_lines({ "Waiting for the first response..." })
+    end
   end
   local function update()
     draw()
@@ -262,6 +264,7 @@ function M.open()
     closed = true
     if active == close then active = nil end
     if timer then timer:remove() end
+    transcript_view:cancel()
     if overlay then overlay:close() end
     -- Windows the current layout leaves out are not part of the overlay.
     for _, win in ipairs({ sidebar, preview, problem }) do win:close() end

@@ -1856,10 +1856,7 @@ fn assert_resume_preview_is_visible(
         preview.rows,
     );
     assert!(
-        preview
-            .lines
-            .iter()
-            .any(|line| !line.trim().is_empty() && !line.contains("Loading session preview")),
+        preview.lines.iter().any(|line| !line.trim().is_empty()),
         "resume preview became blank at {stage}: {:?}",
         preview.lines,
     );
@@ -2103,6 +2100,35 @@ fn resume_preview_scrollbar_drag_moves_thumb_with_pointer() {
         .scrollbar
         .expect("resume preview scrollbar");
     assert_painted_scrollbar_drag_follows_pointer(&mut app, rect, bar, preview.scroll_top);
+}
+
+#[test]
+fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
+    let guard = test_home_guard();
+    {
+        let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: "slow preview fixture".into(),
+        });
+        app.save_session_and_flush();
+    }
+
+    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    app.set_terminal_size(120, 32);
+    app.tui.delay_session_preview_loads(Duration::from_secs(30));
+    assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    // Rendering would wait for the load, so the checks read the buffers.
+    app.wait_for_lua_dialog();
+    app.settle_lua();
+    assert!(app.window_lines_containing("loading").is_none());
+
+    app.feed_one(SourceEvent::Tick(200));
+    app.tick_timers();
+    app.settle_lua();
+    let preview = app
+        .window_lines_containing("loading")
+        .expect("a slow resume preview should say it is loading");
+    assert_eq!(preview, ["  loading"]);
 }
 
 #[test]
