@@ -569,7 +569,7 @@ impl Deref for AttachedTextMut<'_> {
 
 /// Attachment markers in `text[range]`. Text paired with no attachments holds
 /// no markers, so it is not scanned.
-fn markers_in(text: &str, attachments: &[Attachment], range: Range<usize>) -> usize {
+pub fn markers_in(text: &str, attachments: &[Attachment], range: Range<usize>) -> usize {
     if attachments.is_empty() {
         return 0;
     }

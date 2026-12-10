@@ -4,7 +4,7 @@
 
 use crate::prompt_spans::{build_display_spans, Span, TAB_DISPLAY};
 use smelt_buffer::attached::SourceEdit;
-use smelt_buffer::attachment::{Attachment, ATTACHMENT_MARKER};
+use smelt_buffer::attachment::Attachment;
 use smelt_buffer::buffer::{Buffer, BufferParser, LineCursorPolicy, LineDecoration, SpanMeta};
 use smelt_buffer::cell_width;
 use smelt_buffer::coords::{ProjectionMaps, RowProjection};
@@ -158,11 +158,7 @@ impl ProjectedRows {
 
 impl BufferParser for PromptBufferParser {
     fn dependency_key(&self, source: &str) -> u64 {
-        u64::from(
-            self.commands
-                .command_token(smelt_buffer::text::trim_whitespace(source))
-                .is_some(),
-        )
+        u64::from(self.command_token(source).is_some())
     }
 
     fn parse(&self, buf: &mut Buffer, source: &str, _width: u16) {
@@ -190,14 +186,9 @@ impl BufferParser for PromptBufferParser {
         let Some(maps) = buf.projection_maps() else {
             return false;
         };
-        let Some(mut first) = maps.restart_row_at(edit.start) else {
+        let Some(first) = maps.restart_row_at(edit.start) else {
             return false;
         };
-        // The first row's highlights read the text up to its first non-blank.
-        let leading_blank = source.len() - smelt_buffer::text::trim_start_whitespace(source).len();
-        if maps.rows()[first].source_start <= leading_blank {
-            first = 0;
-        }
         let from = maps.rows()[first].source_start;
         let shift = edit.new_end as isize - edit.old_end as isize;
         // Old rows from the line after the edit on stay when the new parse
@@ -211,7 +202,8 @@ impl BufferParser for PromptBufferParser {
             let restarts = maps.rows()[row].source_start == old && maps.rows()[row].restart;
             restarts.then_some((end, row))
         });
-        let attachments = &buf.attachments[markers_in(source, &buf.attachments, from)..];
+        let attachments = &buf.attachments
+            [smelt_buffer::attached::markers_in(source, &buf.attachments, 0..from)..];
         let (rows, old_end) = match kept {
             Some((end, row)) => {
                 let rows = ProjectedRows::new(&source[from..end], from, attachments);
@@ -234,14 +226,6 @@ impl BufferParser for PromptBufferParser {
     }
 }
 
-/// Attachment markers in `source[..end]`.
-fn markers_in(source: &str, attachments: &[Attachment], end: usize) -> usize {
-    if attachments.is_empty() {
-        return 0;
-    }
-    source[..end].matches(ATTACHMENT_MARKER).count()
-}
-
 /// Show `text` dimmed in place of an empty prompt.
 fn show_placeholder(buf: &mut Buffer, text: String) {
     let cells = cell_width::text_width_u16(&text);
@@ -258,23 +242,24 @@ fn show_placeholder(buf: &mut Buffer, text: String) {
 }
 
 impl PromptBufferParser {
-    /// Accent for a known command token and the shell `!` prefix, which only
-    /// the first prompt row can carry.
-    fn first_line_highlights(&self, source: &str, first: &str) -> Vec<PromptHighlight> {
+    /// Accent for a known command token on the first row, and for the shell
+    /// `!` prefix of a one-line prompt. Reads only the first row, so edits
+    /// below it never change them.
+    fn first_line_highlights(&self, source: &str, buf: &Buffer) -> Vec<PromptHighlight> {
         let mut out = Vec::new();
-        if let Some(token) = self
-            .commands
-            .command_token(smelt_buffer::text::trim_whitespace(source))
-        {
-            let end = smelt_buffer::text::byte_of_char(first, token.chars().count());
+        let first = buf.get_line(0).unwrap_or_default();
+        if let Some(token) = self.command_token(source) {
+            let rest = smelt_buffer::text::trim_start_whitespace(first);
+            let lead = cell_width::text_width_u16(&first[..first.len() - rest.len()]);
+            let end = smelt_buffer::text::byte_of_char(rest, token.chars().count());
             out.push(PromptHighlight {
                 row: 0,
-                cells: 0..cell_width::text_width_u16(smelt_buffer::text::slice(first, 0..end)),
+                cells: lead..lead + cell_width::text_width_u16(&rest[..end]),
                 group: intern("SmeltAccent"),
                 meta: SpanMeta::default(),
             });
         }
-        let is_exec = !source.contains('\n')
+        let is_exec = buf.line_count() == 1
             && (source == "!"
                 || matches!(source.as_bytes(), [b'!', c, ..] if !c.is_ascii_whitespace()));
         if is_exec {
@@ -286,6 +271,13 @@ impl PromptBufferParser {
             });
         }
         out
+    }
+
+    /// The known command the first row of `source` starts with.
+    fn command_token<'a>(&self, source: &'a str) -> Option<&'a str> {
+        let first = source.split('\n').next().unwrap_or_default();
+        self.commands
+            .command_token(smelt_buffer::text::trim_start_whitespace(first))
     }
 
     /// Put `projected` in place of the display rows `old`, whose lines' source
@@ -306,11 +298,11 @@ impl PromptBufferParser {
             ..
         } = projected;
         let first = old.start;
-        if first == 0 {
-            highlights.extend(self.first_line_highlights(source, &lines[0]));
-        }
         let row_count = rows.len();
         buf.set_lines(first, old.end, lines);
+        if first == 0 {
+            highlights.extend(self.first_line_highlights(source, buf));
+        }
         for highlight in highlights
             .into_iter()
             .filter(|h| h.row < row_count && !h.cells.is_empty())
@@ -337,6 +329,7 @@ impl PromptBufferParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_buffer::attachment::ATTACHMENT_MARKER;
     use smelt_buffer::buffer::BufCreateOpts;
 
     fn make_buf_with_parser(parser: Arc<dyn BufferParser>) -> Buffer {
