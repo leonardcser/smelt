@@ -1,7 +1,7 @@
 //! Low-level buffer editing primitives for `PromptState`.
 
 use super::{PromptCtx, PromptCtxRef, PromptState, ATTACHMENT_MARKER};
-use crate::smelt_edit::{EditRun, UndoEntry, VimMode};
+use crate::smelt_edit::{UndoGroup, VimMode};
 use smelt_buffer::text::{next_grapheme_boundary, prev_grapheme_boundary, slice};
 use smelt_core::attachment::Attachment;
 
@@ -16,67 +16,22 @@ impl PromptState {
         ctx.win.clamp_anchors_to_source(ctx.buf.source());
     }
 
-    /// Save undo state before an edit. In vim Insert the edit joins the
-    /// session's undo step; otherwise it gets a step of its own.
-    pub(crate) fn save_undo(&mut self, ctx: &mut PromptCtx<'_>) {
-        if in_vim_insert(ctx) {
-            self.save_undo_in_run(ctx, EditRun::Insert);
+    /// Group the next edit in the undo history as `group`. In vim Insert
+    /// every edit joins the session's step.
+    pub(crate) fn begin_undo(&mut self, ctx: &mut PromptCtx<'_>, group: UndoGroup) {
+        let group = if in_vim_insert(ctx) {
+            UndoGroup::Session
         } else {
-            self.save_undo_force(ctx);
-        }
-    }
-
-    /// Save undo state as a step of its own, even inside a vim Insert
-    /// session, so a large delete can be undone without losing the rest of
-    /// the session.
-    pub(crate) fn save_undo_force(&mut self, ctx: &mut PromptCtx<'_>) {
-        ctx.buf.history.save(UndoEntry::snapshot(
-            ctx.buf.source(),
-            ctx.win.cpos(),
-            &ctx.buf.attachments,
-        ));
-    }
-
-    /// Save undo state before a small edit that joins the run of edits like
-    /// it, so a burst of typing or deleting undoes in one step. In vim Insert
-    /// every edit belongs to the session's run.
-    pub(super) fn save_undo_in_run(&mut self, ctx: &mut PromptCtx<'_>, run: EditRun) {
-        let run = if in_vim_insert(ctx) {
-            EditRun::Insert
-        } else {
-            run
+            group
         };
-        let cpos = ctx.win.cpos();
-        if ctx
-            .buf
-            .history
-            .continues_run(run, cpos, ctx.buf.source().len())
-        {
-            ctx.buf.history.continue_run(run);
-        } else {
-            let entry = UndoEntry::snapshot(ctx.buf.source(), cpos, &ctx.buf.attachments);
-            ctx.buf.history.save_in_run(run, entry);
-        }
+        ctx.buf.history.begin(group, ctx.win.cpos());
     }
 
-    /// Save undo state before replacing the selection with typed text, so the
-    /// replacement and what is typed next undo together.
-    pub(super) fn save_undo_for_typed_replacement(&mut self, ctx: &mut PromptCtx<'_>) {
-        self.save_undo(ctx);
-        let run = if in_vim_insert(ctx) {
-            EditRun::Insert
-        } else {
-            EditRun::Typing
-        };
-        ctx.buf.history.continue_run(run);
-    }
-
-    /// Note where this input event's edits left the text, so the next edit
-    /// continues their undo run only from there.
-    pub(super) fn settle_undo_run(ctx: &mut PromptCtx<'_>) {
-        let cpos = ctx.win.cpos();
-        let len = ctx.buf.source().len();
-        ctx.buf.history.settle_run(cpos, len);
+    /// Start an undo step of its own for the next edits, even inside a vim
+    /// Insert session, so a large edit can be undone without losing the rest
+    /// of the session.
+    pub(crate) fn begin_undo_step(ctx: &mut PromptCtx<'_>) {
+        ctx.buf.history.begin(UndoGroup::Own, ctx.win.cpos());
     }
 
     pub(super) fn insert_char(&mut self, ctx: &mut PromptCtx<'_>, c: char) {
@@ -92,21 +47,12 @@ impl PromptState {
             return;
         }
         self.from_paste = false;
+        // Typing over a selection undoes together with what is typed next.
         if self.selection_range(ctx.as_ref()).is_some() {
-            self.save_undo_for_typed_replacement(ctx);
+            self.begin_undo(ctx, UndoGroup::Typing);
             self.replace_selection_for_insert(ctx);
-        } else {
-            // Each typed word undoes on its own.
-            let cpos = ctx.win.cpos();
-            let after_space = slice(ctx.buf.source(), 0..cpos)
-                .chars()
-                .next_back()
-                .is_some_and(char::is_whitespace);
-            if after_space && !c.is_whitespace() && !in_vim_insert(ctx) {
-                ctx.buf.history.end_run();
-            }
-            self.save_undo_in_run(ctx, EditRun::Typing);
         }
+        self.begin_undo(ctx, UndoGroup::Typing);
         let p = ctx.buf.text_mut().insert(ctx.win.cpos(), c);
         let cursor = smelt_buffer::text::ceil_grapheme(ctx.buf.source(), p + c.len_utf8());
         ctx.win.set_cpos(cursor);
@@ -115,7 +61,7 @@ impl PromptState {
 
     pub(super) fn backspace(&mut self, ctx: &mut PromptCtx<'_>) {
         if self.selection_range(ctx.as_ref()).is_some() {
-            self.save_undo(ctx);
+            self.begin_undo(ctx, UndoGroup::Own);
             self.delete_selection(ctx);
             return;
         }
@@ -126,7 +72,7 @@ impl PromptState {
         if ctx.win.cpos() == 0 {
             return;
         }
-        self.save_undo_in_run(ctx, EditRun::Deleting);
+        self.begin_undo(ctx, UndoGroup::Deleting);
         // Deleting the closing `"` of a `"@path"` token removes the whole token.
         if let Some(start) = self.quoted_at_ref_start(ctx.as_ref()) {
             if start == 0 {
@@ -192,7 +138,7 @@ impl PromptState {
         if ctx.win.cpos() >= ctx.buf.source().len() {
             return;
         }
-        self.save_undo_in_run(ctx, EditRun::Deleting);
+        self.begin_undo(ctx, UndoGroup::Deleting);
         let cpos = ctx.win.cpos();
         let next = next_grapheme_boundary(ctx.buf.source(), cpos);
         self.safe_shrink(ctx, cpos..next);
@@ -323,25 +269,22 @@ impl PromptState {
     }
 
     pub(super) fn undo(&mut self, ctx: &mut PromptCtx<'_>) {
-        let current = crate::smelt_edit::UndoEntry::snapshot(
-            ctx.buf.source(),
-            ctx.win.cpos(),
-            &ctx.buf.attachments,
-        );
-        if let Some(entry) = ctx.buf.history.undo(current) {
-            self.install_source(ctx, entry.buf, entry.cpos, entry.attachments);
+        if let Some(cpos) = ctx.buf.text_mut().undo() {
+            Self::place_cursor_after_history(ctx, cpos);
         }
     }
 
     pub(super) fn redo(&mut self, ctx: &mut PromptCtx<'_>) {
-        let current = crate::smelt_edit::UndoEntry::snapshot(
-            ctx.buf.source(),
-            ctx.win.cpos(),
-            &ctx.buf.attachments,
-        );
-        if let Some(entry) = ctx.buf.history.redo(current) {
-            self.install_source(ctx, entry.buf, entry.cpos, entry.attachments);
+        if let Some(cpos) = ctx.buf.text_mut().redo() {
+            Self::place_cursor_after_history(ctx, cpos);
         }
+    }
+
+    fn place_cursor_after_history(ctx: &mut PromptCtx<'_>, cpos: usize) {
+        let cpos = smelt_buffer::text::snap_grapheme(ctx.buf.source(), cpos);
+        ctx.win.set_cpos(cpos);
+        ctx.win.clear_selection_anchor();
+        ctx.win.clear_vim_visual_anchor();
     }
 
     pub(super) fn move_word_forward(&mut self, ctx: &mut PromptCtx<'_>) -> bool {

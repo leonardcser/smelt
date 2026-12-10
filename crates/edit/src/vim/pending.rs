@@ -118,7 +118,7 @@ pub(super) fn handle_waiting_g(key: KeyEvent, ctx: &mut VimContext<'_>) -> Actio
                 .map_or(*ctx.cpos, |end| end.min(ctx.buf.len()))
         };
         ctx.vim_state.insert_count = count;
-        enter_insert_mode(ctx, false);
+        enter_insert_mode(ctx);
         return Action::Consumed;
     }
     if key.code == KeyCode::Char('J') && *ctx.mode != VimMode::Normal {

@@ -9,7 +9,7 @@ use smelt_core::history::Recall;
 use crate::app::QueueStage;
 use crate::keymap::TextAction;
 use crate::smelt_edit::AttachedText;
-use crate::smelt_edit::VimMode;
+use crate::smelt_edit::{UndoGroup, VimMode};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use protocol::Content;
 use smelt_core::attachment::Attachment;
@@ -73,8 +73,9 @@ struct Stash {
     cpos: usize,
     from_paste: bool,
     /// The prompt's undo history, when the stash took the whole prompt. It
-    /// returns with the text, so undo never mixes the draft with what was
-    /// typed while it was stashed.
+    /// ends with the clear that set the draft aside, and returns with the
+    /// text, so undo never mixes the draft with what was typed while it was
+    /// stashed.
     history: Option<crate::smelt_edit::UndoHistory>,
 }
 
@@ -313,7 +314,7 @@ impl PromptState {
         clipboard.kill_ring.record_clipboard_write(text);
     }
 
-    /// Wholesale buffer swap. Installs `text` + `attachments` atomically (via
+    /// Wholesale buffer swap, as an undo step of its own. Installs `text` + `attachments` atomically (via
     /// `AttachedTextMut::install`, which debug-asserts that marker count in
     /// `text` matches `attachments.len()`). Clamps `cpos` to a grapheme
     /// boundary, then clears selection + vim visual anchors.
@@ -331,6 +332,7 @@ impl PromptState {
         cpos: usize,
         attachments: Vec<Attachment>,
     ) {
+        Self::begin_undo_step(ctx);
         ctx.buf.text_mut().install(text, attachments);
         let source = ctx.buf.source();
         ctx.win
@@ -345,15 +347,8 @@ impl PromptState {
         // The stash is intentionally preserved.
     }
 
-    pub(crate) fn clear_with_undo(&mut self, ctx: &mut PromptCtx<'_>) {
-        if !ctx.buf.source().is_empty() || !ctx.buf.attachments.is_empty() {
-            self.save_undo_force(ctx);
-        }
-        self.clear(ctx);
-    }
-
     /// Wholesale buffer swap from user-supplied plain text (no attachments).
-    /// Snapshots undo, installs new source without attachments, cursor at end.
+    /// Installs new source without attachments as one undo step, cursor at end.
     ///
     /// Intended for callers feeding text from outside the prompt: Lua
     /// `smelt.prompt.set_text`, placeholder accept.
@@ -362,7 +357,6 @@ impl PromptState {
     /// orphaned (and trip the marker/attachment invariant in
     /// `AttachedTextMut::install`).
     pub(crate) fn replace_text(&mut self, ctx: &mut PromptCtx<'_>, text: String) {
-        self.save_undo(ctx);
         let text = Self::strip_attachment_markers(&text);
         let cpos = text.len();
         self.install_source(ctx, text, cpos, Vec::new());
@@ -378,7 +372,6 @@ impl PromptState {
     /// attachments whose label is gone are dropped. The cursor goes to the
     /// end. One step that can be undone.
     pub(crate) fn replace_labelled_text(&mut self, ctx: &mut PromptCtx<'_>, text: &str) {
-        self.save_undo(ctx);
         let (bound, _) = AttachedText::from_labelled(text, &ctx.buf.attachments);
         let (text, attachments) = bound.into_parts();
         let cpos = text.len();
@@ -432,7 +425,6 @@ impl PromptState {
             return;
         }
         if ctx.buf.source().is_empty() {
-            self.save_undo(ctx);
             let (text, attachments) = text.into_parts();
             self.install_source(ctx, text, cpos, attachments);
             self.from_paste = false;
@@ -445,7 +437,7 @@ impl PromptState {
     /// Prepend `prefix` with its attachments, snapshot undo, and shift the
     /// cursor.
     fn prepend_attached(&mut self, ctx: &mut PromptCtx<'_>, prefix: AttachedText) {
-        self.save_undo(ctx);
+        self.begin_undo(ctx, UndoGroup::Own);
         let inserted = ctx.buf.text_mut().insert_attached(0, &prefix).len();
         let cpos = smelt_buffer::text::ceil_grapheme(ctx.buf.source(), ctx.win.cpos() + inserted);
         ctx.win.set_cpos(cpos);
@@ -465,7 +457,7 @@ impl PromptState {
         start: usize,
         removed: AttachedText,
     ) {
-        self.save_undo_force(ctx);
+        Self::begin_undo_step(ctx);
         let cpos = ctx.win.cpos();
         let inserted = ctx.buf.text_mut().insert_attached(start, &removed);
         let cpos = if cpos >= inserted.start {
@@ -506,14 +498,16 @@ impl PromptState {
             .cpos()
             .saturating_sub(scope.taken.start)
             .min(text.text().len());
-        let history = matches!(scope.cut, PromptCut::Clear).then(|| ctx.buf.history.take());
+        let from_paste = self.from_paste;
+        let whole = matches!(scope.cut, PromptCut::Clear);
+        self.apply_cut(ctx, scope.cut);
+        let history = whole.then(|| ctx.buf.history.take());
         self.stash = Some(Stash {
             text,
             cpos,
-            from_paste: self.from_paste,
+            from_paste,
             history,
         });
-        self.apply_cut(ctx, scope.cut);
     }
 
     /// Put the stash back. Text already in the prompt stays, below the
@@ -523,13 +517,13 @@ impl PromptState {
         let Some(stash) = self.stash.take() else {
             return;
         };
-        let whole = ctx.buf.source().is_empty();
-        self.restore_attached(ctx, stash.text, stash.cpos);
-        if whole {
-            self.from_paste = stash.from_paste;
-            if let Some(history) = stash.history {
+        match stash.history {
+            Some(history) if ctx.buf.source().is_empty() => {
                 ctx.buf.history = history;
+                self.undo(ctx);
+                self.from_paste = stash.from_paste;
             }
+            _ => self.restore_attached(ctx, stash.text, stash.cpos),
         }
     }
 
@@ -630,7 +624,7 @@ impl PromptState {
         // source mutation below and ends up mid-codepoint when the inserted
         // ATTACHMENT_MARKER (3 bytes) shifts byte offsets after the anchor.
         if self.selection_range(ctx.as_ref()).is_some() {
-            self.save_undo(ctx);
+            self.begin_undo(ctx, UndoGroup::Own);
             self.replace_selection_for_insert(ctx);
         }
         let attachment = Attachment::image(label, data_url);
@@ -698,7 +692,7 @@ impl PromptState {
         match cut {
             PromptCut::Clear => self.clear(ctx),
             PromptCut::Range(range) => {
-                self.save_undo(ctx);
+                self.begin_undo(ctx, UndoGroup::Own);
                 ctx.buf.text_mut().replace_range(range.clone(), "");
                 let cpos = smelt_buffer::text::snap_grapheme(ctx.buf.source(), range.start);
                 ctx.win.set_cpos(cpos);
@@ -734,19 +728,6 @@ impl PromptState {
 
     /// Run text action `action` on the prompt, as its key binding does.
     pub(crate) fn run_text_action(
-        &mut self,
-        ctx: &mut PromptCtx<'_>,
-        action: TextAction,
-        history: Option<&mut History>,
-        clipboard: &mut crate::smelt_edit::Clipboard,
-        now: std::time::Instant,
-    ) -> Action {
-        let action = self.apply_text_action(ctx, action, history, clipboard, now);
-        Self::settle_undo_run(ctx);
-        action
-    }
-
-    fn apply_text_action(
         &mut self,
         ctx: &mut PromptCtx<'_>,
         action: TextAction,
@@ -811,11 +792,10 @@ impl PromptState {
             TextAction::SubmitToRequestQueue => self.submit_action(ctx, QueueStage::Request),
             TextAction::InsertNewline => {
                 if self.selection_range(ctx.as_ref()).is_some() {
-                    self.save_undo_for_typed_replacement(ctx);
+                    self.begin_undo(ctx, UndoGroup::Typing);
                     self.delete_selection(ctx);
-                } else {
-                    self.save_undo_in_run(ctx, crate::smelt_edit::EditRun::Typing);
                 }
+                self.begin_undo(ctx, UndoGroup::Typing);
                 let p = ctx.buf.text_mut().insert(ctx.win.cpos(), '\n');
                 ctx.win.set_cpos(p + 1);
                 ctx.win.clamp_anchors_to_source(ctx.buf.source());
@@ -933,7 +913,7 @@ impl PromptState {
             }
             TextAction::DeleteCharForward => {
                 if self.has_selection(ctx.as_ref()) {
-                    self.save_undo(ctx);
+                    self.begin_undo(ctx, UndoGroup::Own);
                     self.delete_selection(ctx);
                 } else {
                     self.delete_char_forward(ctx);
@@ -941,7 +921,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteWordBackward => {
-                self.save_undo_force(ctx);
+                Self::begin_undo_step(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 } else {
@@ -950,7 +930,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteWordForward => {
-                self.save_undo_force(ctx);
+                Self::begin_undo_step(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 } else {
@@ -959,7 +939,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::DeleteToStartOfLine => {
-                self.save_undo_force(ctx);
+                Self::begin_undo_step(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 } else {
@@ -968,7 +948,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::KillToEndOfLine => {
-                self.save_undo_force(ctx);
+                Self::begin_undo_step(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     let deleted = self.delete_selection(ctx);
                     if let Some(text) = deleted {
@@ -980,7 +960,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::KillToStartOfLine => {
-                self.save_undo_force(ctx);
+                Self::begin_undo_step(ctx);
                 if self.has_selection(ctx.as_ref()) {
                     let deleted = self.delete_selection(ctx);
                     if let Some(text) = deleted {
@@ -992,7 +972,7 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::Yank => {
-                self.save_undo(ctx);
+                self.begin_undo(ctx, UndoGroup::Own);
                 if self.has_selection(ctx.as_ref()) {
                     self.delete_selection(ctx);
                 }
@@ -1012,17 +992,17 @@ impl PromptState {
                 Action::Redraw
             }
             TextAction::UppercaseWord => {
-                self.save_undo(ctx);
+                self.begin_undo(ctx, UndoGroup::Own);
                 self.uppercase_word(ctx);
                 Action::Redraw
             }
             TextAction::LowercaseWord => {
-                self.save_undo(ctx);
+                self.begin_undo(ctx, UndoGroup::Own);
                 self.lowercase_word(ctx);
                 Action::Redraw
             }
             TextAction::CapitalizeWord => {
-                self.save_undo(ctx);
+                self.begin_undo(ctx, UndoGroup::Own);
                 self.capitalize_word(ctx);
                 Action::Redraw
             }
@@ -1080,7 +1060,7 @@ impl PromptState {
             }
             TextAction::CutSelection => {
                 if self.selection_range(ctx.as_ref()).is_some() {
-                    self.save_undo(ctx);
+                    self.begin_undo(ctx, UndoGroup::Own);
                     if let Some(out) = self.delete_selection(ctx) {
                         if clipboard.write(&out.clipboard).is_ok() {
                             clipboard
@@ -1098,14 +1078,14 @@ impl PromptState {
                 // Bracketed-paste terminals forward Cmd+V as `Event::Paste`, bypassing this arm.
                 // Terminals with bracketed paste off send it as a key - handle both paths.
                 if let Some(url) = clipboard_image_to_data_url(&self.cwd, &self.runtime_dir) {
-                    self.save_undo(ctx);
+                    self.begin_undo(ctx, UndoGroup::Own);
                     self.replace_selection_for_insert(ctx);
                     self.insert_image(ctx, "clipboard.png".into(), url);
                     return Action::Redraw;
                 }
                 if let Some(text) = clipboard.read() {
                     if !text.is_empty() {
-                        self.save_undo(ctx);
+                        self.begin_undo(ctx, UndoGroup::Own);
                         self.replace_selection_for_insert(ctx);
                         self.insert_paste(ctx, text);
                         return Action::Redraw;
@@ -1200,19 +1180,6 @@ impl PromptState {
         &mut self,
         ctx: &mut PromptCtx<'_>,
         ev: Event,
-        history: Option<&mut History>,
-        clipboard: &mut crate::smelt_edit::Clipboard,
-        now: std::time::Instant,
-    ) -> Action {
-        let action = self.apply_event(ctx, ev, history, clipboard, now);
-        Self::settle_undo_run(ctx);
-        action
-    }
-
-    fn apply_event(
-        &mut self,
-        ctx: &mut PromptCtx<'_>,
-        ev: Event,
         mut history: Option<&mut History>,
         clipboard: &mut crate::smelt_edit::Clipboard,
         now: std::time::Instant,
@@ -1237,7 +1204,7 @@ impl PromptState {
                 None
             };
 
-            self.save_undo(ctx);
+            self.begin_undo(ctx, UndoGroup::Own);
             self.replace_selection_for_insert(ctx);
             if let Some(images) = images {
                 for (label, url) in images {
@@ -1372,7 +1339,6 @@ mod tests {
             );
             buf.set_parser(parser);
             buf.hold_attachments();
-            buf.history = crate::smelt_edit::UndoHistory::new(Some(100));
             let win = crate::smelt_edit::Window::new(
                 crate::app::PROMPT_WIN,
                 crate::app::PROMPT_EDIT_BUF,
@@ -2573,14 +2539,13 @@ mod tests {
     #[test]
     fn undo_clears_anchor_when_replacing_with_shorter_source() {
         let mut input = Harness::new();
-        // Save undo with empty buffer.
-        input.state.save_undo(&mut PromptCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        });
-        // Type some text and create a selection.
-        input.buf.set_source("hello world".to_string());
-        input.win.set_cpos(11);
+        input.state.replace_text(
+            &mut PromptCtx {
+                buf: &mut input.buf,
+                win: &mut input.win,
+            },
+            "hello world".to_string(),
+        );
         input.win.set_selection_anchor(Some(6));
         // Undo back to empty.
         input.state.undo(&mut PromptCtx {

@@ -14,7 +14,7 @@ use super::text_objects::{
 use super::window::{
     BlockMotion, DocumentCommand, DocumentKeyResult, DocumentTextObject, ScrollTo,
 };
-use super::{Clipboard, EditRun, UndoEntry, UndoHistory};
+use super::{Clipboard, UndoGroup};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use smelt_buffer::attached::{AttachedText, AttachedTextMut};
 use smelt_buffer::attachment::ATTACHMENT_MARKER;
@@ -171,7 +171,6 @@ impl ScreenMotion {
 pub struct VimContext<'a> {
     pub buf: AttachedTextMut<'a>,
     pub cpos: &'a mut usize,
-    pub history: &'a mut UndoHistory,
     pub clipboard: &'a mut Clipboard,
     pub mode: &'a mut VimMode,
     pub curswant: &'a mut Option<usize>,
@@ -182,53 +181,33 @@ pub struct VimContext<'a> {
 }
 
 impl VimContext<'_> {
-    /// Snapshot to undo history before mutating.
+    /// Make the next edits an undo step of their own.
     fn save_undo(&mut self) {
-        self.history.save(UndoEntry::snapshot(
-            self.buf.as_str(),
-            *self.cpos,
-            self.buf.attachments(),
-        ));
+        self.buf.begin_undo(UndoGroup::Own, *self.cpos);
     }
 
-    /// Snapshot to undo history before an edit of the insert session, unless
-    /// the session's undo step already holds it.
+    /// Make the next edit part of the insert session's undo step.
     fn save_insert_undo(&mut self) {
-        if self
-            .history
-            .continues_run(EditRun::Insert, *self.cpos, self.buf.len())
-        {
-            self.history.continue_run(EditRun::Insert);
-        } else {
-            let entry = UndoEntry::snapshot(self.buf.as_str(), *self.cpos, self.buf.attachments());
-            self.history.save_in_run(EditRun::Insert, entry);
-        }
+        self.buf.begin_undo(UndoGroup::Session, *self.cpos);
     }
 
-    /// Install an undo/redo entry: swap source + attachments, restore cpos,
-    /// and clamp every offset that survived the source swap (cpos and the
-    /// vim visual anchor - either can land past end-of-source if the entry
-    /// shrunk the buffer).
-    fn restore(&mut self, entry: UndoEntry) {
-        self.buf.install(entry.buf, entry.attachments);
-        *self.cpos = entry.cpos;
+    /// Put the cursor at `cpos` after undo or redo, clamping every offset
+    /// that the changed text may have left past its end.
+    fn restore_cursor(&mut self, cpos: usize) {
+        *self.cpos = cpos;
         clamp_normal(self.buf.as_str(), self.cpos);
         self.vim_state.clamp_visual_anchor(self.buf.as_str());
     }
 
-    /// Undo: pop the most recent snapshot, stash current state for redo.
     fn undo(&mut self) {
-        let current = UndoEntry::snapshot(self.buf.as_str(), *self.cpos, self.buf.attachments());
-        if let Some(entry) = self.history.undo(current) {
-            self.restore(entry);
+        if let Some(cpos) = self.buf.undo() {
+            self.restore_cursor(cpos);
         }
     }
 
-    /// Redo: pop the most recent redo, stash current state for undo.
     fn redo(&mut self) {
-        let current = UndoEntry::snapshot(self.buf.as_str(), *self.cpos, self.buf.attachments());
-        if let Some(entry) = self.history.redo(current) {
-            self.restore(entry);
+        if let Some(cpos) = self.buf.redo() {
+            self.restore_cursor(cpos);
         }
     }
 
@@ -1049,14 +1028,7 @@ fn place_on_line(ctx: &mut VimContext<'_>, pos: usize, cell: usize) {
 
 // ── Mode transitions ────────────────────────────────────────────────
 
-/// Enter Insert mode. After a command that `changed` the text, what gets
-/// typed joins that change's undo step; otherwise the first edit starts one.
-fn enter_insert_mode(ctx: &mut VimContext<'_>, changed: bool) {
-    if changed {
-        ctx.history.continue_run(EditRun::Insert);
-    } else {
-        ctx.history.end_run();
-    }
+fn enter_insert_mode(ctx: &mut VimContext<'_>) {
     *ctx.mode = VimMode::Insert;
     ctx.vim_state.sub = SubState::Ready;
     let count = std::mem::replace(&mut ctx.vim_state.insert_count, 1);
@@ -1087,7 +1059,7 @@ fn clamp_cursor(ctx: &mut VimContext<'_>) {
 /// cursor back onto the last typed character.
 fn enter_normal(ctx: &mut VimContext<'_>) {
     finish_insert_session(ctx);
-    ctx.history.end_run();
+    ctx.buf.end_undo_step();
     *ctx.mode = VimMode::Normal;
     ctx.vim_state.sub = SubState::Ready;
     ctx.vim_state.reset_counts();

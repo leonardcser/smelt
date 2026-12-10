@@ -5,8 +5,9 @@
 //! UTF-8 boundaries.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use smelt_buffer::attached::AttachedTextMut;
 use smelt_buffer::text;
-use smelt_buffer::undo::{EditRun, UndoEntry, UndoHistory};
+use smelt_buffer::undo::{UndoGroup, UndoHistory};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LineEdit {
@@ -101,180 +102,136 @@ impl LineEdit {
         (start != end).then_some(start..end)
     }
 
-    /// Apply `command`, keeping undo steps in `history`. Returns whether the
-    /// text, cursor or selection changed.
+    /// Apply `command`, recording its edits in `history`. Returns whether
+    /// the text, cursor or selection changed.
     pub(crate) fn apply(&mut self, command: EditCommand, history: &mut UndoHistory) -> bool {
-        let before = self.clone();
-        match command {
-            EditCommand::Undo => {
-                if let Some(entry) = history.undo(self.undo_entry()) {
-                    self.restore(entry);
-                }
-            }
-            EditCommand::Redo => {
-                if let Some(entry) = history.redo(self.undo_entry()) {
-                    self.restore(entry);
-                }
-            }
+        let caret = (self.cursor, self.selection_anchor);
+        let edited = match command {
+            EditCommand::Undo => self.step_history(history, |text| text.undo()),
+            EditCommand::Redo => self.step_history(history, |text| text.redo()),
             command => {
-                let run = self.undo_run(&command);
-                self.edit(command);
-                if self.text != before.text {
-                    before.save_undo(history, run);
-                }
-                history.settle_run(self.cursor, self.text.len());
+                history.begin(self.undo_group(&command), self.cursor);
+                self.edit(command, history)
             }
-        }
-        *self != before
-    }
-
-    /// The run of small edits `command` joins for undo, or `None` when it is
-    /// an undo step of its own.
-    fn undo_run(&self, command: &EditCommand) -> Option<EditRun> {
-        match command {
-            _ if self.selection_range().is_some() => None,
-            EditCommand::InsertChar(_) => Some(EditRun::Typing),
-            EditCommand::Backspace | EditCommand::Delete => Some(EditRun::Deleting),
-            _ => None,
-        }
-    }
-
-    /// Save this state, from before an edit of `run`, as an undo step unless
-    /// the edit continues the open run. Each typed word undoes on its own.
-    fn save_undo(&self, history: &mut UndoHistory, run: Option<EditRun>) {
-        let Some(run) = run else {
-            history.save(self.undo_entry());
-            return;
         };
-        let after_space = text::slice(&self.text, 0..self.cursor)
-            .chars()
-            .next_back()
-            .is_some_and(char::is_whitespace);
-        if run == EditRun::Typing && after_space {
-            history.end_run();
-        }
-        if history.continues_run(run, self.cursor, self.text.len()) {
-            history.continue_run(run);
-        } else {
-            history.save_in_run(run, self.undo_entry());
-        }
+        edited || caret != (self.cursor, self.selection_anchor)
     }
 
-    fn undo_entry(&self) -> UndoEntry {
-        UndoEntry::snapshot(&self.text, self.cursor, &[])
-    }
-
-    fn restore(&mut self, entry: UndoEntry) {
-        self.cursor = text::snap_grapheme(&entry.buf, entry.cpos);
-        self.text = entry.buf;
-        self.selection_anchor = None;
-    }
-
-    fn edit(&mut self, command: EditCommand) {
+    /// How an edit by `command` groups in the undo history.
+    fn undo_group(&self, command: &EditCommand) -> UndoGroup {
+        let selected = self.selection_range().is_some();
         match command {
-            EditCommand::Undo | EditCommand::Redo => {}
-            EditCommand::InsertChar(c) => {
-                let mut buf = [0; 4];
-                let s = c.encode_utf8(&mut buf);
-                self.insert_text(s);
-            }
+            EditCommand::InsertChar(_) => UndoGroup::Typing,
+            EditCommand::Backspace | EditCommand::Delete if !selected => UndoGroup::Deleting,
+            _ => UndoGroup::Own,
+        }
+    }
+
+    /// Undo or redo one step through `step`, which returns the cursor after it.
+    fn step_history(
+        &mut self,
+        history: &mut UndoHistory,
+        step: fn(&mut AttachedTextMut<'_>) -> Option<usize>,
+    ) -> bool {
+        let mut no_attachments = Vec::new();
+        let mut text = AttachedTextMut::with_history(&mut self.text, &mut no_attachments, history);
+        let Some(cursor) = step(&mut text) else {
+            return false;
+        };
+        self.cursor = text::snap_grapheme(&self.text, cursor);
+        self.selection_anchor = None;
+        true
+    }
+
+    /// Run the editing part of `command`. Returns whether the text changed.
+    fn edit(&mut self, command: EditCommand, history: &mut UndoHistory) -> bool {
+        let mut buf = [0; 4];
+        let normalized;
+        let (range, with): (_, &str) = match command {
+            EditCommand::Undo | EditCommand::Redo => return false,
+            EditCommand::InsertChar(c) => (self.insertion(), c.encode_utf8(&mut buf)),
             EditCommand::InsertText(s) => {
-                let normalized = normalize_single_line(&s);
-                if !normalized.is_empty() {
-                    self.insert_text(&normalized);
+                normalized = normalize_single_line(&s);
+                if normalized.is_empty() {
+                    return false;
                 }
+                (self.insertion(), &normalized)
             }
-            EditCommand::Backspace => self.backspace(),
-            EditCommand::Delete => self.delete_forward(),
-            EditCommand::DeleteWordBack => self.delete_word_back(),
-            EditCommand::DeleteWordForward => self.delete_word_forward(),
-            EditCommand::DeleteToStart => self.delete_to(0),
-            EditCommand::DeleteToEnd => self.delete_to(self.text.len()),
+            EditCommand::Backspace => {
+                let start = text::prev_grapheme_boundary(&self.text, self.cursor);
+                (self.deletion(start), "")
+            }
+            EditCommand::Delete => {
+                let end = text::next_grapheme_boundary(&self.text, self.cursor);
+                (self.deletion(end), "")
+            }
+            EditCommand::DeleteWordBack => (self.deletion(self.prev_word_boundary()), ""),
+            EditCommand::DeleteWordForward => (self.deletion(self.next_word_boundary()), ""),
+            EditCommand::DeleteToStart => (self.deletion(0), ""),
+            EditCommand::DeleteToEnd => (self.deletion(self.text.len()), ""),
             EditCommand::MoveLeft { select } => {
                 let new = text::prev_grapheme_boundary(&self.text, self.cursor);
                 self.move_to(new, select);
+                return false;
             }
             EditCommand::MoveRight { select } => {
                 let new = text::next_grapheme_boundary(&self.text, self.cursor);
                 self.move_to(new, select);
+                return false;
             }
-            EditCommand::MoveWordLeft { select } => self.move_to(self.prev_word_boundary(), select),
+            EditCommand::MoveWordLeft { select } => {
+                self.move_to(self.prev_word_boundary(), select);
+                return false;
+            }
             EditCommand::MoveWordRight { select } => {
-                self.move_to(self.next_word_boundary(), select)
+                self.move_to(self.next_word_boundary(), select);
+                return false;
             }
-            EditCommand::MoveHome { select } => self.move_to(0, select),
-            EditCommand::MoveEnd { select } => self.move_to(self.text.len(), select),
+            EditCommand::MoveHome { select } => {
+                self.move_to(0, select);
+                return false;
+            }
+            EditCommand::MoveEnd { select } => {
+                self.move_to(self.text.len(), select);
+                return false;
+            }
             EditCommand::SelectAll => {
                 self.cursor = self.text.len();
                 self.selection_anchor = (!self.text.is_empty()).then_some(0);
+                return false;
             }
-        }
-    }
-
-    fn insert_text(&mut self, s: &str) {
-        if self.replace_selection(s) {
-            return;
-        }
-        self.replace_selection_or_range(self.cursor..self.cursor, s);
-    }
-
-    fn backspace(&mut self) {
-        if self.replace_selection("") {
-            return;
-        }
-        let start = text::prev_grapheme_boundary(&self.text, self.cursor);
-        self.replace_selection_or_range(start..self.cursor, "");
-    }
-
-    fn delete_forward(&mut self) {
-        if self.replace_selection("") {
-            return;
-        }
-        let end = text::next_grapheme_boundary(&self.text, self.cursor);
-        self.replace_selection_or_range(self.cursor..end, "");
-    }
-
-    fn delete_word_back(&mut self) {
-        if self.replace_selection("") {
-            return;
-        }
-        let start = self.prev_word_boundary();
-        self.replace_selection_or_range(start..self.cursor, "");
-    }
-
-    fn delete_word_forward(&mut self) {
-        if self.replace_selection("") {
-            return;
-        }
-        let end = self.next_word_boundary();
-        self.replace_selection_or_range(self.cursor..end, "");
-    }
-
-    fn delete_to(&mut self, target: usize) {
-        if self.replace_selection("") {
-            return;
-        }
-        let target = text::snap_grapheme(&self.text, target);
-        let (start, end) = if target <= self.cursor {
-            (target, self.cursor)
-        } else {
-            (self.cursor, target)
         };
-        self.replace_selection_or_range(start..end, "");
+        self.replace(history, range, with)
     }
 
-    fn replace_selection(&mut self, with: &str) -> bool {
-        let Some(range) = self.selection_range() else {
-            return false;
-        };
-        self.replace_selection_or_range(range, with);
-        true
+    /// Where typed text goes: over the selection, else at the cursor.
+    fn insertion(&self) -> std::ops::Range<usize> {
+        self.selection_range().unwrap_or(self.cursor..self.cursor)
     }
 
-    fn replace_selection_or_range(&mut self, range: std::ops::Range<usize>, with: &str) {
+    /// What a delete toward `target` removes: the selection, else the text
+    /// between the cursor and `target`.
+    fn deletion(&self, target: usize) -> std::ops::Range<usize> {
+        self.selection_range().unwrap_or_else(|| {
+            let target = text::snap_grapheme(&self.text, target);
+            target.min(self.cursor)..target.max(self.cursor)
+        })
+    }
+
+    /// Replace `range` with `with` and put the cursor after it. Returns
+    /// whether the text changed.
+    fn replace(
+        &mut self,
+        history: &mut UndoHistory,
+        range: std::ops::Range<usize>,
+        with: &str,
+    ) -> bool {
         let range = text::snapped_grapheme_range(&self.text, range);
         let start = range.start;
-        text::replace_range(&mut self.text, range, with);
+        let changed = text::slice(&self.text, range.clone()) != with;
+        let mut no_attachments = Vec::new();
+        AttachedTextMut::with_history(&mut self.text, &mut no_attachments, history)
+            .replace_range(range, with);
         let cursor = start + with.len();
         self.cursor = if with.is_empty() {
             text::snap_grapheme(&self.text, cursor)
@@ -282,6 +239,7 @@ impl LineEdit {
             text::ceil_grapheme(&self.text, cursor)
         };
         self.selection_anchor = None;
+        changed
     }
 
     fn move_to(&mut self, pos: usize, select: bool) {
@@ -470,7 +428,7 @@ mod tests {
 
     #[test]
     fn undo_and_redo_restore_edits() {
-        let mut history = UndoHistory::default();
+        let mut history = UndoHistory::new(100);
         let mut edit = LineEdit::new(String::new(), 0);
         for c in "find me".chars() {
             edit.apply(EditCommand::InsertChar(c), &mut history);

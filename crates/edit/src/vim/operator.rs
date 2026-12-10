@@ -177,11 +177,11 @@ pub(super) fn apply_charwise_op(
             clamp_normal(ctx.buf.as_str(), ctx.cpos);
         }
         Op::Change => {
-            ctx.save_undo();
+            ctx.save_insert_undo();
             ctx.yank_range(op, start, end, false);
             ctx.delete_range(start, end);
             *ctx.cpos = start;
-            enter_insert_mode(ctx, true);
+            enter_insert_mode(ctx);
             ctx.vim_state.reset_counts();
             return Action::Consumed;
         }
@@ -318,14 +318,14 @@ pub(super) fn apply_linewise_op(
             }
         }
         Op::Change => {
-            ctx.save_undo();
+            ctx.save_insert_undo();
             ctx.yank_range(op, start, end, true);
             // The first line keeps its indent.
             let content_start = first_non_blank_at(ctx.buf.as_str(), start);
             ctx.delete_range(content_start, end);
             *ctx.cpos = content_start;
             ctx.vim_state.auto_indent = content_start - start;
-            enter_insert_mode(ctx, true);
+            enter_insert_mode(ctx);
             return Action::Consumed;
         }
         Op::Yank => {

@@ -173,10 +173,6 @@ impl PromptRuntime {
         self.input.replace_text(ctx, text);
     }
 
-    pub(crate) fn clear_with_undo(&mut self, ctx: &mut PromptCtx<'_>) {
-        self.input.clear_with_undo(ctx);
-    }
-
     pub(crate) fn clear(&mut self, ctx: &mut PromptCtx<'_>) {
         self.input.clear(ctx);
     }

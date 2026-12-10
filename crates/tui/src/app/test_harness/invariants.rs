@@ -161,51 +161,13 @@ impl TestApp {
         }
 
         for (bid, buf) in self.tui.ui.iter_bufs() {
-            // Undo/redo snapshots are self-contained: each entry's `cpos`
-            // is an offset into that entry's own `buf` string, not the
-            // current source. A stale `cpos` lurking in an undo entry
-            // surfaces here before the user ever steps back into it.
-            for (i, entry) in buf.history.iter_undo().enumerate() {
-                assert!(
-                    entry.cpos <= entry.buf.len(),
-                    "buf {:?} undo[{}] cpos {} > snapshot len {}",
-                    bid,
-                    i,
-                    entry.cpos,
-                    entry.buf.len()
-                );
-                let snapped = smelt_buffer::text::snap_grapheme(&entry.buf, entry.cpos);
-                assert_eq!(
-                    snapped, entry.cpos,
-                    "buf {:?} undo[{}] cpos {} not on grapheme boundary",
-                    bid, i, entry.cpos
-                );
-            }
-            for (i, entry) in buf.history.iter_redo().enumerate() {
-                assert!(
-                    entry.cpos <= entry.buf.len(),
-                    "buf {:?} redo[{}] cpos {} > snapshot len {}",
-                    bid,
-                    i,
-                    entry.cpos,
-                    entry.buf.len()
-                );
-                let snapped = smelt_buffer::text::snap_grapheme(&entry.buf, entry.cpos);
-                assert_eq!(
-                    snapped, entry.cpos,
-                    "buf {:?} redo[{}] cpos {} not on grapheme boundary",
-                    bid, i, entry.cpos
-                );
-            }
-            if let Some(cap) = buf.history.cap() {
-                assert!(
-                    buf.history.undo_len() <= cap,
-                    "buf {:?} undo stack {} > cap {}",
-                    bid,
-                    buf.history.undo_len(),
-                    cap
-                );
-            }
+            assert!(
+                buf.history.undo_len() <= buf.history.limit(),
+                "buf {:?} undo stack {} > limit {}",
+                bid,
+                buf.history.undo_len(),
+                buf.history.limit()
+            );
         }
 
         // Kill-ring source range is well-formed even if we can't validate

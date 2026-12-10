@@ -4,7 +4,7 @@
 //! sizes in bytes.
 
 use crate::vim::{self, VimContext, VimMode, VimWindowState};
-use crate::{text, BufCreateOpts, BufId, Buffer, Clipboard, UndoEntry, UndoHistory, WinId};
+use crate::{text, BufCreateOpts, BufId, Buffer, Clipboard, UndoHistory, WinId};
 use crate::{Window, WindowConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use smelt_buffer::attached::AttachedTextMut;
@@ -54,10 +54,6 @@ fn edit_layer_benchmark() {
         report(
             "vertical move",
             time_fn(|| text::vertical_move(&text, mid, 1, None)),
-        );
-        report(
-            "undo snapshot",
-            time_fn(|| UndoEntry::snapshot(&text, mid, &[])),
         );
 
         let mut buf = buffer(&text);
@@ -144,7 +140,7 @@ impl VimBench {
             text: text.to_string(),
             attachments: Vec::new(),
             cpos,
-            history: UndoHistory::new(Some(100)),
+            history: UndoHistory::new(100),
             clipboard: Clipboard::null(),
             mode: VimMode::Normal,
             curswant: None,
@@ -155,9 +151,12 @@ impl VimBench {
     fn keys(&mut self, keys: &str) {
         for c in keys.chars() {
             let mut ctx = VimContext {
-                buf: AttachedTextMut::new(&mut self.text, &mut self.attachments),
+                buf: AttachedTextMut::with_history(
+                    &mut self.text,
+                    &mut self.attachments,
+                    &mut self.history,
+                ),
                 cpos: &mut self.cpos,
-                history: &mut self.history,
                 clipboard: &mut self.clipboard,
                 mode: &mut self.mode,
                 curswant: &mut self.curswant,

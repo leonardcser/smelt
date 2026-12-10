@@ -394,20 +394,17 @@ pub(super) fn create_or_open(
         .and_then(|t| t.get::<Option<u64>>("undo").ok())
         .flatten()
         .map(|n| n as usize);
-    // An editable buffer keeps a bounded history; others the default one.
-    let undo_cap = if editable {
-        undo_limit.or(Some(100))
-    } else {
-        crate::smelt_edit::UndoHistory::default().cap()
-    };
+    let undo_limit = undo_limit
+        .filter(|_| editable)
+        .unwrap_or(crate::smelt_edit::UndoHistory::DEFAULT_LIMIT);
     let declare = move |buffer: &mut crate::smelt_edit::Buffer| {
         buffer.readonly = readonly;
         match &format {
             Some(format) => buffer.set_parser(format.clone().into_parser()),
             None => buffer.clear_parser(),
         }
-        if buffer.history.cap() != undo_cap {
-            buffer.history = crate::smelt_edit::UndoHistory::new(undo_cap);
+        if buffer.history.limit() != undo_limit {
+            buffer.history = crate::smelt_edit::UndoHistory::new(undo_limit);
         }
     };
     let name: Option<String> = opts

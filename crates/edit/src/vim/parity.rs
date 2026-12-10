@@ -14,6 +14,7 @@
 //! `regtype` is `V` for a linewise register, `v` for a charwise one.
 
 use super::*;
+use crate::UndoHistory;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
 fn unescape(field: &str) -> String {
@@ -100,9 +101,12 @@ struct Session {
 impl Session {
     fn ctx(&mut self) -> VimContext<'_> {
         VimContext {
-            buf: AttachedTextMut::new(&mut self.buf, &mut self.attachments),
+            buf: AttachedTextMut::with_history(
+                &mut self.buf,
+                &mut self.attachments,
+                &mut self.history,
+            ),
             cpos: &mut self.cpos,
-            history: &mut self.history,
             clipboard: &mut self.clipboard,
             mode: &mut self.mode,
             curswant: &mut self.curswant,
@@ -155,26 +159,22 @@ impl Session {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return;
         }
-        self.ctx().save_insert_undo();
-        self.edit_in_insert(key);
-        self.history.settle_run(self.cpos, self.buf.len());
-    }
-
-    fn edit_in_insert(&mut self, key: KeyEvent) {
-        let mut buf = AttachedTextMut::new(&mut self.buf, &mut self.attachments);
+        let mut ctx = self.ctx();
+        ctx.save_insert_undo();
+        let cpos = *ctx.cpos;
         match key.code {
             KeyCode::Char(c) => {
-                buf.insert(self.cpos, c);
-                self.cpos += c.len_utf8();
+                ctx.buf.insert(cpos, c);
+                *ctx.cpos += c.len_utf8();
             }
             KeyCode::Enter => {
-                buf.insert(self.cpos, '\n');
-                self.cpos += 1;
+                ctx.buf.insert(cpos, '\n');
+                *ctx.cpos += 1;
             }
-            KeyCode::Backspace if self.cpos > 0 => {
-                let prev = prev_grapheme_boundary(buf.as_str(), self.cpos);
-                buf.replace_range(prev..self.cpos, "");
-                self.cpos = prev;
+            KeyCode::Backspace if cpos > 0 => {
+                let prev = prev_grapheme_boundary(ctx.buf.as_str(), cpos);
+                ctx.buf.replace_range(prev..cpos, "");
+                *ctx.cpos = prev;
             }
             _ => {}
         }
@@ -198,7 +198,7 @@ fn run_case(line: &str) -> String {
         cpos,
         attachments: Vec::new(),
         clipboard: Clipboard::null(),
-        history: UndoHistory::new(None),
+        history: UndoHistory::new(1000),
         mode: VimMode::Normal,
         curswant: None,
         vim_state: VimWindowState::default(),

@@ -32,7 +32,7 @@ pub use smelt_buffer::buffer::{
     ExtmarkPayload, RangeLayer, SelectionRange, SpanAction, SpanMeta, SpanStyle, LUA_BUF_ID_BASE,
 };
 pub use smelt_buffer::clipboard::Clipboard;
-pub use smelt_buffer::undo::{EditRun, UndoEntry, UndoHistory};
+pub use smelt_buffer::undo::{UndoGroup, UndoHistory};
 
 pub use smelt_term::{
     flush_diff, Border, Cell, CellSymbol, CellUpdate, Color, Compositor, Constraint, ContainerId,

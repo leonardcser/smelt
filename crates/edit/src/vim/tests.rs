@@ -1,4 +1,5 @@
 use super::*;
+use crate::UndoHistory;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
 fn key(c: char) -> KeyEvent {
@@ -113,7 +114,7 @@ impl TestHarness {
             cpos: 0,
             attachments: Vec::new(),
             clipboard,
-            history: UndoHistory::new(None),
+            history: UndoHistory::new(1000),
             mode: VimMode::Normal,
             curswant: None,
             vim_state: VimWindowState::default(),
@@ -122,9 +123,12 @@ impl TestHarness {
 
     fn ctx(&mut self) -> VimContext<'_> {
         VimContext {
-            buf: AttachedTextMut::new(&mut self.buf, &mut self.attachments),
+            buf: AttachedTextMut::with_history(
+                &mut self.buf,
+                &mut self.attachments,
+                &mut self.history,
+            ),
             cpos: &mut self.cpos,
-            history: &mut self.history,
             clipboard: &mut self.clipboard,
             mode: &mut self.mode,
             curswant: &mut self.curswant,
@@ -139,10 +143,11 @@ impl TestHarness {
 
     /// Type `text` at the cursor in Insert mode, saving undo as the host does.
     fn type_text(&mut self, text: &str) {
-        self.ctx().save_insert_undo();
-        self.buf.insert_str(self.cpos, text);
-        self.cpos += text.len();
-        self.history.settle_run(self.cpos, self.buf.len());
+        let mut ctx = self.ctx();
+        ctx.save_insert_undo();
+        let at = *ctx.cpos;
+        ctx.buf.insert_str(at, text);
+        *ctx.cpos += text.len();
     }
 }
 
@@ -1894,10 +1899,15 @@ fn test_insert_undo_groups_entire_session() {
 #[test]
 fn test_undo_clamps_visual_anchor_when_source_shrinks() {
     let mut h = TestHarness::new("");
-    // Snapshot empty buffer, then grow source out of band and set the
-    // anchor past byte 0.
-    h.history.save(UndoEntry::snapshot("", 0, &[]));
-    h.buf.push_str("ab");
+    // Type into the empty buffer, then set the anchor past byte 0.
+    h.handle(key('i'));
+    h.type_text("ab");
+    h.handle(KeyEvent {
+        code: KeyCode::Esc,
+        modifiers: KeyModifiers::empty(),
+        kind: KeyEventKind::Press,
+        state: KeyEventState::empty(),
+    });
     h.cpos = 2;
     h.vim_state.visual_anchor = 2;
     // `u` restores empty source - the stale anchor must follow.

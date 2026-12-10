@@ -2092,7 +2092,6 @@ impl TuiApp {
             if let Some(b) = ui.buf_mut(input_display_buf) {
                 b.set_parser(parser);
                 b.hold_attachments();
-                b.history = crate::smelt_edit::UndoHistory::new(Some(100));
             }
             let transcript_display_buf = ui.buf_create(crate::smelt_edit::BufCreateOpts::default());
             let transcript_copier: std::sync::Arc<dyn crate::smelt_edit::BufferCopy> =

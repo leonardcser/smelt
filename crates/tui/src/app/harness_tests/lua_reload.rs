@@ -1352,7 +1352,7 @@ fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
     {
         let buffer = app.ui_probe().buf(buf).unwrap();
         assert!(buffer.readonly);
-        assert_eq!(buffer.history.cap(), Some(5));
+        assert_eq!(buffer.history.limit(), 5);
         let window = app.ui_probe().win(win).unwrap();
         assert!(!window.wrap() && window.config().hide_cursor && window.vim_enabled());
         assert!(window.config().prefix.is_some());
@@ -1376,8 +1376,8 @@ fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
     let buffer = app.ui_probe().buf(buf).unwrap();
     assert!(!buffer.readonly);
     assert_eq!(
-        buffer.history.cap(),
-        crate::smelt_edit::UndoHistory::default().cap()
+        buffer.history.limit(),
+        crate::smelt_edit::UndoHistory::DEFAULT_LIMIT
     );
     assert_eq!(buffer.lines().len(), 5, "content is view state and stays");
     let window = app.ui_probe().win(win).unwrap();

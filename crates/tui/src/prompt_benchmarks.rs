@@ -211,9 +211,5 @@ fn undo_history_bytes(app: &TestApp) -> usize {
         .ui
         .buf(crate::app::PROMPT_EDIT_BUF)
         .expect("prompt buffer");
-    buf.history
-        .iter_undo()
-        .chain(buf.history.iter_redo())
-        .map(|entry| entry.buf.len())
-        .sum()
+    buf.history.retained_bytes()
 }

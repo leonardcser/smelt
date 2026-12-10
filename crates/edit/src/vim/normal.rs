@@ -395,9 +395,8 @@ pub(super) fn handle_normal_char(c: char, ctx: &mut VimContext<'_>) -> Action {
         // ── Enter insert mode ───────────────────────────────────────
         'i' | 'I' | 'a' | 'A' | 'o' | 'O' => {
             let count = ctx.vim_state.take_count();
-            let opens_line = matches!(c, 'o' | 'O');
-            if opens_line {
-                ctx.save_undo();
+            if matches!(c, 'o' | 'O') {
+                ctx.save_insert_undo();
             }
             match c {
                 'I' => *ctx.cpos = first_non_blank(ctx.buf.as_str(), *ctx.cpos),
@@ -410,7 +409,7 @@ pub(super) fn handle_normal_char(c: char, ctx: &mut VimContext<'_>) -> Action {
                 _ => {}
             }
             ctx.vim_state.insert_count = count;
-            enter_insert_mode(ctx, opens_line);
+            enter_insert_mode(ctx);
             ctx.vim_state
                 .record_change(RepeatCommand::Direct { command: c, count });
             Action::Consumed

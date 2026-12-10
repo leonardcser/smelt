@@ -1099,32 +1099,21 @@ impl Buffer {
         self.attachments.get(index)
     }
 
+    /// The editable text, recording each edit in the undo history. Mutations
+    /// advance `source_tick`; callers follow with `sync_after_edit` to refresh
+    /// `lines`. A buffer without a parser whose lines were written directly
+    /// first takes them as its source.
     pub fn text_mut(&mut self) -> crate::attached::AttachedTextMut<'_> {
-        crate::attached::AttachedTextMut::tracked(
-            &mut self.source,
-            &mut self.attachments,
-            &mut self.source_changes,
-            self.holds_attachments,
-        )
-    }
-
-    /// Split-mutable refs for a single edit step: text wrapper + undo
-    /// history. Mutations advance `source_tick` (callers must follow with
-    /// `sync_after_edit` to refresh `lines`). For buffers without a parser,
-    /// lazily rebuilds `source` from `lines.join("\n")` on first call.
-    pub fn edit_refs(&mut self) -> (crate::attached::AttachedTextMut<'_>, &mut UndoHistory) {
         if self.parser.is_none() && self.source.is_empty() && !self.lines_is_blank() {
             self.source = self.lines.join("\n");
             self.source_changes.record(0);
         }
-        (
-            crate::attached::AttachedTextMut::tracked(
-                &mut self.source,
-                &mut self.attachments,
-                &mut self.source_changes,
-                self.holds_attachments,
-            ),
-            &mut self.history,
+        crate::attached::AttachedTextMut::tracked(
+            &mut self.source,
+            &mut self.attachments,
+            &mut self.source_changes,
+            Some(&mut self.history),
+            self.holds_attachments,
         )
     }
 
@@ -1132,13 +1121,22 @@ impl Buffer {
         self.lines.iter().all(|s| s.is_empty())
     }
 
-    /// Update the source driving the parser. No-op if source is unchanged.
+    /// Replace the source driving the parser, keeping its attachments. Not
+    /// an edit: the undo history does not record it. No-op if source is
+    /// unchanged.
     pub fn set_source(&mut self, source: String) {
         if source == self.source {
             return;
         }
-        self.source = source;
-        self.source_changes.record(0);
+        let attachments = std::mem::take(&mut self.attachments);
+        crate::attached::AttachedTextMut::tracked(
+            &mut self.source,
+            &mut self.attachments,
+            &mut self.source_changes,
+            None,
+            self.holds_attachments,
+        )
+        .install(source, attachments);
     }
 
     /// Replace the full text. A buffer without a parser shows it as its lines
@@ -1992,7 +1990,7 @@ mod tests {
         let mut buf = make_buf().attach(parser.clone());
         buf.set_source("abcdef".into());
         buf.ensure_rendered_at(20);
-        let _ = buf.edit_refs();
+        let _ = buf.text_mut();
         assert!(!buf.ensure_rendered_at(20));
         buf.text_mut().insert(6, 'x');
         buf.text_mut().replace_range(2..3, "z");
@@ -2497,7 +2495,6 @@ mod tests {
         buf.set_source("abc".into());
         let text_tick = buf.source_tick();
         assert_eq!(buf.text_mut().as_str(), "abc");
-        assert_eq!(buf.edit_refs().0.as_str(), "abc");
         assert_eq!(buf.source_tick(), text_tick);
         assert_ne!(text_tick, empty_tick);
         buf.set_source("abc".into());
@@ -2523,7 +2520,7 @@ mod tests {
         assert!(buf.attachments.is_empty());
         assert_eq!(buf.source(), "abc");
         let edit_tick = buf.source_tick();
-        let (mut source, _) = buf.edit_refs();
+        let mut source = buf.text_mut();
         source.insert_str(0, "界");
         assert_ne!(buf.source_tick(), edit_tick);
     }

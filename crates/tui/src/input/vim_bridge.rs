@@ -1,7 +1,7 @@
 //! Bridge between `PromptState` and the vim state machine.
 //!
-//! Vim borrows the input's live `buf`/`cpos`/`attachments` plus the
-//! `UndoHistory` owned by `PromptState`, the prompt `Window`'s per-window
+//! Vim borrows the prompt buffer's text, attachments and undo history, the
+//! prompt `Window`'s per-window
 //! `vim_mode`, `curswant`, and `VimWindowState` (Visual anchor, last `f`/`t`,
 //! pending operator, count accumulators), and the single global `Clipboard`
 //! (kill ring + platform sink) owned by `TuiApp`. Vim itself holds no

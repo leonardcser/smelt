@@ -17,6 +17,7 @@
 use crate::attachment::Attachment;
 use crate::attachment::ATTACHMENT_MARKER;
 use crate::text;
+use crate::undo::{Change, UndoGroup, UndoHistory};
 use core::ops::{Deref, Range};
 use std::borrow::Cow;
 
@@ -200,6 +201,8 @@ pub struct AttachedTextMut<'a> {
     source: &'a mut String,
     attachments: &'a mut Vec<Attachment>,
     changes: Option<&'a mut SourceChanges>,
+    /// Records every edit so it can be undone.
+    history: Option<&'a mut UndoHistory>,
     /// When false, pasted attachments arrive as plain text.
     holds_attachments: bool,
 }
@@ -211,9 +214,21 @@ impl<'a> AttachedTextMut<'a> {
             source,
             attachments,
             changes: None,
+            history: None,
             holds_attachments: true,
         };
         out.check();
+        out
+    }
+
+    /// A wrapper that records its edits in `history`.
+    pub fn with_history(
+        source: &'a mut String,
+        attachments: &'a mut Vec<Attachment>,
+        history: &'a mut UndoHistory,
+    ) -> Self {
+        let mut out = Self::new(source, attachments);
+        out.history = Some(history);
         out
     }
 
@@ -221,9 +236,11 @@ impl<'a> AttachedTextMut<'a> {
         source: &'a mut String,
         attachments: &'a mut Vec<Attachment>,
         changes: &'a mut SourceChanges,
+        history: Option<&'a mut UndoHistory>,
         holds_attachments: bool,
     ) -> Self {
         let mut out = Self::new(source, attachments);
+        out.history = history;
         out.changes = Some(changes);
         out.holds_attachments = holds_attachments;
         out
@@ -233,6 +250,79 @@ impl<'a> AttachedTextMut<'a> {
         if let Some(changes) = self.changes.as_mut() {
             changes.record(start);
         }
+    }
+
+    /// What `range` holds before an edit replaces it, when edits are recorded.
+    fn before_edit(&self, range: Range<usize>) -> Option<AttachedText> {
+        self.history
+            .as_ref()
+            .is_some_and(|history| history.records())
+            .then(|| self.slice(range))
+    }
+
+    /// Record that `source[at..at + new_len]` was `old` before an edit.
+    fn record_edit(&mut self, at: usize, old: Option<AttachedText>, new_len: usize) {
+        if let (Some(history), Some(old)) = (self.history.as_deref_mut(), old) {
+            history.record(at, old, new_len, self.source);
+        }
+    }
+
+    /// Group the next edit, made with the cursor at `cursor`, as `group`.
+    pub fn begin_undo(&mut self, group: UndoGroup, cursor: usize) {
+        if let Some(history) = self.history.as_deref_mut() {
+            history.begin(group, cursor);
+        }
+    }
+
+    /// End the open undo step, so the next edit starts a new one.
+    pub fn end_undo_step(&mut self) {
+        if let Some(history) = self.history.as_deref_mut() {
+            history.end_step();
+        }
+    }
+
+    /// Revert the last undo step. Returns the cursor from before it.
+    pub fn undo(&mut self) -> Option<usize> {
+        let history = self.history.take()?;
+        let reverted = history.take_undo().map(|(changes, cursor, group)| {
+            let redo = self.apply_changes(changes);
+            history.push_redo(redo, cursor, group);
+            cursor
+        });
+        self.history = Some(history);
+        reverted
+    }
+
+    /// Apply the last undone step again. Returns the cursor after it.
+    pub fn redo(&mut self) -> Option<usize> {
+        let history = self.history.take()?;
+        let applied = history.take_redo().map(|(changes, cursor, group)| {
+            let undo = self.apply_changes(changes);
+            let after = undo.last().map_or(cursor, |change| change.at + change.len);
+            history.push_undo(undo, cursor, group);
+            after
+        });
+        self.history = Some(history);
+        applied
+    }
+
+    /// Apply `changes` last first, without recording them. Returns the
+    /// changes that revert them, in the order they were applied.
+    fn apply_changes(&mut self, changes: Vec<Change>) -> Vec<Change> {
+        changes
+            .into_iter()
+            .rev()
+            .map(|change| {
+                let removed = self.slice(change.at..change.at + change.len);
+                let inserted =
+                    self.replace_attached(change.at..change.at + change.len, &change.text);
+                Change {
+                    at: inserted.start,
+                    len: inserted.len(),
+                    text: removed,
+                }
+            })
+            .collect()
     }
 
     pub fn as_str(&self) -> &str {
@@ -264,9 +354,11 @@ impl<'a> AttachedTextMut<'a> {
         if self.is_empty_overall() {
             return;
         }
+        let old = self.before_edit(0..self.source.len());
         self.record_change(0);
         self.source.clear();
         self.attachments.clear();
+        self.record_edit(0, old, 0);
     }
 
     /// Wholesale swap. The caller asserts `source` and `ids` are paired.
@@ -274,23 +366,12 @@ impl<'a> AttachedTextMut<'a> {
         if *self.source == source && *self.attachments == attachments {
             return;
         }
+        let old = self.before_edit(0..self.source.len());
         self.record_change(0);
         *self.source = source;
         *self.attachments = attachments;
         self.check();
-    }
-
-    /// Replace only the attachment list. Used by undo-restore paths where the
-    /// source has already been swapped through a separate code path (e.g.
-    /// `install_source`) and the snapshot's attachments need to be re-bound.
-    /// Debug-asserts the marker count matches.
-    pub fn set_attachments(&mut self, attachments: Vec<Attachment>) {
-        if *self.attachments == attachments {
-            return;
-        }
-        self.record_change(0);
-        *self.attachments = attachments;
-        self.check();
+        self.record_edit(0, old, self.source.len());
     }
 
     /// Replace `source[range]` with `new`. Attachments whose markers
@@ -303,6 +384,7 @@ impl<'a> AttachedTextMut<'a> {
         if &self.source[start..end] == new {
             return;
         }
+        let old = self.before_edit(start..end);
         self.record_change(start);
         let before = self.markers_in(0..start);
         let removed = self.markers_in(start..end);
@@ -312,6 +394,7 @@ impl<'a> AttachedTextMut<'a> {
         let drain_end = (before + drop).min(self.attachments.len());
         self.attachments.drain(before..drain_end);
         self.check();
+        self.record_edit(start, old, new.len());
     }
 
     /// Insert a plain string at `pos`. `s` must not contain
@@ -323,8 +406,10 @@ impl<'a> AttachedTextMut<'a> {
         );
         let p = text::snap(self.source, pos);
         if !s.is_empty() {
+            let old = self.before_edit(p..p);
             self.record_change(p);
             self.source.insert_str(p, s);
+            self.record_edit(p, old, s.len());
         }
         p
     }
@@ -337,8 +422,10 @@ impl<'a> AttachedTextMut<'a> {
             "AttachedTextMut::insert: char is attachment marker; use insert_marker"
         );
         let p = text::snap(self.source, pos);
+        let old = self.before_edit(p..p);
         self.record_change(p);
         self.source.insert(p, c);
+        self.record_edit(p, old, c.len_utf8());
         p
     }
 
@@ -366,6 +453,7 @@ impl<'a> AttachedTextMut<'a> {
         if start == end && new.is_empty() {
             return start..start;
         }
+        let old = self.before_edit(start..end);
         self.record_change(start);
         let before = self.markers_in(0..start);
         let removed = self.markers_in(start..end);
@@ -373,18 +461,22 @@ impl<'a> AttachedTextMut<'a> {
             .splice(before..before + removed, incoming.iter().cloned());
         self.source.replace_range(start..end, &new);
         self.check();
-        start..start + new.len()
+        let new_len = new.len();
+        self.record_edit(start, old, new_len);
+        start..start + new_len
     }
 
     /// Atomically write an attachment marker + register `attachment` at the
     /// matching ordinal position. Returns the snapped offset of the marker.
     pub fn insert_marker(&mut self, pos: usize, attachment: Attachment) -> usize {
         let p = text::snap(self.source, pos);
+        let old = self.before_edit(p..p);
         self.record_change(p);
         let idx = self.markers_in(0..p);
         self.attachments.insert(idx, attachment);
         self.source.insert(p, ATTACHMENT_MARKER);
         self.check();
+        self.record_edit(p, old, ATTACHMENT_MARKER.len_utf8());
         p
     }
 
@@ -394,9 +486,11 @@ impl<'a> AttachedTextMut<'a> {
         if self.attachments.is_empty() {
             return Vec::new();
         }
+        let old = self.before_edit(0..self.source.len());
         self.record_change(0);
         let drained = core::mem::take(self.attachments);
         *self.source = self.source.replace(ATTACHMENT_MARKER, "");
+        self.record_edit(0, old, self.source.len());
         drained
     }
 
@@ -487,7 +581,8 @@ mod tests {
         let mut ids = Vec::new();
         let mut changed = SourceChanges::default();
         {
-            let mut text = AttachedTextMut::tracked(&mut source, &mut ids, &mut changed, true);
+            let mut text =
+                AttachedTextMut::tracked(&mut source, &mut ids, &mut changed, None, true);
             text.insert(6, 'x');
             text.replace_range(4..5, "yy");
             text.insert_str(2, "z");
@@ -503,17 +598,18 @@ mod tests {
         let mut ids = Vec::new();
         let mut changes = SourceChanges::default();
         {
-            let mut text = AttachedTextMut::tracked(&mut source, &mut ids, &mut changes, true);
+            let mut text =
+                AttachedTextMut::tracked(&mut source, &mut ids, &mut changes, None, true);
             text.insert_str(2, "");
             text.replace_range(1..4, "中");
-            text.set_attachments(Vec::new());
             assert!(text.strip_attachments().is_empty());
             text.install("a中bc".into(), Vec::new());
         }
         assert_eq!(changes.revision, 0);
         assert_eq!(changes.changed_from, None);
         {
-            let mut text = AttachedTextMut::tracked(&mut source, &mut ids, &mut changes, true);
+            let mut text =
+                AttachedTextMut::tracked(&mut source, &mut ids, &mut changes, None, true);
             text.clear();
             text.clear();
         }
@@ -587,7 +683,7 @@ mod tests {
         let mut s = String::from("ab");
         let mut ids = Vec::new();
         let mut changes = SourceChanges::default();
-        let mut t = AttachedTextMut::tracked(&mut s, &mut ids, &mut changes, false);
+        let mut t = AttachedTextMut::tracked(&mut s, &mut ids, &mut changes, None, false);
         let pasted = AttachedText::new(format!("x{ATTACHMENT_MARKER}y"), vec![id(1)]);
         assert_eq!(t.insert_attached(1, &pasted), 1..3);
         assert_eq!(s, "axyb");

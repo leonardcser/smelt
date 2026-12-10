@@ -4,7 +4,7 @@ use super::text;
 use super::vim::{self, Action, ScreenMotion, ScreenTarget, VimContext, VimMode, VimWindowState};
 use super::Buffer;
 use super::Clipboard;
-use super::{BufId, UndoHistory, WinId};
+use super::{BufId, WinId};
 use crate::row::{
     add_signed_row, row_to_usize, DocPosition, DocRange, DocumentHandle, MaterializedRows, RowIndex,
 };
@@ -1469,7 +1469,6 @@ impl Window {
                     &mut scratch_attachments,
                 ),
                 cpos: &mut text_state.cpos,
-                history: &mut UndoHistory::default(),
                 clipboard,
                 mode: &mut text_state.vim_mode,
                 curswant: &mut text_state.curswant,
@@ -1477,11 +1476,9 @@ impl Window {
                 now,
             })
         } else {
-            let (text, history) = buf.edit_refs();
             f(&mut VimContext {
-                buf: text,
+                buf: buf.text_mut(),
                 cpos: &mut text_state.cpos,
-                history,
                 clipboard,
                 mode: &mut text_state.vim_mode,
                 curswant: &mut text_state.curswant,

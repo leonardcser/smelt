@@ -108,7 +108,7 @@ impl TuiApp {
         if !self.prompt_is_empty() {
             self.timers.last_prompt_clear = Some(self.core.clock.instant_now());
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-            self.prompt.clear_with_undo(&mut pctx);
+            self.prompt.clear(&mut pctx);
             return EventOutcome::Redraw;
         }
         let repeats_clear = self.timers.last_prompt_clear.is_some_and(|cleared| {
