@@ -628,6 +628,9 @@ pub enum EngineEvent {
     /// Token usage update after an LLM call.
     TokenUsage {
         usage: TokenUsage,
+        /// The model that spent the tokens.
+        #[serde(default)]
+        model: String,
         tokens_per_sec: Option<f64>,
         cost_usd: Option<f64>,
         /// True for background requests (title, compaction, btw, predict)

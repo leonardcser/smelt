@@ -180,7 +180,7 @@ rather than reporting success.
 | Code | Meaning |
 | ---- | ------- |
 | 0    | The model turn or shell escape completed successfully |
-| 1    | Missing message, startup/auth failure, interactive-only slash command, or shell launch failure |
+| 1    | Missing message, startup/auth failure, interactive-only slash command, shell launch failure, or a session that could not be saved |
 | 2    | Invalid CLI syntax or option value |
 | 3    | The model turn failed after dispatch, including provider, stream, and engine failures |
 | 130  | Interrupted by `SIGINT` / `SIGTERM` (Ctrl-C) |
@@ -192,8 +192,17 @@ a cancel to the engine and exits 130.
 
 ## Sessions
 
-Headless runs are one-shot and not saved, and `--resume` is ignored. To chain
-turns, drive smelt from your script and pass earlier context in the prompt.
+Headless runs are saved like interactive ones. Each run reports its session id:
+on stderr in text mode, and as a first `{"Session":{"id":"..."}}` line in JSON
+mode. Continue a session with `--resume`:
+
+```bash
+smelt --headless "find the flaky test"              # stderr: session 3f2a...
+smelt --headless --resume 3f2a... "now fix it"
+```
+
+`--ephemeral` runs without saving. A run whose session cannot be saved, for
+example because another smelt window has it open, exits 1.
 
 ## Color
 

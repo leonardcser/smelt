@@ -191,7 +191,7 @@ mod tests {
         app.save_session_and_flush();
         assert!(matches!(
             app.flush_persist(),
-            crate::persist::PersistenceFlushOutcome::Durable
+            smelt_core::session::writer::PersistenceFlushOutcome::Durable
         ));
         app
     }

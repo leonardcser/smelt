@@ -13,6 +13,7 @@ Source: https://github.com/leonardcser/smelt
 - [Sessions and long tasks](https://smeltagent.dev/latest/guide/sessions/): steering, side questions, resume, rewind, compaction, goals
 - [Parallel work](https://smeltagent.dev/latest/guide/parallel/): managed worktrees, background commands, watching subagents
 - [Headless and CI](https://smeltagent.dev/latest/guide/headless/): run without the TUI in scripts and pipelines
+- [Editors (ACP)](https://smeltagent.dev/latest/guide/editors/): run smelt as the agent of Zed or another ACP client
 - [Integrations](https://smeltagent.dev/latest/guide/integrations/): herdr and Rex show what smelt is doing and reopen its sessions
 - [Troubleshooting](https://smeltagent.dev/latest/guide/troubleshooting/): common problems and fixes
 

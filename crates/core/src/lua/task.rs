@@ -1,6 +1,7 @@
 //! Cooperative Lua task runtime. A task wraps `mlua::Thread`; it runs until it yields
 //! a discriminated `{ __yield = "...", ... }` table and parks on a typed `TaskWait`.
 
+use crate::lua::ToolOutcome;
 use mlua::prelude::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,11 +133,7 @@ pub enum TaskDriveOutput {
     ToolComplete {
         invocation: ToolInvocationContext,
         call_id: String,
-        content: String,
-        is_error: bool,
-        metadata: Option<serde_json::Value>,
-        display_content: Vec<protocol::ToolDisplayContent>,
-        attachments: Vec<protocol::ToolAttachment>,
+        outcome: ToolOutcome,
     },
     NotifyError(String),
 }
@@ -524,14 +521,10 @@ pub(crate) fn step_task_owned(
                         invocation,
                         call_id,
                     } => match coerce_tool_result(lua, &v) {
-                        Ok(result) => outputs.push(TaskDriveOutput::ToolComplete {
+                        Ok(outcome) => outputs.push(TaskDriveOutput::ToolComplete {
                             invocation: *invocation,
                             call_id: call_id.clone(),
-                            content: result.content,
-                            is_error: result.is_error,
-                            metadata: result.metadata,
-                            display_content: result.display_content,
-                            attachments: result.attachments,
+                            outcome,
                         }),
                         Err(error) => emit_task_failure(
                             &task,
@@ -752,11 +745,7 @@ fn fail_completion(completion: &TaskCompletion, msg: &str, outputs: &mut Vec<Tas
         outputs.push(TaskDriveOutput::ToolComplete {
             invocation: *invocation,
             call_id: call_id.clone(),
-            content: format!("tool error: {msg}"),
-            is_error: true,
-            metadata: None,
-            display_content: Vec::new(),
-            attachments: Vec::new(),
+            outcome: ToolOutcome::error(format!("tool error: {msg}")),
         });
     }
 }
@@ -804,30 +793,18 @@ fn decode_yield(_lua: &Lua, v: LuaValue) -> Result<Yield, String> {
 
 /// Coerce a task return value to content, status, bounded JSON metadata, and retained display
 /// content. Large presentation payloads and attachments are extracted before metadata limits.
-fn coerce_tool_result(lua: &Lua, value: &LuaValue) -> LuaResult<crate::lua::LuaToolResultParts> {
+fn coerce_tool_result(lua: &Lua, value: &LuaValue) -> LuaResult<ToolOutcome> {
     match value {
-        LuaValue::String(content) => Ok(crate::lua::LuaToolResultParts {
+        LuaValue::String(content) => Ok(ToolOutcome {
             content: content.to_string_lossy(),
-            is_error: false,
-            metadata: None,
-            display_content: Vec::new(),
-            attachments: Vec::new(),
+            ..ToolOutcome::default()
         }),
         LuaValue::Table(result) => crate::lua::tool_result_from_lua_table(lua, result),
-        LuaValue::Nil => Ok(crate::lua::LuaToolResultParts {
-            content: String::new(),
-            is_error: false,
-            metadata: None,
-            display_content: Vec::new(),
-            attachments: Vec::new(),
-        }),
-        other => Ok(crate::lua::LuaToolResultParts {
-            content: format!("tool returned non-string value: {}", other.type_name()),
-            is_error: true,
-            metadata: None,
-            display_content: Vec::new(),
-            attachments: Vec::new(),
-        }),
+        LuaValue::Nil => Ok(ToolOutcome::default()),
+        other => Ok(ToolOutcome::error(format!(
+            "tool returned non-string value: {}",
+            other.type_name()
+        ))),
     }
 }
 
@@ -1026,12 +1003,7 @@ mod tests {
 
         assert!(matches!(
             out.as_slice(),
-            [TaskDriveOutput::ToolComplete {
-                call_id,
-                content,
-                is_error: true,
-                ..
-            }] if call_id == "slow-tool" && content == "tool error: timed out after 0.1s"
+            [TaskDriveOutput::ToolComplete { call_id, outcome: ToolOutcome { content, is_error: true, .. }, .. }] if call_id == "slow-tool" && content == "tool error: timed out after 0.1s"
         ));
         assert!(rt.tasks.is_empty());
     }
@@ -1147,11 +1119,14 @@ mod tests {
             TaskDriveOutput::ToolComplete {
                 invocation,
                 call_id,
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
+                outcome:
+                    ToolOutcome {
+                        content,
+                        is_error,
+                        metadata,
+                        display_content,
+                        attachments,
+                    },
             } => {
                 assert_eq!(invocation.request_id, 7);
                 assert_eq!(call_id, "c1");
@@ -1197,8 +1172,12 @@ mod tests {
 
         let out = rt.drive(&lua, Instant::now());
         let TaskDriveOutput::ToolComplete {
-            metadata,
-            display_content,
+            outcome:
+                ToolOutcome {
+                    metadata,
+                    display_content,
+                    ..
+                },
             ..
         } = &out[0]
         else {
@@ -1249,7 +1228,7 @@ mod tests {
         ));
         assert!(output.iter().any(|output| matches!(
             output,
-            TaskDriveOutput::ToolComplete { content, is_error: true, metadata: None, .. }
+            TaskDriveOutput::ToolComplete { outcome: ToolOutcome { content, is_error: true, metadata: None, .. }, .. }
                 if content.contains("table cycle")
         )));
     }
@@ -1282,10 +1261,14 @@ mod tests {
             .iter()
             .find_map(|output| match output {
                 TaskDriveOutput::ToolComplete {
-                    content,
-                    is_error,
-                    metadata,
-                    display_content,
+                    outcome:
+                        ToolOutcome {
+                            content,
+                            is_error,
+                            metadata,
+                            display_content,
+                            ..
+                        },
                     ..
                 } => Some((content, is_error, metadata, display_content)),
                 TaskDriveOutput::NotifyError(_) | TaskDriveOutput::ToolEvaluated { .. } => None,
@@ -1322,9 +1305,13 @@ mod tests {
 
         let output = runtime.drive(&lua, Instant::now());
         let TaskDriveOutput::ToolComplete {
-            metadata,
-            display_content,
-            is_error,
+            outcome:
+                ToolOutcome {
+                    metadata,
+                    display_content,
+                    is_error,
+                    ..
+                },
             ..
         } = &output[0]
         else {
@@ -1368,9 +1355,13 @@ mod tests {
 
         let output = runtime.drive(&lua, Instant::now());
         let TaskDriveOutput::ToolComplete {
-            metadata,
-            attachments,
-            is_error,
+            outcome:
+                ToolOutcome {
+                    metadata,
+                    attachments,
+                    is_error,
+                    ..
+                },
             ..
         } = &output[0]
         else {
@@ -1405,7 +1396,7 @@ mod tests {
         let out = rt.drive(&lua, Instant::now());
         assert!(matches!(
             &out[0],
-            TaskDriveOutput::ToolComplete { is_error: true, content, .. } if content == "boom"
+            TaskDriveOutput::ToolComplete { outcome: ToolOutcome { is_error: true, content, .. }, .. } if content == "boom"
         ));
     }
 
@@ -1428,9 +1419,15 @@ mod tests {
         let has_notification = out
             .iter()
             .any(|o| matches!(o, TaskDriveOutput::NotifyError(m) if m.contains("bang")));
-        let has_tool_err = out
-            .iter()
-            .any(|o| matches!(o, TaskDriveOutput::ToolComplete { is_error: true, .. }));
+        let has_tool_err = out.iter().any(|o| {
+            matches!(
+                o,
+                TaskDriveOutput::ToolComplete {
+                    outcome: ToolOutcome { is_error: true, .. },
+                    ..
+                }
+            )
+        });
         assert!(has_notification);
         assert!(has_tool_err);
         assert_eq!(rt.tasks.len(), 0);

@@ -3,6 +3,11 @@ source: tests/scenarios.rs
 expression: out.events
 ---
 [
+  {
+    "Session": {
+      "id": "[session_id]"
+    }
+  },
   "Ready",
   {
     "HistoryUpdated": {
@@ -50,6 +55,7 @@ expression: out.events
     "TokenUsage": {
       "background": false,
       "cost_usd": null,
+      "model": "claude-test",
       "tokens_per_sec": "[tps]",
       "usage": {
         "completion_tokens": 3,

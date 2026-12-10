@@ -180,13 +180,12 @@ impl PreparedSessionLoad {
     }
 
     fn finish(self) -> crate::app::session_document::StoreBackedSessionDocument {
-        crate::app::session_document::SessionDocument::from_store(
+        crate::app::session_document::StoreBackedSessionDocument::new(
             self.session,
+            self.transcript,
             self.live_session,
             self.head,
-            self.transcript,
         )
-        .into_store_backed()
     }
 }
 
@@ -251,7 +250,7 @@ enum SessionAdoptionStage {
         deadline: std::time::Instant,
     },
     Closing {
-        close: Option<Box<crate::persist::PendingPersistenceClose>>,
+        close: Option<Box<smelt_core::session::writer::PendingPersistenceClose>>,
     },
     Reloading,
 }
@@ -428,7 +427,8 @@ pub(super) fn prepare_session_load(
         transcript_record_tail,
         ..
     } = resume;
-    let transcript = if head.transcript_record_count.get() == 0 && head.history_len.get() == 0 {
+    // Without records the transcript is rebuilt from the history once loaded.
+    let transcript = if head.transcript_record_count.get() == 0 {
         crate::app::transcript::LoadedTranscript::empty_from_store(address.clone())
     } else {
         crate::app::transcript::LoadedTranscript::from_record_slice(
@@ -741,7 +741,7 @@ impl super::TuiApp {
     }
 
     pub(super) fn poll_session_adoption(&mut self) {
-        if !self.conversation.writer_is_opening() {
+        if !self.conversation.open().writer_is_opening() {
             if let Some((generation, id, seed)) = self.session_load.continuation.take() {
                 if self.session_load.operations.is_current(generation)
                     && self.conversation.session().id == id
@@ -767,7 +767,7 @@ impl super::TuiApp {
                     adoption.source_revision = self.conversation.document_revision();
                     adoption.stage = SessionAdoptionStage::Flushing {
                         deadline: self.core.clock.instant_now()
-                            + crate::persist::DEFAULT_PERSISTENCE_DEADLINE,
+                            + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
                     };
                     self.session_load.adoption = Some(adoption);
                     self.poll_session_adoption();
@@ -778,11 +778,11 @@ impl super::TuiApp {
                 if cancelled {
                     Ok(None)
                 } else {
-                    match self.conversation.poll_persistence_settled() {
+                    match self.conversation.open_mut().poll_settled() {
                         Some(Ok(())) => {
-                            let close = self.conversation.begin_persistence_close(
+                            let close = self.conversation.open().begin_close(
                                 self.core.clock.instant_now()
-                                    + crate::persist::DEFAULT_PERSISTENCE_DEADLINE,
+                                    + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
                             );
                             adoption.stage = SessionAdoptionStage::Closing {
                                 close: close.map(Box::new),
@@ -804,7 +804,7 @@ impl super::TuiApp {
             }
             SessionAdoptionStage::Closing { close, .. } => {
                 if let Some(close) = close {
-                    match self.conversation.poll_persistence_close(
+                    match self.conversation.open_mut().poll_close(
                         close.as_ref(),
                         cancelled,
                         self.core.clock.instant_now(),

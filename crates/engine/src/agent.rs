@@ -3091,6 +3091,7 @@ fn send_usage(
     let cost = resolved.pricing.cost(&usage);
     let _ = tx.send(EngineEvent::TokenUsage {
         usage,
+        model: target.model.clone(),
         tokens_per_sec,
         cost_usd: if cost > 0.0 { Some(cost) } else { None },
         background,

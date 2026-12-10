@@ -4,6 +4,8 @@ use mlua::{Function, Lua, ObjectLike, Table, Value};
 use protocol::{EngineEvent, ModelCatalogMetadata, ModelTarget, ReasoningEffort, UiCommand};
 
 use super::{LuaHandle, LuaShared};
+use crate::runtime::Core;
+use crate::session_runtime::ModelHistoryRead;
 use crate::{ActiveModel, RuntimeState};
 
 /// Frontend-owned inputs inherited by an auxiliary request.
@@ -14,6 +16,20 @@ pub struct AskContext {
     pub reasoning_effort: ReasoningEffort,
     pub fast_mode: bool,
     pub session_id: String,
+}
+
+impl AskContext {
+    /// A request with its own system prompt, no tools and no reasoning.
+    pub fn standalone(system: String, session_id: String) -> Self {
+        Self {
+            system,
+            tools: Vec::new(),
+            mode: protocol::AgentMode::default(),
+            reasoning_effort: ReasoningEffort::Off,
+            fast_mode: false,
+            session_id,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -28,6 +44,45 @@ pub struct AskRequest {
     pub visible_retries: bool,
     /// The live session history `messages` continue.
     pub inherited: Option<protocol::InheritedHistory>,
+}
+
+impl AskRequest {
+    /// A request without its own messages continues the session history.
+    pub fn inherit_history(
+        &mut self,
+        read: ModelHistoryRead,
+        artifact_dir: std::path::PathBuf,
+    ) -> Result<(), String> {
+        if self.messages.is_empty() {
+            self.inherited = Some(protocol::InheritedHistory {
+                identity: read.identity()?,
+                items: read.read()?.items,
+                artifact_dir,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Sends `request` on its model: the one it names, or the auxiliary model of
+/// the active one.
+pub fn send(core: &mut Core, context: AskContext, request: AskRequest) -> Result<(), String> {
+    let model = select_model(&core.config, request.model.as_deref())?;
+    let api_key = match request.model {
+        Some(_) => crate::credentials::lookup_api_key(&model.api_key_env, |v| std::env::var(v))
+            .map_err(|error| error.message())?,
+        None => crate::session_host::model::target(core)?.api_key,
+    };
+    let catalog = model.reasoning_catalog();
+    let command = prepare_request(
+        &core.config,
+        context,
+        request,
+        model.target(api_key),
+        &catalog,
+    )?;
+    core.engine.send(command);
+    Ok(())
 }
 
 pub fn select_model(config: &RuntimeState, reference: Option<&str>) -> Result<ActiveModel, String> {

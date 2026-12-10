@@ -285,7 +285,7 @@ See [Other configs](../customize/index.md#other-configs).
 | Flag                        | Description                                                        |
 | --------------------------- | ------------------------------------------------------------------ |
 | `-r, --resume [SESSION_ID]` | Resume a session (picker if no ID)                                 |
-| `--ephemeral`               | Do not persist this interactive session or show it in resume lists |
+| `--ephemeral`               | Do not save this session or show it in resume lists                |
 | `-w, --worktree [NAME]`     | Start in a managed git worktree, optionally named `NAME`           |
 
 With `--worktree` and no name, smelt generates a memorable random name and
@@ -295,8 +295,8 @@ worktrees live under `<repo>/.worktrees/`; the default base is `main`, then
 `master`, then `HEAD`. Set `smelt.settings.worktree_root` to choose another root.
 See [Managed worktrees](../guide/parallel.md#work-in-worktrees).
 
-Headless runs are one-shot and never saved, so `--resume` has no effect with
-`--headless`, and `--ephemeral` conflicts with it.
+Headless runs are saved too. With `--headless`, `--resume` needs a session id.
+See [Headless sessions](../guide/headless.md#sessions).
 
 ## Runtime
 
@@ -304,6 +304,7 @@ Headless runs are one-shot and never saved, so `--resume` has no effect with
 | --------------------- | ----------------------------------------------------------------------------- |
 | `--version` / `-v`    | Print the smelt build identity (same as `/version`)                           |
 | `--headless`          | No TUI; requires a message or `--prompt-file`. See [Headless](../guide/headless.md). |
+| `--acp`               | Serve an editor over the Agent Client Protocol on stdio. See [Editors](../guide/editors.md). |
 | `--format <FORMAT>`   | Headless output format: `text` (default) or `json` (JSONL events)             |
 | `--verbose`           | Show tool output in headless mode                                             |
 | `--color <WHEN>`      | Color output: `auto` (default), `always`, `never`                             |

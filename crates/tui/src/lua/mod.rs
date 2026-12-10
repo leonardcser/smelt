@@ -22,9 +22,7 @@ pub(crate) use app_ref::{
     with_session_host, with_ui_host,
 };
 
-pub(crate) use smelt_core::lua::{
-    LuaHandle, TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult,
-};
+pub(crate) use smelt_core::lua::LuaHandle;
 
 use mlua::prelude::*;
 
@@ -412,7 +410,6 @@ pub(crate) struct LuaShared {
     /// Last terminal title declaration made while this generation was a
     /// candidate. `Some(None)` means clear the title at commit.
     pub(crate) staged_terminal_title: Mutex<Option<Option<String>>>,
-    pub(crate) staged_notices: Mutex<Vec<(smelt_core::messages::MessageKind, String, String)>>,
     theme_metadata: Mutex<api::theme::ThemeMetadata>,
 }
 
@@ -454,7 +451,6 @@ impl LuaShared {
             pending_focus: Mutex::new(None),
             transcript_view_watchers: Arc::new(TranscriptViewWatchers::default()),
             staged_terminal_title: Mutex::new(None),
-            staged_notices: Mutex::new(Vec::new()),
             theme_metadata: Mutex::new(
                 api::theme::ThemeMetadata::of(crate::theme::default_baked()),
             ),
@@ -679,7 +675,9 @@ impl LuaRuntime {
         project_cwd: Option<std::path::PathBuf>,
     ) -> Self {
         let shared = Arc::new(LuaShared::with_core(Arc::new(
-            smelt_core::lua::LuaShared::new(&smelt_core::lua::LuaSession::for_frontend(frontend)),
+            smelt_core::lua::LuaShared::new(&smelt_core::lua::SessionServices::for_frontend(
+                frontend,
+            )),
         )));
         let core = smelt_core::lua::LuaRuntime::with_shared_for_runtime(
             shared.core_arc(),
@@ -1094,6 +1092,7 @@ mod tests {
     }
 
     use super::*;
+    use smelt_core::lua::{TaskDriveOutput, ToolCallIds, ToolEnv, ToolExecResult};
 
     /// The global scope, as a key in `vim_mode` looks it up.
     fn global_frames(vim_mode: Option<&str>) -> [smelt_core::lua::keymaps::Frame<'static>; 1] {
@@ -1769,9 +1768,11 @@ mod tests {
                 std::time::Instant::now(),
             )
         });
-        if let smelt_core::lua::ToolExecResult::Immediate {
-            content, is_error, ..
-        } = started
+        if let smelt_core::lua::ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
+            content,
+            is_error,
+            ..
+        }) = started
         {
             panic!("headless notebook tool completed immediately: is_error={is_error}, content={content}");
         }
@@ -1785,7 +1786,11 @@ mod tests {
             });
             completion = outputs.into_iter().find_map(|output| match output {
                 smelt_core::lua::TaskDriveOutput::ToolComplete {
-                    content, is_error, ..
+                    outcome:
+                        smelt_core::lua::ToolOutcome {
+                            content, is_error, ..
+                        },
+                    ..
                 } => Some((content, is_error)),
                 _ => None,
             });
@@ -3354,13 +3359,13 @@ mod tests {
             test_env(),
             std::time::Instant::now(),
         ) {
-            ToolExecResult::Immediate {
+            ToolExecResult::Immediate(smelt_core::lua::ToolOutcome {
                 content,
                 is_error,
                 metadata,
                 display_content,
                 attachments,
-            } => {
+            }) => {
                 assert_eq!(content, "hi world");
                 assert!(!is_error);
                 assert!(metadata.is_none());
@@ -3403,7 +3408,9 @@ mod tests {
             std::time::Instant::now(),
         ) {
             ToolExecResult::Pending => {}
-            ToolExecResult::Immediate { .. } => panic!("expected pending after yield"),
+            ToolExecResult::Immediate(smelt_core::lua::ToolOutcome { .. }) => {
+                panic!("expected pending after yield")
+            }
         }
         // sleep(0) is elapsed; task resumes and completes.
         let outs = rt.drive_tasks(std::time::Instant::now());
@@ -3415,11 +3422,14 @@ mod tests {
             TaskDriveOutput::ToolComplete {
                 invocation,
                 call_id,
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
+                outcome:
+                    smelt_core::lua::ToolOutcome {
+                        content,
+                        is_error,
+                        metadata,
+                        display_content,
+                        attachments,
+                    },
             } => {
                 assert_eq!(invocation.request_id, 7);
                 assert_eq!(call_id, "c9");
@@ -3474,8 +3484,10 @@ mod tests {
                     TaskDriveOutput::ToolComplete {
                         invocation,
                         call_id,
-                        content,
-                        is_error,
+                        outcome:
+                            smelt_core::lua::ToolOutcome {
+                                content, is_error, ..
+                            },
                         ..
                     } if invocation.request_id == 11
                         && call_id == "call-read-file-utf8-boundary" =>

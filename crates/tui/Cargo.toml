@@ -45,6 +45,7 @@ sha2.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 insta = { workspace = true }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+smelt-core = { workspace = true, features = ["harness"] }
 smelt-test-support = { workspace = true }
 
 [features]

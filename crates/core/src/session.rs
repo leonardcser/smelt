@@ -234,10 +234,59 @@ pub struct Session {
 
 pub use crate::session_store::{SessionStoreError, SessionStoreResult};
 
+pub mod document;
+mod ephemeral_dir;
+mod open;
 mod snapshots;
 mod storage;
+pub mod writer;
+pub use document::{NoRecords, RecordLog, RuntimeSessionMetadata, SessionDocument};
+pub use ephemeral_dir::EphemeralDir;
+pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess};
 pub use snapshots::{CheckpointEvents, HistorySnapshots};
 pub use storage::*;
+
+/// Where a session's state lives: the store, or a scratch directory removed
+/// at exit for a session that is never saved.
+#[derive(Debug)]
+pub enum SessionPersistence {
+    Persistent,
+    Ephemeral(EphemeralDir),
+}
+
+impl SessionPersistence {
+    pub fn ephemeral() -> std::io::Result<Self> {
+        EphemeralDir::create().map(Self::Ephemeral)
+    }
+
+    pub fn is_ephemeral(&self) -> bool {
+        matches!(self, Self::Ephemeral(_))
+    }
+
+    /// The directory that holds every session's artifacts.
+    pub fn artifacts_root(&self, sessions: &SessionStorage) -> std::path::PathBuf {
+        match self {
+            Self::Persistent => sessions.store().artifacts_dir(),
+            Self::Ephemeral(ephemeral) => ephemeral.path().to_path_buf(),
+        }
+    }
+
+    pub fn artifact_dir(&self, sessions: &SessionStorage, session: &Session) -> std::path::PathBuf {
+        match self {
+            Self::Persistent => sessions.artifact_dir_for(session),
+            Self::Ephemeral(ephemeral) => ephemeral.path().to_path_buf(),
+        }
+    }
+
+    /// Where the session is stored, if it is.
+    pub fn store_address(
+        &self,
+        sessions: &SessionStorage,
+        session: &Session,
+    ) -> Option<SessionStoreAddress> {
+        matches!(self, Self::Persistent).then(|| sessions.address(session.id.clone()))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionMeta {

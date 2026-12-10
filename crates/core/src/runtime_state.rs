@@ -289,6 +289,31 @@ impl RuntimeState {
         self.model_selection.active.as_ref()
     }
 
+    /// The model a session's token counts are taken on.
+    pub fn context_token_identity(&self) -> crate::session::ContextTokenIdentity {
+        let active = self.active_model();
+        crate::session::ContextTokenIdentity {
+            model: active.map(|model| model.model_name.clone()),
+            api_base: active.map(|model| model.api_base.clone()),
+            provider_type: active.map(|model| model.provider_type.clone()),
+        }
+    }
+
+    /// The runtime settings a save records with `session`.
+    pub fn session_metadata(
+        &self,
+        session: &crate::session::Session,
+        updated_at_ms: u64,
+    ) -> crate::session::RuntimeSessionMetadata {
+        crate::session::RuntimeSessionMetadata {
+            updated_at_ms,
+            mode: self.mode.as_str().to_string(),
+            reasoning_effort: self.reasoning_effort.clone(),
+            model: self.model_selection.requested_key.clone(),
+            fast_mode: session.fast_mode.unwrap_or(self.settings.fast_mode),
+        }
+    }
+
     pub fn active_model_mut(&mut self) -> Option<&mut ActiveModel> {
         self.model_selection.active.as_mut()
     }

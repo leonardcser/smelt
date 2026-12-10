@@ -1,10 +1,14 @@
-//! Scoped Core access for Lua bindings.
+//! Scoped Core and session access for Lua bindings.
 //!
-//! A frontend lends its `Core` to Lua only for the dynamic extent of one Lua
-//! entry. The scoped slot carries the borrow lifetime, so callbacks cannot
-//! retain host authority or alias an ordinary Rust borrow.
+//! A frontend lends its `Core`, and the session it runs, to Lua only for the
+//! dynamic extent of one Lua entry. The scoped slot carries the borrow
+//! lifetime, so callbacks cannot retain host authority or alias an ordinary
+//! Rust borrow.
 
 use super::runtime::Core;
+use crate::lua::ask::AskRequest;
+use crate::messages::MessageKind;
+use crate::runtime_state::ActiveModel;
 use scoped_tls_hkt::scoped_thread_local;
 
 /// Exclusive access to the core capability during one Lua entry.
@@ -14,12 +18,122 @@ use scoped_tls_hkt::scoped_thread_local;
 /// not retain the borrowed Core.
 pub trait LuaHost {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core));
+
+    /// Lends the session this host runs. Hosts without one, such as a bare
+    /// `Core`, return `false` without calling `callback`.
+    fn with_session(&mut self, _callback: &mut dyn FnMut(&mut dyn LuaSession)) -> bool {
+        false
+    }
+
+    /// Shows a notice Lua raised; the message log already holds it. Hosts
+    /// without a place to show notices ignore them.
+    fn show_notice(&mut self, _kind: MessageKind, _body: &str) {}
 }
 
 impl LuaHost for Core {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core)) {
         callback(self);
     }
+}
+
+/// What Lua may read and do in the session a frontend runs, the same under
+/// every frontend.
+pub trait LuaSession {
+    fn session_id(&self) -> String;
+
+    fn status(&self) -> SessionStatus;
+
+    /// The messages the next request sends.
+    fn model_messages(&self) -> Result<Vec<protocol::Message>, String>;
+
+    /// Installs a model-context checkpoint; see
+    /// [`crate::session::SessionDocument::install_context_checkpoint`].
+    fn install_checkpoint(
+        &mut self,
+        kind: String,
+        summary: String,
+        first_live_message_index: usize,
+        tokens_before: Option<u32>,
+    ) -> bool;
+
+    fn engine_state(&self) -> EngineState;
+
+    /// Changes when the active turn ends or is replaced, or work is cancelled.
+    fn turn_epoch(&self) -> String;
+
+    /// Sends an auxiliary request. Without `system`, it inherits the
+    /// session's system prompt, tools and reasoning effort, and its history
+    /// when `request.messages` is empty.
+    fn ask(&mut self, system: Option<String>, request: AskRequest) -> Result<(), String>;
+
+    /// Shows that the session's context is being recalculated, as while
+    /// compacting, until the returned work is removed.
+    fn begin_context_recalculation(&mut self, label: String) -> Box<dyn ContextWork>;
+
+    /// Shows the summary a compaction is writing, or clears it.
+    fn set_compaction_preview(&mut self, summary: Option<String>);
+}
+
+/// A unit of session work a frontend may show, and may end on its own.
+/// Dropping it ends the work.
+pub trait ContextWork {
+    fn alive(&self) -> bool;
+
+    /// Ends the work; returns whether it was still alive.
+    fn remove(&self) -> bool;
+}
+
+/// Live status for status bars and plugins.
+pub struct SessionStatus {
+    pub active_model: Option<ActiveModel>,
+    pub cost: f64,
+    pub mode: String,
+    /// The mode changed and applies from the next turn.
+    pub mode_pending: bool,
+    pub reasoning: String,
+    pub reasoning_pending: bool,
+    pub context_recalculating: bool,
+    pub context_tokens: Option<u32>,
+    pub context_window: Option<u32>,
+    /// The context reading was taken on another model.
+    pub context_stale: bool,
+}
+
+impl SessionStatus {
+    /// The status a frontend without pending configuration reports.
+    pub fn read(core: &Core, session: &crate::session::Session) -> Self {
+        let context_tokens = session.display_context_tokens();
+        Self {
+            active_model: core.config.active_model().cloned(),
+            cost: session.session_cost_usd,
+            mode: core.config.mode.as_str().to_owned(),
+            mode_pending: false,
+            reasoning: core.config.reasoning_effort.label().to_owned(),
+            reasoning_pending: false,
+            context_recalculating: false,
+            context_tokens,
+            context_window: core.config.context_window,
+            context_stale: context_tokens.is_some()
+                && session.display_context_tokens_stale(&core.config.context_token_identity()),
+        }
+    }
+}
+
+/// The engine state `smelt.engine.state` reports.
+#[derive(Default)]
+pub struct EngineState {
+    /// A turn is being prepared, persisted, executed or finalized.
+    pub turn_active: bool,
+    pub continuation_token: Option<u64>,
+    /// Automatic turn dispatch is stopped after an error or cancellation.
+    pub pause: Option<EnginePause>,
+    /// The custom command the paused turn runs for.
+    pub command: Option<String>,
+}
+
+pub struct EnginePause {
+    pub error_kind: Option<&'static str>,
+    pub retry_at_ms: Option<u64>,
 }
 
 scoped_thread_local!(static mut HOST: for<'a> &'a mut dyn LuaHost);
@@ -40,6 +154,12 @@ pub fn scope_core<R>(core: &mut Core, body: impl FnOnce() -> R) -> R {
 /// borrow until the active Lua callback returns.
 pub fn host_access_active() -> bool {
     HOST.is_set()
+}
+
+/// Borrow the host currently lent to Lua, or return `None` outside a Lua
+/// entry.
+pub fn try_with_host<R>(callback: impl FnOnce(&mut dyn LuaHost) -> R) -> Option<R> {
+    HOST.is_set().then(|| HOST.with(|host| callback(host)))
 }
 
 /// Borrow the Core currently lent to Lua.
@@ -64,10 +184,35 @@ pub fn try_with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> Option<R> {
     HOST.is_set().then(|| with_core(callback))
 }
 
+/// Borrow the session currently lent to Lua, or return `None` outside a Lua
+/// entry or under a host without a session.
+pub fn try_with_session<R>(callback: impl FnOnce(&mut dyn LuaSession) -> R) -> Option<R> {
+    if !HOST.is_set() {
+        return None;
+    }
+    let mut callback = Some(callback);
+    let mut result = None;
+    HOST.with(|host| {
+        host.with_session(&mut |session| {
+            let callback = callback
+                .take()
+                .expect("Lua session callback ran more than once");
+            result = Some(callback(session));
+        });
+    });
+    result
+}
+
+/// Borrow the session currently lent to Lua, or fail when none is.
+pub fn with_session<R>(callback: impl FnOnce(&mut dyn LuaSession) -> R) -> mlua::Result<R> {
+    try_with_session(callback).ok_or_else(|| mlua::Error::runtime("no session is running"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn host_is_unavailable_outside_a_scoped_lua_entry() {
         assert!(super::try_with_core(|_| ()).is_none());
+        assert!(super::try_with_session(|_| ()).is_none());
     }
 }

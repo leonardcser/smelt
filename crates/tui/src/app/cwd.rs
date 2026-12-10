@@ -16,7 +16,7 @@ pub(crate) enum SessionCwdRestore {
 pub(super) struct PreparedLuaInputs {
     pub(super) cwd: std::path::PathBuf,
     pub(super) project: smelt_worktree::ProjectContext,
-    pub(super) prompt_inputs: crate::prompt_inputs::PromptInputs,
+    pub(super) prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
     pub(super) skills: std::sync::Arc<engine::SkillLoader>,
     pub(super) system_prompt_read_error: Option<String>,
 }
@@ -59,7 +59,7 @@ impl PreparedProjectContext {
 
     fn with_lua_inputs(
         self,
-        mut prompt_inputs: crate::prompt_inputs::PromptInputs,
+        mut prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
         refresh_agent_inputs: bool,
     ) -> PreparedLuaInputs {
         let (skills, system_prompt_read_error) = if refresh_agent_inputs {
@@ -387,7 +387,7 @@ impl TuiApp {
     pub(super) fn park_cwd_tool_completion(
         &mut self,
         call_id: String,
-        tool_completion: super::agent::LuaToolCompletion,
+        tool_completion: smelt_core::lua::ToolOutcome,
     ) {
         let Some(CwdOwner::Tool { completion, .. }) = self
             .lua

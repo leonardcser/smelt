@@ -3093,9 +3093,30 @@ fn run_headless_stream_with_launch(
     launch: impl FnOnce(&Path, &mut Command),
 ) -> StreamingTrial {
     let home = tempfile::tempdir().unwrap();
+    run_headless_stream_in(
+        home.path(),
+        bodies,
+        ending,
+        model,
+        format,
+        provider_type,
+        launch,
+    )
+}
+
+/// Runs headless against a scripted provider, with state under `home`.
+fn run_headless_stream_in(
+    home: &Path,
+    bodies: &[String],
+    ending: StreamEnding,
+    model: &str,
+    format: &str,
+    provider_type: &str,
+    launch: impl FnOnce(&Path, &mut Command),
+) -> StreamingTrial {
     let provider = TcpListener::bind("127.0.0.1:0").unwrap();
     provider.set_nonblocking(true).unwrap();
-    let config = home.path().join("init.lua");
+    let config = home.join("init.lua");
     std::fs::write(
         &config,
         format!(
@@ -3124,9 +3145,9 @@ smelt.tools.register({{
         ),
     )
     .unwrap();
-    let stdout = home.path().join("events.jsonl");
-    let stderr = home.path().join("stderr");
-    let mut command = isolated_smelt_command(home.path());
+    let stdout = home.join("events.jsonl");
+    let stderr = home.join("stderr");
+    let mut command = isolated_smelt_command(home);
     if matches!(ending, StreamEnding::CancelDuringRetry) {
         // The cancel must land inside the first backoff wait.
         command.env("SMELT_RETRY_BASE_DELAY_MS", "30000");
@@ -3148,7 +3169,7 @@ smelt.tools.register({{
         .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .process_group(0);
-    launch(home.path(), &mut command);
+    launch(home, &mut command);
     let child = command.spawn().unwrap();
     let mut process = ChildProcessGroup {
         id: child.id() as i32,
@@ -3173,30 +3194,9 @@ smelt.tools.register({{
             // The response is written a byte at a time; without TCP_NODELAY
             // Nagle holds each byte until the client's delayed ACK arrives.
             stream.set_nodelay(true).unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let post = line.starts_with("POST ");
-            let mut length = 0;
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse::<u64>().unwrap();
-                    }
-                }
-            }
-            let mut request_body = Vec::new();
-            reader.take(length).read_to_end(&mut request_body).unwrap();
-            if !post {
-                let body = r#"{"data":[{"id":"test-model","context_window":100000}]}"#;
-                write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let Some(request_body) = read_chat_request(&mut stream) else {
                 continue;
-            }
+            };
             request_bodies.push(serde_json::from_slice(&request_body).unwrap());
             let body = &bodies[requests.min(bodies.len() - 1)];
             requests += 1;
@@ -3262,10 +3262,40 @@ smelt.tools.register({{
         events,
         requests,
         request_bodies,
-        tool_effect: std::fs::read_to_string(home.path().join("tool-executed")).ok(),
+        tool_effect: std::fs::read_to_string(home.join("tool-executed")).ok(),
         stdout,
         stderr: std::fs::read_to_string(stderr).unwrap(),
     }
+}
+
+/// Reads one request to the scripted provider. Answers a model list request
+/// itself; returns a chat request's body.
+fn read_chat_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut reader = BufReader::new(&mut *stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let post = line.starts_with("POST ");
+    let mut length = 0;
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse::<u64>().unwrap();
+            }
+        }
+    }
+    let mut body = Vec::new();
+    reader.take(length).read_to_end(&mut body).unwrap();
+    if post {
+        return Some(body);
+    }
+    let models = r#"{"data":[{"id":"test-model","context_window":100000}]}"#;
+    write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{models}", models.len()).unwrap();
+    None
 }
 
 fn stream_event(value: serde_json::Value) -> String {
@@ -5158,7 +5188,7 @@ assert(type(smelt.engine.on_prepare_request) == "function")
 assert(type(smelt.model.list) == "function")
 assert(type(smelt.text.width) == "function")
 local ok, err = pcall(smelt.engine.ask, { system = "test" })
-assert(not ok and tostring(err):find("requires an active terminal UI", 1, true), tostring(err))
+assert(not ok and tostring(err):find("no session is running", 1, true), tostring(err))
 "#,
     );
     assert!(
@@ -5167,6 +5197,330 @@ assert(not ok and tostring(err):find("requires an active terminal UI", 1, true),
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"headless-config-ok");
+}
+
+#[test]
+fn headless_resume_continues_saved_history_with_one_cwd_note() {
+    let home = tempfile::tempdir().unwrap();
+    let answer = |text: &str| {
+        stream_event(serde_json::json!({"choices": [{"delta": {"content": text}}]}))
+            + &stream_finish()
+    };
+    let run = |body: String, args: Vec<String>| {
+        run_headless_stream_in(
+            home.path(),
+            &[body],
+            StreamEnding::Eof,
+            "\"test-model\"",
+            "json",
+            "openai-compatible",
+            |_, command| {
+                command.args(args);
+            },
+        )
+    };
+    let first = run(answer("first answer"), vec!["first question".into()]);
+    assert_eq!(first.status.code(), Some(0), "{}", first.stderr);
+    let id = first
+        .events
+        .iter()
+        .find_map(|event| event["Session"]["id"].as_str())
+        .expect("session id event")
+        .to_owned();
+
+    let second = run(
+        answer("second answer"),
+        vec!["--resume".into(), id, "second question".into()],
+    );
+    assert_eq!(second.status.code(), Some(0), "{}", second.stderr);
+    let turn_id = |trial: &StreamingTrial| {
+        trial
+            .events
+            .iter()
+            .find_map(|event| event["HistoryUpdated"]["turn_id"].as_u64())
+            .expect("history update event")
+    };
+    assert_eq!(turn_id(&second), turn_id(&first) + 1);
+    let request = serde_json::to_string(&second.request_bodies[0]["messages"]).unwrap();
+    let order: Vec<usize> = ["first question", "first answer", "second question"]
+        .iter()
+        .map(|text| {
+            request
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} in {request}"))
+        })
+        .collect();
+    assert!(order.is_sorted(), "{request}");
+    assert_eq!(
+        request.matches("Current working directory").count(),
+        1,
+        "{request}"
+    );
+}
+
+#[test]
+fn headless_prints_notices_raised_while_config_loads() {
+    let output = run_headless_config(r#"smelt.notify.warn("config notice")"#);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("warning: config notice"), "{stderr}");
+}
+
+/// `smelt --acp` under test, driven as an editor drives it.
+struct AcpPeer {
+    process: ChildProcessGroup,
+    stdin: Option<std::process::ChildStdin>,
+    messages: std::sync::mpsc::Receiver<serde_json::Value>,
+    next_id: u64,
+}
+
+impl AcpPeer {
+    fn start(home: &Path, config: &Path) -> Self {
+        let mut child = isolated_smelt_command(home)
+            .env("SMELT_STREAM_TEST_KEY", "test-only")
+            .args(["--acp", "--model", "test/test-model", "--config"])
+            .arg(config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(File::create(home.join("stderr")).unwrap())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, messages) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines() {
+                let line = line.unwrap();
+                let message =
+                    serde_json::from_str(&line).unwrap_or_else(|error| panic!("{error}: {line}"));
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            process: ChildProcessGroup {
+                id: child.id() as i32,
+                child,
+            },
+            stdin,
+            messages,
+            next_id: 0,
+        }
+    }
+
+    fn send(&mut self, message: serde_json::Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Calls `method` and returns its result, with every message smelt sent
+    /// meanwhile. Allows each tool call smelt asks about for the session.
+    fn call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> (serde_json::Value, Vec<serde_json::Value>) {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        );
+        let mut seen = Vec::new();
+        loop {
+            let message = self
+                .messages
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("no answer to {method}; saw {seen:?}"));
+            if message["id"] == id && message.get("method").is_none() {
+                let result = message
+                    .get("result")
+                    .unwrap_or_else(|| panic!("{method} failed: {message}"));
+                return (result.clone(), seen);
+            }
+            if message["method"] == "session/request_permission" {
+                self.send(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {"outcome": {"outcome": "selected", "optionId": "allow_always"}},
+                }));
+            }
+            seen.push(message);
+        }
+    }
+
+    /// Closes smelt's input, as an editor does when it is done, and waits
+    /// for smelt to exit.
+    fn finish(mut self) -> std::process::ExitStatus {
+        self.stdin = None;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = self.process.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "smelt --acp did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Session updates of `kind` among `messages`.
+fn acp_updates<'a>(
+    messages: &'a [serde_json::Value],
+    kind: &'a str,
+) -> impl Iterator<Item = &'a serde_json::Value> {
+    messages
+        .iter()
+        .map(|message| &message["params"]["update"])
+        .filter(move |update| update["sessionUpdate"] == kind)
+}
+
+fn acp_text(messages: &[serde_json::Value], kind: &str) -> String {
+    acp_updates(messages, kind)
+        .filter_map(|update| update["content"]["text"].as_str())
+        .collect()
+}
+
+#[test]
+fn acp_session_asks_approval_once_and_loads_back() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(home.path()).unwrap();
+    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = provider.local_addr().unwrap();
+    let probe = |id: &str, value: &str| {
+        stream_event(serde_json::json!({
+            "choices": [{"delta": {"tool_calls": [{
+                "index": 0, "id": id, "type": "function",
+                "function": {"name": "write_probe", "arguments": serde_json::json!({"value": value}).to_string()}
+            }]}}]
+        })) + &stream_finish_reason("tool_calls")
+    };
+    let done = stream_event(serde_json::json!({"choices": [{"delta": {"content": "Done."}}]}))
+        + &stream_finish();
+    let bodies = [
+        probe("probe", "approved"),
+        done.clone(),
+        probe("again", "remembered"),
+        done,
+    ];
+    std::thread::spawn(move || {
+        let mut answered = 0;
+        for stream in provider.incoming() {
+            let mut stream = stream.unwrap();
+            if read_chat_request(&mut stream).is_none() {
+                continue;
+            }
+            let body = &bodies[answered.min(bodies.len() - 1)];
+            answered += 1;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let config = cwd.join("init.lua");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+smelt.settings.autoupgrade = "off"
+smelt.settings.auto_continue = "off"
+smelt.provider.register("test", {{
+  type = "openai-compatible",
+  api_base = "http://{address}/v1",
+  api_key_env = "SMELT_STREAM_TEST_KEY",
+  models = {{ "test-model" }},
+}})
+smelt.tools.register({{
+  name = "write_probe",
+  description = "Record a test side effect",
+  access = "write",
+  parameters = {{ type = "object", properties = {{ value = {{ type = "string" }} }} }},
+  execute = function(args)
+    assert(smelt.fs.write("tool-executed", args.value))
+    return {{ content = "recorded" }}
+  end,
+}})
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut acp = AcpPeer::start(&cwd, &config);
+    writeln!(acp.stdin.as_mut().unwrap(), "not json").unwrap();
+    let (initialized, seen) = acp.call("initialize", serde_json::json!({"protocolVersion": 1}));
+    assert_eq!(seen[0]["error"]["code"], -32700, "{seen:?}");
+    assert_eq!(initialized["protocolVersion"], 1);
+    assert_eq!(initialized["agentCapabilities"]["loadSession"], true);
+    let (session, _) = acp.call(
+        "session/new",
+        serde_json::json!({"cwd": cwd, "mcpServers": []}),
+    );
+    let id = session["sessionId"].as_str().unwrap().to_owned();
+    let (prompted, seen) = acp.call(
+        "session/prompt",
+        serde_json::json!({"sessionId": id, "prompt": [{"type": "text", "text": "Record it."}]}),
+    );
+    assert_eq!(prompted["stopReason"], "end_turn");
+    let asked = seen
+        .iter()
+        .find(|message| message["method"] == "session/request_permission")
+        .expect("permission request");
+    assert_eq!(asked["params"]["sessionId"], id.as_str());
+    assert_eq!(asked["params"]["toolCall"]["toolCallId"], "probe");
+    assert!(acp_updates(&seen, "tool_call_update")
+        .any(|update| update["toolCallId"] == "probe" && update["status"] == "completed"));
+    assert_eq!(acp_text(&seen, "agent_message_chunk"), "Done.");
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("tool-executed")).unwrap(),
+        "approved"
+    );
+    let (prompted, seen) = acp.call(
+        "session/prompt",
+        serde_json::json!({"sessionId": id, "prompt": [{"type": "text", "text": "Again."}]}),
+    );
+    assert_eq!(prompted["stopReason"], "end_turn");
+    assert!(
+        seen.iter()
+            .all(|message| message["method"] != "session/request_permission"),
+        "always allowed: {seen:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("tool-executed")).unwrap(),
+        "remembered"
+    );
+    let status = acp.finish();
+    let stderr = std::fs::read_to_string(cwd.join("stderr")).unwrap();
+    assert!(status.success(), "{stderr}");
+
+    let mut acp = AcpPeer::start(&cwd, &config);
+    acp.call("initialize", serde_json::json!({"protocolVersion": 1}));
+    let (listed, _) = acp.call("session/list", serde_json::json!({"cwd": cwd}));
+    let listed = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["sessionId"] == id.as_str())
+        .expect("listed session");
+    assert_eq!(listed["title"], "Record it.");
+    let (_, replayed) = acp.call(
+        "session/load",
+        serde_json::json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+    );
+    let asked = acp_text(&replayed, "user_message_chunk");
+    let first = asked.find("Record it.").expect(&asked);
+    assert!(asked[first..].contains("Again."), "{asked}");
+    let calls: Vec<_> = acp_updates(&replayed, "tool_call")
+        .map(|update| (update["toolCallId"].as_str(), update["status"].as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (Some("probe"), Some("completed")),
+            (Some("again"), Some("completed"))
+        ]
+    );
+    assert_eq!(acp_text(&replayed, "agent_message_chunk"), "Done.Done.");
+    assert!(acp.finish().success());
 }
 
 #[test]

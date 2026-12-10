@@ -598,7 +598,7 @@ impl super::TuiApp {
         self.request_session_preview_worker(
             active.generation,
             SessionPreviewWorkerOperation::Load {
-                sessions: self.conversation.sessions().clone(),
+                sessions: self.conversation.open().sessions().clone(),
                 id: active.render.id.clone(),
                 width: active.render.width,
                 height: active.render.height,
@@ -954,7 +954,7 @@ mod tests {
                 content: format!("{marker} preview record {index}").into(),
             });
         }
-        crate::persist::write_transcript_record_suffix(
+        crate::session_fixtures::write_transcript_record_suffix(
             &address,
             0,
             &transcript.history.block_records(),

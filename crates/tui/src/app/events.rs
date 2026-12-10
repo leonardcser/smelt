@@ -2801,7 +2801,7 @@ mod tests {
             .expect("release session writer");
         assert!(matches!(
             app.flush_persist(),
-            crate::persist::PersistenceFlushOutcome::Durable
+            smelt_core::session::writer::PersistenceFlushOutcome::Durable
         ));
         assert!(!app.session_is_read_only());
     }
@@ -3004,14 +3004,17 @@ mod tests {
             .expect("release terminal transition");
         let flush = app.flush_persist();
         assert!(
-            matches!(flush, crate::persist::PersistenceFlushOutcome::Durable),
+            matches!(
+                flush,
+                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            ),
             "terminal transition did not become durable: {flush:?}"
         );
 
         assert!(
             !app.session_is_read_only(),
             "queued request made the session read-only: {}",
-            app.tui.conversation.read_only_reason()
+            app.tui.conversation.open().read_only_reason()
         );
         assert!(app.session_snapshot().history.iter().any(|item| {
             matches!(item, protocol::HistoryItem::User { content, .. }

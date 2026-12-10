@@ -37,7 +37,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 - [`smelt.agent`](agent.md): Agent-facing prompt customization for Lua plugins.
 - [`smelt.auth`](auth.md): Authenticated provider helpers.
-- [`smelt.engine`](engine.md) (some UI only): LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks.
+- [`smelt.engine`](engine.md) (some UI only): LLM engine state, auxiliary asks, and request and response hooks.
 - [`smelt.history`](history.md) (UI only): Prompt history entries and search.
 - [`smelt.lsp`](lsp.md): Generic stdio Language Server Protocol client. Advanced.
 - [`smelt.mcp`](mcp.md): Config-time MCP server registration.
@@ -48,7 +48,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.provider`](provider.md): Register custom model providers and list the registered ones.
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
-- [`smelt.session`](session.md) (UI only): Current session metadata, message reads, turns, rewind, and saved session management. 5 advanced function(s).
+- [`smelt.session`](session.md) (some UI only): The running session: id, live status, model-visible messages and context checkpoints. 5 advanced function(s).
 - [`smelt.skills`](skills.md): List and load skill content from the SkillLoader populated at startup.
 - [`smelt.tips`](tips.md) (UI only): Discovery tips shown in the prompt bar and banner.
 - [`smelt.tools`](tools.md): Register, patch, call, and list plugin tools for the engine.
@@ -65,7 +65,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialogs.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
 - [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display. Advanced.
-- [`smelt.notify`](notify.md) (UI only): Status-area toasts.
+- [`smelt.notify`](notify.md): Notices for the user.
 - [`smelt.overlay`](overlay.md) (UI only): Overlay handle constructor. Advanced.
 - [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions. Advanced.
 - [`smelt.picker`](picker.md) (UI only): Pickers: choose one item from a list.

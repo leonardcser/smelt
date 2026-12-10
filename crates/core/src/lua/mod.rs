@@ -30,8 +30,8 @@ pub use runtime::{
     LuaRuntime, PermissionCheck, PermissionTarget, ToolVisibility, OPTIONAL_PLUGINS,
 };
 pub use shared::{
-    AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaSession, LuaShared,
-    LuaWorkGuard, Phase, RegisteredCommand, RegisteredWinRenderer, ToolHandles,
+    AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaShared, LuaWorkGuard,
+    Phase, RegisteredCommand, RegisteredWinRenderer, SessionServices, ToolHandles,
     TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector, TranscriptGroupSpec,
     LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
 };
@@ -54,29 +54,35 @@ pub struct ToolCallIds<'a> {
 /// Outcome of invoking a plugin tool handler.
 pub enum ToolExecResult {
     /// Handler returned synchronously; forward content to the engine immediately.
-    Immediate {
-        content: String,
-        is_error: bool,
-        metadata: Option<serde_json::Value>,
-        display_content: Vec<protocol::ToolDisplayContent>,
-        attachments: Vec<protocol::ToolAttachment>,
-    },
+    Immediate(ToolOutcome),
     /// Handler yielded; result arrives later via `drive_tasks() -> TaskDriveOutput::ToolComplete`.
     Pending,
 }
 
-pub(crate) struct LuaToolResultParts {
-    pub(crate) content: String,
-    pub(crate) is_error: bool,
-    pub(crate) metadata: Option<serde_json::Value>,
-    pub(crate) display_content: Vec<protocol::ToolDisplayContent>,
-    pub(crate) attachments: Vec<protocol::ToolAttachment>,
+/// What a Lua tool returned.
+#[derive(Debug, Clone, Default)]
+pub struct ToolOutcome {
+    pub content: String,
+    pub is_error: bool,
+    pub metadata: Option<serde_json::Value>,
+    pub display_content: Vec<protocol::ToolDisplayContent>,
+    pub attachments: Vec<protocol::ToolAttachment>,
+}
+
+impl ToolOutcome {
+    pub fn error(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) fn tool_result_from_lua_table(
     lua: &mlua::Lua,
     result: &mlua::Table,
-) -> mlua::Result<LuaToolResultParts> {
+) -> mlua::Result<ToolOutcome> {
     let content = result.get("content").unwrap_or_default();
     let is_error = result.get("is_error").unwrap_or(false);
     let mut display_content = tool_display_content_from_lua(result)?;
@@ -86,7 +92,7 @@ pub(crate) fn tool_result_from_lua_table(
     let metadata = tool_metadata_from_lua(lua, &metadata_value, &mut display_content)?;
     protocol::validate_tool_display_content(&display_content).map_err(mlua::Error::external)?;
     let attachments = tool_attachments_from_lua(result)?;
-    Ok(LuaToolResultParts {
+    Ok(ToolOutcome {
         content,
         is_error,
         metadata,

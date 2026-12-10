@@ -696,6 +696,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.lsp` - Generic stdio Language Server Protocol client.
 - `smelt.mcp` - Config-time MCP server registration.
 - `smelt.messages` - Persistent message log with full bodies and tracebacks.
+- `smelt.notify` - Notices for the user.
 - `smelt.os` - Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
 - `smelt.path` - Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
@@ -729,11 +730,9 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.inspect` - Local session introspection web UI.
 - `smelt.list` - Selectable list of arbitrary items.
 - `smelt.metrics` - Usage ledger access.
-- `smelt.notify` - Status-area toasts.
 - `smelt.overlay` - Overlay handle constructor.
 - `smelt.paint` - Register Lua callbacks against custom paint regions.
 - `smelt.picker` - Pickers: choose one item from a list.
-- `smelt.session` - Current session metadata, message reads, turns, rewind, and saved session management.
 - `smelt.style` - Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - `smelt.terminal` - Terminal integration helpers.
 - `smelt.tips` - Discovery tips shown in the prompt bar and banner.
@@ -747,11 +746,12 @@ Use the generated Lua API reference for complete signatures and types.
 
 - `smelt` - Root smelt namespace.
 - `smelt.cmd` - Register and list slash commands.
-- `smelt.engine` - LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks.
+- `smelt.engine` - LLM engine state, auxiliary asks, and request and response hooks.
 - `smelt.mode` - Agent modes.
 - `smelt.model` - Model selector.
 - `smelt.prompt` - The main editable input surface: win handle, text get/set, and cursor control.
 - `smelt.reasoning` - Reasoning-effort selector.
+- `smelt.session` - The running session: id, live status, model-visible messages and context checkpoints.
 - `smelt.theme` - List bundled colorschemes, or apply, read, and override the active one.
 - `smelt.transcript` - Transcript display policy and rendered transcript inspection.
 

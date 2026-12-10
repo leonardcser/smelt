@@ -92,6 +92,7 @@ async fn plain_turn() {
     let out = h.run("hi", "test/claude-test");
     assert_eq!(out.status, 0, "stderr: {}", out.stderr);
     insta::assert_json_snapshot!(out.events, {
+        "[].Session.id" => "[session_id]",
         "[].HistoryUpdated.update.items[].sent_at_ms" => "[sent_at_ms]",
         "[].TurnComplete.meta.elapsed_ms" => "[elapsed_ms]",
         "[].TurnComplete.meta.avg_tps" => "[avg_tps]",
@@ -117,6 +118,7 @@ async fn provider_auth_error() {
     let out = h.run("hi", "test/claude-test");
     assert_eq!(out.status, 3, "stderr: {}", out.stderr);
     insta::assert_json_snapshot!(out.events, {
+        "[].Session.id" => "[session_id]",
         "[].HistoryUpdated.update.items[].sent_at_ms" => "[sent_at_ms]",
         "[].TurnComplete.meta.elapsed_ms" => "[elapsed_ms]",
         "[].TurnComplete.meta.avg_tps" => "[avg_tps]",
@@ -163,6 +165,7 @@ async fn incomplete_stream() {
     let out = h.run("hi", "test/claude-test");
     assert_eq!(out.status, 3, "stderr: {}", out.stderr);
     insta::assert_json_snapshot!(out.events, {
+        "[].Session.id" => "[session_id]",
         "[].HistoryUpdated.update.items[].sent_at_ms" => "[sent_at_ms]",
         "[].TurnComplete.meta.elapsed_ms" => "[elapsed_ms]",
         "[].TurnComplete.meta.avg_tps" => "[avg_tps]",
@@ -232,6 +235,7 @@ async fn thinking_then_text() {
 
     let out = h.run("solve it", "test/claude-test");
     insta::assert_json_snapshot!(out.events, {
+        "[].Session.id" => "[session_id]",
         "[].HistoryUpdated.update.items[].sent_at_ms" => "[sent_at_ms]",
         "[].TurnComplete.meta.elapsed_ms" => "[elapsed_ms]",
         "[].TurnComplete.meta.avg_tps" => "[avg_tps]",

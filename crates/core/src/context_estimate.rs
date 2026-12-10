@@ -1,6 +1,6 @@
 //! Active-context estimates anchored to provider usage or a compaction checkpoint.
 
-use protocol::{HistoryItem, Message};
+use protocol::HistoryItem;
 
 pub const HISTORY_DELTA_MAX_ITEMS: usize = 256;
 
@@ -24,33 +24,12 @@ pub struct PrepareContextEstimate {
 }
 
 impl PrepareContextEstimate {
-    pub fn from_request(
-        current_context_tokens: Option<u32>,
-        context_tokens_history_len: Option<usize>,
-        current_history: &[HistoryItem],
-        request_messages: &[Message],
-        full_request_estimate: u32,
-    ) -> Self {
-        let base = context_tokens_history_len.unwrap_or(current_history.len());
-        let delta = current_history.get(base..).unwrap_or_default();
-        Self::from_history_delta(
-            current_context_tokens,
-            context_tokens_history_len,
-            None,
-            current_history.len(),
-            delta,
-            request_messages,
-            full_request_estimate,
-        )
-    }
-
     pub fn from_history_delta(
         current_context_tokens: Option<u32>,
         context_tokens_history_len: Option<usize>,
         checkpoint_context_tokens: Option<(u32, Option<usize>)>,
         current_history_len: usize,
         history_delta: &[HistoryItem],
-        _request_messages: &[Message],
         full_request_estimate: u32,
     ) -> Self {
         let (base, base_history_len, exact_source, delta_source) =
@@ -133,5 +112,284 @@ impl PrepareContextEstimateSource {
             Self::CheckpointEstimate => "checkpoint_estimate",
             Self::CheckpointEstimatePlusHistoryDelta => "checkpoint_estimate_plus_history_delta",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::{AssistantStep, Content, ToolInvocation, ToolOutcome};
+
+    impl PrepareContextEstimate {
+        fn from_request(
+            current_context_tokens: Option<u32>,
+            context_tokens_history_len: Option<usize>,
+            current_history: &[HistoryItem],
+            full_request_estimate: u32,
+        ) -> Self {
+            let base = context_tokens_history_len.unwrap_or(current_history.len());
+            let delta = current_history.get(base..).unwrap_or_default();
+            Self::from_history_delta(
+                current_context_tokens,
+                context_tokens_history_len,
+                None,
+                current_history.len(),
+                delta,
+                full_request_estimate,
+            )
+        }
+    }
+
+    #[test]
+    fn prepare_context_estimate_uses_full_estimate_without_provider_baseline() {
+        let estimate = PrepareContextEstimate::from_request(None, None, &[], 123);
+
+        assert_eq!(estimate.total_context_tokens, 123);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::FullRequestEstimate
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_adds_only_history_after_latest_token_snapshot() {
+        let history = vec![
+            HistoryItem::user(Content::text("old")),
+            HistoryItem::assistant(AssistantStep::terminal(
+                Some(Content::text("reply")),
+                None,
+                Vec::new(),
+            )),
+            HistoryItem::user(Content::text("new prompt")),
+        ];
+        let estimate = PrepareContextEstimate::from_request(Some(100), Some(2), &history, 10_000);
+
+        assert!(estimate.total_context_tokens > 100);
+        assert!(estimate.total_context_tokens < 10_000);
+        assert_eq!(estimate.provider_context_tokens, Some(100));
+        assert!(estimate.estimated_delta_tokens > 0);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::ProviderSnapshotPlusHistoryDelta
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_uses_checkpoint_estimate_until_provider_baseline() {
+        let history = [
+            HistoryItem::user(Content::text("checkpoint summary")),
+            HistoryItem::user(Content::text("live suffix")),
+            HistoryItem::assistant(AssistantStep::terminal(
+                Some(Content::text("new reply")),
+                None,
+                Vec::new(),
+            )),
+        ];
+        let history_delta = &history[2..];
+        let estimate = PrepareContextEstimate::from_history_delta(
+            None,
+            None,
+            Some((80, Some(2))),
+            history.len(),
+            history_delta,
+            10_000,
+        );
+
+        assert!(estimate.total_context_tokens > 80);
+        assert!(estimate.total_context_tokens < 10_000);
+        assert_eq!(estimate.provider_context_tokens, None);
+        assert_eq!(estimate.latest_snapshot_history_len, Some(2));
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::CheckpointEstimatePlusHistoryDelta
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_marks_an_unchanged_checkpoint() {
+        let history = [
+            HistoryItem::user(Content::text("checkpoint summary")),
+            HistoryItem::user(Content::text("live suffix")),
+        ];
+        let estimate = PrepareContextEstimate::from_history_delta(
+            None,
+            None,
+            Some((120, Some(history.len()))),
+            history.len(),
+            &[],
+            10_000,
+        );
+
+        assert_eq!(estimate.total_context_tokens, 120);
+        assert_eq!(estimate.estimated_delta_tokens, 0);
+        assert_eq!(estimate.latest_snapshot_history_len, Some(2));
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::CheckpointEstimate
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_stays_at_baseline_when_snapshot_covers_history() {
+        let history = vec![
+            HistoryItem::user(Content::text("old")),
+            HistoryItem::assistant(AssistantStep::terminal(
+                Some(Content::text("reply")),
+                None,
+                Vec::new(),
+            )),
+        ];
+        let estimate = PrepareContextEstimate::from_request(Some(100), Some(2), &history, 10_000);
+
+        assert_eq!(estimate.total_context_tokens, 100);
+        assert_eq!(estimate.estimated_delta_tokens, 0);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::ProviderSnapshot
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_does_not_double_count_snapshotted_tool_output() {
+        let history = vec![
+            HistoryItem::user(Content::text("run tests")),
+            HistoryItem::assistant(AssistantStep::with_invocations(
+                None,
+                None,
+                Vec::new(),
+                vec![ToolInvocation {
+                    call_id: "call-1".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"cmd":"cargo nextest run"}"#.into(),
+                    result: ToolOutcome::new("test output\n".repeat(30_000), false, None),
+                    elapsed_ms: None,
+                    called_at_ms: None,
+                    provider: None,
+                }],
+            )),
+            HistoryItem::assistant(AssistantStep::terminal(
+                Some(Content::text("done")),
+                None,
+                Vec::new(),
+            )),
+        ];
+        let messages = protocol::history_to_messages(&history);
+        assert!(matches!(
+            messages
+                .get(messages.len().saturating_sub(2))
+                .map(|m| m.role),
+            Some(protocol::Role::Tool)
+        ));
+        let estimate = PrepareContextEstimate::from_request(
+            Some(171_359),
+            Some(history.len()),
+            &history,
+            250_000,
+        );
+
+        assert_eq!(estimate.total_context_tokens, 171_359);
+        assert_eq!(estimate.estimated_delta_tokens, 0);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::ProviderSnapshot
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_adds_delta_when_baseline_predates_tool_output() {
+        let history = vec![
+            HistoryItem::user(Content::text("run tests")),
+            HistoryItem::assistant(AssistantStep::with_invocations(
+                None,
+                None,
+                Vec::new(),
+                vec![ToolInvocation {
+                    call_id: "call-1".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"cmd":"cargo nextest run"}"#.into(),
+                    result: ToolOutcome::new("test output\n".repeat(30_000), false, None),
+                    elapsed_ms: None,
+                    called_at_ms: None,
+                    provider: None,
+                }],
+            )),
+        ];
+        let estimate = PrepareContextEstimate::from_request(
+            Some(171_359),
+            Some(1), // baseline recorded after user message, before assistant + tool
+            &history,
+            250_000,
+        );
+
+        assert!(estimate.total_context_tokens > 171_359);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::ProviderSnapshotPlusHistoryDelta
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_falls_back_to_full_history_len_when_baseline_len_missing() {
+        let history = vec![
+            HistoryItem::user(Content::text("run command")),
+            HistoryItem::assistant(AssistantStep::with_invocations(
+                None,
+                None,
+                Vec::new(),
+                vec![ToolInvocation {
+                    call_id: "call-1".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"cmd":"printf hello"}"#.into(),
+                    result: ToolOutcome::new("hello\n".repeat(100), false, None),
+                    elapsed_ms: None,
+                    called_at_ms: None,
+                    provider: None,
+                }],
+            )),
+        ];
+        // No context_tokens_history_len - defaults to current_history.len(),
+        // so the baseline is assumed to cover the full history and no delta
+        // is added.
+        let estimate = PrepareContextEstimate::from_request(Some(1_000), None, &history, 10_000);
+
+        assert_eq!(estimate.total_context_tokens, 1_000);
+        assert_eq!(estimate.estimated_delta_tokens, 0);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::ProviderSnapshot
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_uses_full_request_when_baseline_cleared() {
+        let history = vec![
+            HistoryItem::user(Content::text("hello")),
+            HistoryItem::assistant(AssistantStep::terminal(
+                Some(Content::text("hi")),
+                None,
+                Vec::new(),
+            )),
+        ];
+        let estimate = PrepareContextEstimate::from_request(None, None, &history, 10_000);
+
+        assert_eq!(estimate.total_context_tokens, 10_000);
+        assert_eq!(estimate.provider_context_tokens, None);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::FullRequestEstimate
+        );
+    }
+
+    #[test]
+    fn prepare_context_estimate_uses_full_request_when_baseline_is_ahead() {
+        let history = vec![HistoryItem::user(Content::text("rewound"))];
+        let estimate = PrepareContextEstimate::from_request(Some(5_000), Some(4), &history, 900);
+
+        assert_eq!(estimate.total_context_tokens, 900);
+        assert_eq!(estimate.provider_context_tokens, None);
+        assert_eq!(
+            estimate.source,
+            PrepareContextEstimateSource::FullRequestEstimate
+        );
     }
 }

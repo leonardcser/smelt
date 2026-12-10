@@ -169,6 +169,7 @@ app_story!(statusline_built_ins_all_visible, |ctx| {
         "#,
     );
     ctx.engine(EngineEvent::TokenUsage {
+        model: "test-model".into(),
         usage: protocol::TokenUsage::default(),
         tokens_per_sec: Some(42.0),
         cost_usd: None,

@@ -269,15 +269,15 @@ impl TestApp {
         is_error: bool,
         metadata: Option<serde_json::Value>,
     ) {
-        self.tui.complete_lua_tool(
+        smelt_core::session_host::SessionFrontend::tool_completed(
+            &mut self.tui,
             invocation,
             call_id,
-            crate::app::agent::LuaToolCompletion {
+            smelt_core::lua::ToolOutcome {
                 content,
                 is_error,
                 metadata,
-                display_content: Vec::new(),
-                attachments: Vec::new(),
+                ..Default::default()
             },
         );
     }

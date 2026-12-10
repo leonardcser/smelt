@@ -7,20 +7,20 @@
 //! the document sends a resync save, which rewrites everything after the last
 //! durable state.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "harness"))]
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) const DEFAULT_PERSISTENCE_DEADLINE: Duration = Duration::from_secs(5);
-pub(crate) const INTERACTIVE_PERSISTENCE_DEADLINE: Duration = Duration::from_millis(500);
+pub const DEFAULT_PERSISTENCE_DEADLINE: Duration = Duration::from_secs(5);
+pub const INTERACTIVE_PERSISTENCE_DEADLINE: Duration = Duration::from_millis(500);
 
 /// Request audits held while the session has no stored row yet.
 const MAX_PENDING_AUDITS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PersistenceFailureClass {
+pub enum PersistenceFailureClass {
     /// The document produced a save the store rejects.
     Invariant,
     /// The filesystem or database failed.
@@ -32,9 +32,9 @@ pub(crate) enum PersistenceFailureClass {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PersistenceCause {
-    pub(crate) class: PersistenceFailureClass,
-    pub(crate) message: String,
+pub struct PersistenceCause {
+    pub class: PersistenceFailureClass,
+    pub message: String,
 }
 
 impl PersistenceCause {
@@ -45,11 +45,11 @@ impl PersistenceCause {
         }
     }
 
-    pub(crate) fn unavailable(message: impl Into<String>) -> Self {
+    pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(PersistenceFailureClass::Unavailable, message)
     }
 
-    pub(crate) fn invariant(message: impl Into<String>) -> Self {
+    pub fn invariant(message: impl Into<String>) -> Self {
         Self::new(PersistenceFailureClass::Invariant, message)
     }
 
@@ -79,46 +79,46 @@ impl std::fmt::Display for PersistenceCause {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ClosePolicy {
+pub enum ClosePolicy {
     RequireDurable,
     AllowUnsaved,
 }
 
 /// One captured change to the session.
 #[derive(Clone, Debug)]
-pub(crate) struct SessionSave {
+pub struct SessionSave {
     /// Capture order; each save builds on all earlier ones.
-    pub(crate) seq: u64,
+    pub seq: u64,
     /// Rewrites everything after the last durable save, so it applies after a failure.
-    pub(crate) resync: bool,
-    pub(crate) identity: smelt_store::SessionIdentity,
-    pub(crate) commit: smelt_store::SessionCommit,
+    pub resync: bool,
+    pub identity: smelt_store::SessionIdentity,
+    pub commit: smelt_store::SessionCommit,
 }
 
 /// The newest save the store holds.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DurableSave {
-    pub(crate) seq: u64,
-    pub(crate) head: smelt_store::StoreHead,
+pub struct DurableSave {
+    pub seq: u64,
+    pub head: smelt_store::StoreHead,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct PersistenceStatus {
+pub struct PersistenceStatus {
     /// Set once the writer has the session open, or failed to.
-    pub(crate) opened: Option<Result<(), PersistenceCause>>,
-    pub(crate) durable: Option<DurableSave>,
+    pub opened: Option<Result<(), PersistenceCause>>,
+    pub durable: Option<DurableSave>,
     /// The latest save that failed since the last durable one.
-    pub(crate) failure: Option<(u64, PersistenceCause)>,
+    pub failure: Option<(u64, PersistenceCause)>,
     /// The newest save the writer has committed, failed or skipped.
-    pub(crate) handled: u64,
+    pub handled: u64,
     /// How many request audits the writer has taken.
-    pub(crate) audits_handled: u64,
-    pub(crate) audit_warning: Option<String>,
-    pub(crate) finished: bool,
+    pub audits_handled: u64,
+    pub audit_warning: Option<String>,
+    pub finished: bool,
 }
 
 impl PersistenceStatus {
-    pub(crate) fn durable_seq(&self) -> u64 {
+    pub fn durable_seq(&self) -> u64 {
         self.durable.map_or(0, |durable| durable.seq)
     }
 
@@ -142,14 +142,14 @@ impl PersistenceStatus {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum PersistenceFlushOutcome {
+pub enum PersistenceFlushOutcome {
     Durable,
     Failed(PersistenceCause),
     Deadline,
 }
 
 impl PersistenceFlushOutcome {
-    pub(crate) fn into_result(self) -> Result<(), String> {
+    pub fn into_result(self) -> Result<(), String> {
         match self {
             Self::Durable => Ok(()),
             Self::Failed(cause) => Err(cause.message),
@@ -161,9 +161,9 @@ impl PersistenceFlushOutcome {
 enum Command {
     Save(Box<SessionSave>),
     Audit(Box<QueuedAudit>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "harness"))]
     Pause(Receiver<()>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "harness"))]
     FailNextSave(smelt_store::StoreError),
     Close,
 }
@@ -227,13 +227,13 @@ impl Shared {
 }
 
 /// A close that has been requested and is waiting for the writer to finish.
-pub(crate) struct PendingPersistenceClose {
+pub struct PendingPersistenceClose {
     target: u64,
     deadline: Instant,
 }
 
 /// Handle to the session's writer thread.
-pub(crate) struct SessionPersistence {
+pub struct SessionSaver {
     tx: Sender<Command>,
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -241,10 +241,10 @@ pub(crate) struct SessionPersistence {
     audits_submitted: u64,
 }
 
-impl SessionPersistence {
+impl SessionSaver {
     /// Starts the writer. `writer` is a writer the caller already opened for this
     /// session; without one, the thread opens it.
-    pub(crate) fn spawn(
+    pub fn spawn(
         store: smelt_store::Store,
         session_id: String,
         writer: Option<smelt_store::SessionWriter>,
@@ -274,7 +274,7 @@ impl SessionPersistence {
         })
     }
 
-    pub(crate) fn submit(&mut self, save: SessionSave) -> Result<(), PersistenceCause> {
+    pub fn submit(&mut self, save: SessionSave) -> Result<(), PersistenceCause> {
         let seq = save.seq;
         self.tx
             .send(Command::Save(Box::new(save)))
@@ -283,7 +283,7 @@ impl SessionPersistence {
         Ok(())
     }
 
-    pub(crate) fn append_request_audit(
+    pub fn append_request_audit(
         &mut self,
         entry: protocol::request_log::RequestLogEntry,
         mode: smelt_store::RequestAuditPayloadMode,
@@ -295,7 +295,7 @@ impl SessionPersistence {
         Ok(())
     }
 
-    pub(crate) fn status(&self) -> PersistenceStatus {
+    pub fn status(&self) -> PersistenceStatus {
         self.shared.status()
     }
 
@@ -308,26 +308,26 @@ impl SessionPersistence {
     }
 
     /// The status, if it changed since the last call.
-    pub(crate) fn take_changed_status(&self) -> Option<PersistenceStatus> {
+    pub fn take_changed_status(&self) -> Option<PersistenceStatus> {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut state.unseen).then(|| state.status.clone())
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> bool {
         self.thread
             .as_ref()
             .is_none_or(|thread| thread.is_finished())
     }
 
     /// Waits until every submitted save is durable and every audit is taken.
-    pub(crate) fn flush(&self, deadline: Instant) -> PersistenceFlushOutcome {
+    pub fn flush(&self, deadline: Instant) -> PersistenceFlushOutcome {
         self.shared
             .wait_until(deadline, |status| self.flushed(status))
             .unwrap_or(PersistenceFlushOutcome::Deadline)
     }
 
     /// The flush result, if every submitted save and audit is already handled.
-    pub(crate) fn try_flush(&self) -> Option<PersistenceFlushOutcome> {
+    pub fn try_flush(&self) -> Option<PersistenceFlushOutcome> {
         self.flushed(&self.shared.status())
     }
 
@@ -338,7 +338,7 @@ impl SessionPersistence {
     }
 
     /// Asks the writer to finish; poll with [`Self::poll_close`].
-    pub(crate) fn begin_close(&self, deadline: Instant) -> PendingPersistenceClose {
+    pub fn begin_close(&self, deadline: Instant) -> PendingPersistenceClose {
         let _ = self.tx.send(Command::Close);
         PendingPersistenceClose {
             target: self.submitted,
@@ -347,7 +347,7 @@ impl SessionPersistence {
     }
 
     /// The close result once the writer finished or the deadline passed at `now`.
-    pub(crate) fn poll_close(
+    pub fn poll_close(
         &mut self,
         pending: &PendingPersistenceClose,
         now: Instant,
@@ -365,7 +365,7 @@ impl SessionPersistence {
     }
 
     /// Finishes the writer, waiting until `deadline` for pending saves.
-    pub(crate) fn close(&mut self, deadline: Instant) -> PersistenceFlushOutcome {
+    pub fn close(&mut self, deadline: Instant) -> PersistenceFlushOutcome {
         let pending = self.begin_close(deadline);
         let finished = self
             .shared
@@ -388,8 +388,8 @@ impl SessionPersistence {
 
     /// Stops the writer before it handles the next command, until the returned
     /// sender sends or drops.
-    #[cfg(test)]
-    pub(crate) fn pause(&self) -> Sender<()> {
+    #[cfg(any(test, feature = "harness"))]
+    pub fn pause(&self) -> Sender<()> {
         let (resume, paused) = mpsc::channel();
         let _ = self.tx.send(Command::Pause(paused));
         resume
@@ -397,13 +397,13 @@ impl SessionPersistence {
 
     /// Makes the next save that is not skipped fail with `error` instead of
     /// committing. Queued failures apply to successive saves.
-    #[cfg(test)]
-    pub(crate) fn fail_next_save(&self, error: smelt_store::StoreError) {
+    #[cfg(any(test, feature = "harness"))]
+    pub fn fail_next_save(&self, error: smelt_store::StoreError) {
         let _ = self.tx.send(Command::FailNextSave(error));
     }
 }
 
-impl Drop for SessionPersistence {
+impl Drop for SessionSaver {
     fn drop(&mut self) {
         // The thread commits what is queued, then releases the session.
         let _ = self.tx.send(Command::Close);
@@ -436,18 +436,18 @@ fn run(
         failed: false,
         pending_audits: Vec::new(),
         shared,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "harness"))]
         fail_next_saves: VecDeque::new(),
     };
     while let Ok(command) = commands.recv() {
         match command {
             Command::Save(save) => actor.save(*save),
             Command::Audit(audit) => actor.audit(*audit),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "harness"))]
             Command::Pause(resume) => {
                 let _ = resume.recv();
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "harness"))]
             Command::FailNextSave(error) => actor.fail_next_saves.push_back(error),
             Command::Close => break,
         }
@@ -462,7 +462,7 @@ struct Actor<'a> {
     failed: bool,
     pending_audits: Vec<QueuedAudit>,
     shared: &'a Shared,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "harness"))]
     fail_next_saves: VecDeque<smelt_store::StoreError>,
 }
 
@@ -473,7 +473,7 @@ impl Actor<'_> {
             return;
         }
         let _perf = smelt_perf::perf::begin("persist:save");
-        #[cfg(test)]
+        #[cfg(any(test, feature = "harness"))]
         if let Some(error) = self.fail_next_saves.pop_front() {
             self.failed = true;
             let cause = PersistenceCause::from_store("save session", error);
@@ -523,73 +523,6 @@ impl Actor<'_> {
     }
 }
 
-/// Saves `session` under `state_root` with `records` as its transcript, for test fixtures.
-#[cfg(test)]
-pub(crate) fn save_session_fixture(
-    state_root: &std::path::Path,
-    session: &smelt_core::session::Session,
-    records: &[smelt_core::TranscriptBlockRecord],
-) -> smelt_core::session::SessionStoreAddress {
-    let storage = smelt_core::session::SessionStorage::new(state_root.to_path_buf());
-    storage.save(session).expect("save session fixture");
-    let address = storage.address(session.id.clone());
-    write_transcript_record_suffix(&address, 0, records).expect("save transcript fixture");
-    address
-}
-
-#[cfg(any(test, feature = "harness"))]
-pub(crate) fn write_transcript_record_suffix(
-    store: &smelt_core::session::SessionStoreAddress,
-    start_record_idx: usize,
-    records: &[smelt_core::TranscriptBlockRecord],
-) -> Result<(), smelt_store::StoreError> {
-    let records = records
-        .iter()
-        .enumerate()
-        .map(|(offset, record)| smelt_core::TranscriptBlockRecordWithId {
-            block_id: smelt_core::BlockId::new((start_record_idx + offset) as u64),
-            record: record.clone(),
-        })
-        .collect::<Vec<_>>();
-    write_transcript_record_suffix_with_ids(store, start_record_idx, &records)
-}
-
-/// Replaces stored transcript records from `start_record_idx` on, for test fixtures.
-#[cfg(any(test, feature = "harness"))]
-pub(crate) fn write_transcript_record_suffix_with_ids(
-    store: &smelt_core::session::SessionStoreAddress,
-    start_record_idx: usize,
-    records: &[smelt_core::TranscriptBlockRecordWithId],
-) -> Result<(), smelt_store::StoreError> {
-    let state = store.reader()?.state()?;
-    let rows = records
-        .iter()
-        .enumerate()
-        .map(|(offset, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                start_record_idx + offset,
-                record.block_id.get(),
-                &record.record,
-            )
-        })
-        .collect::<Result<Vec<_>, smelt_store::StoreError>>()?;
-    store
-        .store
-        .writer(&store.session_id)?
-        .commit(
-            &state.identity,
-            &smelt_store::SessionCommit {
-                metadata: state.metadata,
-                transcript: Some(smelt_store::TranscriptRecordChanges::replace_from(
-                    start_record_idx as u64,
-                    rows,
-                )),
-                ..Default::default()
-            },
-        )
-        .map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,8 +555,8 @@ mod tests {
         }
     }
 
-    fn spawn(store: &smelt_store::Store) -> SessionPersistence {
-        SessionPersistence::spawn(
+    fn spawn(store: &smelt_store::Store) -> SessionSaver {
+        SessionSaver::spawn(
             store.clone(),
             SESSION_ID.into(),
             None,

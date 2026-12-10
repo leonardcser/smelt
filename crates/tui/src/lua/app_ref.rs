@@ -4,21 +4,8 @@
 //! zero-state bridge that enters the TUI slot only for a synchronous Core
 //! callback, so no overlapping mutable frontend and Core borrows are installed.
 
-use crate::app::{NotificationOperation, TuiApp};
+use crate::app::TuiApp;
 use scoped_tls_hkt::scoped_thread_local;
-
-pub(crate) struct SessionStatusSnapshot {
-    pub(crate) active_model: Option<smelt_core::runtime_state::ActiveModel>,
-    pub(crate) cost: f64,
-    pub(crate) mode: String,
-    pub(crate) mode_pending: bool,
-    pub(crate) reasoning: String,
-    pub(crate) reasoning_pending: bool,
-    pub(crate) context_state: &'static str,
-    pub(crate) context_tokens: Option<u32>,
-    pub(crate) context_window: Option<u32>,
-    pub(crate) context_stale: bool,
-}
 
 pub(crate) struct SessionInfoSnapshot {
     pub(crate) id: String,
@@ -145,15 +132,6 @@ impl RuntimeLuaHost<'_> {
 
     pub(crate) fn theme_group(&self, group: &str) -> Option<smelt_core::style::Style> {
         self.app.ui.theme().lookup(group)
-    }
-
-    pub(crate) fn record_notice(
-        &mut self,
-        kind: smelt_core::messages::MessageKind,
-        source: String,
-        message: String,
-    ) {
-        self.app.record_notice(kind, source, message);
     }
 
     pub(crate) fn notify_error(&mut self, message: String) {
@@ -317,14 +295,6 @@ impl ConversationLuaHost<'_> {
             return;
         };
         projection.project_all(&self.app.lua, buffer, history, width, &theme);
-    }
-
-    pub(crate) fn set_compaction_preview(&mut self, summary: Option<String>) {
-        if let Some(summary) = summary {
-            self.app.update_compaction_preview(summary);
-        } else {
-            self.app.clear_compaction_preview();
-        }
     }
 
     pub(crate) fn loaded_transcript_text(&mut self) -> String {
@@ -517,10 +487,6 @@ impl AgentLuaHost<'_> {
         }
     }
 
-    pub(crate) fn turn_lifecycle_is_active(&self) -> bool {
-        self.app.turn_lifecycle_is_active()
-    }
-
     pub(crate) fn reload_lua(&mut self) -> bool {
         self.app.schedule_lua_reload()
     }
@@ -553,20 +519,6 @@ impl AgentLuaHost<'_> {
         self.app.conversation.set_active(turn);
     }
 
-    pub(crate) fn continuation_state(
-        &self,
-    ) -> (
-        Option<u64>,
-        Option<crate::app::agent::TurnPause>,
-        Option<String>,
-    ) {
-        (
-            self.app.conversation.continuation_token(),
-            self.app.conversation.turn_pause(),
-            self.app.conversation.turn_command().name.clone(),
-        )
-    }
-
     pub(crate) fn resume_paused_turn(&mut self, token: u64) -> bool {
         self.app.resume_paused_turn(Some(token))
     }
@@ -597,115 +549,13 @@ impl AgentLuaHost<'_> {
         started
     }
 
-    pub(crate) fn dispatch_engine_ask(
-        &mut self,
-        system: String,
-        request: smelt_core::lua::ask::AskRequest,
-    ) -> Result<(), String> {
-        let context = smelt_core::lua::ask::AskContext {
-            system,
-            tools: Vec::new(),
-            mode: self.app.core.config.mode.clone(),
-            reasoning_effort: protocol::ReasoningEffort::Off,
-            fast_mode: false,
-            session_id: self.app.conversation.session().id.clone(),
-        };
-        self.dispatch_ask(context, request)
-    }
-
-    pub(crate) fn dispatch_inherited_engine_ask(
-        &mut self,
-        mut request: smelt_core::lua::ask::AskRequest,
-    ) -> Result<(), String> {
-        if request.messages.is_empty() {
-            let read = self.app.conversation.model_history_read();
-            request.inherited = Some(protocol::InheritedHistory {
-                identity: read.identity()?,
-                items: read.read()?.items,
-                artifact_dir: self.app.current_artifact_dir(),
-            });
-        }
-        let context = smelt_core::lua::ask::AskContext {
-            system: self.app.assemble_system_prompt(),
-            tools: self
-                .app
-                .lua
-                .tool_defs(smelt_core::lua::ToolVisibility::Interactive),
-            mode: self.app.core.config.mode.clone(),
-            reasoning_effort: self.app.core.config.reasoning_effort.clone(),
-            fast_mode: self.app.fast_mode(),
-            session_id: self.app.conversation.session().id.clone(),
-        };
-        self.dispatch_ask(context, request)
-    }
-
-    fn dispatch_ask(
-        &mut self,
-        context: smelt_core::lua::ask::AskContext,
-        request: smelt_core::lua::ask::AskRequest,
-    ) -> Result<(), String> {
-        let (target, catalog) = self
-            .resolve_ask_target(request.model.as_deref())
-            .ok_or("no usable model is available")?;
-        let command = smelt_core::lua::ask::prepare_request(
-            &self.app.core.config,
-            context,
-            request,
-            target,
-            &catalog,
-        )?;
-        self.app.core.engine.send(command);
-        Ok(())
-    }
-
-    fn resolve_ask_target(
-        &mut self,
-        model_reference: Option<&str>,
-    ) -> Option<(protocol::ModelTarget, protocol::ModelCatalogMetadata)> {
-        let resolved =
-            match smelt_core::lua::ask::select_model(&self.app.core.config, model_reference) {
-                Ok(model) => model,
-                Err(error) => {
-                    self.app.notify_operation_error_sticky(
-                        NotificationOperation::TurnStart,
-                        format!("smelt.engine: {error}"),
-                    );
-                    return None;
-                }
-            };
-        let api_key = if model_reference.is_none() {
-            self.app.resolve_model_target()?.api_key
-        } else {
-            self.app
-                .resolve_api_key_for_env(&resolved.api_key_env, NotificationOperation::TurnStart)?
-        };
-        let catalog = resolved.reasoning_catalog();
-        Some((resolved.target(api_key), catalog))
-    }
-
     pub(crate) fn busy_registration(&mut self, label: String) -> smelt_core::lua::reg::LuaReg {
         let token = self.app.busy_stack.push_lua_token(label);
         smelt_core::lua::reg::LuaReg::new(move || token.release())
     }
 
-    pub(crate) fn context_recalculation_registration(
-        &mut self,
-        label: String,
-    ) -> crate::app::host_dispatch::ContextRecalculation {
-        self.app.begin_context_recalculation(label)
-    }
-
     pub(crate) fn is_busy(&self) -> bool {
         self.app.busy_stack.is_busy()
-    }
-
-    /// The turn epoch `"turn"` guards capture: the active turn and the
-    /// cancellation generation.
-    pub(crate) fn turn_epoch(&self) -> (Option<u64>, u64) {
-        (
-            self.app.active_agent_turn_id(),
-            self.app.conversation.cancel_generation(),
-        )
     }
 
     pub(crate) fn focused_vim_mode(&self) -> Option<crate::smelt_edit::VimMode> {
@@ -1298,6 +1148,102 @@ impl UiLuaHost<'_> {
     }
 }
 
+impl smelt_core::host::LuaSession for SessionLuaHost<'_> {
+    fn session_id(&self) -> String {
+        self.app.conversation.session().id.clone()
+    }
+
+    fn status(&self) -> smelt_core::host::SessionStatus {
+        let app = &*self.app;
+        smelt_core::host::SessionStatus {
+            mode_pending: app.mode_pending(),
+            reasoning_pending: app.reasoning_effort_pending(),
+            context_recalculating: app.working.is_compacting()
+                || app.busy_stack.context_recalculating(),
+            ..smelt_core::host::SessionStatus::read(&app.core, app.conversation.session())
+        }
+    }
+
+    fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
+        self.app.model_history_messages()
+    }
+
+    fn install_checkpoint(
+        &mut self,
+        kind: String,
+        summary: String,
+        first_live_message_index: usize,
+        tokens_before: Option<u32>,
+    ) -> bool {
+        self.app
+            .install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
+    }
+
+    fn engine_state(&self) -> smelt_core::host::EngineState {
+        let conversation = &self.app.conversation;
+        smelt_core::host::EngineState {
+            turn_active: self.app.turn_lifecycle_is_active(),
+            continuation_token: conversation.continuation_token(),
+            pause: conversation
+                .turn_pause()
+                .map(|pause| smelt_core::host::EnginePause {
+                    error_kind: pause.kind.map(protocol::EngineAskErrorKind::as_str),
+                    retry_at_ms: pause.retry_at_ms,
+                }),
+            command: conversation.turn_command().name.clone(),
+        }
+    }
+
+    fn turn_epoch(&self) -> String {
+        let turn_id = self.app.active_agent_turn_id();
+        let turn_id = turn_id.map_or_else(String::new, |id| id.to_string());
+        format!("{turn_id}/{}", self.app.conversation.cancel_generation())
+    }
+
+    fn ask(
+        &mut self,
+        system: Option<String>,
+        mut request: smelt_core::lua::ask::AskRequest,
+    ) -> Result<(), String> {
+        let app = &mut *self.app;
+        let session_id = app.conversation.session().id.clone();
+        let context = match system {
+            Some(system) => smelt_core::lua::ask::AskContext::standalone(system, session_id),
+            None => {
+                request.inherit_history(
+                    app.conversation.model_history_read(),
+                    app.current_artifact_dir(),
+                )?;
+                smelt_core::lua::ask::AskContext {
+                    system: app.assemble_system_prompt(),
+                    tools: app
+                        .lua
+                        .tool_defs(smelt_core::lua::ToolVisibility::Interactive),
+                    mode: app.core.config.mode.clone(),
+                    reasoning_effort: app.core.config.reasoning_effort.clone(),
+                    fast_mode: app.fast_mode(),
+                    session_id,
+                }
+            }
+        };
+        smelt_core::lua::ask::send(&mut app.core, context, request)
+    }
+
+    fn begin_context_recalculation(
+        &mut self,
+        label: String,
+    ) -> Box<dyn smelt_core::host::ContextWork> {
+        Box::new(self.app.begin_context_recalculation(label))
+    }
+
+    fn set_compaction_preview(&mut self, summary: Option<String>) {
+        match summary {
+            Some(summary) => self.app.update_compaction_preview(summary),
+            None => self.app.clear_compaction_preview(),
+        }
+    }
+}
+
 pub(crate) struct SessionLuaHost<'a> {
     app: &'a mut TuiApp,
 }
@@ -1473,33 +1419,6 @@ impl SessionLuaHost<'_> {
         (self.app.fast_mode_supported(), self.app.fast_mode_active())
     }
 
-    fn context_recalculating(&self) -> bool {
-        self.app.working.is_compacting() || self.app.busy_stack.context_recalculating()
-    }
-
-    pub(crate) fn session_status(&self) -> SessionStatusSnapshot {
-        let session = self.app.conversation.session();
-        let context_recalculating = self.context_recalculating();
-        let context_tokens = session.display_context_tokens();
-        SessionStatusSnapshot {
-            active_model: self.app.core.config.active_model().cloned(),
-            cost: session.session_cost_usd,
-            mode: self.app.core.config.mode.as_str().to_owned(),
-            mode_pending: self.app.mode_pending(),
-            reasoning: self.app.core.config.reasoning_effort.label().to_owned(),
-            reasoning_pending: self.app.reasoning_effort_pending(),
-            context_state: if context_recalculating {
-                "recalculating"
-            } else {
-                "ready"
-            },
-            context_tokens,
-            context_window: self.app.core.config.context_window,
-            context_stale: context_tokens.is_some()
-                && session.display_context_tokens_stale(&self.app.active_context_token_identity()),
-        }
-    }
-
     pub(crate) fn session_resume_argv(&self) -> Option<Vec<String>> {
         self.app.conversation.resume_argv()
     }
@@ -1539,21 +1458,6 @@ impl SessionLuaHost<'_> {
         })
     }
 
-    pub(crate) fn session_id(&self) -> String {
-        self.app.conversation.session().id.clone()
-    }
-
-    pub(crate) fn install_context_checkpoint(
-        &mut self,
-        kind: String,
-        summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    ) -> bool {
-        self.app
-            .install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
-    }
-
     pub(crate) fn session_history_len(&self) -> usize {
         self.app.session_history_len()
     }
@@ -1572,11 +1476,9 @@ impl SessionLuaHost<'_> {
     ) -> Result<smelt_core::session_runtime::HistoryRead, String> {
         self.app
             .conversation
+            .open()
+            .document()
             .history_tail_read(max_items, max_bytes)
-    }
-
-    pub(crate) fn model_history_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        self.app.model_history_messages()
     }
 
     pub(crate) fn rewind_page_request(
@@ -1621,19 +1523,21 @@ impl SessionLuaHost<'_> {
     pub(crate) fn session_conversation_text(&self, id: &str) -> Option<String> {
         self.app
             .conversation
+            .open()
             .sessions()
             .load_conversation_text(id)
             .ok()
     }
 
     pub(crate) fn session_storage(&self) -> smelt_core::session::SessionStorage {
-        self.app.conversation.sessions().clone()
+        self.app.conversation.open().sessions().clone()
     }
 
     pub(crate) fn delete_session(&self, id: &str) -> Result<(), String> {
         let target = self
             .app
             .conversation
+            .open()
             .sessions()
             .resolve_prefix(id)
             .map_err(|error| error.to_string())?;
@@ -1642,6 +1546,7 @@ impl SessionLuaHost<'_> {
         }
         self.app
             .conversation
+            .open()
             .sessions()
             .delete(target.as_str())
             .map_err(|error| error.to_string())
@@ -1707,6 +1612,19 @@ impl Drop for DeferredLuaDrain {
 impl smelt_core::host::LuaHost for TuiCoreBridge {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut smelt_core::Core)) {
         TUI_APP.with(|app| callback(&mut app.core));
+    }
+
+    fn with_session(
+        &mut self,
+        callback: &mut dyn FnMut(&mut dyn smelt_core::host::LuaSession),
+    ) -> bool {
+        try_with_session_host(|host| callback(host)).is_some()
+    }
+
+    fn show_notice(&mut self, kind: smelt_core::messages::MessageKind, body: &str) {
+        if TUI_APP.is_set() {
+            TUI_APP.with(|app| app.show_notice(kind, body));
+        }
     }
 }
 
@@ -1834,6 +1752,7 @@ pub(crate) fn try_with_session_host<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_core::host::LuaSession as _;
 
     #[test]
     fn nested_scope_restores_the_outer_app() {

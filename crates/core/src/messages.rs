@@ -31,6 +31,15 @@ impl MessageKind {
     }
 }
 
+/// A message Lua raised for the user, before the log stamps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: MessageKind,
+    /// Who raised it, as [`MessageEntry::source`].
+    pub source: String,
+    pub body: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct MessageEntry {
     pub kind: MessageKind,

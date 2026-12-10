@@ -33,7 +33,7 @@ pub(crate) enum CwdOwner {
     /// reports the change.
     Tool {
         invocation: smelt_core::lua::ToolInvocationContext,
-        completion: Option<(String, super::agent::LuaToolCompletion)>,
+        completion: Option<(String, smelt_core::lua::ToolOutcome)>,
     },
     /// A provider request that found the process cwd renamed: commits before
     /// the request continues.
@@ -799,8 +799,8 @@ impl TuiApp {
         if let Err(error) = crate::lua::api::terminal::commit_staged_title(&lua_shared) {
             self.notify_workspace_error_sticky(format!("terminal title: {error}"));
         }
-        for (kind, source, message) in crate::lua::api::notify::take_staged_notices(&lua_shared) {
-            self.record_notice(kind, source, message);
+        for notice in lua_shared.take_staged_notices() {
+            self.record_notice(notice.kind, notice.source, notice.body);
         }
         lua_shared.commit_staged_logs();
         for warning in self.lua.warnings().to_vec() {

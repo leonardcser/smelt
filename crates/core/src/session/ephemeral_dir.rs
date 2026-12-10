@@ -12,11 +12,11 @@ pub struct EphemeralDir {
 }
 
 impl EphemeralDir {
-    pub(super) fn path(&self) -> &std::path::Path {
+    pub fn path(&self) -> &std::path::Path {
         self.dir.path()
     }
 
-    pub(super) fn create() -> std::io::Result<Self> {
+    pub fn create() -> std::io::Result<Self> {
         static SWEPT: std::sync::Once = std::sync::Once::new();
         SWEPT.call_once(|| sweep_orphaned(&std::env::temp_dir()));
         let dir = tempfile::Builder::new()

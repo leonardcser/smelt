@@ -187,7 +187,7 @@ fn next_transcript_load_context_id() -> u64 {
     NEXT_TRANSCRIPT_LOAD_CONTEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate) struct TranscriptDocument {
+pub struct TranscriptDocument {
     load_context_id: u64,
     /// Bumped whenever the history is replaced.
     record_epoch: u64,
@@ -6554,7 +6554,8 @@ mod document_tests {
         let records = transcript_records(300);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             200..220,
@@ -7164,7 +7165,8 @@ mod document_tests {
         let records = transcript_records(100);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             60..80,
@@ -7243,7 +7245,8 @@ mod document_tests {
         let records = transcript_records(100);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             20..40,
@@ -7514,7 +7517,8 @@ mod document_tests {
         }
         let records = source.history.block_records();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             2000..2040,
@@ -7905,7 +7909,8 @@ mod document_tests {
         let records = skewed_transcript_records(300);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let expected = SqliteTranscriptStore::open_read_only(&store_address)
             .unwrap()
             .estimated_record_rows(width, 0..220)
@@ -7927,7 +7932,8 @@ mod document_tests {
         let records = transcript_records(8);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             0..3,
@@ -8022,7 +8028,8 @@ mod document_tests {
         let records = varied_transcript_records(400);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8101,7 +8108,8 @@ mod document_tests {
         let records = skewed_transcript_records(300);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8294,7 +8302,8 @@ mod document_tests {
         let records = varied_transcript_records(400);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8347,7 +8356,8 @@ mod document_tests {
         let records = skewed_transcript_records(300);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8407,7 +8417,8 @@ mod document_tests {
         let records = varied_transcript_records(400);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8516,7 +8527,8 @@ mod document_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8553,7 +8565,8 @@ mod document_tests {
         let records = source.history.block_records();
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let store = SqliteTranscriptStore::open_read_only(&store_address).unwrap();
 
         for width in [24, 47, 80, 137] {
@@ -8659,7 +8672,8 @@ mod document_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let loaded =
             LoadedTranscript::tail_from_sqlite(store_address.clone(), width, viewport_rows)
                 .expect("tail transcript");
@@ -8771,7 +8785,8 @@ mod document_tests {
         }
         let records = source.history.block_records();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             68..100,
@@ -8829,7 +8844,8 @@ mod document_tests {
         }
         let records = source.history.block_records();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             160..200,
@@ -8929,7 +8945,8 @@ mod document_tests {
         }
         let records = source.history.block_records();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             80..100,
@@ -9131,7 +9148,8 @@ mod document_tests {
         let dir = tempfile::tempdir().unwrap();
         let records = transcript_records(900);
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             860..900,
@@ -9181,7 +9199,8 @@ mod document_tests {
         let dir = tempfile::tempdir().unwrap();
         let records = transcript_records(2000);
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             1968..2000,
@@ -9241,7 +9260,8 @@ mod document_tests {
         let records = transcript_records(100);
         let dir = tempfile::tempdir().unwrap();
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             68..100,
@@ -9325,7 +9345,8 @@ mod document_tests {
         let dir = tempfile::tempdir().unwrap();
         let records = transcript_records(2000);
         let store_address = create_test_session(dir.path());
-        crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+        crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records)
+            .unwrap();
         let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
             &records,
             1968..2000,

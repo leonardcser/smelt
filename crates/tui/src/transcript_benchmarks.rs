@@ -794,7 +794,7 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
         app.tui.save_deferred_session_batch_if_ready();
         let outcome = app.flush_persist();
         match outcome {
-            crate::persist::PersistenceFlushOutcome::Durable => {
+            smelt_core::session::writer::PersistenceFlushOutcome::Durable => {
                 // The app takes the durable save in as the event loop would,
                 // so measurements start from a settled fixture.
                 app.tui.drain_persist_reports();
@@ -802,12 +802,13 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
                 break app
                     .tui
                     .conversation
+                    .open()
                     .persistence_status()
                     .and_then(|status| status.durable)
                     .expect("durable save")
                     .head;
             }
-            crate::persist::PersistenceFlushOutcome::Deadline
+            smelt_core::session::writer::PersistenceFlushOutcome::Deadline
                 if std::time::Instant::now() < deadline => {}
             other => panic!("{label} fixture persistence failed: {other:?}"),
         }
@@ -4466,7 +4467,7 @@ fn copied_fixture_app(fixture: &std::path::Path, session_id: &str) -> TestApp {
     app.resume_session(session_id);
     assert_eq!(app.tui.conversation.session().id, session_id);
     assert!(
-        !app.tui.conversation.is_read_only(),
+        !app.tui.conversation.open().is_read_only(),
         "copied fixture opened read-only"
     );
     // Fixture providers need not exist in the isolated harness configuration.
@@ -4664,7 +4665,7 @@ fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
         16,
     );
     assert!(
-        app.tui.conversation.has_unflushed_work(),
+        app.tui.conversation.open().has_unflushed_work(),
         "{} did not defer completion metadata for the next save point",
         sample.operation
     );

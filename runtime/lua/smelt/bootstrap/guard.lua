@@ -12,10 +12,7 @@ if smelt.signal then
 
   local function epoch_reader(scope)
     if scope == "turn" then
-      if not (internal.work and internal.work._turn_epoch) then
-        error('smelt.guard: the "turn" scope needs the TUI', 3)
-      end
-      return internal.work._turn_epoch
+      return internal.session._turn_epoch
     end
     if type(scope) ~= "string" or scope == "" then
       error("smelt.guard: scopes must be non-empty strings", 3)
@@ -30,7 +27,7 @@ if smelt.signal then
   ---@field latest fun(self:smelt.Guard,key:string):smelt.Guard Make this guard the newest request for `key`; older guards with the same key die. Returns the guard.
   ---Return a guard whose `:alive()` turns false once any of `scopes` changes,
   ---so a late async callback can skip its effect. `scopes` is one name or a
-  ---list of names. `"turn"` (TUI only) dies when the active turn ends or is
+  ---list of names. `"turn"` dies when the active turn ends or is
   ---replaced, or work is cancelled. `"session"`, `"history"` and `"input"`
   ---die when the session, its history or the prompt input moves on. Any other
   ---name is a state signal that dies when its value changes. With no scopes

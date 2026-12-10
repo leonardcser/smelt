@@ -3,6 +3,7 @@
 use super::command_line::{CommandArgs, CommandSpec, FlagSpec, FlagValue};
 use super::hooks::HookRegistry;
 use super::{LuaHandle, LuaHandleLedger, LuaTaskRuntime, TaskEvent};
+use crate::messages::Notice;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -308,6 +309,7 @@ pub struct LuaShared {
     live: Arc<AtomicBool>,
     candidate_skills: Mutex<Option<Arc<engine::SkillLoader>>>,
     staged_logs: Mutex<Vec<(engine::log::Level, String, serde_json::Value)>>,
+    staged_notices: Mutex<Vec<Notice>>,
     /// Environment writes made while external effects are staged. `None`
     /// records a removal. Applied when the generation activates.
     staged_env: Mutex<BTreeMap<String, Option<String>>>,
@@ -327,7 +329,7 @@ pub struct LuaShared {
     phase: AtomicU8,
     generation_id: AtomicU64,
     /// Services every generation of the session shares.
-    pub session: LuaSession,
+    pub session: SessionServices,
 }
 
 /// The sandbox the commands of one tool call run in: the most the call may
@@ -383,7 +385,7 @@ pub struct LaunchInputs {
 /// Lua generation; everything else on [`LuaShared`] belongs to one
 /// generation and starts empty.
 #[derive(Clone)]
-pub struct LuaSession {
+pub struct SessionServices {
     /// Stable session service used by committed LSP calls.
     pub lsp: Arc<crate::lsp::LspManager>,
     pub messages: Arc<Mutex<crate::messages::Messages>>,
@@ -410,13 +412,13 @@ pub struct LuaSession {
     frontend: crate::FrontendKind,
 }
 
-impl Default for LuaSession {
+impl Default for SessionServices {
     fn default() -> Self {
         Self::for_frontend(crate::FrontendKind::Tui)
     }
 }
 
-impl LuaSession {
+impl SessionServices {
     /// Fresh services for a session hosted by `frontend`.
     pub fn for_frontend(frontend: crate::FrontendKind) -> Self {
         Self {
@@ -438,7 +440,7 @@ impl LuaSession {
 
 impl Default for LuaShared {
     fn default() -> Self {
-        Self::new(&LuaSession::default())
+        Self::new(&SessionServices::default())
     }
 }
 
@@ -457,7 +459,7 @@ impl LuaShared {
 
     /// Registries for one generation of `session`. Session services are
     /// shared; every other field starts empty.
-    pub fn new(session: &LuaSession) -> Self {
+    pub fn new(session: &SessionServices) -> Self {
         Self {
             session: session.clone(),
             commands: Mutex::new(HashMap::new()),
@@ -506,6 +508,7 @@ impl LuaShared {
             live: Arc::new(AtomicBool::new(true)),
             candidate_skills: Mutex::new(None),
             staged_logs: Mutex::new(Vec::new()),
+            staged_notices: Mutex::new(Vec::new()),
             staged_env: Mutex::new(BTreeMap::new()),
             runtime_home: Mutex::new(PathBuf::new()),
             init_lua_path: Mutex::new(None),
@@ -735,6 +738,40 @@ impl LuaShared {
         for (level, event, payload) in logs {
             engine::log::entry(level, &event, &payload);
         }
+    }
+
+    /// Records a notice Lua raised. A live generation inside a Lua entry
+    /// appends it to the message log and shows it through the lent host.
+    /// Otherwise no frontend can show it yet, so it waits in
+    /// [`Self::take_staged_notices`].
+    pub fn notice(&self, notice: Notice) {
+        if !self.is_live() || !crate::host::host_access_active() {
+            self.staged_notices
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(notice);
+            return;
+        }
+        self.log_notice(&notice);
+        crate::host::try_with_host(|host| host.show_notice(notice.kind, &notice.body));
+    }
+
+    /// Appends `notice` to the message log.
+    pub fn log_notice(&self, notice: &Notice) {
+        if let Ok(mut messages) = self.session.messages.lock() {
+            messages.append(notice.kind, notice.source.clone(), notice.body.clone());
+        }
+    }
+
+    /// The notices raised while no frontend could show them, as while a
+    /// candidate loads, for the frontend to record once it can.
+    pub fn take_staged_notices(&self) -> Vec<Notice> {
+        std::mem::take(
+            &mut *self
+                .staged_notices
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
     }
 
     /// Read an environment variable as this generation sees it: staged

@@ -1454,35 +1454,25 @@ impl TuiApp {
                     .cloned()
             })
             .collect();
-        let comparable_len = history.len().min(current_len.saturating_sub(first_index));
-        let existing = match self.session_history_range(first_index..first_index + comparable_len) {
-            Ok(existing) => existing,
-            Err(err) => {
+        let final_len = first_index.saturating_add(history.len());
+        let identity = self.active_context_token_identity();
+        let splice = match self
+            .conversation
+            .replace_history_from(first_index, history, identity)
+        {
+            Ok(splice) => splice,
+            Err(error) => {
                 self.notify_session_error_sticky(format!(
-                    "failed to read canonical session history: {err}"
+                    "failed to update canonical session history: {error}"
                 ));
                 return;
             }
         };
-        let common_len = existing
-            .iter()
-            .zip(history.iter())
-            .take_while(|(left, right)| left == right)
-            .count();
-        let dirty_from = first_index.saturating_add(common_len);
-        let final_len = first_index.saturating_add(history.len());
-        let history_changed = dirty_from < current_len || common_len < history.len();
-        if history_changed {
-            if let Err(error) = self.session_truncate_from(dirty_from) {
-                self.notify_session_error_sticky(format!(
-                    "failed to prepare history replacement: {error}"
-                ));
-                return;
-            }
-            for item in history.iter().skip(common_len).cloned() {
-                self.session_append_history(item);
-            }
+        if splice.changed {
+            self.sync_task_label_from_session();
         }
+        let dirty_from = splice.first_changed;
+        let history_changed = splice.changed;
         debug_assert_eq!(self.session_history_len(), final_len);
 
         let rebuild_from = match (
@@ -1495,21 +1485,13 @@ impl TuiApp {
             (None, false) => None,
         };
         if let Some(rebuild_from) = rebuild_from {
-            let loaded_history;
-            let history_suffix = if history_changed && rebuild_from == dirty_from {
-                Some(&history[common_len..])
-            } else {
-                match self.session_history_range(rebuild_from..final_len) {
-                    Ok(items) => {
-                        loaded_history = items;
-                        Some(loaded_history.as_slice())
-                    }
-                    Err(err) => {
-                        self.notify_session_error_sticky(format!(
-                            "failed to read canonical session history: {err}"
-                        ));
-                        None
-                    }
+            let history_suffix = match self.session_history_range(rebuild_from..final_len) {
+                Ok(items) => Some(items),
+                Err(err) => {
+                    self.notify_session_error_sticky(format!(
+                        "failed to read canonical session history: {err}"
+                    ));
+                    None
                 }
             };
             let links_match = history_suffix.is_some_and(|history_suffix| {
@@ -1517,7 +1499,7 @@ impl TuiApp {
                     && record_links_match_history_suffix(
                         self.conversation.transcript().history(),
                         rebuild_from,
-                        history_suffix,
+                        &history_suffix,
                     )
             });
             if links_match {
@@ -1526,19 +1508,7 @@ impl TuiApp {
                 self.conversation
                     .defer_transcript_history_rebuild_from(rebuild_from);
             } else {
-                match self.session_history_range(0..final_len) {
-                    Ok(items) if items.len() == final_len => {
-                        let mut session = self.conversation.session().clone();
-                        session.history = items;
-                        let transcript = build_transcript_from_session(&self.lua, &session);
-                        self.conversation
-                            .replace_transcript_from_history(transcript);
-                    }
-                    Ok(_) => {}
-                    Err(err) => self.notify_session_error_sticky(format!(
-                        "failed to read canonical session history: {err}"
-                    )),
-                }
+                self.rebuild_transcript_from_history();
             }
         }
         for item in applied_items {
@@ -1616,9 +1586,9 @@ impl TuiApp {
                         *sent_at_ms,
                     );
                     // Keep the canonical item and its rewind boundary in the same mutation.
-                    self.commit_request_history_item_to_document(item, Some(block), None);
+                    self.commit_request_history_item_to_document(item, Some(block));
                 } else if let Some(block) = self.engine_note_block(&item) {
-                    self.commit_request_history_item_to_document(item, Some(block), None);
+                    self.commit_request_history_item_to_document(item, Some(block));
                 } else {
                     self.session_append_history(item);
                 }
@@ -1673,15 +1643,15 @@ impl TuiApp {
     }
 
     pub(crate) fn session_is_read_only(&self) -> bool {
-        self.conversation.is_read_only()
+        self.conversation.open().is_read_only()
     }
 
     fn read_only_reason(&self) -> String {
-        self.conversation.read_only_reason()
+        self.conversation.open().read_only_reason()
     }
 
     pub(crate) fn block_read_only_mutation(&mut self, action: &str) -> bool {
-        if self.conversation.writer_is_opening() && self.session_is_read_only() {
+        if self.conversation.open().writer_is_opening() && self.session_is_read_only() {
             self.notify("session is still opening; try again when it is ready".into());
             return true;
         }
@@ -1721,7 +1691,7 @@ impl TuiApp {
     }
 
     pub(crate) fn sync_session_snapshot(&mut self) {
-        if self.conversation.is_read_only() {
+        if self.conversation.open().is_read_only() {
             self.publish_shared_session_state();
             return;
         }
@@ -1732,10 +1702,6 @@ impl TuiApp {
 
     /// Stable requested key so session restore preserves provider/auth identity,
     /// including a selection that is pending managed-model refresh.
-    fn current_model_key(&self) -> Option<String> {
-        self.core.config.model_selection.requested_key.clone()
-    }
-
     fn restore_session_model(&mut self, session_id: &str, model_key: &str) {
         let resolved_key =
             smelt_core::config::resolve_model_ref(&self.core.config.available_models, model_key)
@@ -1871,7 +1837,10 @@ impl TuiApp {
         self.lua.cancel_tasks();
     }
 
-    fn begin_session_replacement(&mut self, policy: crate::persist::ClosePolicy) -> bool {
+    fn begin_session_replacement(
+        &mut self,
+        policy: smelt_core::session::writer::ClosePolicy,
+    ) -> bool {
         if self.session_load.has_handoff() {
             self.cancel_pending_session_load();
             self.notify_error(
@@ -1880,10 +1849,11 @@ impl TuiApp {
             return false;
         }
         self.cancel_session_bound_work();
-        if policy == crate::persist::ClosePolicy::RequireDurable {
+        if policy == smelt_core::session::writer::ClosePolicy::RequireDurable {
             self.save_session();
         }
-        let deadline = std::time::Instant::now() + crate::persist::INTERACTIVE_PERSISTENCE_DEADLINE;
+        let deadline = std::time::Instant::now()
+            + smelt_core::session::writer::INTERACTIVE_PERSISTENCE_DEADLINE;
         if !self.close_session_persistence_until(policy, deadline) {
             return false;
         }
@@ -1905,9 +1875,9 @@ impl TuiApp {
         }
         let source_is_read_only = self.session_is_read_only();
         let close_policy = if source_is_read_only {
-            crate::persist::ClosePolicy::AllowUnsaved
+            smelt_core::session::writer::ClosePolicy::AllowUnsaved
         } else {
-            crate::persist::ClosePolicy::RequireDurable
+            smelt_core::session::writer::ClosePolicy::RequireDurable
         };
         if !self.begin_session_replacement(close_policy) {
             return;
@@ -1946,7 +1916,8 @@ impl TuiApp {
         if !self.conversation.is_active() {
             self.core.engine.send(UiCommand::Cancel);
         }
-        if !self.begin_session_replacement(crate::persist::ClosePolicy::RequireDurable) {
+        if !self.begin_session_replacement(smelt_core::session::writer::ClosePolicy::RequireDurable)
+        {
             return;
         }
         self.clear_session_scoped_permissions_for_session_boundary();
@@ -1993,16 +1964,16 @@ impl TuiApp {
     }
 
     pub(super) fn claim_writer_access_for_current_session(&mut self) {
-        if let Err(cause) = self.conversation.claim_writer_access() {
+        if let Err(cause) = self.conversation.open_mut().claim_writer_access(None) {
             self.notify_writer_startup_failure(&cause);
         }
     }
 
     pub(super) fn notify_writer_startup_failure(
         &mut self,
-        cause: &crate::persist::PersistenceCause,
+        cause: &smelt_core::session::writer::PersistenceCause,
     ) {
-        if cause.class == crate::persist::PersistenceFailureClass::Ownership {
+        if cause.class == smelt_core::session::writer::PersistenceFailureClass::Ownership {
             let reason = "this session is already open in another window";
             self.conversation.mark_read_only(reason.into());
             self.record_notice_with_lifetime(
@@ -2102,9 +2073,7 @@ impl TuiApp {
                 &lua, &loaded,
             ))
         });
-        let document =
-            crate::app::session_document::SessionDocument::from_full_session(loaded, transcript)
-                .into_full();
+        let document = crate::app::session_document::FullSessionDocument::new(loaded, transcript);
         self.load_full_session_document(document);
     }
 
@@ -2119,7 +2088,8 @@ impl TuiApp {
         // Loading a session is a hard boundary for engine and Lua work tied to
         // the previous session.
         let old_id = self.conversation.session().id.clone();
-        if !self.begin_session_replacement(crate::persist::ClosePolicy::RequireDurable) {
+        if !self.begin_session_replacement(smelt_core::session::writer::ClosePolicy::RequireDurable)
+        {
             return;
         }
         self.conversation.clear_live_session();
@@ -2146,6 +2116,7 @@ impl TuiApp {
         let session_id = &self.conversation.session().id;
         let store_head = self
             .conversation
+            .open()
             .sessions()
             .reader(session_id)
             .ok()
@@ -2189,7 +2160,8 @@ impl TuiApp {
         document: crate::app::session_document::StoreBackedSessionDocument,
         writer: Option<smelt_store::SessionWriter>,
     ) -> bool {
-        if !self.begin_session_replacement(crate::persist::ClosePolicy::RequireDurable) {
+        if !self.begin_session_replacement(smelt_core::session::writer::ClosePolicy::RequireDurable)
+        {
             return false;
         }
         self.adopt_store_backed_session(document, writer);
@@ -2202,7 +2174,7 @@ impl TuiApp {
         writer: Option<smelt_store::SessionWriter>,
     ) {
         debug_assert!(
-            !self.conversation.has_persistence(),
+            !self.conversation.open().has_saver(),
             "source writer must be released before adoption"
         );
         let crate::app::session_document::StoreBackedSessionDocument {
@@ -2259,7 +2231,11 @@ impl TuiApp {
         self.clear_transcript();
         self.conversation
             .install_loaded_store_session(transcript, live_session, store_head);
-        if let Err(cause) = self.conversation.claim_writer_access_with_writer(writer) {
+        // A frontend without a transcript saved this history.
+        if store_head.transcript_record_count.get() == 0 && store_head.history_len.get() > 0 {
+            self.rebuild_transcript_from_history();
+        }
+        if let Err(cause) = self.conversation.open_mut().claim_writer_access(writer) {
             self.notify_writer_startup_failure(&cause);
         }
         self.publish_shared_session_state();
@@ -2272,6 +2248,25 @@ impl TuiApp {
         );
         self.publish_history_delta(HistoryDeltaKind::Loaded);
         while self.core.engine.try_recv().is_ok() {}
+    }
+
+    /// Rebuilds the transcript from the whole history. Its records are
+    /// written again with the next save.
+    fn rebuild_transcript_from_history(&mut self) {
+        let len = self.session_history_len();
+        match self.session_history_range(0..len) {
+            Ok(items) if items.len() == len => {
+                let mut session = self.conversation.session().clone();
+                session.history = items;
+                let transcript = build_transcript_from_session(&self.lua, &session);
+                self.conversation
+                    .replace_transcript_from_history(transcript);
+            }
+            Ok(_) => {}
+            Err(err) => self.notify_session_error_sticky(format!(
+                "failed to read canonical session history: {err}"
+            )),
+        }
     }
 
     pub(crate) fn session_history_len(&self) -> usize {
@@ -2335,10 +2330,8 @@ impl TuiApp {
         &mut self,
         item: HistoryItem,
         block: Option<Block>,
-        first_user_message: Option<String>,
     ) -> usize {
-        self.conversation
-            .commit_request_history_item(item, block, first_user_message)
+        self.conversation.commit_request_history_item(item, block)
     }
 
     pub(crate) fn session_truncate_from(&mut self, index: usize) -> Result<(), String> {
@@ -2367,7 +2360,7 @@ impl TuiApp {
         let width = self.transcript_width() as u16;
         let viewport_rows = self.viewport_rows_estimate();
         let (loaded_transcript, records_persisted) = match load_transcript_tail_from_sqlite(
-            self.conversation.sessions(),
+            self.conversation.open().sessions(),
             self.conversation.session(),
             width,
             viewport_rows,
@@ -2401,7 +2394,7 @@ impl TuiApp {
         if !self.pending_session_save {
             return;
         }
-        if self.prompt_input_is_busy() || self.conversation.automatic_save_blocked() {
+        if self.prompt_input_is_busy() || self.conversation.open().automatic_save_blocked() {
             return;
         }
         self.pending_session_save = false;
@@ -2413,8 +2406,8 @@ impl TuiApp {
     pub(crate) fn retry_blocked_persistence(&mut self) -> bool {
         let metadata = self.runtime_session_metadata();
         match self.conversation.retry_blocked_persistence(metadata) {
-            Ok(crate::app::conversation::SaveStatus::Unchanged) => false,
-            Ok(crate::app::conversation::SaveStatus::DeferredStartup) => {
+            Ok(smelt_core::session::SaveStatus::Unchanged) => false,
+            Ok(smelt_core::session::SaveStatus::DeferredStartup) => {
                 self.pending_session_save = true;
                 self.request_urgent_render();
                 true
@@ -2432,30 +2425,26 @@ impl TuiApp {
         let _perf = smelt_perf::perf::begin("session:save");
         let metadata = self.runtime_session_metadata();
         match self.conversation.save(metadata) {
-            Ok(crate::app::conversation::SaveStatus::Unchanged) => {
+            Ok(smelt_core::session::SaveStatus::Unchanged) => {
                 smelt_perf::perf::record_value("session:save:skipped_unchanged", 1);
             }
-            Ok(crate::app::conversation::SaveStatus::DeferredStartup) => {
+            Ok(smelt_core::session::SaveStatus::DeferredStartup) => {
                 self.pending_session_save = true;
                 self.request_urgent_render();
             }
-            Ok(crate::app::conversation::SaveStatus::SkippedReadOnly)
-            | Ok(crate::app::conversation::SaveStatus::DurableEphemeral)
-            | Ok(crate::app::conversation::SaveStatus::Submitted) => {}
+            Ok(smelt_core::session::SaveStatus::SkippedReadOnly)
+            | Ok(smelt_core::session::SaveStatus::DurableEphemeral)
+            | Ok(smelt_core::session::SaveStatus::Submitted) => {}
             Err(message) => {
                 self.notify_session_save_failure(&self.conversation.session().id.clone(), &message);
             }
         }
     }
 
-    fn runtime_session_metadata(&self) -> crate::app::session_document::RuntimeSessionMetadata {
-        crate::app::session_document::RuntimeSessionMetadata {
-            updated_at_ms: session::now_ms(),
-            mode: self.core.config.mode.as_str().to_string(),
-            reasoning_effort: self.core.config.reasoning_effort.clone(),
-            model: self.current_model_key(),
-            fast_mode: self.fast_mode(),
-        }
+    fn runtime_session_metadata(&self) -> smelt_core::session::RuntimeSessionMetadata {
+        self.core
+            .config
+            .session_metadata(self.conversation.session(), session::now_ms())
     }
 
     pub(crate) fn update_session_persist_metadata(&mut self) {
@@ -2464,28 +2453,30 @@ impl TuiApp {
     }
 
     pub(crate) fn session_document_has_unflushed_work(&self) -> bool {
-        self.conversation.has_unflushed_work()
+        self.conversation.open().has_unflushed_work()
     }
 
     /// Saves every change and waits until it is durable.
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn save_session_and_flush(&mut self) {
-        self.save_session_and_flush_with_timeout(crate::persist::DEFAULT_PERSISTENCE_DEADLINE);
+        self.save_session_and_flush_with_timeout(
+            smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
+        );
     }
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn save_session_and_flush_with_timeout(&mut self, timeout: std::time::Duration) {
         self.save_session();
-        if self.conversation.has_persistence() {
+        if self.conversation.open().has_saver() {
             let _ = self.flush_persist_until(std::time::Instant::now() + timeout);
         }
     }
 
     /// Waits until every submitted save is durable.
     #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn flush_persist(&mut self) -> crate::persist::PersistenceFlushOutcome {
+    pub(crate) fn flush_persist(&mut self) -> smelt_core::session::writer::PersistenceFlushOutcome {
         self.flush_persist_until(
-            std::time::Instant::now() + crate::persist::DEFAULT_PERSISTENCE_DEADLINE,
+            std::time::Instant::now() + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
         )
     }
 
@@ -2493,11 +2484,11 @@ impl TuiApp {
     pub(crate) fn flush_persist_until(
         &mut self,
         deadline: std::time::Instant,
-    ) -> crate::persist::PersistenceFlushOutcome {
-        let outcome = self.conversation.flush_persistence_until(deadline);
+    ) -> smelt_core::session::writer::PersistenceFlushOutcome {
+        let outcome = self.conversation.open_mut().flush_until(deadline);
         // Failures reach the user through the persistence report.
         self.drain_persist_reports();
-        if outcome == crate::persist::PersistenceFlushOutcome::Deadline {
+        if outcome == smelt_core::session::writer::PersistenceFlushOutcome::Deadline {
             self.notify_session_save_failure(
                 &self.conversation.session().id.clone(),
                 "session save did not finish in time",
@@ -2508,11 +2499,11 @@ impl TuiApp {
 
     fn close_session_persistence_until(
         &mut self,
-        policy: crate::persist::ClosePolicy,
+        policy: smelt_core::session::writer::ClosePolicy,
         deadline: std::time::Instant,
     ) -> bool {
         let session_id = self.conversation.session().id.clone();
-        match self.conversation.close_persistence_until(policy, deadline) {
+        match self.conversation.open_mut().close_until(policy, deadline) {
             Ok(Some(warning)) => {
                 self.notify_warn(warning);
                 true
@@ -2529,17 +2520,19 @@ impl TuiApp {
     /// Gives a session that stays open a writer again after a refused close
     /// stopped its old one.
     pub(super) fn restore_session_writer(&mut self) {
-        if !self.conversation.has_persistence() && !self.conversation.is_read_only() {
+        if !self.conversation.open().has_saver() && !self.conversation.open().is_read_only() {
             self.claim_writer_access_for_current_session();
         }
     }
 
     pub(crate) fn shutdown_persist(&mut self) -> Result<(), String> {
         self.save_session();
-        let deadline = std::time::Instant::now() + crate::persist::DEFAULT_PERSISTENCE_DEADLINE;
-        if self
-            .close_session_persistence_until(crate::persist::ClosePolicy::RequireDurable, deadline)
-        {
+        let deadline =
+            std::time::Instant::now() + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE;
+        if self.close_session_persistence_until(
+            smelt_core::session::writer::ClosePolicy::RequireDurable,
+            deadline,
+        ) {
             Ok(())
         } else {
             Err("session persistence did not close at the current generation".into())
@@ -2615,40 +2608,6 @@ impl TuiApp {
         );
     }
 
-    fn install_live_context_checkpoint(
-        &mut self,
-        kind: String,
-        summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    ) -> bool {
-        let Some(live) = self.conversation.live_session() else {
-            return false;
-        };
-        if summary.trim().is_empty() || live.is_empty() {
-            return false;
-        }
-        let first_live_index = match live.first_live_history_index_for_model_message(
-            self.conversation.session().checkpoint.as_ref(),
-            first_live_message_index,
-        ) {
-            Ok(Some(index)) => index,
-            Ok(None) => return false,
-            Err(err) => {
-                self.notify_session_error_sticky(format!("failed to install checkpoint: {err}"));
-                return false;
-            }
-        };
-        let history_len = live.history_len();
-        self.conversation.install_checkpoint_at_history_index(
-            kind,
-            summary,
-            first_live_index,
-            tokens_before,
-            history_len,
-        )
-    }
-
     pub(crate) fn install_context_checkpoint(
         &mut self,
         kind: String,
@@ -2656,33 +2615,22 @@ impl TuiApp {
         first_live_message_index: usize,
         tokens_before: Option<u32>,
     ) -> bool {
-        let installed = if self.conversation.has_live_session() {
-            self.install_live_context_checkpoint(
-                kind,
-                summary,
-                first_live_message_index,
-                tokens_before,
-            )
-        } else {
-            self.conversation.install_checkpoint(
-                kind,
-                summary,
-                first_live_message_index,
-                tokens_before,
-            )
+        let installed = match self.conversation.install_context_checkpoint(
+            kind,
+            summary,
+            first_live_message_index,
+            tokens_before,
+        ) {
+            Ok(installed) => installed,
+            Err(err) => {
+                self.notify_session_error_sticky(format!("failed to install checkpoint: {err}"));
+                false
+            }
         };
         if !installed {
             self.clear_compaction_preview();
             self.notify("nothing old enough to compact".to_string());
             return false;
-        }
-        // The estimate is advisory: without it, the next request reports real usage.
-        if let Ok(messages) = self.model_history_messages() {
-            let history_len = self.session_history_len();
-            self.conversation.set_checkpoint_tokens_after_estimate(
-                smelt_core::session::estimate_message_tokens(&messages),
-                history_len,
-            );
         }
         self.session_set_checkpoint(self.conversation.session().checkpoint.clone());
         let follow_tail = self.transcript_win().is_following_tail();
@@ -2698,13 +2646,13 @@ impl TuiApp {
     }
 
     /// The history the model sees: the checkpoint summary, then the history since it.
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn model_history_source(&self) -> Result<protocol::ModelHistorySource, String> {
-        self.conversation.model_history_source()
+        self.conversation.model_history_read().read()
     }
 
     pub(crate) fn model_history_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        self.model_history_source()
-            .map(|source| protocol::history_to_messages(&source.items))
+        self.conversation.model_messages()
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -2868,7 +2816,7 @@ impl TuiApp {
             self.cancel_pending_rewind();
             return;
         }
-        if self.conversation.automatic_save_blocked() {
+        if self.conversation.open().automatic_save_blocked() {
             self.cancel_pending_rewind();
             self.notify_session_error_sticky(
                 "cannot rewind session: transcript changes failed to save".into(),
@@ -3044,18 +2992,9 @@ impl TuiApp {
         item: HistoryItem,
         block: Option<Block>,
     ) -> smelt_core::session_runtime::ModelHistoryRead {
-        self.stage_request_history_item_with_first_user(item, block, None)
-    }
-
-    pub(crate) fn stage_request_history_item_with_first_user(
-        &mut self,
-        item: HistoryItem,
-        block: Option<Block>,
-        first_user_message: Option<String>,
-    ) -> smelt_core::session_runtime::ModelHistoryRead {
         let _perf = smelt_perf::perf::begin("agent:stage_request_history");
         let history = self.conversation.model_history_read();
-        self.commit_request_history_item_to_document(item, block, first_user_message);
+        self.commit_request_history_item_to_document(item, block);
         self.sync_session_snapshot();
         self.publish_history_delta(HistoryDeltaKind::Request);
         history
@@ -3067,18 +3006,7 @@ impl TuiApp {
         item: HistoryItem,
         block: Option<Block>,
     ) -> protocol::ModelHistorySource {
-        self.commit_request_history_item_with_first_user(item, block, None)
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn commit_request_history_item_with_first_user(
-        &mut self,
-        item: HistoryItem,
-        block: Option<Block>,
-        first_user_message: Option<String>,
-    ) -> protocol::ModelHistorySource {
-        let history =
-            self.stage_request_history_item_with_first_user(item, block, first_user_message);
+        let history = self.stage_request_history_item(item, block);
         let history = history.read().expect("prepare fixture request history");
         self.save_session_and_flush();
         history
@@ -3279,7 +3207,10 @@ mod checkpoint_tests {
             .tui
             .flush_persist_until(std::time::Instant::now() + std::time::Duration::from_secs(30));
         assert!(
-            matches!(outcome, crate::persist::PersistenceFlushOutcome::Durable),
+            matches!(
+                outcome,
+                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            ),
             "large fixture initial publication did not become durable: {outcome:?}"
         );
         app
@@ -3362,7 +3293,7 @@ mod checkpoint_tests {
         );
         assert!(matches!(
             app.flush_persist(),
-            crate::persist::PersistenceFlushOutcome::Durable
+            smelt_core::session::writer::PersistenceFlushOutcome::Durable
         ));
 
         app.load_session(session);
@@ -3525,14 +3456,14 @@ mod checkpoint_tests {
             resume.head.history_len.as_usize(),
             resume.user_turn_count,
         );
-        let document = crate::app::session_document::SessionDocument::from_store(
-            resume.session,
-            live,
-            resume.head,
-            loaded_transcript,
+        app.load_store_backed_session(
+            crate::app::session_document::StoreBackedSessionDocument::new(
+                resume.session,
+                loaded_transcript,
+                live,
+                resume.head,
+            ),
         );
-
-        app.load_store_backed_session(document.into_store_backed());
 
         let source = app.commit_request_history_item(
             user("new user"),
@@ -4314,14 +4245,12 @@ mod checkpoint_tests {
                 command: false,
                 sent_at_ms: None,
             }),
-            None,
         );
         let replacement_assistant_idx = app.tui.conversation.commit_request_history_item(
             assistant("replacement assistant"),
             Some(Block::Text {
                 content: "replacement assistant".into(),
             }),
-            None,
         );
         assert_eq!(replacement_user_idx, TARGET_HISTORY_INDEX);
         assert_eq!(replacement_assistant_idx, TARGET_HISTORY_INDEX + 1);
@@ -4436,7 +4365,7 @@ mod checkpoint_tests {
             protocol::ModelHistoryCoordinates::projected(1, 4)
         );
         assert_eq!(source.items.len(), 1 + 32 - 4);
-        assert!(app.tui.conversation.has_unflushed_work());
+        assert!(app.tui.conversation.open().has_unflushed_work());
     }
 
     #[test]
@@ -4466,7 +4395,7 @@ mod checkpoint_tests {
         let flush = app.flush_persist();
         assert!(matches!(
             flush,
-            crate::persist::PersistenceFlushOutcome::Durable
+            smelt_core::session::writer::PersistenceFlushOutcome::Durable
         ));
 
         let history = app
@@ -4636,7 +4565,7 @@ mod checkpoint_tests {
     fn normal_request_append_persists_touched_metadata_suffix() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let id = app.session_id();
-        app.tui.commit_request_history_item_with_first_user(
+        app.tui.commit_request_history_item(
             user("new user"),
             Some(Block::User {
                 text: "new user".into(),
@@ -4644,7 +4573,6 @@ mod checkpoint_tests {
                 command: false,
                 sent_at_ms: None,
             }),
-            Some("new user".into()),
         );
 
         let reader = session_reader(&app, &id);
@@ -4948,7 +4876,7 @@ mod checkpoint_tests {
             })
             .collect();
         assert_eq!(markers, vec![(2, "old summary"), (6, "new summary")]);
-        assert!(app.tui.conversation.has_unflushed_work());
+        assert!(app.tui.conversation.open().has_unflushed_work());
     }
 
     #[test]
@@ -5506,7 +5434,10 @@ mod checkpoint_tests {
         release_commit.send(()).expect("release truncating save");
         let outcome = app.flush_persist();
         assert!(
-            matches!(outcome, crate::persist::PersistenceFlushOutcome::Durable),
+            matches!(
+                outcome,
+                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            ),
             "newer save should converge after truncation: {outcome:?}"
         );
         assert!(

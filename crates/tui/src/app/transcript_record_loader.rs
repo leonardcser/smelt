@@ -375,7 +375,7 @@ mod tests {
         let storage = smelt_core::session::SessionStorage::new(root.to_path_buf());
         storage.save(&session).unwrap();
         let address = storage.address(session_id);
-        crate::persist::write_transcript_record_suffix(
+        crate::session_fixtures::write_transcript_record_suffix(
             &address,
             0,
             &transcript.history.block_records(),

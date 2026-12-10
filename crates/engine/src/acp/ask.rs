@@ -2,8 +2,8 @@
 //! session of its own that runs no tools.
 
 use super::connect::Connection;
-use super::rpc::Incoming;
 use super::{options, SETTING_TIMEOUT};
+use crate::jsonrpc::Incoming;
 use crate::native::{imported_history, Failure};
 use crate::{agent, EngineConfig, EngineEventSender};
 use agent_client_protocol_schema::v1 as acp;
@@ -123,7 +123,7 @@ async fn auxiliary(
                 Some(Incoming::Request { id, method, .. }) if method == "session/request_permission" => {
                     rpc.respond(&id, json!({"outcome": {"outcome": "cancelled"}})).await?;
                 }
-                Some(Incoming::Request { id, .. }) => rpc.reject(&id, -32601, "smelt offers no tools here").await?,
+                Some(Incoming::Request { id, .. }) => rpc.reject(&id, crate::jsonrpc::RpcError::method_not_found("smelt offers no tools here")).await?,
                 Some(_) => {}
             }
         }

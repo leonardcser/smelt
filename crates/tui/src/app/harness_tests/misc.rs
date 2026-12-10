@@ -614,7 +614,7 @@ fn headerline_add_reg_removes_only_its_own_source() {
 #[test]
 fn fresh_session_render_does_not_probe_uncreated_transcript_store() {
     let mut app = TestApp::builder().build();
-    let session_dir = app.tui.conversation.current_artifact_dir();
+    let session_dir = app.tui.conversation.open().artifact_dir();
     assert!(
         !session_dir.exists(),
         "fresh session should not be persisted before its first message"
@@ -7896,7 +7896,7 @@ pub(super) fn resumed_transcript_app_from_records(
     let session_id = format!("e{serial:063x}");
     let mut session = smelt_core::session::Session::new(1, dir.path().to_path_buf());
     session.id = session_id.clone();
-    let store = crate::persist::save_session_fixture(dir.path(), &session, &records);
+    let store = crate::session_fixtures::save_session_fixture(dir.path(), &session, &records);
     let loaded = crate::app::transcript::LoadedTranscript::tail_from_sqlite(store, width, height)
         .expect("tail transcript");
     let mut app = TestApp::builder().build();
@@ -9050,7 +9050,7 @@ fn store_backed_tall_chat_app(turns: usize) -> TestApp {
         )
         .unwrap();
     let store_address = sessions.address(session_id.clone());
-    crate::persist::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
+    crate::session_fixtures::write_transcript_record_suffix(&store_address, 0, &records).unwrap();
     let loaded =
         crate::app::transcript::LoadedTranscript::tail_from_sqlite(store_address.clone(), 80, 20)
             .unwrap();

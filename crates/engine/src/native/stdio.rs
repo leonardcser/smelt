@@ -4,21 +4,19 @@ use serde_json::Value;
 use std::process::Stdio as Pipe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+use crate::ndjson::{Frame, FrameReader, FrameWriter};
+
 /// How much of the agent's stderr is kept to explain an unexpected exit.
 const STDERR_TAIL_BYTES: usize = 4096;
 const STDERR_TAIL_LINES: usize = 8;
 
 pub(crate) struct Stdio {
-    /// The agent's name in messages, such as "Claude Code".
-    name: String,
     child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-    frame: Vec<u8>,
+    reader: FrameReader<BufReader<ChildStdout>>,
+    writer: FrameWriter<ChildStdin>,
     stderr: tokio::task::JoinHandle<()>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
     pid: Option<u32>,
@@ -69,66 +67,29 @@ impl Stdio {
             }
         });
         Ok(Self {
-            name: name.into(),
             pid: child.id(),
             child,
-            stdin: Some(stdin),
-            stdout,
-            frame: Vec::new(),
+            reader: FrameReader::agent(name, stdout),
+            writer: FrameWriter::agent(name, stdin),
             stderr,
             stderr_tail,
         })
     }
 
     pub(crate) async fn write(&mut self, message: &Value) -> Result<(), String> {
-        let mut bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-        bytes.push(b'\n');
-        let name = &self.name;
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| format!("{name} control channel is closed"))?;
-        tokio::time::timeout(Duration::from_secs(30), stdin.write_all(&bytes))
-            .await
-            .map_err(|_| format!("{name} stopped reading its control channel"))?
-            .map_err(|e| format!("{name} control write failed: {e}"))
+        self.writer.write(message).await
     }
 
     /// The next JSON frame, or `None` once the agent closed its output.
     /// Cancel safe: a partial frame stays buffered for the next call.
     pub(crate) async fn read(&mut self) -> Result<Option<Value>, String> {
-        loop {
-            let name = &self.name;
-            let available = self
-                .stdout
-                .fill_buf()
-                .await
-                .map_err(|e| format!("{name} output read failed: {e}"))?;
-            if available.is_empty() {
-                if self.frame.is_empty() {
-                    return Ok(None);
-                }
-                return Err(format!("{name} exited with an incomplete output frame"));
-            }
-            let end = available.iter().position(|b| *b == b'\n');
-            let n = end.map_or(available.len(), |end| end + 1);
-            if self.frame.len().saturating_add(n) > MAX_FRAME_BYTES {
-                return Err(format!("{name} output frame exceeds 16 MiB"));
-            }
-            self.frame.extend_from_slice(&available[..n]);
-            self.stdout.consume(n);
-            if end.is_none() {
-                continue;
-            }
-            let frame = std::mem::take(&mut self.frame);
-            // Agents may print diagnostic lines on stdout. Skip them without
-            // exposing their contents in logs.
-            if frame.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-                continue;
-            }
-            return serde_json::from_slice(&frame)
-                .map(Some)
-                .map_err(|_| format!("{name} returned invalid JSON on its control channel"));
+        match self.reader.read().await? {
+            Some(Frame::Json(frame)) => Ok(Some(frame)),
+            Some(Frame::Malformed) => Err(format!(
+                "{} returned invalid JSON on its control channel",
+                self.reader.name()
+            )),
+            None => Ok(None),
         }
     }
 
@@ -148,7 +109,7 @@ impl Stdio {
                 message.push_str(hint);
             }
         } else {
-            message.push_str(&format!(" {} stderr:", self.name));
+            message.push_str(&format!(" {} stderr:", self.reader.name()));
             for line in &lines {
                 message.push('\n');
                 message.push_str(line);
@@ -174,10 +135,7 @@ impl Stdio {
 
     pub(crate) async fn close(&mut self) {
         // End stdin first, then bound shutdown. kill_on_drop also covers unwinding.
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.shutdown().await;
-            drop(stdin);
-        }
+        self.writer.close().await;
         if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
             .await
             .is_err()

@@ -13,7 +13,6 @@ pub(crate) mod document;
 pub(crate) mod drafts;
 pub(crate) mod editor_windows;
 pub(crate) mod engine_events;
-pub mod ephemeral_dir;
 pub(crate) mod events;
 #[cfg(test)]
 mod harness_tests;
@@ -37,6 +36,7 @@ pub(crate) mod runtime_sync;
 pub(crate) mod scope_actions;
 pub(crate) mod search;
 pub(crate) mod session_document;
+mod session_frontend;
 pub(crate) mod session_load;
 pub(crate) mod session_preview;
 pub(crate) mod shell_panel;
@@ -173,53 +173,6 @@ pub struct SharedSessionState {
     pub resume_argv: Option<Vec<String>>,
 }
 
-#[derive(Debug)]
-pub enum SessionPersistence {
-    Persistent,
-    Ephemeral(ephemeral_dir::EphemeralDir),
-}
-
-impl SessionPersistence {
-    pub fn persistent() -> Self {
-        Self::Persistent
-    }
-
-    pub fn ephemeral() -> std::io::Result<Self> {
-        ephemeral_dir::EphemeralDir::create().map(Self::Ephemeral)
-    }
-
-    fn is_ephemeral(&self) -> bool {
-        matches!(self, Self::Ephemeral(_))
-    }
-
-    /// The directory that holds every session's artifacts.
-    fn artifacts_root(&self, sessions: &smelt_core::session::SessionStorage) -> std::path::PathBuf {
-        match self {
-            Self::Persistent => sessions.store().artifacts_dir(),
-            Self::Ephemeral(ephemeral) => ephemeral.path().to_path_buf(),
-        }
-    }
-
-    fn artifact_dir(
-        &self,
-        sessions: &smelt_core::session::SessionStorage,
-        session: &smelt_core::session::Session,
-    ) -> std::path::PathBuf {
-        match self {
-            Self::Persistent => sessions.artifact_dir_for(session),
-            Self::Ephemeral(ephemeral) => ephemeral.path().to_path_buf(),
-        }
-    }
-
-    fn transcript_store_address(
-        &self,
-        sessions: &smelt_core::session::SessionStorage,
-        session: &smelt_core::session::Session,
-    ) -> Option<crate::app::transcript::TranscriptStoreAddress> {
-        matches!(self, Self::Persistent).then(|| sessions.address(session.id.clone()))
-    }
-}
-
 /// What ends the app once it quits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ExitKind {
@@ -258,11 +211,11 @@ pub struct TuiAppOptions {
     pub managed_models: Option<smelt_core::ManagedModels>,
     pub skills: Option<Arc<engine::SkillLoader>>,
     pub mcp: Option<Arc<smelt_core::mcp::McpManager>>,
-    pub prompt_inputs: Option<crate::prompt_inputs::PromptInputs>,
+    pub prompt_inputs: Option<smelt_core::prompt_inputs::PromptInputs>,
     /// Remembered startup selections applied after generation-zero Lua has
     /// declared the final model and mode catalogs.
     pub startup_selections: smelt_core::RuntimeSelections,
-    pub session_persistence: SessionPersistence,
+    pub session_persistence: smelt_core::session::SessionPersistence,
 }
 
 impl Default for TuiAppOptions {
@@ -274,22 +227,8 @@ impl Default for TuiAppOptions {
             mcp: None,
             prompt_inputs: None,
             startup_selections: smelt_core::RuntimeSelections::default(),
-            session_persistence: SessionPersistence::persistent(),
+            session_persistence: smelt_core::session::SessionPersistence::Persistent,
         }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum SessionAccess {
-    Opening,
-    WaitingForOwnership,
-    Owned,
-    ReadOnly { reason: String },
-}
-
-impl SessionAccess {
-    fn is_read_only(&self) -> bool {
-        !matches!(self, Self::Owned)
     }
 }
 
@@ -398,7 +337,7 @@ pub struct TuiApp {
     /// home for `AGENTS.md`, the [`engine::SkillLoader`] section, and
     /// the `--system-prompt` file content; refreshed in place by
     /// `/reload`.
-    pub(crate) prompt_inputs: crate::prompt_inputs::PromptInputs,
+    pub(crate) prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
     /// Latest-desired owner for filesystem watcher setup and events.
     pub(crate) auto_reload: crate::auto_reload::AutoReloadController,
     pub(crate) ui: crate::smelt_edit::Ui,
@@ -1397,12 +1336,7 @@ impl TuiApp {
     pub(crate) fn active_context_token_identity(
         &self,
     ) -> smelt_core::session::ContextTokenIdentity {
-        let active = self.core.config.active_model();
-        smelt_core::session::ContextTokenIdentity {
-            model: active.map(|model| model.model_name.clone()),
-            api_base: active.map(|model| model.api_base.clone()),
-            provider_type: active.map(|model| model.provider_type.clone()),
-        }
+        self.core.config.context_token_identity()
     }
 
     pub(crate) fn active_provider_supports_mid_turn_reasoning_changes(&self) -> bool {
@@ -1530,11 +1464,11 @@ impl TuiApp {
     }
 
     pub(crate) fn ephemeral(&self) -> bool {
-        self.conversation.is_ephemeral()
+        self.conversation.open().is_ephemeral()
     }
 
     pub(crate) fn current_artifact_dir(&self) -> std::path::PathBuf {
-        self.conversation.current_artifact_dir()
+        self.conversation.open().artifact_dir()
     }
 
     pub(crate) fn publish_shared_session_state(&self) {
@@ -2204,8 +2138,8 @@ impl TuiApp {
         let mut session = smelt_core::session::Session::new(env.pid(), env.cwd());
         session.fast_mode = Some(runtime_state.settings.fast_mode);
         let prompt_history = History::load(smelt_store::Store::new(env.state_dir()));
-        let prompt_inputs =
-            prompt_inputs.unwrap_or_else(|| crate::prompt_inputs::PromptInputs::for_runtime(&env));
+        let prompt_inputs = prompt_inputs
+            .unwrap_or_else(|| smelt_core::prompt_inputs::PromptInputs::for_runtime(&env));
         let frontend = lua.core_shared().frontend();
         debug_assert_eq!(
             frontend,
@@ -2318,45 +2252,20 @@ impl TuiApp {
     }
 
     pub(crate) fn native_system_prompt(&self) -> protocol::NativeSystemPrompt {
-        engine::build_native_system_prompt(
-            self.prompt_inputs.system_prompt_override.as_deref(),
-            self.prompt_inputs.instructions.as_ref(),
-            self.core
-                .skills
-                .as_ref()
-                .and_then(|skills| skills.native_prompt_section()),
+        smelt_core::session_host::prompt::native(
+            &self.core,
+            &self.prompt_inputs,
             &self.lua.system_prompt_fragments(),
         )
     }
 
-    /// Returns the frontend-owned prompt text; native presets stay CLI-owned.
     pub(crate) fn assemble_system_prompt(&self) -> String {
-        if self
-            .core
-            .config
-            .active_model()
-            .is_some_and(|model| smelt_provider::BackendKind::is_agent(&model.provider_type))
-        {
-            return self.native_system_prompt().append;
-        }
-        let mut prompt = engine::assemble_system_prompt(
-            self.prompt_inputs.system_prompt_override.as_deref(),
+        smelt_core::session_host::prompt::system(
+            &self.core,
+            &self.prompt_inputs,
+            &self.lua.system_prompt_fragments(),
             engine::SystemPromptBehavior::Interactive,
-            engine::SystemPromptCapabilities::from_tool_calling(
-                self.core
-                    .config
-                    .active_model()
-                    .is_none_or(|model| model.config.tool_calling()),
-            ),
-            self.prompt_inputs.instructions_text(),
-            self.prompt_inputs.skill_section.as_deref(),
-        );
-        let fragments = self.lua.system_prompt_fragments();
-        if !fragments.is_empty() {
-            prompt.push_str("\n\n");
-            prompt.push_str(&fragments.join("\n\n"));
-        }
-        prompt
+        )
     }
 
     pub(crate) fn stop_shell_jobs(&mut self) {
@@ -3077,7 +2986,7 @@ impl TuiApp {
     }
 
     pub(crate) fn drain_persist_reports(&mut self) {
-        if let Some(report) = self.conversation.drain_persistence_report() {
+        if let Some(report) = self.conversation.open_mut().drain_report() {
             let session_id = self.conversation.session().id.clone();
             if let Some(Err(cause)) = &report.startup {
                 self.fail_pending_turn_submission(&cause.message);
@@ -3263,13 +3172,15 @@ impl TuiApp {
     pub(crate) fn notify_session_persistence_failure(
         &mut self,
         session_id: &str,
-        cause: &crate::persist::PersistenceCause,
+        cause: &smelt_core::session::writer::PersistenceCause,
     ) {
         let message = match cause.class {
-            crate::persist::PersistenceFailureClass::Ownership => cause.message.clone(),
-            crate::persist::PersistenceFailureClass::Invariant
-            | crate::persist::PersistenceFailureClass::Environment
-            | crate::persist::PersistenceFailureClass::Unavailable => format!(
+            smelt_core::session::writer::PersistenceFailureClass::Ownership => {
+                cause.message.clone()
+            }
+            smelt_core::session::writer::PersistenceFailureClass::Invariant
+            | smelt_core::session::writer::PersistenceFailureClass::Environment
+            | smelt_core::session::writer::PersistenceFailureClass::Unavailable => format!(
                 "{}; fix the storage problem, then run /retry-save to continue this session",
                 cause.message
             ),
@@ -3329,6 +3240,16 @@ impl TuiApp {
         );
     }
 
+    /// Surface a notice already in the message log as a toast.
+    pub(crate) fn show_notice(&mut self, kind: smelt_core::messages::MessageKind, body: &str) {
+        self.open_notification(
+            kind,
+            body,
+            NotificationLifetime::timed(self.core.clock.instant_now()),
+            NotificationScope::Transient,
+        );
+    }
+
     fn record_notice_with_lifetime(
         &mut self,
         kind: smelt_core::messages::MessageKind,
@@ -3337,9 +3258,13 @@ impl TuiApp {
         lifetime: NotificationLifetime,
         scope: NotificationScope,
     ) {
-        if let Ok(mut messages) = self.lua.core_shared().session.messages.lock() {
-            messages.append(kind, source, body.clone());
-        }
+        self.lua
+            .core_shared()
+            .log_notice(&smelt_core::messages::Notice {
+                kind,
+                source,
+                body: body.clone(),
+            });
         self.open_notification(kind, &body, lifetime, scope);
     }
 
@@ -4112,7 +4037,7 @@ impl TuiApp {
             animating_last_tick = has_animation;
             self.schedule_lua_frame();
             let next_scheduled_frame_delay = self.scheduled_frame_delay();
-            let persistence_wake = self.conversation.persistence_wake();
+            let persistence_wake = self.conversation.open().persistence_wake();
             if let Some(resume) = &mut program_resume {
                 self.sync_program_resume(resume);
             }
@@ -4356,7 +4281,7 @@ impl TuiApp {
         let persistence_error = self.finalize_graceful_shutdown().err();
         let session_id = self.conversation.session().id.clone();
         let archive_error = tokio::time::timeout(
-            crate::persist::DEFAULT_PERSISTENCE_DEADLINE,
+            smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
             self.core.agents.flush(&session_id),
         )
         .await

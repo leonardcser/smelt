@@ -53,14 +53,6 @@ pub(crate) struct DispatchingTurn {
     previous_turn_id: Option<u64>,
 }
 
-pub(crate) struct LuaToolCompletion {
-    pub(super) content: String,
-    pub(super) is_error: bool,
-    pub(super) metadata: Option<serde_json::Value>,
-    pub(super) display_content: Vec<protocol::ToolDisplayContent>,
-    pub(super) attachments: Vec<protocol::ToolAttachment>,
-}
-
 impl TurnLifecycle {
     pub(crate) fn new(
         applied_mode: protocol::AgentMode,
@@ -538,16 +530,12 @@ impl TuiApp {
     }
 
     fn agent_project_context(&self) -> protocol::AgentProjectContext {
-        protocol::AgentProjectContext {
-            cwd: self.core.env.cwd(),
-            instructions: self.prompt_inputs.instructions.clone(),
-            skill_section: self.prompt_inputs.skill_section.clone(),
-            system_prompt_override: self.prompt_inputs.system_prompt_override.clone(),
-            system_prompt: self.assemble_system_prompt(),
-            tools: self
-                .lua
-                .tool_defs(smelt_core::lua::ToolVisibility::Interactive),
-        }
+        smelt_core::session_host::prompt::project_context(
+            &self.core,
+            &self.prompt_inputs,
+            &self.lua,
+            smelt_core::lua::ToolVisibility::Interactive,
+        )
     }
 
     pub(crate) fn publish_agent_project_context(&self) {
@@ -804,12 +792,6 @@ impl TuiApp {
             unreachable!()
         };
         *content = prepared_content;
-        let first_user_message = self
-            .conversation
-            .session()
-            .first_user_message
-            .is_none()
-            .then(|| content.text_content().into_owned());
         let mut item = protocol::history_item_from_user_content(content.clone());
         if let HistoryItem::User {
             display: slot,
@@ -829,7 +811,7 @@ impl TuiApp {
             transcript_records: None,
             submitted_block: Some((block_id, history_index)),
         });
-        self.stage_request_history_item_with_first_user(item, None, first_user_message);
+        self.stage_request_history_item(item, None);
         assert!(self
             .conversation
             .promote_accepted_block(block_id, history_index));
@@ -1344,13 +1326,7 @@ impl TuiApp {
         };
 
         let history = if !evaluated.is_empty() {
-            let first_user_message = self
-                .conversation
-                .session()
-                .first_user_message
-                .is_none()
-                .then(|| display.clone());
-            self.stage_request_history_item_with_first_user(
+            self.stage_request_history_item(
                 protocol::HistoryItem::user_command(
                     Content::text(evaluated.clone()),
                     display.clone(),
@@ -1362,7 +1338,6 @@ impl TuiApp {
                     command: true,
                     sent_at_ms: Some(sent_at_ms),
                 }),
-                first_user_message,
             )
         } else {
             if !display.is_empty() {
@@ -1699,93 +1674,20 @@ impl TuiApp {
             && self.public_attention_reason().is_none()
     }
 
-    /// Invokes the Lua handler for a plugin-defined tool; synchronous handlers resolve immediately, async ones park until `drive_tasks` completes them.
-    pub(crate) fn handle_tool_call(
-        &mut self,
-        request_id: u64,
-        invocation_id: protocol::InvocationId,
-        call_id: String,
-        tool_name: String,
-        args: std::collections::HashMap<String, serde_json::Value>,
-    ) {
-        let mode = self.core.config.mode.clone();
-        let session_id = self.conversation.session().id.clone();
-        let artifact_dir = self.current_artifact_dir();
-        let now = self.core.clock.instant_now();
-        let lua = self.lua.execution();
-        let lua_call_id = call_id.clone();
-        let (invocation, result) = crate::lua::scope_app(self, move || {
-            lua.execute_tool_with_context(
-                &tool_name,
-                &args,
-                crate::lua::ToolCallIds {
-                    invocation_id,
-                    request_id,
-                    call_id: &lua_call_id,
-                },
-                crate::lua::ToolEnv {
-                    mode,
-                    session_id: &session_id,
-                    artifact_dir: &artifact_dir,
-                },
-                now,
-            )
-        });
-        match result {
-            crate::lua::ToolExecResult::Immediate {
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
-            } => {
-                self.complete_lua_tool(
-                    invocation,
-                    call_id,
-                    LuaToolCompletion {
-                        content,
-                        is_error,
-                        metadata,
-                        display_content,
-                        attachments,
-                    },
-                );
-            }
-            crate::lua::ToolExecResult::Pending => {}
-        }
-    }
-
-    pub(super) fn complete_lua_tool(
-        &mut self,
-        invocation: smelt_core::lua::ToolInvocationContext,
-        call_id: String,
-        completion: LuaToolCompletion,
-    ) {
-        let cwd_change = match self.defer_tool_cwd_result(invocation, !completion.is_error) {
-            Ok(true) => {
-                self.park_cwd_tool_completion(call_id, completion);
-                return;
-            }
-            Ok(false) => Ok(false),
-            Err(error) => Err(error),
-        };
-        self.finish_lua_tool(invocation, call_id, completion, cwd_change);
-    }
-
     pub(super) fn finish_lua_tool(
         &mut self,
         invocation: smelt_core::lua::ToolInvocationContext,
         call_id: String,
-        completion: LuaToolCompletion,
+        outcome: smelt_core::lua::ToolOutcome,
         cwd_change: Result<bool, String>,
     ) {
-        let LuaToolCompletion {
+        let smelt_core::lua::ToolOutcome {
             mut content,
             mut is_error,
             mut metadata,
             display_content,
             attachments,
-        } = completion;
+        } = outcome;
         match cwd_change {
             Ok(true) => {
                 annotate_cwd_metadata(&mut metadata, true, None);
@@ -1801,65 +1703,28 @@ impl TuiApp {
                 annotate_cwd_metadata(&mut metadata, false, Some(&error));
             }
         }
-        self.core.engine.send(protocol::UiCommand::ToolResult {
-            request_id: invocation.request_id,
-            invocation_id: invocation.invocation_id,
+        smelt_core::session_host::tools::send_result(
+            &mut self.core,
+            invocation,
             call_id,
-            content,
-            is_error,
-            metadata,
-            display_content,
-            attachments,
-        });
+            smelt_core::lua::ToolOutcome {
+                content,
+                is_error,
+                metadata,
+                display_content,
+                attachments,
+            },
+        );
     }
 
     pub(crate) fn resolve_model_target(&mut self) -> Option<protocol::ModelTarget> {
-        let Some(active) = self.core.config.active_model().cloned() else {
-            self.notify_operation_error_sticky(
-                NotificationOperation::TurnStart,
-                "no model is available; configure a provider or wait for model refresh".into(),
-            );
-            return None;
-        };
-        let retry_missing_credentials = matches!(
-            active.availability,
-            smelt_core::ModelAvailability::Unavailable {
-                reason: smelt_core::ModelUnavailableReason::MissingCredentials,
-            }
-        );
-        if matches!(
-            active.availability,
-            smelt_core::ModelAvailability::Unavailable { .. }
-        ) && !retry_missing_credentials
-        {
-            self.notify_operation_error_sticky(
-                NotificationOperation::TurnStart,
-                format!("model '{}' is unavailable", active.key),
-            );
-            return None;
-        }
-        let Some(api_key) =
-            self.resolve_api_key_for_env(&active.api_key_env, NotificationOperation::TurnStart)
-        else {
-            if let Some(current) = self.core.config.active_model_mut() {
-                current.availability = smelt_core::ModelAvailability::Unavailable {
-                    reason: smelt_core::ModelUnavailableReason::MissingCredentials,
-                };
-                self.core.config.revision = self.core.config.revision.wrapping_add(1);
-            }
-            return None;
-        };
-        if retry_missing_credentials {
-            if let Some(current) = self.core.config.active_model_mut() {
-                current.availability = smelt_core::ModelAvailability::Available;
-                self.core.config.revision = self.core.config.revision.wrapping_add(1);
-            }
-        }
-        Some(active.target(api_key))
+        smelt_core::session_host::model::target(&mut self.core)
+            .map_err(|error| {
+                self.notify_operation_error_sticky(NotificationOperation::TurnStart, error)
+            })
+            .ok()
     }
 
-    /// Read the API key from `key_env`. A failure is reported as a sticky
-    /// error under `operation`.
     pub(crate) fn resolve_api_key_for_env(
         &mut self,
         key_env: &str,
@@ -2020,20 +1885,17 @@ impl TuiApp {
         &mut self,
         req: &ConfirmRequest,
     ) -> (Decision, Option<smelt_core::lua::PermissionTarget>) {
-        let lua = self.lua.execution();
         let mode = self.engine_mode().clone();
-        match crate::lua::scope_app(self, || {
-            lua.check_permission(
-                &req.tool_name,
-                &req.args,
-                mode,
-                Some(req.access),
-                req.native.as_ref(),
-            )
-        }) {
-            Ok(check) => (check.decision, check.target),
-            Err(error) => (Decision::Error(error), None),
-        }
+        smelt_core::session_host::permissions::recheck(
+            self,
+            mode,
+            &smelt_core::session_host::permissions::ApprovalRequest {
+                tool_name: &req.tool_name,
+                args: &req.args,
+                access: req.access,
+                native: req.native.as_ref(),
+            },
+        )
     }
 
     fn resolve_confirm_by_policy(
@@ -2246,7 +2108,7 @@ mod tests {
         transcript.push(smelt_core::Block::Text {
             content: transcript_text.into(),
         });
-        crate::persist::write_transcript_record_suffix(
+        crate::session_fixtures::write_transcript_record_suffix(
             &address,
             0,
             &transcript.history.block_records(),
@@ -2677,7 +2539,10 @@ mod tests {
         );
         let flush = app.flush_persist();
         assert!(
-            matches!(flush, crate::persist::PersistenceFlushOutcome::Durable),
+            matches!(
+                flush,
+                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            ),
             "cancel did not become durable: {flush:?}"
         );
     }
@@ -2717,7 +2582,10 @@ mod tests {
                 release.send(()).unwrap();
                 let flush = app.flush_persist();
                 assert!(
-                    matches!(flush, crate::persist::PersistenceFlushOutcome::Durable),
+                    matches!(
+                        flush,
+                        smelt_core::session::writer::PersistenceFlushOutcome::Durable
+                    ),
                     "{flush:?}"
                 );
                 assert!(app.tui.prompt.queue_is_empty());
@@ -2899,41 +2767,57 @@ mod tests {
     }
 
     #[test]
-    fn session_load_rejects_missing_transcript_records_off_thread() {
+    fn session_load_rebuilds_the_transcript_of_a_session_saved_without_one() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let mut target = app.new_session();
         target
             .history
-            .push(protocol::HistoryItem::note(protocol::HistoryNote::context(
-                "recordless resume target",
+            .push(protocol::HistoryItem::user(protocol::Content::text(
+                "recordless prompt",
             )));
+        target.history.push(protocol::HistoryItem::assistant(
+            protocol::AssistantStep::terminal(
+                Some(protocol::Content::text("recordless reply")),
+                None,
+                Vec::new(),
+            ),
+        ));
         let target_id = target.id.clone();
         app.tui
             .core
             .sessions
             .save(&target)
             .expect("save recordless resume target");
-        let current_id = app.session_id();
-        let (started, release) = app.tui.session_load.hold_next();
-        app.set_lua_string_global("TARGET_SESSION_ID", target_id)
+        app.set_lua_string_global("TARGET_SESSION_ID", target_id.clone())
             .expect("install target session id");
 
         app.run_lua_result("smelt.session.load(TARGET_SESSION_ID)")
             .expect("request session load through the user-facing API");
-        started
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("session load did not start on a worker");
-        assert_eq!(app.tui.conversation.session().id, current_id);
+        app.wait_for_session_lifecycle();
 
-        drop(release);
-        wait_for_session_load_result(&mut app);
-        assert_eq!(app.tui.conversation.session().id, current_id);
-        let notice = app.overlays_probe().notification().expect("load error");
+        assert_eq!(app.tui.conversation.session().id, target_id);
+        let shows_prompt = app
+            .tui
+            .conversation
+            .transcript()
+            .history()
+            .block_records()
+            .iter()
+            .any(|record| {
+                matches!(
+                    &record.block,
+                    smelt_transcript::transcript_model::Block::User { text, .. }
+                        if text == "recordless prompt"
+                )
+            });
+        assert!(shows_prompt, "the transcript is rebuilt from the history");
+        app.save_session_and_flush();
+        let head = session_reader(&app).state().expect("read session").head;
         assert!(
-            notice.summary.contains("has no stored transcript records"),
-            "{}",
-            notice.summary
+            head.transcript_record_count.get() > 0,
+            "the rebuilt records are saved"
         );
+        assert_eq!(head.history_len.get(), 2);
     }
 
     #[test]
@@ -2967,7 +2851,7 @@ mod tests {
         };
         wait_for_source_close(&mut app);
         let retained_id = app.session_snapshot().id.clone();
-        let retained_actor = app.tui.conversation.has_persistence();
+        let retained_actor = app.tui.conversation.open().has_saver();
         let display = app.render_unsettled_silent().text();
         app.animate_with_virtual_clock();
         let mut dots = std::collections::HashSet::new();
@@ -3144,11 +3028,11 @@ mod tests {
         app.press(crossterm::event::KeyCode::Esc);
         app.tui.drain_persist_reports();
         assert_eq!(app.session_snapshot().id, source_id);
-        assert!(app.tui.conversation.has_persistence());
+        assert!(app.tui.conversation.open().has_saver());
         release.send(()).unwrap();
         app.wait_for_session_lifecycle();
         assert_eq!(app.session_snapshot().id, source_id);
-        assert!(app.tui.conversation.has_persistence());
+        assert!(app.tui.conversation.open().has_saver());
         assert!(!app.tui.busy_stack.is_busy());
         app.session_append_history(protocol::HistoryItem::user(Content::text(
             "after cancelled resume",
@@ -3196,7 +3080,8 @@ mod tests {
         app.tui.request_session_load(&target.id);
         wait_for_session_load_result(&mut app);
         wait_for_source_close(&mut app);
-        let deadline_ms = crate::persist::DEFAULT_PERSISTENCE_DEADLINE.as_millis() as u64;
+        let deadline_ms =
+            smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE.as_millis() as u64;
         app.feed_one(crate::app::test_harness::SourceEvent::Tick(deadline_ms - 1));
         app.tui.drain_persist_reports();
         assert!(app.tui.session_load.is_pending());
@@ -3204,7 +3089,7 @@ mod tests {
         app.tui.drain_persist_reports();
         assert!(!app.tui.session_load.is_pending());
         assert_eq!(app.session_snapshot().id, source_id);
-        assert!(app.tui.conversation.has_persistence());
+        assert!(app.tui.conversation.open().has_saver());
         assert!(!app.tui.busy_stack.is_busy());
         resume.send(()).unwrap();
         app.tui.request_session_load(&target.id);
@@ -3310,6 +3195,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.session_append_history(HistoryItem::user(Content::text("current request")));
         let history_len = app.session_message_count();
+        let snapshots = app.tui.conversation.session().metadata_snapshots.clone();
 
         app.set_session_title(
             "Future title".into(),
@@ -3318,7 +3204,7 @@ mod tests {
         );
 
         assert_eq!(app.tui.conversation.session().title, None);
-        assert!(app.tui.conversation.session().metadata_snapshots.is_empty());
+        assert_eq!(app.tui.conversation.session().metadata_snapshots, snapshots);
     }
 
     #[test]
@@ -3350,7 +3236,7 @@ mod tests {
         )
         .unwrap();
         assert!(resumed.tui.install_prepared_session_load(prepared));
-        assert!(resumed.tui.conversation.writer_is_opening());
+        assert!(resumed.tui.conversation.open().writer_is_opening());
         let title = resumed.tui.conversation.session().title.clone();
         resumed
             .eval_lua::<()>("smelt.session.set_title('blocked while opening')")
@@ -3384,7 +3270,7 @@ mod tests {
             resumed.tui.conversation.last_terminal_turn_id(),
             Some(turn_id)
         );
-        assert!(!resumed.tui.conversation.is_read_only());
+        assert!(!resumed.tui.conversation.open().is_read_only());
         resumed.start_submitted_turn("after restart");
         assert_eq!(resumed.current_turn_id(), Some(turn_id + 1));
     }

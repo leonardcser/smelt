@@ -125,9 +125,11 @@ pub struct Args {
     headless: bool,
     #[arg(
         long,
-        conflicts_with = "headless",
-        help = "Do not persist this interactive session or show it in resume lists"
+        conflicts_with_all = ["headless", "message", "prompt_file", "format"],
+        help = "Serve the Agent Client Protocol on stdio, so an editor runs smelt as its agent"
     )]
+    acp: bool,
+    #[arg(long, help = "Do not save this session or show it in resume lists")]
     ephemeral: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text, help = "Headless output format")]
     format: OutputFormat,
@@ -141,6 +143,13 @@ pub struct Args {
         help = "Override a config setting (e.g. --set vim=true)"
     )]
     set: Vec<String>,
+}
+
+impl Args {
+    /// Whether smelt runs without a terminal UI.
+    fn without_ui(&self) -> bool {
+        self.headless || self.acp
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -811,10 +820,10 @@ async fn async_main(
         .unwrap_or_default();
     let (mut args, lua_flag_values, lua_command) =
         parse_with_lua_flags(&lua_flag_specs, &lua_command_specs);
-    let startup_resume = lua_flag_values.get("resume").and_then(|value| match value {
-        tui::FlagValue::String(id) if !id.is_empty() => Some(id.clone()),
+    let resume_flag = match lua_flag_values.get("resume") {
+        Some(tui::FlagValue::String(id)) => Some(id.clone()),
         _ => None,
-    });
+    };
     if let Ok(mut map) = lua_runtime.shared().cli_flag_values.lock() {
         *map = lua_flag_values;
     }
@@ -872,7 +881,7 @@ async fn async_main(
     }
     debug_assert_eq!(
         frontend == smelt_core::FrontendKind::Headless,
-        args.headless,
+        args.without_ui(),
         "argv pre-scan and clap disagree on --headless"
     );
     // A Lua subcommand such as `smelt diff` runs its plugin's UI without an
@@ -882,13 +891,12 @@ async fn async_main(
         args.ephemeral = true;
     }
 
-    if !args.headless {
-        if let Some(restored_cwd) = startup_resume
-            .as_deref()
-            .and_then(|id| restore_canonical_session_cwd_for_launch(&env, id))
-        {
-            cwd = restored_cwd;
-        }
+    if let Some(restored_cwd) = resume_flag
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| restore_canonical_session_cwd_for_launch(&env, id))
+    {
+        cwd = restored_cwd;
     }
     // Git runs while Lua loads; the workspace reads the result when it is built.
     smelt_worktree::ProjectSnapshot::prefetch(env.cwd().to_path_buf());
@@ -906,7 +914,7 @@ async fn async_main(
         || args.api_key_env.is_some()
         || args.r#type.is_some()
         || args.model.is_some();
-    if !args.headless
+    if !args.without_ui()
         && agent_session
         && !has_provider_cli_flags
         && default_init_lua.as_deref().is_some_and(|p| !p.exists())
@@ -917,7 +925,7 @@ async fn async_main(
     }
 
     let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
-    let resolved_startup = if args.headless {
+    let resolved_startup = if args.without_ui() {
         tui::lua::register_host_extensions(&mut lua_runtime);
         lua_runtime.load_host_bootstrap();
         lua_runtime.load_host_autoload();
@@ -962,18 +970,18 @@ async fn async_main(
         );
     }
 
-    if !args.headless {
+    if !args.without_ui() {
         smelt_perf::perf::record_value("startup:syntax_warmup_scheduled", 1);
         std::thread::spawn(tui::warm_up_syntect);
     }
 
-    if args.headless && runtime.active_model().is_none() {
+    if args.without_ui() && runtime.active_model().is_none() {
         eprintln!(
             "error: no model is available from static configuration or managed-provider cache"
         );
         std::process::exit(1);
     }
-    if args.headless && startup_auth_error.is_some() {
+    if args.without_ui() && startup_auth_error.is_some() {
         eprintln!(
             "error: {}",
             startup_auth_error.as_deref().unwrap_or_default()
@@ -985,7 +993,7 @@ async fn async_main(
     // Share one client across TUI startup tasks (auth refresh and
     // context-window fetch). Headless uses only the engine's client. Loading
     // TLS roots takes milliseconds, so it overlaps service startup.
-    let startup_http_client = (!args.headless).then(|| {
+    let startup_http_client = (!args.without_ui()).then(|| {
         std::thread::spawn(|| {
             smelt_provider::http_client_builder()
                 .user_agent(concat!("smelt/", env!("CARGO_PKG_VERSION")))
@@ -1001,7 +1009,7 @@ async fn async_main(
 
     {
         let shared = shared_session.clone();
-        let is_headless = args.headless;
+        let is_headless = args.without_ui();
         let headless_cancel = headless_cancel.clone();
         let app_event_tx = app_event_tx.clone();
         tokio::spawn(async move {
@@ -1053,7 +1061,7 @@ async fn async_main(
     let instructions = if args.no_system_prompt {
         None
     } else {
-        tui::instructions::load(env.config_dir(), &cwd)
+        smelt_core::instructions::load(env.config_dir(), &cwd)
     };
     // Track the source path when `--system-prompt` points at a file so
     // `/reload` can re-read it. Inline strings keep `system_prompt_path = None`.
@@ -1083,7 +1091,7 @@ async fn async_main(
     // Extra skill search roots (today the empty default; once a Lua API
     // for declaring them lands, plumb the resolved list through here).
     let skill_extra_paths: Vec<std::path::PathBuf> = Vec::new();
-    let (prompt_inputs, skill_loader) = tui::prompt_inputs::PromptInputs::load(
+    let (prompt_inputs, skill_loader) = smelt_core::prompt_inputs::PromptInputs::load(
         &env,
         skill_extra_paths,
         system_prompt_path,
@@ -1112,7 +1120,7 @@ async fn async_main(
             engine::EngineConfig {
                 instructions: prompt_inputs.instructions.clone(),
                 system_prompt_override: prompt_inputs.system_prompt_override.clone(),
-                system_prompt_behavior: if args.headless {
+                system_prompt_behavior: if args.without_ui() {
                     engine::SystemPromptBehavior::Autonomous
                 } else {
                     engine::SystemPromptBehavior::Interactive
@@ -1134,16 +1142,19 @@ async fn async_main(
         ColorMode::Never => smelt_core::ColorMode::Never,
     };
 
-    if args.headless {
-        let output_format = match args.format {
-            OutputFormat::Text => smelt_core::OutputFormat::Text,
-            OutputFormat::Json => smelt_core::OutputFormat::Json,
-        };
-        let capabilities = engine::SystemPromptCapabilities::from_tool_calling(
-            runtime
-                .active_model()
-                .is_none_or(|model| model.config.tool_calling()),
-        );
+    let session_persistence = if args.ephemeral {
+        match smelt_core::session::SessionPersistence::ephemeral() {
+            Ok(persistence) => persistence,
+            Err(err) => {
+                eprintln!("error: failed to create ephemeral session directory: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        smelt_core::session::SessionPersistence::Persistent
+    };
+
+    if args.without_ui() {
         let mut core = smelt_core::Core::new(
             runtime,
             startup_overrides,
@@ -1161,34 +1172,52 @@ async fn async_main(
             .set_artifacts(core.sessions.store().artifacts_dir());
         core.skills = Some(Arc::clone(&skill_loader));
         core.mcp = Some(Arc::clone(&mcp_manager));
-        let fragments = lua_runtime.system_prompt_fragments();
-        let native_prompt = engine::build_native_system_prompt(
-            prompt_inputs.system_prompt_override.as_deref(),
-            prompt_inputs.instructions.as_ref(),
-            skill_loader.native_prompt_section(),
-            &fragments,
-        );
-        let mut headless_system_prompt = engine::assemble_system_prompt(
-            prompt_inputs.system_prompt_override.as_deref(),
-            engine::SystemPromptBehavior::Autonomous,
-            capabilities,
-            prompt_inputs.instructions_text(),
-            prompt_inputs.skill_section.as_deref(),
-        );
-        if !fragments.is_empty() {
-            headless_system_prompt.push_str("\n\n");
-            headless_system_prompt.push_str(&fragments.join("\n\n"));
+        if args.acp {
+            if resume_flag.is_some() {
+                eprintln!("error: --acp opens sessions through the client; drop --resume");
+                std::process::exit(2);
+            }
+            let served = smelt_core::acp_agent::serve(
+                core,
+                prompt_inputs,
+                lua_runtime,
+                session_persistence,
+                tokio::io::BufReader::new(tokio::io::stdin()),
+                tokio::io::stdout(),
+                headless_cancel,
+            )
+            .await;
+            if let Err(error) = served {
+                eprintln!("error: session not saved: {error}");
+                std::process::exit(1);
+            }
+            return None;
         }
-        let headless_lua = Some(lua_runtime);
+        let output_format = match args.format {
+            OutputFormat::Text => smelt_core::OutputFormat::Text,
+            OutputFormat::Json => smelt_core::OutputFormat::Json,
+        };
         let sink = smelt_core::HeadlessSink::new(output_format, color_mode, args.verbose);
         let mut headless = smelt_core::HeadlessApp::new(
             core,
-            sink,
-            headless_system_prompt,
-            capabilities,
-            headless_lua,
-        )
-        .with_native_prompt(native_prompt);
+            smelt_core::HeadlessClient::new(sink, headless_cancel),
+            prompt_inputs,
+            lua_runtime,
+            session_persistence,
+        );
+        match resume_flag.as_deref() {
+            Some("") => {
+                eprintln!("error: --resume needs a session id in headless mode");
+                std::process::exit(2);
+            }
+            Some(id) => {
+                if let Err(error) = headless.resume(id) {
+                    eprintln!("error: {error}");
+                    std::process::exit(1);
+                }
+            }
+            None => {}
+        }
         let mcp_readiness = mcp_manager
             .wait_until_ready(smelt_core::mcp::STARTUP_DISCOVERY_WAIT)
             .await;
@@ -1211,9 +1240,7 @@ async fn async_main(
                 unavailable_mcp.join(", ")
             );
         }
-        let exit = headless
-            .run_oneshot(initial_message.unwrap(), headless_cancel)
-            .await;
+        let exit = headless.run_oneshot(initial_message.unwrap()).await;
         headless.core.engine.shutdown().await;
         if exit != smelt_core::HeadlessExit::Success {
             std::process::exit(exit.code());
@@ -1224,17 +1251,6 @@ async fn async_main(
             .join()
             .expect("build startup HTTP client");
         let tui_construct_startup = smelt_perf::perf::begin("startup:tui_construct");
-        let session_persistence = if args.ephemeral {
-            match tui::app::SessionPersistence::ephemeral() {
-                Ok(persistence) => persistence,
-                Err(err) => {
-                    eprintln!("error: failed to create ephemeral session directory: {err}");
-                    std::process::exit(1);
-                }
-            }
-        } else {
-            tui::app::SessionPersistence::persistent()
-        };
         let lua_runtime = tui::lua::LuaRuntime::from_core(lua_runtime);
         let mut app = tui::app::TuiApp::new(
             runtime,

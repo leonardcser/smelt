@@ -102,7 +102,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
     let started = std::time::Instant::now();
     app.press(KeyCode::Enter);
     // Waiting for the paused writer would run to the persistence deadline.
-    assert!(started.elapsed() < crate::persist::DEFAULT_PERSISTENCE_DEADLINE);
+    assert!(started.elapsed() < smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE);
     assert!(app.agent_running());
     assert_eq!(app.state().prompt_text, "");
     assert_eq!(
@@ -118,7 +118,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
     release.send(()).unwrap();
     assert_eq!(
         app.flush_persist(),
-        crate::persist::PersistenceFlushOutcome::Durable
+        smelt_core::session::writer::PersistenceFlushOutcome::Durable
     );
     assert_eq!(app.state().prompt_text, "draft while saving");
     let id = app.session_snapshot().id.clone();
@@ -179,9 +179,8 @@ fn enter_prepares_history_without_waiting_for_the_writer() {
         }
         eprintln!("dispatch retained={retained} Enter_us={enters:?}");
         // Waiting for the paused writer would run to the persistence deadline.
-        assert!(enters
-            .iter()
-            .all(|elapsed| *elapsed < crate::persist::DEFAULT_PERSISTENCE_DEADLINE.as_micros()));
+        assert!(enters.iter().all(|elapsed| *elapsed
+            < smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE.as_micros()));
     }
 }
 
@@ -710,6 +709,7 @@ fn session_reader(id: &str) -> smelt_store::SessionReader {
 fn durable_saves(app: &TestApp) -> u64 {
     app.tui
         .conversation
+        .open()
         .persistence_status()
         .and_then(|status| status.durable)
         .map_or(0, |durable| durable.seq)
@@ -1374,7 +1374,7 @@ fn blocked_save_requires_explicit_retry() {
     assert!(
         !app.session_document_has_unflushed_work(),
         "retry flush left work pending: {outcome:?}; status: {:?}",
-        app.conversation_probe().persistence_status()
+        app.conversation_probe().open().persistence_status()
     );
     let loaded = loaded_session(&app, &session_id);
     assert_eq!(loaded.history.len(), 2);
@@ -1476,7 +1476,7 @@ fn turn_submitted_after_a_failed_save_saves_everything_once() {
 
     assert!(matches!(
         outcome,
-        crate::persist::PersistenceFlushOutcome::Durable
+        smelt_core::session::writer::PersistenceFlushOutcome::Durable
     ));
     assert!(app.agent_running());
     assert!(!app.session_is_read_only());
@@ -1547,7 +1547,7 @@ fn failed_submit_save_is_written_once_after_explicit_retry() {
     app.press(KeyCode::Enter);
     assert!(matches!(
         app.flush_persist(),
-        crate::persist::PersistenceFlushOutcome::Durable
+        smelt_core::session::writer::PersistenceFlushOutcome::Durable
     ));
     assert!(app.agent_running());
     assert!(!app.session_is_read_only());
@@ -1810,8 +1810,8 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
     let persistence_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         match app.flush_persist() {
-            crate::persist::PersistenceFlushOutcome::Durable => break,
-            crate::persist::PersistenceFlushOutcome::Deadline
+            smelt_core::session::writer::PersistenceFlushOutcome::Durable => break,
+            smelt_core::session::writer::PersistenceFlushOutcome::Deadline
                 if std::time::Instant::now() < persistence_deadline => {}
             outcome => panic!("large fork fixture persistence failed: {outcome:?}"),
         }
@@ -2369,6 +2369,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
             );
             app.start_turn(turn_id);
             app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
+                model: "test-model".into(),
                 usage: TokenUsage {
                     context_tokens: Some(context_tokens),
                     ..Default::default()
@@ -2479,6 +2480,7 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
         );
         app.start_turn(1);
         app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
+            model: "test-model".into(),
             usage: TokenUsage {
                 context_tokens: Some(100),
                 ..Default::default()
@@ -2506,6 +2508,7 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
         );
         app.start_turn(2);
         app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
+            model: "test-model".into(),
             usage: TokenUsage {
                 context_tokens: Some(250),
                 ..Default::default()
@@ -2725,7 +2728,7 @@ fn resume_recovery_contention_does_not_block_the_ui() {
         let started = std::time::Instant::now();
         assert!(resumed.tui.load_session_by_id(&source_id));
         let elapsed = started.elapsed();
-        assert!(resumed.tui.conversation.writer_is_opening());
+        assert!(resumed.tui.conversation.open().writer_is_opening());
         assert!(resumed.session_is_read_only());
         elapsed
     });
@@ -3513,6 +3516,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     let compacted_prefix_len = app.session_message_count();
     app.start_turn(1);
     app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
+        model: "test-model".into(),
         usage: TokenUsage {
             context_tokens: Some(100),
             ..Default::default()

@@ -1,6 +1,6 @@
 ---
 title: "smelt.engine: Lua API reference"
-description: "LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks. Lua API reference for smelt.engine in smelt, the Lua-scriptable terminal coding agent."
+description: "LLM engine state, auxiliary asks, and request and response hooks. Lua API reference for smelt.engine in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.engine`
@@ -9,7 +9,7 @@ description: "LLM engine control - state, cancel, auxiliary asks, command turns,
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-LLM engine control - state, cancel, auxiliary asks, command turns, and request and response hooks. UiHost-only.
+LLM engine state, auxiliary asks, and request and response hooks. Turn control (`cancel`, `submit_command`) is UiHost-only.
 
 ## `smelt.engine.ask`
 
@@ -19,7 +19,7 @@ fun(spec: smelt.engine.AskSpec): integer
 
 Types: [`smelt.engine.AskSpec`](types.md#smeltengineaskspec)
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -81,7 +81,7 @@ fun(): smelt.engine.State
 
 Types: [`smelt.engine.State`](types.md#smeltenginestate)
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 Return the engine state for the current session: whether a turn is active, the latest continuation token and the error pause. See `smelt.engine.State`.
 

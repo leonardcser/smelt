@@ -654,6 +654,7 @@ impl AppStoryCtx {
     /// bookkeeping.
     pub fn set_context_tokens(&mut self, context_tokens: u32) {
         self.engine(EngineEvent::TokenUsage {
+            model: "test-model".into(),
             usage: TokenUsage {
                 context_tokens: Some(context_tokens),
                 ..TokenUsage::default()

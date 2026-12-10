@@ -581,9 +581,10 @@ impl TestAppBuilder {
         lua.freeze_launch_inputs();
 
         let session_persistence = if self.ephemeral {
-            crate::app::SessionPersistence::ephemeral().expect("ephemeral session directory")
+            smelt_core::session::SessionPersistence::ephemeral()
+                .expect("ephemeral session directory")
         } else {
-            crate::app::SessionPersistence::persistent()
+            smelt_core::session::SessionPersistence::Persistent
         };
         let mut app = TuiApp::new(
             config,

@@ -811,10 +811,10 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
             inherit = true,
             messages = { { role = "user", content = "summarize" } },
             on_delta = function(delta)
-                __smelt_internal.transcript._set_compaction_preview(delta)
+                __smelt_internal.session._set_compaction_preview(delta)
             end,
             on_response = function()
-                __smelt_internal.transcript._set_compaction_preview(nil)
+                __smelt_internal.session._set_compaction_preview(nil)
             end,
         })
         "#
@@ -977,7 +977,7 @@ fn engine_ask_delta_callbacks_can_update_compaction_preview_from_dispatch() {
             inherit = true,
             messages = { { role = "user", content = "summarize" } },
             on_delta = function(delta)
-                __smelt_internal.transcript._set_compaction_preview(delta)
+                __smelt_internal.session._set_compaction_preview(delta)
             end,
             on_response = function() end,
         })
@@ -1818,14 +1818,14 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
                 local function pending(_, reply)
                     _G.hook_calls = _G.hook_calls + 1
                     _G.pending_reply = reply
-                    _G.compaction = __smelt_internal.work._context_recalculation("compacting")
-                    __smelt_internal.transcript._set_compaction_preview("CURRENT_PREVIEW")
+                    _G.compaction = __smelt_internal.session._context_recalculation("compacting")
+                    __smelt_internal.session._set_compaction_preview("CURRENT_PREVIEW")
                 end
                 smelt.engine.on_prepare_request(pending)
                 smelt.engine.on_context_limit(pending)
                 smelt.engine.on_response(function(message)
                     _G.hook_calls = _G.hook_calls + 1
-                    __smelt_internal.transcript._set_compaction_preview("STALE_PREVIEW")
+                    __smelt_internal.session._set_compaction_preview("STALE_PREVIEW")
                     return message
                 end)
             "#

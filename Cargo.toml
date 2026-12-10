@@ -95,7 +95,7 @@ smelt-engine = { workspace = true }
 smelt-core = { workspace = true }
 smelt-perf = { workspace = true }
 smelt-tui = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "signal", "time", "process"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "signal", "time", "process", "io-std"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = { workspace = true }
 reqwest = { workspace = true }

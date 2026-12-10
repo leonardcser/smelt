@@ -2,8 +2,9 @@
 local recovery_open = false
 local pending_recovery
 
+-- Without a UI to ask in, a failed compaction ends the turn with its error.
 local function offer_context_recovery()
-	if recovery_open then return end
+	if recovery_open or not smelt.frontend.is_interactive() then return end
 	recovery_open = true
 	local guard = smelt.guard("session")
 	smelt.spawn(function()
@@ -90,9 +91,9 @@ local compact = require("smelt.compact").new({
 	guard = function()
 		return smelt.guard("turn")
 	end,
-	preview = __smelt_internal.transcript._set_compaction_preview,
+	preview = __smelt_internal.session._set_compaction_preview,
 	begin_work = function()
-		local handle = __smelt_internal.work._context_recalculation("compacting")
+		local handle = __smelt_internal.session._context_recalculation("compacting")
 		local guard = smelt.guard({ "turn", "session", "history" }):latest("compaction")
 		return {
 			alive = function()

@@ -549,14 +549,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(LuaTranscriptStream::new(buf, opts))
         },
     )?;
-    m.private_live_only_fn(
-        "_set_compaction_preview",
-        &["summary"],
-        |_, summary: Option<String>| -> LuaResult<()> {
-            crate::lua::with_conversation_host(|host| host.set_compaction_preview(summary));
-            Ok(())
-        },
-    )?;
     m.fn_(
         "loaded_text_expensive",
         "Return the currently materialized transcript display text as a single newline-joined string. While a background window load is pending, the no-callback form can return an empty string. Pass `callback` to receive the loaded window's text once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.",

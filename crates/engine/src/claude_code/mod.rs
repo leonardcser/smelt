@@ -1216,6 +1216,7 @@ impl Runtime<'_> {
             Some("result") if self.native.init_deadline.is_none() => {
                 self.native.usage.emit(
                     &self.live_tx(),
+                    &self.model,
                     &frame,
                     self.turn.is_none(),
                     self.transcript.context_tokens,
@@ -2210,6 +2211,7 @@ impl UsageTracker {
     fn emit(
         &mut self,
         tx: &EngineEventSender,
+        model: &str,
         frame: &Value,
         background: bool,
         context_tokens: Option<u32>,
@@ -2277,6 +2279,7 @@ impl UsageTracker {
         }
         let _ = tx.send(EngineEvent::TokenUsage {
             usage,
+            model: model.to_owned(),
             tokens_per_sec,
             cost_usd: delta,
             background,
@@ -2486,7 +2489,7 @@ async fn auxiliary(
                             }
                         }
                         Some("result") if initialized => {
-                            usage.emit(tx, &frame, true, None);
+                            usage.emit(tx, &task.target.model, &frame, true, None);
                             if frame["is_error"].as_bool().unwrap_or(false) || frame["subtype"].as_str() != Some("success") { return Err(Failure::from(result_error(&frame)).limited(limits.take_hit())); }
                             return Ok(std::mem::take(&mut answer).finish(task, &frame));
                         }

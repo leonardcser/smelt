@@ -709,6 +709,7 @@ impl TuiApp {
             | EngineEvent::AgentOutput { .. } => SessionControl::Continue,
             EngineEvent::TokenUsage {
                 usage,
+                model,
                 tokens_per_sec,
                 cost_usd,
                 background,
@@ -731,18 +732,11 @@ impl TuiApp {
                     .sessions
                     .store()
                     .record_usage(&smelt_store::UsageEntry {
-                        timestamp_ms: std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64,
+                        timestamp_ms: engine::clock::unix_time_ms(self.core.clock.as_ref()),
                         calls: 1,
                         prompt_tokens: usage.prompt_tokens.unwrap_or(0).into(),
                         completion_tokens: usage.completion_tokens.unwrap_or(0).into(),
-                        model: self
-                            .core
-                            .config
-                            .active_model()
-                            .map_or_else(|| "unknown".into(), |model| model.model_name.clone()),
+                        model,
                         cost_usd,
                         cache_read_tokens: usage.cache_read_tokens.map(u64::from),
                         cache_write_tokens: usage.cache_write_tokens.map(u64::from),
@@ -1230,7 +1224,14 @@ impl TuiApp {
                 args,
             } => {
                 // Plugins open their own confirm dialogs via `smelt.dialog.new` inside `execute`.
-                self.handle_tool_call(request_id, invocation_id, call_id, tool_name, args);
+                smelt_core::session_host::tools::dispatch(
+                    self,
+                    request_id,
+                    invocation_id,
+                    call_id,
+                    tool_name,
+                    args,
+                );
                 SessionControl::Continue
             }
             EngineEvent::ToolEvaluationRequest {
@@ -1241,28 +1242,14 @@ impl TuiApp {
                 args,
                 mode,
             } => {
-                let request = smelt_core::lua::ToolEvaluationRequest {
-                    scope: smelt_core::lua::current_task_scope()
-                        .unwrap_or(smelt_core::lua::TaskScope::Turn),
+                smelt_core::session_host::tools::evaluate(
+                    self,
                     request_id,
                     invocation_id,
                     tool_name,
                     args,
                     mode,
-                };
-                let lua = self.lua.execution();
-                let now = self.core.clock.instant_now();
-                match crate::lua::scope_app(self, || lua.evaluate_tool_metadata(&request, now)) {
-                    Ok(Some(metadata)) => self.finish_tool_evaluation(request, metadata),
-                    Ok(None) => {}
-                    Err(error) => self.finish_tool_evaluation(
-                        request,
-                        protocol::ToolMetadata {
-                            preflight_error: Some(error),
-                            ..Default::default()
-                        },
-                    ),
-                }
+                );
                 SessionControl::Continue
             }
             EngineEvent::CoreToolResult {
@@ -1271,10 +1258,9 @@ impl TuiApp {
                 is_error,
                 metadata,
             } => {
-                let lua = self.lua.execution();
-                crate::lua::scope_app(self, move || {
-                    lua.resolve_core_tool_call(request_id, content, is_error, metadata)
-                });
+                smelt_core::session_host::tools::resolve_core_tool(
+                    self, request_id, content, is_error, metadata,
+                );
                 SessionControl::Continue
             }
         };
@@ -1286,21 +1272,6 @@ impl TuiApp {
             assistant_output_started,
         }
     }
-    pub(super) fn finish_tool_evaluation(
-        &mut self,
-        request: smelt_core::lua::ToolEvaluationRequest,
-        metadata: protocol::ToolMetadata,
-    ) {
-        let lua = self.lua.execution();
-        let evaluation = crate::lua::scope_app(self, || lua.decide_tool(&request, metadata));
-        self.core
-            .engine
-            .send(protocol::UiCommand::ToolEvaluationResponse {
-                request_id: request.request_id,
-                evaluation,
-            });
-    }
-
     /// Handle engine events that arrive when no turn is active.
     pub(crate) fn handle_idle_engine_event(
         &mut self,

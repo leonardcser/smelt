@@ -1,15 +1,15 @@
 //! On-disk inputs that feed the agent's system prompt and tool surface.
 //!
 //! Bundles the five values that share a lifecycle (loaded at startup and
-//! refreshed together on `/reload`) so the rest of the TUI deals with one
-//! field instead of five.
+//! refreshed together on `/reload`) so a frontend deals with one field
+//! instead of five.
 
 use engine::SkillLoader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Sources + cached rendered values for everything the agent reads off
-/// disk at startup. Live on `TuiApp`; refreshed in place on `/reload`.
+/// disk at startup. The frontend refreshes them in place on `/reload`.
 #[derive(Clone)]
 pub struct PromptInputs {
     runtime_home: PathBuf,

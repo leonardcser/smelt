@@ -24,6 +24,7 @@ mod transcript;
 pub(crate) use ask::spawn_ask;
 pub use models::cached as cached_models;
 
+use crate::jsonrpc::{Incoming, RpcError};
 use crate::native::tools::{Finished, SmeltTools};
 use crate::native::Session;
 use crate::native::{
@@ -39,7 +40,7 @@ use protocol::{
     AgentCommand, Content, EngineEvent, HistoryItem, StartTurnInput, StartTurnPayload, SteerId,
     ToolEvaluation, UiCommand,
 };
-use rpc::{Incoming, Rpc, RpcError};
+use rpc::Rpc;
 use serde_json::{json, Value};
 use smelt_provider::AgentKind;
 use std::collections::HashMap;
@@ -793,7 +794,10 @@ impl Runtime<'_> {
                             .await?;
                     }
                     Err(error) => {
-                        agent.rpc.reject(&id, -32602, &error.to_string()).await?;
+                        agent
+                            .rpc
+                            .reject(&id, RpcError::invalid_params(error.to_string()))
+                            .await?;
                     }
                 }
                 Ok(())
@@ -801,10 +805,14 @@ impl Runtime<'_> {
             Incoming::Request { id, method, .. } => {
                 agent
                     .rpc
-                    .reject(&id, -32601, &format!("smelt does not offer {method}"))
+                    .reject(
+                        &id,
+                        RpcError::method_not_found(format!("smelt does not offer {method}")),
+                    )
                     .await?;
                 Ok(())
             }
+            Incoming::Invalid => Ok(()),
         }
     }
 

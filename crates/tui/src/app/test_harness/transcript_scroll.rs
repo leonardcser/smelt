@@ -91,7 +91,7 @@ impl SparseTranscriptFixture {
             .save(&session)
             .expect("write transcript fixture session");
         let store = sessions.address(session_id);
-        crate::persist::write_transcript_record_suffix(&store, 0, records)
+        crate::session_fixtures::write_transcript_record_suffix(&store, 0, records)
             .expect("write transcript fixture records");
         Self { root, store }
     }

@@ -3,21 +3,9 @@
 
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
+use smelt_core::host::LuaSession as _;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
-
-/// Convert full `protocol::Message`-shaped Lua rows via serde. Rows that fail to
-/// deserialize (unknown role, malformed shape) are silently dropped so a
-/// single bad entry doesn't poison the whole replacement list.
-pub(crate) fn lua_messages_to_protocol(lua: &Lua, table: &mlua::Table) -> Vec<protocol::Message> {
-    let mut out = Vec::new();
-    for value in table.clone().sequence_values::<mlua::Value>().flatten() {
-        if let Some(msg) = smelt_core::lua::lua_to_serde::<protocol::Message>(lua, &value) {
-            out.push(msg);
-        }
-    }
-    out
-}
 
 static REWIND_PAGE_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -323,13 +311,7 @@ pub(super) fn register(
     smelt: &mlua::Table,
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::supported(
-        lua,
-        smelt,
-        "session",
-        "Current session metadata, message reads, turns, rewind, and saved session management. UiHost-only.",
-        Tier::UiHost,
-    )?;
+    let m = LuaMod::extend_supported(lua, smelt.get("session")?, "smelt.session", Tier::UiHost);
     m.live_only_fn(
         "set_title",
         "Set the session title, update the task label and save the session. Read the title and slug with `info()`. `opts.slug` defaults to one derived from the title. `opts.history_count` ties the title to that history length, the `info().history_count` read when the turn it names was submitted, so a rewind past it restores the earlier title.",
@@ -395,56 +377,6 @@ pub(super) fn register(
         },
     )?;
     m.fn_(
-        "status",
-        "Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, context = { state, tokens?, previous_tokens?, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count while `ready`, and `nil` before the first usage report. While recalculating, `tokens` is `nil` and `previous_tokens` keeps the last reading for display. Markers are `*` for pending config and `?` for stale readings.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let out = lua.create_table()?;
-            if let Some(status) = crate::lua::try_with_session_host(|host| host.session_status()) {
-                let active = status.active_model.as_ref();
-                out.set("model", active.map(|model| model.key.as_str()))?;
-                out.set(
-                    "resolved",
-                    active.and_then(|model| model.catalog.resolved.as_deref()),
-                )?;
-                out.set(
-                    "provider",
-                    active.map(|model| model.provider_type.as_str()),
-                )?;
-                out.set("api_base", active.map(|model| model.api_base.as_str()))?;
-                out.set("cost", status.cost)?;
-
-                let mode = lua.create_table()?;
-                mode.set("name", status.mode)?;
-                mode.set("pending", status.mode_pending)?;
-                mode.set("marker", if status.mode_pending { "*" } else { "" })?;
-                out.set("mode", mode)?;
-
-                let reasoning = lua.create_table()?;
-                reasoning.set("effort", status.reasoning)?;
-                reasoning.set("pending", status.reasoning_pending)?;
-                reasoning.set(
-                    "marker",
-                    if status.reasoning_pending { "*" } else { "" },
-                )?;
-                out.set("reasoning", reasoning)?;
-
-                let context = lua.create_table()?;
-                context.set("state", status.context_state)?;
-                if status.context_state == "ready" {
-                    context.set("tokens", status.context_tokens)?;
-                } else {
-                    context.set("previous_tokens", status.context_tokens)?;
-                }
-                context.set("window", status.context_window)?;
-                context.set("stale", status.context_stale)?;
-                context.set("marker", if status.context_stale { "?" } else { "" })?;
-                out.set("context", context)?;
-            }
-            Ok(out)
-        },
-    )?;
-    m.fn_(
         "info",
         "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.",
         &[],
@@ -483,51 +415,11 @@ pub(super) fn register(
         },
     )?;
     m.fn_(
-        "id",
-        "Stable session id used by canonical storage and provider cache routing.",
-        &[],
-        |_, ()| Ok(crate::lua::try_with_session_host(|host| host.session_id()).unwrap_or_default()),
-    )?;
-    m.fn_(
         "resume_argv",
         "Return the command that reopens this session, such as `{ \"smelt\", \"--resume\", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.",
         &[],
         |_, ()| {
             Ok(crate::lua::try_with_session_host(|host| host.session_resume_argv()).flatten())
-        },
-    )?;
-    m.advanced_live_only_fn(
-        "checkpoint",
-        "Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
-        &["spec"],
-        |_, spec: mlua::Table| -> LuaResult<Option<bool>> {
-            let Some(spec) = smelt_core::lua::checkpoint::CheckpointSpec::parse(&spec)? else {
-                return Ok(None);
-            };
-            let installed = crate::lua::with_session_host(|host| {
-                host.install_context_checkpoint(
-                    spec.kind,
-                    spec.summary,
-                    spec.first_live_message_index,
-                    spec.tokens_before,
-                )
-            });
-            Ok(installed.then_some(true))
-        },
-    )?;
-    m.advanced_fn(
-        "model_messages",
-        "Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let messages = crate::lua::try_with_session_host(|host| host.model_history_messages())
-                .transpose()
-                .map_err(mlua::Error::runtime)?
-                .unwrap_or_default();
-            mlua::Table::from_lua(
-                smelt_core::lua::serde_to_lua_preserving_nulls(lua, &messages)?,
-                lua,
-            )
         },
     )?;
     m.private_live_only_fn(

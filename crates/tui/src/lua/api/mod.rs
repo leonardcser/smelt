@@ -12,7 +12,6 @@ mod keymap;
 mod layout;
 mod metrics;
 mod model;
-pub(crate) mod notify;
 mod overlay;
 pub(crate) mod overlay_layout;
 mod paint;
@@ -98,7 +97,6 @@ pub(super) fn register_host_extensions(
         ApiClassification::Supported,
     );
     register_build_metadata(lua, smelt)?;
-    engine::register(lua, smelt, shared)?;
     keymap::register(lua, keymap, shared)?;
     model::register(lua, smelt)?;
     settings::register(lua, smelt, shared)?;
@@ -185,9 +183,9 @@ impl LuaRuntime {
         buf::register(lua, &smelt, shared)?;
         win::register(lua, &smelt, shared)?;
         dialog::register(lua, &smelt)?;
+        engine::register(lua, &smelt)?;
         overlay::register(lua, &smelt)?;
         picker::register(lua, &smelt)?;
-        notify::register(lua, &smelt, shared)?;
         work::register(lua, &smelt)?;
         prompt::register(lua, &smelt)?;
         confirm::register(lua, &smelt, shared)?;

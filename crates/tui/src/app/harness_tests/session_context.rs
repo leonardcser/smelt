@@ -79,6 +79,7 @@ fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of
 
     app.start_turn(1);
     app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
+        model: "test-model".into(),
         usage: protocol::TokenUsage {
             context_tokens: Some(123),
             ..Default::default()

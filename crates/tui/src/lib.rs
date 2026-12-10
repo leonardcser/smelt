@@ -21,7 +21,6 @@ mod transcript_benchmarks;
 #[cfg(all(test, feature = "transcript-bench"))]
 mod transcript_layout_bench;
 pub use smelt_core::fuzzy;
-pub mod instructions;
 pub(crate) mod keymap;
 pub(crate) mod line_input;
 pub mod lua;
@@ -29,10 +28,8 @@ pub use lua::{
     is_release_build, BUILD_SHA, BUILD_TAG, BUILD_TARGET, DISPLAY, SOURCE_BUILD_VERSION,
 };
 pub use smelt_core::mcp;
-pub(crate) mod persist;
 pub(crate) mod picker;
 pub mod program_resume;
-pub mod prompt_inputs;
 pub(crate) mod sleep_inhibit;
 pub use smelt_core::state;
 pub use smelt_transcript::content::highlight::warm_up_syntect;
@@ -40,6 +37,8 @@ pub(crate) mod input;
 pub(crate) mod term_input;
 #[cfg(all(unix, feature = "harness"))]
 pub use term_input::InputDecoder;
+#[cfg(any(test, feature = "harness"))]
+pub(crate) mod session_fixtures;
 pub(crate) mod term_setup;
 pub(crate) mod text_edit;
 pub mod theme;

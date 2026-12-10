@@ -9,8 +9,8 @@ use include_dir::{include_dir, Dir, DirEntry};
 use mlua::prelude::*;
 
 use crate::lua::{
-    value, LuaShared, LuaToolResultParts, TaskCompletion, TaskDriveOutput, TaskEvent, ToolCallIds,
-    ToolEnv, ToolExecResult, TranscriptGroupSpec,
+    value, LuaShared, TaskCompletion, TaskDriveOutput, TaskEvent, ToolCallIds, ToolEnv,
+    ToolExecResult, ToolOutcome, TranscriptGroupSpec,
 };
 use smelt_transcript::content::block_layout::{
     BlockLayout, ContentRenderSpec, ContentSpec, LuaLeaf, TextSpec,
@@ -127,6 +127,8 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
 /// Subdirectories whose files are `require`'d at startup as side-effect registrations.
 const AUTOLOAD_DIRS: &[&str] = &["tools", "commands", "completers", "plugins", "dialogs"];
 const HOST_AUTOLOAD_DIRS: &[&str] = &["tools"];
+/// Bundled plugins with work to do without a terminal UI.
+const HOST_PLUGINS: &[&str] = &["smelt.plugins.compact"];
 
 /// Lua helper for filesystem-backed markdown slash commands. The regular
 /// autoloader skips it; startup calls it explicitly after built-in commands
@@ -443,7 +445,7 @@ impl LuaRuntime {
         project_cwd: Option<PathBuf>,
     ) -> Self {
         #[allow(clippy::arc_with_non_send_sync)]
-        let shared = Arc::new(LuaShared::new(&crate::lua::LuaSession::for_frontend(
+        let shared = Arc::new(LuaShared::new(&crate::lua::SessionServices::for_frontend(
             frontend,
         )));
         Self::with_shared_for_runtime(shared, env, runtime_override, project_cwd)
@@ -920,27 +922,39 @@ impl LuaRuntime {
         self.load_autoload_from(AUTOLOAD_DIRS, true);
     }
 
-    /// Load only bundled Host modules for a headless process. UI commands,
-    /// completers, plugins, dialogs, and filesystem-backed slash commands stay
-    /// unloaded because their registration paths require a terminal UI.
+    /// Load only bundled Host modules for a headless process: the tools and
+    /// [`HOST_PLUGINS`]. UI commands, completers, other plugins, dialogs, and
+    /// filesystem-backed slash commands stay unloaded because they need a
+    /// terminal UI.
     pub fn load_host_autoload(&mut self) {
         self.load_autoload_from(HOST_AUTOLOAD_DIRS, false);
+        let disabled = self.disabled_modules();
+        let plugins = HOST_PLUGINS
+            .iter()
+            .filter(|name| !disabled.contains(**name))
+            .map(|name| name.to_string());
+        self.load_modules(plugins);
     }
 
     fn load_autoload_from(&mut self, directories: &[&str], load_commands: bool) {
+        let disabled = self.disabled_modules();
+        self.load_modules(autoload_modules_filtered_from(directories, &disabled));
+        if load_commands && self.load_error.is_none() {
+            self.load_global_commands();
+        }
+    }
+
+    /// Requires `modules` in order. The first failure becomes the load error.
+    fn load_modules(&mut self, modules: impl IntoIterator<Item = String>) {
         if self.load_error.is_some() {
             return;
         }
         self.mark_init();
-        let disabled = self.disabled_modules();
-        for name in autoload_modules_filtered_from(directories, &disabled) {
+        for name in modules {
             if let Err(e) = self.require_module(&name) {
                 self.set_load_error("autoload", None, format!("autoload {name}: {e}"));
                 return;
             }
-        }
-        if load_commands {
-            self.load_global_commands();
         }
     }
 
@@ -2505,7 +2519,7 @@ impl LuaRuntime {
         (timeout_ms > 0).then(|| timeout_ms.min(max_ms))
     }
 
-    fn tool_invocation_context(
+    pub fn tool_invocation_context(
         &self,
         tool_name: &str,
         invocation_id: protocol::InvocationId,
@@ -2571,13 +2585,9 @@ impl LuaRuntime {
         let func = {
             let handlers = self.shared.tools.lock().unwrap_or_else(|e| e.into_inner());
             let Some(handle) = handlers.get(tool_name) else {
-                return ToolExecResult::Immediate {
-                    content: format!("no tool registered: {tool_name}"),
-                    is_error: true,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
-                };
+                return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                    "no tool registered: {tool_name}"
+                )));
             };
             match self
                 .lua
@@ -2585,13 +2595,9 @@ impl LuaRuntime {
             {
                 Ok(f) => f,
                 Err(_) => {
-                    return ToolExecResult::Immediate {
-                        content: format!("tool handler not found: {tool_name}"),
-                        is_error: true,
-                        metadata: None,
-                        display_content: Vec::new(),
-                        attachments: Vec::new(),
-                    };
+                    return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                        "tool handler not found: {tool_name}"
+                    )));
                 }
             }
         };
@@ -2599,13 +2605,9 @@ impl LuaRuntime {
         let args_table = match self.args_to_lua_table(args) {
             Ok(t) => t,
             Err(e) => {
-                return ToolExecResult::Immediate {
-                    content: format!("tool arg table: {e}"),
-                    is_error: true,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
-                };
+                return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                    "tool arg table: {e}"
+                )));
             }
         };
 
@@ -2618,13 +2620,9 @@ impl LuaRuntime {
                     .insert(invocation.invocation_id, sandbox);
             }
             Err(error) => {
-                return ToolExecResult::Immediate {
-                    content: format!("permission check for `{tool_name}` failed: {error}"),
-                    is_error: true,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
-                };
+                return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                    "permission check for `{tool_name}` failed: {error}"
+                )));
             }
         }
 
@@ -2638,13 +2636,9 @@ impl LuaRuntime {
         ) {
             Ok(t) => t,
             Err(e) => {
-                return ToolExecResult::Immediate {
-                    content: format!("tool ctx table: {e}"),
-                    is_error: true,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
-                };
+                return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                    "tool ctx table: {e}"
+                )));
             }
         };
 
@@ -2652,13 +2646,9 @@ impl LuaRuntime {
             "prepared",
             Self::tool_preparation(&self.shared, Some(invocation.invocation_id)),
         ) {
-            return ToolExecResult::Immediate {
-                content: format!("tool preparation context: {error}"),
-                is_error: true,
-                metadata: None,
-                display_content: Vec::new(),
-                attachments: Vec::new(),
-            };
+            return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                "tool preparation context: {error}"
+            )));
         }
         let mut initial = mlua::MultiValue::new();
         initial.push_back(mlua::Value::Table(args_table));
@@ -2674,13 +2664,7 @@ impl LuaRuntime {
             let mut rt = match self.shared.tasks.lock() {
                 Ok(g) => g,
                 Err(_) => {
-                    return ToolExecResult::Immediate {
-                        content: "task runtime poisoned".into(),
-                        is_error: true,
-                        metadata: None,
-                        display_content: Vec::new(),
-                        attachments: Vec::new(),
-                    };
+                    return ToolExecResult::Immediate(ToolOutcome::error("task runtime poisoned"));
                 }
             };
             let task_id = match rt.spawn_scoped(
@@ -2696,13 +2680,9 @@ impl LuaRuntime {
             ) {
                 Ok(id) => id,
                 Err(e) => {
-                    return ToolExecResult::Immediate {
-                        content: format!("tool spawn: {e}"),
-                        is_error: true,
-                        metadata: None,
-                        display_content: Vec::new(),
-                        attachments: Vec::new(),
-                    };
+                    return ToolExecResult::Immediate(ToolOutcome::error(format!(
+                        "tool spawn: {e}"
+                    )));
                 }
             };
             rt.take_task(task_id)
@@ -2715,35 +2695,19 @@ impl LuaRuntime {
                 .step_task_outside_runtime_lock(task, now, &mut outputs)
                 .is_err()
             {
-                return ToolExecResult::Immediate {
-                    content: "task runtime poisoned".into(),
-                    is_error: true,
-                    metadata: None,
-                    display_content: Vec::new(),
-                    attachments: Vec::new(),
-                };
+                return ToolExecResult::Immediate(ToolOutcome::error("task runtime poisoned"));
             }
         }
 
-        let mut immediate: Option<LuaToolResultParts> = None;
+        let mut immediate: Option<ToolOutcome> = None;
         for out in outputs {
             match out {
                 TaskDriveOutput::ToolComplete {
                     invocation: completed_invocation,
                     call_id: cid,
-                    content,
-                    is_error,
-                    metadata,
-                    display_content,
-                    attachments,
+                    outcome,
                 } if completed_invocation == invocation && cid == call_id => {
-                    immediate = Some(LuaToolResultParts {
-                        content,
-                        is_error,
-                        metadata,
-                        display_content,
-                        attachments,
-                    });
+                    immediate = Some(outcome);
                 }
                 TaskDriveOutput::ToolComplete { .. } | TaskDriveOutput::ToolEvaluated { .. } => {}
                 TaskDriveOutput::NotifyError(msg) => self.record_error(msg),
@@ -2752,22 +2716,7 @@ impl LuaRuntime {
         if immediate.is_some() {
             self.release_tool_preparation(invocation.invocation_id);
         }
-        match immediate {
-            Some(LuaToolResultParts {
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
-            }) => ToolExecResult::Immediate {
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
-            },
-            None => ToolExecResult::Pending,
-        }
+        immediate.map_or(ToolExecResult::Pending, ToolExecResult::Immediate)
     }
 
     fn register_api(

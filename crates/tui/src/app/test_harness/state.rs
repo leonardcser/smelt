@@ -619,10 +619,11 @@ impl TestApp {
     }
 
     pub(crate) fn ensure_writer_ready(&mut self) {
-        if !self.tui.conversation.has_persistence() {
+        if !self.tui.conversation.open().has_saver() {
             self.tui
                 .conversation
-                .claim_writer_access()
+                .open_mut()
+                .claim_writer_access(None)
                 .expect("start fixture writer");
         }
         self.wait_for_writer_startup();
@@ -630,7 +631,7 @@ impl TestApp {
 
     pub(super) fn wait_for_writer_startup(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while self.tui.conversation.writer_is_opening() {
+        while self.tui.conversation.open().writer_is_opening() {
             self.tui.drain_persist_reports();
             assert!(
                 std::time::Instant::now() < deadline,
@@ -642,9 +643,10 @@ impl TestApp {
 
     pub(crate) fn wait_for_session_lifecycle(&mut self) {
         let deadline = std::time::Instant::now()
-            + crate::persist::DEFAULT_PERSISTENCE_DEADLINE
+            + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE
             + std::time::Duration::from_secs(5);
-        while self.tui.session_load.is_pending() || self.tui.conversation.writer_is_opening() {
+        while self.tui.session_load.is_pending() || self.tui.conversation.open().writer_is_opening()
+        {
             self.tui.drain_persist_reports();
             if let Some(event) = self.tui.platform.try_recv_app_event() {
                 self.tui.handle_app_event(event);
@@ -870,10 +872,10 @@ impl TestApp {
     /// sent to.
     #[cfg(test)]
     pub(crate) fn pause_persistence(&self) -> std::sync::mpsc::Sender<()> {
-        self.tui.conversation.pause_persistence()
+        self.tui.conversation.open().pause_persistence()
     }
 
-    pub(crate) fn flush_persist(&mut self) -> crate::persist::PersistenceFlushOutcome {
+    pub(crate) fn flush_persist(&mut self) -> smelt_core::session::writer::PersistenceFlushOutcome {
         self.tui.flush_persist()
     }
 

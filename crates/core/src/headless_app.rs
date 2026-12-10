@@ -1,13 +1,15 @@
-//! Headless frontend (`smelt --headless`). No `Ui`, no buffers, no compositor.
+//! Headless frontend (`smelt --headless`): one prompt, its output on stdout
+//! and stderr.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::sync::Arc;
 
-use protocol::{Content, EngineEvent, UiCommand};
+use protocol::{Content, EngineEvent};
 
 use super::headless::{HeadlessSink, OutputFormat};
-use super::runtime::Core;
+use crate::messages::MessageKind;
+use crate::runner::{Approval, ApprovalPrompt, Client, ClientInput, Runner, TurnEnd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadlessExit {
@@ -30,405 +32,185 @@ impl HeadlessExit {
     }
 }
 
-pub struct HeadlessApp {
-    pub core: Core,
-    pub session: crate::session::Session,
+pub type HeadlessApp = Runner<HeadlessClient>;
+
+/// Prints a run: JSON events, or text with the answer at the end.
+pub struct HeadlessClient {
     pub(crate) sink: HeadlessSink,
-    pub(crate) next_turn_id: u64,
-    system_prompt: String,
-    native_prompt: Option<protocol::NativeSystemPrompt>,
-    capabilities: engine::SystemPromptCapabilities,
-    lua: Option<crate::lua::LuaRuntime>,
-    lua_wakeup_rx: Option<tokio::sync::mpsc::UnboundedReceiver<()>>,
+    cancel: Arc<tokio::sync::Notify>,
+    final_message: String,
+    draft_text_start: usize,
+    total_usage: protocol::TokenUsage,
+    last_tps: Option<f64>,
+    total_cost: f64,
+    /// Name, summary and output lines of each running tool.
+    pending_tools: HashMap<protocol::InvocationId, (String, String, Vec<String>)>,
 }
 
-impl HeadlessApp {
-    pub fn new(
-        core: Core,
-        sink: HeadlessSink,
-        system_prompt: String,
-        capabilities: engine::SystemPromptCapabilities,
-        lua: Option<crate::lua::LuaRuntime>,
-    ) -> Self {
-        let (lua, lua_wakeup_rx) = if let Some(lua) = lua {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            lua.set_wakeup_sender(tx);
-            (Some(lua), Some(rx))
-        } else {
-            (None, None)
-        };
-        let mut session = crate::session::Session::new(core.env.pid(), core.env.cwd());
-        session.fast_mode = Some(core.config.settings.fast_mode);
+impl HeadlessClient {
+    /// A client the run stops for once `cancel` is notified.
+    pub fn new(sink: HeadlessSink, cancel: Arc<tokio::sync::Notify>) -> Self {
         Self {
-            core,
-            session,
             sink,
-            next_turn_id: 1,
-            system_prompt,
-            native_prompt: None,
-            capabilities,
-            lua,
-            lua_wakeup_rx,
+            cancel,
+            final_message: String::new(),
+            draft_text_start: 0,
+            total_usage: protocol::TokenUsage::default(),
+            last_tps: None,
+            total_cost: 0.0,
+            pending_tools: HashMap::new(),
         }
     }
 
-    pub fn with_native_prompt(mut self, prompt: protocol::NativeSystemPrompt) -> Self {
-        self.native_prompt = Some(prompt);
-        self
-    }
-
-    fn model_target(&self) -> Option<protocol::ModelTarget> {
-        let active = self.core.config.active_model()?;
-        let api_key = if active.api_key_env.is_empty() {
-            String::new()
+    /// Prints the usage summary and the answer, in text mode.
+    fn finish(&mut self) {
+        if self.sink.format != OutputFormat::Text {
+            return;
+        }
+        self.sink
+            .log_token_usage(&self.total_usage, self.last_tps, self.total_cost);
+        let message = &self.final_message;
+        if message.is_empty() {
+            return;
+        }
+        use std::io::IsTerminal;
+        if io::stdout().is_terminal() && io::stderr().is_terminal() {
+            // Both TTY: print to stderr so the answer appears after tool output.
+            eprintln!();
+            eprint!("{message}");
+            if !message.ends_with('\n') {
+                eprintln!();
+            }
         } else {
-            std::env::var(&active.api_key_env).unwrap_or_default()
-        };
-        Some(active.target(api_key))
-    }
-
-    fn tool_defs(&self) -> Vec<protocol::ToolDef> {
-        if !self.capabilities.tool_calling {
-            return Vec::new();
+            print!("{message}");
+            if !message.ends_with('\n') {
+                println!();
+            }
+            let _ = io::stdout().flush();
         }
-        self.lua
-            .as_ref()
-            .map(|lua| lua.tool_defs(crate::lua::ToolVisibility::Interactive))
-            .unwrap_or_default()
     }
+}
 
-    fn handle_tool_evaluation_request(
-        &mut self,
-        request_id: u64,
-        invocation_id: protocol::InvocationId,
-        tool_name: String,
-        args: HashMap<String, serde_json::Value>,
-    ) {
-        let Some(lua) = self.lua.as_ref() else {
-            self.core.engine.send(UiCommand::ToolEvaluationResponse {
-                request_id,
-                evaluation: protocol::ToolEvaluation {
-                    decision: protocol::Decision::Error(format!("tool not found: {tool_name}")),
-                    metadata: protocol::ToolMetadata::default(),
-                },
-            });
-            return;
-        };
-        if lua.has_tool(&tool_name)
-            && !lua.tool_available_for(&tool_name, crate::lua::ToolVisibility::Headless)
-        {
-            self.core.engine.send(UiCommand::ToolEvaluationResponse {
-                request_id,
-                evaluation: protocol::ToolEvaluation {
-                    decision: protocol::Decision::Deny,
-                    metadata: protocol::ToolMetadata::default(),
-                },
-            });
-            return;
-        }
-        let request = crate::lua::ToolEvaluationRequest {
-            scope: crate::lua::current_task_scope().unwrap_or(crate::lua::TaskScope::Turn),
-            request_id,
-            invocation_id,
-            tool_name,
-            args,
-            mode: self.core.config.mode.clone(),
-        };
-        let now = self.core.clock.instant_now();
-        match crate::host::scope_core(&mut self.core, || lua.evaluate_tool_metadata(&request, now))
-        {
-            Ok(Some(metadata)) => self.finish_tool_evaluation(request, metadata),
-            Ok(None) => {}
-            Err(error) => self.finish_tool_evaluation(
-                request,
-                protocol::ToolMetadata {
-                    preflight_error: Some(error),
-                    ..Default::default()
-                },
-            ),
+impl Client for HeadlessClient {
+    fn engine_event(&mut self, event: &EngineEvent) {
+        if self.sink.format == OutputFormat::Json {
+            self.sink.emit_json(event);
         }
     }
 
-    fn finish_tool_evaluation(
-        &mut self,
-        request: crate::lua::ToolEvaluationRequest,
-        metadata: protocol::ToolMetadata,
-    ) {
-        let Some(lua) = self.lua.as_ref() else {
-            return;
-        };
-        let evaluation =
-            crate::host::scope_core(&mut self.core, || lua.decide_tool(&request, metadata));
-        self.core.engine.send(UiCommand::ToolEvaluationResponse {
-            request_id: request.request_id,
-            evaluation,
-        });
-    }
-
-    fn handle_tool_dispatch(
-        &mut self,
-        request_id: u64,
-        invocation_id: protocol::InvocationId,
-        call_id: String,
-        tool_name: String,
-        args: HashMap<String, serde_json::Value>,
-    ) {
-        let Some(lua) = self.lua.as_ref() else {
-            self.core.engine.send(UiCommand::ToolResult {
-                request_id,
+    fn event(&mut self, event: &EngineEvent) {
+        let text = self.sink.format == OutputFormat::Text;
+        match event {
+            EngineEvent::Reasoning { content, .. } if text => {
+                self.sink.log_thinking(content);
+            }
+            EngineEvent::ResponseDraftAccepted => {
+                self.draft_text_start = self.final_message.len();
+            }
+            EngineEvent::ResponseDraftRejected => {
+                let end = self.final_message.len();
+                smelt_buffer::text::replace_range(
+                    &mut self.final_message,
+                    self.draft_text_start..end,
+                    "",
+                );
+            }
+            EngineEvent::TextDelta { delta } => {
+                self.final_message.push_str(delta);
+            }
+            EngineEvent::Text { content } => {
+                self.final_message = content.clone();
+            }
+            EngineEvent::ToolStarted {
                 invocation_id,
-                call_id,
-                content: format!("tool not found: {tool_name}"),
-                is_error: true,
-                metadata: None,
-                display_content: Vec::new(),
-                attachments: Vec::new(),
-            });
-            return;
-        };
-        if !lua.tool_available_for(&tool_name, crate::lua::ToolVisibility::Headless) {
-            self.core.engine.send(UiCommand::ToolResult {
-                request_id,
-                invocation_id,
-                call_id,
-                content: format!("tool not available in headless mode: {tool_name}"),
-                is_error: true,
-                metadata: None,
-                display_content: Vec::new(),
-                attachments: Vec::new(),
-            });
-            return;
-        }
-        let mode = self.core.config.mode.clone();
-        let session_id = self.session.id.clone();
-        let artifact_dir = self.core.sessions.artifact_dir_for(&self.session);
-        let now = self.core.clock.instant_now();
-        let result = crate::host::scope_core(&mut self.core, || {
-            lua.execute_tool(
-                &tool_name,
-                &args,
-                crate::lua::ToolCallIds {
-                    invocation_id,
-                    request_id,
-                    call_id: &call_id,
-                },
-                crate::lua::ToolEnv {
-                    mode,
-                    session_id: &session_id,
-                    artifact_dir: &artifact_dir,
-                },
-                now,
-            )
-        });
-        match result {
-            crate::lua::ToolExecResult::Immediate {
-                content,
-                is_error,
-                metadata,
-                display_content,
-                attachments,
+                tool_name,
+                args,
+                ..
             } => {
-                self.core.engine.send(UiCommand::ToolResult {
-                    request_id,
-                    invocation_id,
-                    call_id,
-                    content,
-                    is_error,
-                    metadata,
-                    display_content,
-                    attachments,
-                });
+                let mut arg_keys: Vec<String> = args.keys().cloned().collect();
+                arg_keys.sort();
+                let summary = format!("{tool_name}({})", arg_keys.join(", "));
+                self.pending_tools
+                    .insert(*invocation_id, (tool_name.clone(), summary, Vec::new()));
             }
-            crate::lua::ToolExecResult::Pending => {}
-        }
-    }
-
-    fn drive_lua_tasks(&mut self) {
-        let Some(lua) = self.lua.as_ref() else {
-            return;
-        };
-        let now = self.core.clock.instant_now();
-        let outputs = crate::host::scope_core(&mut self.core, || {
-            lua.pump_task_events();
-            lua.drive_tasks(now)
-        });
-        for out in outputs {
-            match out {
-                crate::lua::TaskDriveOutput::ToolComplete {
-                    invocation,
-                    call_id,
-                    content,
-                    is_error,
-                    metadata,
-                    display_content,
-                    attachments,
-                } => {
-                    self.core.engine.send(UiCommand::ToolResult {
-                        request_id: invocation.request_id,
-                        invocation_id: invocation.invocation_id,
-                        call_id,
-                        content,
-                        is_error,
-                        metadata,
-                        display_content,
-                        attachments,
-                    });
+            EngineEvent::ToolOutput {
+                invocation_id,
+                line,
+                ..
+            } if text && self.sink.verbose => {
+                if let Some((_, _, output)) = self.pending_tools.get_mut(invocation_id) {
+                    output.push(line.clone());
                 }
-                crate::lua::TaskDriveOutput::ToolEvaluated { request, result } => {
-                    let lua = self.lua.as_ref().unwrap();
-                    let metadata = crate::host::scope_core(&mut self.core, || {
-                        lua.finish_tool_evaluation(&request, result)
-                    });
-                    self.finish_tool_evaluation(*request, metadata);
-                }
-                crate::lua::TaskDriveOutput::NotifyError(_) => {}
             }
-        }
-    }
-
-    fn next_lua_wakeup(&self) -> Option<std::time::Instant> {
-        self.lua
-            .as_ref()
-            .and_then(|lua| lua.next_task_wakeup(self.core.clock.instant_now()))
-    }
-
-    fn handle_control_event(&mut self, ev: &EngineEvent) -> bool {
-        if let EngineEvent::AgentOutput { event, .. } = ev {
-            if let EngineEvent::ToolFinished { invocation_id, .. }
-            | EngineEvent::ToolRejected { invocation_id, .. } = event.as_ref()
+            EngineEvent::ToolFinished {
+                invocation_id,
+                result,
+                elapsed_ms,
+                ..
+            } => {
+                let (name, summary, output) =
+                    self.pending_tools.remove(invocation_id).unwrap_or_default();
+                if text {
+                    let display_output = if !self.sink.verbose {
+                        String::new()
+                    } else if result.is_error {
+                        result.content.clone()
+                    } else {
+                        output.join("\n")
+                    };
+                    self.sink.log_tool(
+                        &name,
+                        &summary,
+                        &display_output,
+                        result.is_error,
+                        *elapsed_ms,
+                    );
+                }
+            }
+            EngineEvent::TokenUsage {
+                usage,
+                tokens_per_sec,
+                cost_usd,
+                ..
+            } => {
+                self.total_cost += cost_usd.unwrap_or(0.0);
+                self.total_usage.accumulate(usage);
+                self.last_tps = tokens_per_sec.or(self.last_tps);
+            }
+            EngineEvent::Retrying { delay_ms, attempt } if text => {
+                self.sink.log_retry(*attempt, *delay_ms);
+            }
+            EngineEvent::RequestAuditError { message }
+            | EngineEvent::TurnPreparationError { message, .. }
+            | EngineEvent::TurnError { message, .. }
+                if text =>
             {
-                if let Some(lua) = &self.lua {
-                    lua.release_tool_preparation(*invocation_id);
-                }
+                self.sink.log_error(message);
             }
-        }
-        if self.core.observe_agent_event(ev) {
-            return true;
-        }
-        match ev {
-            EngineEvent::NativeSessionState {
-                session_id, active, ..
-            } => {
-                if session_id == &self.session.id {
-                    self.core.native_session = active.then(|| session_id.clone());
-                }
-                true
-            }
-            EngineEvent::NativeModeChanged { mode, .. } => {
-                self.core.config.revision = self.core.config.revision.wrapping_add(1);
-                self.core.config.mode = mode.clone();
-                self.core
-                    .signals
-                    .set_dyn("mode", std::rc::Rc::new(mode.as_str().to_string()));
-                true
-            }
-            EngineEvent::ToolFinished { invocation_id, .. }
-            | EngineEvent::ToolRejected { invocation_id, .. } => {
-                if let Some(lua) = self.lua.as_ref() {
-                    lua.release_tool_preparation(*invocation_id);
-                }
-                false
-            }
-            EngineEvent::RequestPermission {
-                request_id,
-                tool_name,
-                ..
-            } => {
-                self.core.engine.send(UiCommand::PermissionDecision {
-                    request_id: *request_id,
-                    approved: false,
-                    message: Some(format!(
-                        "`{tool_name}` needs approval in this mode, and a headless run cannot ask"
-                    )),
-                });
-                true
-            }
-            EngineEvent::ToolEvaluationRequest {
-                request_id,
-                invocation_id,
-                tool_name,
-                args,
-                ..
-            } => {
-                self.handle_tool_evaluation_request(
-                    *request_id,
-                    *invocation_id,
-                    tool_name.clone(),
-                    args.clone(),
-                );
-                true
-            }
-            EngineEvent::ToolExecutionCancelled {
-                turn_id,
-                invocation_id,
-            } => {
-                if *turn_id == self.next_turn_id.saturating_sub(1) {
-                    if let Some(lua) = self.lua.as_ref() {
-                        lua.cancel_tool_tasks(*invocation_id);
-                    }
-                }
-                true
-            }
-            EngineEvent::ToolDispatch {
-                request_id,
-                invocation_id,
-                call_id,
-                tool_name,
-                args,
-            } => {
-                self.handle_tool_dispatch(
-                    *request_id,
-                    *invocation_id,
-                    call_id.clone(),
-                    tool_name.clone(),
-                    args.clone(),
-                );
-                true
-            }
-            EngineEvent::CoreToolResult {
-                request_id,
-                content,
-                is_error,
-                metadata,
-            } => {
-                if let Some(lua) = self.lua.as_ref() {
-                    crate::host::scope_core(&mut self.core, || {
-                        lua.resolve_core_tool_call(
-                            *request_id,
-                            content.clone(),
-                            *is_error,
-                            metadata.clone(),
-                        );
-                    });
-                }
-                true
-            }
-            _ => false,
+            _ => {}
         }
     }
 
-    async fn wait_for_lua_wakeup(
-        rx: Option<&mut tokio::sync::mpsc::UnboundedReceiver<()>>,
-        wakeup: Option<std::time::Instant>,
-    ) {
-        match (rx, wakeup) {
-            (Some(rx), Some(at)) => {
-                tokio::select! {
-                    _ = rx.recv() => {}
-                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {}
-                }
-            }
-            (Some(rx), None) => {
-                let _ = rx.recv().await;
-            }
-            (None, Some(at)) => {
-                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-            }
-            (None, None) => std::future::pending::<()>().await,
-        }
+    fn ask_approval(&mut self, prompt: &ApprovalPrompt<'_>) -> Option<Approval> {
+        Some(Approval {
+            approved: false,
+            for_session: false,
+            message: Some(format!(
+                "`{}` needs approval in this mode, and a headless run cannot ask",
+                prompt.tool_name
+            )),
+        })
     }
 
-    fn report_turn_error(&self, message: &str) {
+    fn notice(&mut self, kind: MessageKind, body: &str) {
+        self.sink.log_notice(kind, body);
+    }
+
+    fn warn(&mut self, message: &str) {
+        self.sink.log_notice(MessageKind::Warning, message);
+    }
+
+    fn turn_error(&mut self, message: &str) {
         if self.sink.format == OutputFormat::Json {
             self.sink.emit_json(&EngineEvent::TurnError {
                 message: message.into(),
@@ -440,47 +222,45 @@ impl HeadlessApp {
         }
     }
 
-    fn report_engine_disconnect(&self) {
-        self.report_turn_error("engine disconnected before the turn completed");
+    async fn input(&mut self) -> ClientInput {
+        self.cancel.notified().await;
+        ClientInput::Cancel
     }
+}
 
-    /// Send `message`, drain engine events, and print assistant text and usage.
-    pub async fn run_oneshot(
-        &mut self,
-        message: String,
-        cancel: Arc<tokio::sync::Notify>,
-    ) -> HeadlessExit {
-        use std::io::Write;
-
+impl Runner<HeadlessClient> {
+    /// Runs `message` - a prompt, or a `!` shell command - then closes the
+    /// session and prints the answer.
+    pub async fn run_oneshot(&mut self, message: String) -> HeadlessExit {
         let trimmed = smelt_buffer::text::trim_whitespace(&message);
 
         if let Some(cmd) = trimmed.strip_prefix('!') {
             let cmd = smelt_buffer::text::trim_whitespace(cmd);
-            if !cmd.is_empty() {
-                let output = std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(cmd)
-                    .current_dir(self.core.env.cwd())
-                    .output();
-                return match output {
-                    Ok(output) => {
-                        let _ = io::stdout().write_all(&output.stdout);
-                        let _ = io::stderr().write_all(&output.stderr);
-                        let _ = io::stdout().flush();
-                        let _ = io::stderr().flush();
-                        match output.status.code() {
-                            Some(0) => HeadlessExit::Success,
-                            Some(code) => HeadlessExit::Command(code),
-                            None => HeadlessExit::Error,
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("error: {error}");
-                        HeadlessExit::Error
-                    }
-                };
+            if cmd.is_empty() {
+                return HeadlessExit::Success;
             }
-            return HeadlessExit::Success;
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(cmd)
+                .current_dir(self.core.env.cwd())
+                .output();
+            return match output {
+                Ok(output) => {
+                    let _ = io::stdout().write_all(&output.stdout);
+                    let _ = io::stderr().write_all(&output.stderr);
+                    let _ = io::stdout().flush();
+                    let _ = io::stderr().flush();
+                    match output.status.code() {
+                        Some(0) => HeadlessExit::Success,
+                        Some(code) => HeadlessExit::Command(code),
+                        None => HeadlessExit::Error,
+                    }
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    HeadlessExit::Error
+                }
+            };
         }
 
         if crate::commands::command_name(trimmed).is_some() {
@@ -488,417 +268,40 @@ impl HeadlessApp {
             return HeadlessExit::Error;
         }
 
-        let turn_id = self.next_turn_id;
-        self.next_turn_id += 1;
-        if let Err(error) = self.core.session_control.initialize() {
-            eprintln!("warning: session completion unavailable: {error}");
+        if !self.is_ephemeral() {
+            let id = self.session_id().to_owned();
+            self.client.sink.report_session(&id);
         }
-        self.core
-            .session_control
-            .begin_turn(&self.session.id, turn_id);
-
-        let cwd_path = self.core.env.cwd();
-        let cwd = cwd_path.to_string_lossy().into_owned();
+        let cwd = self.core.env.cwd().to_string_lossy().into_owned();
         let content = crate::file_ref::expand_at_file_refs(&message, &cwd, &self.core.files);
-        let mut history = self.session.history.clone();
-        history.push(protocol::HistoryItem::note(protocol::HistoryNote::context(
-            crate::context_notes::cwd_note(
-                &cwd_path,
-                std::path::Path::new(&self.core.config.settings.worktree_root),
-            ),
-        )));
-
-        let tools = self.tool_defs();
-        let compaction = if let Some(lua) = self
-            .lua
-            .as_ref()
-            .filter(|lua| !lua.disabled_modules().contains("smelt.plugins.compact"))
-        {
-            match crate::host::scope_core(&mut self.core, || {
-                crate::headless_compaction::HeadlessCompaction::new(
-                    lua,
-                    &self.session,
-                    self.system_prompt.clone(),
-                    tools.iter().filter(|tool| tool.headless).cloned().collect(),
-                )
-            }) {
-                Ok(compaction) => Some(compaction),
-                Err(error) => {
-                    self.report_turn_error(&format!("compaction initialization failed: {error}"));
-                    return HeadlessExit::Error;
-                }
-            }
-        } else {
-            None
+        let mut exit = match self.run_turn(Content::text(content)).await {
+            TurnEnd::Completed => HeadlessExit::Success,
+            TurnEnd::Interrupted => HeadlessExit::Interrupted,
+            TurnEnd::NotStarted => HeadlessExit::Error,
+            TurnEnd::Failed => HeadlessExit::TurnError,
         };
-        let Some(model_target) = self.model_target() else {
-            eprintln!("error: no model is available for headless dispatch");
-            return HeadlessExit::Error;
-        };
-        let claude_code = smelt_provider::BackendKind::is_claude_code(&model_target.provider_type);
-        let fast_mode = self
-            .session
-            .fast_mode
-            .unwrap_or(self.core.config.settings.fast_mode);
-
-        self.session.history = history.clone();
-        let form =
-            crate::session_runtime::TurnHistoryForm::for_provider(&model_target.provider_type);
-        let history = match crate::session_runtime::ModelHistoryRead::loaded(history, None, 0)
-            .read_turn(form)
-        {
-            Ok(history) => history,
-            Err(error) => {
-                self.report_turn_error(&error);
-                return HeadlessExit::Error;
-            }
-        };
-        self.core
-            .engine
-            .send(UiCommand::StartTurn(Box::new(protocol::StartTurnPayload {
-                turn_id,
-                input: protocol::StartTurnInput::user(Content::text(content)),
-                mode: self.core.config.mode.clone(),
-                model_target,
-                request_config: self.core.config.request_runtime_config(),
-                reasoning_effort: self.core.config.reasoning_effort.clone(),
-                fast_mode,
-                control_env: self.core.session_control.agent_env(),
-                history,
-                session_id: self.session.id.clone(),
-                artifact_dir: self.core.sessions.artifact_dir_for(&self.session),
-                // One-shot headless history is not persisted.
-                ephemeral: true,
-                system_prompt: Some(self.system_prompt.clone()),
-                native_prompt: self.native_prompt.clone(),
-                tool_visibility: protocol::ToolVisibility::Headless,
-                tools,
-            })));
-
-        let target = self.core.config.active_model().cloned();
-        let clock = Arc::clone(&self.core.clock);
-        let context_discovery = async move {
-            let target = target?;
-            let client = smelt_provider::http_client_builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .ok()?;
-            let provider = engine::EngineProvider::new(
-                target.api_base,
-                std::env::var(&target.api_key_env).unwrap_or_default(),
-                &target.provider_type,
-                client,
-                clock,
-            )
-            .with_model_config(target.config);
-            provider
-                .fetch_context_window(&target.model_name)
-                .await
-                .ok()
-                .flatten()
-        };
-        tokio::pin!(context_discovery);
-        // Claude Code manages its own context, so it is never compacted here.
-        let mut discovering_context = compaction.is_some() && !claude_code;
-        let mut final_message = String::new();
-        let mut draft_text_start = 0;
-        let mut total_usage = protocol::TokenUsage::default();
-        let mut last_tps: Option<f64> = None;
-        let mut total_cost = 0.0_f64;
-        let mut pending_tools: HashMap<protocol::InvocationId, (String, String, Vec<String>)> =
-            HashMap::new();
-
-        let outcome = loop {
-            self.drive_lua_tasks();
-            let wakeup = self.next_lua_wakeup();
-            if let Some(compaction) = &compaction {
-                compaction.sync_checkpoint(&mut self.session);
-            }
-            let output = tokio::select! {
-                biased;
-                _ = cancel.notified() => {
-                    self.core.engine.send(protocol::UiCommand::Cancel);
-                    break HeadlessExit::Interrupted;
-                }
-                window = &mut context_discovery, if discovering_context => {
-                    discovering_context = false;
-                    if let Some(window) = window {
-                        self.core.config.context_window = Some(window);
-                    }
-                    continue;
-                }
-                output = self.core.engine.recv_output() => match output {
-                    Some(output) => output,
-                    None => {
-                        self.report_engine_disconnect();
-                        break HeadlessExit::TurnError;
-                    }
-                },
-                _ = Self::wait_for_lua_wakeup(self.lua_wakeup_rx.as_mut(), wakeup), if self.lua.is_some() => {
-                    continue;
-                }
-            };
-            let ev = match output {
-                engine::EngineOutput::Event(ev) => ev,
-                engine::EngineOutput::HostCall(engine::HostCall::NativeToolEvaluation {
-                    session_id,
-                    call,
-                    mode,
-                    reply,
-                    ..
-                }) => {
-                    let evaluation = match self.lua.as_ref() {
-                        Some(lua)
-                            if session_id == self.session.id
-                                && self.core.native_session.as_deref() == Some(&session_id) =>
-                        {
-                            crate::host::scope_core(&mut self.core, || {
-                                crate::native_policy::evaluate(lua, mode, &call)
-                            })
-                        }
-                        _ => protocol::ToolEvaluation::deny(),
-                    };
-                    let _ = reply.send(evaluation);
-                    continue;
-                }
-                engine::EngineOutput::HostCall(engine::HostCall::ModelHistory {
-                    identity,
-                    reply,
-                    ..
-                }) => {
-                    let history = crate::session_runtime::ModelHistoryRead::loaded(
-                        self.session.history.clone(),
-                        None,
-                        0,
-                    );
-                    let _ = reply.send(history.read_matching(&identity));
-                    continue;
-                }
-                engine::EngineOutput::HostCall(call) => {
-                    if let (Some(compaction), Some(lua)) = (&compaction, &self.lua) {
-                        if let Err(error) =
-                            compaction.dispatch(&lua.lua, &mut self.core, &self.session, call)
-                        {
-                            self.report_turn_error(&format!("compaction hook failed: {error}"));
-                            self.core.engine.send(UiCommand::Cancel);
-                            break HeadlessExit::TurnError;
-                        }
-                    }
-                    continue;
-                }
-            };
-            if self.sink.format == OutputFormat::Json {
-                self.sink.emit_json(&ev);
-            }
-            if let (Some(compaction), Some(lua)) = (&compaction, &self.lua) {
-                match compaction.handle_event(&lua.lua, &mut self.core, &ev) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => {
-                        self.report_turn_error(&format!("compaction callback failed: {error}"));
-                        self.core.engine.send(UiCommand::Cancel);
-                        break HeadlessExit::TurnError;
-                    }
-                }
-            }
-
-            let (ev, native) = match ev {
-                EngineEvent::NativeSessionEvent { session_id, event }
-                    if session_id == self.session.id
-                        && self.core.native_session.as_deref() == Some(&session_id) =>
-                {
-                    (*event, true)
-                }
-                EngineEvent::NativeSessionEvent { .. } => continue,
-                event => (event, false),
-            };
-            let handled = if native {
-                crate::lua::with_task_scope(crate::lua::TaskScope::NativeSession, || {
-                    self.handle_control_event(&ev)
-                })
-            } else {
-                self.handle_control_event(&ev)
-            };
-            if handled {
-                continue;
-            }
-
-            match &ev {
-                EngineEvent::ReasoningPartStarted { .. }
-                | EngineEvent::ReasoningPartDelta { .. }
-                | EngineEvent::ReasoningPartFinished { .. } => {}
-                EngineEvent::Reasoning { content, .. }
-                    if self.sink.format == OutputFormat::Text =>
-                {
-                    self.sink.log_thinking(content);
-                }
-                EngineEvent::ResponseDraftAccepted => {
-                    draft_text_start = final_message.len();
-                }
-                EngineEvent::ResponseDraftRejected => {
-                    let end = final_message.len();
-                    smelt_buffer::text::replace_range(
-                        &mut final_message,
-                        draft_text_start..end,
-                        "",
-                    );
-                }
-                EngineEvent::TextDelta { delta } => {
-                    final_message.push_str(delta);
-                }
-                EngineEvent::Text { content } => {
-                    final_message = content.clone();
-                }
-                EngineEvent::ToolStarted {
-                    invocation_id,
-                    tool_name,
-                    args,
-                    ..
-                } => {
-                    let mut arg_keys: Vec<String> = args.keys().cloned().collect();
-                    arg_keys.sort();
-                    let summary = format!("{tool_name}({})", arg_keys.join(", "));
-                    pending_tools.insert(*invocation_id, (tool_name.clone(), summary, Vec::new()));
-                }
-                EngineEvent::ToolOutput {
-                    invocation_id,
-                    line,
-                    ..
-                } if self.sink.format == OutputFormat::Text && self.sink.verbose => {
-                    if let Some((_, _, output)) = pending_tools.get_mut(invocation_id) {
-                        output.push(line.clone());
-                    }
-                }
-                EngineEvent::ToolFinished {
-                    invocation_id,
-                    result,
-                    elapsed_ms,
-                    ..
-                } => {
-                    let (name, summary, output) =
-                        pending_tools.remove(invocation_id).unwrap_or_default();
-                    if self.sink.format == OutputFormat::Text {
-                        let display_output = if !self.sink.verbose {
-                            String::new()
-                        } else if result.is_error {
-                            result.content.clone()
-                        } else {
-                            output.join("\n")
-                        };
-                        self.sink.log_tool(
-                            &name,
-                            &summary,
-                            &display_output,
-                            result.is_error,
-                            *elapsed_ms,
-                        );
-                    }
-                }
-                EngineEvent::TokenUsage {
-                    usage,
-                    tokens_per_sec,
-                    cost_usd,
-                    background,
-                } => {
-                    if !background {
-                        self.session.context_tokens = usage.context_tokens;
-                        self.session.context_tokens_history_len = Some(self.session.history.len());
-                    }
-                    total_cost += cost_usd.unwrap_or(0.0);
-                    total_usage.accumulate(usage);
-                    last_tps = tokens_per_sec.or(last_tps);
-                }
-                EngineEvent::Retrying { delay_ms, attempt }
-                    if self.sink.format == OutputFormat::Text =>
-                {
-                    self.sink.log_retry(*attempt, *delay_ms);
-                }
-                EngineEvent::HistoryAppended { delta, .. }
-                | EngineEvent::HistoryUpdated { update: delta, .. } => {
-                    let first = delta.first_index.get();
-                    if first <= self.session.history.len() {
-                        self.session.history.truncate(first);
-                        self.session.history.extend(delta.items.iter().cloned());
-                    }
-                }
-                EngineEvent::RequestAuditError { message }
-                    if self.sink.format == OutputFormat::Text =>
-                {
-                    self.sink.log_error(message);
-                }
-                EngineEvent::TurnPreparationError { message, .. }
-                | EngineEvent::TurnError { message, .. } => {
-                    if self.sink.format == OutputFormat::Text {
-                        self.sink.log_error(message);
-                    }
-                    break HeadlessExit::TurnError;
-                }
-                EngineEvent::TurnComplete { meta, .. } => {
-                    break if meta.as_ref().is_some_and(|meta| meta.interrupted) {
-                        HeadlessExit::Interrupted
-                    } else {
-                        HeadlessExit::Success
-                    };
-                }
-                _ => {}
-            }
-        };
-
-        if let Some(warning) = self.core.session_control.finish_turn(
-            &self.session.id,
-            turn_id,
-            matches!(outcome, HeadlessExit::Success),
-        ) {
-            eprintln!("warning: {warning}");
-        }
-        if let Some(compaction) = &compaction {
-            compaction.cancel();
-        }
-        if let Some(lua) = &self.lua {
-            lua.cancel_turn_tasks();
-            lua.cancel_native_session_tasks();
-        }
-        if let Err(error) = self.core.agents.flush(&self.session.id).await {
-            self.report_turn_error(&format!("agent archive flush failed: {error}"));
-        }
-
-        if self.sink.format == OutputFormat::Text {
-            self.sink
-                .log_token_usage(&total_usage, last_tps, total_cost);
-        }
-
-        if self.sink.format == OutputFormat::Text && !final_message.is_empty() {
-            use std::io::IsTerminal;
-            let stdout_is_tty = std::io::stdout().is_terminal();
-            let stderr_is_tty = std::io::stderr().is_terminal();
-
-            if stdout_is_tty && stderr_is_tty {
-                // Both TTY: print to stderr so the answer appears after tool output.
-                eprintln!();
-                eprint!("{final_message}");
-                if !final_message.ends_with('\n') {
-                    eprintln!();
-                }
-            } else {
-                print!("{final_message}");
-                if !final_message.ends_with('\n') {
-                    println!();
-                }
-                let _ = io::stdout().flush();
+        if let Err(error) = self.close().await {
+            self.client
+                .turn_error(&format!("session not saved: {error}"));
+            if exit == HeadlessExit::Success {
+                exit = HeadlessExit::Error;
             }
         }
-
-        if outcome == HeadlessExit::Interrupted {
+        self.client.finish();
+        if exit == HeadlessExit::Interrupted {
             let _ = io::stderr().flush();
         }
-        outcome
+        exit
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::Core;
+    use crate::session::SessionPersistence;
     use crate::{config, FrontendKind, RuntimeState, StartupOverrides};
+    use protocol::UiCommand;
 
     fn runtime_state(tool_calling: bool) -> RuntimeState {
         let config = config::Config {
@@ -906,7 +309,7 @@ mod tests {
                 name: Some("test".into()),
                 provider_type: Some("openai".into()),
                 api_base: Some("http://example.invalid".into()),
-                api_key_env: Some("SMELT_TEST_KEY".into()),
+                api_key_env: None,
                 models: vec![protocol::ModelConfig {
                     name: Some("test-model".into()),
                     tool_calling: Some(tool_calling),
@@ -929,8 +332,19 @@ mod tests {
         .unwrap()
     }
 
-    fn lua_with_probe_tools() -> crate::lua::LuaRuntime {
+    /// A runtime without the bundled plugins, so the compact plugin is off.
+    fn bare_lua() -> crate::lua::LuaRuntime {
         let lua = crate::lua::LuaRuntime::new();
+        lua.shared()
+            .disabled_modules
+            .lock()
+            .unwrap()
+            .insert("smelt.plugins.compact".into());
+        lua
+    }
+
+    fn lua_with_probe_tools() -> crate::lua::LuaRuntime {
+        let lua = bare_lua();
         lua.lua
             .load(
                 r#"
@@ -964,6 +378,7 @@ mod tests {
         let (engine, cmd_rx, _event_tx) = engine::EngineHandle::for_test();
         let clock: Arc<dyn engine::clock::Clock> = Arc::new(engine::clock::RealClock);
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
+        let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
         let core = Core::new(
             runtime_state(tool_calling),
             StartupOverrides::default(),
@@ -972,18 +387,49 @@ mod tests {
             clock,
             env,
         );
-        let capabilities = engine::SystemPromptCapabilities::from_tool_calling(tool_calling);
-        let lua = tool_calling.then(lua_with_probe_tools);
+        let lua = if tool_calling {
+            lua_with_probe_tools()
+        } else {
+            bare_lua()
+        };
         (
             HeadlessApp::new(
                 core,
-                HeadlessSink::new(OutputFormat::Json, crate::ColorMode::Never, false),
-                "system".into(),
-                capabilities,
+                HeadlessClient::new(
+                    HeadlessSink::new(OutputFormat::Json, crate::ColorMode::Never, false),
+                    Arc::new(tokio::sync::Notify::new()),
+                ),
+                prompt_inputs,
                 lua,
+                SessionPersistence::ephemeral().unwrap(),
             ),
             cmd_rx,
         )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn headless_approval_requests_follow_the_policy_recheck() {
+        let (mut app, mut commands) = headless_app_with_cmd_rx(true);
+        let mut decide = |access| {
+            app.handle_control_event(&EngineEvent::RequestPermission {
+                request_id: 7,
+                invocation_id: protocol::InvocationId::new(7),
+                call_id: "call".into(),
+                tool_name: "headless_probe".into(),
+                provider: None,
+                native: None,
+                args: HashMap::new(),
+                called_at_ms: 0,
+                summary: Default::default(),
+                access,
+            });
+            match commands.try_recv() {
+                Ok(UiCommand::PermissionDecision { approved, .. }) => approved,
+                other => panic!("expected a permission decision, got {other:?}"),
+            }
+        };
+        assert!(decide(protocol::Access::Read));
+        assert!(!decide(protocol::Access::Write));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -999,7 +445,7 @@ mod tests {
         let path = path.to_str().unwrap();
         app.core.files.record_read(path, raw.clone(), (0, 1));
         let mtime = crate::fs::file_mtime_ms(path).unwrap();
-        let lua = app.lua.as_ref().unwrap();
+        let lua = &app.lua;
         lua.lua
             .load(include_str!(
                 "../../../runtime/lua/smelt/plugins/notebook.lua"
@@ -1013,7 +459,14 @@ mod tests {
             ("new_source".into(), serde_json::json!("PROBE_NEW\n")),
         ]);
         let invocation = protocol::InvocationId::new(91);
-        app.handle_tool_evaluation_request(91, invocation, "edit_notebook".into(), args.clone());
+        crate::session_host::tools::evaluate(
+            &mut app,
+            91,
+            invocation,
+            "edit_notebook".into(),
+            args.clone(),
+            protocol::AgentMode::default(),
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             app.drive_lua_tasks();
@@ -1044,15 +497,14 @@ mod tests {
         app.core.files.record_read(path, updated.clone(), (0, 1));
         let preview = app
             .lua
-            .as_ref()
-            .unwrap()
             .tool_preview_output("edit_notebook", &args, Some(invocation))
             .unwrap();
         assert!(preview
             .content_fields
             .iter()
             .any(|field| field.name == "old_source" && field.content.contains("PROBE_OLD")));
-        app.handle_tool_dispatch(
+        crate::session_host::tools::dispatch(
+            &mut app,
             92,
             invocation,
             "notebook-call".into(),
@@ -1081,8 +533,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), updated);
         assert!(app
             .lua
-            .as_ref()
-            .unwrap()
             .tool_preview_output("edit_notebook", &args, Some(invocation))
             .is_none());
     }
@@ -1094,9 +544,9 @@ mod tests {
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
         let mut config = runtime_state(false);
         let active = config.active_model_mut().unwrap();
-        active.api_key_env.clear();
         active.config.max_tokens = Some(3210);
         config.settings.cache_ttl_long = true;
+        let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
         let core = Core::new(
             config,
             StartupOverrides::default(),
@@ -1107,12 +557,14 @@ mod tests {
         );
         let mut app = HeadlessApp::new(
             core,
-            HeadlessSink::new(OutputFormat::Text, crate::ColorMode::Never, false),
-            "system".into(),
-            engine::SystemPromptCapabilities::from_tool_calling(false),
-            None,
+            HeadlessClient::new(
+                HeadlessSink::new(OutputFormat::Text, crate::ColorMode::Never, false),
+                Arc::new(tokio::sync::Notify::new()),
+            ),
+            prompt_inputs,
+            bare_lua(),
+            SessionPersistence::ephemeral().unwrap(),
         );
-        let cancel = Arc::new(tokio::sync::Notify::new());
 
         let assert_request = async move {
             let command = cmd_rx.recv().await.expect("headless StartTurn");
@@ -1134,13 +586,13 @@ mod tests {
                 .unwrap();
         };
 
-        tokio::join!(app.run_oneshot("hello".into(), cancel), assert_request);
+        tokio::join!(app.run_oneshot("hello".into()), assert_request);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn headless_turn_fails_when_engine_disconnects() {
         let (mut app, mut cmd_rx) = headless_app_with_cmd_rx(false);
-        let turn = app.run_oneshot("hello".into(), Arc::new(tokio::sync::Notify::new()));
+        let turn = app.run_oneshot("hello".into());
         let disconnect = async move {
             assert!(matches!(cmd_rx.recv().await, Some(UiCommand::StartTurn(_))));
             drop(cmd_rx);
@@ -1160,7 +612,7 @@ mod tests {
         let enabled = headless_app(true);
         let disabled = headless_app(false);
 
-        let registry = enabled.tool_defs();
+        let registry = enabled.project_context().tools;
         assert!(registry
             .iter()
             .any(|tool| tool.name == "headless_probe" && tool.headless));
@@ -1173,17 +625,19 @@ mod tests {
             .collect();
         assert!(available.iter().any(|tool| tool.name == "headless_probe"));
         assert!(!available.iter().any(|tool| tool.name == "ui_only_probe"));
-        assert!(disabled.tool_defs().is_empty());
+        assert!(disabled.project_context().tools.is_empty());
     }
 
     #[test]
     fn headless_denies_ui_only_tool_evaluation() {
         let (mut app, mut cmd_rx) = headless_app_with_cmd_rx(true);
-        app.handle_tool_evaluation_request(
+        crate::session_host::tools::evaluate(
+            &mut app,
             7,
             protocol::InvocationId::new(7),
             "ui_only_probe".into(),
             HashMap::new(),
+            protocol::AgentMode::default(),
         );
 
         match cmd_rx.try_recv().unwrap() {
@@ -1201,7 +655,8 @@ mod tests {
     #[test]
     fn headless_rejects_ui_only_tool_dispatch() {
         let (mut app, mut cmd_rx) = headless_app_with_cmd_rx(true);
-        app.handle_tool_dispatch(
+        crate::session_host::tools::dispatch(
+            &mut app,
             7,
             protocol::InvocationId::new(1),
             "call-1".into(),
@@ -1220,9 +675,119 @@ mod tests {
                 assert_eq!(request_id, 7);
                 assert_eq!(call_id, "call-1");
                 assert!(is_error);
-                assert!(content.contains("not available in headless mode"));
+                assert!(content.contains("not available without a terminal"));
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    /// A headless app saving to a store under `root`, and the engine side of it.
+    fn saving_headless_app(
+        root: &std::path::Path,
+    ) -> (
+        HeadlessApp,
+        tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        engine::EngineOutputInjector,
+    ) {
+        let (engine, cmd_rx, event_tx) = engine::EngineHandle::for_test();
+        let env = Arc::new(engine::env::RuntimeEnv::snapshot());
+        let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
+        let mut core = Core::new(
+            runtime_state(false),
+            StartupOverrides::default(),
+            engine,
+            FrontendKind::Headless,
+            Arc::new(engine::clock::RealClock),
+            env,
+        );
+        core.sessions = crate::session::SessionStorage::new(root.to_path_buf());
+        let app = HeadlessApp::new(
+            core,
+            HeadlessClient::new(
+                HeadlessSink::new(OutputFormat::Json, crate::ColorMode::Never, false),
+                Arc::new(tokio::sync::Notify::new()),
+            ),
+            prompt_inputs,
+            bare_lua(),
+            SessionPersistence::Persistent,
+        );
+        (app, cmd_rx, event_tx)
+    }
+
+    /// Answers one turn with `reply`, returning the history the turn started from.
+    async fn answer_turn(
+        cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        event_tx: &engine::EngineOutputInjector,
+        prompt: &str,
+        reply: &str,
+    ) -> Vec<protocol::HistoryItem> {
+        let Some(UiCommand::StartTurn(payload)) = cmd_rx.recv().await else {
+            panic!("expected StartTurn");
+        };
+        let history = payload
+            .history
+            .items()
+            .expect("history items")
+            .items
+            .clone();
+        let first_index = history.len();
+        event_tx
+            .send(EngineEvent::HistoryAppended {
+                turn_id: payload.turn_id,
+                delta: protocol::CanonicalHistoryDelta::new(
+                    first_index,
+                    vec![
+                        protocol::HistoryItem::user(Content::text(prompt)),
+                        protocol::HistoryItem::assistant(protocol::AssistantStep::terminal(
+                            Some(Content::text(reply)),
+                            None,
+                            Vec::new(),
+                        )),
+                    ],
+                ),
+            })
+            .unwrap();
+        event_tx
+            .send(EngineEvent::TurnComplete {
+                turn_id: payload.turn_id,
+                history: None,
+                meta: None,
+            })
+            .unwrap();
+        history
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn headless_run_saves_a_session_a_later_run_resumes() {
+        let root = tempfile::tempdir().unwrap();
+
+        let (mut first, mut cmd_rx, event_tx) = saving_headless_app(root.path());
+        let (exit, _) = tokio::join!(
+            first.run_oneshot("first".into()),
+            answer_turn(&mut cmd_rx, &event_tx, "first", "one"),
+        );
+        assert_eq!(exit, HeadlessExit::Success);
+        let id = first.session_id().to_owned();
+        let saved = crate::session::SessionStorage::new(root.path().to_path_buf())
+            .load_full(&id)
+            .unwrap();
+        assert_eq!(saved.history.len(), 3, "cwd note, prompt and reply");
+
+        let (mut second, mut cmd_rx, event_tx) = saving_headless_app(root.path());
+        second.resume(&id).unwrap();
+        let (exit, resumed_history) = tokio::join!(
+            second.run_oneshot("second".into()),
+            answer_turn(&mut cmd_rx, &event_tx, "second", "two"),
+        );
+        assert_eq!(exit, HeadlessExit::Success);
+        assert_eq!(
+            resumed_history.len(),
+            3,
+            "the first run; the cwd is unchanged"
+        );
+        let saved = crate::session::SessionStorage::new(root.path().to_path_buf())
+            .load_full(&id)
+            .unwrap();
+        assert_eq!(saved.history.len(), 5);
     }
 }

@@ -442,41 +442,7 @@ impl TuiApp {
         let outs = crate::lua::scope_app(self, move || lua.drive_tasks(now));
         // Drain ops pushed before the coroutine yielded so `OpenLuaDialog` sees created buffers.
         self.flush_lua_callbacks();
-        for out in outs {
-            match out {
-                crate::lua::TaskDriveOutput::ToolComplete {
-                    invocation,
-                    call_id,
-                    content,
-                    is_error,
-                    metadata,
-                    display_content,
-                    attachments,
-                } => {
-                    self.complete_lua_tool(
-                        invocation,
-                        call_id,
-                        crate::app::agent::LuaToolCompletion {
-                            content,
-                            is_error,
-                            metadata,
-                            display_content,
-                            attachments,
-                        },
-                    );
-                }
-                crate::lua::TaskDriveOutput::ToolEvaluated { request, result } => {
-                    let lua = self.lua.execution();
-                    let metadata = crate::lua::scope_app(self, || {
-                        lua.finish_tool_evaluation(&request, result)
-                    });
-                    self.finish_tool_evaluation(*request, metadata);
-                }
-                crate::lua::TaskDriveOutput::NotifyError(msg) => {
-                    self.notify_error(msg);
-                }
-            }
-        }
+        smelt_core::session_host::tools::apply_task_outputs(self, outs);
         self.flush_lua_callbacks();
         self.finish_lua_work(&work);
     }

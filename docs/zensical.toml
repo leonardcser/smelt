@@ -16,6 +16,7 @@ nav = [
     { "Sessions and long tasks" = "guide/sessions.md" },
     { "Parallel work" = "guide/parallel.md" },
     { "Headless and CI" = "guide/headless.md" },
+    { "Editors (ACP)" = "guide/editors.md" },
     { "Integrations" = "guide/integrations.md" },
     { "Troubleshooting" = "guide/troubleshooting.md" },
   ]},

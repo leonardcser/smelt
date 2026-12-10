@@ -32,21 +32,6 @@ concurrently; the most recently pushed label wins for display.",
             }))
         },
     )?;
-    m.private_fn(
-        "_context_recalculation",
-        &["label"],
-        |lua, label: String| -> LuaResult<mlua::Value> {
-            let handle =
-                crate::lua::with_agent_host(|host| host.context_recalculation_registration(label));
-            lua.create_userdata(handle).map(mlua::Value::UserData)
-        },
-    )?;
-    m.private_fn("_turn_epoch", &[], |_, ()| -> LuaResult<String> {
-        let (turn_id, cancel_generation) =
-            crate::lua::try_with_agent_host(|host| host.turn_epoch()).unwrap_or((None, 0));
-        let turn_id = turn_id.map_or_else(String::new, |id| id.to_string());
-        Ok(format!("{turn_id}/{cancel_generation}"))
-    })?;
     m.fn_(
         "is_busy",
         "Return `true` while at least one `smelt.work.busy` token is \

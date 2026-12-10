@@ -1890,7 +1890,7 @@ fn cumulative_cost_time_and_model_usage_are_counted_once() {
     let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
     let mut tracker = UsageTracker::default();
     for count in [1, 2] {
-        tracker.emit(&tx, &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
+        tracker.emit(&tx, "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
         let EngineOutput::Event(EngineEvent::TokenUsage {
             usage,
             cost_usd,

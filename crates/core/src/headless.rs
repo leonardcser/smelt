@@ -51,6 +51,14 @@ impl HeadlessSink {
         println!("{}", serde_json::to_string(ev).unwrap());
     }
 
+    /// Names the saved session a run adds to, so a later run can resume it.
+    pub(super) fn report_session(&self, id: &str) {
+        match self.format {
+            OutputFormat::Json => println!("{}", serde_json::json!({ "Session": { "id": id } })),
+            OutputFormat::Text => eprintln!("{}session {id}{}", dim(), reset()),
+        }
+    }
+
     pub(super) fn log_thinking(&self, content: &str) {
         let di = dim_italic();
         let r = reset();
@@ -95,6 +103,14 @@ impl HeadlessSink {
         let r = reset();
         let secs = delay_ms as f64 / 1000.0;
         eprintln!("{d}\u{27f3} retry #{attempt} ({secs:.1}s){r}");
+    }
+
+    pub(super) fn log_notice(&self, kind: crate::messages::MessageKind, body: &str) {
+        match kind {
+            crate::messages::MessageKind::Error => self.log_error(body),
+            crate::messages::MessageKind::Warning => eprintln!("warning: {body}"),
+            crate::messages::MessageKind::Info => eprintln!("{}{body}{}", dim(), reset()),
+        }
     }
 
     pub(super) fn log_error(&self, message: &str) {

@@ -3,6 +3,11 @@ source: tests/scenarios.rs
 expression: out.events
 ---
 [
+  {
+    "Session": {
+      "id": "[session_id]"
+    }
+  },
   "Ready",
   {
     "HistoryUpdated": {

@@ -198,6 +198,7 @@ struct BootstrapArgs {
     worktree: Option<String>,
     worktree_root: Option<String>,
     prompt_file: Option<std::path::PathBuf>,
+    /// Runs without a terminal UI: `--headless` or `--acp`.
     headless: bool,
     config: Option<std::path::PathBuf>,
     clean: bool,
@@ -231,7 +232,7 @@ where
         if after_separator {
             continue;
         }
-        if s == "--headless" {
+        if s == "--headless" || s == "--acp" {
             headless = true;
             continue;
         }
@@ -494,7 +495,13 @@ pub fn resolve(
     registered_modes: &[AgentMode],
     env: &engine::env::RuntimeEnv,
 ) -> ResolvedStartup {
-    resolve_inputs(parse(args, env), cfg, registered_modes, args.headless, true)
+    resolve_inputs(
+        parse(args, env),
+        cfg,
+        registered_modes,
+        args.without_ui(),
+        true,
+    )
 }
 
 /// Resolve a safe interactive shell before normal Lua configuration runs. Model
@@ -604,9 +611,10 @@ mod tests {
             &["smelt", "--headless", "--", "--headless"],
             &["smelt", "--", "--headless"],
             &["smelt", "hi"],
+            &["smelt", "--acp"],
         ] {
             let args = Args::try_parse_from(clap_args(argv.iter().copied())).unwrap();
-            assert_eq!(bootstrap(argv).headless, args.headless, "{argv:?}");
+            assert_eq!(bootstrap(argv).headless, args.without_ui(), "{argv:?}");
         }
     }
 

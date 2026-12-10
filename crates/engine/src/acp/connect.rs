@@ -1,6 +1,7 @@
 //! Starting an ACP agent: its process, the protocol handshake and new sessions.
 
-use super::rpc::{Rpc, RpcError};
+use super::rpc::Rpc;
+use crate::jsonrpc::RpcError;
 use crate::native::Failure;
 use agent_client_protocol_schema::v1 as acp;
 use protocol::AgentCommand;
@@ -8,6 +9,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// ACP's "authentication required" error code.
+const AUTH_REQUIRED: i64 = -32000;
 
 /// The ACP version smelt speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -104,7 +108,7 @@ impl Connection {
 
     fn session_error(&self, error: &RpcError) -> Failure {
         let name = &self.name;
-        if error.code != RpcError::AUTH_REQUIRED {
+        if error.code != AUTH_REQUIRED {
             return format!("the {name} agent could not open a session: {error}").into();
         }
         let methods: Vec<String> = self
