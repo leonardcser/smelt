@@ -4634,9 +4634,8 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
         .contains("Discard changes to the selected hunks?"));
     app.type_char('y');
     wait_for_diff(&mut app, |_| {
-        !std::fs::read_to_string(dir.path().join("file.rs"))
-            .unwrap()
-            .contains("second change")
+        std::fs::read_to_string(dir.path().join("file.rs"))
+            .is_ok_and(|worktree| !worktree.contains("second change"))
     })
     .await;
     let worktree = std::fs::read_to_string(dir.path().join("file.rs")).unwrap();
