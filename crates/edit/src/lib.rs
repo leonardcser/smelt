@@ -14,6 +14,8 @@ pub(crate) mod overlay;
 mod resize;
 pub(crate) mod scan;
 use resize::{ResolvedDecoration, ResolvedUiLayout};
+#[cfg(test)]
+mod edit_benchmarks;
 pub mod row;
 pub mod text;
 pub(crate) mod text_objects;

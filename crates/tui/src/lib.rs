@@ -14,6 +14,8 @@ pub(crate) mod content;
 pub mod event_source;
 pub(crate) mod format;
 pub mod inspect_server;
+#[cfg(all(test, feature = "harness"))]
+mod prompt_benchmarks;
 #[cfg(all(test, feature = "transcript-bench"))]
 mod transcript_benchmarks;
 #[cfg(all(test, feature = "transcript-bench"))]

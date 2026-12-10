@@ -325,6 +325,15 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
   do not. Command registration/removal refreshes cached prompt styling. Filesystem
   references are checked in reparsed text; unchanged prefixes refresh on a full
   parse (for example, resize or explicit invalidation), not by filesystem polling.
+- `cargo xtask bench-edit [--sizes CSV]`: editing a large text, one keystroke at
+  a time. `edit_layer_benchmark` times the shared building blocks below any app
+  (text boundary helpers, motions, undo snapshots, buffer sync, window wrap
+  layout, vim commands). `prompt_edit_benchmark` times key-to-frame latency in
+  the prompt at the start, middle and end, for typing, deletes, undo/redo and
+  vim, with bytes allocated per key and undo history size. Defaults are
+  100000,1000000,5000000 bytes. `SMELT_PROMPT_BENCH_CASE` filters prompt cases
+  by name and `SMELT_PROMPT_BENCH_PROFILE=1` prints their slowest
+  `smelt_perf` spans.
 - `cargo xtask bench-file-search --help`: fuzzy ranking over a generated path tree.
 - `cargo run --release -p xtask -- bench-session-search --help`: saved transcript
   search latency and peak memory over a state directory, including a full-scan miss.

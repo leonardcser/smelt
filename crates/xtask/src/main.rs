@@ -95,6 +95,33 @@ fn main() {
                 bench_name: "prompt_paste_benchmark",
             });
         }
+        Some("bench-edit") => {
+            let mut env = Vec::new();
+            match (args.next().as_deref(), args.next()) {
+                (None, None) => {}
+                (Some("--sizes"), Some(sizes)) => {
+                    env.push(("SMELT_EDIT_BENCH_SIZES".to_string(), sizes.clone()));
+                    env.push(("SMELT_PROMPT_BENCH_SIZES".to_string(), sizes));
+                }
+                _ => {
+                    eprintln!("bench-edit: usage: bench-edit [--sizes CSV]");
+                    std::process::exit(2);
+                }
+            }
+            for (package, test_filter, features) in [
+                ("smelt-edit", "edit_layer_benchmark", &[][..]),
+                ("smelt-tui", "prompt_edit_benchmark", &["harness"][..]),
+            ] {
+                bench_support::run_cargo_test_benchmark(bench_support::CargoTestBenchmark {
+                    package,
+                    test_filter,
+                    features,
+                    release: true,
+                    env: env.clone(),
+                    bench_name: test_filter,
+                });
+            }
+        }
         Some("bench-file-search") => bench_file_search::run(args.collect()),
         Some("bench-session-search") => bench_session_search::run(args.collect()),
         Some("bench-store") => bench_store::run(args.collect()),
