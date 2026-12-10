@@ -500,10 +500,10 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
             let keys: &[u8] = match scenario {
                 "question-multi" => {
                     assert!(
-                        screen.contains("[ ] Alpha") && screen.contains("Space: toggle"),
+                        screen.contains("[ ] Alpha") && screen.contains("Done"),
                         "{screen}"
                     );
-                    b" \x1b[B \r"
+                    b"\r\x1b[B\r\x1b[B\r"
                 }
                 "question-free" => b"\tcustom feature\r",
                 "question-cancel" => b"\x1b",

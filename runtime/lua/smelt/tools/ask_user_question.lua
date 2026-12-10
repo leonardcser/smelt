@@ -1,7 +1,7 @@
 -- Built-in ask_user_question tool. Sequential; blocks the LLM turn until the
 -- user replies. Each question shows a markdown body, a numbered option menu,
--- and a free-text input below it for custom answers. Multi-select uses Space
--- to toggle choices and Enter to submit.
+-- and a free-text input below it for custom answers. Multi-select options
+-- toggle on Enter, and a trailing Done row submits them.
 --
 -- With several questions, a tab strip shows progress and Left/Right moves
 -- between questions. Answers and drafts persist while navigating, and a final
@@ -41,6 +41,14 @@ local function open(spec, strip)
   }):wait()
 end
 
+local function selected_labels(q, st)
+  local labels = {}
+  for n, opt in ipairs(q.options or {}) do
+    if st.selected[n] then table.insert(labels, opt.label or "") end
+  end
+  return labels
+end
+
 -- Ask question `i`. Resolves with `{ nav = ±1 }`, `{ index }`, `{ labels }`,
 -- `{ custom }`, or nil when dismissed. The custom input draft is saved into
 -- the question state whatever the outcome.
@@ -60,12 +68,18 @@ local function ask(questions, state, i, paged)
       end
       items[n] = { label = label, description = opt.description or "" }
     end
+    if multiple then
+      local count = #selected_labels(q, st)
+      items[#items + 1] = {
+        label = "Done",
+        description = count == 0 and "select at least one" or string.format("submit %d selected", count),
+        disabled = count == 0,
+      }
+    end
     return items
   end
 
-  local body = q.question or ""
-  if multiple then body = body .. "\n\nSpace: toggle choices. Enter: submit. Tab: custom answer." end
-  local question = smelt.dialog.text({ markdown = body })
+  local question = smelt.dialog.text({ markdown = q.question or "" })
   -- Free-text input for a custom answer, shown below the options.
   local other = smelt.input.new({
     text = st.draft,
@@ -79,30 +93,23 @@ local function ask(questions, state, i, paged)
     dialog:resolve(value)
   end
 
-  local menu = smelt.dialog.menu(menu_items(), {
+  -- Multi-select: Enter or a digit toggles an option; the trailing Done row
+  -- submits the checked options.
+  local menu
+  menu = smelt.dialog.menu(menu_items(), {
     selected = st.index or 1,
-    shortcuts = multiple and "select" or "submit",
     on_submit = function(dialog, choice)
-      if multiple then
-        local labels = {}
-        for n, opt in ipairs(options) do
-          if st.selected[n] then table.insert(labels, opt.label or "") end
-        end
-        if #labels == 0 then labels = { options[choice.index].label } end
-        finish(dialog, { labels = labels })
-      else
+      if not multiple then
         finish(dialog, { index = choice.index })
+      elseif choice.index > #options then
+        finish(dialog, { labels = selected_labels(q, st) })
+      else
+        st.selected[choice.index] = not st.selected[choice.index]
+        menu:set_items(menu_items())
       end
     end,
   })
   local menu_win = menu:win()
-  if multiple then
-    menu_win:key("space", function()
-      local index = menu:cursor()
-      st.selected[index] = not st.selected[index]
-      menu:set_items(menu_items())
-    end)
-  end
   if paged then
     menu_win:key("left", function() finish(smelt.dialog.current(), { nav = -1 }) end)
     menu_win:key("right", function() finish(smelt.dialog.current(), { nav = 1 }) end)
@@ -135,12 +142,7 @@ local function record(questions, state, i, result)
   local q, st = questions[i], state[i]
   local options = q.options or {}
   if result.custom then
-    local labels = {}
-    if q.multiSelect == true then
-      for n, opt in ipairs(options) do
-        if st.selected[n] then table.insert(labels, opt.label or "") end
-      end
-    end
+    local labels = q.multiSelect == true and selected_labels(q, st) or {}
     table.insert(labels, result.custom)
     st.index = nil
     st.native = table.concat(labels, ", ")

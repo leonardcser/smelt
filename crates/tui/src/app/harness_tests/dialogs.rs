@@ -3108,6 +3108,60 @@ fn ask_user_question_multiple_questions_navigate_and_submit() {
 }
 
 #[test]
+fn ask_user_question_multi_select_toggles_options_and_submits_from_done() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.start_turn(1);
+
+    let mut args = std::collections::HashMap::new();
+    args.insert(
+        "questions".into(),
+        serde_json::json!([{
+            "header": "Extras",
+            "question": "Which extras?",
+            "options": [
+                { "label": "One", "description": "first option" },
+                { "label": "Two", "description": "second option" }
+            ],
+            "multiSelect": true
+        }]),
+    );
+    app.feed_one(SourceEvent::engine(EngineEvent::ToolDispatch {
+        invocation_id: protocol::InvocationId::new(77),
+        request_id: 77,
+        call_id: "aq-multi-select".into(),
+        tool_name: "ask_user_question".into(),
+        args,
+    }));
+    drive_lua_tasks(&mut app);
+    assert!(app.render_to_frame().text().contains("select at least one"));
+
+    app.type_char('3');
+    drive_lua_tasks(&mut app);
+    assert!(
+        app.state().active_modal.is_some(),
+        "Done does nothing until an option is checked"
+    );
+
+    app.press(KeyCode::Enter);
+    app.type_char('2');
+    app.type_char('1');
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("[ ] One"), "{frame}");
+    assert!(frame.contains("[x] Two"), "{frame}");
+    assert!(frame.contains("submit 1 selected"), "{frame}");
+
+    app.type_char('3');
+    drive_lua_tasks(&mut app);
+    assert!(app.state().active_modal.is_none());
+    assert!(app.actions().iter().any(|action| matches!(action,
+        Action::EngineSend(cmd) if matches!(cmd.as_ref(),
+            protocol::UiCommand::ToolResult { call_id, content, is_error: false, .. }
+                if call_id == "aq-multi-select" && content == "q: Which extras?\na: Two")
+    )));
+}
+
+#[test]
 fn chained_dialog_opens_before_the_frame_that_follows_the_closing_key() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
