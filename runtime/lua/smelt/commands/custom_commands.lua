@@ -272,7 +272,9 @@ function M.register_dir(dir)
 end
 
 function M.register_global()
-  register_dir(smelt.path.join(smelt.path.config_dir(), "commands"))
+  local config_dir = smelt.path.config_dir()
+  if not config_dir then return end
+  register_dir(smelt.path.join(config_dir, "commands"))
 end
 
 function M.register_project()

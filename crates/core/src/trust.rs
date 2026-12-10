@@ -130,9 +130,10 @@ fn collect_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) 
             continue;
         };
         if metadata.is_dir() {
-            // `runtime/` is a module tree; `plugins/` and `commands/` are flat.
+            // `runtime/` and `lua/` are module trees; `commands/` is flat.
             let walked = rel.starts_with("runtime")
-                || [Path::new("plugins"), Path::new("commands")].contains(&rel);
+                || rel.starts_with("lua")
+                || rel == Path::new("commands");
             if walked && depth < MAX_DEPTH {
                 collect_files(root, &path, depth + 1, out);
             }
@@ -153,7 +154,7 @@ fn relevant_file(rel: &Path) -> bool {
     if parent.is_empty() && matches!(name, "init.lua" | "early.lua") {
         return true;
     }
-    if parent == "plugins" && ext == "lua" {
+    if (parent == "lua" || parent.starts_with("lua/")) && ext == "lua" {
         return true;
     }
     if parent == "commands" && ext == "md" {
@@ -214,9 +215,9 @@ mod tests {
     fn mark_then_trusted_until_edit() {
         let tmp = tempfile::tempdir().unwrap();
         let smelt = tmp.path().join(".smelt");
-        fs::create_dir_all(smelt.join("plugins")).unwrap();
+        fs::create_dir_all(smelt.join("lua")).unwrap();
         fs::write(smelt.join("init.lua"), "-- v1\n").unwrap();
-        fs::write(smelt.join("plugins").join("a.lua"), "-- a\n").unwrap();
+        fs::write(smelt.join("lua").join("a.lua"), "-- a\n").unwrap();
 
         let state = tempfile::tempdir().unwrap();
         let _g = isolate_xdg_state(state.path());
@@ -236,15 +237,20 @@ mod tests {
     }
 
     #[test]
-    fn runtime_modules_at_any_depth_are_part_of_the_hash() {
-        let tmp = tempfile::tempdir().unwrap();
-        let module = tmp.path().join(".smelt/runtime/smelt/plugins/probe.lua");
-        fs::create_dir_all(module.parent().unwrap()).unwrap();
-        fs::write(&module, "return 1\n").unwrap();
-        let before = project_content_hash(tmp.path()).expect("runtime module is content");
+    fn modules_at_any_depth_are_part_of_the_hash() {
+        for rel in [
+            ".smelt/runtime/smelt/plugins/probe.lua",
+            ".smelt/lua/review/ui.lua",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let module = tmp.path().join(rel);
+            fs::create_dir_all(module.parent().unwrap()).unwrap();
+            fs::write(&module, "return 1\n").unwrap();
+            let before = project_content_hash(tmp.path()).expect("module is content");
 
-        fs::write(&module, "return 2\n").unwrap();
-        assert_ne!(project_content_hash(tmp.path()), Some(before));
+            fs::write(&module, "return 2\n").unwrap();
+            assert_ne!(project_content_hash(tmp.path()), Some(before), "{rel}");
+        }
     }
 
     #[cfg(unix)]
@@ -253,10 +259,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("outside.lua");
         fs::write(&target, "return 1\n").unwrap();
-        let plugins = tmp.path().join(".smelt/plugins");
-        fs::create_dir_all(&plugins).unwrap();
-        std::os::unix::fs::symlink(&target, plugins.join("linked.lua")).unwrap();
-        let before = project_content_hash(tmp.path()).expect("linked plugin is content");
+        let modules = tmp.path().join(".smelt/lua");
+        fs::create_dir_all(&modules).unwrap();
+        std::os::unix::fs::symlink(&target, modules.join("linked.lua")).unwrap();
+        let before = project_content_hash(tmp.path()).expect("linked module is content");
 
         fs::write(&target, "return 2\n").unwrap();
         assert_ne!(project_content_hash(tmp.path()), Some(before));
@@ -270,11 +276,12 @@ mod tests {
         assert!(relevant_file(Path::new("init.lua")));
         assert!(relevant_file(Path::new("early.lua")));
         assert!(relevant_file(Path::new("early.lua")));
-        assert!(relevant_file(Path::new("plugins/foo.lua")));
+        assert!(relevant_file(Path::new("lua/foo.lua")));
+        assert!(relevant_file(Path::new("lua/review/init.lua")));
         assert!(relevant_file(Path::new("commands/bar.md")));
         assert!(relevant_file(Path::new("runtime/widgets/x.lua")));
         assert!(!relevant_file(Path::new("nested/init.lua")));
-        assert!(!relevant_file(Path::new("plugins/nested/foo.lua")));
-        assert!(!relevant_file(Path::new("plugins/foo.txt")));
+        assert!(!relevant_file(Path::new("plugins/foo.lua")));
+        assert!(!relevant_file(Path::new("lua/foo.txt")));
     }
 }

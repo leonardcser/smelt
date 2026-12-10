@@ -1212,7 +1212,7 @@ fn render_skill_plugins(root: &Path) -> String {
 
     let mut s = String::new();
     s.push_str(
-        "Bundled with smelt. Drop a file under `~/.config/smelt/plugins/` to add your own.\n\n",
+        "Bundled with smelt. To add your own, write a module under `~/.config/smelt/lua/` and require it from `init.lua`.\n\n",
     );
 
     s.push_str("### Autoloaded\n\n");

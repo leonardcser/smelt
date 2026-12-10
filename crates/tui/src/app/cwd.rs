@@ -742,7 +742,7 @@ mod tests {
             std::env::set_current_dir(&original).unwrap();
             let mut app = TestApp::builder()
                 .with_cwd(&original)
-                .with_init_lua(&init)
+                .with_config_dir(&root_path)
                 .build_with_test_environment_guard(&environment);
             let generation = app.lua_probe().id;
             let session_cwd = app.session_snapshot().cwd;

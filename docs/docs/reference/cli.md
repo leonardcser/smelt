@@ -9,7 +9,7 @@ description: "The smelt command line: flags for the initial message, connection,
 smelt [OPTIONS] [MESSAGE]
 smelt auth
 smelt config default
-smelt config check [--config <PATH>]
+smelt config check
 smelt export history [--output <PATH>] <SESSION>
 smelt export requests [--output <PATH>] <SESSION>
 smelt inspect [--session <ID_OR_PREFIX>] [--port <PORT>] [--open | --no-open]
@@ -49,7 +49,7 @@ use a neutral filename.
 | -------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `smelt auth`                     | Provider picker for login/logout flows and API-key provider snippets                                |
 | `smelt config default`           | Print a default `init.lua` template with built-in setting values and commented examples             |
-| `smelt config check`             | Load your `init.lua` without starting a session; exit 1 with the error if it fails                  |
+| `smelt config check`             | Load your config without starting a session; exit 1 with the error if it fails                      |
 | `smelt diff [VIEW]`              | Review, stage, commit and push Git changes without an agent session                                 |
 | `smelt export history`           | Export semantic history rows for a saved session as JSONL                                           |
 | `smelt export requests`          | Export request audit entries for a saved session as JSONL                                           |
@@ -224,7 +224,6 @@ also verify the release's `SHA256SUMS`. Restart smelt to use the new version.
 
 | Flag                  | Description                                                                                                                                              |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--config <PATH>`     | Path to a custom `init.lua`                                                                                                                              |
 | `-m, --model <MODEL>` | Model to use. With configured providers, prefer `provider_name/model_name`; with `--api-base`, use the provider-native model name                        |
 | `--api-base <URL>`    | API base URL (overrides config)                                                                                                                          |
 | `--api-key-env <VAR>` | Env var holding the API key                                                                                                                              |
@@ -260,6 +259,18 @@ in Lua default to `openai-compatible` unless they set `type`):
 Models that don't support reasoning ignore the effort setting. If a model
 advertises its supported levels, an unsupported level is rejected. See
 [Providers and models](../customize/providers.md#mode-and-reasoning).
+
+## Config
+
+| Flag              | Description                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--config <PATH>` | Load the user config from `PATH`: a directory laid out like `~/.config/smelt`, or a single Lua file           |
+| `--clean`         | Load no user config and no project `.smelt/` config; conflicts with `--config`                               |
+| `--lua <CODE>`    | Run `CODE` after all config loads (repeatable, in order)                                                    |
+
+These flags work before or after a subcommand, so `smelt config check` and
+`smelt upgrade` read the same config the session would. A restart keeps them.
+See [Other configs](../customize/index.md#other-configs).
 
 ## Sampling
 

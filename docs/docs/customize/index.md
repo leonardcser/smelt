@@ -56,9 +56,41 @@ smelt.settings.vim = true
 smelt.settings.defaults = { mode = "plan" }
 ```
 
-If no config exists on first launch, the setup wizard writes a starter one. Use
-`--config <path>` to load a different file. To write a plugin, see
-[Extend](../extend/index.md).
+If no config exists on first launch, the setup wizard writes a starter one. To
+write a plugin, see [Extend](../extend/index.md).
+
+`init.lua` is the only file that runs on its own. Put larger pieces of config in
+`lua/` and load them with `require`:
+
+```
+~/.config/smelt/
+  early.lua      optional: runs before the command line is parsed
+  init.lua       your config
+  lua/           modules: require("statusline") loads lua/statusline.lua
+  commands/      markdown slash commands
+  skills/        skills
+  AGENTS.md      instructions for every session
+```
+
+### Other configs
+
+Three flags change which config a session loads:
+
+| Flag              | What loads |
+| ----------------- | ---------- |
+| `--config <dir>`  | That directory in place of `~/.config/smelt`, with all of the files above. Use it for separate profiles. |
+| `--config <file>` | Only that Lua file. No `early.lua`, `lua/`, commands, skills or `AGENTS.md` from a config directory. |
+| `--clean`         | No user config and no project `.smelt/` config: only the built-ins. |
+
+`--lua <code>` runs a Lua snippet after all config, so it wins over every
+file. Repeat it to run several:
+
+```sh
+smelt --lua 'smelt.settings.vim = false'
+smelt --clean --lua 'require("smelt.plugins.goal")'
+```
+
+A restart keeps all of these flags.
 
 ## Project config
 
@@ -68,7 +100,7 @@ conventions with it.
 
 Because this is code that runs on your machine, smelt only loads `.smelt/` after
 you trust it. Review the files, then run `/trust` from the project. Editing
-`.smelt/early.lua`, `init.lua`, `plugins/*.lua`, `commands/*.md` or `runtime/**/*.lua`
+`.smelt/early.lua`, `init.lua`, `lua/**/*.lua`, `commands/*.md` or `runtime/**/*.lua`
 invalidates the trust until you run `/trust` again. A reload while the project
 is not trusted skips all of `.smelt/`: its commands and keymaps go away and its
 settings revert. Run `/trust` first, then reload. From Lua, use
@@ -114,10 +146,9 @@ smelt loads these files in order. Every file is optional.
 | 1     | `early.lua`                       | Declare CLI flags or disable bundled modules. See [Early config](#early-config). |
 | 2     | `.smelt/early.lua`                | Project-scoped early config. Requires trust. |
 | 3     | Bundled modules                   | Built-in modes, commands, tools and plugins. |
-| 4     | `init.lua`                        | Main config. |
-| 5     | `plugins/*.lua`                   | Your plugins, in filename order. |
-| 6     | `.smelt/plugins/*.lua`            | Project plugins. Requires trust. |
-| 7     | `.smelt/init.lua`                 | Project override, so it can change anything above. Requires trust. |
+| 4     | `init.lua`                        | Main config, and the modules it requires. |
+| 5     | `.smelt/init.lua`                 | Project config, so it can change anything above. Requires trust. It can require modules from `.smelt/lua/`. |
+| 6     | `--lua` snippets                  | Command-line overrides, in order. |
 
 ## Early config
 

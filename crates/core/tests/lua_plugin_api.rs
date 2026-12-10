@@ -1989,7 +1989,7 @@ fn runtime_constructor_defers_bootstrap_until_explicit_load() {
     );
     #[allow(clippy::arc_with_non_send_sync)]
     let shared = Arc::new(LuaShared::default());
-    let mut rt = LuaRuntime::with_shared_for_runtime(shared, &env, None, Some(runtime_dir), None);
+    let mut rt = LuaRuntime::with_shared_for_runtime(shared, &env, Some(runtime_dir), None);
 
     assert_eq!(
         rt.lua
@@ -2023,7 +2023,7 @@ async fn process_run_uses_runtime_cwd_without_core_host() {
     );
     #[allow(clippy::arc_with_non_send_sync)]
     let shared = Arc::new(LuaShared::default());
-    let mut rt = LuaRuntime::with_shared_for_runtime(shared, &env, None, None, None);
+    let mut rt = LuaRuntime::with_shared_for_runtime(shared, &env, None, None);
     rt.load_host_bootstrap();
     rt.lua
         .load(

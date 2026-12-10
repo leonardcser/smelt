@@ -248,7 +248,7 @@ for workspace writes in the sandbox, or `--mode yolo` for full autonomy. See
 
 ## Project trust
 
-`.smelt/` (`init.lua`, `plugins/`, `commands/`, `runtime/`) loads only after
+`.smelt/` (`early.lua`, `init.lua`, `lua/`, `commands/`, `runtime/`) loads only after
 you run `/trust` in the project root. It records a SHA-256 hash of `.smelt/`
 in `trust.json` in the [state directory](storage.md); editing a trusted file
 needs `/trust` again. See [`smelt.trust`](api/trust.md).

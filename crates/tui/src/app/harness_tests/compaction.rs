@@ -1469,7 +1469,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
     );
     let mut app = TestApp::builder()
         .with_cwd(cwd.path())
-        .with_lua_load_paths(&config, None)
+        .with_config_dir(&config)
         .with_engine(engine)
         .build();
     app.set_terminal_size(100, 30);
@@ -1651,7 +1651,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     );
     let mut app = TestApp::builder()
         .with_cwd(engine_cwd.path())
-        .with_lua_load_paths(&config_dir, None)
+        .with_config_dir(&config_dir)
         .with_engine(engine)
         .build();
     app.set_terminal_size(80, 24);
@@ -2147,7 +2147,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
             );
             let mut app = TestApp::builder()
                 .with_cwd(cwd.path())
-                .with_lua_load_paths(&config_dir, None)
+                .with_config_dir(&config_dir)
                 .with_engine(engine)
                 .with_wall_time(std::time::UNIX_EPOCH + Duration::from_millis(SENT_AT_MS))
                 .build();

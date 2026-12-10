@@ -16,8 +16,8 @@ path.basename = nil
 ---@type fun(p: string): string?, string?
 path.canonical = nil
 
---- Return the absolute path to smelt's runtime config directory.
----@type fun(): string
+--- Return the absolute path to the user config directory this session loads: `--config <dir>`, or the default. Returns `nil` when the session loads a single config file or runs with `--clean`.
+---@type fun(): string?
 path.config_dir = nil
 
 --- Return a user-friendly rendering of `p` for UI display (e.g. with the home dir abbreviated to `~`).
@@ -36,8 +36,8 @@ path.extension = nil
 ---@type fun(p: string, opts: table?): string?, string?
 path.icon = nil
 
---- Return the absolute path to the user `init.lua` this session loads: the `--config` path, or `init.lua` in `config_dir()`. The file may not exist.
----@type fun(): string
+--- Return the absolute path to the user `init.lua` this session loads: the `--config` file, or `init.lua` in `config_dir()`. The file may not exist. Returns `nil` with `--clean`.
+---@type fun(): string?
 path.init_lua = nil
 
 --- Return `true` if `p` is an absolute path on the current platform.

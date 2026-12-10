@@ -33,8 +33,8 @@ export type Scene = {
   fromSubmit?: boolean;
   /** Open on the first screen matching this, skipping everything before it. */
   from?: RegExp;
-  /** Extra files for the config dir, keyed by path under `~/.config/smelt/`. */
-  files?: Record<string, string>;
+  /** Plugins to load, keyed by module name: each is written to `lua/<name>.lua` and required from `init.lua`. */
+  plugins?: Record<string, string>;
   /** Extra project files, keyed by path in the project, copied from `fixtures/` by name. */
   projectFiles?: Record<string, string>;
   steps: Step[];
@@ -73,7 +73,7 @@ const themes = (scheme: "dark" | "light", list: string[]): Scene => ({
   realtime: true,
   cols: 80,
   rows: 24,
-  files: { "plugins/theme_cycle.lua": themeCycle(list) },
+  plugins: { theme_cycle: themeCycle(list) },
   steps: [
     { pause: 1200 },
     { type: "how should apply_discount handle the rounding?" },
@@ -91,8 +91,8 @@ export const scenes: Record<string, Scene> = {
     realtime: true,
     cols: 130,
     rows: 28,
-    files: {
-      "plugins/editor.lua": `smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")\n`,
+    plugins: {
+      editor: `smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")\n`,
     },
     steps: [
       { type: "/files" },
@@ -118,8 +118,8 @@ export const scenes: Record<string, Scene> = {
     realtime: true,
     cols: 130,
     rows: 28,
-    files: {
-      "plugins/editor.lua": `smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")\n`,
+    plugins: {
+      editor: `smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")\n`,
     },
     steps: [
       { type: "/search" },
@@ -272,7 +272,7 @@ export const scenes: Record<string, Scene> = {
   plugin: {
     mock: true,
     fromSubmit: true,
-    files: { "plugins/hello.lua": helloPlugin },
+    plugins: { hello: helloPlugin },
     steps: [
       { pause: 1200 },
       { type: "explain how apply_discount works" },

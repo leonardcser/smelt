@@ -30,10 +30,10 @@ Resolve `p` to its canonical absolute form (following symlinks). Returns `(path,
 ## `smelt.path.config_dir`
 
 ```lua
-fun(): string
+fun(): string?
 ```
 
-Return the absolute path to smelt's runtime config directory.
+Return the absolute path to the user config directory this session loads: `--config <dir>`, or the default. Returns `nil` when the session loads a single config file or runs with `--clean`.
 
 ## `smelt.path.display`
 
@@ -70,10 +70,10 @@ Return `(glyph, color)` for `p`, using the bundled nvim-web-devicons mapping and
 ## `smelt.path.init_lua`
 
 ```lua
-fun(): string
+fun(): string?
 ```
 
-Return the absolute path to the user `init.lua` this session loads: the `--config` path, or `init.lua` in `config_dir()`. The file may not exist.
+Return the absolute path to the user `init.lua` this session loads: the `--config` file, or `init.lua` in `config_dir()`. The file may not exist. Returns `nil` with `--clean`.
 
 ## `smelt.path.is_absolute`
 

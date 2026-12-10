@@ -8,6 +8,10 @@ pub struct Launch {
     pub initial_message: Result<Option<String>, String>,
     /// The frontend that will host the Lua runtime, fixed before any config loads.
     pub frontend: smelt_core::FrontendKind,
+    /// The user config `--config` or `--clean` selects.
+    pub config: smelt_paths::UserConfig,
+    /// The `--lua` snippets, in order.
+    pub lua: Vec<String>,
 }
 
 pub fn prepare_launch<I, S>(args: I, mut cwd: std::path::PathBuf) -> Launch
@@ -16,6 +20,8 @@ where
     S: Into<std::ffi::OsString>,
 {
     let bootstrap = scan_bootstrap_args(args);
+    // A relative `--config` names a path from where smelt was started.
+    let config = user_config(bootstrap.config.as_deref(), bootstrap.clean);
     if let Some(ref dir) = bootstrap.cwd {
         enter_startup_cwd(&mut cwd, dir);
     }
@@ -41,6 +47,27 @@ where
         } else {
             smelt_core::FrontendKind::Tui
         },
+        config,
+        lua: bootstrap.lua,
+    }
+}
+
+fn user_config(path: Option<&std::path::Path>, clean: bool) -> smelt_paths::UserConfig {
+    match (path, clean) {
+        (Some(_), true) => {
+            eprintln!("error: --config and --clean cannot be used together");
+            std::process::exit(2);
+        }
+        (Some(path), false) if !path.exists() => {
+            eprintln!(
+                "error: --config {}: no such file or directory",
+                path.display()
+            );
+            std::process::exit(1);
+        }
+        (Some(path), false) => smelt_paths::UserConfig::from_path(path),
+        (None, true) => smelt_paths::UserConfig::Clean,
+        (None, false) => smelt_paths::UserConfig::default(),
     }
 }
 
@@ -79,9 +106,9 @@ fn enter_startup_worktree(cwd: &mut std::path::PathBuf, requested: &str, root: O
     }
 }
 
-/// Argv for the full CLI parse, without the `-C`/`--cwd` arguments that
+/// Argv for the full CLI parse, without the launch flags that
 /// [`prepare_launch`] already applied. Clap rejects top-level flags next to
-/// a subcommand, so dropping them lets `-C` come before or after one.
+/// a subcommand, so dropping them lets them come before or after one.
 pub fn clap_args<I, S>(args: I) -> Vec<std::ffi::OsString>
 where
     I: IntoIterator<Item = S>,
@@ -95,11 +122,11 @@ where
             out.extend(iter);
             break;
         }
-        match cwd_flag(&arg) {
+        match launch_flag(&arg) {
             None => out.push(arg),
-            Some(CwdFlag::Attached(_)) => {}
+            Some(LaunchArg::Bare(_) | LaunchArg::Attached(..)) => {}
             // Without a value, let clap report it missing.
-            Some(CwdFlag::Separate) => {
+            Some(LaunchArg::Separate(_)) => {
                 if iter.next().is_none() {
                     out.push(arg);
                 }
@@ -109,23 +136,54 @@ where
     out
 }
 
-/// How an argument spells `-C`/`--cwd`.
-enum CwdFlag {
-    /// The path is the next argument.
-    Separate,
-    /// `-C<path>`, `-C=<path>` or `--cwd=<path>`.
-    Attached(std::path::PathBuf),
+/// A flag that [`prepare_launch`] applies before any config loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchFlag {
+    /// `-C`/`--cwd <path>`
+    Cwd,
+    /// `--config <path>`
+    Config,
+    /// `--clean`
+    Clean,
+    /// `--lua <code>`
+    Lua,
 }
 
-fn cwd_flag(arg: &std::ffi::OsStr) -> Option<CwdFlag> {
-    if arg == "-C" || arg == "--cwd" {
-        return Some(CwdFlag::Separate);
+/// How an argument spells a [`LaunchFlag`].
+enum LaunchArg {
+    /// A flag without a value.
+    Bare(LaunchFlag),
+    /// The value is the next argument.
+    Separate(LaunchFlag),
+    /// `--flag=<value>`, or `-C<path>` and `-C=<path>`.
+    Attached(LaunchFlag, std::ffi::OsString),
+}
+
+fn launch_flag(arg: &std::ffi::OsStr) -> Option<LaunchArg> {
+    const VALUED: [(&str, LaunchFlag); 4] = [
+        ("-C", LaunchFlag::Cwd),
+        ("--cwd", LaunchFlag::Cwd),
+        ("--config", LaunchFlag::Config),
+        ("--lua", LaunchFlag::Lua),
+    ];
+    if arg == "--clean" {
+        return Some(LaunchArg::Bare(LaunchFlag::Clean));
     }
-    let value = strip_os_prefix(arg, "--cwd=").or_else(|| {
-        let value = strip_os_prefix(arg, "-C")?;
-        Some(strip_os_prefix(value, "=").unwrap_or(value))
-    })?;
-    Some(CwdFlag::Attached(value.into()))
+    for (name, flag) in VALUED {
+        if arg == name {
+            return Some(LaunchArg::Separate(flag));
+        }
+        let Some(rest) = strip_os_prefix(arg, name) else {
+            continue;
+        };
+        if let Some(value) = strip_os_prefix(rest, "=") {
+            return Some(LaunchArg::Attached(flag, value.into()));
+        }
+        if name == "-C" {
+            return Some(LaunchArg::Attached(flag, rest.into()));
+        }
+    }
+    None
 }
 
 fn strip_os_prefix<'a>(arg: &'a std::ffi::OsStr, prefix: &str) -> Option<&'a std::ffi::OsStr> {
@@ -141,6 +199,9 @@ struct BootstrapArgs {
     worktree_root: Option<String>,
     prompt_file: Option<std::path::PathBuf>,
     headless: bool,
+    config: Option<std::path::PathBuf>,
+    clean: bool,
+    lua: Vec<String>,
 }
 
 fn scan_bootstrap_args<I, S>(args: I) -> BootstrapArgs
@@ -153,6 +214,9 @@ where
     let mut worktree_root = None;
     let mut prompt_file = None;
     let mut headless = false;
+    let mut config = None;
+    let mut clean = false;
+    let mut lua = Vec::new();
     let mut after_separator = false;
     let mut iter = args.into_iter().map(Into::into).skip(1).peekable();
     while let Some(arg) = iter.next() {
@@ -185,14 +249,22 @@ where
             prompt_file = Some(value.into());
             continue;
         }
-        if let Some(flag) = cwd_flag(&arg) {
-            cwd = Some(match flag {
-                CwdFlag::Attached(path) => path,
-                CwdFlag::Separate => match iter.next() {
-                    Some(path) => path.into(),
+        if let Some(launch) = launch_flag(&arg) {
+            let (flag, value) = match launch {
+                LaunchArg::Bare(flag) => (flag, None),
+                LaunchArg::Attached(flag, value) => (flag, Some(value)),
+                LaunchArg::Separate(flag) => match iter.next() {
+                    Some(value) => (flag, Some(value)),
                     None => return BootstrapArgs::default(),
                 },
-            });
+            };
+            match (flag, value) {
+                (LaunchFlag::Clean, _) => clean = true,
+                (LaunchFlag::Cwd, Some(path)) => cwd = Some(path.into()),
+                (LaunchFlag::Config, Some(path)) => config = Some(path.into()),
+                (LaunchFlag::Lua, Some(code)) => lua.push(code.to_string_lossy().into_owned()),
+                (_, None) => {}
+            }
             continue;
         }
         if s == "--set" {
@@ -239,6 +311,9 @@ where
         worktree_root,
         prompt_file,
         headless,
+        config,
+        clean,
+        lua,
     }
 }
 
@@ -595,6 +670,35 @@ mod tests {
             assert_eq!(bootstrap(args).cwd, Some("repo".into()), "{args:?}");
         }
         assert_eq!(bootstrap(&["smelt", "--", "-C", "repo"]).cwd, None);
+    }
+
+    #[test]
+    fn config_flags_apply_before_clap_in_any_position() {
+        let args = bootstrap(&[
+            "smelt",
+            "--config",
+            "work",
+            "--lua",
+            "-- first",
+            "config",
+            "check",
+            "--lua=second()",
+        ]);
+        assert_eq!(args.config, Some("work".into()));
+        assert_eq!(args.lua, ["-- first", "second()"]);
+        assert!(!args.clean);
+        assert_eq!(
+            bootstrap(&["smelt", "--config=work"]).config,
+            Some("work".into())
+        );
+        assert!(bootstrap(&["smelt", "upgrade", "--clean"]).clean);
+        assert!(bootstrap(&["smelt", "--", "--clean"]).lua.is_empty());
+        assert!(!bootstrap(&["smelt", "--", "--clean"]).clean);
+
+        assert_eq!(
+            clap_args(["smelt", "--clean", "config", "--config", "x", "--lua=y", "check"]),
+            ["smelt", "config", "check"]
+        );
     }
 
     #[test]

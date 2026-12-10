@@ -19,7 +19,7 @@ use std::sync::RwLock;
 pub struct RuntimeEnv {
     pid: u32,
     home: PathBuf,
-    config_dir: PathBuf,
+    user_config: smelt_paths::UserConfig,
     state_dir: PathBuf,
     cache_dir: PathBuf,
     data_dir: PathBuf,
@@ -32,7 +32,6 @@ impl RuntimeEnv {
     /// Capture the real process environment. Call once at startup.
     pub fn snapshot() -> Self {
         let home = smelt_paths::home_dir();
-        let config_dir = smelt_paths::config_dir();
         let state_dir = smelt_paths::state_dir();
         let cache_dir = smelt_paths::cache_dir();
         let data_dir = smelt_paths::data_dir();
@@ -46,7 +45,7 @@ impl RuntimeEnv {
         Self {
             pid: std::process::id(),
             home,
-            config_dir,
+            user_config: smelt_paths::UserConfig::default(),
             state_dir,
             cache_dir,
             data_dir,
@@ -54,6 +53,12 @@ impl RuntimeEnv {
             cwd: RwLock::new(cwd),
             available_parallelism,
         }
+    }
+
+    /// Load `user_config` in place of the default config directory.
+    pub fn with_user_config(mut self, user_config: smelt_paths::UserConfig) -> Self {
+        self.user_config = user_config;
+        self
     }
 
     /// Construct a fully scripted env. Caller supplies every field so the
@@ -73,7 +78,7 @@ impl RuntimeEnv {
         Self {
             pid,
             home,
-            config_dir,
+            user_config: smelt_paths::UserConfig::Dir(config_dir),
             state_dir,
             cache_dir,
             data_dir,
@@ -91,8 +96,13 @@ impl RuntimeEnv {
         &self.home
     }
 
-    pub fn config_dir(&self) -> &PathBuf {
-        &self.config_dir
+    pub fn user_config(&self) -> &smelt_paths::UserConfig {
+        &self.user_config
+    }
+
+    /// The user config directory, when the session loads one.
+    pub fn config_dir(&self) -> Option<&std::path::Path> {
+        self.user_config.dir()
     }
 
     pub fn state_dir(&self) -> &PathBuf {
@@ -154,7 +164,10 @@ mod tests {
         );
         assert_eq!(env.pid(), 42);
         assert_eq!(env.home(), &PathBuf::from("/home/sim"));
-        assert_eq!(env.config_dir(), &PathBuf::from("/home/sim/.config"));
+        assert_eq!(
+            env.config_dir(),
+            Some(std::path::Path::new("/home/sim/.config"))
+        );
         assert_eq!(env.state_dir(), &PathBuf::from("/home/sim/.state"));
         assert_eq!(env.cache_dir(), &PathBuf::from("/home/sim/.cache"));
         assert_eq!(env.data_dir(), &PathBuf::from("/home/sim/.data"));

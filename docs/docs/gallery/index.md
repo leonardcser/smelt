@@ -9,8 +9,9 @@ description: "A gallery of smelt Lua plugins: themes, statuslines, layouts, tool
 # Plugin gallery
 
 Every plugin here is one Lua file, recorded running in smelt. Hover a card to
-play it, or open it to read the source. Save a file to
-`~/.config/smelt/plugins/` to try it. To write your own, see
+play it, or open it to read the source. To try one, save it to
+`~/.config/smelt/lua/<name>.lua` and add `require("<name>")` to `init.lua`. To
+write your own, see
 [Extend](../extend/index.md).
 
 <div id="gallery" markdown="0" data-items="../assets/gallery.json" data-base="../assets/replays/gallery/"></div>

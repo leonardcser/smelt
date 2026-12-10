@@ -2216,7 +2216,7 @@ fn optional_goal_and_notebook_plugins_follow_config_reload() {
     let config = tempfile::tempdir().unwrap();
     let init = config.path().join("init.lua");
     std::fs::write(&init, "").unwrap();
-    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let mut app = TestApp::builder().with_config_dir(config.path()).build();
     let assert_tools = |app: &mut TestApp, enabled: bool| {
         assert!(app.run_lua(&format!(r#"
             local tools = {{}}
@@ -9444,7 +9444,7 @@ fn lua_examples_load_as_init_lua_and_render_without_errors() {
         let tmp = tempfile::tempdir().unwrap();
         let init = tmp.path().join("init.lua");
         std::fs::write(&init, source).unwrap();
-        let mut app = TestApp::builder().with_init_lua(&init).build();
+        let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
         app.set_terminal_size(100, 20);
         app.fire_launch_ready();
         let frame = app.render_to_frame();
@@ -9783,7 +9783,7 @@ fn sandboxed_bash_cannot_see_protected_paths_or_credentials_until_full_access() 
         })"#,
     )
     .unwrap();
-    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let mut app = TestApp::builder().with_config_dir(config.path()).build();
     let available: bool = app
         .eval_lua("return smelt.sandbox.status().available")
         .unwrap();

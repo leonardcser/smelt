@@ -1,4 +1,4 @@
--- ~/.config/smelt/plugins/glitch.lua
+-- ~/.config/smelt/lua/glitch.lua (require("glitch") from init.lua)
 local fallback = smelt.prompt.top:builtin("indicator")
 
 -- A glitching status word: each word decodes in from noise, holds with the odd

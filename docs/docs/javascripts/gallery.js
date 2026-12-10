@@ -240,7 +240,7 @@
 
       var facts = [item.category];
       if (item.command) facts.push(item.command);
-      facts.push(item.bundled ? "bundled with smelt" : "copy to ~/.config/smelt/plugins/");
+      facts.push(item.bundled ? "bundled with smelt" : "copy to ~/.config/smelt/lua/ and require it");
       var tags = el("p", "gallery__tags", facts.join(" \u00b7 "));
 
       var body = el("div", "gallery__details");

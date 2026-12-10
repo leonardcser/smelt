@@ -175,13 +175,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.fn_(
         "config_dir",
-        "Return the absolute path to smelt's runtime config directory.",
+        "Return the absolute path to the user config directory this session loads: `--config <dir>`, or the default. Returns `nil` when the session loads a single config file or runs with `--clean`.",
         &[],
-        |_, ()| {
-            Ok(
-                crate::host::try_with_core(|core| to_string(core.env.config_dir().clone()))
-                    .unwrap_or_default(),
-            )
+        |_, ()| -> LuaResult<Option<String>> {
+            Ok(crate::host::try_with_core(|core| {
+                core.env
+                    .config_dir()
+                    .map(|dir| dir.to_string_lossy().into_owned())
+            })
+            .flatten())
         },
     )?;
 
@@ -189,9 +191,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "init_lua",
-            "Return the absolute path to the user `init.lua` this session loads: the `--config` path, or `init.lua` in `config_dir()`. The file may not exist.",
+            "Return the absolute path to the user `init.lua` this session loads: the `--config` file, or `init.lua` in `config_dir()`. The file may not exist. Returns `nil` with `--clean`.",
             &[],
-            move |_, ()| Ok(to_string(shared.init_lua_path())),
+            move |_, ()| -> LuaResult<Option<String>> { Ok(shared.init_lua_path().map(to_string)) },
         )?;
     }
 

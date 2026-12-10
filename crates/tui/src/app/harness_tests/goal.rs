@@ -1,10 +1,7 @@
 use super::*;
 
 fn goal_builder() -> TestAppBuilder {
-    TestApp::builder().with_init_lua(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../runtime/lua/smelt/plugins/goal.lua"
-    ))
+    TestApp::builder().with_init_source("require('smelt.plugins.goal')")
 }
 
 fn assert_only_history_updates(app: &TestApp) {

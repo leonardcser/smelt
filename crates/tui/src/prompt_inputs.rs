@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct PromptInputs {
     runtime_home: PathBuf,
-    config_dir: PathBuf,
+    config_dir: Option<PathBuf>,
     data_dir: PathBuf,
     cwd: PathBuf,
     /// Extra skill search roots from `cfg.skills.paths`. Constant for
@@ -47,7 +47,7 @@ impl PromptInputs {
     pub fn for_runtime(env: &engine::env::RuntimeEnv) -> Self {
         Self {
             runtime_home: env.home().clone(),
-            config_dir: env.config_dir().clone(),
+            config_dir: env.config_dir().map(Path::to_path_buf),
             data_dir: env.data_dir().clone(),
             cwd: env.cwd(),
             skill_extra_paths: Vec::new(),
@@ -87,7 +87,7 @@ impl PromptInputs {
         Arc::new(SkillLoader::load_for_runtime(
             &self.skill_extra_paths,
             &self.runtime_home,
-            &self.config_dir,
+            self.config_dir.as_deref(),
             &self.data_dir,
             cwd,
         ))
@@ -98,7 +98,7 @@ impl PromptInputs {
     /// surface it via the notifier.
     pub fn refresh(&mut self, cwd: &Path) -> RefreshOutcome {
         self.cwd = cwd.to_path_buf();
-        self.instructions = crate::instructions::load(&self.config_dir, &self.cwd);
+        self.instructions = crate::instructions::load(self.config_dir.as_deref(), &self.cwd);
 
         let loader = self.skill_loader_for_cwd(&self.cwd);
         self.skill_section = loader.prompt_section().map(String::from);

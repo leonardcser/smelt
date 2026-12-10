@@ -1367,7 +1367,7 @@ mod tests {
         )
         .unwrap();
         let mut app = crate::app::test_harness::TestApp::builder()
-            .with_init_lua(init)
+            .with_config_dir(dir.path())
             .build();
         app.run_lua_result(
             r#"

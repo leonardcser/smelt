@@ -12,6 +12,10 @@ local cli = {}
 ---@type fun(): any
 cli.command = nil
 
+--- Return the command-line arguments that select this session's config again: `--config <path>` or `--clean`, then each `--lua <code>`. Empty for the default config.
+---@type fun(): string[]
+cli.config_args = nil
+
 --- Return the parsed value of the Lua-declared CLI flag `name`. Returns the declared default if the binary has not parsed argv yet (e.g. headless tests).
 ---@type fun(name: string): any
 cli.get = nil

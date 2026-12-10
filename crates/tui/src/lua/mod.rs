@@ -675,7 +675,6 @@ impl LuaRuntime {
     pub fn new_for_runtime(
         env: &engine::env::RuntimeEnv,
         frontend: smelt_core::FrontendKind,
-        config_dir: Option<std::path::PathBuf>,
         runtime_override: Option<std::path::PathBuf>,
         project_cwd: Option<std::path::PathBuf>,
     ) -> Self {
@@ -685,7 +684,6 @@ impl LuaRuntime {
         let core = smelt_core::lua::LuaRuntime::with_shared_for_runtime(
             shared.core_arc(),
             env,
-            config_dir,
             runtime_override,
             project_cwd,
         );
@@ -753,7 +751,8 @@ impl LuaRuntime {
         let lua = runtime.core.lua.clone();
         smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
             runtime.core.load_full_bootstrap();
-            runtime.core.load_user_layers();
+            runtime.core.load_autoload();
+            runtime.core.load_config_layers(None);
         });
         match runtime.load_error() {
             Some(error) => Err(error.to_string()),
@@ -1016,18 +1015,8 @@ impl std::ops::DerefMut for LuaGeneration {
 
 impl LuaLoadManifest {
     fn discover(runtime: &LuaRuntime, target_cwd: Option<&std::path::Path>) -> Self {
-        let mut roots = runtime.load_manifest_roots(target_cwd);
-        if let Some(parent) = runtime
-            .configured_init_lua_path()
-            .and_then(std::path::Path::parent)
-        {
-            roots.push(parent.to_path_buf());
-        }
-        roots.sort();
-        roots.dedup();
-
         Self {
-            roots,
+            roots: runtime.load_manifest_roots(target_cwd),
             files: runtime.loaded_config_files(),
             target_cwd: target_cwd.map(std::path::Path::to_path_buf),
         }
@@ -1668,7 +1657,6 @@ mod tests {
         let mut runtime = LuaRuntime::new_for_runtime(
             &env,
             smelt_core::FrontendKind::Headless,
-            None,
             None,
             Some(cwd.clone()),
         );
@@ -3637,7 +3625,7 @@ mod tests {
                     smelt.signal.get = function(name) return _G.idle.signals[name] end
                     smelt.terminal.is_focused = function() return _G.idle.focused end
                     smelt.terminal.idle_ms = function() return _G.idle.idle_ms end
-                    smelt.path.init_lua = function() return "/home/u/.config/smelt/init.lua" end
+                    smelt.cli.config_args = function() return {{ "--config", "/home/u/work", "--lua", "x = 1" }} end
                     _G.restarts = 0
                     smelt.restart = function() _G.restarts = _G.restarts + 1 end
                     _G.check_armed = false
@@ -3718,7 +3706,7 @@ mod tests {
     const INSTALL: &str = "upgrade --background --json --channel stable";
     const UPGRADE_STATUS: &str = "upgrade status --json --channel stable";
 
-    const CONFIG_CHECK: &str = "config check --config /home/u/.config/smelt/init.lua";
+    const CONFIG_CHECK: &str = "config check --config /home/u/work --lua x = 1";
     const INSTALLED: &str = r#"_G.cli.status = status_report('{"operation_id":"w","stage":"installed","target":"v0.6.3","running":false}', 'v0.6.3')"#;
 
     #[test]
@@ -4412,13 +4400,7 @@ mod tests {
         .unwrap();
 
         let mut rt = LuaRuntime::new();
-        rt.set_init_lua_path(init.clone());
-        rt.load_user_config();
-        assert!(
-            rt.load_error().is_none(),
-            "first load: {:?}",
-            rt.load_error()
-        );
+        rt.load_init(&init).expect("load init.lua");
 
         let shared = rt.shared.clone();
         assert!(shared.commands.lock().unwrap().contains_key("plug_cmd"));

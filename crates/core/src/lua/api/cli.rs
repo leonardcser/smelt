@@ -335,6 +335,16 @@ subcommand after the binary has parsed argv.",
     {
         let s = shared.clone();
         m.fn_(
+            "config_args",
+            "Return the command-line arguments that select this session's config again: `--config <path>` or `--clean`, then each `--lua <code>`. Empty for the default config.",
+            &[],
+            move |_, ()| -> LuaResult<Vec<String>> { Ok(s.config_args()) },
+        )?;
+    }
+
+    {
+        let s = shared.clone();
+        m.fn_(
             "list",
             "Return the names of every Lua-declared CLI flag, in registration order.",
             &[],

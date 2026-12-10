@@ -1,4 +1,4 @@
--- ~/.config/smelt/plugins/lualine.lua
+-- ~/.config/smelt/lua/lualine.lua (require("lualine") from init.lua)
 local A, B, C = { 232, 100, 26 }, { 58, 47, 39 }, { 30, 26, 21 }
 local FG, DARK = { 232, 223, 214 }, { 23, 20, 15 }
 local DIFF = {

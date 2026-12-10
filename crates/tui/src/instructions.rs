@@ -34,12 +34,13 @@ impl MainWorktree {
 /// Global `AGENTS.md`, then `AGENTS.md` and `AGENTS.local.md` from the nearest
 /// folder at or above `cwd` that has either file. In a linked worktree,
 /// `AGENTS.local.md` may come from the same folder of the main worktree.
-fn paths(config_dir: &Path, cwd: &Path, main: Option<&MainWorktree>) -> Vec<PathBuf> {
+fn paths(config_dir: Option<&Path>, cwd: &Path, main: Option<&MainWorktree>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
-    let root = config_dir.join(FILENAME);
-    if root.exists() {
-        paths.push(root);
+    if let Some(root) = config_dir.map(|dir| dir.join(FILENAME)) {
+        if root.exists() {
+            paths.push(root);
+        }
     }
 
     let project = cwd.ancestors().find_map(|dir| {
@@ -62,7 +63,7 @@ fn paths(config_dir: &Path, cwd: &Path, main: Option<&MainWorktree>) -> Vec<Path
 
 /// Returns all instruction files rendered for the system prompt, or `None` if
 /// none has content.
-pub fn load(config_dir: &Path, cwd: &Path) -> Option<protocol::Instructions> {
+pub fn load(config_dir: Option<&Path>, cwd: &Path) -> Option<protocol::Instructions> {
     let files = paths(config_dir, cwd, MainWorktree::for_cwd(cwd).as_ref());
     let pairs: Vec<(PathBuf, String)> = files
         .into_iter()
@@ -120,7 +121,7 @@ mod tests {
         touch(&project.join(FILENAME));
 
         assert_eq!(
-            paths(&config, &cwd, None),
+            paths(Some(&config), &cwd, None),
             vec![
                 config.join(FILENAME),
                 project.join(FILENAME),
@@ -139,7 +140,7 @@ mod tests {
         touch(&inner.join(LOCAL_FILENAME));
 
         assert_eq!(
-            paths(&config, &inner, None),
+            paths(Some(&config), &inner, None),
             vec![inner.join(LOCAL_FILENAME)]
         );
     }
@@ -163,7 +164,11 @@ mod tests {
         touch(&main.main_root.join(LOCAL_FILENAME));
 
         assert_eq!(
-            paths(&config, &main.linked_root.join("crates/x"), Some(&main)),
+            paths(
+                Some(&config),
+                &main.linked_root.join("crates/x"),
+                Some(&main)
+            ),
             vec![
                 main.linked_root.join(FILENAME),
                 main.main_root.join(LOCAL_FILENAME),
@@ -179,7 +184,7 @@ mod tests {
         touch(&main.main_root.join(LOCAL_FILENAME));
 
         assert_eq!(
-            paths(&config, &main.linked_root, Some(&main)),
+            paths(Some(&config), &main.linked_root, Some(&main)),
             vec![
                 main.linked_root.join(FILENAME),
                 main.linked_root.join(LOCAL_FILENAME),
@@ -194,7 +199,11 @@ mod tests {
         touch(&main.main_root.join("crates/x").join(LOCAL_FILENAME));
 
         assert_eq!(
-            paths(&config, &main.linked_root.join("crates/x"), Some(&main)),
+            paths(
+                Some(&config),
+                &main.linked_root.join("crates/x"),
+                Some(&main)
+            ),
             vec![main.main_root.join("crates/x").join(LOCAL_FILENAME)]
         );
     }
@@ -207,7 +216,7 @@ mod tests {
         touch(&config.join(LOCAL_FILENAME));
 
         assert_eq!(
-            paths(&config, &config, None),
+            paths(Some(&config), &config, None),
             vec![config.join(FILENAME), config.join(LOCAL_FILENAME)]
         );
     }

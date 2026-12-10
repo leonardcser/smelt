@@ -18,18 +18,15 @@ pub struct Restart {
 }
 
 impl Restart {
-    /// `argv[0]` names the program; `exe` is what runs. `config` is the
-    /// `--config` path this process loaded.
+    /// `argv[0]` names the program; `exe` is what runs. `config_args`
+    /// select the config this process loaded.
     pub fn new(
         exe: PathBuf,
         mut argv: Vec<String>,
-        config: Option<PathBuf>,
+        config_args: Vec<String>,
         program_resume_token: Option<OsString>,
     ) -> Self {
-        if let Some(config) = config {
-            argv.push("--config".into());
-            argv.push(config.to_string_lossy().into_owned());
-        }
+        argv.extend(config_args);
         Self {
             exe,
             argv,
@@ -90,7 +87,7 @@ mod tests {
         let restart = Restart::new(
             PathBuf::from("/opt/smelt/bin/smelt"),
             vec!["smelt".into(), "--resume".into(), "abc".into()],
-            Some(PathBuf::from("/home/u/init.lua")),
+            vec!["--config".into(), "/home/u/init.lua".into()],
             Some("token-0123456789abcdefghij".into()),
         );
         let command = restart.command();

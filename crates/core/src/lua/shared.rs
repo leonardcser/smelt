@@ -313,9 +313,11 @@ pub struct LuaShared {
     staged_env: Mutex<BTreeMap<String, Option<String>>>,
     /// Runtime-owned home used by path expansion and display callbacks.
     runtime_home: Mutex<PathBuf>,
-    /// The user `init.lua` this runtime loads: `--config`, or the default.
-    /// Mirrors the runtime's load paths for API callbacks.
-    init_lua_path: Mutex<PathBuf>,
+    /// The user `init.lua` this runtime loads, if any. Mirrors the runtime's
+    /// load paths for API callbacks.
+    init_lua_path: Mutex<Option<PathBuf>>,
+    /// The command-line arguments that select this runtime's config.
+    config_args: Mutex<Vec<String>>,
     /// Runtime-owned project cwd used by candidate and committed generations.
     project_cwd: Mutex<PathBuf>,
     /// Current boot phase. Phase-sensitive APIs use this to gate their
@@ -506,7 +508,8 @@ impl LuaShared {
             staged_logs: Mutex::new(Vec::new()),
             staged_env: Mutex::new(BTreeMap::new()),
             runtime_home: Mutex::new(PathBuf::new()),
-            init_lua_path: Mutex::new(PathBuf::new()),
+            init_lua_path: Mutex::new(None),
+            config_args: Mutex::new(Vec::new()),
             project_cwd: Mutex::new(PathBuf::new()),
             phase: AtomicU8::new(Phase::Early as u8),
             generation_id: AtomicU64::new(0),
@@ -779,15 +782,29 @@ impl LuaShared {
             .unwrap_or_else(|error| error.into_inner()) = home.to_path_buf();
     }
 
-    pub fn set_init_lua_path(&self, path: PathBuf) {
+    pub fn set_init_lua_path(&self, path: Option<PathBuf>) {
         *self
             .init_lua_path
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = path;
     }
 
-    pub fn init_lua_path(&self) -> PathBuf {
+    pub fn init_lua_path(&self) -> Option<PathBuf> {
         self.init_lua_path
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn set_config_args(&self, args: Vec<String>) {
+        *self
+            .config_args
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = args;
+    }
+
+    pub fn config_args(&self) -> Vec<String> {
+        self.config_args
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()

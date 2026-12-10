@@ -19,6 +19,14 @@ fun(): any
 
 Return the Lua subcommand this process was launched for as `{ name, args, flags, rest }`, where `args` lists its free arguments, `flags` maps each of its flag names to the parsed value or default, and `rest` lists its arguments after `--`; or `nil` for an agent session.
 
+## `smelt.cli.config_args`
+
+```lua
+fun(): string[]
+```
+
+Return the command-line arguments that select this session's config again: `--config <path>` or `--clean`, then each `--lua <code>`. Empty for the default config.
+
 ## `smelt.cli.get`
 
 ```lua

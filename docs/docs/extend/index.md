@@ -56,11 +56,11 @@ Signatures and types are in the [API reference](../reference/api/index.md). The
 
 ## Anatomy of a plugin
 
-A plugin is a Lua module. Top-level statements run when it loads, so that is
-where you register behavior.
+A plugin is a Lua module in `~/.config/smelt/lua/`. Top-level statements run
+when it loads, so that is where you register behavior.
 
 ```lua
--- ~/.config/smelt/plugins/hello.lua
+-- ~/.config/smelt/lua/hello.lua
 local state = smelt.state.get("hello")
 
 state.greetings = state.greetings or 0
@@ -71,7 +71,13 @@ smelt.cmd.register("hello", function(arg)
 end, { desc = "greet someone" })
 ```
 
-Save it and `/hello` is available straight away:
+Load it from `init.lua`, and `/hello` is available as soon as you save:
+
+```lua
+-- ~/.config/smelt/init.lua
+require("hello")
+```
+
 
 <figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../assets/replays/plugin.json" aria-label="Running the /hello command from the plugin" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
@@ -79,13 +85,27 @@ Save it and `/hello` is available straight away:
 carries over when you edit the file. Command, keymap and event names are
 global, so pick distinctive ones.
 
-Files in `~/.config/smelt/plugins/` and `.smelt/plugins/` load automatically.
-Reusable modules under `~/.config/smelt/lua/` load with `require`:
+`init.lua` is the only file that runs on its own, so the order plugins load in
+is the order you require them. To turn one off, delete its line. Bundled
+plugins load the same way:
 
 ```lua
 require("smelt.plugins.which_key") -- bundled opt-in plugin
 require("hello")                   -- ~/.config/smelt/lua/hello.lua
 ```
+
+A plugin with several files is a folder with an `init.lua`. `require("review")`
+loads `lua/review/init.lua`, which can require its other files by name:
+
+```
+~/.config/smelt/lua/review/
+  init.lua    require("review.ui"), require("review.git")
+  ui.lua
+  git.lua
+```
+
+A trusted project's `.smelt/init.lua` requires modules from `.smelt/lua/` the
+same way.
 
 ## Editor setup
 

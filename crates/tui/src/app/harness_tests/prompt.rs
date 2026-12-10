@@ -1782,7 +1782,7 @@ fn prompt_docked_picker_does_not_get_tail_clobbered_on_first_render() {
     )
     .unwrap();
 
-    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     app.type_text("/pick");
     app.render();
 

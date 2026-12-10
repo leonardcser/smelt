@@ -1,4 +1,4 @@
--- ~/.config/smelt/plugins/crates.lua
+-- ~/.config/smelt/lua/crates.lua (require("crates") from init.lua)
 smelt.tools.register({
   name = "crate_info",
   description = "Latest version and downloads of a crate on crates.io.",

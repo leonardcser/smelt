@@ -487,7 +487,7 @@ fn color_default_command_clears_only_the_session_tint() {
         "#,
     )
     .unwrap();
-    let mut app = TestApp::builder().with_init_lua(&init).build();
+    let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     let run = |app: &mut TestApp, command: &str| {
         app.type_text(command);
         app.press(KeyCode::Enter);

@@ -13,7 +13,7 @@ On Linux and macOS they follow the XDG base directories:
 
 | Directory                             | Contents |
 | ------------------------------------- | -------- |
-| `$XDG_CONFIG_HOME/smelt/`             | `early.lua`, `init.lua`, `plugins/`, `lua/`, `commands/`, `skills/`, `AGENTS.md` |
+| `$XDG_CONFIG_HOME/smelt/`             | `early.lua`, `init.lua`, `lua/`, `commands/`, `skills/`, `AGENTS.md` |
 | `$XDG_STATE_HOME/smelt/smelt.db`      | Saved sessions, prompt history and token usage |
 | `$XDG_STATE_HOME/smelt/artifacts/`    | Files owned by a saved session, such as plans |
 | `$XDG_STATE_HOME/smelt/auth/`         | OAuth credentials for Codex, Copilot and Kimi Code |

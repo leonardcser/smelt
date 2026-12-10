@@ -244,22 +244,30 @@ pub fn args_summary(args: &HashMap<String, serde_json::Value>) -> protocol::Styl
 #[derive(Clone)]
 struct LuaLoadPaths {
     home: PathBuf,
-    config_dir: PathBuf,
+    user_config: smelt_paths::UserConfig,
+    /// The `--lua` snippets, run after every other config.
+    cli_lua: Arc<[String]>,
     state_root: PathBuf,
     cache_root: PathBuf,
     runtime_override: Option<PathBuf>,
     development_runtime: Option<PathBuf>,
     project_cwd: Option<PathBuf>,
     data_runtime: PathBuf,
-    /// The `--config` path, absolute, in place of `config_dir/init.lua`.
-    init_lua_override: Option<PathBuf>,
 }
 
 impl LuaLoadPaths {
-    fn init_lua(&self) -> PathBuf {
-        self.init_lua_override
-            .clone()
-            .unwrap_or_else(|| self.config_dir.join("init.lua"))
+    fn init_lua(&self) -> Option<PathBuf> {
+        self.user_config.init_lua()
+    }
+
+    /// The command-line arguments that select this config again.
+    fn config_args(&self) -> Vec<String> {
+        let mut args = self.user_config.args();
+        for snippet in self.cli_lua.iter() {
+            args.push("--lua".into());
+            args.push(snippet.clone());
+        }
+        args
     }
 
     fn development_runtime() -> Option<PathBuf> {
@@ -277,33 +285,32 @@ impl LuaLoadPaths {
     fn from_process() -> Self {
         Self {
             home: smelt_paths::home_dir(),
-            config_dir: crate::config::config_dir(),
+            user_config: smelt_paths::UserConfig::default(),
+            cli_lua: Arc::new([]),
             state_root: crate::config::state_dir(),
             cache_root: smelt_paths::cache_dir(),
             runtime_override: std::env::var_os("SMELT_RUNTIME_DIR").map(PathBuf::from),
             development_runtime: Self::development_runtime(),
             project_cwd: std::env::current_dir().ok(),
             data_runtime: smelt_paths::data_dir().join("runtime"),
-            init_lua_override: None,
         }
     }
 
     fn from_runtime(
         env: &engine::env::RuntimeEnv,
-        config_dir: Option<PathBuf>,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
         Self {
             home: env.home().clone(),
-            config_dir: config_dir.unwrap_or_else(|| env.config_dir().clone()),
+            user_config: env.user_config().clone(),
+            cli_lua: Arc::new([]),
             state_root: env.state_dir().clone(),
             cache_root: env.cache_dir().clone(),
             runtime_override,
             development_runtime: Self::development_runtime(),
             project_cwd: project_cwd.or_else(|| Some(env.cwd())),
             data_runtime: env.data_dir().join("runtime"),
-            init_lua_override: None,
         }
     }
 
@@ -326,17 +333,23 @@ impl LuaLoadPaths {
             roots.push(path.clone());
         }
         if let Some(cwd) = &self.project_cwd {
-            let trust = crate::trust::TrustStore::new(self.state_root.clone());
-            if matches!(
-                trust.project_trust_state(cwd),
-                crate::trust::TrustState::Trusted { .. }
-            ) {
+            if let crate::trust::TrustState::Trusted { .. } = self.project_trust_state(cwd) {
                 roots.push(cwd.join(".smelt").join("runtime"));
+                roots.push(cwd.join(".smelt").join("lua"));
             }
         }
-        roots.push(self.config_dir.join("lua"));
+        roots.extend(self.user_config.lua_dir());
         roots.push(self.data_runtime.clone());
         roots
+    }
+
+    /// The trust of the project config at `cwd`: no content when `--clean`
+    /// skips project config.
+    fn project_trust_state(&self, cwd: &std::path::Path) -> crate::trust::TrustState {
+        if !self.user_config.loads_project() {
+            return crate::trust::TrustState::NoContent;
+        }
+        crate::trust::TrustStore::new(self.state_root.clone()).project_trust_state(cwd)
     }
 
     /// The overlay roots that exist, resolved once per runtime so a `require`
@@ -426,7 +439,6 @@ impl LuaRuntime {
     pub fn new_for_runtime(
         env: &engine::env::RuntimeEnv,
         frontend: crate::FrontendKind,
-        config_dir: Option<PathBuf>,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
@@ -434,7 +446,7 @@ impl LuaRuntime {
         let shared = Arc::new(LuaShared::new(&crate::lua::LuaSession::for_frontend(
             frontend,
         )));
-        Self::with_shared_for_runtime(shared, env, config_dir, runtime_override, project_cwd)
+        Self::with_shared_for_runtime(shared, env, runtime_override, project_cwd)
     }
 
     /// Build a runtime from a captured process environment without evaluating
@@ -443,13 +455,12 @@ impl LuaRuntime {
     pub fn with_shared_for_runtime(
         shared: Arc<LuaShared>,
         env: &engine::env::RuntimeEnv,
-        config_dir: Option<PathBuf>,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
         Self::with_shared_and_paths(
             shared,
-            LuaLoadPaths::from_runtime(env, config_dir, runtime_override, project_cwd),
+            LuaLoadPaths::from_runtime(env, runtime_override, project_cwd),
         )
     }
 
@@ -462,6 +473,7 @@ impl LuaRuntime {
     fn with_shared_and_paths(shared: Arc<LuaShared>, load_paths: LuaLoadPaths) -> Self {
         shared.set_runtime_home(&load_paths.home);
         shared.set_init_lua_path(load_paths.init_lua());
+        shared.set_config_args(load_paths.config_args());
         shared.set_project_cwd(load_paths.project_cwd.as_deref());
         let lua = Lua::new();
         lua.set_app_data(shared.lua_handle_ledger());
@@ -573,10 +585,17 @@ impl LuaRuntime {
         self.load_failure_location = Some(LuaLoadFailureLocation { phase, path });
     }
 
-    pub fn set_init_lua_path(&mut self, path: PathBuf) {
-        let path = std::path::absolute(&path).unwrap_or(path);
-        Arc::make_mut(&mut self.load_paths).init_lua_override = Some(path);
-        self.shared.set_init_lua_path(self.load_paths.init_lua());
+    /// Run each `--lua` snippet after every other config, in this and every
+    /// later generation.
+    pub fn set_cli_lua(&mut self, snippets: Vec<String>) {
+        Arc::make_mut(&mut self.load_paths).cli_lua = snippets.into();
+        self.shared.set_config_args(self.load_paths.config_args());
+    }
+
+    /// The command-line arguments that select this runtime's config again:
+    /// `--config` or `--clean`, and each `--lua`.
+    pub fn config_args(&self) -> Vec<String> {
+        self.load_paths.config_args()
     }
 
     pub fn enable_ui_bootstrap(&mut self) {
@@ -604,11 +623,6 @@ impl LuaRuntime {
         std::mem::take(&mut self.load_warnings)
     }
 
-    /// The `--config` path, absolute, when one replaced the default.
-    pub fn configured_init_lua_path(&self) -> Option<&std::path::Path> {
-        self.load_paths.init_lua_override.as_deref()
-    }
-
     pub fn state_root(&self) -> &std::path::Path {
         &self.load_paths.state_root
     }
@@ -617,8 +631,10 @@ impl LuaRuntime {
         &self.load_paths.cache_root
     }
 
+    /// The trust of the project config at `cwd`: no content when `--clean`
+    /// skips project config.
     pub fn project_trust_state(&self, cwd: &std::path::Path) -> crate::trust::TrustState {
-        crate::trust::TrustStore::new(self.load_paths.state_root.clone()).project_trust_state(cwd)
+        self.load_paths.project_trust_state(cwd)
     }
 
     pub fn mark_project_trusted(&self, cwd: &std::path::Path) -> Result<String, String> {
@@ -645,8 +661,15 @@ impl LuaRuntime {
 
     pub fn load_manifest_roots(&self, target_cwd: Option<&std::path::Path>) -> Vec<PathBuf> {
         let mut roots = self.load_paths.module_overlay_roots();
-        roots.push(self.load_paths.config_dir.clone());
-        if let Some(cwd) = target_cwd {
+        roots.extend(self.load_paths.user_config.dir().map(PathBuf::from));
+        roots.extend(
+            self.load_paths
+                .init_lua()
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .map(PathBuf::from),
+        );
+        if let Some(cwd) = target_cwd.filter(|_| self.load_paths.user_config.loads_project()) {
             roots.push(cwd.join(".smelt"));
         }
         roots.sort();
@@ -670,27 +693,67 @@ impl LuaRuntime {
         }
     }
 
-    /// Bundled plugins, then the user's init.lua and global plugins:
-    /// everything except project config, in load order.
-    pub fn load_user_layers(&mut self) {
-        {
-            let _perf = smelt_perf::perf::begin("lua:autoload");
-            self.load_autoload();
-        }
+    /// The config layers after the bundled runtime, in load order: the
+    /// user's `init.lua`, a trusted project's config at `project_cwd`, then
+    /// each `--lua` snippet.
+    pub fn load_config_layers(&mut self, project_cwd: Option<&std::path::Path>) {
         let _perf = smelt_perf::perf::begin("lua:user_config");
         self.load_user_config();
-        self.load_global_plugins();
+        if let Some(cwd) = project_cwd {
+            self.load_project_config(cwd);
+        }
+        self.load_cli_lua();
     }
 
-    pub fn load_user_config(&mut self) {
+    fn load_user_config(&mut self) {
         if self.load_error.is_some() {
             return;
         }
-        let path = self.load_paths.init_lua();
+        if let Some(dir) = self.load_paths.user_config.dir() {
+            self.warn_about_plugin_dir(&dir.join("plugins"));
+        }
+        let Some(path) = self.load_paths.init_lua() else {
+            return;
+        };
         if path.exists() {
             if let Err(error) = self.load_init(&path) {
                 let message = super::load_error::describe(&error, &path);
                 self.set_load_error("user", Some(path), message);
+            }
+        }
+    }
+
+    // COMPAT(plugins-dir): files in `plugins/` loaded on their own before
+    // `init.lua` became the only entry point.
+    fn warn_about_plugin_dir(&mut self, dir: &std::path::Path) {
+        if lua_files_in(dir).is_empty() {
+            return;
+        }
+        self.load_warnings.push(format!(
+            "{}/ is ignored: move plugins to lua/ and require them from init.lua",
+            smelt_paths::collapse_tilde(dir).display()
+        ));
+    }
+
+    fn load_cli_lua(&mut self) {
+        let snippets = Arc::clone(&self.load_paths.cli_lua);
+        for (index, snippet) in snippets.iter().enumerate() {
+            if self.load_error.is_some() {
+                return;
+            }
+            // Errors read `--lua:<line>: ...`, numbered when there are several.
+            let name = match snippets.len() {
+                1 => "--lua".to_string(),
+                _ => format!("--lua #{}", index + 1),
+            };
+            if let Err(error) = self
+                .lua
+                .load(snippet.as_str())
+                .set_name(format!("={name}"))
+                .exec()
+            {
+                let message = super::load_error::describe(&error, std::path::Path::new(&name));
+                self.set_load_error("cli", None, message);
             }
         }
     }
@@ -745,10 +808,14 @@ impl LuaRuntime {
         if self.load_error.is_some() {
             return;
         }
-        let path = self.load_paths.config_dir.join("early.lua");
-        if !path.exists() {
+        let Some(path) = self
+            .load_paths
+            .user_config
+            .early_lua()
+            .filter(|path| path.exists())
+        else {
             return;
-        }
+        };
         if let Err(e) = self.run_early_phase(&path) {
             let message = super::load_error::describe(&e, &path);
             self.set_load_error("early", Some(path), message);
@@ -976,10 +1043,11 @@ impl LuaRuntime {
         }
         match load.source {
             LoadSource::Config => {
-                self.load_user_layers();
-                if let Some(cwd) = load.cwd {
-                    let _ = self.load_project_config(cwd);
+                {
+                    let _perf = smelt_perf::perf::begin("lua:autoload");
+                    self.load_autoload();
                 }
+                self.load_config_layers(load.cwd);
             }
             LoadSource::Bundled => self.load_autoload_from(AUTOLOAD_DIRS, false),
         }
@@ -1135,22 +1203,9 @@ impl LuaRuntime {
             .exec()
     }
 
-    pub fn load_global_plugins(&mut self) {
-        if self.load_error.is_some() {
-            return;
-        }
-        let dir = self.load_paths.config_dir.join("plugins");
-        for path in lua_files_in(&dir) {
-            if let Err(e) = self.load_plugin_file(&path) {
-                let message = super::load_error::describe(&e, &path);
-                self.set_load_error("plugin", Some(path), message);
-                return;
-            }
-        }
-    }
-
-    /// Load `.smelt/init.lua` and `.smelt/plugins/*.lua`, gated by trust. Returns the trust state.
-    pub fn load_project_config(&mut self, cwd: &std::path::Path) -> crate::trust::TrustState {
+    /// Load `.smelt/commands/` and `.smelt/init.lua`, gated by trust. Returns
+    /// the trust state.
+    fn load_project_config(&mut self, cwd: &std::path::Path) -> crate::trust::TrustState {
         let state = self.project_trust_state(cwd);
         if !matches!(state, crate::trust::TrustState::Trusted { .. }) {
             return state;
@@ -1163,13 +1218,7 @@ impl LuaRuntime {
         if self.load_error.is_some() {
             return state;
         }
-        for path in lua_files_in(&smelt_dir.join("plugins")) {
-            if let Err(e) = self.load_plugin_file(&path) {
-                let message = super::load_error::describe(&e, &path);
-                self.set_load_error("plugin", Some(path), message);
-                return state;
-            }
-        }
+        self.warn_about_plugin_dir(&smelt_dir.join("plugins"));
         let init = smelt_dir.join("init.lua");
         if init.exists() {
             if let Err(e) = self.load_init(&init) {
@@ -1178,15 +1227,6 @@ impl LuaRuntime {
             }
         }
         state
-    }
-
-    fn load_plugin_file(&mut self, path: &std::path::Path) -> LuaResult<()> {
-        self.record_loaded_file(path.to_path_buf());
-        let src = read_config_file(path)?;
-        self.lua
-            .load(&src)
-            .set_name(super::load_error::chunk_name(path))
-            .exec()
     }
 
     pub fn to_config(&self) -> crate::config::Config {
@@ -4120,28 +4160,30 @@ fn register_module_searcher_with_roots(
     loaded_files: Option<Arc<Mutex<Vec<PathBuf>>>>,
 ) -> LuaResult<()> {
     let searcher = lua.create_function(move |lua, module: String| {
-        let rel = module_to_relpath(&module);
+        let rels = module_relpaths(&module);
         for root in &roots {
-            let path = root.join(&rel);
-            if let Ok(source) = std::fs::read_to_string(&path) {
-                if let Some(files) = &loaded_files {
-                    files
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .push(path.clone());
+            for rel in &rels {
+                let path = root.join(rel);
+                if let Ok(source) = std::fs::read_to_string(&path) {
+                    if let Some(files) = &loaded_files {
+                        files
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .push(path.clone());
+                    }
+                    let bundled = trusted_root
+                        .as_ref()
+                        .is_some_and(|root| path.starts_with(root));
+                    let chunk = if bundled {
+                        lua.load(source)
+                            .set_name(path.display().to_string())
+                            .set_environment(crate::lua::module::bundled_chunk_environment(lua)?)
+                    } else {
+                        lua.load(source)
+                            .set_name(super::load_error::chunk_name(&path))
+                    };
+                    return Ok(mlua::Value::Function(chunk.into_function()?));
                 }
-                let bundled = trusted_root
-                    .as_ref()
-                    .is_some_and(|root| path.starts_with(root));
-                let chunk = if bundled {
-                    lua.load(source)
-                        .set_name(path.display().to_string())
-                        .set_environment(crate::lua::module::bundled_chunk_environment(lua)?)
-                } else {
-                    lua.load(source)
-                        .set_name(super::load_error::chunk_name(&path))
-                };
-                return Ok(mlua::Value::Function(chunk.into_function()?));
             }
         }
         let embedded = module
@@ -4190,10 +4232,13 @@ fn read_config_file(path: &std::path::Path) -> LuaResult<String> {
     std::fs::read_to_string(path).map_err(|e| LuaError::RuntimeError(format!("cannot read: {e}")))
 }
 
-fn module_to_relpath(module: &str) -> PathBuf {
-    let mut path = PathBuf::from(module.replace('.', "/"));
-    path.set_extension("lua");
-    path
+/// Where module `a.b` may live under a root, in search order: `a/b.lua`,
+/// then `a/b/init.lua`.
+fn module_relpaths(module: &str) -> [PathBuf; 2] {
+    let base = PathBuf::from(module.replace('.', "/"));
+    let mut file = base.clone();
+    file.set_extension("lua");
+    [file, base.join("init.lua")]
 }
 
 fn lua_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
@@ -4251,7 +4296,7 @@ mod tests {
     #[test]
     fn frontend_is_fixed_at_launch_and_survives_reload() {
         let env = engine::env::RuntimeEnv::snapshot();
-        let rt = LuaRuntime::new_for_runtime(&env, crate::FrontendKind::Headless, None, None, None);
+        let rt = LuaRuntime::new_for_runtime(&env, crate::FrontendKind::Headless, None, None);
 
         let interactive: bool = rt
             .lua
@@ -4399,12 +4444,21 @@ mod tests {
     }
 
     #[test]
-    fn module_relpath_translates_dots_to_slashes() {
+    fn module_relpaths_try_the_file_then_the_folder_init() {
         assert_eq!(
-            module_to_relpath("smelt.dialogs.confirm"),
-            PathBuf::from("smelt/dialogs/confirm.lua")
+            module_relpaths("smelt.dialogs.confirm"),
+            [
+                PathBuf::from("smelt/dialogs/confirm.lua"),
+                PathBuf::from("smelt/dialogs/confirm/init.lua")
+            ]
         );
-        assert_eq!(module_to_relpath("smelt"), PathBuf::from("smelt.lua"));
+        assert_eq!(
+            module_relpaths("review"),
+            [
+                PathBuf::from("review.lua"),
+                PathBuf::from("review/init.lua")
+            ]
+        );
     }
 
     #[test]
@@ -5205,7 +5259,7 @@ mod tests {
     }
 
     #[test]
-    fn project_config_runs_after_mark_trusted() {
+    fn project_init_runs_after_mark_trusted_and_plugins_dir_only_warns() {
         let tmp = tempfile::tempdir().unwrap();
         let smelt_dir = tmp.path().join(".smelt");
         std::fs::create_dir_all(smelt_dir.join("plugins")).unwrap();
@@ -5226,7 +5280,48 @@ mod tests {
         let init_ran: bool = rt.lua.load("return PROJECT_INIT == true").eval().unwrap();
         let plugin_ran: bool = rt.lua.load("return PROJECT_PLUGIN == true").eval().unwrap();
         assert!(init_ran, "project init.lua must run after trust");
-        assert!(plugin_ran, "project plugins/*.lua must run after trust");
+        assert!(!plugin_ran, "init.lua is the only entry point");
+        let warnings = rt.take_load_warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("plugins/ is ignored")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn cli_lua_runs_after_config_and_selects_itself_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let init = tmp.path().join("work.lua");
+        std::fs::write(&init, "ORDER = { 'init' }\n").unwrap();
+        let env = engine::env::RuntimeEnv::snapshot()
+            .with_user_config(smelt_paths::UserConfig::File(init.clone()));
+        let mut rt = LuaRuntime::new_for_runtime(
+            &env,
+            crate::FrontendKind::Headless,
+            None,
+            Some(tmp.path().to_path_buf()),
+        );
+        rt.set_cli_lua(vec!["table.insert(ORDER, 'cli')".into()]);
+        rt.load_user_config();
+        rt.load_cli_lua();
+        assert!(rt.load_error().is_none(), "{:?}", rt.load_error());
+        let order: Vec<String> = rt.lua.load("return ORDER").eval().unwrap();
+        assert_eq!(order, ["init", "cli"]);
+        assert_eq!(
+            rt.config_args(),
+            [
+                "--config".to_string(),
+                init.display().to_string(),
+                "--lua".into(),
+                "table.insert(ORDER, 'cli')".into()
+            ]
+        );
+
+        rt.set_cli_lua(vec!["x = 1".into(), "error('boom')".into()]);
+        rt.load_cli_lua();
+        assert_eq!(rt.load_error(), Some("--lua #2:1: boom"));
     }
 
     #[test]
@@ -5276,27 +5371,37 @@ mod tests {
     }
 
     #[test]
-    fn config_lua_directory_is_a_module_root() {
+    fn config_lua_directory_is_a_module_root_for_files_and_folders() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config").join("smelt");
         let lua_dir = config_dir.join("lua");
-        std::fs::create_dir_all(&lua_dir).unwrap();
+        std::fs::create_dir_all(lua_dir.join("review")).unwrap();
         std::fs::write(
             lua_dir.join("example_plugin.lua"),
             "return { tag = 'user-module' }\n",
         )
         .unwrap();
+        std::fs::write(
+            lua_dir.join("review").join("init.lua"),
+            "return { tag = require('review.ui') }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            lua_dir.join("review").join("ui.lua"),
+            "return 'review-ui'\n",
+        )
+        .unwrap();
 
         let paths = LuaLoadPaths {
             home: tmp.path().join("home"),
-            config_dir,
+            user_config: smelt_paths::UserConfig::Dir(config_dir),
+            cli_lua: Arc::new([]),
             state_root: tmp.path().join("state"),
             cache_root: tmp.path().join("cache"),
             runtime_override: None,
             development_runtime: None,
             project_cwd: None,
             data_runtime: tmp.path().join("data-runtime"),
-            init_lua_override: None,
         };
         let lua = Lua::new();
         register_module_searcher_with_roots(&lua, paths.module_overlay_roots(), None, None)
@@ -5304,6 +5409,8 @@ mod tests {
 
         let module: mlua::Table = lua.load("return require('example_plugin')").eval().unwrap();
         assert_eq!(module.get::<String>("tag").unwrap(), "user-module");
+        let folder: mlua::Table = lua.load("return require('review')").eval().unwrap();
+        assert_eq!(folder.get::<String>("tag").unwrap(), "review-ui");
     }
 
     #[test]
@@ -5348,14 +5455,14 @@ mod tests {
         std::fs::write(project_runtime.join("smelt/probe.lua"), "return 1\n").unwrap();
         let paths = LuaLoadPaths {
             home: tmp.path().join("home"),
-            config_dir: tmp.path().join("config"),
+            user_config: smelt_paths::UserConfig::Dir(tmp.path().join("config")),
+            cli_lua: Arc::new([]),
             state_root: tmp.path().join("state"),
             cache_root: tmp.path().join("cache"),
             runtime_override: None,
             development_runtime: None,
             project_cwd: Some(project.clone()),
             data_runtime: tmp.path().join("data-runtime"),
-            init_lua_override: None,
         };
 
         assert!(!paths.module_overlay_roots().contains(&project_runtime));

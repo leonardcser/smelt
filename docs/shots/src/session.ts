@@ -71,8 +71,8 @@ export type RunOptions = {
   vim: boolean;
   /** Show tokens per second in the status line. */
   tps: boolean;
-  /** Extra files for the config dir, keyed by path under `~/.config/smelt/`. */
-  files?: Record<string, string>;
+  /** Plugins to load, keyed by module name: each is written to `lua/<name>.lua` and required from `init.lua`. */
+  plugins?: Record<string, string>;
   /** Extra project files, keyed by path in the project, copied from `fixtures/` by name. */
   projectFiles?: Record<string, string>;
   /** Poll the screen at this interval to record animation frames; 0 disables recording. */
@@ -172,10 +172,11 @@ do
     return timestamp(shift(at_ms), shift(now_ms))
   end
 end
-${opts.init?.(port) ?? ""}`,
+${opts.init?.(port) ?? ""}
+${Object.keys(opts.plugins ?? {}).map((name) => `require("${name}")\n`).join("")}`,
   );
-  for (const [file, body] of Object.entries(opts.files ?? {})) {
-    const target = path.join(home, config, "smelt", file);
+  for (const [name, body] of Object.entries(opts.plugins ?? {})) {
+    const target = path.join(home, config, "smelt", "lua", `${name}.lua`);
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, body);
   }

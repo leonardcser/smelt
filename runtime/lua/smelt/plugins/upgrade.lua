@@ -441,9 +441,9 @@ local function restart()
   if restarting then return nil, "a restart is in progress" end
   if not session.exe then return nil, "cannot locate the smelt executable" end
   restarting = true
-  local result, err = smelt.process.run(session.exe,
-    { "config", "check", "--config", smelt.path.init_lua() },
-    { timeout_ms = REQUEST_TIMEOUT_MS })
+  local args = { "config", "check" }
+  for _, arg in ipairs(smelt.cli.config_args()) do args[#args + 1] = arg end
+  local result, err = smelt.process.run(session.exe, args, { timeout_ms = REQUEST_TIMEOUT_MS })
   restarting = false
   if not result then return nil, err or "failed to run smelt" end
   if result.timed_out then return nil, "checking the config timed out" end

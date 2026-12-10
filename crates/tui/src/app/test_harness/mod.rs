@@ -249,8 +249,8 @@ pub struct TestAppBuilder {
     reasoning_cycle: Option<Vec<ReasoningEffort>>,
     /// `--model` on the command line.
     startup_model: Option<String>,
-    init_lua: Option<std::path::PathBuf>,
-    lua_config_dir: Option<std::path::PathBuf>,
+    config_dir: Option<std::path::PathBuf>,
+    init_source: Option<String>,
     lua_runtime_override: Option<std::path::PathBuf>,
     runtime_home: Option<std::path::PathBuf>,
     cwd: Option<std::path::PathBuf>,
@@ -273,8 +273,8 @@ impl Default for TestAppBuilder {
             mode_cycle: None,
             reasoning_cycle: None,
             startup_model: None,
-            init_lua: None,
-            lua_config_dir: None,
+            config_dir: None,
+            init_source: None,
             lua_runtime_override: None,
             runtime_home: None,
             cwd: None,
@@ -317,20 +317,25 @@ impl TestAppBuilder {
         self
     }
 
-    /// Run user `init.lua` from this path during build, and from the same
-    /// path again on every `reload_lua()`.
-    pub fn with_init_lua(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.init_lua = Some(path.into());
+    /// Load the user config directory `dir`, as `--config <dir>` does: its
+    /// `early.lua`, `init.lua` and `lua/` during build and on every
+    /// `reload_lua()`. The harness writes its test provider to the
+    /// directory's `early.lua` unless the test brings its own.
+    pub fn with_config_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.config_dir = Some(dir.into());
         self
     }
 
-    pub(crate) fn with_lua_load_paths(
-        mut self,
-        config_dir: impl Into<std::path::PathBuf>,
-        runtime_override: Option<std::path::PathBuf>,
-    ) -> Self {
-        self.lua_config_dir = Some(config_dir.into());
-        self.lua_runtime_override = runtime_override;
+    /// Write `source` as `init.lua` in the app's own config directory.
+    pub fn with_init_source(mut self, source: impl Into<String>) -> Self {
+        self.init_source = Some(source.into());
+        self
+    }
+
+    /// Resolve bundled modules from `dir` before the embedded runtime, as
+    /// `SMELT_RUNTIME_DIR` does.
+    pub(crate) fn with_runtime_override(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.lua_runtime_override = Some(dir.into());
         self
     }
 
@@ -424,20 +429,23 @@ impl TestAppBuilder {
             }
         };
 
-        let config_dir = home.join("config").join("smelt");
-        let lua_config_dir = self
-            .lua_config_dir
+        let config_dir = self
+            .config_dir
             .clone()
-            .unwrap_or_else(|| config_dir.clone());
+            .unwrap_or_else(|| home.join("config").join("smelt"));
         // The test model comes from the user's `early.lua`, as a provider a
         // user declares would. A test that brings its own `early.lua` picks
         // its model itself.
-        let early_lua = lua_config_dir.join("early.lua");
+        if let Some(source) = &self.init_source {
+            std::fs::create_dir_all(&config_dir).expect("create Lua config directory");
+            std::fs::write(config_dir.join("init.lua"), source).expect("write init.lua");
+        }
+        let early_lua = config_dir.join("early.lua");
         let model_available = self.model_available
             && std::fs::read_to_string(&early_lua)
                 .map_or(true, |source| source == TEST_PROVIDER_EARLY_LUA);
         if model_available {
-            std::fs::create_dir_all(&lua_config_dir).expect("create Lua config directory");
+            std::fs::create_dir_all(&config_dir).expect("create Lua config directory");
             std::fs::write(&early_lua, TEST_PROVIDER_EARLY_LUA)
                 .expect("write harness test provider");
         }
@@ -547,16 +555,12 @@ impl TestAppBuilder {
         let mut lua = crate::lua::LuaRuntime::new_for_runtime(
             &env,
             smelt_core::FrontendKind::Tui,
-            Some(lua_config_dir.clone()),
             self.lua_runtime_override,
             Some(cwd.clone()),
         );
         // Bound each Lua pump by work count alone, so how far one pump gets
         // does not depend on machine load.
         lua.core_shared().set_pump_time(None);
-        if let Some(path) = self.init_lua {
-            lua.set_init_lua_path(path);
-        }
         // Match production's pre-frontend phase so every generation inherits
         // early.lua builtin opt-outs and CLI declarations as launch inputs.
         lua.load_bundled_early();

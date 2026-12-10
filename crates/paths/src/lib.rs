@@ -1,4 +1,7 @@
 pub mod path;
+mod user_config;
+
+pub use user_config::UserConfig;
 
 use std::path::{Path, PathBuf};
 

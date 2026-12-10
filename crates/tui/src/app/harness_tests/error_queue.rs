@@ -440,7 +440,8 @@ fn scheduled_continuation_follows_session_lifecycle() {
     let init = config.path().join("init.lua");
     std::fs::write(&init, "require('smelt.plugins.goal')").unwrap();
     for reset in [false, true] {
-        let mut app = with_advancing_clock(TestApp::builder().with_init_lua(&init).build());
+        let mut app =
+            with_advancing_clock(TestApp::builder().with_config_dir(config.path()).build());
         create_auto_goal(&mut app, "follow session lifecycle");
         let turn_id = start_canonical_turn(&mut app);
         app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
@@ -748,7 +749,8 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
     )
     .unwrap();
     for (manual, cancel) in [(false, false), (true, false), (true, true)] {
-        let mut app = with_advancing_clock(TestApp::builder().with_init_lua(&init).build());
+        let mut app =
+            with_advancing_clock(TestApp::builder().with_config_dir(config.path()).build());
         create_auto_goal(&mut app, "resume scoped request");
         assert!(app.run_lua(
             r#"

@@ -202,10 +202,10 @@ const plain = (ansi: string) => ansi.replace(/\x1b\[[0-9;:]*m/g, "");
 
 async function record(p: Plugin): Promise<Replay> {
   const source = readFileSync(path.join(repo, sourceOf(p)), "utf8");
-  const files: Record<string, string> = p.bundled ? {} : { [`plugins/${p.slug}.lua`]: source };
+  const plugins: Record<string, string> = p.bundled ? {} : { [p.slug]: source };
   const opts: RunOptions = {
     scheme: "dark", cols: COLS, rows: ROWS, typeDelay: 55, wordDelay: p.live ? 45 : 10, live: false, vim: false, tps: false,
-    recordEvery: RECORD_EVERY_MS, ready: p.ready, args: ["--mode", "yolo", "--model", "ollama/qwen3.8:27b"], init, home: true, files,
+    recordEvery: RECORD_EVERY_MS, ready: p.ready, args: ["--mode", "yolo", "--model", "ollama/qwen3.8:27b"], init, home: true, plugins,
   };
   const { frames, pointer } = await run(steps(p), opts);
   // A live one opens on smelt's first screen; the rest once the lamp is fixed.

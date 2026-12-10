@@ -20,11 +20,22 @@ pub struct Args {
     version_flag: Option<bool>,
     #[command(subcommand)]
     command: Option<Commands>,
+    // `startup::prepare_launch` applies the launch flags and
+    // `startup::clap_args` removes them before clap parses, so they are
+    // declared, globally, only for `--help`.
     /// Run as if smelt was started in PATH
-    // `startup::prepare_launch` applies it and `startup::clap_args` removes
-    // it before clap parses, so it is declared, globally, only for `--help`.
     #[arg(short = 'C', long = "cwd", value_name = "PATH", global = true)]
     cwd: Option<PathBuf>,
+    /// Load the user config from PATH: a directory like ~/.config/smelt, or
+    /// one Lua file
+    #[arg(long, value_name = "PATH", global = true)]
+    config: Option<PathBuf>,
+    /// Load no user config and no project .smelt/ config
+    #[arg(long, global = true)]
+    clean: bool,
+    /// Run Lua CODE after all config loads (repeatable)
+    #[arg(long, value_name = "CODE", global = true)]
+    lua: Vec<String>,
     /// Initial message to send (auto-submits on startup)
     message: Option<String>,
     #[arg(
@@ -34,8 +45,6 @@ pub struct Args {
         help = "Read the initial message from a UTF-8 file (auto-submits on startup)"
     )]
     prompt_file: Option<PathBuf>,
-    #[arg(long, value_name = "PATH", help = "Path to a custom init.lua")]
-    config: Option<String>,
     #[arg(
         short = 'w',
         long = "worktree",
@@ -175,12 +184,9 @@ struct ConfigArgs {
 enum ConfigCommand {
     /// Print the default init.lua template to stdout
     Default,
-    /// Load your init.lua without starting a session; exit 1 with the error
+    /// Load your config without starting a session; exit 1 with the error
     /// if it fails
-    Check {
-        #[arg(long, value_name = "PATH", help = "Path to a custom init.lua")]
-        config: Option<PathBuf>,
-    },
+    Check,
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -443,16 +449,12 @@ fn run_status_command(args: StatusArgs) {
     }
 }
 
-/// The `autoupgrade_channel` setting from the user's init.lua, or `config`
-/// when given. Project config is not loaded: a repository must not choose
-/// which smelt build gets installed.
+/// The `autoupgrade_channel` setting from the user's config. Project config
+/// is not loaded: a repository must not choose which smelt build gets
+/// installed.
 fn configured_upgrade_channel(
-    mut lua: smelt_core::lua::LuaRuntime,
-    config: Option<String>,
+    lua: smelt_core::lua::LuaRuntime,
 ) -> Result<upgrade::Channel, String> {
-    if let Some(path) = config {
-        lua.set_init_lua_path(PathBuf::from(path));
-    }
     let settings = tui::lua::LuaRuntime::user_settings(lua)
         .map_err(|err| format!("{err}\nhint: fix the config, or pass --channel stable|unstable"))?;
     Ok(match settings.autoupgrade_channel.as_str() {
@@ -461,13 +463,10 @@ fn configured_upgrade_channel(
     })
 }
 
-fn run_config_command(args: ConfigArgs, mut lua: smelt_core::lua::LuaRuntime) {
+fn run_config_command(args: ConfigArgs, lua: smelt_core::lua::LuaRuntime) {
     match args.command {
         ConfigCommand::Default => setup::print_default_config(),
-        ConfigCommand::Check { config } => {
-            if let Some(path) = config {
-                lua.set_init_lua_path(path);
-            }
+        ConfigCommand::Check => {
             if let Err(err) = tui::lua::LuaRuntime::user_settings(lua) {
                 eprintln!("error: {err}");
                 std::process::exit(1);
@@ -731,12 +730,25 @@ fn main() {
 }
 
 /// Returns the command that continues the session when it asked to restart,
-/// and the `--config` path it loaded.
+/// and the arguments that select the config it loaded.
 async fn async_main(
     program_resume: Option<tui::program_resume::ProgramResume>,
-) -> Option<(Vec<String>, Option<PathBuf>)> {
+) -> Option<(Vec<String>, Vec<String>)> {
+    // Argv's launch flags apply before anything reads the environment: `-C`
+    // moves the process, and `--config` or `--clean` picks the user config.
+    let lua_early_startup = smelt_perf::perf::begin("startup:lua_early");
+    let startup::Launch {
+        mut cwd,
+        initial_message,
+        frontend,
+        config,
+        lua: cli_lua,
+    } = startup::prepare_launch(
+        std::env::args_os(),
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    );
     let environment_startup = smelt_perf::perf::begin("startup:environment");
-    let env = Arc::new(engine::env::RuntimeEnv::snapshot());
+    let env = Arc::new(engine::env::RuntimeEnv::snapshot().with_user_config(config));
     drop(environment_startup);
 
     // Mirror the embedded runtime tree to the user data directory's `builtins/` tree
@@ -770,20 +782,14 @@ async fn async_main(
     //
     // We do the early run BEFORE detecting the `auth` subcommand
     // because clap can't know about Lua flags until early has fired.
-    let lua_early_startup = smelt_perf::perf::begin("startup:lua_early");
-    let startup::Launch {
-        mut cwd,
-        initial_message,
-        frontend,
-    } = startup::prepare_launch(std::env::args_os(), env.cwd());
     env.set_cwd(cwd.clone());
     let mut lua_runtime = smelt_core::lua::LuaRuntime::new_for_runtime(
         &env,
         frontend,
-        None,
         std::env::var_os("SMELT_RUNTIME_DIR").map(std::path::PathBuf::from),
         Some(cwd.clone()),
     );
+    lua_runtime.set_cli_lua(cli_lua);
     lua_runtime.load_bundled_early();
     lua_runtime.load_early_init();
     lua_runtime.load_project_early_init(&cwd);
@@ -845,9 +851,8 @@ async fn async_main(
                 return None;
             }
             Commands::Upgrade(upgrade_args) => {
-                let config = args.config.take();
                 upgrade::run_upgrade_command(upgrade_args, || {
-                    configured_upgrade_channel(lua_runtime, config)
+                    configured_upgrade_channel(lua_runtime)
                 })
                 .await;
                 return None;
@@ -889,21 +894,14 @@ async fn async_main(
     smelt_worktree::ProjectSnapshot::prefetch(env.cwd().to_path_buf());
 
     let resolution_startup = smelt_perf::perf::begin("startup:resolution");
-    if let Some(ref path) = args.config {
-        lua_runtime.set_init_lua_path(std::path::PathBuf::from(path));
-    }
-    let restart_config = lua_runtime
-        .configured_init_lua_path()
-        .map(std::path::Path::to_path_buf);
+    let restart_config = lua_runtime.config_args();
 
     // First-run wizard: only prompt when startup has no provider source at all:
     // no provider CLI overrides, no config file, and no stored OAuth login.
-    // The wizard writes to init.lua; load_user_config picks it up below.
-    let init_lua = args
-        .config
-        .as_deref()
-        .map(std::path::PathBuf::from)
-        .or_else(|| Some(env.config_dir().join("init.lua")));
+    // The wizard writes to init.lua; the config loads it below.
+    let default_init_lua = (*env.user_config() == smelt_paths::UserConfig::default())
+        .then(|| env.user_config().init_lua())
+        .flatten();
     let has_provider_cli_flags = args.api_base.is_some()
         || args.api_key_env.is_some()
         || args.r#type.is_some()
@@ -911,10 +909,9 @@ async fn async_main(
     if !args.headless
         && agent_session
         && !has_provider_cli_flags
-        && args.config.is_none()
-        && init_lua.as_deref().is_some_and(|p| !p.exists())
+        && default_init_lua.as_deref().is_some_and(|p| !p.exists())
         && !setup::has_authed_provider()
-        && !setup::run_initial_setup(init_lua.as_deref().unwrap()).await
+        && !setup::run_initial_setup(default_init_lua.as_deref().unwrap()).await
     {
         std::process::exit(1);
     }
@@ -924,9 +921,7 @@ async fn async_main(
         tui::lua::register_host_extensions(&mut lua_runtime);
         lua_runtime.load_host_bootstrap();
         lua_runtime.load_host_autoload();
-        lua_runtime.load_user_config();
-        lua_runtime.load_global_plugins();
-        lua_runtime.load_project_config(&cwd);
+        lua_runtime.load_config_layers(Some(&cwd));
         if let Some(err) = lua_runtime.load_error() {
             eprintln!("error: {err}");
             std::process::exit(1);

@@ -104,13 +104,19 @@ impl SkillLoader {
         let config_dir = smelt_paths::config_dir();
         let data_dir = smelt_paths::data_dir();
         let cwd = std::env::current_dir().ok();
-        Self::load_from_paths(extra_paths, &home, &config_dir, &data_dir, cwd.as_deref())
+        Self::load_from_paths(
+            extra_paths,
+            &home,
+            Some(&config_dir),
+            &data_dir,
+            cwd.as_deref(),
+        )
     }
 
     pub fn load_for_runtime(
         extra_paths: &[PathBuf],
         home: &Path,
-        config_dir: &Path,
+        config_dir: Option<&Path>,
         data_dir: &Path,
         cwd: &Path,
     ) -> Self {
@@ -120,7 +126,7 @@ impl SkillLoader {
     fn load_from_paths(
         extra_paths: &[PathBuf],
         home: &Path,
-        config_dir: &Path,
+        config_dir: Option<&Path>,
         data_dir: &Path,
         cwd: Option<&Path>,
     ) -> Self {
@@ -138,9 +144,10 @@ impl SkillLoader {
             }
         }
 
-        let global = config_dir.join("skills");
-        scan_dir(&global, &mut skills);
-        scan_command_dir(&config_dir.join("commands"), &mut skills);
+        if let Some(config_dir) = config_dir {
+            scan_dir(&config_dir.join("skills"), &mut skills);
+            scan_command_dir(&config_dir.join("commands"), &mut skills);
+        }
 
         scan_native_dir(&home.join(".claude/skills"), &mut skills);
         scan_dir(&home.join(".agents/skills"), &mut skills);
@@ -856,7 +863,7 @@ mod tests {
                 &format!("---\nname: {name}\ndescription: {description}\n---\n\nInstructions"),
             );
         }
-        let loader = SkillLoader::load_for_runtime(&[], &home, &config, &data, &cwd);
+        let loader = SkillLoader::load_for_runtime(&[], &home, Some(&config), &data, &cwd);
         let normal = loader.prompt_section().unwrap();
         let native = loader.native_prompt_section().unwrap();
         assert!(normal.contains("native-only"));
