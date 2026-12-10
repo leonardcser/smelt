@@ -10,6 +10,11 @@ you can run plain `smelt` with no flags. For copy-paste setups see
 [Recipes](recipes.md#use-a-local-model); for a first-time setup see
 [Getting started](../guide/getting-started.md).
 
+!!! warning "Custom models are text only by default"
+    smelt drops images and PDFs for models it does not know, such as ones you
+    serve yourself. Set [`input_modalities`](#per-model-options) to send them:
+    `{ name = "my-model", input_modalities = { "text", "image" } }`.
+
 | Field         | Description |
 | ------------- | ----------- |
 | `type`        | One of the types below. Defaults to `openai-compatible`. |

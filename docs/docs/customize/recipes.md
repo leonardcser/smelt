@@ -39,8 +39,13 @@ server. Change the model name to one you have pulled (`ollama list`).
       type = "openai-compatible",
       api_base = "http://localhost:8080/v1",
       models = {
-        -- Tell smelt the context size so compaction triggers at the right time.
-        { name = "my-model", context_window = 32768 },
+        {
+          name = "my-model",
+          -- Tell smelt the context size so compaction triggers at the right time.
+          context_window = 32768,
+          -- Only if the model takes images.
+          input_modalities = { "text", "image" },
+        },
       },
     })
 
