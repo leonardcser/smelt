@@ -1021,7 +1021,9 @@ pub fn run_lua_scenario(scenario: LuaScenario) {
         let config_dir = tempfile::tempdir().expect("fuzz Lua config dir");
         let init_path = config_dir.path().join("init.lua");
         std::fs::write(&init_path, "").expect("write fuzz init.lua");
-        let mut app = crate::app_builder().with_init_lua(&init_path).build();
+        let mut app = crate::app_builder()
+            .with_config_dir(config_dir.path())
+            .build();
         // Capture the live Lua doc-registry enumeration *after* the TUI
         // LuaRuntime has finished registering every `LuaMod::fn_`. The
         // snapshot drives `LuaOp::ApiProbe` emit so the fuzz surface
