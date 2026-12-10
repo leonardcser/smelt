@@ -1102,6 +1102,15 @@ impl Buffer {
         &self.source
     }
 
+    /// The whole text: the source, or for a buffer without a parser whose
+    /// lines were written directly, those lines.
+    pub fn full_text(&self) -> std::borrow::Cow<'_, str> {
+        if self.parser.is_none() && self.source.is_empty() {
+            return std::borrow::Cow::Owned(self.text());
+        }
+        std::borrow::Cow::Borrowed(&self.source)
+    }
+
     /// Mutation counter for editable source and paired attachment ids.
     /// Rendering and decoration changes do not advance this counter.
     pub fn source_tick(&self) -> u64 {
@@ -1127,13 +1136,9 @@ impl Buffer {
 
     /// The editable text, recording each edit in the undo history. Mutations
     /// advance `source_tick`; callers follow with `sync_after_edit` to refresh
-    /// `lines`. A buffer without a parser whose lines were written directly
-    /// first takes them as its source.
+    /// `lines`.
     pub fn text_mut(&mut self) -> crate::attached::AttachedTextMut<'_> {
-        if self.parser.is_none() && self.source.is_empty() && !self.lines_is_blank() {
-            self.source = self.lines.join("\n");
-            self.source_changes.touch();
-        }
+        self.adopt_lines_as_source();
         crate::attached::AttachedTextMut::tracked(
             &mut self.source,
             &mut self.attachments,
@@ -1143,17 +1148,38 @@ impl Buffer {
         )
     }
 
+    /// Without a parser, lines written directly are the text: the source,
+    /// dropped when they were written, is joined back from them.
+    fn adopt_lines_as_source(&mut self) {
+        if self.parser.is_none() && self.source.is_empty() && !self.lines_is_blank() {
+            self.source = self.lines.join("\n");
+            self.source_changes.touch();
+        }
+    }
+
+    /// Without a parser, lines written directly replace the text, so drop
+    /// the source and the undo history of edits to it.
+    fn forget_source(&mut self) {
+        if self.parser.is_none() && !self.source.is_empty() {
+            self.source.clear();
+            self.source_changes.touch();
+            self.source_changes.settle();
+            self.history.take();
+        }
+    }
+
     fn lines_is_blank(&self) -> bool {
         self.lines.iter().all(|s| s.is_empty())
     }
 
     /// Replace the source driving the parser, keeping its attachments. Not
-    /// an edit: the undo history does not record it. No-op if source is
-    /// unchanged.
+    /// an edit: it starts a fresh undo history. No-op if source is unchanged.
     pub fn set_source(&mut self, source: String) {
+        self.adopt_lines_as_source();
         if source == self.source {
             return;
         }
+        self.history.take();
         let attachments = std::mem::take(&mut self.attachments);
         crate::attached::AttachedTextMut::tracked(
             &mut self.source,
@@ -1176,7 +1202,9 @@ impl Buffer {
 
     fn install_source_lines(&mut self) {
         let lines = self.source.split('\n').map(String::from).collect();
-        self.set_all_lines(lines);
+        self.clear_rendered_row_metadata();
+        self.install_all_lines(lines);
+        self.source_changes.settle();
     }
 
     /// Re-render at `width`. With a parser, re-runs `parse` if `(source_tick,
@@ -1233,6 +1261,11 @@ impl Buffer {
     /// Replace rows `start..end` with `replacement`. Extmarks and range layers
     /// on the replaced rows go; those below move with their rows.
     pub fn set_lines(&mut self, start: usize, end: usize, replacement: Vec<String>) {
+        self.splice_lines(start, end, replacement);
+        self.forget_source();
+    }
+
+    fn splice_lines(&mut self, start: usize, end: usize, replacement: Vec<String>) {
         self.rendered_rows = Arc::new(RenderedRowMetadata::default());
         let end = end.min(self.lines.len());
         let start = start.min(end);
@@ -1302,11 +1335,13 @@ impl Buffer {
     pub fn finish_rendered_lines_rebuild(&mut self, rebuild: RenderedBufferRebuild) {
         self.rendered_rows = Arc::new(rebuild.metadata);
         self.install_all_lines(rebuild.lines);
+        self.forget_source();
     }
 
     pub fn set_all_lines(&mut self, lines: Vec<String>) {
         self.clear_rendered_row_metadata();
         self.install_all_lines(lines);
+        self.forget_source();
     }
 
     fn clear_rendered_row_metadata(&mut self) {
@@ -1429,12 +1464,11 @@ impl Buffer {
             return;
         };
         self.source_changes.settle();
-        let old_len = edit.old_end + (self.source.len() - edit.new_end);
-        if self.text_len() != old_len {
-            // The lines no longer show the source the edit applies to.
-            self.install_source_lines();
-            return;
-        }
+        debug_assert_eq!(
+            self.text_len(),
+            edit.old_end + (self.source.len() - edit.new_end),
+            "lines show the source the edit applies to"
+        );
         // The rows holding the edit, and the byte where the first one starts.
         let mut first = None;
         let mut last = None;
@@ -1461,7 +1495,7 @@ impl Buffer {
             .split('\n')
             .map(String::from)
             .collect();
-        self.set_lines(first, last + 1, lines);
+        self.splice_lines(first, last + 1, lines);
     }
 
     /// Map an editable-space byte offset to a display `(row, byte_col)` where
@@ -2065,6 +2099,22 @@ mod tests {
             let split: Vec<&str> = buf.source().split('\n').collect();
             assert_eq!(buf.lines(), split, "after {text:?}");
         }
+    }
+
+    #[test]
+    fn replacing_text_from_code_starts_a_fresh_undo_history() {
+        let mut buf = make_buf();
+        buf.set_text("abc".into());
+        buf.text_mut().insert_str(3, "def");
+        buf.sync_after_edit(80);
+        buf.set_text("x".into());
+        assert_eq!(buf.text_mut().undo(), None);
+
+        buf.text_mut().insert_str(1, "y");
+        buf.sync_after_edit(80);
+        buf.set_lines(0, 1, vec!["written".into()]);
+        assert_eq!(buf.text_mut().undo(), None);
+        assert_eq!(buf.source(), "written");
     }
 
     #[test]
@@ -2703,8 +2753,8 @@ mod tests {
     fn byte_at_display_pos_clamps_col_to_row_width_under_projection() {
         // A column past the end of row 0 must not run into row 1.
         let mut buf = make_buf();
-        buf.set_source("aaa\nbbb".into());
         buf.set_all_lines(vec!["aaa".into(), "bbb".into()]);
+        buf.set_source("aaa\nbbb".into());
         buf.set_projection_maps(identity_rows(&[0, 4]));
         // Click well past EOL on row 0 must land at end of "aaa", not in "bbb".
         assert_eq!(buf.byte_at_display_pos(0, 99), 3);
@@ -2737,8 +2787,8 @@ mod tests {
         // the shared terminal-cell width oracle so viewport panning and hit
         // testing match the rendered grid.
         let mut buf = make_buf();
-        buf.set_source("abc".into());
         buf.set_all_lines(vec!["a\0日".into()]);
+        buf.set_source("abc".into());
         buf.set_projection_maps(identity_rows(&[0]));
 
         assert_eq!(buf.display_cursor_pos(2), (0, 2));

@@ -185,7 +185,7 @@ impl mlua::UserData for LuaBuf {
         // ── source() / set_source(text) ────────────────────────────
         methods.add_method("source", |_, this, ()| -> LuaResult<Option<String>> {
             Ok(crate::lua::try_with_ui_host(|host| {
-                host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.source().to_string()))
+                host.with_ui(|ui| ui.buf(this.id).map(|buf| buf.full_text().into_owned()))
             })
             .flatten())
         });

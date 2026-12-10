@@ -266,6 +266,7 @@ fn lua_buf_win_overlay_contracts_are_available() {
             assert(#lines == 2, "line count")
             assert(lines[1] == "one", "first line")
             assert(lines[2] == "two", "second line")
+            assert(buf:source() == "one\ntwo", "lines are the source")
             assert(buf:line(1) == "one", "line getter")
             assert(buf:line(0) == nil, "line zero nil")
             local mark_id = buf:mark(ns, 1, 1, { end_row = 1, end_col = 3, style = "Normal" })

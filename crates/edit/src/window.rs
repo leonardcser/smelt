@@ -8220,8 +8220,8 @@ mod tests {
         // far left, so follow-up typing inserts before existing text.
         let mut w = make_win();
         let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
-        buf.set_source("abcdef".into());
         buf.set_all_lines(vec!["x".into()]);
+        buf.set_source("abcdef".into());
         // "abcdef" shows as one display char.
         buf.set_projection_maps(smelt_buffer::coords::ProjectionMaps::new(vec![
             smelt_buffer::coords::RowProjection {
