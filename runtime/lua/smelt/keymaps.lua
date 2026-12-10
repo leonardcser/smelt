@@ -10,6 +10,8 @@
 
 smelt.keymap.set("", "<S-Tab>", function() smelt.mode.cycle() end, { desc = "Cycle agent mode" })
 smelt.keymap.set("", "<C-t>", function() smelt.reasoning.cycle() end, { desc = "Cycle reasoning effort" })
+smelt.keymap.set("", "<C-End>", function() smelt.transcript.follow_tail() end,
+  { desc = "Jump the transcript to the bottom and follow it" })
 
 -- Motion, selection and copy, shared by viewers and the prompt.
 local VIEW_ACTIONS = {

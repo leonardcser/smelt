@@ -143,6 +143,24 @@ fn failed_pill_remount_preserves_active_presentation() {
 }
 
 #[test]
+fn ctrl_end_pins_transcript_tail_without_leaving_prompt() {
+    let mut app = conversation();
+    for leave_insert in [false, true] {
+        if leave_insert {
+            app.press(KeyCode::Esc);
+        }
+        assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 5)"));
+        app.render_silent();
+        assert!(!app.transcript_window().following_tail);
+
+        app.press_mod(KeyCode::End, KeyModifiers::CONTROL);
+        app.render_silent();
+        assert!(app.transcript_window().following_tail);
+        assert_eq!(app.tui.focused_pane(), Some(crate::app::AppFocus::Prompt));
+    }
+}
+
+#[test]
 fn custom_pill_subtrees_keep_navigation_and_release_owned_paints() {
     let mut app = conversation();
     app.exec_lua_entry(

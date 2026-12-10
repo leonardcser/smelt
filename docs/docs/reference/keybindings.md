@@ -24,6 +24,7 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `Ctrl+G`                        | Move a foreground bash tool call to the background        |
 | `Ctrl+T`                        | Cycle reasoning effort                                    |
 | `Shift+Tab`                     | Cycle mode (read → plan → write → yolo)                 |
+| `Ctrl+End`                      | Jump the transcript to the bottom and follow it           |
 | `Esc`                           | Dismiss dialog / unqueue messages                         |
 | `Esc Esc`                       | Cancel agent / compaction / rewind                        |
 | `↑` / `↓` / `Ctrl+P` / `Ctrl+N` | Previous / next line (history at edges)                   |
@@ -231,6 +232,14 @@ keys do nothing there.
 
 Opening works in any block, such as messages, tool titles and bash commands. A
 path opens if the file exists, and a `:line:col` suffix jumps there.
+
+`Ctrl+End` jumps the transcript to the bottom and keeps it there as new output
+arrives, from the prompt or the transcript, without moving focus. Vim users who
+prefer a leader chord can add one:
+
+```lua
+smelt.keymap.set("n", "<leader>G", function() smelt.transcript.follow_tail() end)
+```
 
 Block jumps take counts and work with operators and visual mode (`3]u`,
 `y]u`). The cursor lands at the start of the block's text and stays put when no
