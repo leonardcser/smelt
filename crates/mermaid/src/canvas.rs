@@ -1,6 +1,7 @@
-//! Character grid with mergeable box-drawing lines.
+//! Character grid with mergeable box-drawing lines and per-cell paint.
 
 use crate::text::{char_width, width};
+use crate::{Diagram, Paint, Rgb, Span};
 
 pub(crate) const UP: u8 = 1;
 pub(crate) const RIGHT: u8 = 2;
@@ -32,6 +33,9 @@ enum Cell {
 pub(crate) struct Canvas {
     width: usize,
     cells: Vec<Vec<Cell>>,
+    paints: Vec<Vec<Paint>>,
+    /// Paint given to the cells drawn next.
+    pen: Paint,
 }
 
 impl Canvas {
@@ -39,6 +43,22 @@ impl Canvas {
         Self {
             width,
             cells: vec![vec![Cell::Empty; width]; height],
+            paints: vec![vec![Paint::default(); width]; height],
+            pen: Paint::default(),
+        }
+    }
+
+    /// Draws with `pen` until the next call.
+    pub(crate) fn set_pen(&mut self, pen: Paint) {
+        self.pen = pen;
+    }
+
+    /// Sets the background of a rectangle, keeping its content.
+    pub(crate) fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, bg: Rgb) {
+        for row in self.paints.iter_mut().skip(y).take(h) {
+            for paint in row.iter_mut().skip(x).take(w) {
+                paint.bg = Some(bg);
+            }
         }
     }
 
@@ -57,6 +77,7 @@ impl Canvas {
             self.clear_wide(x + 1, y);
         }
         self.cells[y][x] = Cell::Char(c);
+        self.paints[y][x] = self.pen;
         if w == 2 {
             self.cells[y][x + 1] = Cell::Wide;
         }
@@ -91,6 +112,13 @@ impl Canvas {
     /// grows a junction toward `dirs` when one exists; other characters are
     /// left alone.
     pub(crate) fn line(&mut self, x: usize, y: usize, dirs: u8, stroke: Stroke) {
+        let pen = self.pen;
+        if let Some(paint) = self.paints.get_mut(y).and_then(|row| row.get_mut(x)) {
+            // A port grown on a border keeps the border's paint.
+            if !matches!(self.cells[y][x], Cell::Char(_)) {
+                *paint = pen;
+            }
+        }
         let Some(cell) = self.cell_mut(x, y) else {
             return;
         };
@@ -196,6 +224,11 @@ impl Canvas {
                 *cell = Cell::Empty;
             }
         }
+        for row in self.paints.iter_mut().skip(y).take(h) {
+            for paint in row.iter_mut().skip(x).take(w) {
+                *paint = Paint::default();
+            }
+        }
     }
 
     fn glyph(&self, x: usize, y: usize) -> char {
@@ -210,29 +243,52 @@ impl Canvas {
         line_glyph(mask, dotted, thick)
     }
 
-    pub(crate) fn render(&self) -> String {
-        let mut rows: Vec<String> = (0..self.cells.len())
+    /// Rows of styled spans without trailing blanks or blank edge rows.
+    /// Blank cells with a background count as content.
+    pub(crate) fn render(&self) -> Diagram {
+        let mut rows: Vec<Vec<(char, Paint)>> = (0..self.cells.len())
             .map(|y| {
-                let mut row = String::new();
+                let mut row = Vec::new();
                 for (x, cell) in self.cells[y].iter().enumerate() {
-                    match cell {
-                        Cell::Empty => row.push(' '),
-                        Cell::Char(c) => row.push(*c),
-                        Cell::Wide => {}
-                        Cell::Line { .. } => row.push(self.glyph(x, y)),
-                    }
+                    let c = match cell {
+                        Cell::Empty => ' ',
+                        Cell::Char(c) => *c,
+                        Cell::Wide => continue,
+                        Cell::Line { .. } => self.glyph(x, y),
+                    };
+                    row.push((c, self.paints[y][x]));
                 }
-                row.truncate(row.trim_end().len());
+                while row
+                    .last()
+                    .is_some_and(|&(c, paint)| c.is_whitespace() && paint.bg.is_none())
+                {
+                    row.pop();
+                }
                 row
             })
             .collect();
-        while rows.last().is_some_and(String::is_empty) {
+        while rows.last().is_some_and(Vec::is_empty) {
             rows.pop();
         }
         let lead = rows.iter().take_while(|r| r.is_empty()).count();
         rows.drain(..lead);
-        rows.join("\n")
+        Diagram::new(rows.into_iter().map(spans).collect())
     }
+}
+
+/// Joins neighboring cells with the same paint into spans.
+fn spans(cells: Vec<(char, Paint)>) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    for (c, paint) in cells {
+        match out.last_mut() {
+            Some(span) if span.paint == paint => span.text.push(c),
+            _ => out.push(Span {
+                text: c.to_string(),
+                paint,
+            }),
+        }
+    }
+    out
 }
 
 pub(crate) struct Frame {
@@ -314,7 +370,7 @@ mod tests {
         c.run((0, 1), (4, 1), Stroke::Solid);
         c.run((2, 0), (2, 2), Stroke::Solid);
         c.run((4, 1), (4, 2), Stroke::Dotted);
-        assert_eq!(c.render(), "  │\n──┼─┐\n  │ ┆");
+        assert_eq!(c.render().to_string(), "  │\n──┼─┐\n  │ ┆");
     }
 
     #[test]
@@ -322,7 +378,7 @@ mod tests {
         let mut c = Canvas::new(3, 4);
         c.frame(0, 0, 3, 3, &SQUARE);
         c.run((1, 2), (1, 3), Stroke::Solid);
-        assert_eq!(c.render(), "┌─┐\n│ │\n└┬┘\n │");
+        assert_eq!(c.render().to_string(), "┌─┐\n│ │\n└┬┘\n │");
     }
 
     #[test]
@@ -330,6 +386,6 @@ mod tests {
         let mut c = Canvas::new(6, 1);
         c.text(0, 0, "请求x");
         c.put(1, 0, 'a');
-        assert_eq!(c.render(), " a求x");
+        assert_eq!(c.render().to_string(), " a求x");
     }
 }

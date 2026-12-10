@@ -2,19 +2,11 @@
 
 use crate::canvas::Stroke;
 use crate::graph::{Dir, Edge, Graph, Marker, Shape};
+use crate::style::Styles;
 use crate::text::label_lines;
 use crate::{keyword, split_top, syntax, Document, Error};
 
-const IGNORED: &[&str] = &[
-    "classDef",
-    "class",
-    "style",
-    "linkStyle",
-    "click",
-    "accTitle",
-    "accDescr",
-    "direction",
-];
+const IGNORED: &[&str] = &["click", "accTitle", "accDescr", "direction"];
 
 pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
     let dir = match doc.args.split_whitespace().next() {
@@ -23,6 +15,7 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
     };
     let mut g = Graph::new(dir);
     g.title = doc.title.clone();
+    let mut styles = Styles::default();
     // Open subgraphs with the nodes mentioned directly inside each.
     let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
     for line in &doc.lines {
@@ -45,9 +38,15 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
             if IGNORED.iter().any(|k| keyword(stmt, k).is_some()) || stmt.starts_with("accDescr") {
                 continue;
             }
+            if styles.statement(stmt) {
+                continue;
+            }
             let mut parser = Parser::new(stmt, &mut g);
             if parser.chain().is_err() {
                 return Err(parser.fatal.take().unwrap_or_else(|| syntax(stmt)));
+            }
+            for (id, class) in &parser.classes {
+                styles.assign(id, class);
             }
             if let Some((_, mentioned)) = open.last_mut() {
                 mentioned.extend(parser.mentioned);
@@ -57,6 +56,7 @@ pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
     while let Some((c, mentioned)) = open.pop() {
         claim(&mut g, c, &mentioned);
     }
+    styles.apply(&mut g);
     Ok(g)
 }
 
@@ -91,6 +91,8 @@ struct Parser<'a, 'g> {
     g: &'g mut Graph,
     /// Nodes the statement refers to.
     mentioned: Vec<usize>,
+    /// `id:::class` assignments, in order.
+    classes: Vec<(String, String)>,
     /// Error that must not be reported as a syntax error.
     fatal: Option<Error>,
 }
@@ -104,6 +106,7 @@ impl<'a, 'g> Parser<'a, 'g> {
             i: 0,
             g,
             mentioned: Vec::new(),
+            classes: Vec::new(),
             fatal: None,
         }
     }
@@ -213,7 +216,8 @@ impl<'a, 'g> Parser<'a, 'g> {
             node.set_label(label);
         }
         if self.eat(":::") {
-            self.ident();
+            let class = self.ident();
+            self.classes.push((id.to_string(), class.to_string()));
         }
         Ok(idx)
     }

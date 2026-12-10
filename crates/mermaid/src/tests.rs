@@ -1,5 +1,5 @@
 use crate::text::width;
-use crate::{render, Error};
+use crate::{render, Error, Paint, Rgb};
 
 const FLOW_TD: &str = r#"graph TD
   Go["Go []; &"] --> Check{"x < 3?"}
@@ -227,7 +227,9 @@ const ALL: &[(&str, &str)] = &[
 #[test]
 fn renders_every_family() {
     for (name, source) in ALL {
-        let out = render(source, 120).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let out = render(source, 120)
+            .map(|d| d.to_string())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         insta::assert_snapshot!(*name, out);
     }
 }
@@ -236,7 +238,7 @@ fn renders_every_family() {
 fn output_never_exceeds_width() {
     for (name, source) in ALL {
         for max in [12, 24, 40, 60, 80, 120] {
-            match render(source, max) {
+            match render(source, max).map(|d| d.to_string()) {
                 Ok(out) => {
                     let widest = out.lines().map(width).max().unwrap_or(0);
                     assert!(widest <= max, "{name} at {max}: {widest} columns\n{out}");
@@ -250,7 +252,7 @@ fn output_never_exceeds_width() {
 
 #[test]
 fn narrow_width_turns_horizontal_flowchart_vertical() {
-    let out = render(FLOW_LR, 40).unwrap();
+    let out = render(FLOW_LR, 40).unwrap().to_string();
     insta::assert_snapshot!(out);
 }
 
@@ -303,6 +305,61 @@ fn edges_never_share_a_line() {
         "flowchart TD\n  A --> C\n  B --> C\n  C --> D\n  C --> E",
         80,
     )
-    .unwrap();
+    .unwrap()
+    .to_string();
     insta::assert_snapshot!(out);
+}
+
+#[test]
+fn style_statements_paint_nodes_edges_and_labels() {
+    let diagram = render(
+        "flowchart LR\n  A:::added -->|uses| B\n  class B gone\n  style A color:#fff\n  linkStyle 0 stroke:#00f,color:#f0f\n  classDef added fill:#dfd,stroke:#0a0,font-weight:bold\n  classDef gone stroke:red",
+        80,
+    )
+    .unwrap();
+    let spans: Vec<_> = diagram.rows().iter().flatten().collect();
+    let painted =
+        |text: &str, paint: Paint| spans.iter().any(|s| s.text == text && s.paint == paint);
+    let green = Rgb::new(0xdd, 0xff, 0xdd);
+    let blue = Some(Rgb::new(0, 0, 255));
+    assert!(painted(
+        "A",
+        Paint {
+            fg: Some(Rgb::new(255, 255, 255)),
+            bg: Some(green),
+            bold: true,
+            italic: false
+        }
+    ));
+    assert!(painted(
+        "│",
+        Paint {
+            fg: Some(Rgb::new(0, 0xaa, 0)),
+            ..Paint::default()
+        }
+    ));
+    assert!(painted(
+        " ",
+        Paint {
+            bg: Some(green),
+            ..Paint::default()
+        }
+    ));
+    assert!(painted(
+        "uses",
+        Paint {
+            fg: Some(Rgb::new(255, 0, 255)),
+            ..Paint::default()
+        }
+    ));
+    assert!(spans
+        .iter()
+        .any(|s| s.text.contains('▶') && s.paint.fg == blue));
+    assert!(spans.iter().any(|s| s.text.contains('┌')
+        && s.paint
+            == Paint {
+                fg: Some(Rgb::new(255, 0, 0)),
+                ..Paint::default()
+            }));
+    insta::assert_snapshot!(diagram.to_string());
 }

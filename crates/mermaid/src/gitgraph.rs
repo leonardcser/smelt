@@ -255,7 +255,7 @@ fn draw(doc: &Document, repo: &Repo, max_width: usize) -> Result<String, Error> 
         canvas.put(x[c.branch], y(k), c.glyph);
         canvas.text(label_x, y(k), &text::truncate(&c.label, room));
     }
-    let body = canvas.render();
+    let body = canvas.render().to_string();
     Ok(match &doc.title {
         Some(title) => format!("{}\n\n{body}", text::wrap(title, max_width).join("\n")),
         None => body,

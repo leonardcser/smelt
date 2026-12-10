@@ -10,7 +10,9 @@ use std::{
 };
 
 use super::temp_rows::{apply_temp_decoration, emit_buffer_row_clipped};
+use smelt_buffer::style::Color;
 use smelt_buffer::theme::intern;
+use smelt_mermaid::{Diagram, Span};
 use smelt_transcript::content::builder::{display_width, wrapped_segments, LineBuilder};
 use smelt_transcript::content::code_block::{measure_code_block, parse_code_block};
 use smelt_transcript::content::highlight::{
@@ -357,7 +359,7 @@ fn markdown_diagram(
     lang: &str,
     code_lines: &[&str],
     width: usize,
-) -> Option<Rc<str>> {
+) -> Option<Rc<Diagram>> {
     if !lang.eq_ignore_ascii_case("mermaid") || !fence_closed(&source.slice(fence.clone())) {
         return None;
     }
@@ -373,7 +375,7 @@ fn markdown_code_rows(
     width: usize,
 ) -> usize {
     match markdown_diagram(source, fence, lang, code_lines, width) {
-        Some(diagram) => diagram.lines().count(),
+        Some(diagram) => diagram.rows().len(),
         None => measure_code_block(&parse_code_block(code_lines, lang), width),
     }
 }
@@ -396,13 +398,40 @@ fn fence_closed(block: &str) -> bool {
     close.len() >= len && close.chars().all(|c| c == mark)
 }
 
+/// Prints a diagram span in its own colors over the current style.
+fn print_diagram_span(out: &mut LineBuilder, span: &Span, dim: bool) {
+    let rgb = |c: smelt_mermaid::Rgb| Color::Rgb {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+    };
+    out.save_style();
+    if dim {
+        out.set_dim();
+    }
+    if let Some(fg) = span.paint.fg {
+        out.set_fg(rgb(fg));
+    }
+    if let Some(bg) = span.paint.bg {
+        out.set_bg(rgb(bg));
+    }
+    if span.paint.bold {
+        out.set_bold();
+    }
+    if span.paint.italic {
+        out.set_italic();
+    }
+    out.print(&span.text);
+    out.pop_style();
+}
+
 const MERMAID_CACHE_CAP: usize = 32;
 
 struct MermaidCacheEntry {
     width: usize,
     source: String,
     /// `None` records a source that does not render at this width.
-    diagram: Option<Rc<str>>,
+    diagram: Option<Rc<Diagram>>,
 }
 
 thread_local! {
@@ -411,7 +440,7 @@ thread_local! {
 }
 
 /// Draws a Mermaid diagram, reusing recent renders by source and width.
-fn mermaid_diagram(source: &str, width: usize) -> Option<Rc<str>> {
+fn mermaid_diagram(source: &str, width: usize) -> Option<Rc<Diagram>> {
     MERMAID_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(pos) = cache
@@ -423,7 +452,7 @@ fn mermaid_diagram(source: &str, width: usize) -> Option<Rc<str>> {
             cache.push_front(entry);
             return diagram;
         }
-        let diagram = smelt_mermaid::render(source, width).ok().map(Rc::from);
+        let diagram = smelt_mermaid::render(source, width).ok().map(Rc::new);
         cache.push_front(MermaidCacheEntry {
             width,
             source: source.to_string(),
@@ -1572,14 +1601,11 @@ fn render_markdown_docs_from_state<'a>(
                         markdown_diagram(block.source, fence, lang, &code_lines, width)
                     {
                         let first = out.line_count();
-                        for row in diagram.lines() {
+                        for row in diagram.rows() {
                             if should_emit(clip, state.rows) {
-                                out.save_style();
-                                if dim {
-                                    out.set_dim();
+                                for span in row {
+                                    print_diagram_span(out, span, dim);
                                 }
-                                out.print(row);
-                                out.pop_style();
                                 out.newline();
                             }
                             state.rows = state.rows.saturating_add(1);
@@ -3842,6 +3868,34 @@ mod tests {
         assert!(code.iter().all(Option::is_some), "{code:?}");
         assert!(!diagram.is_empty());
         assert!(diagram.iter().all(Option::is_none), "{diagram:?}");
+    }
+
+    #[test]
+    fn markdown_mermaid_diagram_draws_class_colors() {
+        let theme = smelt_buffer::theme::Theme::default();
+        let md = "```mermaid\nflowchart LR\n  A:::new --> B\n  classDef new fill:#003300,color:#00ff00\n```";
+        let (buf, outcome) =
+            smelt_transcript::content::builder::render_into_fresh(80, &theme, |out| {
+                render_markdown_inner(out, md, 80, "", false, None);
+            });
+        let label = (0..outcome.line_count)
+            .find_map(|row| {
+                let col = buf.lines()[row].chars().position(|c| c == 'A')?;
+                buf.highlights_at(row)
+                    .into_iter()
+                    .find(|s| usize::from(s.col_start) <= col && col < usize::from(s.col_end))
+            })
+            .map(|span| theme.resolve(span.hl));
+        let label = label.expect("label span");
+        assert_eq!(label.fg, Some(Color::Rgb { r: 0, g: 255, b: 0 }));
+        assert_eq!(
+            label.bg,
+            Some(Color::Rgb {
+                r: 0,
+                g: 0x33,
+                b: 0
+            })
+        );
     }
 
     #[test]

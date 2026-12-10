@@ -20,8 +20,9 @@ pub(crate) use cluster::Cluster;
 use cluster::ClusterRows;
 
 use crate::canvas::{Canvas, Frame, Stroke, DOWN, LEFT, RIGHT, ROUNDED, SQUARE, UP};
-use crate::text::{self, width};
-use crate::Error;
+use crate::style::Look;
+use crate::text;
+use crate::{Diagram, Error, Paint};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dir {
@@ -114,6 +115,7 @@ pub(crate) struct Node {
     pub sections: Vec<Section>,
     /// Innermost cluster that contains the node.
     pub cluster: Option<usize>,
+    pub look: Look,
 }
 
 impl Node {
@@ -167,6 +169,7 @@ pub(crate) struct Edge {
     pub tail: Option<Marker>,
     /// Minimum number of ranks the edge spans.
     pub minlen: usize,
+    pub look: Look,
 }
 
 impl Edge {
@@ -179,6 +182,7 @@ impl Edge {
             head: Some(Marker::Arrow),
             tail: None,
             minlen: 1,
+            look: Look::default(),
         }
     }
 }
@@ -232,6 +236,7 @@ impl Graph {
                 align: Align::Center,
             }],
             cluster: None,
+            look: Look::default(),
         });
         self.index.insert(id.to_string(), i);
         Ok(i)
@@ -247,7 +252,7 @@ impl Graph {
 
     /// Renders within `max_width` columns, wrapping labels and turning
     /// horizontal layouts vertical before giving up.
-    pub(crate) fn render(&self, max_width: usize) -> Result<String, Error> {
+    pub(crate) fn render(&self, max_width: usize) -> Result<Diagram, Error> {
         let g = self.folded();
         let g = g.as_ref();
         if g.nodes.is_empty() {
@@ -260,12 +265,9 @@ impl Graph {
         attempts.push((self.dir.turned(), 10));
         for (dir, wrap) in attempts {
             let body = Layout::new(g, dir, wrap)?.draw();
-            if body.lines().all(|l| width(l) <= max_width) {
+            if body.width() <= max_width {
                 return Ok(match &self.title {
-                    Some(title) => {
-                        let title = text::wrap(title, max_width).join("\n");
-                        format!("{title}\n\n{body}")
-                    }
+                    Some(title) => body.titled(&text::wrap(title, max_width)),
                     None => body,
                 });
             }
@@ -1343,7 +1345,7 @@ impl<'g> Layout<'g> {
         }
     }
 
-    fn draw(&self) -> String {
+    fn draw(&self) -> Diagram {
         let (w, h) = self.screen_size();
         let mut canvas = Canvas::new(w.max(1), h.max(1));
         let clusters = self.draw_cluster_frames(&mut canvas);
@@ -1363,9 +1365,11 @@ impl<'g> Layout<'g> {
             if let Kind::Label(e) = self.nodes[n].kind {
                 let node = &self.nodes[n];
                 let rect = self.screen_rect(node.r0, node.pos, node.along, node.cross);
+                canvas.set_pen(self.g.edges[e].look.caption());
                 draw_text_block(&mut canvas, rect, &self.edge_labels[e], Align::Center);
             }
         }
+        canvas.set_pen(Paint::default());
         canvas.render()
     }
 
@@ -1374,11 +1378,18 @@ impl<'g> Layout<'g> {
         let b = &self.real[i];
         let (x, y, w, h) = self.screen_rect(node.r0, node.pos, node.along, node.cross);
         let shape = self.g.nodes[i].shape;
+        let look = self.g.nodes[i].look;
         if let Shape::Dot(c) = shape {
+            canvas.set_pen(look.label());
             canvas.put(x, y, c);
+            canvas.set_pen(Paint::default());
             return;
         }
+        if let Some(fill) = look.fill {
+            canvas.fill(x + 1, y + 1, w.saturating_sub(2), h.saturating_sub(2), fill);
+        }
         let frame = shape.frame();
+        canvas.set_pen(look.stroke());
         canvas.frame(x, y, w, h, &frame);
         let content: usize = b
             .sections
@@ -1391,6 +1402,7 @@ impl<'g> Layout<'g> {
         let pad = shape.padding();
         for (k, section) in b.sections.iter().enumerate() {
             if k > 0 {
+                canvas.set_pen(look.stroke());
                 canvas.put(x, row, if frame.left == '║' { '╟' } else { '├' });
                 for cx in x + 1..x + w - 1 {
                     canvas.put(cx, row, '─');
@@ -1398,6 +1410,7 @@ impl<'g> Layout<'g> {
                 canvas.put(x + w - 1, row, if frame.right == '║' { '╢' } else { '┤' });
                 row += 1;
             }
+            canvas.set_pen(look.label());
             for line in &section.lines {
                 match section.align {
                     Align::Center => canvas.text_centered(x + 1, w - 2, row, line),
@@ -1411,6 +1424,7 @@ impl<'g> Layout<'g> {
                 row += 1;
             }
         }
+        canvas.set_pen(Paint::default());
     }
 
     /// Screen direction of the abstract along axis, toward higher ranks.
@@ -1464,6 +1478,7 @@ impl<'g> Layout<'g> {
             .iter()
             .map(|&(r, c)| self.screen_point(r, c))
             .collect();
+        canvas.set_pen(edge.look.stroke());
         for pair in screen.windows(2) {
             canvas.run(pair[0], pair[1], edge.stroke);
         }
@@ -1476,6 +1491,7 @@ impl<'g> Layout<'g> {
             let (x, y) = screen[n - 1];
             canvas.put(x, y, m.glyph(self.along_dir()));
         }
+        canvas.set_pen(Paint::default());
     }
 
     fn draw_loops(&self, canvas: &mut Canvas, i: usize) {
@@ -1501,6 +1517,7 @@ impl<'g> Layout<'g> {
         if edge.head.is_some() {
             pts[3] = self.screen_point(r2, edge_c + 1);
         }
+        canvas.set_pen(edge.look.stroke());
         for pair in pts.windows(2) {
             canvas.run(pair[0], pair[1], edge.stroke);
         }
@@ -1511,8 +1528,10 @@ impl<'g> Layout<'g> {
         if let Some(m) = edge.head {
             canvas.put(pts[3].0, pts[3].1, m.glyph(inward));
         }
+        canvas.set_pen(edge.look.caption());
         let label = &self.loop_labels[i];
         if label.is_empty() {
+            canvas.set_pen(Paint::default());
             return;
         }
         let (lw, lh) = (text::max_width(label), label.len());
@@ -1522,6 +1541,7 @@ impl<'g> Layout<'g> {
             self.screen_rect(r1, edge_c + 3, lw, lh)
         };
         draw_text_block(canvas, rect, label, Align::Left);
+        canvas.set_pen(Paint::default());
     }
 }
 

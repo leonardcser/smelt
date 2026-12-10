@@ -655,7 +655,7 @@ impl<'d> Layout<'d> {
                 Stroke::Solid,
             );
         }
-        c.render()
+        c.render().to_string()
     }
 
     fn draw_activations(

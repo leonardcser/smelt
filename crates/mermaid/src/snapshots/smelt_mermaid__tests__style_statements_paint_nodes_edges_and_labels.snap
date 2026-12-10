@@ -1,0 +1,7 @@
+---
+source: crates/mermaid/src/tests.rs
+expression: diagram.to_string()
+---
+┌───┐        ┌───┐
+│ A ├──uses─▶│ B │
+└───┘        └───┘

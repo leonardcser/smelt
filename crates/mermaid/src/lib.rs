@@ -4,6 +4,9 @@
 //! entity-relationship and git graph diagrams, gantt and pie charts, and
 //! mindmaps. [`render`] fails instead of producing a partial diagram, so
 //! callers can fall back to showing the source.
+//!
+//! Flowchart colors from `style`, `classDef` and `linkStyle` come back as
+//! painted spans in the [`Diagram`].
 
 mod canvas;
 mod class;
@@ -16,6 +19,7 @@ mod mindmap;
 mod pie;
 mod sequence;
 mod state;
+mod style;
 mod text;
 
 #[cfg(test)]
@@ -51,25 +55,123 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Renders Mermaid `source` as text no wider than `max_width` columns.
-pub fn render(source: &str, max_width: usize) -> Result<String, Error> {
+/// Renders Mermaid `source` no wider than `max_width` columns.
+pub fn render(source: &str, max_width: usize) -> Result<Diagram, Error> {
     if source.len() > MAX_SOURCE {
         return Err(Error::TooLarge);
     }
     let doc = Document::parse(source)?;
     let out = match doc.kind.as_str() {
-        "flowchart" | "graph" | "flowchart-elk" => flowchart::parse(&doc)?.render(max_width)?,
+        "flowchart" | "graph" | "flowchart-elk" => {
+            return flowchart::parse(&doc)?.render(max_width)
+        }
+        "stateDiagram" | "stateDiagram-v2" => return state::parse(&doc)?.render(max_width),
+        "classDiagram" | "classDiagram-v2" => return class::parse(&doc)?.render(max_width),
+        "erDiagram" => return er::parse(&doc)?.render(max_width),
         "sequenceDiagram" => sequence::render(&doc, max_width)?,
-        "stateDiagram" | "stateDiagram-v2" => state::parse(&doc)?.render(max_width)?,
-        "classDiagram" | "classDiagram-v2" => class::parse(&doc)?.render(max_width)?,
-        "erDiagram" => er::parse(&doc)?.render(max_width)?,
         "pie" => pie::render(&doc, max_width)?,
         "gantt" => gantt::render(&doc, max_width)?,
         "gitGraph" | "gitGraph:" => gitgraph::render(&doc, max_width)?,
         "mindmap" => mindmap::render(&doc, max_width)?,
         other => return Err(Error::Unsupported(other.to_string())),
     };
-    Ok(out)
+    Ok(Diagram::plain(&out))
+}
+
+/// A 24-bit color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+/// How a span is drawn. `None` colors use the surrounding style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Paint {
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// A run of text with one paint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub paint: Paint,
+}
+
+/// A drawn diagram: rows of styled spans. `Display` writes the plain text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagram {
+    rows: Vec<Vec<Span>>,
+}
+
+impl Diagram {
+    pub(crate) fn new(rows: Vec<Vec<Span>>) -> Self {
+        Self { rows }
+    }
+
+    /// Unstyled rows, one per line of `text`.
+    pub(crate) fn plain(text: &str) -> Self {
+        let rows = text
+            .lines()
+            .map(|line| {
+                if line.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Span {
+                        text: line.to_string(),
+                        paint: Paint::default(),
+                    }]
+                }
+            })
+            .collect();
+        Self { rows }
+    }
+
+    /// Places plain `lines` and a blank row above the diagram.
+    pub(crate) fn titled(mut self, lines: &[String]) -> Self {
+        let mut rows = Diagram::plain(&lines.join("\n")).rows;
+        rows.push(Vec::new());
+        rows.append(&mut self.rows);
+        self.rows = rows;
+        self
+    }
+
+    pub fn rows(&self) -> &[Vec<Span>] {
+        &self.rows
+    }
+
+    /// Columns taken by the widest row.
+    pub fn width(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| row.iter().map(|s| text::width(&s.text)).sum())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+impl fmt::Display for Diagram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, row) in self.rows.iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n")?;
+            }
+            for span in row {
+                f.write_str(&span.text)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Source split into the diagram header and body lines, with comments,

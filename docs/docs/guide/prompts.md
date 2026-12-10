@@ -104,9 +104,11 @@ not show, see
 
 A `mermaid` code block in an answer is drawn as a diagram: flowcharts with
 subgraphs, sequence, class, state, ER and git graph diagrams, gantt and pie
-charts, and mind maps. Diagrams are text, so they work in any terminal. A
-diagram that is still streaming, too wide or of an unsupported type stays as
-source. Copying it copies its Mermaid source.
+charts, and mind maps. Diagrams are text, so they work in any terminal.
+Flowcharts keep colors set with `style`, `classDef` or `linkStyle`: `stroke`
+colors borders and edges, `fill` backgrounds and `color` text. A diagram that
+is still streaming, too wide or of an unsupported type stays as source.
+Copying it copies its Mermaid source.
 
 ## Run a shell command yourself
 

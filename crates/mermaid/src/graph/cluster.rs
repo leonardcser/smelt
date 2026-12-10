@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 use super::{Dir, Edge, Graph, Kind, Layout, Node, MAX_NODES};
 use crate::canvas::{Canvas, Stroke};
+use crate::style::Look;
 use crate::text::{self, width};
-use crate::Error;
+use crate::{Error, Paint};
 
 /// A box drawn around a group of nodes, such as a flowchart subgraph or a
 /// composite state.
@@ -16,6 +17,7 @@ pub(crate) struct Cluster {
     /// Title, or `None` to take the label of the node with the same id.
     pub title: Option<Vec<String>>,
     pub parent: Option<usize>,
+    pub look: Look,
 }
 
 /// Screen corners of a box: left, top, right, bottom.
@@ -48,6 +50,7 @@ impl Graph {
             id: id.to_string(),
             title,
             parent,
+            look: Look::default(),
         });
         Ok(self.clusters.len() - 1)
     }
@@ -456,19 +459,23 @@ impl Layout<'_> {
     /// Draws every cluster's border and returns the screen rectangles.
     pub(super) fn draw_cluster_frames(&self, canvas: &mut Canvas) -> Vec<Rect> {
         let rects = self.cluster_rects();
-        for &(x0, y0, x1, y1) in &rects {
+        for (&(x0, y0, x1, y1), cluster) in rects.iter().zip(&self.g.clusters) {
+            canvas.set_pen(cluster.look.stroke());
             canvas.run((x0, y0), (x1, y0), Stroke::Solid);
             canvas.run((x0, y1), (x1, y1), Stroke::Solid);
             canvas.run((x0, y0), (x0, y1), Stroke::Solid);
             canvas.run((x1, y0), (x1, y1), Stroke::Solid);
         }
+        canvas.set_pen(Paint::default());
         rects
     }
 
     /// Writes each title on its cluster's top border, clear of the edges
     /// crossing it when there is room.
     pub(super) fn draw_cluster_titles(&self, canvas: &mut Canvas, rects: &[Rect]) {
-        for (&(x0, y0, x1, _), title) in rects.iter().zip(&self.titles) {
+        for ((&(x0, y0, x1, _), title), cluster) in
+            rects.iter().zip(&self.titles).zip(&self.g.clusters)
+        {
             let inner = x1 - x0 - 1;
             let title = text::truncate(title, inner.saturating_sub(4));
             let cells = title_cells(&title);
@@ -476,8 +483,10 @@ impl Layout<'_> {
                 continue;
             }
             let at = canvas.plain_run(y0, x0 + 1, x1, cells).unwrap_or(x0 + 1);
+            canvas.set_pen(cluster.look.caption());
             canvas.text(at + 1, y0, &format!(" {title} "));
         }
+        canvas.set_pen(Paint::default());
     }
 }
 
