@@ -1,4 +1,5 @@
 {% extends "main.html" %} {% block styles %} {{ super() }}
+{% include "partials/charts.html" %}
 <style>
   /* Every docs version renders this page with its own extra.css, so the
      homepage carries all of its styles here. */
@@ -126,15 +127,6 @@
   }
   .md-typeset .head p {
     margin: 0;
-    color: var(--md-default-fg-color--light);
-  }
-
-  /* A small label over a number or a group. */
-  .md-typeset .home .eyebrow {
-    margin: 0 0 0.4rem;
-    font-size: 0.64rem;
-    font-weight: 500;
-    line-height: 1.4;
     color: var(--md-default-fg-color--light);
   }
 
@@ -454,24 +446,7 @@
     color: var(--md-default-fg-color--light);
   }
 
-  /* The numbers: one headline figure per measurement over every agent's,
-     ranked, each named with its mark. */
-  .md-typeset .stat {
-    margin: 0 0 1rem;
-    font-size: 2rem;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: -0.03em;
-    font-variant-numeric: tabular-nums;
-    color: var(--md-default-fg-color);
-  }
-  .md-typeset .stat small {
-    margin-left: 0.15em;
-    font-size: 0.5em;
-    font-weight: 600;
-    letter-spacing: 0;
-    color: var(--md-default-fg-color--light);
-  }
+  /* The note under the numbers, with a link to the rest. */
   .md-typeset .more {
     padding: 0.9rem var(--home-pad);
   }
@@ -482,115 +457,6 @@
   }
   .md-typeset .more .cta {
     margin-top: 0.3rem;
-  }
-  .md-typeset ol.chart {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .md-typeset ol.chart li {
-    display: grid;
-    grid-template-columns: 6rem minmax(0, 1fr) 3rem;
-    align-items: center;
-    gap: 0.5rem;
-    height: 1.3rem;
-    margin: 0;
-    font-size: 0.64rem;
-    color: var(--md-default-fg-color--light);
-  }
-  .md-typeset .agent {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    min-width: 0;
-    white-space: nowrap;
-  }
-  /* Each agent's own mark and color, as on Harness Lab. A mark's
-     theme-colored parts take the page's ink. */
-  .md-typeset .agent .twemoji,
-  .md-typeset .agent .twemoji svg {
-    flex: none;
-    width: 0.85rem;
-    height: 0.85rem;
-    max-height: none;
-  }
-  .md-typeset .agent .twemoji {
-    color: var(--md-default-fg-color);
-  }
-  .md-typeset .agent svg .fill-fg {
-    fill: var(--md-default-fg-color);
-  }
-  .md-typeset .agent svg .fill-muted {
-    fill: var(--md-default-fg-color--light);
-  }
-  .md-typeset .agent svg .fill-bg {
-    fill: var(--md-default-bg-color);
-  }
-  ol.chart {
-    --h-claude-code: #d97757;
-    --h-codex: #1f1f1e;
-    --h-fx: #868580;
-    --h-omp: #8b5cf6;
-    --h-opencode: #4f69dd;
-    --h-pi: #d29a2e;
-    --h-smelt: #c4321f;
-  }
-  [data-md-color-scheme="slate"] ol.chart {
-    --h-claude-code: #e3896b;
-    --h-codex: #cfcec8;
-    --h-fx: #8a8984;
-    --h-omp: #a78bfa;
-    --h-opencode: #7189f8;
-    --h-pi: #f1be58;
-    --h-smelt: #ef5f4b;
-  }
-  ol.chart .claude-code {
-    --bar: var(--h-claude-code);
-  }
-  ol.chart .codex {
-    --bar: var(--h-codex);
-  }
-  ol.chart .fx {
-    --bar: var(--h-fx);
-  }
-  ol.chart .omp {
-    --bar: var(--h-omp);
-  }
-  ol.chart .opencode {
-    --bar: var(--h-opencode);
-  }
-  ol.chart .pi {
-    --bar: var(--h-pi);
-  }
-  ol.chart .smelt {
-    --bar: var(--h-smelt);
-  }
-  .md-typeset ol.chart li i {
-    position: relative;
-    height: 0.55rem;
-    background: linear-gradient(to right, var(--bar) 0 var(--v), transparent 0);
-  }
-  .md-typeset ol.chart li i[style*="--lo"]::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: var(--lo);
-    width: calc(var(--hi) - var(--lo));
-    height: 0.35rem;
-    box-sizing: border-box;
-    transform: translateY(-50%);
-    border-left: 1px solid currentColor;
-    border-right: 1px solid currentColor;
-    background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat;
-  }
-  .md-typeset ol.chart li b {
-    font-weight: 400;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-  .md-typeset ol.chart li.me :is(.agent, b) {
-    font-weight: 700;
-    color: var(--md-default-fg-color);
   }
 
   /* What smelt does best: a row each, a short pitch in one cell and the

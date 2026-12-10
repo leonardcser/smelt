@@ -48,11 +48,13 @@ SITE_PAGES = {
     "docs/guide/design.md": "Why smelt",
 }
 # The landing page and the site pages, relative to `docs/`. They belong to the
-# site, not to any one version, so every build takes them from main, with the
-# logos and replays the landing page embeds.
+# site, not to any one version, so every build takes them from main, with their
+# templates and the logos and replays the landing page embeds.
 HOME = (
     "overrides/home.html",
     "docs/index.md",
+    "overrides/benchmarks.html",
+    "overrides/partials/charts.html",
     "docs/javascripts/home.js",
     "docs/assets/social-card.png",
     *SITE_PAGES,
