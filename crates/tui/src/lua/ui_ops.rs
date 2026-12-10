@@ -858,17 +858,16 @@ fn apply_input_edit(
         .win(leaf)
         .map(|w| (w.cpos(), w.selection_anchor()))
         .unwrap_or((0, None));
+    let buf = ui.win_buf_mut(leaf)?;
     let mut edit = crate::line_input::LineEdit::with_selection(old.clone(), cursor, anchor);
-    edit.apply(command);
+    edit.apply(command, &mut buf.history);
     let new = edit.text().to_string();
     if new == old && new.is_empty() {
         return None;
     }
-    if let Some(buf) = ui.win_buf_mut(leaf) {
-        buf.set_lines(0, 1, vec![new.clone()]);
-        if !new.is_empty() {
-            crate::content::prompt_buf::set_placeholder_extmark(buf, None);
-        }
+    buf.set_lines(0, 1, vec![new.clone()]);
+    if !new.is_empty() {
+        crate::content::prompt_buf::set_placeholder_extmark(buf, None);
     }
     if let Some(win) = ui.win_mut(leaf) {
         win.set_cursor_byte_single_line(&new, edit.cursor());

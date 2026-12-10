@@ -6,6 +6,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use smelt_buffer::text;
+use smelt_buffer::undo::{EditRun, UndoEntry, UndoHistory};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LineEdit {
@@ -46,6 +47,8 @@ pub(crate) enum EditCommand {
     MoveHome { select: bool },
     MoveEnd { select: bool },
     SelectAll,
+    Undo,
+    Redo,
 }
 
 impl LineEdit {
@@ -98,9 +101,78 @@ impl LineEdit {
         (start != end).then_some(start..end)
     }
 
-    pub(crate) fn apply(&mut self, command: EditCommand) -> bool {
+    /// Apply `command`, keeping undo steps in `history`. Returns whether the
+    /// text, cursor or selection changed.
+    pub(crate) fn apply(&mut self, command: EditCommand, history: &mut UndoHistory) -> bool {
         let before = self.clone();
         match command {
+            EditCommand::Undo => {
+                if let Some(entry) = history.undo(self.undo_entry()) {
+                    self.restore(entry);
+                }
+            }
+            EditCommand::Redo => {
+                if let Some(entry) = history.redo(self.undo_entry()) {
+                    self.restore(entry);
+                }
+            }
+            command => {
+                let run = self.undo_run(&command);
+                self.edit(command);
+                if self.text != before.text {
+                    before.save_undo(history, run);
+                }
+                history.settle_run(self.cursor, self.text.len());
+            }
+        }
+        *self != before
+    }
+
+    /// The run of small edits `command` joins for undo, or `None` when it is
+    /// an undo step of its own.
+    fn undo_run(&self, command: &EditCommand) -> Option<EditRun> {
+        match command {
+            _ if self.selection_range().is_some() => None,
+            EditCommand::InsertChar(_) => Some(EditRun::Typing),
+            EditCommand::Backspace | EditCommand::Delete => Some(EditRun::Deleting),
+            _ => None,
+        }
+    }
+
+    /// Save this state, from before an edit of `run`, as an undo step unless
+    /// the edit continues the open run. Each typed word undoes on its own.
+    fn save_undo(&self, history: &mut UndoHistory, run: Option<EditRun>) {
+        let Some(run) = run else {
+            history.save(self.undo_entry());
+            return;
+        };
+        let after_space = text::slice(&self.text, 0..self.cursor)
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace);
+        if run == EditRun::Typing && after_space {
+            history.end_run();
+        }
+        if history.continues_run(run, self.cursor, self.text.len()) {
+            history.continue_run(run);
+        } else {
+            history.save_in_run(run, self.undo_entry());
+        }
+    }
+
+    fn undo_entry(&self) -> UndoEntry {
+        UndoEntry::snapshot(&self.text, self.cursor, &[])
+    }
+
+    fn restore(&mut self, entry: UndoEntry) {
+        self.cursor = text::snap_grapheme(&entry.buf, entry.cpos);
+        self.text = entry.buf;
+        self.selection_anchor = None;
+    }
+
+    fn edit(&mut self, command: EditCommand) {
+        match command {
+            EditCommand::Undo | EditCommand::Redo => {}
             EditCommand::InsertChar(c) => {
                 let mut buf = [0; 4];
                 let s = c.encode_utf8(&mut buf);
@@ -137,7 +209,6 @@ impl LineEdit {
                 self.selection_anchor = (!self.text.is_empty()).then_some(0);
             }
         }
-        *self != before
     }
 
     fn insert_text(&mut self, s: &str) {
@@ -340,6 +411,10 @@ pub(crate) fn default_key_bindings() -> Vec<LineInputKeyBinding> {
         LineInputKeyBinding::new(K::Char('u'), M::CONTROL, E::DeleteToStart),
         LineInputKeyBinding::new(K::Char('k'), M::CONTROL, E::DeleteToEnd),
         LineInputKeyBinding::new(K::Char('a'), M::SUPER, E::SelectAll),
+        LineInputKeyBinding::new(K::Char('z'), M::SUPER, E::Undo),
+        LineInputKeyBinding::new(K::Char('_'), M::CONTROL, E::Undo),
+        LineInputKeyBinding::new(K::Char('z'), M::SUPER | M::SHIFT, E::Redo),
+        LineInputKeyBinding::new(K::Char('Z'), M::SUPER, E::Redo),
     ]
 }
 
@@ -387,10 +462,34 @@ fn is_word_char(c: char) -> bool {
 mod tests {
     use super::*;
 
+    impl LineEdit {
+        fn run(&mut self, command: EditCommand) -> bool {
+            self.apply(command, &mut UndoHistory::default())
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_restore_edits() {
+        let mut history = UndoHistory::default();
+        let mut edit = LineEdit::new(String::new(), 0);
+        for c in "find me".chars() {
+            edit.apply(EditCommand::InsertChar(c), &mut history);
+        }
+        edit.apply(EditCommand::DeleteToStart, &mut history);
+        assert_eq!(edit.text(), "");
+
+        edit.apply(EditCommand::Undo, &mut history);
+        assert_eq!((edit.text(), edit.cursor()), ("find me", 7));
+        edit.apply(EditCommand::Undo, &mut history);
+        assert_eq!(edit.text(), "find ");
+        edit.apply(EditCommand::Redo, &mut history);
+        assert_eq!(edit.text(), "find me");
+    }
+
     #[test]
     fn inserts_text_at_cursor() {
         let mut edit = LineEdit::new("helo".into(), 2);
-        assert!(edit.apply(EditCommand::InsertChar('l')));
+        assert!(edit.run(EditCommand::InsertChar('l')));
         assert_eq!(edit.text(), "hello");
         assert_eq!(edit.cursor(), 3);
     }
@@ -398,18 +497,18 @@ mod tests {
     #[test]
     fn paste_collapses_newlines_to_spaces() {
         let mut edit = LineEdit::new("say ".into(), 4);
-        edit.apply(EditCommand::InsertText("hello\nworld\r\nagain".into()));
+        edit.run(EditCommand::InsertText("hello\nworld\r\nagain".into()));
         assert_eq!(edit.text(), "say hello world again");
     }
 
     #[test]
     fn cursor_motion_is_utf8_safe() {
         let mut edit = LineEdit::new("a日本b".into(), 1);
-        edit.apply(EditCommand::MoveRight { select: false });
+        edit.run(EditCommand::MoveRight { select: false });
         assert_eq!(edit.cursor(), 4);
-        edit.apply(EditCommand::MoveRight { select: false });
+        edit.run(EditCommand::MoveRight { select: false });
         assert_eq!(edit.cursor(), 7);
-        edit.apply(EditCommand::Backspace);
+        edit.run(EditCommand::Backspace);
         assert_eq!(edit.text(), "a日b");
         assert_eq!(edit.cursor(), 4);
     }
@@ -422,13 +521,13 @@ mod tests {
             let end = start + grapheme.len();
             let mut edit = LineEdit::new(text.clone(), start);
 
-            edit.apply(EditCommand::MoveRight { select: true });
+            edit.run(EditCommand::MoveRight { select: true });
             assert_eq!(edit.selection_range(), Some(start..end), "{grapheme:?}");
-            edit.apply(EditCommand::Backspace);
+            edit.run(EditCommand::Backspace);
             assert_eq!(edit.text(), "ab", "{grapheme:?}");
 
             let mut edit = LineEdit::new(text, end);
-            edit.apply(EditCommand::Backspace);
+            edit.run(EditCommand::Backspace);
             assert_eq!(edit.text(), "ab", "{grapheme:?}");
             assert_eq!(edit.cursor(), start, "{grapheme:?}");
         }
@@ -438,7 +537,7 @@ mod tests {
     fn pasted_graphemes_are_preserved_exactly() {
         let pasted = "besta\u{308}tigt 👩\u{200d}💻 9\u{fe0f}";
         let mut edit = LineEdit::new(String::new(), 0);
-        edit.apply(EditCommand::InsertText(pasted.into()));
+        edit.run(EditCommand::InsertText(pasted.into()));
         assert_eq!(edit.text(), pasted);
         assert_eq!(edit.cursor(), pasted.len());
     }
@@ -452,7 +551,7 @@ mod tests {
             ("🇨", "🇦z"),
         ] {
             let mut edit = LineEdit::new(following.into(), 0);
-            edit.apply(EditCommand::InsertText(inserted.into()));
+            edit.run(EditCommand::InsertText(inserted.into()));
             assert_eq!(edit.text(), format!("{inserted}{following}"));
             assert_eq!(
                 text::snap_grapheme(edit.text(), edit.cursor()),
@@ -465,7 +564,7 @@ mod tests {
     #[test]
     fn deletion_cursor_stays_valid_when_neighbors_form_a_grapheme() {
         let mut edit = LineEdit::new("🇨 🇦z".into(), "🇨 ".len());
-        edit.apply(EditCommand::Backspace);
+        edit.run(EditCommand::Backspace);
         assert_eq!(edit.text(), "🇨🇦z");
         assert_eq!(
             text::snap_grapheme(edit.text(), edit.cursor()),
@@ -476,7 +575,7 @@ mod tests {
     #[test]
     fn replaces_selection_on_insert() {
         let mut edit = LineEdit::with_selection("hello".into(), 4, Some(1));
-        edit.apply(EditCommand::InsertText("i".into()));
+        edit.run(EditCommand::InsertText("i".into()));
         assert_eq!(edit.text(), "hio");
         assert_eq!(edit.cursor(), 2);
         assert_eq!(edit.selection_anchor(), None);
@@ -485,17 +584,17 @@ mod tests {
     #[test]
     fn shift_motion_creates_selection() {
         let mut edit = LineEdit::new("hello".into(), 5);
-        edit.apply(EditCommand::MoveLeft { select: true });
-        edit.apply(EditCommand::MoveLeft { select: true });
+        edit.run(EditCommand::MoveLeft { select: true });
+        edit.run(EditCommand::MoveLeft { select: true });
         assert_eq!(edit.selection_range(), Some(3..5));
-        edit.apply(EditCommand::Backspace);
+        edit.run(EditCommand::Backspace);
         assert_eq!(edit.text(), "hel");
     }
 
     #[test]
     fn word_delete_uses_word_boundaries() {
         let mut edit = LineEdit::new("hello world".into(), "hello world".len());
-        edit.apply(EditCommand::DeleteWordBack);
+        edit.run(EditCommand::DeleteWordBack);
         assert_eq!(edit.text(), "hello ");
         assert_eq!(edit.cursor(), 6);
     }

@@ -461,6 +461,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `home` | all | `line_start` | Move to the start of the line |
     | `left` | all | `move_left` | Move left |
     | `right` | all | `move_right` | Move right |
+    | `cmd+Z` | all | `redo` | Redo the last undone edit |
     | `cmd+a` | all | `select_all` | Select all text |
     | `shift+left` | all | `select_left` | Extend the selection left |
     | `shift+end` | all | `select_line_end` | Extend the selection to the end of the line |
@@ -471,6 +472,8 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `alt+shift+right` | all | `select_word_forward` | Extend the selection to the next word |
     | `ctrl+shift+right` | all | `select_word_forward` | Extend the selection to the next word |
     | `enter` | all | `submit` | Submit the text |
+    | `cmd+z` | all | `undo` | Undo the last edit |
+    | `ctrl+_` | all | `undo` | Undo the last edit |
     | `alt+left` | all | `word_backward` | Move to the previous word |
     | `ctrl+left` | all | `word_backward` | Move to the previous word |
     | `alt+right` | all | `word_forward` | Move to the next word |

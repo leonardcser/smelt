@@ -157,6 +157,8 @@ fn input_edit(action: &str) -> Option<EditCommand> {
         "select_line_start" => E::MoveHome { select: true },
         "select_line_end" => E::MoveEnd { select: true },
         "select_all" => E::SelectAll,
+        "undo" => E::Undo,
+        "redo" => E::Redo,
         _ => return None,
     })
 }

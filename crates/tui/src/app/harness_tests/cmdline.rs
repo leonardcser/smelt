@@ -147,3 +147,21 @@ fn register_cmdline_test_commands(app: &mut TestApp) {
         "#,
     ));
 }
+
+#[test]
+fn cmdline_undoes_and_redoes_edits() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Char(':'));
+    app.type_text("set wrap");
+    app.press_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert_eq!(app.state().cmdline_text, "set ");
+
+    app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
+    assert_eq!(app.state().cmdline_text, "set wrap");
+    app.press_mod(
+        KeyCode::Char('z'),
+        KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    );
+    assert_eq!(app.state().cmdline_text, "set ");
+}

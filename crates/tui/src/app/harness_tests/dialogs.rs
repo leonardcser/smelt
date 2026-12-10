@@ -3791,3 +3791,32 @@ fn holding_the_splash_logo_burns_the_fire_until_release() {
     }
     assert_eq!(logo(&app.render_to_frame()), logo(&resting));
 }
+
+#[test]
+fn dialog_input_undoes_a_line_delete() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local input = smelt.input.new({ placeholder = "answer" })
+        _G.__undo_answer_buf = input:buf()
+        smelt.dialog.new({
+          title = "question",
+          focus = input:win(),
+          panels = { { input:win(), height = "fit" } },
+        })
+        "#
+    ));
+    let line = |app: &mut TestApp| {
+        app.eval_lua::<String>("return _G.__undo_answer_buf:line(1)")
+            .unwrap()
+    };
+
+    app.type_text("my answer");
+    app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    assert_eq!(line(&mut app), "");
+
+    app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
+    assert_eq!(line(&mut app), "my answer");
+    app.press_mod(KeyCode::Char('_'), KeyModifiers::CONTROL);
+    assert_eq!(line(&mut app), "my ");
+}

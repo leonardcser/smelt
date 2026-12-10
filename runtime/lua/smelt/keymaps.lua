@@ -263,6 +263,8 @@ smelt.keymap.scope("input", {
     select_line_start    = "Extend the selection to the start of the line",
     select_line_end      = "Extend the selection to the end of the line",
     select_all           = "Select all text",
+    undo                 = "Undo the last edit",
+    redo                 = "Redo the last undone edit",
   },
   keys = {
     { "", "<CR>",        "submit"               },
@@ -295,5 +297,8 @@ smelt.keymap.scope("input", {
     { "", "<S-Home>",    "select_line_start"    },
     { "", "<S-End>",     "select_line_end"      },
     { "", "<D-a>",       "select_all"           },
+    { "", "<C-_>",       "undo"                 },
+    { "", "<D-z>",       "undo"                 },
+    { "", "<D-Z>",       "redo"                 },
   },
 })

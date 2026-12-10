@@ -335,7 +335,16 @@ impl TuiApp {
     fn cmdline_apply_edit(&mut self, command: crate::line_input::EditCommand) {
         let mut edit = self.cmdline_edit();
         let old_text = edit.text().to_string();
-        edit.apply(command);
+        let Some(buf) = self
+            .well_known
+            .cmdline
+            .and_then(|win| self.ui.win(win))
+            .map(|w| w.buf)
+            .and_then(|buf| self.ui.buf_mut(buf))
+        else {
+            return;
+        };
+        edit.apply(command, &mut buf.history);
         let text = edit.text().to_string();
         let cursor = edit.cursor();
         let selection_anchor = edit.selection_anchor();
