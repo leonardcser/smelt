@@ -1332,7 +1332,7 @@ fn named_redeclaration_replaces_omitted_options_and_keeps_view() {
     std::fs::write(
         &init,
         r#"
-        local buf = smelt.buf.new({ name = "w.buf", editable = true, undo = 5 })
+        local buf = smelt.buf.new({ name = "w.buf", undo = 5 })
         buf:set_lines({ "a", "b", "c", "d", "e" })
         buf:set_readonly(true)
         smelt.buf.new({ name = "md.buf", mode = "markdown" })

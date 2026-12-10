@@ -103,16 +103,10 @@ impl LuaType for LuaBufNewOpts {
                                         doc: "When true, UI editing operations cannot mutate the buffer.",
                 },
                 LuaClassField {
-                    name: "editable",
-                    ty: "boolean".into(),
-                    optional: true,
-                                        doc: "Enable undo history for plugin-managed editable buffers.",
-                },
-                LuaClassField {
                     name: "undo",
                     ty: "integer".into(),
                     optional: true,
-                                        doc: "Undo history entry limit when `editable = true` (defaults to 100).",
+                                        doc: "Most undo steps kept for edits made in the buffer (defaults to 100; 0 turns undo off).",
                 },
                 LuaClassField {
                     name: "mode",
@@ -387,16 +381,12 @@ pub(super) fn create_or_open(
     let readonly: bool = opts
         .and_then(|t| t.get::<bool>("readonly").ok())
         .unwrap_or(false);
-    let editable: bool = opts
-        .and_then(|t| t.get::<bool>("editable").ok())
-        .unwrap_or(false);
-    let undo_limit: Option<usize> = opts
+    let undo_limit = opts
         .and_then(|t| t.get::<Option<u64>>("undo").ok())
         .flatten()
-        .map(|n| n as usize);
-    let undo_limit = undo_limit
-        .filter(|_| editable)
-        .unwrap_or(crate::smelt_edit::UndoHistory::DEFAULT_LIMIT);
+        .map_or(crate::smelt_edit::UndoHistory::DEFAULT_LIMIT, |n| {
+            n as usize
+        });
     let declare = move |buffer: &mut crate::smelt_edit::Buffer| {
         buffer.readonly = readonly;
         match &format {

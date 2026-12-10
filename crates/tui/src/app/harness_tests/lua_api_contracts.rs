@@ -254,7 +254,7 @@ fn lua_buf_win_overlay_contracts_are_available() {
             local ns = smelt.ns("coverage.buf_win_overlay")
             assert(type(ns) == "number", "ns returns number")
 
-            local buf = smelt.buf.new({ name = "coverage.contract.buf", readonly = true, editable = true })
+            local buf = smelt.buf.new({ name = "coverage.contract.buf", readonly = true, undo = 0 })
             assert(tostring(buf):find("Buf#", 1, true) == 1, "buf tostring")
             assert(buf:readonly() == true, "initial readonly")
             assert(buf:set_readonly(false) == buf, "readonly setter chain")

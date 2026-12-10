@@ -192,7 +192,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             if let Some(name) = &window_opts.name {
                 buf_opts.set("name", format!("{name}.buf"))?;
             }
-            buf_opts.set("editable", true)?;
             let buf = super::buf::create_or_open(&shared, Some(&buf_opts))?;
             crate::lua::try_with_ui_host(|host| {
                 host.with_ui(|ui| {
