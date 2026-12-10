@@ -27,10 +27,9 @@ fn sandbox_for(
     super::sandbox::current(shared, None)
 }
 
-fn current_shell_spec(
-    shared: &Arc<LuaShared>,
-    opts: Option<&mlua::Table>,
-) -> LuaResult<process::ShellSpec> {
+/// The shell the settings pick, with the session's environment. Commands
+/// run unconfined in it until given a sandbox.
+pub(super) fn configured_shell() -> process::ShellSpec {
     let (shell, env) = crate::host::try_with_core(|core| {
         (
             core.config.settings.shell.clone(),
@@ -48,8 +47,17 @@ fn current_shell_spec(
         None => process::ShellSpec::default(),
     };
     spec.env = env;
-    spec.sandbox = sandbox_for(shared, opts)?;
-    Ok(spec)
+    spec
+}
+
+fn current_shell_spec(
+    shared: &Arc<LuaShared>,
+    opts: Option<&mlua::Table>,
+) -> LuaResult<process::ShellSpec> {
+    Ok(process::ShellSpec {
+        sandbox: sandbox_for(shared, opts)?,
+        ..configured_shell()
+    })
 }
 
 fn output_table(lua: &Lua, out: process::JobOutput) -> LuaResult<mlua::Table> {
@@ -114,28 +122,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             Ok(crate::host::try_with_core(|core| core.detach_foreground_process()).unwrap_or(false))
         },
     )?;
-    {
-        let s = Arc::clone(shared);
-        m.private_live_only_fn(
-            "__start_stop",
-            &["task_id", "id"],
-            move |_, (task_id, id): (u64, String)| -> LuaResult<()> {
-                let supervisor =
-                    crate::host::try_with_core(|core| core.jobs.clone()).ok_or_else(|| {
-                        mlua::Error::external("process.__start_stop: app unavailable")
-                    })?;
-                let sink = s.resume_sink();
-                tokio::spawn(async move {
-                    let payload = match supervisor.stop(&id).await {
-                        Ok(output) => serde_json::json!({ "text": output.text }),
-                        Err(err) => serde_json::json!({ "err": err }),
-                    };
-                    sink.resolve_json(task_id, payload);
-                });
-                Ok(())
-            },
-        )?;
-    }
     m.fn_(
         "output",
         "Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_ms, pid? }`, or `nil, err` when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.",
@@ -226,81 +212,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
-    // Run `command` as a contained job for the active tool call, streaming
-    // bounded output into live tool call `call_id` and resolving task `task_id`
-    // with `{ content, is_error, timed_out, background_id?, termination? }` (or
-    // `{ __cancelled = true }` if cancelled). `opts.timeout_ms` sets the
-    // deadline. When `opts.background_on_timeout` is true, the same supervised
-    // job keeps running in the background. It runs in the call's sandbox;
-    // `opts.sandbox = false` runs it unconfined.
-    {
-        let shared_run_streaming = Arc::clone(shared);
-        m.private_live_only_fn(
-            "__run_streaming",
-            &["task_id", "call_id", "command", "opts"],
-            move |_,
-                  (task_id, call_id, command, opts): (u64, String, String, mlua::Table)|
-                  -> LuaResult<()> {
-                let timeout_ms: u64 = opts.get("timeout_ms")?;
-                let background_on_timeout = opts
-                    .get::<Option<bool>>("background_on_timeout")?
-                    .unwrap_or(false);
-                let shell = current_shell_spec(&shared_run_streaming, Some(&opts))?;
-                let (injector, supervisor, now) = crate::host::try_with_core(|core| {
-                    (
-                        core.engine.injector(),
-                        core.jobs.clone(),
-                        core.clock.instant_now(),
-                    )
-                })
-                .ok_or_else(|| mlua::Error::external("process.__run_streaming: app unavailable"))?;
-                let invocation_id = crate::lua::current_tool_invocation()
-                    .map(|invocation| invocation.invocation_id)
-                    .ok_or_else(|| {
-                        mlua::Error::external("process.__run_streaming: no active tool invocation")
-                    })?;
-                let cwd = shared_run_streaming.evaluation_cwd();
-                let sink = shared_run_streaming.resume_sink();
-                let cancel = crate::lua::current_task_cancel();
-                let timeout = std::time::Duration::from_millis(timeout_ms);
-                tokio::spawn(async move {
-                    let on_line = |line: String| {
-                        injector.inject_tool_output(invocation_id, call_id.clone(), line);
-                    };
-                    let out = supervisor
-                        .run(
-                            &command,
-                            process::JobRunConfig {
-                                timeout: Some(timeout),
-                                shell,
-                                cwd,
-                                started_at: now,
-                                cancel: cancel.clone(),
-                                background_on_timeout,
-                                detachable: true,
-                            },
-                            on_line,
-                        )
-                        .await;
-                    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                        let payload = serde_json::json!({ "__cancelled": true });
-                        sink.resolve_json(task_id, payload);
-                        return;
-                    }
-                    let payload = serde_json::json!({
-                        "content": out.content,
-                        "is_error": out.is_error,
-                        "timed_out": out.timed_out,
-                        "background_id": out.background_id,
-                        "termination": out.termination.map(protocol::JobTermination::as_str),
-                    });
-                    sink.resolve_json(task_id, payload);
-                });
-                Ok(())
-            },
-        )?;
-    }
-
     Ok(())
 }
 

@@ -1,0 +1,198 @@
+use crate::process::{JobRunConfig, ShellSpec};
+use crate::tool::{bool_arg, int_arg, str_arg};
+use crate::{shell, Args, Context, Tool};
+use futures_util::future::BoxFuture;
+use protocol::{Access, JobTermination, ToolOutcome};
+use serde_json::{json, Map, Value};
+use std::time::Duration;
+
+/// Foreground timeout when the call sets none.
+pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+pub const MAX_TIMEOUT_MS: u64 = 600_000;
+
+/// Runs a shell command in the working directory, in the call's sandbox.
+///
+/// A foreground command streams its output to `Context::output`. A
+/// background command, or one that outlives its timeout, keeps running in
+/// `Context::jobs`.
+pub struct Bash;
+
+impl Tool for Bash {
+    fn name(&self) -> &str {
+        "bash"
+    }
+
+    fn description(&self) -> &str {
+        "Run a non-interactive Bash command. Use a non-interactive alternative to editors, pagers, or interactive rebases, or ask the user to run them. \
+         Each call starts in the session working directory; `cd` does not persist. Prefer absolute paths. Limit long output with `head`, `tail`, or `grep`. \
+         Use `run_mode`, not shell `&`, for background jobs. While waiting for a result, do other work or end the turn instead of sleeping or polling. \
+         Use `read_process_output` and `stop_process` with the job ID. For unmanaged processes, verify the exact PID; avoid broad `pkill -f` or `killall` commands."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string", "description": "Shell command to execute." },
+                "description": { "type": "string", "description": "Command summary (max 10 words)." },
+                "timeout_ms": { "type": "integer", "description": "Foreground timeout in milliseconds; default: 120000; max: 600000." },
+                "run_mode": {
+                    "type": "string",
+                    "enum": ["foreground", "background", "background_no_followup"],
+                    "description": "foreground (default): wait for the result. Both background modes return a job ID immediately. \
+                        background delivers the result on exit, even after the turn ends. \
+                        background_no_followup neither keeps the session waiting nor delivers a result on exit (use for servers or watchers).",
+                },
+                "background_on_timeout": { "type": "boolean", "description": "Foreground only: on timeout, keep running in background instead of stopping. Default: true." },
+                "access": {
+                    "type": "string",
+                    "enum": ["read", "write", "full"],
+                    "description": "Omit unless you need more access than the current mode allows. read: write only to temp directories. write: also write to the workspace and tool caches. Both hide protected paths. full: no sandbox; may require approval.",
+                },
+            },
+            "required": ["command"],
+        })
+    }
+
+    /// A command may do anything its sandbox allows, which only the host
+    /// knows; unconfined, that is everything.
+    fn access(&self, _args: &Args) -> Access {
+        Access::Full
+    }
+
+    /// The sandbox confines every write, so a command names no paths.
+    fn paths(&self, _args: &Args) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(run(args, cx))
+    }
+}
+
+/// The foreground timeout a call asks for, within bounds.
+pub fn timeout_ms(args: &Args) -> u64 {
+    int_arg(args, "timeout_ms")
+        .map_or(DEFAULT_TIMEOUT_MS, |ms| ms.max(1) as u64)
+        .min(MAX_TIMEOUT_MS)
+}
+
+async fn run(args: &Args, cx: &Context) -> ToolOutcome {
+    let command = str_arg(args, "command");
+    if let Some(error) =
+        shell::check_interactive(command).or_else(|| shell::check_background_operator(command))
+    {
+        return ToolOutcome::error(error);
+    }
+    let shell = match cx.sandbox(None) {
+        Ok(sandbox) => ShellSpec {
+            sandbox,
+            ..cx.shell.clone()
+        },
+        Err(error) => return ToolOutcome::error(error),
+    };
+
+    let notify = match str_arg(args, "run_mode") {
+        "" | "foreground" => None,
+        "background" => Some(true),
+        "background_no_followup" => Some(false),
+        _ => {
+            return ToolOutcome::error(
+                "run_mode must be foreground, background, or background_no_followup",
+            )
+        }
+    };
+    if let Some(notify) = notify {
+        let started = cx
+            .jobs
+            .spawn_background_with_notification(
+                command,
+                &shell,
+                &cx.cwd,
+                cx.clock.instant_now(),
+                notify,
+            )
+            .await;
+        return match started {
+            Ok(id) => ToolOutcome::new(
+                format!(
+                    "started background process {id}{}",
+                    if notify {
+                        ", you'll be notified when it completes"
+                    } else {
+                        ", completion notification disabled"
+                    }
+                ),
+                false,
+                Some(json!({ "background": true, "background_id": id })),
+            ),
+            Err(error) => ToolOutcome::error(error.to_string()),
+        };
+    }
+
+    let config = JobRunConfig {
+        timeout: Some(Duration::from_millis(timeout_ms(args))),
+        shell,
+        cwd: cx.cwd.clone(),
+        started_at: cx.clock.instant_now(),
+        cancel: Some(cx.cancel.clone()),
+        background_on_timeout: bool_arg(args, "background_on_timeout").unwrap_or(true),
+        detachable: true,
+    };
+    let on_line = |line: String| {
+        if let Some(output) = &cx.output {
+            output(line);
+        }
+    };
+    let out = cx.jobs.run(command, config, on_line).await;
+
+    let mut metadata = Map::new();
+    if let Some(id) = &out.background_id {
+        metadata.insert("background".into(), true.into());
+        metadata.insert("background_id".into(), id.clone().into());
+    }
+    if let Some(termination) = out.termination {
+        metadata.insert(
+            "termination".into(),
+            JobTermination::as_str(termination).into(),
+        );
+    }
+    let mut content = out.content;
+    if out.is_error {
+        if let Some(hint) = sandbox_hint(cx.access(), &content) {
+            content = format!("{content}\n\n{hint}");
+        }
+    }
+    ToolOutcome::new(
+        content,
+        out.is_error,
+        (!metadata.is_empty()).then_some(Value::Object(metadata)),
+    )
+}
+
+/// A note for a sandboxed command that failed on a blocked path, so the
+/// model asks for more access instead of working around the error.
+fn sandbox_hint(access: Access, content: &str) -> Option<&'static str> {
+    const BLOCKED: [&str; 3] = [
+        "Permission denied",
+        "Read-only file system",
+        "Operation not permitted",
+    ];
+    if !BLOCKED.iter().any(|error| content.contains(error)) {
+        return None;
+    }
+    match access {
+        Access::Read => Some(
+            "This command ran in the read sandbox, which may write only temp directories \
+             and cannot see protected paths such as credentials. If the sandbox caused the \
+             error, run it again with access = \"write\" (workspace, temp directories and \
+             tool caches) or \"full\" (protected paths and anywhere else).",
+        ),
+        Access::Write => Some(
+            "This command ran in the write sandbox, which may write only the workspace, \
+             temp directories and tool caches, and cannot see protected paths such as \
+             credentials. If the sandbox caused the error, run it again with access = \"full\".",
+        ),
+        Access::Full => None,
+    }
+}

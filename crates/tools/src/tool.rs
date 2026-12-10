@@ -1,7 +1,9 @@
 //! The `Tool` trait, and `Toolset`, which offers tools to a turn.
 
 use crate::fs::FileStateCache;
+use crate::process::{JobSupervisor, ShellSpec};
 use futures_util::future::BoxFuture;
+use protocol::clock::{Clock, RealClock};
 use protocol::{Access, ToolOutcome};
 use serde_json::Value;
 use smelt_kernel::{Execution, ToolCall, Tools};
@@ -9,12 +11,16 @@ use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 /// The arguments of a tool call.
 pub type Args = HashMap<String, Value>;
 
 /// What a call may touch, beyond its own checks.
 pub trait Confinement: Send + Sync {
+    /// What the call may change: the sandbox its commands run in.
+    fn access(&self) -> Access;
+
     /// Whether the call may read `path`. Searches leave out the rest.
     fn may_read(&self, path: &Path) -> bool;
 
@@ -35,6 +41,15 @@ pub struct Context {
     pub confinement: Option<Arc<dyn Confinement>>,
     /// What `Tool::prepare` returned for this call.
     pub prepared: Option<Value>,
+    /// Runs shell commands, and keeps those that go on in the background.
+    pub jobs: JobSupervisor,
+    /// The shell commands run in. Its sandbox comes from `confinement`.
+    pub shell: ShellSpec,
+    pub clock: Arc<dyn Clock>,
+    /// Fires when the call should stop.
+    pub cancel: CancellationToken,
+    /// Receives the output of the call as it runs, line by line.
+    pub output: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl Context {
@@ -44,7 +59,19 @@ impl Context {
             files: FileStateCache::new(),
             confinement: None,
             prepared: None,
+            jobs: JobSupervisor::new(),
+            shell: ShellSpec::default(),
+            clock: Arc::new(RealClock),
+            cancel: CancellationToken::new(),
+            output: None,
         }
+    }
+
+    /// What the call may change. Unconfined, it may change anything.
+    pub fn access(&self) -> Access {
+        self.confinement
+            .as_ref()
+            .map_or(Access::Full, |confinement| confinement.access())
     }
 
     /// `path` resolved against the working directory.

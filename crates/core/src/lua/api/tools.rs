@@ -468,7 +468,7 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
         move |lua, (task_id, name, args): (u64, String, mlua::Table)| -> LuaResult<()> {
             let tool = builtin(&name)?;
             let args = value::table_to_object(lua, &args)?;
-            let cx = builtin_context(&s, None)?;
+            let cx = builtin_context(&s, None, None)?;
             s.resume_sink().spawn_resolve(task_id, async move {
                 tool.prepare(&args, &cx)
                     .await
@@ -480,9 +480,15 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let s = Arc::clone(shared);
     m.private_live_only_fn(
         "__start_builtin_call",
-        &["task_id", "name", "args", "prepared"],
+        &["task_id", "name", "args", "prepared", "call_id"],
         move |lua,
-              (task_id, name, args, prepared): (u64, String, mlua::Table, mlua::Value)|
+              (task_id, name, args, prepared, call_id): (
+            u64,
+            String,
+            mlua::Table,
+            mlua::Value,
+            Option<String>,
+        )|
               -> LuaResult<()> {
             let tool = builtin(&name)?;
             let args = value::table_to_object(lua, &args)?;
@@ -490,14 +496,9 @@ fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
                 mlua::Value::Nil => None,
                 prepared => Some(value::to_json(lua, &prepared)?),
             };
-            let cx = builtin_context(&s, prepared)?;
-            let cancel = crate::lua::current_task_cancel().unwrap_or_default();
+            let cx = builtin_context(&s, prepared, call_id)?;
             s.resume_sink().spawn_resolve(task_id, async move {
-                tokio::select! {
-                    outcome = tool.call(&args, &cx) => outcome_json(outcome),
-                    // Dropping the call stops its work.
-                    () = cancel.cancelled() => serde_json::json!({ "__cancelled": true }),
-                }
+                outcome_json(tool.call(&args, &cx).await)
             });
             Ok(())
         },
@@ -510,22 +511,44 @@ fn builtin(name: &str) -> LuaResult<Arc<dyn smelt_tools::Tool>> {
         .ok_or_else(|| LuaError::external(format!("no built-in tool named `{name}`")))
 }
 
-/// Where a built-in tool call runs: the project, the files the session has
-/// read and, inside a tool call, the files the call may read.
+/// Where a built-in tool call runs: the project and session, and inside a
+/// tool call, what the call may touch. `call_id` names the live tool call
+/// that shows the output of the call as it runs.
 fn builtin_context(
     shared: &LuaShared,
     prepared: Option<serde_json::Value>,
+    call_id: Option<String>,
 ) -> LuaResult<smelt_tools::Context> {
-    // Outside a session nothing remembers reads, so edits are refused.
-    let files = crate::host::try_with_core(|core| core.files.clone()).unwrap_or_default();
-    let confinement = super::sandbox::CallConfinement::current(shared)?
+    let mut cx = smelt_tools::Context::new(shared.evaluation_cwd());
+    cx.prepared = prepared;
+    cx.shell = super::process::configured_shell();
+    cx.confinement = super::sandbox::CallConfinement::current(shared)?
         .map(|call| Arc::new(call) as Arc<dyn smelt_tools::Confinement>);
-    Ok(smelt_tools::Context {
-        cwd: shared.evaluation_cwd(),
-        files,
-        confinement,
-        prepared,
-    })
+    if let Some(cancel) = crate::lua::current_task_cancel() {
+        cx.cancel = cancel;
+    }
+    // Outside a session nothing remembers reads, so edits are refused, and
+    // background jobs end with the call.
+    let Some((files, jobs, clock, injector)) = crate::host::try_with_core(|core| {
+        (
+            core.files.clone(),
+            core.jobs.clone(),
+            Arc::clone(&core.clock),
+            core.engine.injector(),
+        )
+    }) else {
+        return Ok(cx);
+    };
+    cx.files = files;
+    cx.jobs = jobs;
+    cx.clock = clock;
+    let invocation = crate::lua::current_tool_invocation();
+    if let (Some(invocation), Some(call_id)) = (invocation, call_id) {
+        cx.output = Some(Arc::new(move |line| {
+            injector.inject_tool_output(invocation.invocation_id, call_id.clone(), line);
+        }));
+    }
+    Ok(cx)
 }
 
 /// `outcome` as the table a Lua tool returns.

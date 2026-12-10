@@ -70,6 +70,10 @@ impl CallConfinement {
 }
 
 impl smelt_tools::Confinement for CallConfinement {
+    fn access(&self) -> Access {
+        self.access
+    }
+
     fn may_read(&self, path: &std::path::Path) -> bool {
         self.rules.may_read(path, self.access)
     }

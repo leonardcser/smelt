@@ -317,14 +317,6 @@ function smelt.git.stats(opts)
   return job:take()
 end
 
--- Stop the supervised shell job `id`, for the `stop_process` tool. Yields
--- until containment termination and removes the completed job. Returns
--- `{ text }` with its bounded output, or `nil, err` when the job does not
--- exist or cannot stop.
-function internal.process.stop_and_wait(id)
-  return external_or_err(function(task_id) internal.process.__start_stop(task_id, id) end)
-end
-
 -- Perform an HTTP GET against `url`. Yields the calling coroutine until the
 -- response lands; the runtime stays responsive throughout. `opts` accepts
 -- `headers`, `timeout_ms`, `max_redirects`, `max_response_bytes`, and

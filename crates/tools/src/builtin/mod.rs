@@ -1,14 +1,18 @@
 //! The built-in tools.
 
+mod bash;
 mod edit_file;
 mod glob;
 mod grep;
+mod process;
 mod read_file;
 mod write_file;
 
+pub use bash::Bash;
 pub use edit_file::EditFile;
 pub use glob::Glob;
 pub use grep::Grep;
+pub use process::{ReadProcessOutput, StopProcess};
 pub use read_file::ReadFile;
 pub use write_file::WriteFile;
 
@@ -23,6 +27,9 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(EditFile),
         Arc::new(Glob),
         Arc::new(Grep),
+        Arc::new(Bash),
+        Arc::new(ReadProcessOutput),
+        Arc::new(StopProcess),
     ]
 }
 

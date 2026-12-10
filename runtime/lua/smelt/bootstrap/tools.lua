@@ -36,7 +36,7 @@ function smelt.tools.builtin(name)
     local prepared = ctx and ctx.prepared
     if prepared and prepared.err then prepared = nil end
     return smelt.task.external(function(id)
-      internal.tools.__start_builtin_call(id, name, args, prepared)
+      internal.tools.__start_builtin_call(id, name, args, prepared, ctx and ctx.call_id)
     end)
   end
   return def

@@ -99,19 +99,28 @@ async fn search(args: &Args, cx: &Context) -> ToolOutcome {
         _ => Mode::FilesWithMatches,
     };
 
-    let (output, listing) = match ripgrep(args, cx, mode, timeout_ms).await {
-        Ok(output) => (
-            output,
-            match mode {
-                Mode::Content => Listing::Lines,
-                Mode::FilesWithMatches => Listing::Files,
-                Mode::Count => Listing::Counts,
-            },
-        ),
-        Err(_) => match fallback(args, cx, timeout_ms).await {
-            Ok(output) => (output, Listing::Lines),
+    let searched = async {
+        match ripgrep(args, cx, mode, timeout_ms).await {
+            Ok(output) => Ok((
+                output,
+                match mode {
+                    Mode::Content => Listing::Lines,
+                    Mode::FilesWithMatches => Listing::Files,
+                    Mode::Count => Listing::Counts,
+                },
+            )),
+            Err(_) => fallback(args, cx, timeout_ms)
+                .await
+                .map(|output| (output, Listing::Lines)),
+        }
+    };
+    // Dropping the search kills it.
+    let (output, listing) = tokio::select! {
+        searched = searched => match searched {
+            Ok(searched) => searched,
             Err(error) => return ToolOutcome::error(error),
         },
+        () = cx.cancel.cancelled() => return ToolOutcome::error("cancelled"),
     };
 
     let relative = |text: &str| -> String {

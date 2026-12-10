@@ -152,3 +152,49 @@ async fn grep_lists_matching_files_and_pages_content() {
     assert_eq!(none.content, "no matches found");
     assert!(!none.is_error);
 }
+
+#[tokio::test]
+async fn bash_runs_in_the_foreground_or_the_background() {
+    let dir = TempDir::new().unwrap();
+    let tools = toolset(&dir);
+
+    let foreground = call(&tools, "bash", json!({ "command": "pwd" })).await;
+    assert!(!foreground.is_error, "{foreground:?}");
+    assert!(
+        foreground.content.contains(&*dir.path().to_string_lossy()),
+        "{foreground:?}"
+    );
+
+    let started = call(
+        &tools,
+        "bash",
+        json!({ "command": "echo later", "run_mode": "background_no_followup" }),
+    )
+    .await;
+    let metadata = started.metadata.unwrap();
+    assert_eq!(metadata["background"], true);
+    let id = metadata["background_id"].as_str().unwrap().to_string();
+
+    let mut output = String::new();
+    for _ in 0..200 {
+        output = call(&tools, "read_process_output", json!({ "id": id }))
+            .await
+            .content;
+        if output.contains("process exited") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(output, "later\n\nprocess exited with code 0");
+
+    let invalid = call(
+        &tools,
+        "bash",
+        json!({ "command": "true", "run_mode": "detached" }),
+    )
+    .await;
+    assert!(invalid.is_error && invalid.content.contains("run_mode"));
+
+    let backgrounded = call(&tools, "bash", json!({ "command": "sleep 5 &" })).await;
+    assert!(backgrounded.is_error && backgrounded.content.contains("run_mode"));
+}

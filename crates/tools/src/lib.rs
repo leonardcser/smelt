@@ -13,6 +13,7 @@ pub mod notebook;
 pub mod output_limit;
 pub mod path_display;
 pub mod process;
+mod shell;
 mod tool;
 
 pub use tool::{Args, Confinement, Context, Tool, Toolset};
