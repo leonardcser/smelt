@@ -22,6 +22,7 @@ local function is_duckduckgo_challenge(status, body)
   return (status == 202 and body:find("anomaly", 1, true) ~= nil)
     or body:find("anomaly-modal", 1, true) ~= nil
     or body:find("anomaly.js", 1, true) ~= nil
+    or body:find("challenge-form", 1, true) ~= nil
     or body:find("Unfortunately, bots use DuckDuckGo too.", 1, true) ~= nil
 end
 
@@ -67,13 +68,23 @@ local function search_duckduckgo(query)
   end
   local body = resp.body or ""
   if is_duckduckgo_challenge(resp.status, body) then
-    return { content = "search failed: DuckDuckGo returned an anti-bot challenge", is_error = true }
+    return {
+      content = "search failed: DuckDuckGo is blocking searches from this IP address, usually for 10 to 30 minutes"
+        .. " after many searches. Do not retry now. Set "
+        .. setting("brave_search_api_key_env", "BRAVE_SEARCH_API_KEY")
+        .. " to search with Brave instead.",
+      is_error = true,
+    }
   end
   if resp.status ~= 200 then
     return { content = "search failed: HTTP " .. resp.status, is_error = true }
   end
 
-  return format_results(__smelt_internal.html.__parse_ddg_results(body))
+  local results = __smelt_internal.html.__parse_ddg_results(body)
+  if #results == 0 and not body:find("no-results", 1, true) then
+    return { content = "search failed: DuckDuckGo returned a page without results", is_error = true }
+  end
+  return format_results(results)
 end
 
 local function brave_api_key()
@@ -105,11 +116,10 @@ local function search_brave(query)
     },
   })
   if not resp then
-    return { content = "search failed: " .. (err or "no response"), is_error = true, retryable = true }
+    return { content = "search failed: " .. (err or "no response"), is_error = true }
   end
   if resp.status ~= 200 then
-    local retryable = resp.status == 408 or resp.status == 429 or resp.status >= 500
-    return { content = "search failed: HTTP " .. resp.status, is_error = true, retryable = retryable }
+    return { content = "search failed: HTTP " .. resp.status, is_error = true }
   end
 
   local decoded, decode_err = smelt.json.decode(resp.body or "")
@@ -117,7 +127,6 @@ local function search_brave(query)
     return {
       content = "search failed: invalid Brave response: " .. (decode_err or "invalid JSON"),
       is_error = true,
-      retryable = true,
     }
   end
 
@@ -171,8 +180,7 @@ smelt.tools.register({
       return { content = "query cannot be empty", is_error = true }
     end
 
-    local configured_provider = setting("web_search_provider", "auto")
-    local provider = configured_provider
+    local provider = setting("web_search_provider", "auto")
     if provider == "auto" then
       provider = brave_api_key() and "brave" or "duckduckgo"
     end
@@ -188,17 +196,6 @@ smelt.tools.register({
     end
 
     local output = search(query)
-    if type(output) == "table" and output.is_error and output.retryable
-      and configured_provider == "auto" and provider == "brave"
-    then
-      local brave_error = output.content
-      provider = "duckduckgo"
-      cache_key = "search:" .. provider .. ":" .. query
-      output = __smelt_internal.http.__cache_read(cache_key) or search_duckduckgo(query)
-      if type(output) == "table" and output.is_error then
-        output.content = brave_error .. "; DuckDuckGo fallback also failed: " .. output.content
-      end
-    end
     if type(output) == "table" and output.is_error then
       return output
     end

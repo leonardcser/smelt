@@ -1228,6 +1228,53 @@ fn web_search_auto_prefers_brave_with_stable_transport_options() {
 }
 
 #[test]
+fn web_search_duckduckgo_tells_blocks_and_broken_pages_from_empty_results() {
+    let lua = mlua::Lua::new();
+    lua.load(
+        r#"
+        smelt = {
+          settings = { web_search_provider = "duckduckgo" },
+          tools = { register = function(tool) smelt.__tool = tool end },
+          http = { get = function() return smelt.__response end },
+        }
+        __smelt_internal = {
+          http = { __cache_read = function() return nil end, __cache_write = function() end },
+          html = { __parse_ddg_results = function() return {} end },
+        }
+        "#,
+    )
+    .exec()
+    .expect("install web search fixtures");
+    lua.load(WEB_SEARCH_LUA).exec().expect("load web_search");
+
+    let search = |status: u16, body: &str| -> (String, bool) {
+        lua.load(
+            r#"
+            local status, body = ...
+            smelt.__response = { status = status, body = body }
+            local output = smelt.__tool.execute({ query = "q" })
+            if type(output) == "string" then return output, false end
+            return output.content, output.is_error == true
+            "#,
+        )
+        .call((status, body))
+        .expect("search output")
+    };
+
+    let (blocked, blocked_err) = search(202, r#"<div class="anomaly-modal__box"></div>"#);
+    assert!(blocked_err);
+    assert!(blocked.contains("blocking searches from this IP address"));
+
+    let (broken, broken_err) = search(200, "<html><body>Something else</body></html>");
+    assert!(broken_err);
+    assert!(broken.contains("page without results"));
+
+    let (empty, empty_err) = search(200, r#"<div class="no-results__message">No results.</div>"#);
+    assert!(!empty_err);
+    assert_eq!(empty, "no results found");
+}
+
+#[test]
 fn web_fetch_renderer_uses_shared_llm_markdown() {
     let lua = mlua::Lua::new();
     install_explicit_api_fixtures(&lua);

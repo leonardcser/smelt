@@ -60,13 +60,14 @@ pub(crate) struct DdgResult {
 }
 
 /// Parse `html.duckduckgo.com/html/` results. Returns at most 20 entries;
-/// rows with empty title or unresolvable link are skipped.
+/// ads and rows with empty title or unresolvable link are skipped.
 pub(crate) fn parse_ddg_results(html: &str) -> Vec<DdgResult> {
     let doc = Html::parse_document(html);
-    let result_sel = match Selector::parse("div.result, div.web-result") {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
+    let result_sel =
+        match Selector::parse("div.result:not(.result--ad), div.web-result:not(.result--ad)") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
     let title_sel = match Selector::parse("a.result__a") {
         Ok(s) => s,
         Err(_) => return Vec::new(),
@@ -90,7 +91,7 @@ pub(crate) fn parse_ddg_results(html: &str) -> Vec<DdgResult> {
         }
         let raw_href = title_el.value().attr("href").unwrap_or("");
         let link = extract_ddg_url(raw_href);
-        if link.is_empty() {
+        if link.is_empty() || link.starts_with("https://duckduckgo.com/y.js") {
             continue;
         }
         let description = el
@@ -712,6 +713,24 @@ mod tests {
         let r = parse_ddg_results(html);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].link, "https://x.com");
+    }
+
+    #[test]
+    fn parse_ddg_results_skips_ads() {
+        let html = r#"
+            <div class="result results_links result--ad">
+                <a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=ad.example">Ad</a>
+            </div>
+            <div class="result results_links">
+                <a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=other.example">Unmarked ad</a>
+            </div>
+            <div class="result results_links">
+                <a class="result__a" href="https://organic.example">Organic</a>
+            </div>
+        "#;
+        let r = parse_ddg_results(html);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].link, "https://organic.example");
     }
 
     // ── to_text ────────────────────────────────────────────────────
