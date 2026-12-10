@@ -1016,7 +1016,7 @@ fn parse_one(buf: &[u8]) -> ParseResult {
         ),
         c @ 0x1c..=0x1f => event(
             key(
-                KeyCode::Char((c - 0x1c + b'4') as char),
+                KeyCode::Char(['\\', ']', '^', '_'][usize::from(c - 0x1c)]),
                 KeyModifiers::CONTROL,
             ),
             1,
@@ -1934,6 +1934,19 @@ mod tests {
                 ..
             })] if modifiers.contains(KeyModifiers::SUPER)
                 && modifiers.contains(KeyModifiers::SHIFT)
+        ));
+    }
+
+    #[test]
+    fn legacy_ctrl_underscore_reads_as_ctrl_underscore() {
+        let mut p = Parser::new();
+        assert!(matches!(
+            p.advance(b"\x1f").as_slice(),
+            [Event::Key(KeyEvent {
+                code: KeyCode::Char('_'),
+                modifiers: KeyModifiers::CONTROL,
+                ..
+            })]
         ));
     }
 
