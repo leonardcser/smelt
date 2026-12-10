@@ -1,5 +1,6 @@
 //! Pure text-motion helpers over `&str` buffers and byte positions.
 
+use smelt_buffer::cell_width::grapheme_indices;
 pub use smelt_buffer::text::{
     byte_of_char, byte_to_cell, ceil_grapheme, cell_to_byte, char_pos, contained_grapheme_range,
     covering_grapheme_range, next_char_boundary, next_grapheme_boundary, prev_char_boundary,
@@ -19,6 +20,7 @@ pub enum CharClass {
 
 /// Move `cpos` by `delta_lines` in `buf`, preserving the preferred display column (`curswant`).
 /// Returns `(new_cpos, new_curswant)`. Columns are in terminal display cells (wide-char safe).
+/// Work is proportional to the lines crossed, not to the buffer.
 pub fn vertical_move(
     buf: &str,
     cpos: usize,
@@ -26,33 +28,26 @@ pub fn vertical_move(
     curswant: Option<usize>,
 ) -> (usize, usize) {
     let cpos = snap(buf, cpos);
-    let mut lines: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0usize;
-    for (i, &b) in buf.as_bytes().iter().enumerate() {
-        if b == b'\n' {
-            lines.push((start, i));
-            start = i + 1;
-        }
-    }
-    lines.push((start, buf.len()));
-    let cur_line = lines
-        .iter()
-        .position(|&(s, e)| cpos >= s && cpos <= e)
-        .unwrap_or(lines.len() - 1);
-    let (cur_sol, _) = lines[cur_line];
-    let cur_col = byte_to_cell(&buf[cur_sol..], cpos - cur_sol);
-    let want = curswant.unwrap_or(cur_col);
+    let cur_sol = line_start(buf, cpos);
+    let want = curswant.unwrap_or_else(|| byte_to_cell(&buf[cur_sol..], cpos - cur_sol));
     if delta_lines == 0 {
         return (cpos, want);
     }
-    let target_line = if delta_lines > 0 {
-        (cur_line + delta_lines as usize).min(lines.len() - 1)
-    } else {
-        cur_line.saturating_sub((-delta_lines) as usize)
-    };
-    let (sol, eol) = lines[target_line];
-    let byte_in_line = cell_to_byte(&buf[sol..eol], want);
-    (sol + byte_in_line, want)
+    let mut sol = cur_sol;
+    for _ in 0..delta_lines.unsigned_abs() {
+        if delta_lines > 0 {
+            match buf[sol..].find('\n') {
+                Some(i) => sol += i + 1,
+                None => break,
+            }
+        } else if sol == 0 {
+            break;
+        } else {
+            sol = line_start(buf, sol - 1);
+        }
+    }
+    let eol = line_end(buf, sol);
+    (sol + cell_to_byte(&buf[sol..eol], want), want)
 }
 
 pub fn char_class(c: char, mode: CharClass) -> u8 {
@@ -86,45 +81,38 @@ fn grapheme_class(grapheme: &str, mode: CharClass) -> u8 {
 
 pub fn word_forward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
     let cpos = snap_grapheme(buf, cpos);
-    let graphemes: Vec<(usize, &str)> =
-        smelt_buffer::cell_width::grapheme_indices(&buf[cpos..]).collect();
-    if graphemes.is_empty() {
+    let mut graphemes = grapheme_indices(&buf[cpos..]).peekable();
+    let Some(&(_, first)) = graphemes.peek() else {
         return cpos;
-    }
-    let mut i = 0;
-    let start_class = grapheme_class(graphemes[0].1, mode);
-    while i < graphemes.len() && grapheme_class(graphemes[i].1, mode) == start_class {
-        i += 1;
-    }
-    while i < graphemes.len() && grapheme_class(graphemes[i].1, mode) == 0 {
-        i += 1;
-    }
-    if i < graphemes.len() {
-        cpos + graphemes[i].0
-    } else {
-        buf.len()
-    }
+    };
+    let start_class = grapheme_class(first, mode);
+    while graphemes
+        .next_if(|(_, g)| grapheme_class(g, mode) == start_class)
+        .is_some()
+    {}
+    while graphemes
+        .next_if(|(_, g)| grapheme_class(g, mode) == 0)
+        .is_some()
+    {}
+    graphemes.next().map_or(buf.len(), |(i, _)| cpos + i)
 }
 
 pub fn word_backward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
     let cpos = snap_grapheme(buf, cpos);
-    if cpos == 0 {
+    let mut graphemes = grapheme_indices(&buf[..cpos])
+        .rev()
+        .skip_while(|(_, g)| grapheme_class(g, mode) == 0);
+    let Some((mut start, first)) = graphemes.next() else {
         return 0;
+    };
+    let target_class = grapheme_class(first, mode);
+    for (i, g) in graphemes {
+        if grapheme_class(g, mode) != target_class {
+            break;
+        }
+        start = i;
     }
-    let graphemes: Vec<(usize, &str)> =
-        smelt_buffer::cell_width::grapheme_indices(&buf[..cpos]).collect();
-    if graphemes.is_empty() {
-        return 0;
-    }
-    let mut i = graphemes.len() - 1;
-    while i > 0 && grapheme_class(graphemes[i].1, mode) == 0 {
-        i -= 1;
-    }
-    let target_class = grapheme_class(graphemes[i].1, mode);
-    while i > 0 && grapheme_class(graphemes[i - 1].1, mode) == target_class {
-        i -= 1;
-    }
-    graphemes[i].0
+    start
 }
 
 pub fn word_end_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
@@ -133,47 +121,41 @@ pub fn word_end_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
     if next >= buf.len() {
         return cpos;
     }
-    let graphemes: Vec<(usize, &str)> =
-        smelt_buffer::cell_width::grapheme_indices(&buf[next..]).collect();
-    if graphemes.is_empty() {
-        return cpos;
-    }
-    let mut i = 0;
-    while i < graphemes.len() && grapheme_class(graphemes[i].1, mode) == 0 {
-        i += 1;
-    }
-    if i >= graphemes.len() {
+    let mut graphemes =
+        grapheme_indices(&buf[next..]).skip_while(|(_, g)| grapheme_class(g, mode) == 0);
+    let Some((mut end, first)) = graphemes.next() else {
         return prev_grapheme_boundary(buf, buf.len());
+    };
+    let target_class = grapheme_class(first, mode);
+    for (i, g) in graphemes {
+        if grapheme_class(g, mode) != target_class {
+            break;
+        }
+        end = i;
     }
-    let target_class = grapheme_class(graphemes[i].1, mode);
-    while i + 1 < graphemes.len() && grapheme_class(graphemes[i + 1].1, mode) == target_class {
-        i += 1;
-    }
-    next + graphemes[i].0
+    next + end
 }
 
 /// End of the previous word (vim `ge`): the last character of the closest word
 /// that ends before `cpos`.
 pub fn word_end_backward_pos(buf: &str, cpos: usize, mode: CharClass) -> usize {
     let cpos = snap_grapheme(buf, cpos);
-    let graphemes: Vec<(usize, &str)> =
-        smelt_buffer::cell_width::grapheme_indices(&buf[..cpos]).collect();
-    let mut i = graphemes.len();
     let under = buf[cpos..]
         .chars()
         .next()
         .map_or(0, |ch| char_class(ch, mode));
-    while i > 0 && under != 0 && grapheme_class(graphemes[i - 1].1, mode) == under {
-        i -= 1;
+    let mut graphemes = grapheme_indices(&buf[..cpos]).rev().peekable();
+    if under != 0 {
+        while graphemes
+            .next_if(|(_, g)| grapheme_class(g, mode) == under)
+            .is_some()
+        {}
     }
-    while i > 0 && grapheme_class(graphemes[i - 1].1, mode) == 0 {
-        i -= 1;
-    }
-    if i == 0 {
-        0
-    } else {
-        graphemes[i - 1].0
-    }
+    while graphemes
+        .next_if(|(_, g)| grapheme_class(g, mode) == 0)
+        .is_some()
+    {}
+    graphemes.next().map_or(0, |(i, _)| i)
 }
 
 pub fn line_start(buf: &str, cpos: usize) -> usize {

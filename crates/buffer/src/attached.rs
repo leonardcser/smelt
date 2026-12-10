@@ -44,8 +44,8 @@ impl AttachedText {
         let start = text::snap(source, range.start);
         let end = text::snap(source, range.end).max(start);
         let text = source[start..end].to_string();
-        let first = source[..start].matches(ATTACHMENT_MARKER).count();
-        let count = text.matches(ATTACHMENT_MARKER).count();
+        let first = markers_in(source, attachments, 0..start);
+        let count = markers_in(&text, attachments, 0..text.len());
         match attachments.get(first..first + count) {
             Some(attachments) => Self::new(text, attachments.to_vec()),
             None => {
@@ -304,9 +304,9 @@ impl<'a> AttachedTextMut<'a> {
             return;
         }
         self.record_change(start);
-        let before = self.source[..start].matches(ATTACHMENT_MARKER).count();
-        let removed = self.source[start..end].matches(ATTACHMENT_MARKER).count();
-        let kept = new.matches(ATTACHMENT_MARKER).count();
+        let before = self.markers_in(0..start);
+        let removed = self.markers_in(start..end);
+        let kept = markers_in(new, self.attachments, 0..new.len());
         let drop = removed.saturating_sub(kept);
         self.source.replace_range(start..end, new);
         let drain_end = (before + drop).min(self.attachments.len());
@@ -367,8 +367,8 @@ impl<'a> AttachedTextMut<'a> {
             return start..start;
         }
         self.record_change(start);
-        let before = self.source[..start].matches(ATTACHMENT_MARKER).count();
-        let removed = self.source[start..end].matches(ATTACHMENT_MARKER).count();
+        let before = self.markers_in(0..start);
+        let removed = self.markers_in(start..end);
         self.attachments
             .splice(before..before + removed, incoming.iter().cloned());
         self.source.replace_range(start..end, &new);
@@ -381,7 +381,7 @@ impl<'a> AttachedTextMut<'a> {
     pub fn insert_marker(&mut self, pos: usize, attachment: Attachment) -> usize {
         let p = text::snap(self.source, pos);
         self.record_change(p);
-        let idx = self.source[..p].matches(ATTACHMENT_MARKER).count();
+        let idx = self.markers_in(0..p);
         self.attachments.insert(idx, attachment);
         self.source.insert(p, ATTACHMENT_MARKER);
         self.check();
@@ -400,6 +400,10 @@ impl<'a> AttachedTextMut<'a> {
         drained
     }
 
+    fn markers_in(&self, range: Range<usize>) -> usize {
+        markers_in(self.source, self.attachments, range)
+    }
+
     fn check(&self) {
         debug_assert_eq!(
             self.source.matches(ATTACHMENT_MARKER).count(),
@@ -414,6 +418,15 @@ impl Deref for AttachedTextMut<'_> {
     fn deref(&self) -> &str {
         self.source
     }
+}
+
+/// Attachment markers in `text[range]`. Text paired with no attachments holds
+/// no markers, so it is not scanned.
+fn markers_in(text: &str, attachments: &[Attachment], range: Range<usize>) -> usize {
+    if attachments.is_empty() {
+        return 0;
+    }
+    text[range].matches(ATTACHMENT_MARKER).count()
 }
 
 #[cfg(test)]

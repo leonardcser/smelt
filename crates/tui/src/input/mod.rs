@@ -1271,11 +1271,6 @@ impl PromptState {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-pub(super) fn current_line(buf: &str, cpos: usize) -> usize {
-    let end = smelt_buffer::text::snap_grapheme(buf, cpos);
-    buf[..end].chars().filter(|&c| c == '\n').count()
-}
-
 /// Read an image from the system clipboard and return a data URL.
 /// macOS: uses `osascript`; Linux: tries `xclip` then `wl-paste`.
 fn clipboard_image_to_data_url(

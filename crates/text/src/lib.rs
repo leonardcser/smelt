@@ -181,48 +181,43 @@ pub fn snap_grapheme_in_lines(lines: &[String], pos: usize) -> usize {
 /// after the inserted text can become the middle of a grapheme by joining with
 /// text that was already to its right.
 pub fn ceil_grapheme(s: &str, pos: usize) -> usize {
-    let pos = pos.min(s.len());
+    let mut pos = pos.min(s.len());
+    while !s.is_char_boundary(pos) {
+        pos += 1;
+    }
     if pos == s.len() {
         return pos;
     }
-    for (start, grapheme) in cell_width::grapheme_indices(s) {
-        if pos == start {
-            return start;
-        }
-        let end = start + grapheme.len();
-        if pos < end {
-            return end;
-        }
+    let mut cursor = GraphemeCursor::new(pos, s.len(), true);
+    match cursor.is_boundary(s, 0) {
+        Ok(true) => pos,
+        _ => cursor.next_boundary(s, 0).ok().flatten().unwrap_or(s.len()),
     }
-    s.len()
 }
 
 /// Byte offset of the grapheme boundary before `pos`. Returns 0 at start.
 pub fn prev_grapheme_boundary(s: &str, pos: usize) -> usize {
-    let pos = pos.min(s.len());
+    let pos = snap(s, pos);
     if pos == 0 {
         return 0;
     }
-
-    let mut previous = 0;
-    for (start, _) in cell_width::grapheme_indices(s) {
-        if start >= pos {
-            return previous;
-        }
-        previous = start;
-    }
-    previous
+    GraphemeCursor::new(pos, s.len(), true)
+        .prev_boundary(s, 0)
+        .ok()
+        .flatten()
+        .unwrap_or(0)
 }
 
 /// Byte offset of the grapheme boundary after `pos`. Returns `s.len()` at end.
 pub fn next_grapheme_boundary(s: &str, pos: usize) -> usize {
-    if pos >= s.len() {
-        return s.len();
-    }
     let pos = snap(s, pos);
-    cell_width::grapheme_indices(s)
-        .map(|(start, grapheme)| start + grapheme.len())
-        .find(|end| *end > pos)
+    if pos == s.len() {
+        return pos;
+    }
+    GraphemeCursor::new(pos, s.len(), true)
+        .next_boundary(s, 0)
+        .ok()
+        .flatten()
         .unwrap_or(s.len())
 }
 
