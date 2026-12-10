@@ -182,15 +182,29 @@ impl ConversationLuaHost<'_> {
         self.app.lua.shared().queue_prompt_submit(text, stage)
     }
 
-    pub(crate) fn prompt_text(&self) -> std::borrow::Cow<'_, str> {
+    /// The prompt text without attachment markers, as a Lua string. It is
+    /// made once per edit, so every caller until the next edit shares it.
+    pub(crate) fn prompt_text(&self, lua: &mlua::Lua) -> mlua::Result<mlua::LuaString> {
         let buf = self.app.prompt_buf();
-        if buf.attachments.is_empty() {
-            return std::borrow::Cow::Borrowed(buf.source());
+        let edit = (buf.id(), buf.source_tick());
+        if let Some(cached) = lua.app_data_ref::<PromptText>() {
+            if cached.edit == edit {
+                return lua.registry_value(&cached.text);
+            }
         }
-        std::borrow::Cow::Owned(
-            buf.source()
-                .replace(smelt_buffer::attachment::ATTACHMENT_MARKER, ""),
-        )
+        let text = if buf.attachments.is_empty() {
+            lua.create_string(buf.source())?
+        } else {
+            lua.create_string(
+                buf.source()
+                    .replace(smelt_buffer::attachment::ATTACHMENT_MARKER, ""),
+            )?
+        };
+        lua.set_app_data(PromptText {
+            edit,
+            text: lua.create_registry_value(&text)?,
+        });
+        Ok(text)
     }
 
     pub(crate) fn prompt_cursor(&self) -> i64 {
@@ -1765,6 +1779,12 @@ pub(crate) fn with_conversation_host<R>(
 /// group. The [`crate::lua::parse::Groups`] lookup Lua color arguments use.
 pub(crate) fn theme_group(group: &str) -> Option<smelt_core::style::Style> {
     try_with_runtime_host(|host| host.theme_group(group)).flatten()
+}
+
+/// The prompt text Lua last read, and the edit it is from.
+struct PromptText {
+    edit: (crate::smelt_edit::BufId, u64),
+    text: mlua::RegistryKey,
 }
 
 pub(crate) fn try_with_conversation_host<R>(

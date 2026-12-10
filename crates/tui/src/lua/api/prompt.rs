@@ -42,7 +42,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the prompt input buffer's current text. Internal attachment markers are stripped - plugins see only the user-visible characters.",
         &[],
         |lua, ()| {
-            crate::lua::try_with_conversation_host(|host| lua.create_string(host.prompt_text().as_bytes()))
+            crate::lua::try_with_conversation_host(|host| host.prompt_text(lua))
                 .unwrap_or_else(|| lua.create_string(""))
         },
     )?;
