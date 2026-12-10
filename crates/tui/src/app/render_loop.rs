@@ -3,7 +3,7 @@
 //! prompt input, then paints the prepared frame.
 
 use crate::app::TuiApp;
-use crate::content::{layout, prompt_buf};
+use crate::content::layout;
 
 pub(super) fn is_engine_continuation(event: &protocol::EngineEvent) -> bool {
     matches!(
@@ -1570,13 +1570,7 @@ impl TuiApp {
             let now = self.core.clock.instant_now();
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
             pctx.buf.ensure_rendered_at(content_width);
-            let inp = prompt_buf::InputLeafInput {
-                input: self.prompt.render_input(),
-                win: pctx.win,
-                clipboard: &self.core.clipboard,
-                now,
-            };
-            prompt_buf::sync_prompt_overlays(&inp, pctx.buf);
+            crate::text_edit::sync_overlays(pctx.buf, pctx.win, now);
             pctx.win.ensure_layout(pctx.buf, content_width);
             self.prompt
                 .sync_display_coords(&mut pctx, prompt_rect.height);

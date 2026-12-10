@@ -11,6 +11,7 @@ pub(crate) mod cwd;
 pub(crate) mod dialog;
 pub(crate) mod document;
 pub(crate) mod drafts;
+pub(crate) mod editor_windows;
 pub(crate) mod engine_events;
 pub mod ephemeral_dir;
 pub(crate) mod events;
@@ -3588,12 +3589,6 @@ impl TuiApp {
         // A focused overlay animates only for its `tick` handlers; everything
         // else in it repaints on demand like the rest of the UI.
         let animating = (self.ui.focused_overlay().is_some() && self.ui.wants_ticks())
-            || self
-                .core
-                .clipboard
-                .kill_ring
-                .yank_flash_until()
-                .is_some_and(|t| t > now)
             || self.ui.yank_flash_active(now)
             || self.ui.drag_capture_window().is_some();
         animating.then(|| {

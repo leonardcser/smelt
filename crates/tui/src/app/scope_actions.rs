@@ -37,6 +37,10 @@ impl TuiApp {
         }
         let outcome = match call.action {
             NativeAction::Prompt(action) => self.run_prompt_action(action),
+            NativeAction::Editor(action) => {
+                self.run_editor_action(win, action);
+                EventOutcome::Redraw
+            }
             NativeAction::Interrupt => self.interrupt_prompt(),
             NativeAction::EditInEditor => {
                 self.edit_in_editor();

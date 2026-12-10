@@ -805,7 +805,9 @@ impl TuiApp {
             if !out.is_empty() {
                 self.yank_to_clipboard(out);
                 let now = self.core.clock.instant_now();
-                self.core.clipboard.kill_ring.flash_range(start, end, now);
+                if let Some(win) = self.ui.win_mut(crate::app::PROMPT_WIN) {
+                    win.set_byte_yank_flash(start..end, now);
+                }
             }
         }
     }

@@ -404,8 +404,7 @@ impl TuiApp {
         let Some(win) = self.ui.focus().and_then(|win| self.ui.win(win)) else {
             return true;
         };
-        !win.surface().is_readonly_text()
-            || win.vim_enabled() && win.vim_mode() == crate::smelt_edit::VimMode::Insert
+        !win.plain_keys_are_commands() || win.vim_has_pending_input()
     }
 
     pub(crate) fn try_open_cmdline_for_key(&mut self, k: KeyEvent) -> bool {
@@ -715,6 +714,10 @@ impl TuiApp {
             if let Some(outcome) = self.handle_notification_key(k) {
                 return Some(outcome);
             }
+            if self.editor_vim_owns_key(k) {
+                self.dispatch_editor_event(ev);
+                return Some(EventOutcome::Redraw);
+            }
             if self.vim_pending_input_owns_key(k) {
                 return Some(match self.app_focus {
                     crate::app::AppFocus::Prompt => {
@@ -739,6 +742,7 @@ impl TuiApp {
         if let Some(outcome) = self.handle_pane_chord(ev) {
             return Some(outcome);
         }
+        let editor = self.focused_editor();
         // `:` opens the cmdline unless in insert mode.
         if let Event::Key(KeyEvent {
             code: KeyCode::Char(':'),
@@ -746,14 +750,20 @@ impl TuiApp {
             ..
         }) = ev
         {
-            let focused = match self.app_focus {
-                crate::app::AppFocus::Prompt => self.prompt_win(),
-                crate::app::AppFocus::Content => self.transcript_win(),
+            let focused = match (editor, self.app_focus) {
+                (Some(win), _) => self.ui.win(win),
+                (None, crate::app::AppFocus::Prompt) => Some(self.prompt_win()),
+                (None, crate::app::AppFocus::Content) => Some(self.transcript_win()),
             };
-            if focused.plain_keys_are_commands() {
+            if focused.is_some_and(crate::smelt_edit::Window::plain_keys_are_commands) {
                 self.open_cmdline();
                 return Some(EventOutcome::Noop);
             }
+        }
+        // A focused plugin editor takes every other key and paste.
+        if editor.is_some() && matches!(ev, Event::Key(_) | Event::Paste(_)) {
+            self.dispatch_editor_event(ev);
+            return Some(EventOutcome::Redraw);
         }
         if self.app_focus == crate::app::AppFocus::Content {
             return Some(self.handle_event_app_history(ev));
@@ -1306,6 +1316,11 @@ impl TuiApp {
             return Status::Consumed;
         }
 
+        // Tier 1a: a count or operator pending in a plugin editor's Vim.
+        if self.editor_vim_owns_key(k) {
+            return self.dispatch_editor_event(&Event::Key(k));
+        }
+
         // Tier 1b: explicit Visual mappings can override viewer defaults;
         // otherwise Visual/VisualLine mode and pending Normal-mode sequences
         // belong to Vim before container shortcuts.
@@ -1333,6 +1348,11 @@ impl TuiApp {
 
         // Shared pane chords remain below explicit leaf/container/global bindings.
         if self.handle_pane_chord(&Event::Key(k)).is_some() {
+            return Status::Consumed;
+        }
+
+        // Tier 2c: a plugin editor's Vim and typing.
+        if matches!(self.dispatch_editor_event(&Event::Key(k)), Status::Consumed) {
             return Status::Consumed;
         }
 
@@ -1406,6 +1426,9 @@ impl TuiApp {
     }
 
     pub(crate) fn run_paste_fallback(&mut self, content: String) -> crate::smelt_edit::Status {
+        if self.focused_editor().is_some() {
+            return self.dispatch_editor_event(&Event::Paste(content));
+        }
         let lua = &self.lua;
         let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
                               win: crate::smelt_edit::WinId,

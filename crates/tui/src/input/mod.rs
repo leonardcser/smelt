@@ -1,7 +1,6 @@
 mod buffer;
 pub(crate) mod editor;
 mod file_drop;
-mod vim_bridge;
 
 pub(crate) use smelt_core::history::History;
 use smelt_core::history::Recall;
@@ -10,53 +9,28 @@ use crate::app::QueueStage;
 use crate::keymap::TextAction;
 use crate::smelt_edit::AttachedText;
 use crate::smelt_edit::{UndoGroup, VimMode};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crate::text_edit::{self, ops, EditCtx, EditCtxRef, Outcome};
+use crossterm::event::Event;
 use protocol::Content;
 use smelt_core::attachment::Attachment;
-use smelt_view as content;
-use vim_bridge::VimBridgeResult;
 
 pub(crate) use smelt_buffer::ATTACHMENT_MARKER;
-
-/// Mutable borrow bundle for prompt edits. Same shape that a Lua-created
-/// editable buffer will eventually present, so methods written against `&mut PromptCtx`
-/// transfer over without further signature churn.
-pub(crate) struct PromptCtx<'a> {
-    pub(crate) buf: &'a mut crate::smelt_edit::Buffer,
-    pub(crate) win: &'a mut crate::smelt_edit::Window,
-}
-
-impl<'a> PromptCtx<'a> {
-    pub(crate) fn as_ref(&self) -> PromptCtxRef<'_> {
-        PromptCtxRef {
-            buf: self.buf,
-            win: self.win,
-        }
-    }
-}
-
-/// Read-only sibling of `PromptCtx`.
-#[derive(Clone, Copy)]
-pub(crate) struct PromptCtxRef<'a> {
-    pub(crate) buf: &'a crate::smelt_edit::Buffer,
-    pub(crate) win: &'a crate::smelt_edit::Window,
-}
 
 /// Disjoint-borrow helper: returns the prompt's `(win, buf)` bundle borrowed
 /// from `ui` alone, leaving the rest of `TuiApp` (notably `self.input`)
 /// independently borrowable at the call site. Replaces the
 /// `ui.win_and_buf_mut(...)` + manual struct-ctor pattern.
-pub(crate) fn prompt_ctx_mut(ui: &mut crate::smelt_edit::Ui) -> PromptCtx<'_> {
+pub(crate) fn prompt_ctx_mut(ui: &mut crate::smelt_edit::Ui) -> EditCtx<'_> {
     let (win, buf) = ui.win_and_buf_mut(crate::app::PROMPT_WIN, crate::app::PROMPT_EDIT_BUF);
-    PromptCtx {
+    EditCtx {
         buf: buf.expect("prompt edit buffer"),
         win: win.expect("prompt window"),
     }
 }
 
 /// Read-only counterpart of [`prompt_ctx_mut`].
-pub(crate) fn prompt_ctx_ref(ui: &crate::smelt_edit::Ui) -> PromptCtxRef<'_> {
-    PromptCtxRef {
+pub(crate) fn prompt_ctx_ref(ui: &crate::smelt_edit::Ui) -> EditCtxRef<'_> {
+    EditCtxRef {
         buf: ui
             .buf(crate::app::PROMPT_EDIT_BUF)
             .expect("prompt edit buffer"),
@@ -202,82 +176,6 @@ impl PromptState {
         self.cwd = cwd;
     }
 
-    /// Active selection range `(start_byte, end_byte)` for vim visual or shift+key selection.
-    pub(crate) fn selection_range(&self, ctx: PromptCtxRef<'_>) -> Option<(usize, usize)> {
-        let endpoint = ctx.win.effective_endpoint();
-        if ctx.win.vim_enabled() {
-            if let Some(range) = crate::smelt_edit::vim::visual_range(
-                ctx.win.vim_state(),
-                ctx.buf.source(),
-                endpoint,
-                ctx.win.vim_mode(),
-            ) {
-                return Some(range);
-            }
-        }
-        ctx.win.selection_range_at(endpoint, ctx.buf.source())
-    }
-
-    /// Yank-flash range for rendering. The brief post-yank highlight (nvim's
-    /// `vim.highlight.on_yank`) is painted via a separate theme group so it
-    /// never affects editing/mutations.
-    pub(crate) fn yank_flash_range(
-        &self,
-        ctx: PromptCtxRef<'_>,
-        clipboard: &crate::smelt_edit::Clipboard,
-        now: std::time::Instant,
-    ) -> Option<(usize, usize)> {
-        clipboard
-            .kill_ring
-            .yank_flash_range(now)
-            .map(|(s, e)| {
-                let src = ctx.buf.source();
-                (
-                    smelt_buffer::text::snap_grapheme(src, s),
-                    smelt_buffer::text::snap_grapheme(src, e),
-                )
-            })
-            .filter(|&(s, e)| s < e)
-    }
-
-    fn has_selection(&self, ctx: PromptCtxRef<'_>) -> bool {
-        self.selection_range(ctx).is_some()
-    }
-
-    pub(crate) fn clear_selection(&mut self, win: &mut crate::smelt_edit::Window) {
-        win.clear_selection_anchor();
-    }
-
-    fn extend_selection(&mut self, win: &mut crate::smelt_edit::Window) {
-        win.extend_selection(win.cpos());
-    }
-
-    fn delete_selection(
-        &mut self,
-        ctx: &mut PromptCtx<'_>,
-    ) -> Option<crate::smelt_edit::CopyOutput> {
-        let (start, end) = self.selection_range(ctx.as_ref())?;
-        let deleted = ctx.buf.copy_range(start..end);
-        ctx.buf.text_mut().replace_range(start..end, "");
-        ctx.win.set_cpos(start);
-        ctx.win.clear_selection_anchor();
-        ctx.win.clamp_anchors_to_source(ctx.buf.source());
-        Some(deleted)
-    }
-
-    fn replace_selection_for_insert(&mut self, ctx: &mut PromptCtx<'_>) {
-        let was_vim_visual = ctx.win.vim_enabled()
-            && matches!(ctx.win.vim_mode(), VimMode::Visual | VimMode::VisualLine);
-        if self.selection_range(ctx.as_ref()).is_none() {
-            return;
-        }
-
-        self.delete_selection(ctx);
-        if was_vim_visual {
-            ctx.win.set_vim_mode(VimMode::Normal);
-        }
-    }
-
     pub(crate) fn vim_enabled(&self, win: &crate::smelt_edit::Window) -> bool {
         win.vim_enabled()
     }
@@ -299,21 +197,6 @@ impl PromptState {
         win.vim_mode()
     }
 
-    /// Sync kill ring from clipboard before `C-y` paste.
-    /// If clipboard text differs from our last push, treat it as externally updated (charwise).
-    fn sync_kill_ring_from_clipboard(clipboard: &mut crate::smelt_edit::Clipboard) {
-        let Some(text) = clipboard.read() else {
-            return;
-        };
-        if clipboard.kill_ring.last_clipboard_write() == Some(text.as_str()) {
-            return;
-        }
-        clipboard
-            .kill_ring
-            .set(crate::smelt_edit::AttachedText::plain(text.clone()));
-        clipboard.kill_ring.record_clipboard_write(text);
-    }
-
     /// Wholesale buffer swap, as an undo step of its own. Installs `text` + `attachments` atomically (via
     /// `AttachedTextMut::install`, which debug-asserts that marker count in
     /// `text` matches `attachments.len()`). Clamps `cpos` to a grapheme
@@ -327,12 +210,12 @@ impl PromptState {
     /// marker-free `text`.
     pub(crate) fn install_source(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         text: String,
         cpos: usize,
         attachments: Vec<Attachment>,
     ) {
-        Self::begin_undo_step(ctx);
+        text_edit::begin_undo_step(ctx);
         ctx.buf.text_mut().install(text, attachments);
         let source = ctx.buf.source();
         ctx.win
@@ -341,7 +224,7 @@ impl PromptState {
         ctx.win.clear_vim_visual_anchor();
     }
 
-    pub(crate) fn clear(&mut self, ctx: &mut PromptCtx<'_>) {
+    pub(crate) fn clear(&mut self, ctx: &mut EditCtx<'_>) {
         self.install_source(ctx, String::new(), 0, Vec::new());
         self.from_paste = false;
         // The stash is intentionally preserved.
@@ -356,14 +239,14 @@ impl PromptState {
     /// callers can't carry attachments, so the markers would be
     /// orphaned (and trip the marker/attachment invariant in
     /// `AttachedTextMut::install`).
-    pub(crate) fn replace_text(&mut self, ctx: &mut PromptCtx<'_>, text: String) {
+    pub(crate) fn replace_text(&mut self, ctx: &mut EditCtx<'_>, text: String) {
         let text = Self::strip_attachment_markers(&text);
         let cpos = text.len();
         self.install_source(ctx, text, cpos, Vec::new());
     }
 
     /// The prompt as `$EDITOR` sees it: each attachment as its `[label]`.
-    pub(crate) fn labelled_text(&self, ctx: PromptCtxRef<'_>) -> String {
+    pub(crate) fn labelled_text(&self, ctx: EditCtxRef<'_>) -> String {
         ctx.buf.attached_text().labelled().into_owned()
     }
 
@@ -371,7 +254,7 @@ impl PromptState {
     /// Each `[label]` still in `text` turns back into its attachment, and
     /// attachments whose label is gone are dropped. The cursor goes to the
     /// end. One step that can be undone.
-    pub(crate) fn replace_labelled_text(&mut self, ctx: &mut PromptCtx<'_>, text: &str) {
+    pub(crate) fn replace_labelled_text(&mut self, ctx: &mut EditCtx<'_>, text: &str) {
         let (bound, _) = AttachedText::from_labelled(text, &ctx.buf.attachments);
         let (text, attachments) = bound.into_parts();
         let cpos = text.len();
@@ -390,7 +273,7 @@ impl PromptState {
 
     /// Recall the next older history entry, cursor at start. The first
     /// step sets the prompt aside, attachments included.
-    fn history_up(&mut self, ctx: &mut PromptCtx<'_>, history: &mut History) -> bool {
+    fn history_up(&mut self, ctx: &mut EditCtx<'_>, history: &mut History) -> bool {
         let Some(entry) = history.up(|| ctx.buf.attached_text()) else {
             return false;
         };
@@ -401,7 +284,7 @@ impl PromptState {
 
     /// Recall the next newer history entry, or the draft set aside by the
     /// first step up. The cursor lands at the end, as in a shell.
-    fn history_down(&mut self, ctx: &mut PromptCtx<'_>, history: &mut History) -> bool {
+    fn history_down(&mut self, ctx: &mut EditCtx<'_>, history: &mut History) -> bool {
         let (text, attachments) = match history.down() {
             None => return false,
             Some(Recall::Entry(entry)) => (Self::strip_attachment_markers(entry), Vec::new()),
@@ -417,7 +300,7 @@ impl PromptState {
     /// current text. Either way it is one step that can be undone.
     pub(crate) fn restore_attached(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         mut text: AttachedText,
         cpos: usize,
     ) {
@@ -436,8 +319,8 @@ impl PromptState {
 
     /// Prepend `prefix` with its attachments, snapshot undo, and shift the
     /// cursor.
-    fn prepend_attached(&mut self, ctx: &mut PromptCtx<'_>, prefix: AttachedText) {
-        self.begin_undo(ctx, UndoGroup::Own);
+    fn prepend_attached(&mut self, ctx: &mut EditCtx<'_>, prefix: AttachedText) {
+        text_edit::begin_undo(ctx, UndoGroup::Own);
         let inserted = ctx.buf.text_mut().insert_attached(0, &prefix).len();
         let cpos = smelt_buffer::text::ceil_grapheme(ctx.buf.source(), ctx.win.cpos() + inserted);
         ctx.win.set_cpos(cpos);
@@ -453,11 +336,11 @@ impl PromptState {
     /// Restore a removed range into an unchanged surviving prompt.
     pub(crate) fn restore_removed_range(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         start: usize,
         removed: AttachedText,
     ) {
-        Self::begin_undo_step(ctx);
+        text_edit::begin_undo_step(ctx);
         let cpos = ctx.win.cpos();
         let inserted = ctx.buf.text_mut().insert_attached(start, &removed);
         let cpos = if cpos >= inserted.start {
@@ -476,7 +359,7 @@ impl PromptState {
     }
 
     /// Restore the stash if there is one, else stash the prompt's scope.
-    fn toggle_stash(&mut self, ctx: &mut PromptCtx<'_>) {
+    fn toggle_stash(&mut self, ctx: &mut EditCtx<'_>) {
         if self.stash.is_some() {
             self.restore_stash(ctx);
         } else {
@@ -486,7 +369,7 @@ impl PromptState {
 
     /// Move the visual selection, or else the whole prompt, into the stash.
     /// The stash keeps the attachments of the text it takes.
-    fn stash_scope(&mut self, ctx: &mut PromptCtx<'_>) {
+    fn stash_scope(&mut self, ctx: &mut EditCtx<'_>) {
         let scope = self.scope(ctx.as_ref());
         let text =
             AttachedText::slice_of(ctx.buf.source(), &ctx.buf.attachments, scope.taken.clone());
@@ -513,14 +396,14 @@ impl PromptState {
     /// Put the stash back. Text already in the prompt stays, below the
     /// stashed text. Into an empty prompt, the stashed draft returns whole,
     /// with its undo history.
-    pub(crate) fn restore_stash(&mut self, ctx: &mut PromptCtx<'_>) {
+    pub(crate) fn restore_stash(&mut self, ctx: &mut EditCtx<'_>) {
         let Some(stash) = self.stash.take() else {
             return;
         };
         match stash.history {
             Some(history) if ctx.buf.source().is_empty() => {
                 ctx.buf.history = history;
-                self.undo(ctx);
+                ops::undo(ctx);
                 self.from_paste = stash.from_paste;
             }
             _ => self.restore_attached(ctx, stash.text, stash.cpos),
@@ -531,7 +414,7 @@ impl PromptState {
     /// prompt markers. Text already in the prompt stays, below it.
     pub(crate) fn restore_from_rewind(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         text: String,
         images: Vec<(String, String)>,
         placement: Option<protocol::history::ImagePlacement>,
@@ -613,19 +496,14 @@ impl PromptState {
         }
     }
 
-    pub(crate) fn insert_image(
-        &mut self,
-        ctx: &mut PromptCtx<'_>,
-        label: String,
-        data_url: String,
-    ) {
+    pub(crate) fn insert_image(&mut self, ctx: &mut EditCtx<'_>, label: String, data_url: String) {
         // Mirror `insert_char`: an active selection is replaced by the new
         // attachment. Without this, a stale `selection_anchor` survives the
         // source mutation below and ends up mid-codepoint when the inserted
         // ATTACHMENT_MARKER (3 bytes) shifts byte offsets after the anchor.
-        if self.selection_range(ctx.as_ref()).is_some() {
-            self.begin_undo(ctx, UndoGroup::Own);
-            self.replace_selection_for_insert(ctx);
+        if text_edit::selection_range(ctx.as_ref()).is_some() {
+            text_edit::begin_undo(ctx, UndoGroup::Own);
+            ops::replace_selection_for_insert(ctx);
         }
         let attachment = Attachment::image(label, data_url);
         crate::app::attachment_preview::prewarm(attachment.clone());
@@ -641,19 +519,19 @@ impl PromptState {
 
     /// What a submit or stash takes: the non-empty vim visual selection, or
     /// else the whole prompt.
-    fn scope(&self, ctx: PromptCtxRef<'_>) -> PromptScope {
+    fn scope(&self, ctx: EditCtxRef<'_>) -> PromptScope {
         self.visual_scope(ctx).unwrap_or_else(|| PromptScope {
             taken: 0..ctx.buf.source().len(),
             cut: PromptCut::Clear,
         })
     }
 
-    fn visual_scope(&self, ctx: PromptCtxRef<'_>) -> Option<PromptScope> {
+    fn visual_scope(&self, ctx: EditCtxRef<'_>) -> Option<PromptScope> {
         let mode = ctx.win.vim_mode();
         if !ctx.win.vim_enabled() || !matches!(mode, VimMode::Visual | VimMode::VisualLine) {
             return None;
         }
-        let (start, end) = self.selection_range(ctx)?;
+        let (start, end) = text_edit::selection_range(ctx)?;
         if start >= end {
             return None;
         }
@@ -672,7 +550,7 @@ impl PromptState {
     /// Submits the prompt's scope at `stage`. An empty prompt submits empty,
     /// which continues or advances work; steering an empty prompt does
     /// nothing.
-    pub(crate) fn submit_action(&mut self, ctx: &mut PromptCtx<'_>, stage: QueueStage) -> Action {
+    pub(crate) fn submit_action(&mut self, ctx: &mut EditCtx<'_>, stage: QueueStage) -> Action {
         let scope = self.scope(ctx.as_ref());
         if scope.taken.is_empty() {
             return match stage {
@@ -688,11 +566,11 @@ impl PromptState {
     }
 
     /// Remove what an action took from the prompt.
-    pub(crate) fn apply_cut(&mut self, ctx: &mut PromptCtx<'_>, cut: PromptCut) {
+    pub(crate) fn apply_cut(&mut self, ctx: &mut EditCtx<'_>, cut: PromptCut) {
         match cut {
             PromptCut::Clear => self.clear(ctx),
             PromptCut::Range(range) => {
-                self.begin_undo(ctx, UndoGroup::Own);
+                text_edit::begin_undo(ctx, UndoGroup::Own);
                 ctx.buf.text_mut().replace_range(range.clone(), "");
                 let cpos = smelt_buffer::text::snap_grapheme(ctx.buf.source(), range.start);
                 ctx.win.set_cpos(cpos);
@@ -708,469 +586,145 @@ impl PromptState {
         }
     }
 
-    /// Sync `win.cursor_row`, `win.cursor_col`, and `win.scroll_top` from the current
-    /// source `cpos` using the buffer's parser (if any) or identity mapping.
-    pub(crate) fn sync_display_coords(&mut self, ctx: &mut PromptCtx<'_>, viewport_rows: u16) {
-        ctx.win.resync_display_coords(ctx.buf);
-        let cursor_line = ctx.win.cursor_row();
-        let total_rows = ctx.win.layout().visual_count() as crate::smelt_edit::RowIndex;
-        if ctx.win.pending_recenter {
-            let rows = viewport_rows.max(1) as crate::smelt_edit::RowIndex;
-            let max_scroll = total_rows.saturating_sub(rows);
-            let s = cursor_line.saturating_sub(rows / 2);
-            ctx.win.pin_scroll(s.min(max_scroll));
-        } else {
-            let viewport_cols = ctx.win.viewport.map(|v| v.content_width).unwrap_or(0);
-            ctx.win
-                .keep_cursor_visible(ctx.buf, total_rows, viewport_rows, viewport_cols);
-        }
-    }
-
     /// Run text action `action` on the prompt, as its key binding does.
     pub(crate) fn run_text_action(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         action: TextAction,
         history: Option<&mut History>,
         clipboard: &mut crate::smelt_edit::Clipboard,
         now: std::time::Instant,
     ) -> Action {
-        if !matches!(action, TextAction::Yank | TextAction::YankPop) {
-            clipboard.kill_ring.clear_yank();
-        }
-        // Any non-vertical action abandons the preferred column so the
-        // next vertical motion picks up wherever the user is now.
-        if !matches!(
-            action,
-            TextAction::MoveUp
-                | TextAction::MoveDown
-                | TextAction::SelectUp
-                | TextAction::SelectDown
-        ) {
-            ctx.win.set_curswant(None);
-        }
-        // Selection actions extend; editing actions consume; everything else clears.
-        let is_select = matches!(
-            action,
-            TextAction::SelectLeft
-                | TextAction::SelectRight
-                | TextAction::SelectUp
-                | TextAction::SelectDown
-                | TextAction::SelectWordForward
-                | TextAction::SelectWordBackward
-                | TextAction::SelectStartOfLine
-                | TextAction::SelectEndOfLine
-        );
-        let is_editing = matches!(
-            action,
-            TextAction::Backspace
-                | TextAction::DeleteCharForward
-                | TextAction::DeleteWordBackward
-                | TextAction::DeleteWordForward
-                | TextAction::DeleteToStartOfLine
-                | TextAction::KillToEndOfLine
-                | TextAction::KillToStartOfLine
-                | TextAction::InsertNewline
-                | TextAction::Yank
-                | TextAction::CutSelection
-        );
-        let preserves_selection = matches!(
-            action,
-            TextAction::CopySelection | TextAction::Submit | TextAction::SubmitToRequestQueue
-        );
-        if !is_select && !is_editing && !preserves_selection {
-            self.clear_selection(ctx.win);
-        }
-        match action {
+        text_edit::begin_action(ctx, action, clipboard);
+        let outcome = match action {
             TextAction::ToggleStash => {
                 self.toggle_stash(ctx);
-                Action::Redraw
+                return Action::Redraw;
             }
-
-            // ── Submit / newline ─────────────────────────────────────────
-            TextAction::Submit => self.submit_action(ctx, QueueStage::Turn),
-            TextAction::SubmitToRequestQueue => self.submit_action(ctx, QueueStage::Request),
-            TextAction::InsertNewline => {
-                if self.selection_range(ctx.as_ref()).is_some() {
-                    self.begin_undo(ctx, UndoGroup::Typing);
-                    self.delete_selection(ctx);
-                }
-                self.begin_undo(ctx, UndoGroup::Typing);
-                let p = ctx.buf.text_mut().insert(ctx.win.cpos(), '\n');
-                ctx.win.set_cpos(p + 1);
-                ctx.win.clamp_anchors_to_source(ctx.buf.source());
-                Action::Redraw
+            TextAction::Submit => return self.submit_action(ctx, QueueStage::Turn),
+            TextAction::SubmitToRequestQueue => {
+                return self.submit_action(ctx, QueueStage::Request)
             }
-
-            // ── Navigation ──────────────────────────────────────────────
-            TextAction::MoveLeft => {
-                if ctx.win.cpos() > 0 {
-                    let cpos = ctx.win.cpos();
-                    let source = ctx.buf.source();
-                    ctx.win
-                        .set_cpos(smelt_buffer::text::prev_grapheme_boundary(source, cpos));
-                    Action::Redraw
-                } else {
-                    Action::Noop
+            TextAction::HistoryPrev => Outcome::HistoryPrev,
+            TextAction::HistoryNext => Outcome::HistoryNext,
+            TextAction::MoveUp | TextAction::MoveDown => {
+                match text_edit::apply_action(ctx, action, clipboard, now) {
+                    // Past the first or last line, the arrows walk the history.
+                    Outcome::Unchanged if action == TextAction::MoveUp => Outcome::HistoryPrev,
+                    Outcome::Unchanged => Outcome::HistoryNext,
+                    outcome => outcome,
                 }
             }
-            TextAction::MoveRight => {
-                let cpos = ctx.win.cpos();
-                if cpos < ctx.buf.source().len() {
-                    let source = ctx.buf.source();
-                    ctx.win
-                        .set_cpos(smelt_buffer::text::next_grapheme_boundary(source, cpos));
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::MoveWordForward => {
-                if self.move_word_forward(ctx) {
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::MoveWordBackward => {
-                if self.move_word_backward(ctx) {
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::MoveUp => {
-                let cpos = ctx.win.cpos();
-                let source = ctx.buf.source();
-                let (new_pos, new_want) =
-                    crate::smelt_edit::text::vertical_move(source, cpos, -1, ctx.win.curswant());
-                ctx.win.set_curswant(Some(new_want));
-                if new_pos != ctx.win.cpos() {
-                    ctx.win.set_cpos(new_pos);
-                    Action::Redraw
-                } else if history.is_some_and(|h| self.history_up(ctx, h)) {
-                    ctx.win.set_curswant(None);
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::MoveDown => {
-                let cpos = ctx.win.cpos();
-                let source = ctx.buf.source();
-                let (new_pos, new_want) =
-                    crate::smelt_edit::text::vertical_move(source, cpos, 1, ctx.win.curswant());
-                ctx.win.set_curswant(Some(new_want));
-                if new_pos != ctx.win.cpos() {
-                    ctx.win.set_cpos(new_pos);
-                    Action::Redraw
-                } else if history.is_some_and(|h| self.history_down(ctx, h)) {
-                    ctx.win.set_curswant(None);
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::MoveStartOfLine => {
-                let cpos = ctx.win.cpos();
-                ctx.win
-                    .set_cpos(crate::smelt_edit::text::line_start(ctx.buf.source(), cpos));
-                Action::Redraw
-            }
-            TextAction::MoveEndOfLine => {
-                let cpos = ctx.win.cpos();
-                ctx.win
-                    .set_cpos(crate::smelt_edit::text::line_end(ctx.buf.source(), cpos));
-                Action::Redraw
-            }
-            TextAction::MoveStartOfBuffer => {
-                ctx.win.set_cpos(0);
-                Action::Redraw
-            }
-            TextAction::MoveEndOfBuffer => {
-                ctx.win.set_cpos(ctx.buf.source().len());
-                Action::Redraw
-            }
-            TextAction::HistoryPrev => {
-                if history.is_some_and(|h| self.history_up(ctx, h)) {
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::HistoryNext => {
-                if history.is_some_and(|h| self.history_down(ctx, h)) {
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-
-            // ── Editing ─────────────────────────────────────────────────
             TextAction::Backspace => {
-                self.backspace(ctx);
-                Action::Redraw
-            }
-            TextAction::DeleteCharForward => {
-                if self.has_selection(ctx.as_ref()) {
-                    self.begin_undo(ctx, UndoGroup::Own);
-                    self.delete_selection(ctx);
-                } else {
-                    self.delete_char_forward(ctx);
-                }
-                Action::Redraw
+                self.backspace(ctx, clipboard, now);
+                Outcome::Changed
             }
             TextAction::DeleteWordBackward => {
-                Self::begin_undo_step(ctx);
-                if self.has_selection(ctx.as_ref()) {
-                    self.delete_selection(ctx);
-                } else {
-                    self.delete_word_backward(ctx);
+                let reaches_start = text_edit::selection_range(ctx.as_ref()).is_none()
+                    && crate::smelt_edit::text::word_backward_pos(
+                        ctx.buf.source(),
+                        ctx.win.cpos(),
+                        crate::smelt_edit::text::CharClass::Word,
+                    ) == 0;
+                if reaches_start && ctx.win.cpos() > 0 {
+                    self.from_paste = false;
                 }
-                Action::Redraw
+                text_edit::apply_action(ctx, action, clipboard, now)
             }
-            TextAction::DeleteWordForward => {
-                Self::begin_undo_step(ctx);
-                if self.has_selection(ctx.as_ref()) {
-                    self.delete_selection(ctx);
-                } else {
-                    self.delete_word_forward(ctx);
-                }
-                Action::Redraw
-            }
-            TextAction::DeleteToStartOfLine => {
-                Self::begin_undo_step(ctx);
-                if self.has_selection(ctx.as_ref()) {
-                    self.delete_selection(ctx);
-                } else {
-                    self.delete_to_start_of_line(ctx);
-                }
-                Action::Redraw
-            }
-            TextAction::KillToEndOfLine => {
-                Self::begin_undo_step(ctx);
-                if self.has_selection(ctx.as_ref()) {
-                    let deleted = self.delete_selection(ctx);
-                    if let Some(text) = deleted {
-                        self.kill_and_copy(text, clipboard);
-                    }
-                } else {
-                    self.kill_to_end_of_line(ctx, clipboard);
-                }
-                Action::Redraw
-            }
-            TextAction::KillToStartOfLine => {
-                Self::begin_undo_step(ctx);
-                if self.has_selection(ctx.as_ref()) {
-                    let deleted = self.delete_selection(ctx);
-                    if let Some(text) = deleted {
-                        self.kill_and_copy(text, clipboard);
-                    }
-                } else {
-                    self.kill_to_start_of_line(ctx, clipboard);
-                }
-                Action::Redraw
-            }
-            TextAction::Yank => {
-                self.begin_undo(ctx, UndoGroup::Own);
-                if self.has_selection(ctx.as_ref()) {
-                    self.delete_selection(ctx);
-                }
-                Self::sync_kill_ring_from_clipboard(clipboard);
-                let cpos = ctx.win.cpos();
-                if let Some(new_cpos) = clipboard.kill_ring.yank(&mut ctx.buf.text_mut(), cpos) {
-                    ctx.win.set_cpos(new_cpos);
-                    ctx.win.clamp_anchors_to_source(ctx.buf.source());
-                }
-                Action::Redraw
-            }
-            TextAction::YankPop => {
-                if let Some(new_cpos) = clipboard.kill_ring.yank_pop(&mut ctx.buf.text_mut()) {
-                    ctx.win.set_cpos(new_cpos);
-                    ctx.win.clamp_anchors_to_source(ctx.buf.source());
-                }
-                Action::Redraw
-            }
-            TextAction::UppercaseWord => {
-                self.begin_undo(ctx, UndoGroup::Own);
-                self.uppercase_word(ctx);
-                Action::Redraw
-            }
-            TextAction::LowercaseWord => {
-                self.begin_undo(ctx, UndoGroup::Own);
-                self.lowercase_word(ctx);
-                Action::Redraw
-            }
-            TextAction::CapitalizeWord => {
-                self.begin_undo(ctx, UndoGroup::Own);
-                self.capitalize_word(ctx);
-                Action::Redraw
-            }
-            TextAction::Undo => {
-                self.undo(ctx);
-                Action::Redraw
-            }
-            TextAction::Redo => {
-                self.redo(ctx);
-                Action::Redraw
-            }
-
-            // ── Page motion ─────────────────────────────────────────────
-            // The prompt is a single edit buffer; page motion clamps to its
-            // bounds. Used in vim Normal (Ctrl-B/F/U/D/Y/E) and emacs
-            // (Ctrl-V/Alt-V) - both surface through the shared keymap.
-            TextAction::PageUp => {
-                self.scroll_lines(ctx, -(content::term_height() as isize));
-                Action::Redraw
-            }
-            TextAction::PageDown => {
-                self.scroll_lines(ctx, content::term_height() as isize);
-                Action::Redraw
-            }
-            TextAction::HalfPageUp => {
-                self.scroll_lines(ctx, -((content::term_height() / 2) as isize));
-                Action::Redraw
-            }
-            TextAction::HalfPageDown => {
-                self.scroll_lines(ctx, (content::term_height() / 2) as isize);
-                Action::Redraw
-            }
-            TextAction::ScrollLineUp => {
-                self.scroll_lines(ctx, -1);
-                Action::Redraw
-            }
-            TextAction::ScrollLineDown => {
-                self.scroll_lines(ctx, 1);
-                Action::Redraw
-            }
-
-            // ── Clipboard ───────────────────────────────────────────────
-            TextAction::CopySelection => {
-                if let Some((start, end)) = self.selection_range(ctx.as_ref()) {
-                    let out = ctx.buf.copy_range(start..end);
-                    if clipboard.write(&out.clipboard).is_ok() {
-                        clipboard
-                            .kill_ring
-                            .record_clipboard_write(out.clipboard.clone());
-                    }
-                    clipboard.kill_ring.set(out.kill_ring);
-                    clipboard.kill_ring.flash_range(start, end, now);
-                }
-                Action::Noop
-            }
-            TextAction::CutSelection => {
-                if self.selection_range(ctx.as_ref()).is_some() {
-                    self.begin_undo(ctx, UndoGroup::Own);
-                    if let Some(out) = self.delete_selection(ctx) {
-                        if clipboard.write(&out.clipboard).is_ok() {
-                            clipboard
-                                .kill_ring
-                                .record_clipboard_write(out.clipboard.clone());
-                        }
-                        clipboard.kill_ring.set(out.kill_ring);
-                    }
-                    Action::Redraw
-                } else {
-                    Action::Noop
-                }
-            }
-            TextAction::ClipboardImage => {
-                // Bracketed-paste terminals forward Cmd+V as `Event::Paste`, bypassing this arm.
-                // Terminals with bracketed paste off send it as a key - handle both paths.
+            TextAction::Paste => {
+                // Bracketed-paste terminals send Cmd+V as a paste event;
+                // others send it as this key.
                 if let Some(url) = clipboard_image_to_data_url(&self.cwd, &self.runtime_dir) {
-                    self.begin_undo(ctx, UndoGroup::Own);
-                    self.replace_selection_for_insert(ctx);
+                    text_edit::begin_undo(ctx, UndoGroup::Own);
+                    ops::replace_selection_for_insert(ctx);
                     self.insert_image(ctx, "clipboard.png".into(), url);
                     return Action::Redraw;
                 }
-                if let Some(text) = clipboard.read() {
-                    if !text.is_empty() {
-                        self.begin_undo(ctx, UndoGroup::Own);
-                        self.replace_selection_for_insert(ctx);
-                        self.insert_paste(ctx, text);
-                        return Action::Redraw;
+                match clipboard.read().filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        self.paste_text(ctx, &text);
+                        Outcome::Changed
                     }
+                    None => Outcome::Unchanged,
                 }
-                Action::Noop
             }
+            _ => text_edit::apply_action(ctx, action, clipboard, now),
+        };
+        self.finish(ctx, outcome, history)
+    }
 
-            // ── Selection (shift+movement) ─────────────────────────────
-            TextAction::SelectLeft => {
-                self.extend_selection(ctx.win);
-                if ctx.win.cpos() > 0 {
-                    let cpos = ctx.win.cpos();
-                    let source = ctx.buf.source();
-                    ctx.win
-                        .set_cpos(smelt_buffer::text::prev_grapheme_boundary(source, cpos));
+    /// Backspace, which takes a whole `"@path"` token when the cursor ends
+    /// one, and forgets the paste once the prompt's start goes.
+    fn backspace(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        clipboard: &mut crate::smelt_edit::Clipboard,
+        now: std::time::Instant,
+    ) {
+        let cpos = ctx.win.cpos();
+        if text_edit::selection_range(ctx.as_ref()).is_some() || cpos == 0 {
+            text_edit::apply_action(ctx, TextAction::Backspace, clipboard, now);
+            return;
+        }
+        let start = match Self::quoted_at_ref_start(ctx.as_ref()) {
+            Some(start) => {
+                ctx.win.clear_selection_anchor();
+                text_edit::begin_undo(ctx, UndoGroup::Deleting);
+                ops::delete_back_to(ctx, start);
+                start
+            }
+            None => {
+                let start = smelt_buffer::text::prev_grapheme_boundary(ctx.buf.source(), cpos);
+                text_edit::apply_action(ctx, TextAction::Backspace, clipboard, now);
+                start
+            }
+        };
+        if start == 0 {
+            self.from_paste = false;
+        }
+    }
+
+    /// Paste `data` over the selection, remembering a paste at the start of
+    /// a line so a pasted `!` is not a shell escape.
+    fn paste_text(&mut self, ctx: &mut EditCtx<'_>, data: &str) {
+        text_edit::begin_undo(ctx, UndoGroup::Own);
+        ops::replace_selection_for_insert(ctx);
+        let cpos = ctx.win.cpos();
+        let at_line_start = crate::smelt_edit::text::line_start(ctx.buf.source(), cpos) == cpos;
+        if ops::insert_paste(ctx, data) && at_line_start {
+            self.from_paste = true;
+        }
+    }
+
+    /// Turn an editing outcome into what the app does next.
+    fn finish(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        outcome: Outcome,
+        history: Option<&mut History>,
+    ) -> Action {
+        match outcome {
+            Outcome::Changed => Action::Redraw,
+            Outcome::Unchanged | Outcome::Ignored => Action::Noop,
+            Outcome::Submit => self.submit_action(ctx, QueueStage::Turn),
+            Outcome::HistoryPrev | Outcome::HistoryNext => {
+                let Some(history) = history else {
+                    return Action::Noop;
+                };
+                let moved = if outcome == Outcome::HistoryPrev {
+                    self.history_up(ctx, history)
+                } else {
+                    self.history_down(ctx, history)
+                };
+                if moved {
+                    ctx.win.set_curswant(None);
+                    Action::Redraw
+                } else {
+                    Action::Noop
                 }
-                Action::Redraw
             }
-            TextAction::SelectRight => {
-                self.extend_selection(ctx.win);
-                if ctx.win.cpos() < ctx.buf.source().len() {
-                    let cpos = ctx.win.cpos();
-                    let source = ctx.buf.source();
-                    ctx.win
-                        .set_cpos(smelt_buffer::text::next_grapheme_boundary(source, cpos));
-                }
-                Action::Redraw
-            }
-            TextAction::SelectUp => {
-                self.extend_selection(ctx.win);
-                let cpos = ctx.win.cpos();
-                let source = ctx.buf.source();
-                let (new_pos, new_want) =
-                    crate::smelt_edit::text::vertical_move(source, cpos, -1, ctx.win.curswant());
-                ctx.win.set_curswant(Some(new_want));
-                ctx.win.set_cpos(new_pos);
-                Action::Redraw
-            }
-            TextAction::SelectDown => {
-                self.extend_selection(ctx.win);
-                let cpos = ctx.win.cpos();
-                let source = ctx.buf.source();
-                let (new_pos, new_want) =
-                    crate::smelt_edit::text::vertical_move(source, cpos, 1, ctx.win.curswant());
-                ctx.win.set_curswant(Some(new_want));
-                ctx.win.set_cpos(new_pos);
-                Action::Redraw
-            }
-            TextAction::SelectWordForward => {
-                self.extend_selection(ctx.win);
-                let cpos = ctx.win.cpos();
-                let new_cpos = crate::smelt_edit::text::word_end_after(
-                    ctx.buf.source(),
-                    cpos,
-                    crate::smelt_edit::text::CharClass::Word,
-                );
-                ctx.win.set_cpos(new_cpos);
-                Action::Redraw
-            }
-            TextAction::SelectWordBackward => {
-                self.extend_selection(ctx.win);
-                let cpos = ctx.win.cpos();
-                let new_cpos = crate::smelt_edit::text::word_backward_pos(
-                    ctx.buf.source(),
-                    cpos,
-                    crate::smelt_edit::text::CharClass::Word,
-                );
-                ctx.win.set_cpos(new_cpos);
-                Action::Redraw
-            }
-            TextAction::SelectStartOfLine => {
-                self.extend_selection(ctx.win);
-                let cpos = ctx.win.cpos();
-                ctx.win
-                    .set_cpos(crate::smelt_edit::text::line_start(ctx.buf.source(), cpos));
-                Action::Redraw
-            }
-            TextAction::SelectEndOfLine => {
-                self.extend_selection(ctx.win);
-                let cpos = ctx.win.cpos();
-                ctx.win
-                    .set_cpos(crate::smelt_edit::text::line_end(ctx.buf.source(), cpos));
-                Action::Redraw
-            }
+            Outcome::CenterScroll => Action::CenterScroll,
+            Outcome::PanColumns(d) => Action::PanColumns(d),
         }
     }
 
@@ -1178,61 +732,66 @@ impl PromptState {
     /// vim → paste → insert.
     pub(crate) fn handle_event(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         ev: Event,
-        mut history: Option<&mut History>,
+        history: Option<&mut History>,
         clipboard: &mut crate::smelt_edit::Clipboard,
         now: std::time::Instant,
     ) -> Action {
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
             ctx.win.commit_pending_caret_click(ctx.buf);
         }
-
-        match self.dispatch_vim(ctx, &ev, &mut history, clipboard, now) {
-            VimBridgeResult::Handled(action) => return action,
-            VimBridgeResult::Passthrough | VimBridgeResult::NotAKey => {}
+        if let Event::Key(key) = ev {
+            if let Some(outcome) = text_edit::dispatch_vim(ctx, key, clipboard, now) {
+                return match outcome {
+                    // Vim's history steps redraw even when there is none.
+                    Outcome::HistoryPrev | Outcome::HistoryNext => {
+                        self.finish(ctx, outcome, history);
+                        Action::Redraw
+                    }
+                    outcome => self.finish(ctx, outcome, history),
+                };
+            }
         }
-
-        if let Event::Paste(data) = ev {
-            let images = match file_drop::read_images(&data) {
-                Ok(images) => images,
-                Err(e) => return Action::NotifyError(e),
-            };
-            let clipboard_image = if images.is_none() && data.trim().is_empty() {
-                clipboard_image_to_data_url(&self.cwd, &self.runtime_dir)
-            } else {
-                None
-            };
-
-            self.begin_undo(ctx, UndoGroup::Own);
-            self.replace_selection_for_insert(ctx);
-            if let Some(images) = images {
-                for (label, url) in images {
-                    self.insert_image(ctx, label, url);
+        match ev {
+            Event::Paste(data) => self.paste(ctx, data),
+            Event::Key(key) => match text_edit::typed_char(&key) {
+                Some(c) if ops::insert_char(ctx, c) => {
+                    self.from_paste = false;
+                    Action::Redraw
                 }
-                return Action::Redraw;
-            }
-            if let Some(url) = clipboard_image {
-                self.insert_image(ctx, "clipboard.png".into(), url);
-                return Action::Redraw;
-            }
-            self.insert_paste(ctx, data);
+                Some(_) => Action::Redraw,
+                None => Action::Noop,
+            },
+            _ => Action::Noop,
+        }
+    }
+
+    /// Paste `data`: dropped image files and a clipboard image become
+    /// attachments, anything else is text.
+    fn paste(&mut self, ctx: &mut EditCtx<'_>, data: String) -> Action {
+        let images = match file_drop::read_images(&data) {
+            Ok(images) => images,
+            Err(e) => return Action::NotifyError(e),
+        };
+        let clipboard_image = if images.is_none() && data.trim().is_empty() {
+            clipboard_image_to_data_url(&self.cwd, &self.runtime_dir)
+        } else {
+            None
+        };
+        if images.is_none() && clipboard_image.is_none() {
+            self.paste_text(ctx, &data);
             return Action::Redraw;
         }
-
-        if let Event::Key(KeyEvent {
-            code: KeyCode::Char(c),
-            modifiers,
-            ..
-        }) = ev
-        {
-            if modifiers.is_empty() || modifiers == KeyModifiers::SHIFT {
-                self.insert_char(ctx, c);
-                return Action::Redraw;
-            }
+        text_edit::begin_undo(ctx, UndoGroup::Own);
+        ops::replace_selection_for_insert(ctx);
+        for (label, url) in images.into_iter().flatten() {
+            self.insert_image(ctx, label, url);
         }
-
-        Action::Noop
+        if let Some(url) = clipboard_image {
+            self.insert_image(ctx, "clipboard.png".into(), url);
+        }
+        Action::Redraw
     }
 }
 
@@ -1347,10 +906,26 @@ mod tests {
             Self { state, buf, win }
         }
 
+        fn type_char(&mut self, c: char) -> Action {
+            let mut clip = crate::smelt_edit::Clipboard::null();
+            let mut ctx = EditCtx {
+                buf: &mut self.buf,
+                win: &mut self.win,
+            };
+            let key = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char(c));
+            self.state.handle_event(
+                &mut ctx,
+                Event::Key(key),
+                None,
+                &mut clip,
+                std::time::Instant::now(),
+            )
+        }
+
         fn test_action(&mut self, action: TextAction, mode: VimMode) -> Action {
             self.win.set_vim_mode(mode);
             let mut clip = crate::smelt_edit::Clipboard::null();
-            let mut ctx = PromptCtx {
+            let mut ctx = EditCtx {
                 buf: &mut self.buf,
                 win: &mut self.win,
             };
@@ -1363,7 +938,7 @@ mod tests {
     fn prepend_attached_places_cursors_after_a_joined_grapheme() {
         let mut input = Harness::new();
         input.state.replace_text(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -1372,7 +947,7 @@ mod tests {
         input.win.set_cpos(0);
 
         input.state.prepend_attached(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -1433,13 +1008,13 @@ mod tests {
         let mut input = Harness::new();
         let a = Attachment::image("a.png".into(), "data:image/png;base64,AAA".into());
         let b = Attachment::image("b.png".into(), "data:image/png;base64,BBB".into());
-        let mut ctx = PromptCtx {
+        let mut ctx = EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         };
-        input.state.insert_paste(&mut ctx, "see ".into());
+        input.state.paste_text(&mut ctx, "see ");
         input.state.insert_attachment(&mut ctx, a.clone());
-        input.state.insert_paste(&mut ctx, " and ".into());
+        input.state.paste_text(&mut ctx, " and ");
         input.state.insert_attachment(&mut ctx, b);
 
         let labelled = input.state.labelled_text(ctx.as_ref());
@@ -1454,7 +1029,7 @@ mod tests {
         );
         assert_eq!(ctx.buf.attachments, vec![a]);
 
-        input.state.undo(&mut ctx);
+        ops::undo(&mut ctx);
         assert_eq!(ctx.buf.attachments.len(), 2);
     }
 
@@ -1473,7 +1048,7 @@ mod tests {
     fn rewind_restore_installs_prompt_attachment_id_when_label_missing() {
         let mut input = Harness::new();
         input.state.restore_from_rewind(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -1516,12 +1091,12 @@ mod tests {
             let mut input = Harness::new();
             input.buf.set_source(source.to_string());
             input.win.set_cpos(cpos);
-            input.state.insert_paste(
-                &mut PromptCtx {
+            input.state.paste_text(
+                &mut EditCtx {
                     buf: &mut input.buf,
                     win: &mut input.win,
                 },
-                pasted.to_string(),
+                pasted,
             );
             assert_eq!(
                 input.skip_shell_escape(),
@@ -1543,12 +1118,12 @@ mod tests {
             let mut input = Harness::new();
             input.buf.set_source(following.to_string());
             input.win.set_cpos(0);
-            input.state.insert_paste(
-                &mut PromptCtx {
+            input.state.paste_text(
+                &mut EditCtx {
                     buf: &mut input.buf,
                     win: &mut input.win,
                 },
-                pasted.to_string(),
+                pasted,
             );
 
             assert_eq!(input.buf.source(), format!("{pasted}{following}"));
@@ -1562,21 +1137,18 @@ mod tests {
     #[test]
     fn delete_word_backward_at_start_clears_from_paste() {
         let mut input = Harness::new();
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "!echo hello".to_string(),
+            "!echo hello",
         );
         assert!(input.skip_shell_escape());
 
         // Move cursor to end
         input.win.set_cpos(input.buf.source().len());
-        input.state.delete_word_backward(&mut PromptCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        }); // Deletes "hello"
+        input.test_action(TextAction::DeleteWordBackward, VimMode::Insert); // Deletes "hello"
         assert!(
             input.skip_shell_escape(),
             "Delete word not at start should not clear from_paste"
@@ -1584,17 +1156,11 @@ mod tests {
 
         // Move to after "echo " and delete word
         input.win.set_cpos(5); // After "echo"
-        input.state.delete_word_backward(&mut PromptCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        }); // Deletes "echo"
+        input.test_action(TextAction::DeleteWordBackward, VimMode::Insert); // Deletes "echo"
         assert!(input.skip_shell_escape(), "Still not at absolute start");
 
         input.win.set_cpos(1); // After "!"
-        input.state.delete_word_backward(&mut PromptCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        }); // Would delete to start, which should clear from_paste
+        input.test_action(TextAction::DeleteWordBackward, VimMode::Insert); // Would delete to start, which should clear from_paste
         assert!(
             !input.skip_shell_escape(),
             "Delete word to start should clear from_paste"
@@ -1604,16 +1170,16 @@ mod tests {
     #[test]
     fn clear_resets_from_paste() {
         let mut input = Harness::new();
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "!test".to_string(),
+            "!test",
         );
         assert!(input.skip_shell_escape());
 
-        input.state.clear(&mut PromptCtx {
+        input.state.clear(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -1623,16 +1189,16 @@ mod tests {
     #[test]
     fn stash_preserves_from_paste() {
         let mut input = Harness::new();
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "!test".to_string(),
+            "!test",
         );
         assert!(input.skip_shell_escape());
 
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -1645,7 +1211,7 @@ mod tests {
             "Buffer should be empty after stashing"
         );
 
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -1658,14 +1224,14 @@ mod tests {
         let mut input = Harness::new();
         input.buf.set_source("stashed".to_string());
         input.win.set_cpos(7);
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
         input.buf.set_source("current".to_string());
         input.win.set_cpos(3);
 
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -1678,33 +1244,27 @@ mod tests {
     #[test]
     fn multiple_pastes_set_from_paste() {
         let mut input = Harness::new();
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "!first".to_string(),
+            "!first",
         );
         assert!(input.skip_shell_escape());
 
         // Type something, which clears from_paste
-        input.state.insert_char(
-            &mut PromptCtx {
-                buf: &mut input.buf,
-                win: &mut input.win,
-            },
-            ' ',
-        );
+        input.type_char(' ');
         assert!(!input.skip_shell_escape());
 
         // Paste again at start of line
         input.win.set_cpos(0);
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "!second".to_string(),
+            "!second",
         );
         assert!(
             input.skip_shell_escape(),
@@ -1715,12 +1275,12 @@ mod tests {
     #[test]
     fn paste_with_carriage_returns_normalized() {
         let mut input = Harness::new();
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            "!line1\r\nline2\rline3".to_string(),
+            "!line1\r\nline2\rline3",
         );
         assert!(input.skip_shell_escape());
         assert!(
@@ -1738,7 +1298,7 @@ mod tests {
         let pasted = path.to_string_lossy().into_owned();
         let mut input = Harness::new();
         let mut clipboard = crate::smelt_edit::Clipboard::null();
-        let mut ctx = PromptCtx {
+        let mut ctx = EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         };
@@ -1794,7 +1354,7 @@ mod tests {
         input.win.set_cpos(end);
 
         let action = input.state.submit_action(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -1829,7 +1389,7 @@ mod tests {
         }
         assert_eq!(input.buf.attachments, vec![keep.clone(), send]);
         input.state.apply_cut(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -1847,7 +1407,7 @@ mod tests {
         input.test_action(TextAction::SelectRight, VimMode::Insert);
 
         let action = input.state.submit_action(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -1914,7 +1474,7 @@ mod tests {
             }
             assert_eq!(input.win.cpos(), after, "{source:?} {actions:?}");
             assert_eq!(
-                input.state.selection_range(PromptCtxRef {
+                text_edit::selection_range(EditCtxRef {
                     buf: &input.buf,
                     win: &input.win
                 }),
@@ -1957,21 +1517,17 @@ mod tests {
         input.win.set_cpos(0);
         input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
         input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
-        assert!(input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win
-            })
-            .is_some());
+        assert!(text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win
+        })
+        .is_some());
         input.test_action(TextAction::MoveRight, crate::smelt_edit::VimMode::Insert);
-        assert!(input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win
-            })
-            .is_none());
+        assert!(text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win
+        })
+        .is_none());
     }
 
     #[test]
@@ -1982,13 +1538,7 @@ mod tests {
         for _ in 0..5 {
             input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
         }
-        input.state.insert_char(
-            &mut PromptCtx {
-                buf: &mut input.buf,
-                win: &mut input.win,
-            },
-            'X',
-        );
+        input.type_char('X');
         assert_eq!(input.buf.source(), "X world");
         assert_eq!(input.win.cpos(), 1);
     }
@@ -2000,7 +1550,7 @@ mod tests {
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(0);
         for _ in 0..5 {
-            let mut ctx = PromptCtx {
+            let mut ctx = EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             };
@@ -2013,7 +1563,7 @@ mod tests {
             );
         }
         {
-            let mut ctx = PromptCtx {
+            let mut ctx = EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             };
@@ -2037,7 +1587,7 @@ mod tests {
         input.win.set_cpos(3);
         input.win.set_selection_anchor(Some(3));
         assert_eq!(
-            input.state.selection_range(PromptCtxRef {
+            text_edit::selection_range(EditCtxRef {
                 buf: &input.buf,
                 win: &input.win
             }),
@@ -2051,24 +1601,20 @@ mod tests {
         input.buf.set_source("hello".to_string());
         input.win.set_cpos(0);
         input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
-        assert!(input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win
-            })
-            .is_some());
-        input.state.clear(&mut PromptCtx {
+        assert!(text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win
+        })
+        .is_some());
+        input.state.clear(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
-        assert!(input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win
-            })
-            .is_none());
+        assert!(text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win
+        })
+        .is_none());
     }
 
     #[test]
@@ -2088,13 +1634,11 @@ mod tests {
         // Create a shift selection.
         input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
         input.test_action(TextAction::SelectRight, crate::smelt_edit::VimMode::Insert);
-        assert!(input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win
-            })
-            .is_some());
+        assert!(text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win
+        })
+        .is_some());
         // Press Esc - vim switches to normal mode AND clears selection.
         let esc = Event::Key(KeyEvent {
             code: KeyCode::Esc,
@@ -2103,7 +1647,7 @@ mod tests {
             state: KeyEventState::empty(),
         });
         {
-            let mut ctx = PromptCtx {
+            let mut ctx = EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             };
@@ -2116,13 +1660,11 @@ mod tests {
             );
         }
         assert!(
-            input
-                .state
-                .selection_range(PromptCtxRef {
-                    buf: &input.buf,
-                    win: &input.win
-                })
-                .is_none(),
+            text_edit::selection_range(EditCtxRef {
+                buf: &input.buf,
+                win: &input.win
+            })
+            .is_none(),
             "Esc should clear shift selection"
         );
         assert_eq!(
@@ -2157,11 +1699,11 @@ mod tests {
             .begin_visual(crate::smelt_edit::VimMode::Visual, 1);
 
         let action = input.state.run_text_action(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            TextAction::ClipboardImage,
+            TextAction::Paste,
             None,
             &mut clipboard,
             std::time::Instant::now(),
@@ -2185,11 +1727,11 @@ mod tests {
             .begin_visual(crate::smelt_edit::VimMode::VisualLine, 4);
 
         let action = input.state.run_text_action(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            TextAction::ClipboardImage,
+            TextAction::Paste,
             None,
             &mut clipboard,
             std::time::Instant::now(),
@@ -2211,7 +1753,7 @@ mod tests {
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(6); // after "hello "
         for action in [TextAction::KillToEndOfLine, TextAction::Yank] {
-            let mut ctx = PromptCtx {
+            let mut ctx = EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             };
@@ -2237,7 +1779,7 @@ mod tests {
         input.buf.set_source("hello world".to_string());
         input.win.set_cpos(6); // after "hello "
         for action in [TextAction::KillToEndOfLine, TextAction::Yank] {
-            let mut ctx = PromptCtx {
+            let mut ctx = EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             };
@@ -2265,14 +1807,12 @@ mod tests {
         // Select "b<marker>c" (bytes 1..5 - marker is 3 bytes).
         input.win.set_selection_anchor(Some(1));
         input.win.set_cpos(1 + 1 + ATTACHMENT_MARKER.len_utf8() + 1);
-        assert!(input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win
-            })
-            .is_some());
-        let deleted = input.state.delete_selection(&mut PromptCtx {
+        assert!(text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win
+        })
+        .is_some());
+        let deleted = ops::delete_selection(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2353,20 +1893,18 @@ mod tests {
         input.win.set_selection_anchor(Some(5808));
         // Stale anchor is clamped to source.len(); slice is in-bounds, no panic.
         assert_eq!(
-            input.state.selection_range(PromptCtxRef {
+            text_edit::selection_range(EditCtxRef {
                 buf: &input.buf,
                 win: &input.win
             }),
             Some((0, 2))
         );
         // And the slice that would previously panic now succeeds.
-        let (s, e) = input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win,
-            })
-            .unwrap();
+        let (s, e) = text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win,
+        })
+        .unwrap();
         let _ = input.buf.source()[s..e];
     }
 
@@ -2378,7 +1916,7 @@ mod tests {
         input.win.set_selection_anchor(Some(371));
         // Both endpoints clamp to 0 → range collapses to None.
         assert_eq!(
-            input.state.selection_range(PromptCtxRef {
+            text_edit::selection_range(EditCtxRef {
                 buf: &input.buf,
                 win: &input.win
             }),
@@ -2393,7 +1931,7 @@ mod tests {
         input.win.set_cpos(0);
         input.win.set_selection_anchor(Some(5808));
         assert_eq!(
-            input.state.delete_selection(&mut PromptCtx {
+            ops::delete_selection(&mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win
             }),
@@ -2423,19 +1961,17 @@ mod tests {
         input.win.set_cpos(0);
         input.win.set_selection_anchor(Some(2)); // mid-codepoint
         assert_eq!(
-            input.state.selection_range(PromptCtxRef {
+            text_edit::selection_range(EditCtxRef {
                 buf: &input.buf,
                 win: &input.win
             }),
             Some((0, 1))
         );
-        let (s, e) = input
-            .state
-            .selection_range(PromptCtxRef {
-                buf: &input.buf,
-                win: &input.win,
-            })
-            .unwrap();
+        let (s, e) = text_edit::selection_range(EditCtxRef {
+            buf: &input.buf,
+            win: &input.win,
+        })
+        .unwrap();
         let _ = input.buf.source()[s..e]; // would panic without the snap
     }
 
@@ -2445,7 +1981,7 @@ mod tests {
         input.buf.set_source(String::new());
         let text = format!("hi{m}there", m = ATTACHMENT_MARKER);
         input.state.replace_text(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2462,7 +1998,7 @@ mod tests {
         input.win.set_selection_anchor(Some(7));
         input.win.set_cpos(0);
         input.state.replace_text(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2478,7 +2014,7 @@ mod tests {
         input.win.set_cpos(5);
         input.win.set_selection_anchor(Some(2));
         // Stash branch: source moves into stash.
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2489,7 +2025,7 @@ mod tests {
         );
         // Re-set an anchor against the (now empty) source and unstash.
         input.win.set_selection_anchor(Some(99));
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2505,12 +2041,12 @@ mod tests {
     fn restore_stash_clears_anchor() {
         let mut input = Harness::new();
         input.buf.set_source("hello".to_string());
-        input.state.toggle_stash(&mut PromptCtx {
+        input.state.toggle_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         }); // moves "hello" into stash
         input.win.set_selection_anchor(Some(99)); // stale against current empty source
-        input.state.restore_stash(&mut PromptCtx {
+        input.state.restore_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2524,7 +2060,7 @@ mod tests {
         input.buf.set_source("long buffer".to_string());
         input.win.set_selection_anchor(Some(7));
         input.state.restore_from_rewind(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2540,7 +2076,7 @@ mod tests {
     fn undo_clears_anchor_when_replacing_with_shorter_source() {
         let mut input = Harness::new();
         input.state.replace_text(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2548,7 +2084,7 @@ mod tests {
         );
         input.win.set_selection_anchor(Some(6));
         // Undo back to empty.
-        input.state.undo(&mut PromptCtx {
+        ops::undo(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2564,7 +2100,7 @@ mod tests {
     fn install_source_snaps_cpos_to_grapheme_boundary() {
         let mut input = Harness::new();
         input.state.install_source(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2581,10 +2117,7 @@ mod tests {
         input.buf.set_source("aéb".to_string());
         input.win.set_cpos("aé".len());
 
-        input.state.backspace(&mut PromptCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        });
+        input.test_action(TextAction::Backspace, VimMode::Insert);
 
         assert_eq!(input.buf.source(), "ab");
         assert_eq!(input.win.cpos(), 1);
@@ -2596,7 +2129,7 @@ mod tests {
         input.buf.set_source("aéb".to_string());
         input.win.set_cpos(1);
 
-        input.state.delete_char_forward(&mut PromptCtx {
+        ops::delete_char_forward(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2610,20 +2143,17 @@ mod tests {
         for grapheme in ["e\u{301}", "👩\u{200d}💻", "9\u{fe0f}", "🇨🇦"] {
             let mut input = Harness::new();
             let pasted = format!("a{grapheme}b");
-            input.state.insert_paste(
-                &mut PromptCtx {
+            input.state.paste_text(
+                &mut EditCtx {
                     buf: &mut input.buf,
                     win: &mut input.win,
                 },
-                pasted.clone(),
+                &pasted,
             );
             assert_eq!(input.buf.source(), pasted);
 
             input.win.set_cpos(1 + grapheme.len());
-            input.state.backspace(&mut PromptCtx {
-                buf: &mut input.buf,
-                win: &mut input.win,
-            });
+            input.test_action(TextAction::Backspace, VimMode::Insert);
             assert_eq!(input.buf.source(), "ab", "{grapheme:?}");
             assert_eq!(input.win.cpos(), 1, "{grapheme:?}");
         }
@@ -2634,10 +2164,7 @@ mod tests {
         let mut input = Harness::new();
         input.buf.set_source("🇨 🇦z".into());
         input.win.set_cpos("🇨 ".len());
-        input.state.backspace(&mut PromptCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        });
+        input.test_action(TextAction::Backspace, VimMode::Insert);
 
         assert_eq!(input.buf.source(), "🇨🇦z");
         assert_eq!(
@@ -2656,7 +2183,7 @@ mod tests {
         input.win.extend_selection(start);
         input.win.set_cpos(end);
 
-        input.state.delete_selection(&mut PromptCtx {
+        ops::delete_selection(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2670,7 +2197,7 @@ mod tests {
         let mut input = Harness::new();
         input.buf.set_source("\u{301}x".into());
         input.state.insert_attachment(
-            &mut PromptCtx {
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2689,12 +2216,12 @@ mod tests {
         let mut input = Harness::new();
         let data = format!("a\r\nb\rc{m}", m = ATTACHMENT_MARKER);
 
-        input.state.insert_paste(
-            &mut PromptCtx {
+        input.state.paste_text(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
-            data,
+            &data,
         );
 
         assert_eq!(input.buf.source(), "a\nb\nc");
@@ -2708,8 +2235,8 @@ mod tests {
         input.buf.set_source("one\ntwo\nthree".to_string());
         input.win.set_cpos(0);
 
-        input.state.scroll_lines(
-            &mut PromptCtx {
+        ops::scroll_lines(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },
@@ -2717,8 +2244,8 @@ mod tests {
         );
         assert_eq!(input.win.cpos(), "one\ntwo\n".len());
 
-        input.state.scroll_lines(
-            &mut PromptCtx {
+        ops::scroll_lines(
+            &mut EditCtx {
                 buf: &mut input.buf,
                 win: &mut input.win,
             },

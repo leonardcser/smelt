@@ -3,8 +3,9 @@ use smelt_core::history::History;
 
 use super::queue::{InputQueues, InterruptedQueue, QueueStage, QueuedInput, QueuedRow};
 use super::{PlaceholderOpts, PlaceholderState, PromptHeightState, PromptResizeDrag};
-use crate::input::{Action, PromptCtx, PromptCtxRef, PromptCut, PromptState};
+use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
+use crate::text_edit::{EditCtx, EditCtxRef};
 
 /// Owns prompt editing sidecars, history, queues, placeholders, and height state.
 ///
@@ -76,7 +77,7 @@ impl PromptRuntime {
 
     pub(crate) fn handle_event(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         event: Event,
         use_history: bool,
         clipboard: &mut Clipboard,
@@ -88,7 +89,7 @@ impl PromptRuntime {
 
     pub(crate) fn submit_action(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         stage: crate::app::QueueStage,
     ) -> Action {
         self.input.submit_action(ctx, stage)
@@ -97,7 +98,7 @@ impl PromptRuntime {
     /// Run text action `action`, with input history.
     pub(crate) fn run_text_action(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         action: crate::keymap::TextAction,
         clipboard: &mut Clipboard,
         now: std::time::Instant,
@@ -107,13 +108,13 @@ impl PromptRuntime {
             .run_text_action(ctx, action, Some(&mut self.history), clipboard, now)
     }
 
-    pub(crate) fn apply_cut(&mut self, ctx: &mut PromptCtx<'_>, cut: PromptCut) {
+    pub(crate) fn apply_cut(&mut self, ctx: &mut EditCtx<'_>, cut: PromptCut) {
         self.input.apply_cut(ctx, cut);
     }
 
     pub(crate) fn restore_attached(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         text: AttachedText,
         cpos: usize,
     ) {
@@ -122,7 +123,7 @@ impl PromptRuntime {
 
     pub(super) fn prepare_submission_recovery(
         &self,
-        ctx: PromptCtxRef<'_>,
+        ctx: EditCtxRef<'_>,
         cut: &PromptCut,
         replay: crate::input::PromptReplay,
     ) -> PendingPromptRecovery {
@@ -144,7 +145,7 @@ impl PromptRuntime {
 
     pub(super) fn restore_failed_submission(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         recovery: PendingPromptRecovery,
     ) {
         let skip_shell_escape = self.input.skip_shell_escape() || recovery.skip_shell_escape;
@@ -161,29 +162,29 @@ impl PromptRuntime {
         self.input.from_paste = skip_shell_escape;
     }
 
-    pub(crate) fn labelled_text(&self, ctx: PromptCtxRef<'_>) -> String {
+    pub(crate) fn labelled_text(&self, ctx: EditCtxRef<'_>) -> String {
         self.input.labelled_text(ctx)
     }
 
-    pub(crate) fn replace_labelled_text(&mut self, ctx: &mut PromptCtx<'_>, text: &str) {
+    pub(crate) fn replace_labelled_text(&mut self, ctx: &mut EditCtx<'_>, text: &str) {
         self.input.replace_labelled_text(ctx, text);
     }
 
-    pub(crate) fn replace_text(&mut self, ctx: &mut PromptCtx<'_>, text: String) {
+    pub(crate) fn replace_text(&mut self, ctx: &mut EditCtx<'_>, text: String) {
         self.input.replace_text(ctx, text);
     }
 
-    pub(crate) fn clear(&mut self, ctx: &mut PromptCtx<'_>) {
+    pub(crate) fn clear(&mut self, ctx: &mut EditCtx<'_>) {
         self.input.clear(ctx);
     }
 
-    pub(crate) fn restore_stash(&mut self, ctx: &mut PromptCtx<'_>) {
+    pub(crate) fn restore_stash(&mut self, ctx: &mut EditCtx<'_>) {
         self.input.restore_stash(ctx);
     }
 
     pub(crate) fn restore_from_rewind(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         text: String,
         images: Vec<(String, String)>,
         placement: Option<protocol::history::ImagePlacement>,
@@ -211,10 +212,11 @@ impl PromptRuntime {
         self.input.set_vim_mode(win, mode);
     }
 
-    pub(crate) fn sync_display_coords(&mut self, ctx: &mut PromptCtx<'_>, viewport_rows: u16) {
-        self.input.sync_display_coords(ctx, viewport_rows);
+    pub(crate) fn sync_display_coords(&mut self, ctx: &mut EditCtx<'_>, viewport_rows: u16) {
+        crate::text_edit::sync_display_coords(ctx, viewport_rows);
     }
 
+    #[cfg(test)]
     pub(crate) fn render_input(&self) -> &PromptState {
         &self.input
     }
@@ -222,7 +224,7 @@ impl PromptRuntime {
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn insert_image_for_harness(
         &mut self,
-        ctx: &mut PromptCtx<'_>,
+        ctx: &mut EditCtx<'_>,
         label: String,
         data_url: String,
     ) {

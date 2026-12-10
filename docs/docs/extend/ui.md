@@ -252,6 +252,30 @@ ui.set_layout(function(state)
 end)
 ```
 
+## Text editors
+
+A window with `surface = "editable_text"` edits multi-line text as the prompt
+does: the keys of keymap scope `editor`, Vim when `vim_enabled` is true, and
+undo up to the buffer's `undo` limit. Each edit fires `text_changed` with the
+text, and Enter outside Vim Insert mode fires `submit`. A note kept in a file:
+
+```lua
+local file = smelt.path.expand("~/.local/state/smelt/note.md")
+local buf = smelt.buf.new({ undo = 1000 })
+buf:set_source(smelt.fs.read(file) or "")
+local win = smelt.win.new(buf, { surface = "editable_text", vim_enabled = smelt.settings.vim })
+win:on("text_changed", function(ev) smelt.fs.write(file, ev.text) end)
+smelt.overlay.new({
+  anchor = "center", width = "80%", height = "70%", modal = true,
+  layout = smelt.ui.leaf(win),
+})
+win:focus()
+```
+
+`:q` or `:wq` in Vim Normal mode closes the overlay. A modal overlay also closes
+on Esc in Normal mode and on Ctrl-C; pass `modal = false` to close it only with
+`:q`.
+
 ## Large read-only views
 
 For big read-only content, give a window a document instead of filling a buffer

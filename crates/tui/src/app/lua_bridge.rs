@@ -153,15 +153,19 @@ impl TuiApp {
         }
     }
 
-    /// The native scope of `win`: the one it was put in, else `viewer` for
-    /// read-only text.
+    /// The native scope of `win`: the one it was put in, else `editor` for
+    /// a plugin editor and `viewer` for read-only text.
     fn native_scope(&self, win: WinId) -> Option<&'static str> {
-        self.ui.base_scope(win).or_else(|| {
-            self.ui
-                .win(win)
-                .is_some_and(|w| w.surface().is_readonly_text())
-                .then_some("viewer")
-        })
+        if let Some(scope) = self.ui.base_scope(win) {
+            return Some(scope);
+        }
+        if self.is_editor(win) {
+            return Some("editor");
+        }
+        self.ui
+            .win(win)
+            .is_some_and(|w| w.surface().is_readonly_text())
+            .then_some("viewer")
     }
 
     /// The mode keys dispatch in: the focused surface's Vim mode, or without

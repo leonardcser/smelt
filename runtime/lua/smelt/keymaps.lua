@@ -1,19 +1,19 @@
 -- Built-in keymap scopes whose actions smelt implements natively: the
--- prompt, text viewers such as the transcript, and text inputs. Lists are in
--- `list.lua`. Rebind any key with
+-- prompt, plugin editors, text viewers such as the transcript, and text
+-- inputs. Lists are in `list.lua`. Rebind any key with
 -- `smelt.keymap.set(mode, chord, action, { scope = name })`, or hide one
 -- with `smelt.keymap.unset(mode, chord, { scope = name })`.
 --
 -- Vim modes: a Vim surface looks keys up in its Vim mode, so Insert keys
--- (`"i"`) stay out of Normal mode. Without Vim, the prompt and inputs are in
--- Insert mode and viewers in Normal mode.
+-- (`"i"`) stay out of Normal mode. Without Vim, editable text is in Insert
+-- mode and viewers in Normal mode.
 
 smelt.keymap.set("", "<S-Tab>", function() smelt.mode.cycle() end, { desc = "Cycle agent mode" })
 smelt.keymap.set("", "<C-t>", function() smelt.reasoning.cycle() end, { desc = "Cycle reasoning effort" })
 smelt.keymap.set("", "<C-End>", function() smelt.transcript.follow_tail() end,
   { desc = "Jump the transcript to the bottom and follow it" })
 
--- Motion, selection and copy, shared by viewers and the prompt.
+-- Motion, selection and copy, shared by viewers and editable text.
 local VIEW_ACTIONS = {
   move_left            = "Move left",
   move_right           = "Move right",
@@ -92,17 +92,11 @@ local PAGE_KEYS = {
   { "<C-e>", "scroll_line_down" },
 }
 
-smelt.keymap.scope("prompt", {
-  desc = "The prompt",
+-- Multi-line editing, shared by plugin editor windows and the prompt.
+smelt.keymap.scope("editor", {
+  desc = "Editable text: plugin editor windows, and the prompt",
   actions = with(VIEW_ACTIONS, {
-    interrupt            = "Clear the prompt, else cancel the work in progress, else quit",
-    stash                = "Stash the prompt, or restore the stash",
-    submit               = "Send the prompt, or queue it while a turn runs",
-    steer                = "Send the prompt to the current turn",
     newline              = "Insert a newline",
-    edit_in_editor       = "Edit the prompt in $EDITOR",
-    history_prev         = "Recall the previous prompt",
-    history_next         = "Recall the next prompt",
     backspace            = "Delete the character before the cursor",
     delete_char          = "Delete the character under the cursor",
     delete_word_backward = "Delete the word before the cursor",
@@ -117,20 +111,15 @@ smelt.keymap.scope("prompt", {
     capitalize_word      = "Capitalize the word",
     undo                 = "Undo",
     redo                 = "Redo",
-    paste_image          = "Paste an image from the clipboard",
+    paste                = "Paste from the clipboard",
     cut                  = "Cut the selection",
   }),
   keys = concat({
-    { "",  "<C-c>",      "interrupt"            },
-    { "",  "<C-s>",      "stash"                },
     { "",  "<C-p>",      "move_up"              },
     { "",  "<C-n>",      "move_down"            },
-    { "i", "<CR>",       "submit"               },
-    { "i", "<C-CR>",     "steer"                },
-    { "i", "<C-q>",      "steer"                },
+    { "i", "<CR>",       "newline"              },
     { "i", "<S-CR>",     "newline"              },
     { "i", "<C-j>",      "newline"              },
-    { "i", "<C-x><C-e>", "edit_in_editor"       },
     { "i", "<Left>",     "move_left"            },
     { "i", "<C-b>",      "move_left"            },
     { "i", "<Right>",    "move_right"           },
@@ -177,13 +166,38 @@ smelt.keymap.scope("prompt", {
     { "i", "<D-Z>",      "redo"                 },
     { "i", "<D-c>",      "copy"                 },
     { "i", "<D-x>",      "cut"                  },
-    { "i", "<D-v>",      "paste_image"          },
+    { "i", "<D-v>",      "paste"                },
   },
   in_modes({ "i", "n" }, SELECT_KEYS),
-  in_modes({ "n", "v" }, concat({
+  in_modes({ "n", "v" }, PAGE_KEYS)),
+})
+
+smelt.keymap.scope("prompt", {
+  desc = "The prompt",
+  extends = "editor",
+  actions = {
+    interrupt      = "Clear the prompt, else cancel the work in progress, else quit",
+    stash          = "Stash the prompt, or restore the stash",
+    submit         = "Send the prompt, or queue it while a turn runs",
+    steer          = "Send the prompt to the current turn",
+    edit_in_editor = "Edit the prompt in $EDITOR",
+    history_prev   = "Recall the previous prompt",
+    history_next   = "Recall the next prompt",
+    paste_image    = "Paste an image from the clipboard",
+  },
+  keys = concat({
+    { "",  "<C-c>",      "interrupt"      },
+    { "",  "<C-s>",      "stash"          },
+    { "i", "<CR>",       "submit"         },
+    { "i", "<C-CR>",     "steer"          },
+    { "i", "<C-q>",      "steer"          },
+    { "i", "<C-x><C-e>", "edit_in_editor" },
+    { "i", "<D-v>",      "paste_image"    },
+  },
+  in_modes({ "n", "v" }, {
     { "<C-k>", "history_prev" },
     { "<C-j>", "history_next" },
-  }, PAGE_KEYS)),
+  }),
   -- Steering from Visual mode sends only the selection.
   in_modes({ "v" }, {
     { "<C-CR>", "steer" },

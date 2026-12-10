@@ -12,6 +12,7 @@ mod composition;
 mod cwd;
 mod dialogs;
 mod diff;
+mod editor_windows;
 mod error_queue;
 mod file_finder;
 mod gallery;

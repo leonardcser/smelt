@@ -433,6 +433,95 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `L` | normal | `pan_right` | Scroll the patch right |
     | `shift+right` | all | `pan_right` | Scroll the patch right |
 
+??? note "`editor` - Editable text: plugin editor windows, and the prompt"
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `backspace` | insert | `backspace` | Delete the character before the cursor |
+    | `shift+backspace` | insert | `backspace` | Delete the character before the cursor |
+    | `alt+>` | insert | `buffer_end` | Move to the end |
+    | `cmd+down` | insert | `buffer_end` | Move to the end |
+    | `alt+<` | insert | `buffer_start` | Move to the start |
+    | `cmd+up` | insert | `buffer_start` | Move to the start |
+    | `alt+c` | insert | `capitalize_word` | Capitalize the word |
+    | `cmd+c` | insert | `copy` | Copy the selection |
+    | `cmd+x` | insert | `cut` | Cut the selection |
+    | `ctrl+d` | insert | `delete_char` | Delete the character under the cursor |
+    | `delete` | insert | `delete_char` | Delete the character under the cursor |
+    | `cmd+backspace` | insert | `delete_to_line_start` | Delete to the start of the line |
+    | `alt+backspace` | insert | `delete_word_backward` | Delete the word before the cursor |
+    | `ctrl+backspace` | insert | `delete_word_backward` | Delete the word before the cursor |
+    | `alt+d` | insert | `delete_word_forward` | Delete the word after the cursor |
+    | `alt+delete` | insert | `delete_word_forward` | Delete the word after the cursor |
+    | `alt+l` | insert | `downcase_word` | Lowercase the word |
+    | `ctrl+d` | normal | `half_page_down` | Move down half a page |
+    | `ctrl+d` | visual | `half_page_down` | Move down half a page |
+    | `ctrl+u` | normal | `half_page_up` | Move up half a page |
+    | `ctrl+u` | visual | `half_page_up` | Move up half a page |
+    | `ctrl+k` | insert | `kill_line_end` | Cut to the end of the line |
+    | `ctrl+u` | insert | `kill_line_start` | Cut to the start of the line |
+    | `cmd+right` | insert | `line_end` | Move to the end of the line |
+    | `ctrl+e` | insert | `line_end` | Move to the end of the line |
+    | `end` | insert | `line_end` | Move to the end of the line |
+    | `cmd+left` | insert | `line_start` | Move to the start of the line |
+    | `ctrl+a` | insert | `line_start` | Move to the start of the line |
+    | `home` | insert | `line_start` | Move to the start of the line |
+    | `ctrl+n` | all | `move_down` | Move down a line |
+    | `down` | insert | `move_down` | Move down a line |
+    | `ctrl+b` | insert | `move_left` | Move left |
+    | `left` | insert | `move_left` | Move left |
+    | `ctrl+f` | insert | `move_right` | Move right |
+    | `right` | insert | `move_right` | Move right |
+    | `ctrl+p` | all | `move_up` | Move up a line |
+    | `up` | insert | `move_up` | Move up a line |
+    | `ctrl+j` | insert | `newline` | Insert a newline |
+    | `enter` | insert | `newline` | Insert a newline |
+    | `shift+enter` | insert | `newline` | Insert a newline |
+    | `ctrl+f` | normal | `page_down` | Move down a page |
+    | `ctrl+f` | visual | `page_down` | Move down a page |
+    | `ctrl+v` | insert | `page_down` | Move down a page |
+    | `pgdn` | insert | `page_down` | Move down a page |
+    | `alt+v` | insert | `page_up` | Move up a page |
+    | `ctrl+b` | normal | `page_up` | Move up a page |
+    | `ctrl+b` | visual | `page_up` | Move up a page |
+    | `pgup` | insert | `page_up` | Move up a page |
+    | `cmd+v` | insert | `paste` | Paste from the clipboard |
+    | `alt+_` | insert | `redo` | Redo |
+    | `cmd+Z` | insert | `redo` | Redo |
+    | `ctrl+e` | normal | `scroll_line_down` | Scroll down a line |
+    | `ctrl+e` | visual | `scroll_line_down` | Scroll down a line |
+    | `ctrl+y` | normal | `scroll_line_up` | Scroll up a line |
+    | `ctrl+y` | visual | `scroll_line_up` | Scroll up a line |
+    | `shift+down` | insert | `select_down` | Extend the selection down a line |
+    | `shift+down` | normal | `select_down` | Extend the selection down a line |
+    | `shift+left` | insert | `select_left` | Extend the selection left |
+    | `shift+left` | normal | `select_left` | Extend the selection left |
+    | `shift+end` | insert | `select_line_end` | Extend the selection to the end of the line |
+    | `shift+end` | normal | `select_line_end` | Extend the selection to the end of the line |
+    | `shift+home` | insert | `select_line_start` | Extend the selection to the start of the line |
+    | `shift+home` | normal | `select_line_start` | Extend the selection to the start of the line |
+    | `shift+right` | insert | `select_right` | Extend the selection right |
+    | `shift+right` | normal | `select_right` | Extend the selection right |
+    | `shift+up` | insert | `select_up` | Extend the selection up a line |
+    | `shift+up` | normal | `select_up` | Extend the selection up a line |
+    | `alt+shift+left` | insert | `select_word_backward` | Extend the selection to the previous word |
+    | `alt+shift+left` | normal | `select_word_backward` | Extend the selection to the previous word |
+    | `ctrl+shift+left` | insert | `select_word_backward` | Extend the selection to the previous word |
+    | `ctrl+shift+left` | normal | `select_word_backward` | Extend the selection to the previous word |
+    | `alt+shift+right` | insert | `select_word_forward` | Extend the selection to the next word |
+    | `alt+shift+right` | normal | `select_word_forward` | Extend the selection to the next word |
+    | `ctrl+shift+right` | insert | `select_word_forward` | Extend the selection to the next word |
+    | `ctrl+shift+right` | normal | `select_word_forward` | Extend the selection to the next word |
+    | `cmd+z` | insert | `undo` | Undo |
+    | `ctrl+_` | insert | `undo` | Undo |
+    | `alt+u` | insert | `upcase_word` | Uppercase the word |
+    | `alt+b` | insert | `word_backward` | Move to the previous word |
+    | `alt+left` | insert | `word_backward` | Move to the previous word |
+    | `alt+f` | insert | `word_forward` | Move to the next word |
+    | `alt+right` | insert | `word_forward` | Move to the next word |
+    | `ctrl+y` | insert | `yank` | Paste the last cut text |
+    | `alt+y` | insert | `yank_pop` | Replace the pasted text with an older cut |
+
 ??? note "`file_finder` - /files and /search pickers"
 
     | Key | Mode | Action | Description |
@@ -537,103 +626,23 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
 ??? note "`prompt` - The prompt"
 
+    Extends `editor`.
+
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
-    | `backspace` | insert | `backspace` | Delete the character before the cursor |
-    | `shift+backspace` | insert | `backspace` | Delete the character before the cursor |
-    | `alt+>` | insert | `buffer_end` | Move to the end |
-    | `cmd+down` | insert | `buffer_end` | Move to the end |
-    | `alt+<` | insert | `buffer_start` | Move to the start |
-    | `cmd+up` | insert | `buffer_start` | Move to the start |
-    | `alt+c` | insert | `capitalize_word` | Capitalize the word |
-    | `cmd+c` | insert | `copy` | Copy the selection |
-    | `cmd+x` | insert | `cut` | Cut the selection |
-    | `ctrl+d` | insert | `delete_char` | Delete the character under the cursor |
-    | `delete` | insert | `delete_char` | Delete the character under the cursor |
-    | `cmd+backspace` | insert | `delete_to_line_start` | Delete to the start of the line |
-    | `alt+backspace` | insert | `delete_word_backward` | Delete the word before the cursor |
-    | `ctrl+backspace` | insert | `delete_word_backward` | Delete the word before the cursor |
-    | `alt+d` | insert | `delete_word_forward` | Delete the word after the cursor |
-    | `alt+delete` | insert | `delete_word_forward` | Delete the word after the cursor |
-    | `alt+l` | insert | `downcase_word` | Lowercase the word |
     | `ctrl+x ctrl+e` | insert | `edit_in_editor` | Edit the prompt in $EDITOR |
-    | `ctrl+d` | normal | `half_page_down` | Move down half a page |
-    | `ctrl+d` | visual | `half_page_down` | Move down half a page |
-    | `ctrl+u` | normal | `half_page_up` | Move up half a page |
-    | `ctrl+u` | visual | `half_page_up` | Move up half a page |
     | `ctrl+j` | normal | `history_next` | Recall the next prompt |
     | `ctrl+j` | visual | `history_next` | Recall the next prompt |
     | `ctrl+k` | normal | `history_prev` | Recall the previous prompt |
     | `ctrl+k` | visual | `history_prev` | Recall the previous prompt |
     | `ctrl+c` | all | `interrupt` | Clear the prompt, else cancel the work in progress, else quit |
-    | `ctrl+k` | insert | `kill_line_end` | Cut to the end of the line |
-    | `ctrl+u` | insert | `kill_line_start` | Cut to the start of the line |
-    | `cmd+right` | insert | `line_end` | Move to the end of the line |
-    | `ctrl+e` | insert | `line_end` | Move to the end of the line |
-    | `end` | insert | `line_end` | Move to the end of the line |
-    | `cmd+left` | insert | `line_start` | Move to the start of the line |
-    | `ctrl+a` | insert | `line_start` | Move to the start of the line |
-    | `home` | insert | `line_start` | Move to the start of the line |
-    | `ctrl+n` | all | `move_down` | Move down a line |
-    | `down` | insert | `move_down` | Move down a line |
-    | `ctrl+b` | insert | `move_left` | Move left |
-    | `left` | insert | `move_left` | Move left |
-    | `ctrl+f` | insert | `move_right` | Move right |
-    | `right` | insert | `move_right` | Move right |
-    | `ctrl+p` | all | `move_up` | Move up a line |
-    | `up` | insert | `move_up` | Move up a line |
-    | `ctrl+j` | insert | `newline` | Insert a newline |
-    | `shift+enter` | insert | `newline` | Insert a newline |
-    | `ctrl+f` | normal | `page_down` | Move down a page |
-    | `ctrl+f` | visual | `page_down` | Move down a page |
-    | `ctrl+v` | insert | `page_down` | Move down a page |
-    | `pgdn` | insert | `page_down` | Move down a page |
-    | `alt+v` | insert | `page_up` | Move up a page |
-    | `ctrl+b` | normal | `page_up` | Move up a page |
-    | `ctrl+b` | visual | `page_up` | Move up a page |
-    | `pgup` | insert | `page_up` | Move up a page |
     | `cmd+v` | insert | `paste_image` | Paste an image from the clipboard |
-    | `alt+_` | insert | `redo` | Redo |
-    | `cmd+Z` | insert | `redo` | Redo |
-    | `ctrl+e` | normal | `scroll_line_down` | Scroll down a line |
-    | `ctrl+e` | visual | `scroll_line_down` | Scroll down a line |
-    | `ctrl+y` | normal | `scroll_line_up` | Scroll up a line |
-    | `ctrl+y` | visual | `scroll_line_up` | Scroll up a line |
-    | `shift+down` | insert | `select_down` | Extend the selection down a line |
-    | `shift+down` | normal | `select_down` | Extend the selection down a line |
-    | `shift+left` | insert | `select_left` | Extend the selection left |
-    | `shift+left` | normal | `select_left` | Extend the selection left |
-    | `shift+end` | insert | `select_line_end` | Extend the selection to the end of the line |
-    | `shift+end` | normal | `select_line_end` | Extend the selection to the end of the line |
-    | `shift+home` | insert | `select_line_start` | Extend the selection to the start of the line |
-    | `shift+home` | normal | `select_line_start` | Extend the selection to the start of the line |
-    | `shift+right` | insert | `select_right` | Extend the selection right |
-    | `shift+right` | normal | `select_right` | Extend the selection right |
-    | `shift+up` | insert | `select_up` | Extend the selection up a line |
-    | `shift+up` | normal | `select_up` | Extend the selection up a line |
-    | `alt+shift+left` | insert | `select_word_backward` | Extend the selection to the previous word |
-    | `alt+shift+left` | normal | `select_word_backward` | Extend the selection to the previous word |
-    | `ctrl+shift+left` | insert | `select_word_backward` | Extend the selection to the previous word |
-    | `ctrl+shift+left` | normal | `select_word_backward` | Extend the selection to the previous word |
-    | `alt+shift+right` | insert | `select_word_forward` | Extend the selection to the next word |
-    | `alt+shift+right` | normal | `select_word_forward` | Extend the selection to the next word |
-    | `ctrl+shift+right` | insert | `select_word_forward` | Extend the selection to the next word |
-    | `ctrl+shift+right` | normal | `select_word_forward` | Extend the selection to the next word |
     | `ctrl+s` | all | `stash` | Stash the prompt, or restore the stash |
     | `ctrl+enter` | insert | `steer` | Send the prompt to the current turn |
     | `ctrl+enter` | visual | `steer` | Send the prompt to the current turn |
     | `ctrl+q` | insert | `steer` | Send the prompt to the current turn |
     | `ctrl+q` | visual | `steer` | Send the prompt to the current turn |
     | `enter` | insert | `submit` | Send the prompt, or queue it while a turn runs |
-    | `cmd+z` | insert | `undo` | Undo |
-    | `ctrl+_` | insert | `undo` | Undo |
-    | `alt+u` | insert | `upcase_word` | Uppercase the word |
-    | `alt+b` | insert | `word_backward` | Move to the previous word |
-    | `alt+left` | insert | `word_backward` | Move to the previous word |
-    | `alt+f` | insert | `word_forward` | Move to the next word |
-    | `alt+right` | insert | `word_forward` | Move to the next word |
-    | `ctrl+y` | insert | `yank` | Paste the last cut text |
-    | `alt+y` | insert | `yank_pop` | Replace the pasted text with an older cut |
 
 ??? note "`ps` - /ps job list"
 

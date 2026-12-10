@@ -41,6 +41,7 @@ pub(crate) mod term_input;
 #[cfg(all(unix, feature = "harness"))]
 pub use term_input::InputDecoder;
 pub(crate) mod term_setup;
+pub(crate) mod text_edit;
 pub mod theme;
 pub use ::smelt_edit;
 

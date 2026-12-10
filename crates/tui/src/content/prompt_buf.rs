@@ -1,4 +1,3 @@
-use crate::input::PromptState;
 use crate::smelt_edit::{Buffer, ExtmarkOpts, ExtmarkPayload};
 
 /// Extmark namespace for `Win:placeholder` text rendered as a dim
@@ -32,73 +31,9 @@ pub(crate) fn placeholder_text(buf: &mut Buffer) -> Option<String> {
     })
 }
 
-pub(crate) struct InputLeafInput<'a> {
-    pub(crate) input: &'a PromptState,
-    pub(crate) win: &'a crate::smelt_edit::Window,
-    pub(crate) clipboard: &'a crate::smelt_edit::Clipboard,
-    /// Host clock at render time; used to compute the yank-flash window.
-    pub(crate) now: std::time::Instant,
-}
-
-/// Write parser-derived prompt selection and yank-flash overlays into `buf`.
-/// Prompt text projection lives in `PromptBufferParser`; `Window::render` applies gutters and wrapping.
-pub(crate) fn sync_prompt_overlays(inp: &InputLeafInput<'_>, buf: &mut Buffer) {
-    assert!(
-        buf.has_parser(),
-        "prompt input buffer should be projected by PromptBufferParser"
-    );
-
-    if let Some((start, end)) = inp
-        .input
-        .selection_range(crate::input::PromptCtxRef { buf, win: inp.win })
-    {
-        let ranges = smelt_buffer::coords::byte_range_to_row_ranges(buf, start, end);
-        buf.set_range_layer(crate::smelt_edit::RangeLayer::Selection, ranges);
-    } else {
-        buf.clear_range_layer(crate::smelt_edit::RangeLayer::Selection);
-    }
-    if let Some((start, end)) = inp.input.yank_flash_range(
-        crate::input::PromptCtxRef { buf, win: inp.win },
-        inp.clipboard,
-        inp.now,
-    ) {
-        let ranges = smelt_buffer::coords::byte_range_to_row_ranges(buf, start, end);
-        buf.set_range_layer(crate::smelt_edit::RangeLayer::YankFlash, ranges);
-    } else {
-        buf.clear_range_layer(crate::smelt_edit::RangeLayer::YankFlash);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sync_prompt_overlays_writes_overlays_only() {
-        let input_state = PromptState::default();
-        let test_clipboard = crate::smelt_edit::Clipboard::null();
-        let test_win = crate::smelt_edit::Window::new(
-            crate::app::PROMPT_WIN,
-            crate::app::PROMPT_EDIT_BUF,
-            crate::smelt_edit::WindowConfig::default(),
-        );
-        let inp = InputLeafInput {
-            input: &input_state,
-            win: &test_win,
-            clipboard: &test_clipboard,
-            now: std::time::Instant::now(),
-        };
-        let mut input_buf = Buffer::new(
-            crate::app::PROMPT_EDIT_BUF,
-            crate::smelt_edit::BufCreateOpts::default(),
-        );
-        input_buf.set_parser(std::sync::Arc::new(
-            smelt_view::prompt_parser::PromptBufferParser::default(),
-        ));
-        input_buf.ensure_rendered_at(78);
-        sync_prompt_overlays(&inp, &mut input_buf);
-        assert_eq!(input_buf.line_count(), 1);
-    }
 
     #[test]
     fn window_render_honors_prompt_gutters() {

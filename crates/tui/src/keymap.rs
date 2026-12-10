@@ -54,7 +54,7 @@ pub(crate) enum TextAction {
     ScrollLineDown,
 
     // Clipboard
-    ClipboardImage,
+    Paste,
     CopySelection,
     CutSelection,
 
@@ -99,13 +99,9 @@ const VIEWER_ACTIONS: &[(&str, TextAction)] = &[
 ];
 
 /// Prompt actions beyond the viewer ones.
-const PROMPT_ACTIONS: &[(&str, TextAction)] = &[
-    ("stash", TextAction::ToggleStash),
-    ("submit", TextAction::Submit),
-    ("steer", TextAction::SubmitToRequestQueue),
+/// Editing, shared by plugin editor windows and the prompt.
+const EDIT_ACTIONS: &[(&str, TextAction)] = &[
     ("newline", TextAction::InsertNewline),
-    ("history_prev", TextAction::HistoryPrev),
-    ("history_next", TextAction::HistoryNext),
     ("backspace", TextAction::Backspace),
     ("delete_char", TextAction::DeleteCharForward),
     ("delete_word_backward", TextAction::DeleteWordBackward),
@@ -120,11 +116,19 @@ const PROMPT_ACTIONS: &[(&str, TextAction)] = &[
     ("capitalize_word", TextAction::CapitalizeWord),
     ("undo", TextAction::Undo),
     ("redo", TextAction::Redo),
-    ("paste_image", TextAction::ClipboardImage),
+    ("paste", TextAction::Paste),
     ("cut", TextAction::CutSelection),
 ];
 
-/// List selection steps by action name, in rows.
+const PROMPT_ACTIONS: &[(&str, TextAction)] = &[
+    ("stash", TextAction::ToggleStash),
+    ("submit", TextAction::Submit),
+    ("steer", TextAction::SubmitToRequestQueue),
+    ("history_prev", TextAction::HistoryPrev),
+    ("history_next", TextAction::HistoryNext),
+    ("paste_image", TextAction::Paste),
+];
+
 pub(crate) const LIST_STEPS: [(&str, isize); 6] = [
     ("prev", -1),
     ("next", 1),
@@ -178,6 +182,8 @@ pub(crate) enum Fold {
 pub(crate) enum NativeAction {
     /// A text action of the prompt.
     Prompt(TextAction),
+    /// A text action of a plugin editor window.
+    Editor(TextAction),
     /// A text action of a viewer.
     View(TextAction),
     /// Prompt: clear the prompt, else cancel the turn, else quit.
@@ -212,9 +218,13 @@ pub(crate) fn native_action(scope: &str, action: &str) -> Option<NativeAction> {
             "interrupt" => Some(NativeAction::Interrupt),
             "edit_in_editor" => Some(NativeAction::EditInEditor),
             _ => text(PROMPT_ACTIONS, action)
+                .or_else(|| text(EDIT_ACTIONS, action))
                 .or_else(|| text(VIEWER_ACTIONS, action))
                 .map(NativeAction::Prompt),
         },
+        "editor" => text(EDIT_ACTIONS, action)
+            .or_else(|| text(VIEWER_ACTIONS, action))
+            .map(NativeAction::Editor),
         "viewer" => text(VIEWER_ACTIONS, action).map(NativeAction::View),
         "transcript" => match action {
             "leave" => Some(NativeAction::LeaveTranscript),
