@@ -134,30 +134,18 @@ impl CommandEffect {
                 arg: arg.map(str::to_string),
                 ctx,
             },
-            ParsedCommand::Ex { name, bang, arg } => ex_command_effect(name, bang, arg, ctx),
+            ParsedCommand::Ex { name, bang: _, arg } => ex_command_effect(name, arg, ctx),
             ParsedCommand::Empty | ParsedCommand::Bare { .. } => Self::Continue,
         }
     }
 }
 
-fn ex_command_effect(
-    name: &str,
-    bang: bool,
-    arg: Option<&str>,
-    ctx: CommandContext,
-) -> CommandEffect {
+fn ex_command_effect(name: &str, arg: Option<&str>, ctx: CommandContext) -> CommandEffect {
     let name = smelt_buffer::text::trim_whitespace(name);
     match name {
-        "q" | "quit" => {
-            if bang {
-                CommandEffect::QuitApp
-            } else {
-                CommandEffect::QuitFocusedContextOrApp
-            }
-        }
+        "q" | "quit" | "wq" | "x" => CommandEffect::QuitFocusedContextOrApp,
         "qa" | "qall" | "quitall" => CommandEffect::QuitApp,
         "close" => CommandEffect::CloseFocusedContext,
-        "wq" | "x" => CommandEffect::QuitApp,
         _ => CommandEffect::RunCommand {
             name: name.to_string(),
             arg: arg.map(str::to_string),
