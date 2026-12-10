@@ -6,7 +6,8 @@ holds the newest release. Every version shows the landing page and the
 benchmarks and design pages from main.
 `versions.json` feeds the theme's version selector in
 the format mike writes. The root, and any link from before the site had
-versions, redirects to `latest/`.
+versions, redirects to `latest/`, which every version names as the canonical
+copy of a page it shares.
 
 Run from anywhere: `python3 docs/build_versions.py [OUT]` writes to
 `docs/site` unless given another folder, and `--serve [PORT]` previews the
@@ -187,11 +188,50 @@ def checkout(ref: str | None, into: Path) -> Path:
 
 
 def redirect(to: str) -> str:
+    """A page that sends browsers and crawlers to the site path `to`."""
     return (
         '<!doctype html><meta charset="utf-8"><title>smelt docs</title>'
+        f'<link rel="canonical" href="{URL}{to.lstrip("/")}">'
         f'<meta http-equiv="refresh" content="0; url={to}">'
-        f'<script>location.replace("{to}" + location.hash)</script>'
+        f'<script>location.replace("{to}" + location.search + location.hash)</script>'
     )
+
+
+def pages(version: Path) -> list[str]:
+    """The URL path of every page in a built version, relative to it."""
+    return sorted(
+        page.relative_to(version).as_posix().removesuffix("index.html")
+        for page in version.rglob("index.html")
+    )
+
+
+def point_canonicals_at(site: Path, home: str) -> None:
+    """Name `home`'s copy of a page as the canonical address of every version's
+    copy, so search engines index one copy instead of one per release."""
+    shared = set(pages(site / home))
+    for version in (path for path in site.iterdir() if path.is_dir() and path.name != home):
+        for path in shared & set(pages(version)):
+            page = version / path / "index.html"
+            text = page.read_text()
+            pointed, found = re.subn(
+                r'<link rel="canonical" href="[^"]*">',
+                f'<link rel="canonical" href="{URL}{home}/{path}">',
+                text,
+                count=1,
+            )
+            if not found:
+                raise ValueError(f"{page}: no canonical link")
+            if pointed != text:
+                page.write_text(pointed)
+
+
+def redirect_unversioned(site: Path, home: str) -> None:
+    """Redirect each page's address from before the site had versions to its
+    copy in `home`, so old links and search results keep working."""
+    for path in pages(site / home):
+        if path and not (site / path).exists():
+            (site / path).mkdir(parents=True)
+            (site / path / "index.html").write_text(redirect(f"/{home}/{path}"))
 
 
 def main() -> None:
@@ -221,17 +261,14 @@ def main() -> None:
             )
     (SITE / "versions.json").write_text(json.dumps(versions, indent=2) + "\n")
 
-    home = "latest/" if latest else "main/"
-    (SITE / "index.html").write_text(redirect(home))
-    # Links from before the site had versions point at the newest release.
-    known = json.dumps(["latest", *(v["version"] for v in versions)])
+    home = "latest" if latest else "main"
+    (SITE / "index.html").write_text(redirect(f"/{home}/"))
+    point_canonicals_at(SITE, home)
+    redirect_unversioned(SITE, home)
+    (SITE / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {URL}{home}/sitemap.xml\n")
     (SITE / "404.html").write_text(
         '<!doctype html><meta charset="utf-8"><title>Page not found</title>'
-        f"<script>const known = {known};"
-        'const path = location.pathname.replace(/^\\//, "");'
-        'if (!known.includes(path.split("/")[0]))'
-        f' location.replace("/{home}" + path + location.search + location.hash);</script>'
-        f'<p>Page not found. <a href="/{home}">Go to the docs</a>.</p>'
+        f'<p>Page not found. <a href="/{home}/">Go to the docs</a>.</p>'
     )
     print(f"built {', '.join(v['version'] for v in versions)} into {SITE}")
 
