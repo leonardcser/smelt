@@ -91,7 +91,7 @@ pub enum NativeCompaction {
 }
 
 /// A failed model request: its kind and a one-line description.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelError {
     pub kind: ModelErrorKind,
     /// Human-readable single-line description (newlines collapsed to spaces).

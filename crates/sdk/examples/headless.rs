@@ -100,7 +100,10 @@ async fn main() {
         _ = limit_reached.notified() => exit_with(1, "stopped: reached --max-steps"),
     };
     if let Some(error) = outcome.error {
-        exit_with(1, format!("error: {error}"));
+        exit_with(
+            1,
+            format!("error ({}): {}", error.kind.as_str(), error.message),
+        );
     }
     if let Some(HistoryItem::Assistant(step)) = outcome.history.last() {
         println!(

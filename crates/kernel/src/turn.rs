@@ -18,9 +18,9 @@ use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
 use protocol::log;
 use protocol::{
-    AssistantStep, Content, HistoryItem, Message, ModelErrorKind, ModelHistoryCoordinates,
-    ModelTarget, ReasoningEffort, ReasoningKind, RequestRuntimeConfig, StartTurnInput, TurnEvent,
-    TurnMeta,
+    AssistantStep, Content, HistoryItem, Message, ModelError, ModelErrorKind,
+    ModelHistoryCoordinates, ModelTarget, ReasoningEffort, ReasoningKind, RequestRuntimeConfig,
+    StartTurnInput, TurnEvent, TurnMeta,
 };
 use smelt_llm::{
     quota_exceeded_message, CancellationToken, ChatOptions, ChatRequestOptions, ChatResponse,
@@ -79,7 +79,7 @@ pub struct Outcome {
     pub coordinates: ModelHistoryCoordinates,
     pub meta: TurnMeta,
     /// Why the turn failed, as its `TurnError` event said.
-    pub error: Option<String>,
+    pub error: Option<ModelError>,
 }
 
 /// Runs one turn to its end. Every step is reported to
@@ -136,7 +136,7 @@ pub(crate) struct Runner<'a> {
     tps_samples: Vec<f64>,
     /// The steers the host sent this turn.
     steers: SteerLedger,
-    error: Option<String>,
+    error: Option<ModelError>,
 }
 
 struct PreparedRequest {
@@ -220,7 +220,10 @@ impl Runner<'_> {
     }
 
     fn fail(&mut self, message: String, kind: Option<ModelErrorKind>, retry_at_ms: Option<u64>) {
-        self.error = Some(message.clone());
+        self.error = Some(ModelError {
+            kind: kind.unwrap_or(ModelErrorKind::Other),
+            message: message.clone(),
+        });
         self.emit(TurnEvent::TurnError {
             message,
             kind,
