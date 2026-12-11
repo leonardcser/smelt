@@ -698,10 +698,10 @@ impl TestApp {
         instructions: Option<String>,
         skill_section: Option<String>,
     ) {
-        self.tui.prompt_inputs.system_prompt_override = system_prompt_override;
-        self.tui.prompt_inputs.instructions =
+        self.tui.core.prompt_inputs.system_prompt_override = system_prompt_override;
+        self.tui.core.prompt_inputs.instructions =
             instructions.as_deref().map(protocol::Instructions::from);
-        self.tui.prompt_inputs.skill_section = skill_section;
+        self.tui.core.prompt_inputs.skill_section = skill_section;
     }
 
     pub(crate) fn task_label(&self) -> Option<&str> {

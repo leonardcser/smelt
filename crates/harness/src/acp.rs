@@ -369,7 +369,6 @@ type Served = Result<Value, RpcError>;
 /// could not be saved, if it could not.
 pub async fn serve<R, W>(
     core: smelt_core::Core,
-    prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
     lua: smelt_core::lua::LuaRuntime,
     persistence: SessionPersistence,
     reader: R,
@@ -390,13 +389,7 @@ where
         }
     });
     let mut agent = Agent {
-        runner: Runner::new(
-            core,
-            AcpClient::new(reader, out),
-            prompt_inputs,
-            lua,
-            persistence,
-        ),
+        runner: Runner::new(core, AcpClient::new(reader, out), lua, persistence),
     };
     loop {
         let incoming = tokio::select! {

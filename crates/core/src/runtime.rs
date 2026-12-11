@@ -23,6 +23,35 @@ impl FrontendKind {
     }
 }
 
+/// What a frontend decides about the runtime it builds.
+pub struct CoreOptions {
+    pub frontend: FrontendKind,
+    pub startup_overrides: StartupOverrides,
+    /// The workspace tools may write in.
+    pub project: smelt_worktree::ProjectContext,
+    pub prompt_inputs: crate::prompt_inputs::PromptInputs,
+    pub skills: Option<Arc<SkillLoader>>,
+    pub mcp: Option<Arc<crate::mcp::McpManager>>,
+}
+
+impl CoreOptions {
+    /// Options without startup overrides, skills or MCP servers.
+    pub fn new(
+        frontend: FrontendKind,
+        project: smelt_worktree::ProjectContext,
+        prompt_inputs: crate::prompt_inputs::PromptInputs,
+    ) -> Self {
+        Self {
+            frontend,
+            startup_overrides: StartupOverrides::default(),
+            project,
+            prompt_inputs,
+            skills: None,
+            mcp: None,
+        }
+    }
+}
+
 pub struct Core {
     pub native_session: Option<String>,
     /// The shell commands the native session runs inside its own process.
@@ -41,6 +70,8 @@ pub struct Core {
     pub signals: Signals,
     pub engine: EngineClient,
     pub frontend: FrontendKind,
+    /// What the system prompt is built from, refreshed with `skills`.
+    pub prompt_inputs: crate::prompt_inputs::PromptInputs,
     pub skills: Option<Arc<SkillLoader>>,
     pub files: smelt_tools::fs::FileStateCache,
     pub workspace_files: crate::workspace_files::WorkspaceFiles,
@@ -72,16 +103,21 @@ pub struct Core {
 }
 
 impl Core {
-    /// A runtime whose workspace is `project`.
     pub fn new(
         config: RuntimeState,
-        startup_overrides: StartupOverrides,
         engine: EngineHandle,
-        frontend: FrontendKind,
         clock: Arc<dyn protocol::clock::Clock>,
         env: Arc<engine::env::RuntimeEnv>,
-        project: &smelt_worktree::ProjectContext,
+        options: CoreOptions,
     ) -> Self {
+        let CoreOptions {
+            frontend,
+            startup_overrides,
+            project,
+            prompt_inputs,
+            skills,
+            mcp,
+        } = options;
         let cwd = env.cwd().to_str().map(String::from).unwrap_or_default();
         let signals = signals::build_with_builtins(signals::SignalSeeds {
             vim_mode: "Insert".to_string(),
@@ -103,7 +139,7 @@ impl Core {
             crate::Clipboard::new(clipboard_sink(frontend, config.settings.system_clipboard));
         let mut permissions =
             crate::permissions::Permissions::with_credentials(smelt_paths::auth_dir());
-        permissions.set_project(project);
+        permissions.set_project(&project);
         Self {
             native_session: None,
             native_processes: Vec::new(),
@@ -118,13 +154,14 @@ impl Core {
             signals,
             engine: EngineClient::new(engine, confirms_flag),
             frontend,
-            skills: None,
+            prompt_inputs,
+            skills,
             files: smelt_tools::fs::FileStateCache::new(),
             workspace_files,
             jobs: JobSupervisor::new(),
             session_control: crate::session_control::SessionControl::default(),
             permissions,
-            mcp: None,
+            mcp,
             started_at: clock.instant_now(),
             started_at_ms: protocol::clock::unix_time_ms(clock.as_ref()),
             clock,

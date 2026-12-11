@@ -40,7 +40,7 @@ impl TuiApp {
     #[cfg(test)]
     pub(crate) fn refresh_agent_inputs(&mut self) {
         let cwd = self.core.env.cwd();
-        let outcome = self.prompt_inputs.refresh(&cwd);
+        let outcome = self.core.prompt_inputs.refresh(&cwd);
         self.core.skills = Some(outcome.loader);
         if let Some(err) = outcome.system_prompt_read_error {
             self.notify_workspace_error_sticky(err);

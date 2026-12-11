@@ -336,7 +336,7 @@ impl TuiApp {
         target: std::path::PathBuf,
         refresh_agent_inputs: bool,
     ) -> Result<LuaPreparation, String> {
-        let prompt_inputs = self.prompt_inputs.clone();
+        let prompt_inputs = self.core.prompt_inputs.clone();
         let root = std::path::PathBuf::from(&self.core.config.settings.worktree_root);
         spawn_workspace_preparation(self.lua.wakeup_sender(), move || {
             let prepared = PreparedProjectContext::load(target, root)?;

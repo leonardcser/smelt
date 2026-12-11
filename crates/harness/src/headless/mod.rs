@@ -381,6 +381,25 @@ mod tests {
         lua
     }
 
+    fn test_core(
+        config: RuntimeState,
+        engine: engine::EngineHandle,
+        clock: Arc<dyn protocol::clock::Clock>,
+        env: &Arc<engine::env::RuntimeEnv>,
+    ) -> Core {
+        Core::new(
+            config,
+            engine,
+            clock,
+            Arc::clone(env),
+            smelt_core::CoreOptions::new(
+                FrontendKind::Headless,
+                smelt_worktree::project_context(&env.cwd(), None),
+                smelt_core::prompt_inputs::PromptInputs::for_runtime(env),
+            ),
+        )
+    }
+
     fn headless_app(tool_calling: bool) -> HeadlessApp {
         headless_app_with_cmd_rx(tool_calling).0
     }
@@ -391,16 +410,7 @@ mod tests {
         let (engine, cmd_rx, _event_tx) = engine::EngineHandle::for_test();
         let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
-        let prompt_inputs = smelt_core::prompt_inputs::PromptInputs::for_runtime(&env);
-        let core = Core::new(
-            runtime_state(tool_calling),
-            StartupOverrides::default(),
-            engine,
-            FrontendKind::Headless,
-            clock,
-            Arc::clone(&env),
-            &smelt_worktree::project_context(&env.cwd(), None),
-        );
+        let core = test_core(runtime_state(tool_calling), engine, clock, &env);
         let lua = if tool_calling {
             lua_with_probe_tools()
         } else {
@@ -413,7 +423,6 @@ mod tests {
                     HeadlessSink::new(OutputFormat::Json, ColorMode::Never, false),
                     Arc::new(tokio::sync::Notify::new()),
                 ),
-                prompt_inputs,
                 lua,
                 SessionPersistence::ephemeral().unwrap(),
             ),
@@ -571,23 +580,13 @@ mod tests {
         let active = config.active_model_mut().unwrap();
         active.config.max_tokens = Some(3210);
         config.settings.cache_ttl_long = true;
-        let prompt_inputs = smelt_core::prompt_inputs::PromptInputs::for_runtime(&env);
-        let core = Core::new(
-            config,
-            StartupOverrides::default(),
-            engine,
-            FrontendKind::Headless,
-            Arc::clone(&clock),
-            Arc::clone(&env),
-            &smelt_worktree::project_context(&env.cwd(), None),
-        );
+        let core = test_core(config, engine, Arc::clone(&clock), &env);
         let mut app = HeadlessApp::new(
             core,
             HeadlessClient::new(
                 HeadlessSink::new(OutputFormat::Text, ColorMode::Never, false),
                 Arc::new(tokio::sync::Notify::new()),
             ),
-            prompt_inputs,
             bare_lua(),
             SessionPersistence::ephemeral().unwrap(),
         );
@@ -717,15 +716,11 @@ mod tests {
     ) {
         let (engine, cmd_rx, event_tx) = engine::EngineHandle::for_test();
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
-        let prompt_inputs = smelt_core::prompt_inputs::PromptInputs::for_runtime(&env);
-        let mut core = Core::new(
+        let mut core = test_core(
             runtime_state(false),
-            StartupOverrides::default(),
             engine,
-            FrontendKind::Headless,
             Arc::new(protocol::clock::RealClock),
-            Arc::clone(&env),
-            &smelt_worktree::project_context(&env.cwd(), None),
+            &env,
         );
         core.sessions = smelt_session::SessionStorage::new(root.to_path_buf());
         let app = HeadlessApp::new(
@@ -734,7 +729,6 @@ mod tests {
                 HeadlessSink::new(OutputFormat::Json, ColorMode::Never, false),
                 Arc::new(tokio::sync::Notify::new()),
             ),
-            prompt_inputs,
             bare_lua(),
             SessionPersistence::Persistent,
         );

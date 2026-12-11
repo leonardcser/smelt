@@ -1287,7 +1287,7 @@ impl SessionLuaHost<'_> {
                     .push(serde_json::json!({ "kind": kind, "name": name, "bytes": text.len() }));
             }
         };
-        if let Some(prompt) = &app.prompt_inputs.system_prompt_override {
+        if let Some(prompt) = &app.core.prompt_inputs.system_prompt_override {
             if !native {
                 add("system", "System prompt override", prompt);
             }
@@ -1300,7 +1300,7 @@ impl SessionLuaHost<'_> {
             );
             add("system", "Base system prompt", &base);
         }
-        if native || app.prompt_inputs.system_prompt_override.is_none() {
+        if native || app.core.prompt_inputs.system_prompt_override.is_none() {
             let skills = (
                 "skills",
                 "Skill catalog",
@@ -1310,13 +1310,13 @@ impl SessionLuaHost<'_> {
                         .as_ref()
                         .and_then(|skills| skills.native_prompt_section())
                 } else {
-                    app.prompt_inputs.skill_section.as_deref()
+                    app.core.prompt_inputs.skill_section.as_deref()
                 },
             );
             let instructions = (
                 "instructions",
                 "AGENTS.md instructions",
-                app.prompt_inputs.instructions_text(),
+                app.core.prompt_inputs.instructions_text(),
             );
             let extras = if native {
                 [instructions, skills]

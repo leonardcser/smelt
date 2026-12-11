@@ -1,14 +1,10 @@
 //! The system prompt a turn sends.
 
-use smelt_core::prompt_inputs::PromptInputs;
 use smelt_core::runtime::Core;
 
 /// What a native agent appends to its own system prompt.
-pub fn native(
-    core: &Core,
-    inputs: &PromptInputs,
-    fragments: &[String],
-) -> protocol::NativeSystemPrompt {
+pub fn native(core: &Core, fragments: &[String]) -> protocol::NativeSystemPrompt {
+    let inputs = &core.prompt_inputs;
     engine::build_native_system_prompt(
         inputs.system_prompt_override.as_deref(),
         inputs.instructions.as_ref(),
@@ -23,14 +19,14 @@ pub fn native(
 /// is only what smelt appends to it.
 pub fn system(
     core: &Core,
-    inputs: &PromptInputs,
     fragments: &[String],
     behavior: smelt_kernel::SystemPromptBehavior,
 ) -> String {
     let active = core.config.active_model();
     if active.is_some_and(|model| smelt_llm::BackendKind::is_agent(&model.provider_type)) {
-        return native(core, inputs, fragments).append;
+        return native(core, fragments).append;
     }
+    let inputs = &core.prompt_inputs;
     let mut prompt = smelt_kernel::assemble_system_prompt(
         inputs.system_prompt_override.as_deref(),
         behavior,
@@ -51,7 +47,6 @@ pub fn system(
 /// those still replace its native tools. The turn's visibility filters them.
 pub fn project_context(
     core: &Core,
-    inputs: &PromptInputs,
     lua: &smelt_core::lua::LuaRuntime,
     visibility: smelt_core::lua::ToolVisibility,
 ) -> protocol::AgentProjectContext {
@@ -63,7 +58,7 @@ pub fn project_context(
     };
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
-        system_prompt: system(core, inputs, &lua.system_prompt_fragments(), behavior),
+        system_prompt: system(core, &lua.system_prompt_fragments(), behavior),
         tools: lua.tool_defs(smelt_core::lua::ToolVisibility::Interactive),
     }
 }

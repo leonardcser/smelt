@@ -94,7 +94,6 @@ pub struct Runner<C> {
     pub core: Core,
     pub(crate) session: OpenSession<NoRecords>,
     pub(crate) client: C,
-    prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
     pub(crate) lua: smelt_core::lua::LuaRuntime,
     lua_wakeup_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
     active_turn: Option<u64>,
@@ -270,7 +269,6 @@ impl<C: Client> Runner<C> {
     pub fn new(
         mut core: Core,
         client: C,
-        prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
         lua: smelt_core::lua::LuaRuntime,
         persistence: SessionPersistence,
     ) -> Self {
@@ -281,7 +279,6 @@ impl<C: Client> Runner<C> {
             core,
             session,
             client,
-            prompt_inputs,
             lua,
             lua_wakeup_rx,
             active_turn: None,
@@ -441,7 +438,6 @@ impl<C: Client> Runner<C> {
     pub(crate) fn project_context(&self) -> protocol::AgentProjectContext {
         let mut context = crate::session_host::prompt::project_context(
             &self.core,
-            &self.prompt_inputs,
             &self.lua,
             self.tool_visibility(),
         );
@@ -712,14 +708,12 @@ impl<C: Client> Runner<C> {
     /// Runs one turn on `content`, until it ends, fails or the client cancels it.
     pub async fn run_turn(&mut self, content: Content) -> TurnEnd {
         let turn_id = self.session.session().last_turn_id + 1;
-        self.session.document_mut().record_started_turn(turn_id);
         self.active_turn = Some(turn_id);
         if let Err(error) = self.core.session_control.initialize() {
             self.client
                 .warn(&format!("session completion unavailable: {error}"));
         }
         let session_id = self.session_id().to_owned();
-        self.core.session_control.begin_turn(&session_id, turn_id);
 
         let started = std::time::Instant::now();
         let end = match self.start_turn(turn_id, content) {
@@ -802,11 +796,6 @@ impl<C: Client> Runner<C> {
             ..
         } = self.project_context();
         let model_target = smelt_core::credentials::model_target(&mut self.core.config)?;
-        let native_prompt = crate::session_host::prompt::native(
-            &self.core,
-            &self.prompt_inputs,
-            &self.lua.system_prompt_fragments(),
-        );
         let claude_code = smelt_llm::BackendKind::is_claude_code(&model_target.provider_type);
         let identity = self.core.config.context_token_identity();
         self.session
@@ -818,26 +807,22 @@ impl<C: Client> Runner<C> {
             .document()
             .model_history_read()
             .read_turn(form)?;
+        let request = crate::session_host::turn::TurnRequest {
+            turn_id,
+            input: protocol::StartTurnInput::user(content),
+            mode: self.core.config.mode.clone(),
+            model_target,
+            request_config: self.core.config.request_runtime_config(),
+            reasoning_effort: self.core.config.reasoning_effort.clone(),
+            fast_mode: self.fast_mode(),
+            system_prompt,
+            tools,
+            history,
+        };
+        let payload = crate::session_host::turn::start(self, request);
         self.core
             .engine
-            .send(UiCommand::StartTurn(Box::new(protocol::StartTurnPayload {
-                turn_id,
-                input: protocol::StartTurnInput::user(content),
-                mode: self.core.config.mode.clone(),
-                model_target,
-                request_config: self.core.config.request_runtime_config(),
-                reasoning_effort: self.core.config.reasoning_effort.clone(),
-                fast_mode: self.fast_mode(),
-                control_env: self.core.session_control.agent_env(),
-                history,
-                session_id: self.session_id().to_owned(),
-                artifact_dir: self.session.artifact_dir(),
-                ephemeral: self.session.is_ephemeral(),
-                system_prompt,
-                native_prompt,
-                tool_visibility: self.tool_visibility(),
-                tools,
-            })));
+            .send(UiCommand::StartTurn(Box::new(payload)));
         Ok(claude_code)
     }
 

@@ -71,7 +71,7 @@ pub use clipboard::{Clipboard, NullSink, Sink};
 pub(crate) use clipboard::{Osc52Sink, SystemSink};
 pub use engine_client::EngineClient;
 pub use managed_models::{ManagedModels, ManagedModelsStatus, ManagedProviderModels, RefreshToken};
-pub use runtime::{Core, FrontendKind};
+pub use runtime::{Core, CoreOptions, FrontendKind};
 pub use runtime_state::{
     managed_model_selection_is_pending, resolve_runtime, ActiveModel, ModelAvailability,
     ModelSelectionSource, ModelSelectionState, ModelUnavailableReason, ResolveError, RuntimeInputs,

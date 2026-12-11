@@ -671,10 +671,10 @@ impl TuiApp {
             .core
             .skills
             .clone()
-            .unwrap_or_else(|| self.prompt_inputs.skill_loader_for_cwd(&cwd));
+            .unwrap_or_else(|| self.core.prompt_inputs.skill_loader_for_cwd(&cwd));
         PreparedLuaInputs {
             project: self.workspace.project_context(),
-            prompt_inputs: self.prompt_inputs.clone(),
+            prompt_inputs: self.core.prompt_inputs.clone(),
             skills,
             system_prompt_read_error: None,
             cwd,
@@ -816,7 +816,7 @@ impl TuiApp {
             self.conversation.install_startup_runtime(&self.core.config);
         }
         if plan.refresh_agent_inputs() {
-            self.prompt_inputs = prepared.prompt_inputs;
+            self.core.prompt_inputs = prepared.prompt_inputs;
             self.core.skills = Some(prepared.skills);
             if let Some(error) = prepared.system_prompt_read_error {
                 self.notify_workspace_error_sticky(error);

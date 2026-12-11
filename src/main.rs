@@ -1150,17 +1150,22 @@ async fn async_main(
             &cwd,
             Some(std::path::Path::new(&runtime.settings.worktree_root)),
         );
-        let mut core = smelt_core::Core::new(
+        let core = smelt_core::Core::new(
             runtime,
-            startup_overrides,
             engine_handle,
-            lua_runtime.shared().frontend(),
             Arc::clone(&clock),
             Arc::clone(&env),
-            &project,
+            smelt_core::CoreOptions {
+                startup_overrides,
+                skills: Some(Arc::clone(&skill_loader)),
+                mcp: Some(Arc::clone(&mcp_manager)),
+                ..smelt_core::CoreOptions::new(
+                    lua_runtime.shared().frontend(),
+                    project,
+                    prompt_inputs,
+                )
+            },
         );
-        core.skills = Some(Arc::clone(&skill_loader));
-        core.mcp = Some(Arc::clone(&mcp_manager));
         if args.acp {
             if resume_flag.is_some() {
                 eprintln!("error: --acp opens sessions through the client; drop --resume");
@@ -1168,7 +1173,6 @@ async fn async_main(
             }
             let served = smelt_harness::acp::serve(
                 core,
-                prompt_inputs,
                 lua_runtime,
                 session_persistence,
                 tokio::io::BufReader::new(tokio::io::stdin()),
@@ -1191,7 +1195,6 @@ async fn async_main(
         let mut headless = smelt_harness::headless::HeadlessApp::new(
             core,
             smelt_harness::headless::HeadlessClient::new(sink, headless_cancel),
-            prompt_inputs,
             lua_runtime,
             session_persistence,
         );

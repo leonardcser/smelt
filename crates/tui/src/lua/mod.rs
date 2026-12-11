@@ -1700,12 +1700,14 @@ mod tests {
         let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
         let mut core = smelt_core::Core::new(
             state,
-            smelt_core::StartupOverrides::default(),
             engine,
-            smelt_core::FrontendKind::Headless,
             clock,
             Arc::clone(&env),
-            &smelt_worktree::project_context(&env.cwd(), None),
+            smelt_core::CoreOptions::new(
+                smelt_core::FrontendKind::Headless,
+                smelt_worktree::project_context(&env.cwd(), None),
+                smelt_core::prompt_inputs::PromptInputs::for_runtime(&env),
+            ),
         );
 
         core.permissions

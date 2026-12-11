@@ -50,3 +50,63 @@ pub fn record_context<F: SessionFrontend>(frontend: &mut F, usage: TokenUsage) -
         })
         .context_tokens_updated
 }
+
+/// A turn a frontend starts: its input and what it runs with.
+pub struct TurnRequest {
+    pub turn_id: u64,
+    pub input: protocol::StartTurnInput,
+    pub mode: protocol::AgentMode,
+    pub model_target: protocol::ModelTarget,
+    pub request_config: protocol::RequestRuntimeConfig,
+    pub reasoning_effort: protocol::ReasoningEffort,
+    pub fast_mode: bool,
+    pub system_prompt: String,
+    pub tools: Vec<protocol::ToolDef>,
+    pub history: protocol::TurnHistory,
+}
+
+/// Records that the turn starts, and returns what asks the engine to run it.
+pub fn start<F: SessionFrontend>(
+    frontend: &mut F,
+    request: TurnRequest,
+) -> protocol::StartTurnPayload {
+    let TurnRequest {
+        turn_id,
+        input,
+        mode,
+        model_target,
+        request_config,
+        reasoning_effort,
+        fast_mode,
+        system_prompt,
+        tools,
+        history,
+    } = request;
+    let open = frontend.open_session_mut();
+    open.document_mut().record_started_turn(turn_id);
+    let session_id = open.session().id.clone();
+    let artifact_dir = open.artifact_dir();
+    let ephemeral = open.is_ephemeral();
+    let tool_visibility = frontend.tool_visibility();
+    let fragments = frontend.lua().system_prompt_fragments();
+    let core = frontend.core();
+    core.session_control.begin_turn(&session_id, turn_id);
+    protocol::StartTurnPayload {
+        turn_id,
+        input,
+        mode,
+        model_target,
+        request_config,
+        reasoning_effort,
+        fast_mode,
+        control_env: core.session_control.agent_env(),
+        history,
+        session_id,
+        artifact_dir,
+        ephemeral,
+        system_prompt,
+        native_prompt: super::prompt::native(core, &fragments),
+        tool_visibility,
+        tools,
+    }
+}

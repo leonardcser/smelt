@@ -1990,7 +1990,6 @@ impl ConversationRuntime {
     ) {
         self.turn
             .record_started_turn(turn_id, mode, reasoning_effort);
-        self.document_mut().record_started_turn(turn_id);
     }
 
     pub(crate) fn issue_continuation_token(&mut self) -> u64 {

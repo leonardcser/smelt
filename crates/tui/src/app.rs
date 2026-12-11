@@ -335,11 +335,6 @@ pub struct TuiApp {
     pub(crate) api_base_normalization_warnings: HashSet<String>,
     startup_selections: smelt_core::RuntimeSelections,
     pub(crate) app_focus: AppFocus,
-    /// On-disk inputs that feed the agent's system prompt. Single
-    /// home for `AGENTS.md`, the [`engine::SkillLoader`] section, and
-    /// the `--system-prompt` file content; refreshed in place by
-    /// `/reload`.
-    pub(crate) prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
     /// Latest-desired owner for filesystem watcher setup and events.
     pub(crate) auto_reload: crate::auto_reload::AutoReloadController,
     pub(crate) ui: crate::smelt_edit::Ui,
@@ -2146,16 +2141,17 @@ impl TuiApp {
         );
         let mut core = smelt_core::Core::new(
             runtime_state,
-            startup_overrides,
             engine,
-            frontend,
             clock,
             env,
-            &workspace.project_context(),
+            smelt_core::CoreOptions {
+                startup_overrides,
+                skills,
+                mcp,
+                ..smelt_core::CoreOptions::new(frontend, workspace.project_context(), prompt_inputs)
+            },
         );
         let open_session = core.open_session(transcript, session_persistence);
-        core.skills = skills;
-        core.mcp = mcp;
         let (job_completion_tx, job_completion_rx) = tokio::sync::mpsc::unbounded_channel();
         core.jobs.set_completion_sender(job_completion_tx);
         let platform = crate::app::platform_runtime::PlatformRuntime::new(
@@ -2227,7 +2223,6 @@ impl TuiApp {
             api_base_normalization_warnings: HashSet::new(),
             startup_selections,
             app_focus: AppFocus::Prompt,
-            prompt_inputs,
             auto_reload,
             appearance,
             ui,
@@ -2244,18 +2239,9 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn native_system_prompt(&self) -> protocol::NativeSystemPrompt {
-        smelt_harness::session_host::prompt::native(
-            &self.core,
-            &self.prompt_inputs,
-            &self.lua.system_prompt_fragments(),
-        )
-    }
-
     pub(crate) fn assemble_system_prompt(&self) -> String {
         smelt_harness::session_host::prompt::system(
             &self.core,
-            &self.prompt_inputs,
             &self.lua.system_prompt_fragments(),
             smelt_kernel::SystemPromptBehavior::Interactive,
         )

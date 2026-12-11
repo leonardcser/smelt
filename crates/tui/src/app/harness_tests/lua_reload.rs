@@ -2237,6 +2237,7 @@ fn manual_reload_upgrades_in_flight_config_preparation_once() {
     assert_eq!(app.lua_probe().id, generation.wrapping_add(1));
     assert!(app
         .tui
+        .core
         .prompt_inputs
         .instructions_text()
         .unwrap()
@@ -2414,6 +2415,7 @@ fn full_reload_stays_full_when_merged_with_auto_reload_or_cwd_change() {
         assert_eq!(app.core_probe().env.cwd(), *project, "{follow_up}");
         assert!(
             app.tui
+                .core
                 .prompt_inputs
                 .instructions_text()
                 .unwrap()

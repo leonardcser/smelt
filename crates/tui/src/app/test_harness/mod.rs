@@ -1108,11 +1108,13 @@ mod runtime_path_tests {
 
         let first_instructions = first
             .tui
+            .core
             .prompt_inputs
             .instructions_text()
             .expect("first runtime instructions");
         let second_instructions = second
             .tui
+            .core
             .prompt_inputs
             .instructions_text()
             .expect("second runtime instructions");

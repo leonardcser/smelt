@@ -532,7 +532,6 @@ impl TuiApp {
     fn agent_project_context(&self) -> protocol::AgentProjectContext {
         smelt_harness::session_host::prompt::project_context(
             &self.core,
-            &self.prompt_inputs,
             &self.lua,
             smelt_core::lua::ToolVisibility::Interactive,
         )
@@ -1011,29 +1010,21 @@ impl TuiApp {
         } = dispatch;
         self.conversation
             .record_started_turn(turn_id, mode.clone(), turn.reasoning_effort.clone());
-        self.core
-            .session_control
-            .begin_turn(&self.conversation.session().id, turn_id);
-
-        let native_prompt = self.native_system_prompt();
-        let payload = protocol::StartTurnPayload {
-            turn_id,
-            input: turn.input,
-            mode,
-            model_target: turn.model_target,
-            request_config: turn.request_config,
-            reasoning_effort: turn.reasoning_effort,
-            fast_mode,
-            control_env: self.core.session_control.agent_env(),
-            history,
-            session_id: self.conversation.session().id.clone(),
-            artifact_dir: self.current_artifact_dir(),
-            ephemeral: self.ephemeral(),
-            system_prompt,
-            native_prompt,
-            tool_visibility: protocol::ToolVisibility::Interactive,
-            tools,
-        };
+        let payload = smelt_harness::session_host::turn::start(
+            self,
+            smelt_harness::session_host::turn::TurnRequest {
+                turn_id,
+                input: turn.input,
+                mode,
+                model_target: turn.model_target,
+                request_config: turn.request_config,
+                reasoning_effort: turn.reasoning_effort,
+                fast_mode,
+                system_prompt,
+                tools,
+                history,
+            },
+        );
         if self
             .core
             .engine
