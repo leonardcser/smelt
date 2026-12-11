@@ -1472,7 +1472,13 @@ impl Runtime<'_> {
                 args,
             } => self.native.smelt_tools.run_core(
                 request_id,
-                crate::nested_call(parent_invocation_id, parent_call_id, tool_name, args),
+                crate::nested_call(
+                    parent_invocation_id,
+                    parent_call_id,
+                    tool_name,
+                    args,
+                    self.native.smelt_tools.call_cancel(),
+                ),
                 self.session.core_tools,
             ),
             UiCommand::AppendHistoryItem { .. } if self.turn.is_none() => {}

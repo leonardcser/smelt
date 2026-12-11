@@ -92,7 +92,7 @@ impl Tool for EditFile {
         cx: &'a Context,
     ) -> BoxFuture<'a, Result<Value, String>> {
         let edit = Edit::new(args, cx);
-        let files = cx.files.clone();
+        let files = cx.env.files.clone();
         Box::pin(async move {
             let plan = blocking(move || {
                 checked_plan_edit_file(&edit.path, &edit.old, &edit.new, edit.all, &files)
@@ -109,7 +109,7 @@ impl Tool for EditFile {
     fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome> {
         let edit = Edit::new(args, cx);
         let shown = str_arg(args, "file_path").to_string();
-        let files = cx.files.clone();
+        let files = cx.env.files.clone();
         let expected_mtime_ms = cx
             .prepared
             .as_ref()

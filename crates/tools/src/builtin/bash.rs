@@ -87,7 +87,7 @@ async fn run(args: &Args, cx: &Context) -> ToolOutcome {
     let shell = match cx.sandbox(None) {
         Ok(sandbox) => ShellSpec {
             sandbox,
-            ..cx.shell.clone()
+            ..cx.env.shell.clone()
         },
         Err(error) => return ToolOutcome::error(error),
     };
@@ -104,12 +104,13 @@ async fn run(args: &Args, cx: &Context) -> ToolOutcome {
     };
     if let Some(notify) = notify {
         let started = cx
+            .env
             .jobs
             .spawn_background_with_notification(
                 command,
                 &shell,
-                &cx.cwd,
-                cx.clock.instant_now(),
+                &cx.env.cwd,
+                cx.env.clock.instant_now(),
                 notify,
             )
             .await;
@@ -133,8 +134,8 @@ async fn run(args: &Args, cx: &Context) -> ToolOutcome {
     let config = JobRunConfig {
         timeout: Some(Duration::from_millis(timeout_ms(args))),
         shell,
-        cwd: cx.cwd.clone(),
-        started_at: cx.clock.instant_now(),
+        cwd: cx.env.cwd.clone(),
+        started_at: cx.env.clock.instant_now(),
         cancel: Some(cx.cancel.clone()),
         background_on_timeout: bool_arg(args, "background_on_timeout").unwrap_or(true),
         detachable: true,
@@ -144,7 +145,7 @@ async fn run(args: &Args, cx: &Context) -> ToolOutcome {
             output(line);
         }
     };
-    let out = cx.jobs.run(command, config, on_line).await;
+    let out = cx.env.jobs.run(command, config, on_line).await;
 
     let mut metadata = Map::new();
     if let Some(id) = &out.background_id {

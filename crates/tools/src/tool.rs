@@ -29,39 +29,55 @@ pub trait Confinement: Send + Sync {
     fn sandbox(&self, root: Option<&Path>) -> Result<Option<smelt_sandbox::Policy>, String>;
 }
 
-/// Where a call runs.
+/// The session tools run in, shared by all their calls.
 #[derive(Clone)]
-pub struct Context {
+pub struct Env {
     /// Relative paths resolve against it.
     pub cwd: PathBuf,
     /// The files the model has read, so an edit can refuse a file it has
     /// not read or that changed since.
     pub files: FileStateCache,
+    /// Runs shell commands, and keeps those that go on in the background.
+    pub jobs: JobSupervisor,
+    /// The shell commands run in. Each call confines it on its own.
+    pub shell: ShellSpec,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Env {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            files: FileStateCache::new(),
+            jobs: JobSupervisor::new(),
+            shell: ShellSpec::default(),
+            clock: Arc::new(RealClock),
+        }
+    }
+}
+
+/// One call: the session it runs in, and what holds for this call alone.
+#[derive(Clone)]
+pub struct Context {
+    pub env: Env,
     /// What the call may touch. `None` leaves it unconfined.
     pub confinement: Option<Arc<dyn Confinement>>,
     /// What `Tool::prepare` returned for this call.
     pub prepared: Option<Value>,
-    /// Runs shell commands, and keeps those that go on in the background.
-    pub jobs: JobSupervisor,
-    /// The shell commands run in. Its sandbox comes from `confinement`.
-    pub shell: ShellSpec,
-    pub clock: Arc<dyn Clock>,
-    /// Fires when the call should stop.
+    /// Fires when the call should stop. Work that dropping the call does not
+    /// stop, such as blocking work, checks it.
     pub cancel: CancellationToken,
     /// Receives the output of the call as it runs, line by line.
     pub output: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl Context {
-    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+    /// An unconfined call in `env` that nothing cancels.
+    pub fn new(env: Env) -> Self {
         Self {
-            cwd: cwd.into(),
-            files: FileStateCache::new(),
+            env,
             confinement: None,
             prepared: None,
-            jobs: JobSupervisor::new(),
-            shell: ShellSpec::default(),
-            clock: Arc::new(RealClock),
             cancel: CancellationToken::new(),
             output: None,
         }
@@ -80,20 +96,13 @@ impl Context {
         if path.is_absolute() {
             path.to_path_buf()
         } else {
-            self.cwd.join(path)
+            self.env.cwd.join(path)
         }
     }
 
     /// `path` relative to the working directory when it is inside it.
-    pub fn relative<'a>(&self, path: &'a str) -> &'a str {
-        let cwd = self.cwd.to_string_lossy();
-        let cwd = cwd.trim_end_matches(['/', '\\']);
-        if cwd.is_empty() {
-            return path;
-        }
-        path.strip_prefix(cwd)
-            .and_then(|rest| rest.strip_prefix(['/', '\\']))
-            .unwrap_or(path)
+    pub fn relative(&self, path: &str) -> String {
+        crate::path_display::relative_to(path, &self.env.cwd)
     }
 
     pub fn may_read(&self, path: &Path) -> bool {
@@ -151,18 +160,18 @@ pub trait Tool: Send + Sync {
     fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome>;
 }
 
-/// Tools offered to a turn, all running in one context.
+/// Tools offered to a turn, all running in one session.
 pub struct Toolset {
     tools: Vec<Arc<dyn Tool>>,
-    cx: Context,
+    env: Env,
 }
 
 impl Toolset {
-    /// No tools, running in `cx`.
-    pub fn new(cx: Context) -> Self {
+    /// No tools, running in `env`.
+    pub fn new(env: Env) -> Self {
         Self {
             tools: Vec::new(),
-            cx,
+            env,
         }
     }
 
@@ -170,7 +179,7 @@ impl Toolset {
     pub fn builtin(cwd: impl Into<PathBuf>) -> Self {
         Self {
             tools: crate::builtin::all(),
-            cx: Context::new(cwd),
+            env: Env::new(cwd),
         }
     }
 
@@ -185,8 +194,8 @@ impl Toolset {
         self.tools.iter().find(|tool| tool.name() == name)
     }
 
-    pub fn context(&self) -> &Context {
-        &self.cx
+    pub fn env(&self) -> &Env {
+        &self.env
     }
 }
 
@@ -210,7 +219,14 @@ impl Tools for Toolset {
 
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
         match self.get(&call.name) {
-            Some(tool) => tool.call(&call.args, &self.cx),
+            Some(tool) => {
+                let tool = Arc::clone(tool);
+                let cx = Context {
+                    cancel: call.cancel.clone(),
+                    ..Context::new(self.env.clone())
+                };
+                Box::pin(async move { tool.call(&call.args, &cx).await })
+            }
             None => Box::pin(std::future::ready(ToolOutcome::error(format!(
                 "unknown tool: {}",
                 call.name

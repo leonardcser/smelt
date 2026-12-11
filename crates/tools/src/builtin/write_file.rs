@@ -46,7 +46,7 @@ impl Tool for WriteFile {
         let shown = str_arg(args, "file_path").to_string();
         let content = str_arg(args, "content").to_string();
         let path = cx.resolve(&shown).to_string_lossy().into_owned();
-        let files = cx.files.clone();
+        let files = cx.env.files.clone();
         Box::pin(async move {
             if shown.is_empty() {
                 return ToolOutcome::error("missing required parameter: file_path");

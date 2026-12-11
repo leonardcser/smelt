@@ -10,6 +10,7 @@ use protocol::{
 };
 use serde_json::Value;
 use smelt_kernel::Tools;
+use smelt_llm::CancellationToken;
 use std::collections::HashMap;
 
 /// An agent's call of a smelt tool.
@@ -50,6 +51,8 @@ pub(crate) struct SmeltTools<'a, R> {
     /// Calls the engine runs.
     running: FuturesUnordered<BoxFuture<'a, (Call<R>, ToolOutcome)>>,
     core: FuturesUnordered<BoxFuture<'a, (u64, ToolOutcome)>>,
+    /// Fires for the calls the engine runs when they are drained.
+    cancel: CancellationToken,
 }
 
 const STALE: &str = "Workspace or permission mode changed; retry the tool";
@@ -62,6 +65,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             executions: HashMap::new(),
             running: FuturesUnordered::new(),
             core: FuturesUnordered::new(),
+            cancel: CancellationToken::new(),
         }
     }
 
@@ -150,6 +154,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             name: call.tool_name.clone(),
             args: call.args.clone(),
             called_at_ms: 0,
+            cancel: self.cancel.child_token(),
         };
         self.running.push(Box::pin(async move {
             (call, crate::run_core_tool(core_tools, tool_call).await)
@@ -171,6 +176,11 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         self.core.push(Box::pin(async move {
             (request_id, crate::run_core_tool(core_tools, call).await)
         }));
+    }
+
+    /// The token of a call the engine runs, which fires when it is drained.
+    pub(crate) fn call_cancel(&self) -> CancellationToken {
+        self.cancel.child_token()
     }
 
     /// The next call or core tool the engine finished running.
@@ -215,6 +225,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
 
     /// Takes every call still waiting, so the agent can be answered.
     pub(crate) fn drain(&mut self) -> Vec<Call<R>> {
+        std::mem::take(&mut self.cancel).cancel();
         self.running.clear();
         self.evaluations
             .drain()

@@ -519,31 +519,33 @@ fn builtin_context(
     prepared: Option<serde_json::Value>,
     call_id: Option<String>,
 ) -> LuaResult<smelt_tools::Context> {
-    let mut cx = smelt_tools::Context::new(shared.evaluation_cwd());
-    cx.prepared = prepared;
-    cx.shell = super::process::configured_shell();
-    cx.confinement = super::sandbox::CallConfinement::current(shared)?
-        .map(|call| Arc::new(call) as Arc<dyn smelt_tools::Confinement>);
-    if let Some(cancel) = crate::lua::current_task_cancel() {
-        cx.cancel = cancel;
-    }
+    let mut env = smelt_tools::Env::new(shared.evaluation_cwd());
+    env.shell = super::process::configured_shell();
     // Outside a session nothing remembers reads, so edits are refused, and
     // background jobs end with the call.
-    let Some((files, jobs, clock, injector)) = crate::host::try_with_core(|core| {
+    let session = crate::host::try_with_core(|core| {
         (
             core.files.clone(),
             core.jobs.clone(),
             Arc::clone(&core.clock),
             core.engine.injector(),
         )
-    }) else {
-        return Ok(cx);
-    };
-    cx.files = files;
-    cx.jobs = jobs;
-    cx.clock = clock;
+    });
+    let injector = session.map(|(files, jobs, clock, injector)| {
+        env.files = files;
+        env.jobs = jobs;
+        env.clock = clock;
+        injector
+    });
+    let mut cx = smelt_tools::Context::new(env);
+    cx.prepared = prepared;
+    cx.confinement = super::sandbox::CallConfinement::current(shared)?
+        .map(|call| Arc::new(call) as Arc<dyn smelt_tools::Confinement>);
+    if let Some(cancel) = crate::lua::current_task_cancel() {
+        cx.cancel = cancel;
+    }
     let invocation = crate::lua::current_tool_invocation();
-    if let (Some(invocation), Some(call_id)) = (invocation, call_id) {
+    if let (Some(injector), Some(invocation), Some(call_id)) = (injector, invocation, call_id) {
         cx.output = Some(Arc::new(move |line| {
             injector.inject_tool_output(invocation.invocation_id, call_id.clone(), line);
         }));

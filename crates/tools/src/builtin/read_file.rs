@@ -111,7 +111,7 @@ fn read(shown: &str, offset: usize, limit: usize, cx: &Context) -> ToolOutcome {
         Err(error) => return ToolOutcome::error(error.to_string()),
     };
     let mtime_ms = crate::fs::file_mtime_ms(&path).unwrap_or(0);
-    let unchanged = cx.files.get(&path).is_some_and(|cached| {
+    let unchanged = cx.env.files.get(&path).is_some_and(|cached| {
         cached.read_range == Some((offset, limit)) && cached.mtime_ms == mtime_ms
     });
     if unchanged {
@@ -126,7 +126,8 @@ fn read(shown: &str, offset: usize, limit: usize, cx: &Context) -> ToolOutcome {
     } else {
         crate::fs::render_text_window(&raw, offset, limit)
     };
-    cx.files
+    cx.env
+        .files
         .record_read_with_mtime(&path, raw, (offset, limit), mtime_ms);
     ToolOutcome::ok(rendered.unwrap_or_else(|| "offset beyond end of file".to_string()))
 }

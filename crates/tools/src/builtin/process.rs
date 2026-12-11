@@ -42,7 +42,7 @@ impl Tool for ReadProcessOutput {
     fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome> {
         let outcome = match str_arg(args, "id") {
             "" => ToolOutcome::error("missing required parameter: id"),
-            id => match cx.jobs.snapshot_output(id) {
+            id => match cx.env.jobs.snapshot_output(id) {
                 Ok(output) => ToolOutcome::ok(with_status(output)),
                 Err(error) => ToolOutcome::error(error),
             },
@@ -103,14 +103,14 @@ impl Tool for StopProcess {
             if id.is_empty() {
                 return ToolOutcome::error("missing required parameter: id");
             }
-            let before = match cx.jobs.snapshot_output(id) {
+            let before = match cx.env.jobs.snapshot_output(id) {
                 Ok(output) => output,
                 Err(error) => return ToolOutcome::error(error),
             };
             if !before.running {
                 return ToolOutcome::ok(with_output("process already exited", &before.text));
             }
-            match cx.jobs.stop(id).await {
+            match cx.env.jobs.stop(id).await {
                 Ok(output) => ToolOutcome::ok(with_output("process stopped", &output.text)),
                 Err(error) => ToolOutcome::error(error),
             }

@@ -3,20 +3,25 @@ use protocol::ToolOutcome;
 use serde_json::{json, Value};
 use smelt_kernel::{ToolCall, Tools};
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 
 fn args(value: Value) -> Args {
     serde_json::from_value(value).unwrap()
 }
 
-async fn call(tools: &Toolset, name: &str, value: Value) -> ToolOutcome {
-    let call = ToolCall {
+fn tool_call(name: &str, value: Value) -> ToolCall {
+    ToolCall {
         invocation_id: protocol::InvocationId::new(1),
         call_id: "call".into(),
         name: name.into(),
         args: args(value),
         called_at_ms: 0,
-    };
-    tools.call(&call).await
+        cancel: CancellationToken::new(),
+    }
+}
+
+async fn call(tools: &Toolset, name: &str, value: Value) -> ToolOutcome {
+    tools.call(&tool_call(name, value)).await
 }
 
 fn toolset(dir: &TempDir) -> Toolset {
@@ -114,15 +119,20 @@ async fn edit_file_refuses_a_file_changed_after_preparation() {
     call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
     let tool = tools.get("edit_file").unwrap();
 
-    let prepared = tool.prepare(&edit, tools.context()).await.unwrap();
+    let cx = Context::new(tools.env().clone());
+    let prepared = tool.prepare(&edit, &cx).await.unwrap();
     assert_eq!(prepared["new_content"], "hello there");
 
-    let mut stale = tools.context().clone();
-    stale.prepared = Some(json!({ "mtime_ms": prepared["mtime_ms"].as_u64().unwrap() + 1 }));
+    let stale = Context {
+        prepared: Some(json!({ "mtime_ms": prepared["mtime_ms"].as_u64().unwrap() + 1 })),
+        ..cx.clone()
+    };
     assert!(tool.call(&edit, &stale).await.is_error);
 
-    let mut cx: Context = tools.context().clone();
-    cx.prepared = Some(prepared);
+    let cx = Context {
+        prepared: Some(prepared),
+        ..cx
+    };
     let edited = tool.call(&edit, &cx).await;
     assert_eq!(edited.content, "edited a.txt");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello there");
@@ -197,4 +207,19 @@ async fn bash_runs_in_the_foreground_or_the_background() {
 
     let backgrounded = call(&tools, "bash", json!({ "command": "sleep 5 &" })).await;
     assert!(backgrounded.is_error && backgrounded.content.contains("run_mode"));
+}
+
+#[tokio::test]
+async fn bash_stops_when_its_call_is_cancelled() {
+    let dir = TempDir::new().unwrap();
+    let tools = toolset(&dir);
+    let call = tool_call("bash", json!({ "command": "sleep 30" }));
+    let cancel = call.cancel.clone();
+
+    let (outcome, ()) = tokio::join!(tools.call(&call), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        cancel.cancel();
+    });
+
+    assert_eq!(outcome.content, "cancelled");
 }

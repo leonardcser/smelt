@@ -724,7 +724,13 @@ impl Runtime<'_> {
                 args,
             } => self.smelt_tools.run_core(
                 request_id,
-                crate::nested_call(parent_invocation_id, parent_call_id, tool_name, args),
+                crate::nested_call(
+                    parent_invocation_id,
+                    parent_call_id,
+                    tool_name,
+                    args,
+                    self.smelt_tools.call_cancel(),
+                ),
                 self.session.core_tools,
             ),
             other => self.session.background(other),

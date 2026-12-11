@@ -8,7 +8,7 @@ use protocol::{
     ToolExecutionMode, ToolOutcome,
 };
 use serde_json::Value;
-use smelt_llm::{ProviderClient, ToolDefinition};
+use smelt_llm::{CancellationToken, ProviderClient, ToolDefinition};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -35,6 +35,8 @@ pub struct ToolCall {
     pub name: String,
     pub args: HashMap<String, Value>,
     pub called_at_ms: u64,
+    /// Fires when the call should stop, before the turn stops awaiting it.
+    pub cancel: CancellationToken,
 }
 
 /// The tools a turn offers the model.

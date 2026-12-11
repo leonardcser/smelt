@@ -9,7 +9,7 @@ use protocol::{
 };
 use serde_json::{json, Value};
 use smelt_kernel::{AllowAll, Control, NoHooks, Services, ToolCall, Tools, Turn};
-use smelt_llm::{ChatTransport, FunctionSchema, ProviderClient, ToolDefinition};
+use smelt_llm::{CancellationToken, ChatTransport, FunctionSchema, ProviderClient, ToolDefinition};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -138,6 +138,8 @@ struct ReadFile {
     execution: ToolExecutionMode,
     started: Notify,
     release: Notify,
+    /// The cancel token of each call.
+    cancels: Mutex<Vec<CancellationToken>>,
 }
 
 impl ReadFile {
@@ -146,6 +148,7 @@ impl ReadFile {
             execution,
             started: Notify::new(),
             release: Notify::new(),
+            cancels: Mutex::default(),
         }
     }
 }
@@ -164,6 +167,7 @@ impl Tools for ReadFile {
     }
 
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+        self.cancels.lock().unwrap().push(call.cancel.clone());
         async move {
             if matches!(self.execution, ToolExecutionMode::Sequential) {
                 self.started.notify_one();
@@ -305,4 +309,42 @@ async fn steer_during_a_sequential_tool_follows_its_result() {
     let result_at = second.find("contents of a.txt").expect("tool result sent");
     let steer_at = second.find("also check b.txt").expect("steer sent");
     assert!(result_at < steer_at, "{second}");
+}
+
+#[tokio::test]
+async fn cancelling_the_turn_cancels_its_running_call() {
+    let script = Script::new(vec![tool_reply(
+        "call-1",
+        "read_file",
+        json!({"path": "a.txt"}),
+    )]);
+    let tools = ReadFile::new(ToolExecutionMode::Sequential);
+    let recorder = Recorder::default();
+    let events = |event| recorder.record(event);
+    let services = Services {
+        client: client(&script),
+        clock: &RealClock,
+        tools: &tools,
+        policy: &AllowAll,
+        hooks: &NoHooks,
+        events: &events,
+    };
+    let (controls_tx, mut controls) = mpsc::unbounded_channel();
+
+    let host = async {
+        tools.started.notified().await;
+        controls_tx.send(Control::Cancel).unwrap();
+    };
+    tokio::join!(
+        smelt_kernel::run(turn("read a.txt"), services, &mut controls),
+        host
+    );
+
+    assert_eq!(
+        recorder.milestones(),
+        ["started read_file", "finished cancelled", "complete"]
+    );
+    let cancels = tools.cancels.lock().unwrap();
+    assert_eq!(cancels.len(), 1);
+    assert!(cancels[0].is_cancelled());
 }

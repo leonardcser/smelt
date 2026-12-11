@@ -193,7 +193,7 @@ async fn ripgrep(
         timeout: Some(Duration::from_millis(timeout_ms)),
         sandbox,
     };
-    grep::run(str_arg(args, "pattern"), path, &cx.cwd, &opts)
+    grep::run(str_arg(args, "pattern"), path, &cx.env.cwd, &opts)
         .await
         .map_err(|error| error.to_string())
 }
@@ -220,7 +220,7 @@ async fn fallback(args: &Args, cx: &Context, timeout_ms: u64) -> Result<grep::Ou
         path => path.to_string(),
     });
     let opts = process::Options {
-        cwd: cx.cwd.clone(),
+        cwd: cx.env.cwd.clone(),
         env: Default::default(),
         timeout: Some(Duration::from_millis(timeout_ms)),
         stdin: None,

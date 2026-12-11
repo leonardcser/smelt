@@ -153,6 +153,7 @@ pub(crate) async fn run(
                             parent_call_id,
                             tool_name,
                             args,
+                            bg_cancel.child_token(),
                         );
                         nested_calls.push(Box::pin(async move {
                             (request_id, crate::run_core_tool(core_tools, call).await)

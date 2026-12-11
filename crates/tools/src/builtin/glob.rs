@@ -81,7 +81,7 @@ impl Tool for Glob {
                 Err(error) => return ToolOutcome::error(error),
             };
             search.matches.sort_by_key(|m| std::cmp::Reverse(m.mtime));
-            let paths: Vec<&str> = search
+            let paths: Vec<String> = search
                 .matches
                 .iter()
                 .filter(|m| cx.may_read(&dir.join(&m.path)))

@@ -16,4 +16,4 @@ pub mod process;
 mod shell;
 mod tool;
 
-pub use tool::{Args, Confinement, Context, Tool, Toolset};
+pub use tool::{Args, Confinement, Context, Env, Tool, Toolset};

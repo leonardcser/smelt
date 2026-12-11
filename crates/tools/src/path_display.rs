@@ -10,6 +10,11 @@ pub fn display_path_from(path: &str, cwd: &Path, home: &Path) -> String {
     display_path_with_roots(path, Some(cwd), Some(home))
 }
 
+/// `path` relative to `cwd` when it is inside it, `.` for `cwd` itself.
+pub fn relative_to(path: &str, cwd: &Path) -> String {
+    display_path_with_roots(path, Some(cwd), None)
+}
+
 fn display_path_with_roots(path: &str, cwd: Option<&Path>, home: Option<&Path>) -> String {
     if let Some(expanded) = expand_home_path(path, home) {
         return display_path_with_roots(&expanded, cwd, home);

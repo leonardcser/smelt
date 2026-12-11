@@ -382,6 +382,7 @@ pub(crate) fn nested_call(
     parent_call_id: String,
     name: String,
     args: std::collections::HashMap<String, serde_json::Value>,
+    cancel: smelt_llm::CancellationToken,
 ) -> smelt_kernel::ToolCall {
     smelt_kernel::ToolCall {
         invocation_id: parent_invocation_id,
@@ -389,6 +390,7 @@ pub(crate) fn nested_call(
         name,
         args,
         called_at_ms: 0,
+        cancel,
     }
 }
 
