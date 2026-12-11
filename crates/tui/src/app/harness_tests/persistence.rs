@@ -3494,7 +3494,7 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
     ));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     fn compacted_marker_count(app: &TestApp) -> usize {
         let history = app.conversation_probe().transcript().history();
@@ -3907,7 +3907,7 @@ fn repeated_read_only_resumes_do_not_modify_writer_session() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
     const ROWS: usize = 24;
     let guard = test_home_guard();

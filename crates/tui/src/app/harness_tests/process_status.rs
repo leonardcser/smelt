@@ -86,7 +86,7 @@ pub(super) async fn request_session_completion(app: &TestApp, turn: u64) {
     .unwrap();
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_waits_for_notifying_background_jobs() {
     use smelt_core::public_status::PublicState;
     let mut app = TestApp::builder().build();
@@ -138,7 +138,7 @@ async fn public_status_waits_for_notifying_background_jobs() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_completed_survives_focus_until_next_turn() {
     use smelt_core::public_status::PublicState;
     let mut app = TestApp::builder().build();
@@ -174,7 +174,7 @@ async fn public_status_completed_survives_focus_until_next_turn() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_completion_is_invalidated_by_history_changes() {
     use smelt_core::public_status::PublicState;
     for reset in [false, true] {
@@ -620,7 +620,7 @@ fn tick_event_advances_virtual_clock() {
     assert_eq!(after - before, Duration::from_millis(500));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completed_background_process_output_expands_in_transcript() {
     let guard = test_home_guard();
     let mut app = TestApp::builder()

@@ -469,13 +469,13 @@ fn transcript_buffer_lines(app: &TestApp, count: usize) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_prepare_probe_completes_and_preserves_turn() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.probe_compaction_prepare_request(1);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_prepare_probe_compacts_after_lua_reload() {
     let mut app = TestApp::builder().with_vim(true).build();
     // The harness provider is not replayed by reloads, so the active model
@@ -507,7 +507,7 @@ fn find_anon_paint(app: &TestApp) -> crate::smelt_edit::layout::PaintId {
         .expect("anonymous paint id present")
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary_instruction() {
     let mut app = TestApp::builder().build();
     app.set_context_window(Some(100));
@@ -560,7 +560,7 @@ async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_prepare_request_keeps_the_active_turn_guard_alive() {
     let mut app = TestApp::builder().build();
     app.set_context_window(Some(100));
@@ -601,7 +601,7 @@ async fn compaction_prepare_request_keeps_the_active_turn_guard_alive() {
     assert!(app.agent_running());
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_context_limit_stops_without_reducing_history() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
@@ -647,7 +647,7 @@ async fn compaction_context_limit_stops_without_reducing_history() {
     ));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_context_limit_denies_tool_calls_without_moving_boundary() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
@@ -694,7 +694,7 @@ async fn compaction_context_limit_denies_tool_calls_without_moving_boundary() {
     assert_eq!(replacement.first().unwrap().role, protocol::Role::User);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_context_limit_offers_archive_when_summary_cannot_fit() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);

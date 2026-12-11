@@ -537,7 +537,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bash_rename_of_cwd_keeps_the_next_request_and_relative_tools_working() {
         use crate::app::test_harness::{test_environment_guard, Action, SourceEvent, TestApp};
         use engine::HostCall;

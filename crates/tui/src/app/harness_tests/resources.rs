@@ -1177,7 +1177,7 @@ fn custom_command_with_non_scalar_description_still_registers() {
     assert!(command_registered, "security-audit command should register");
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn custom_command_shell_output_is_marked_as_smelt_context() {
     let dir = tempfile::tempdir().unwrap();
     let command_path = dir.path().join("probe.md");
@@ -1307,7 +1307,7 @@ async fn read_file_attachment_result(
     )
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_read_file_returns_image_attachment() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("console.png");
@@ -1331,7 +1331,7 @@ async fn codex_read_file_returns_image_attachment() {
     assert!(attachment.data_url().starts_with("data:image/png;base64,"));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_read_file_reads_svg_as_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("relay-gate.schematic.svg");
@@ -1357,7 +1357,7 @@ async fn codex_read_file_reads_svg_as_text() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_read_file_captures_pdf_attachment() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("document.pdf");
@@ -1874,7 +1874,7 @@ fn request_settings_changes_only_affect_requests_created_after_reconciliation() 
     assert_eq!(after.request_audit, protocol::RequestAuditMode::Full);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installing_the_runtime_http_client_starts_managed_refreshes() {
     let environment_guard = test_environment_guard();
     environment_guard.set_var(
@@ -1906,7 +1906,7 @@ async fn installing_the_runtime_http_client_starts_managed_refreshes() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_model_refresh_notifications_follow_error_and_revision_lifecycle() {
     let environment_guard = test_environment_guard();
     environment_guard.set_var(

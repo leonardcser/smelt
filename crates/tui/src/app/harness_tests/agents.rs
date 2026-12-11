@@ -541,7 +541,7 @@ fn sent(app: &mut TestApp, expected: impl Fn(&protocol::UiCommand) -> bool) -> b
 /// A native background shell keeps the session waiting but does not block an
 /// explicit completion. Its wake clears that, and the wake can complete again.
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_background_shells_wait_without_blocking_completion() {
     use protocol::event::CONTROL_SOCKET_ENV;
     use smelt_core::public_status::PublicState;

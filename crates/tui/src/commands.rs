@@ -1796,7 +1796,7 @@ mod tests {
             .all(|item| item.note_kind() != Some(protocol::HistoryNoteKind::ModeChange)));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_escape_uses_cwd_captured_at_submission() {
         let environment_guard = crate::app::test_harness::test_environment_guard();
         let shell_cwd = tempfile::TempDir::new().expect("shell cwd");
@@ -1834,7 +1834,7 @@ mod tests {
         assert_eq!(output, vec![shell_cwd.to_string_lossy().into_owned()]);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_escape_preserves_unicode_and_replaces_invalid_utf8() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let mut handle = app

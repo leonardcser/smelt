@@ -769,7 +769,7 @@ mod tests {
         app.assert_invariants();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rewind_page_cancellation_keeps_running_reader_capacity_and_skips_waiting_work() {
         let _guard = PAGE_READER_TEST_LOCK.lock().await;
         let reserved = REWIND_PAGE_READERS.acquire().await.unwrap();
@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(REWIND_PAGE_READERS.available_permits(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stored_lua_rewind_pages_wait_off_ui_and_cancel_without_consuming_capacity() {
         let _guard = PAGE_READER_TEST_LOCK.lock().await;
         let mut app = crate::app::test_harness::TestApp::builder()
@@ -888,7 +888,7 @@ mod tests {
         app.assert_invariants();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stored_lua_conversation_reads_in_a_task() {
         let mut app = crate::app::test_harness::TestApp::builder()
             .with_vim(false)

@@ -2069,7 +2069,7 @@ fn reload_lua_cancels_in_flight_tasks() {
     assert!(!completed, "cancelled task must not have run to completion");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");

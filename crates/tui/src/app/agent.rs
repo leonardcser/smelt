@@ -3774,7 +3774,7 @@ mod tests {
         assert_eq!(second, "second assistant");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelling_turn_does_not_kill_registered_background_process() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let supervisor = app.tui.core.jobs.clone();

@@ -384,7 +384,7 @@ fn reasoning_slash_command_accepts_extended_levels() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fast_slash_command_updates_session_state_for_supported_model() {
     let mut app = TestApp::builder().build();
     app.configure_active_model_fast_mode("codex", true);

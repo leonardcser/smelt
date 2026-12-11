@@ -61,7 +61,7 @@ fn compaction_draft_rejection_clears_queued_preview() {
     app.assert_invariants();
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn collapsing_group_while_compacting_keeps_cursor_on_group() {
     let mut app = TestApp::builder().with_vim(true).build();
     app.set_terminal_size(80, 30);

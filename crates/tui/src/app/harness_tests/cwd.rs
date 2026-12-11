@@ -149,7 +149,7 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enter_worktree_tool_changes_the_process_cwd() {
     let repo = worktree_repo();
     let environment_guard = test_environment_guard();
@@ -625,7 +625,7 @@ fn failed_switch_cwd_tool_reports_error_without_publishing_partial_context() {
     )));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_worktree_cwd_commit_preserves_creation_result_metadata() {
     let repo = worktree_repo();
     let environment_guard = test_environment_guard();

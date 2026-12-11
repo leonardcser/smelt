@@ -112,7 +112,7 @@ fn open_fixture(app: &mut TestApp, lines: usize) {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main() {
     let (dir, _) = committed_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
@@ -149,7 +149,7 @@ async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main
 
 /// With the prompt in Vim Insert mode, Esc still closes the viewer through
 /// its own binding, and the next viewer switches tabs and loads its lists.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn esc_from_vim_insert_prompt_closes_the_viewer_for_a_clean_reopen() {
     let (dir, _) = committed_repo();
     let mut app = TestApp::builder()
@@ -184,7 +184,7 @@ async fn esc_from_vim_insert_prompt_closes_the_viewer_for_a_clean_reopen() {
 
 /// A refresh reloads every view: History shows a commit made outside the
 /// viewer after Status was refreshed.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_reloads_lists_loaded_before_it() {
     let (dir, git) = committed_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
@@ -213,7 +213,7 @@ async fn refresh_reloads_lists_loaded_before_it() {
 
 /// `/diff -- PATH` shows only changes there and names the paths in the
 /// header; flags that pick two views report an error and open nothing.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_paths_limit_the_view_and_conflicting_views_are_errors() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -252,7 +252,7 @@ async fn diff_paths_limit_the_view_and_conflicting_views_are_errors() {
 }
 
 /// `/diff main..feature` reviews a branch that is not checked out.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_range_reviews_a_branch_against_a_base_without_checkout() {
     let (dir, git) = committed_repo();
     git(&["switch", "-qc", "feature"]);
@@ -290,7 +290,7 @@ fn click_title(app: &mut TestApp, label: &str) {
     app.mouse(MouseEventKind::Up(MouseButton::Left), at);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_rejected_push_rebases_onto_remote_commits_before_pushing() {
     let dir = tempfile::tempdir().unwrap();
     let git = |cwd: &std::path::Path, args: &[&str]| {
@@ -364,7 +364,7 @@ async fn diff_rejected_push_rebases_onto_remote_commits_before_pushing() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_workspace_reviews_branch_history_and_preserves_changes() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1089,7 +1089,7 @@ fn diff_sidebar_wheel_carries_selection_and_preview_along() {
     assert!(app.render_to_frame().text().contains(&next));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_groups_show_distinct_partial_patches_totals_and_file_dividers() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1196,7 +1196,7 @@ async fn diff_groups_show_distinct_partial_patches_totals_and_file_dividers() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_snapshot_updates_only_on_explicit_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1291,7 +1291,7 @@ async fn diff_snapshot_updates_only_on_explicit_refresh() {
     assert_eq!(watcher_count(&app), watchers_before);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_merge_conflict_remains_visible_with_untracked_files() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1551,7 +1551,7 @@ fn diff_sidebar_keeps_tree_layout_and_ctrl_w_switches_panes() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1695,7 +1695,7 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
     app.press(KeyCode::Esc);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_refresh_preserves_folder_and_section_stage_targets() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1772,7 +1772,7 @@ async fn diff_refresh_preserves_folder_and_section_stage_targets() {
     app.press(KeyCode::Esc);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_tree_groups_toggle_index_entries() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1841,7 +1841,7 @@ async fn diff_tree_groups_toggle_index_entries() {
     app.press(KeyCode::Esc);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_tree_staging_keeps_sidebar_scroll() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -2862,7 +2862,7 @@ fn diff_context_fold_expands_and_resize_keeps_virtual_projection() {
     assert!(diff_closed(&app));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_command_loads_real_git_worktree_and_refreshes() {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new("git")
@@ -2900,7 +2900,7 @@ async fn diff_command_loads_real_git_worktree_and_refreshes() {
     assert!(diff_closed(&app));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_large_worktree_is_usable_without_waiting_for_all_syntax() {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new("git")
@@ -3046,7 +3046,7 @@ fn diff_ctrl_j_k_show_prefetched_syntax_on_the_first_neighbor_frame() {
     app.press(KeyCode::Esc);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_stage_with_failed_refresh_keeps_a_stale_view_until_refreshed() {
     let root = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -3609,7 +3609,7 @@ fn show_tree_row(app: &mut TestApp, win: WinId, row: usize) -> u16 {
     (row as u64 - app.ui_probe().win(win).unwrap().scroll_top()) as u16
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "timed benchmark: cargo xtask bench-diff"]
 async fn diff_loading_benchmark() {
     for (count, file_count, tracked) in [
@@ -4565,7 +4565,7 @@ fn preview_cursor_to(app: &mut TestApp, text: &str) {
     paint_diff(app);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_opens_with_the_file_list_focused() {
     let (dir, _git) = two_hunk_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
@@ -4576,7 +4576,7 @@ async fn diff_opens_with_the_file_list_focused() {
     assert_eq!(app.ui_probe().focus(), Some(sidebar(&app)));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_selection() {
     let (dir, git) = two_hunk_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
@@ -4659,7 +4659,7 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
     assert_eq!(git(&["diff", "--cached"]), index);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_hunk_key_between_hunks_says_nothing_changed() {
     let (dir, git) = two_hunk_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
@@ -4682,7 +4682,7 @@ async fn diff_hunk_key_between_hunks_says_nothing_changed() {
     assert!(git(&["diff", "--cached"]).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -4740,7 +4740,7 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
 
 /// A failed change drops the changes queued after it, since they assumed it
 /// would succeed, and the header says how many.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_failed_stage_drops_the_changes_queued_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -4797,7 +4797,7 @@ async fn diff_failed_stage_drops_the_changes_queued_after_it() {
     assert_eq!(git(&["diff", "--cached", "--name-only"]), "");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
     let (dir, _git) = two_hunk_repo();
     for standalone in [false, true] {
@@ -4824,7 +4824,7 @@ async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
 /// `c` and `C` run `git commit` and `git commit --amend` on the terminal, in
 /// the repository, so Git's own editor and hooks run. The header reports the
 /// new commit or Git's error.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_commit_runs_git_commit_on_the_terminal() {
     let (dir, git) = two_hunk_repo();
     git(&["add", "."]);

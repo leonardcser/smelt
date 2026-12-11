@@ -76,7 +76,7 @@ fn load_session(app: &mut TestApp) -> String {
     id
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn herdr_plugin_reports_status_and_resume_then_releases_the_pane() {
     let dir = tempfile::tempdir().unwrap();
     let (bin, log) = fake_herdr(dir.path());

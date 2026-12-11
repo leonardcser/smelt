@@ -5084,7 +5084,7 @@ mod checkpoint_tests {
         assert_eq!(shared.resume_argv, None);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reset_session_stops_background_processes() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         add_background_process(&mut app).await;
@@ -5096,7 +5096,7 @@ mod checkpoint_tests {
         assert!(app.tui.core.jobs.list().is_empty());
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn load_session_stops_background_processes() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         add_background_process(&mut app).await;
@@ -5109,7 +5109,7 @@ mod checkpoint_tests {
         assert!(app.tui.core.jobs.list().is_empty());
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fork_session_stops_background_processes() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui
@@ -5124,7 +5124,7 @@ mod checkpoint_tests {
         assert!(app.tui.core.jobs.list().is_empty());
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fork_session_cancels_all_lua_tasks() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui
@@ -5153,7 +5153,7 @@ mod checkpoint_tests {
         assert!(!completed, "pre-fork Lua task crossed the session boundary");
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rewind_stops_awaited_jobs_of_removed_turns_and_keeps_servers() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let mut session = app.new_session();
@@ -5217,7 +5217,7 @@ mod checkpoint_tests {
         );
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quit_cleanup_stops_background_processes() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         add_background_process(&mut app).await;

@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(lines, ["partial output", "", "[out of memory]"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_shell_panel_cancels_overlay_job_once() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
         app.open_shell_panel("sleep 10");
@@ -228,7 +228,7 @@ mod tests {
         assert!(!app.close_shell_panel_and_stop_job());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_shell_panel_streams_stdout_stderr_and_exit_status() {
         let mut test_app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut test_app.tui;
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(lines.last().map(String::as_str), Some("[exit 7]"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_shell_transcript_replaces_live_preview_with_final_output() {
         let mut test_app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut test_app.tui;
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelling_real_shell_command_kills_and_reaps_its_process_group() {
         let mut test_app = crate::app::test_harness::TestApp::builder().build();
         let app = &mut test_app.tui;

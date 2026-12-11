@@ -1003,7 +1003,7 @@ fn engine_ask_delta_callbacks_can_update_compaction_preview_from_dispatch() {
     ));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timed_render_loop_shows_compaction_preview_only_while_following_tail() {
     use crossterm::event::{MouseEvent, MouseEventKind};
 
@@ -1181,7 +1181,7 @@ fn wheel_scroll_moves_while_compaction_preview_streams() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_engine_responses_compaction_streams_preview_before_response() {
     use std::sync::Arc;
     use tokio::io::AsyncWriteExt;
@@ -1424,7 +1424,7 @@ fn one_shot_response(id: &str, text: &str, input_tokens: u32) -> String {
         .collect()
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_engine_context_failure_can_continue_with_archived_history() {
     use std::sync::Arc;
     use tokio::{io::AsyncWriteExt, net::TcpListener};
@@ -1568,7 +1568,7 @@ async fn write_response(stream: &mut tokio::net::TcpStream, body: &str) {
     stream.shutdown().await.expect("shutdown response");
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -2058,7 +2058,7 @@ fn late_compaction_callbacks_preserve_new_preview() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_engine_compaction_preserves_queued_inputs() {
     use std::sync::Arc;
     use tokio::io::AsyncWriteExt;

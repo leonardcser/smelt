@@ -421,6 +421,16 @@ impl TestAppBuilder {
         home: PathBuf,
         runtime_dir: Option<tempfile::TempDir>,
     ) -> TestApp {
+        // The harness waits by blocking its thread, so work it spawns runs
+        // only on other worker threads, as it does in the app.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            assert_ne!(
+                runtime.runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::CurrentThread,
+                "run app tests on a multi-thread runtime: \
+                 #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]"
+            );
+        }
         let (engine, mut cmd_rx, output_injector) = match self.engine {
             Some(engine) => (engine, None, None),
             None => {
