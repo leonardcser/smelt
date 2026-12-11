@@ -24,8 +24,12 @@ tools = ["dep:smelt-tools"]
 mcp = ["dep:smelt-mcp"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "signal", "io-std"] }
+tokio = { workspace = true, features = ["rt", "macros", "signal", "io-std", "sync"] }
 
 [[example]]
 name = "mini_agent"
+required-features = ["tools"]
+
+[[example]]
+name = "headless"
 required-features = ["tools"]

@@ -28,6 +28,9 @@
 //! # }
 //! ```
 //!
+//! [`model_from_env`] picks the model from the usual provider variables
+//! instead.
+//!
 //! A harness shapes a turn through three traits:
 //!
 //! - [`Tools`] offers tools and runs their calls. [`tools::Toolset`] holds
@@ -42,6 +45,9 @@
 //! The layers underneath stay available: [`llm`] talks to model providers,
 //! [`kernel`] runs turns, and [`protocol`] holds the types they share.
 
+mod env_model;
+
+pub use env_model::{model_from_env, EnvModelError, DEFAULT_ANTHROPIC_MODEL};
 pub use protocol;
 pub use smelt_kernel as kernel;
 pub use smelt_llm as llm;

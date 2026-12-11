@@ -8,12 +8,10 @@
 //! ANTHROPIC_API_KEY=... cargo run -p smelt-sdk --example mini_agent
 //! ```
 //!
-//! `OPENAI_API_KEY` or `OPENAI_BASE_URL` picks any OpenAI-compatible server.
-//! Otherwise `ANTHROPIC_API_KEY` picks Anthropic, and `ANTHROPIC_BASE_URL`
-//! points its requests at a proxy. `SMELT_MODEL` names the model.
+//! `smelt_sdk::model_from_env` describes the variables.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{Agent, ModelTarget, TurnEvent};
+use smelt_sdk::{model_from_env, Agent, TurnEvent};
 use std::io::{BufRead, Write};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent in a terminal. Use the bash tool to \
@@ -36,33 +34,6 @@ fn show(event: TurnEvent) {
     }
 }
 
-fn model_from_env() -> ModelTarget {
-    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let model = var("SMELT_MODEL");
-    let (openai_base, openai_key) = (var("OPENAI_BASE_URL"), var("OPENAI_API_KEY"));
-    if openai_base.is_some() || openai_key.is_some() {
-        let Some(model) = model else {
-            eprintln!("set SMELT_MODEL to the model the OpenAI-compatible server runs");
-            std::process::exit(2);
-        };
-        let base = openai_base.unwrap_or_else(|| "https://api.openai.com/v1".into());
-        return ModelTarget::new(
-            "openai-compatible",
-            base,
-            openai_key.unwrap_or_default(),
-            model,
-        );
-    }
-    if let Some(key) = var("ANTHROPIC_API_KEY") {
-        let base =
-            var("ANTHROPIC_BASE_URL").unwrap_or_else(|| "https://api.anthropic.com/v1".into());
-        let model = model.unwrap_or_else(|| "claude-sonnet-5-5".into());
-        return ModelTarget::new("anthropic", base, key, model);
-    }
-    eprintln!("set OPENAI_API_KEY or OPENAI_BASE_URL, or ANTHROPIC_API_KEY");
-    std::process::exit(2);
-}
-
 fn read_line() -> Option<String> {
     let mut line = String::new();
     match std::io::stdin().lock().read_line(&mut line) {
@@ -73,7 +44,10 @@ fn read_line() -> Option<String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let model = model_from_env();
+    let model = model_from_env(None).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
     let cwd = std::env::current_dir().expect("current directory");
     let mut agent = Agent::new(model)
         .system_prompt(SYSTEM_PROMPT)
