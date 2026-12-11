@@ -1818,11 +1818,7 @@ impl LuaRuntime {
         crate::lua::api::agent::system_prompt_fragments(&self.lua)
     }
 
-    pub fn tool_defs(
-        &self,
-        _mode: protocol::AgentMode,
-        visibility: ToolVisibility,
-    ) -> Vec<protocol::ToolDef> {
+    pub fn tool_defs(&self, visibility: ToolVisibility) -> Vec<protocol::ToolDef> {
         let handlers = self.shared.tools.lock().unwrap_or_else(|e| e.into_inner());
         let mut names: Vec<String> = handlers.keys().cloned().collect();
         drop(handlers);
@@ -4651,7 +4647,7 @@ mod tests {
             .exec()
             .unwrap();
 
-        let defs = rt.tool_defs(protocol::AgentMode::read(), ToolVisibility::Interactive);
+        let defs = rt.tool_defs(ToolVisibility::Interactive);
         let def = defs
             .iter()
             .find(|def| def.name == "order_probe")

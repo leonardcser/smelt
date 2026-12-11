@@ -1099,11 +1099,14 @@ pub enum UiCommand {
         /// Accelerated-inference preference; the provider filters it against the target capability.
         #[serde(default)]
         fast_mode: bool,
-        /// Tools to send alongside the request. When this matches the
-        /// main session's tool list byte-for-byte, the request shares
-        /// the Anthropic prefix cache with the main turn.
+        /// Host tools of the session. When present, the request carries the
+        /// tool section a main turn in `mode` sends, so it shares the main
+        /// turn's prefix cache.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tools: Vec<ToolDef>,
+        /// Agent mode that selects which of `tools` the request carries.
+        #[serde(default)]
+        mode: AgentMode,
         /// Stable per-session identifier. Used as OpenAI's
         /// `prompt_cache_key` so EngineAsk requests route to the same
         /// cache shard as the main turn.
@@ -1345,6 +1348,7 @@ mod tests {
             reasoning_effort: ReasoningEffort::High,
             fast_mode: false,
             tools: Vec::new(),
+            mode: AgentMode::default(),
             session_id: "session".into(),
             stream: true,
             visible_retries: false,

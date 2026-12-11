@@ -2373,7 +2373,7 @@ fn plan_mode_reload_registers_present_plan_when_already_in_plan() {
     assert_eq!(app.core_probe().config.mode, plan);
     let tools = app
         .lua_probe()
-        .tool_defs(plan, smelt_core::lua::ToolVisibility::Interactive);
+        .tool_defs(smelt_core::lua::ToolVisibility::Interactive);
     assert!(
         tools.iter().any(|t| t.name == "present_plan"),
         "present_plan should be present after reload while already in plan"

@@ -93,12 +93,7 @@ impl HeadlessApp {
         }
         self.lua
             .as_ref()
-            .map(|lua| {
-                lua.tool_defs(
-                    self.core.config.mode.clone(),
-                    crate::lua::ToolVisibility::Interactive,
-                )
-            })
+            .map(|lua| lua.tool_defs(crate::lua::ToolVisibility::Interactive))
             .unwrap_or_default()
     }
 

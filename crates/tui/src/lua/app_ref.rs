@@ -605,6 +605,7 @@ impl AgentLuaHost<'_> {
         let context = smelt_core::lua::ask::AskContext {
             system,
             tools: Vec::new(),
+            mode: self.app.core.config.mode.clone(),
             reasoning_effort: protocol::ReasoningEffort::Off,
             fast_mode: false,
             session_id: self.app.conversation.session().id.clone(),
@@ -626,10 +627,11 @@ impl AgentLuaHost<'_> {
         }
         let context = smelt_core::lua::ask::AskContext {
             system: self.app.assemble_system_prompt(),
-            tools: self.app.lua.tool_defs(
-                self.app.core.config.mode.clone(),
-                smelt_core::lua::ToolVisibility::Interactive,
-            ),
+            tools: self
+                .app
+                .lua
+                .tool_defs(smelt_core::lua::ToolVisibility::Interactive),
+            mode: self.app.core.config.mode.clone(),
             reasoning_effort: self.app.core.config.reasoning_effort.clone(),
             fast_mode: self.app.fast_mode(),
             session_id: self.app.conversation.session().id.clone(),
@@ -1400,10 +1402,8 @@ impl SessionLuaHost<'_> {
             }
         }
         let plugin_tools = if tools_enabled {
-            app.lua.tool_defs(
-                app.core.config.mode.clone(),
-                smelt_core::lua::ToolVisibility::Interactive,
-            )
+            app.lua
+                .tool_defs(smelt_core::lua::ToolVisibility::Interactive)
         } else {
             Vec::new()
         };

@@ -3174,10 +3174,7 @@ mod tests {
         let mut rt = LuaRuntime::new();
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
-        let defs = rt.tool_defs(
-            protocol::AgentMode::read(),
-            smelt_core::lua::ToolVisibility::Interactive,
-        );
+        let defs = rt.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
         for name in ["ask_user_question", "enter_worktree", "switch_cwd"] {
             let tool = defs
                 .iter()
@@ -3193,14 +3190,8 @@ mod tests {
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
 
-        let interactive = rt.tool_defs(
-            protocol::AgentMode::read(),
-            smelt_core::lua::ToolVisibility::Interactive,
-        );
-        let headless = rt.tool_defs(
-            protocol::AgentMode::read(),
-            smelt_core::lua::ToolVisibility::Headless,
-        );
+        let interactive = rt.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
+        let headless = rt.tool_defs(smelt_core::lua::ToolVisibility::Headless);
         let interactive_names: Vec<_> = interactive.iter().map(|d| d.name.as_str()).collect();
         let headless_names: Vec<_> = headless.iter().map(|d| d.name.as_str()).collect();
 
@@ -3229,10 +3220,7 @@ mod tests {
             .exec()
             .unwrap();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
-        let defs = rt.tool_defs(
-            protocol::AgentMode::read(),
-            smelt_core::lua::ToolVisibility::Interactive,
-        );
+        let defs = rt.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
         for name in ["edit_file", "edit_notebook"] {
             let tool = defs
                 .iter()

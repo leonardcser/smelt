@@ -297,10 +297,7 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
     assert!(!app.cwd_change_pending());
     assert!(app
         .lua_probe()
-        .tool_defs(
-            app.core_probe().config.mode.clone(),
-            smelt_core::lua::ToolVisibility::Interactive,
-        )
+        .tool_defs(smelt_core::lua::ToolVisibility::Interactive,)
         .iter()
         .any(|tool| tool.name == "target_cwd_probe"));
 

@@ -754,10 +754,9 @@ fn lua_goal_tools_limit_model_state_updates_to_done_or_blocked() {
     let mut app = TestApp::builder().build();
 
     assert!(app.run_lua(r#"require("smelt.goal").setup()"#));
-    let tools = app.lua_probe().tool_defs(
-        protocol::AgentMode::read(),
-        smelt_core::lua::ToolVisibility::Interactive,
-    );
+    let tools = app
+        .lua_probe()
+        .tool_defs(smelt_core::lua::ToolVisibility::Interactive);
     let get = tools
         .iter()
         .find(|tool| tool.name == "get_goal")

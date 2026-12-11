@@ -158,6 +158,7 @@ impl HeadlessCompaction {
                     let context = AskContext {
                         system: state.system.clone(),
                         tools: state.tools.clone(),
+                        mode: core.config.mode.clone(),
                         reasoning_effort: core.config.reasoning_effort.clone(),
                         fast_mode: core.config.settings.fast_mode,
                         session_id: state.session.id.clone(),

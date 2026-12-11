@@ -544,10 +544,9 @@ impl TuiApp {
             skill_section: self.prompt_inputs.skill_section.clone(),
             system_prompt_override: self.prompt_inputs.system_prompt_override.clone(),
             system_prompt: self.assemble_system_prompt(),
-            tools: self.lua.tool_defs(
-                self.core.config.mode.clone(),
-                smelt_core::lua::ToolVisibility::Interactive,
-            ),
+            tools: self
+                .lua
+                .tool_defs(smelt_core::lua::ToolVisibility::Interactive),
         }
     }
 

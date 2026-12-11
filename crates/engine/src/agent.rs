@@ -299,10 +299,11 @@ pub(crate) struct AskTask {
     pub response_format: Option<protocol::AskResponseFormat>,
     pub reasoning_effort: ReasoningEffort,
     pub fast_mode: bool,
-    /// Optional tool list. When non-empty AND matching the main session's
-    /// tools byte-for-byte, the request reuses the main session's
-    /// Anthropic prefix cache.
+    /// Optional host tool list. When non-empty, the request carries the
+    /// same tool section a main turn in `mode` sends, so it reuses the main
+    /// session's prefix cache.
     pub tools: Vec<protocol::ToolDef>,
+    pub mode: AgentMode,
     /// Session id forwarded as `prompt_cache_key` to OpenAI / Codex so
     /// the EngineAsk hits the same cache shard as the main turn.
     pub session_id: String,
@@ -397,6 +398,7 @@ impl AskTask {
                 reasoning_effort,
                 fast_mode,
                 tools,
+                mode,
                 session_id,
                 stream,
                 visible_retries,
@@ -411,6 +413,7 @@ impl AskTask {
                 reasoning_effort,
                 fast_mode,
                 tools,
+                mode,
                 session_id,
                 stream,
                 visible_retries,
@@ -473,32 +476,26 @@ fn spawn_engine_ask(
         response_format,
         reasoning_effort,
         fast_mode,
-        tools: supplied_tools,
+        tools: host_tools,
+        mode,
         session_id,
         stream,
         visible_retries,
         inherited,
     } = task;
-    let supplied_messages = match inherited {
+    let mut messages = match inherited {
         Some(inherited) => inherited.messages(supplied_messages),
         None => supplied_messages,
     };
-
-    // Inherit-session is signalled by a non-empty supplied tool list
-    // (the Lua side fills it with `app.lua.tool_defs(...)` only on that
-    // path). When present, merge the engine's MCP defs in too so the
-    // tools section matches the main turn byte-for-byte. Plain callers
-    // (predict, title) pass an empty list and get an empty `tools`
-    // field - sending MCP defs to them would waste tokens and break
-    // their own cache prefix.
-    let mut messages = supplied_messages;
-    let tools = supplied_tools;
-    let mcp_defs = if tools.is_empty() {
+    let provider = build_provider(&target, client, config);
+    // Inherit-session is signalled by a non-empty host tool list. It gets the
+    // main turn's exact tool section so the request shares its prefix cache.
+    // Plain callers (predict, title) pass no tools and send none.
+    let tool_defs = if host_tools.is_empty() || !provider.tool_calling() {
         Vec::new()
     } else {
-        dispatcher.definitions()
+        request_tool_definitions(dispatcher.definitions(), &host_tools, &mode)
     };
-    let provider = build_provider(&target, client, config);
     let model_name = target.model.clone();
     let pricing_target = target.clone();
     let tx = event_tx.clone();
@@ -522,22 +519,6 @@ fn spawn_engine_ask(
                 schema: fmt.schema,
             });
         }
-
-        // Reuse the main-turn tool format (sorted by name) so an EngineAsk
-        // that inherits the session's tool list produces a byte-identical
-        // tools section and hits the same Anthropic prefix cache slot.
-        let mut tool_defs: Vec<ToolDefinition> = tools
-            .into_iter()
-            .map(|t| {
-                ToolDefinition::new(FunctionSchema {
-                    name: t.name,
-                    description: t.description,
-                    parameters: t.parameters,
-                })
-            })
-            .chain(mcp_defs)
-            .collect();
-        sort_tools_for_cache_stability(&mut tool_defs);
 
         let result = {
             let on_retry = |delay: std::time::Duration, attempt: u32| {
@@ -636,6 +617,40 @@ fn spawn_engine_ask(
             }
         }
     });
+}
+
+/// The tool section of a model request in `mode`: the engine's own tools plus
+/// the host tools enabled in `mode`, where a host tool with `override_core`
+/// shadows the engine tool of the same name. Sorted by name, so every request
+/// of a session renders the same tool prefix and shares its prompt cache.
+fn request_tool_definitions(
+    engine_tools: Vec<ToolDefinition>,
+    host_tools: &[protocol::ToolDef],
+    mode: &AgentMode,
+) -> Vec<ToolDefinition> {
+    let overridden: HashSet<&str> = host_tools
+        .iter()
+        .filter(|tool| tool.override_core)
+        .map(|tool| tool.name.as_str())
+        .collect();
+    let mut defs: Vec<ToolDefinition> = engine_tools
+        .into_iter()
+        .filter(|def| !overridden.contains(def.function.name.as_str()))
+        .collect();
+    defs.extend(
+        host_tools
+            .iter()
+            .filter(|tool| tool.modes.as_ref().is_none_or(|modes| modes.contains(mode)))
+            .map(|tool| {
+                ToolDefinition::new(FunctionSchema {
+                    name: tool.name.clone(),
+                    description: tool.description.clone(),
+                    parameters: tool.parameters.clone(),
+                })
+            }),
+    );
+    sort_tools_for_cache_stability(&mut defs);
+    defs
 }
 
 /// Whether an auxiliary answer has neither text nor tool calls to act on.
@@ -1638,34 +1653,8 @@ impl<'a> Turn<'a> {
 
             let request_target_revision = self.target_revision;
 
-            // Sorted by name so the request prefix stays byte-identical
-            // across turns. Anything that reorders tools busts the cache.
             let tool_defs: Vec<ToolDefinition> = if self.provider.tool_calling() {
-                let mut defs: Vec<ToolDefinition> = self.dispatcher.definitions();
-                // Plugin tools with `override_core` shadow the same-named core tool.
-                let overridden: std::collections::HashSet<&str> = self
-                    .tools
-                    .iter()
-                    .filter(|pt| pt.override_core)
-                    .map(|pt| pt.name.as_str())
-                    .collect();
-                if !overridden.is_empty() {
-                    defs.retain(|d| !overridden.contains(d.function.name.as_str()));
-                }
-                for pt in &self.tools {
-                    if let Some(ref modes) = pt.modes {
-                        if !modes.contains(&self.mode) {
-                            continue;
-                        }
-                    }
-                    defs.push(ToolDefinition::new(FunctionSchema {
-                        name: pt.name.clone(),
-                        description: pt.description.clone(),
-                        parameters: pt.parameters.clone(),
-                    }));
-                }
-                sort_tools_for_cache_stability(&mut defs);
-                defs
+                request_tool_definitions(self.dispatcher.definitions(), &self.tools, &self.mode)
             } else {
                 Vec::new()
             };
@@ -4133,5 +4122,54 @@ mod tests {
             }
             _ => panic!("expected TokenUsage"),
         }
+    }
+
+    #[test]
+    fn request_tools_hold_host_tools_of_the_mode_and_unshadowed_engine_tools() {
+        let host_tool =
+            |name: &str, modes: Option<Vec<AgentMode>>, override_core: bool| protocol::ToolDef {
+                name: name.into(),
+                description: String::new(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                modes,
+                execution_mode: protocol::ToolExecutionMode::Concurrent,
+                override_core,
+                headless: true,
+                claude_code: None,
+            };
+        let engine_tool = |name: &str| {
+            ToolDefinition::new(FunctionSchema {
+                name: name.into(),
+                description: String::new(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+            })
+        };
+        let write = AgentMode::parse("write").unwrap();
+        let host_tools = [
+            host_tool("present_plan", Some(vec![AgentMode::plan()]), false),
+            host_tool("edit_file", Some(vec![write.clone()]), false),
+            host_tool("bash", None, true),
+            host_tool("read_file", None, false),
+        ];
+
+        let names = |mode: &AgentMode| -> Vec<String> {
+            request_tool_definitions(
+                vec![engine_tool("mcp_search"), engine_tool("bash")],
+                &host_tools,
+                mode,
+            )
+            .into_iter()
+            .map(|def| def.function.name)
+            .collect()
+        };
+
+        assert_eq!(
+            names(&write),
+            ["bash", "edit_file", "mcp_search", "read_file"]
+        );
+        assert_eq!(
+            names(&AgentMode::plan()),
+            ["bash", "mcp_search", "present_plan", "read_file"]
+        );
     }
 }

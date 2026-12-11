@@ -462,7 +462,7 @@ fn tools_patch_updates_and_restores_metadata() {
         .exec()
         .expect("patch tool metadata");
 
-    let defs = rt.tool_defs(protocol::AgentMode::read(), ToolVisibility::Interactive);
+    let defs = rt.tool_defs(ToolVisibility::Interactive);
     let def = defs
         .iter()
         .find(|def| def.name == "patchable_tool")
@@ -474,7 +474,7 @@ fn tools_patch_updates_and_restores_metadata() {
         .load("reg:remove()")
         .exec()
         .expect("restore tool metadata");
-    let defs = rt.tool_defs(protocol::AgentMode::read(), ToolVisibility::Interactive);
+    let defs = rt.tool_defs(ToolVisibility::Interactive);
     let def = defs
         .iter()
         .find(|def| def.name == "patchable_tool")
@@ -511,7 +511,7 @@ async fn lua_tool_schema_reaches_openai_compatible_request_with_array_required_f
         .expect("register schema probe");
 
     let tools: Vec<_> = rt
-        .tool_defs(protocol::AgentMode::read(), ToolVisibility::Interactive)
+        .tool_defs(ToolVisibility::Interactive)
         .into_iter()
         .map(|tool| {
             ToolDefinition::new(FunctionSchema {
@@ -1034,7 +1034,7 @@ fn lsp_plugin_registers_agent_friendly_semantic_tools() {
         .expect("stub lsp backend");
     load_lsp_plugin(&rt);
 
-    let defs = rt.tool_defs(protocol::AgentMode::read(), ToolVisibility::Interactive);
+    let defs = rt.tool_defs(ToolVisibility::Interactive);
     let outline = defs
         .iter()
         .find(|def| def.name == "outline")

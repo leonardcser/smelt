@@ -10,6 +10,7 @@ use crate::{ActiveModel, RuntimeState};
 pub struct AskContext {
     pub system: String,
     pub tools: Vec<protocol::ToolDef>,
+    pub mode: protocol::AgentMode,
     pub reasoning_effort: ReasoningEffort,
     pub fast_mode: bool,
     pub session_id: String,
@@ -75,6 +76,7 @@ pub fn prepare_request(
         target: Box::new(target),
         request_config: config.request_runtime_config(),
         tools: context.tools,
+        mode: context.mode,
         reasoning_effort,
         fast_mode: context.fast_mode,
         session_id: context.session_id,
