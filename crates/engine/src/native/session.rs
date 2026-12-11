@@ -24,8 +24,6 @@ pub(crate) struct Session<'a> {
     /// The `working` state last reported to the host, while the agent's
     /// process is announced.
     reported: Option<bool>,
-    /// The turn smelt's tools run in.
-    tools_turn: Option<u64>,
 }
 
 impl<'a> Session<'a> {
@@ -52,7 +50,6 @@ impl<'a> Session<'a> {
             next_command,
             id,
             reported: None,
-            tools_turn: None,
         }
     }
 
@@ -100,14 +97,6 @@ impl<'a> Session<'a> {
         });
     }
 
-    /// Runs smelt's tools in turn `turn_id` from now on.
-    pub(crate) fn begin_turn(&mut self, turn_id: u64) {
-        self.core_tools.begin_turn(turn_id);
-        if let Some(previous) = self.tools_turn.replace(turn_id) {
-            self.core_tools.end_turn(previous);
-        }
-    }
-
     /// Ends the session: reports how the open `turn` (its ID and how long it
     /// ran) ended, then that the process stopped when one was `released`.
     /// The outcome comes first, since the host drops a session's events once
@@ -126,9 +115,6 @@ impl<'a> Session<'a> {
         }
         if released {
             self.report_released();
-        }
-        if let Some(turn_id) = self.tools_turn {
-            self.core_tools.end_turn(turn_id);
         }
     }
 

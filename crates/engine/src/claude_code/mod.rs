@@ -424,7 +424,6 @@ impl Runtime<'_> {
         if !reuse {
             self.retire(None).await;
         }
-        self.session.begin_turn(self.payload.turn_id);
         if !reuse {
             let link = (!self.payload.ephemeral)
                 .then(|| {

@@ -77,12 +77,6 @@ pub trait Tools: Send + Sync {
 
     /// Runs an allowed call.
     fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome>;
-
-    /// The turn `turn_id` starts; its calls follow.
-    fn begin_turn(&self, _turn_id: u64) {}
-
-    /// The turn `turn_id` ended, however it ended.
-    fn end_turn(&self, _turn_id: u64) {}
 }
 
 /// Tools from several sources, offered as one. A tool name belongs to the
@@ -129,18 +123,6 @@ impl Tools for CombinedTools {
         match self.source(&call.name) {
             Some(source) => source.call(call),
             None => NoTools.call(call),
-        }
-    }
-
-    fn begin_turn(&self, turn_id: u64) {
-        for source in &self.sources {
-            source.begin_turn(turn_id);
-        }
-    }
-
-    fn end_turn(&self, turn_id: u64) {
-        for source in &self.sources {
-            source.end_turn(turn_id);
         }
     }
 }

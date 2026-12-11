@@ -402,14 +402,6 @@ impl Tools for Frontend<'_> {
             outcome
         })
     }
-
-    fn begin_turn(&self, turn_id: u64) {
-        self.core_tools.begin_turn(turn_id);
-    }
-
-    fn end_turn(&self, turn_id: u64) {
-        self.core_tools.end_turn(turn_id);
-    }
 }
 
 impl Policy for Frontend<'_> {

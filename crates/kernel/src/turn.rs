@@ -87,12 +87,6 @@ pub struct Outcome {
 /// from `controls` steers the turn while it runs. Dropping the future
 /// cancels the turn without reporting its end.
 pub async fn run(turn: Turn, services: Services<'_>, controls: &mut Controls) -> Outcome {
-    let tools = services.tools;
-    tools.begin_turn(turn.turn_id);
-    let _scope = TurnScope {
-        tools,
-        turn_id: turn.turn_id,
-    };
     let mut runner = Runner::new(turn, services, controls);
     let meta = runner.run().await;
     Outcome {
@@ -104,18 +98,6 @@ pub async fn run(turn: Turn, services: Services<'_>, controls: &mut Controls) ->
         coordinates: runner.coordinates,
         meta,
         error: runner.error,
-    }
-}
-
-/// Ends the tools' turn however the turn ends, dropped included.
-struct TurnScope<'a> {
-    tools: &'a dyn Tools,
-    turn_id: u64,
-}
-
-impl Drop for TurnScope<'_> {
-    fn drop(&mut self) {
-        self.tools.end_turn(self.turn_id);
     }
 }
 

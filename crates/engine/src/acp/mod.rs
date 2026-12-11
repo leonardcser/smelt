@@ -203,7 +203,6 @@ impl Runtime<'_> {
         if !reuse {
             self.retire(None).await;
         }
-        self.session.begin_turn(self.payload.turn_id);
         let mut content = prompt_content(&self.payload.input)?;
         if !reuse {
             let imported = self.start(&history, launch).await?;
