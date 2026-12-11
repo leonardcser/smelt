@@ -2,8 +2,8 @@
 //!
 //! This crate owns API request/response shaping, streaming parsers, provider
 //! error classification, provider-specific protocol helpers, OAuth accounts
-//! for managed providers ([`auth`]), image attachments ([`image`]), and the
-//! configured [`Provider`] that ties them together into authenticated chat
+//! for managed providers ([`auth`]), and the configured
+//! [`Provider`] that ties them together into authenticated chat
 //! requests. It does not own transcript state, UI policy, agent backends, or
 //! tool execution.
 
@@ -23,7 +23,6 @@ mod event;
 mod extract;
 mod format;
 mod http;
-pub mod image;
 pub mod kimi_code;
 mod kind;
 mod openai;

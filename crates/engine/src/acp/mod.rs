@@ -934,7 +934,7 @@ fn user_content(content: &Content) -> Result<Vec<Value>, Failure> {
             .map(|part| match part {
                 protocol::ContentPart::Text { text } => Ok(json!({"type":"text", "text":text})),
                 protocol::ContentPart::ImageUrl { url, .. } => {
-                    let (mime, data) = smelt_llm::image::split_data_url(url)
+                    let (mime, data) = protocol::image::split_data_url(url)
                         .ok_or("ACP agents take image attachments as base64 data URLs")?;
                     Ok(json!({"type":"image", "mimeType":mime, "data":data}))
                 }

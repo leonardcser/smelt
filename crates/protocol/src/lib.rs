@@ -17,6 +17,7 @@ pub mod content;
 pub mod event;
 pub mod history;
 pub mod history_identity;
+pub mod image;
 pub mod log;
 pub mod message;
 pub mod mode;

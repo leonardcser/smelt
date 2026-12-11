@@ -139,7 +139,7 @@ mod tests {
         image::RgbaImage::from_pixel(64, 32, image::Rgba([0, 128, 255, 255]))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let data_url = smelt_llm::image::data_url_from_bytes(&png, "image/png");
+        let data_url = protocol::image::data_url_from_bytes(&png, "image/png");
         let attachment = Attachment::image("blue.png".into(), data_url.clone());
         prewarm(attachment).join().unwrap();
         // Same content, so the same cache key: a hit never decodes this one.

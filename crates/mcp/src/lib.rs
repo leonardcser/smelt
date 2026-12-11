@@ -993,7 +993,7 @@ fn image_attachments(content: &[rmcp::model::ContentBlock]) -> Vec<protocol::Too
         .iter()
         .filter_map(|item| match item {
             rmcp::model::ContentBlock::Image(image) => {
-                smelt_llm::image::image_attachment_from_base64(&image.data, &image.mime_type)
+                protocol::image::image_attachment_from_base64(&image.data, &image.mime_type)
             }
             _ => None,
         })

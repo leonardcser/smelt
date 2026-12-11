@@ -3396,10 +3396,12 @@ version = "0.3.0"
 name = "smelt-protocol"
 version = "0.0.0-dev"
 dependencies = [
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "sha2",
  "smelt-text",
+ "tempfile",
 ]
 
 [[package]]
@@ -3540,7 +3542,6 @@ dependencies = [
  "similar 3.2.1",
  "smelt-ansi",
  "smelt-buffer",
- "smelt-llm",
  "smelt-perf",
  "smelt-protocol",
  "smelt-store",

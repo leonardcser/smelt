@@ -18,28 +18,28 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "is_image_file",
         "Return `true` if `p` looks like an image file (matched by extension/sniffing).",
         &["p"],
-        |_, p: String| Ok(smelt_llm::image::is_image_file(&p)),
+        |_, p: String| Ok(protocol::image::is_image_file(&p)),
     )?;
 
     m.fn_(
         "mime_from_path",
         "Return the image MIME type inferred from `p`'s extension.",
         &["p"],
-        |_, p: String| Ok(smelt_llm::image::mime_from_path(&p).to_string()),
+        |_, p: String| Ok(protocol::image::mime_from_path(&p).to_string()),
     )?;
 
     m.fn_(
         "is_supported_image_tool_result_mime",
         "Return `true` if image MIME type `mime` can be sent as a tool result image.",
         &["mime"],
-        |_, mime: String| Ok(smelt_llm::image::is_supported_image_tool_result_mime(&mime)),
+        |_, mime: String| Ok(protocol::image::is_supported_image_tool_result_mime(&mime)),
     )?;
 
     m.fn_(
         "label_from_path",
         "Return a display label for an image path.",
         &["p"],
-        |_, p: String| Ok(smelt_llm::image::image_label_from_path(&p)),
+        |_, p: String| Ok(protocol::image::image_label_from_path(&p)),
     )?;
 
     {
@@ -50,8 +50,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             move |_, (task_id, path, mime): (u64, String, Option<String>)| -> LuaResult<()> {
                 s.resume_sink().spawn_blocking_resolve(task_id, move || {
                     let result = match mime {
-                        Some(mime) => smelt_llm::image::read_file_as_data_url(&path, &mime),
-                        None => smelt_llm::image::read_image_as_data_url(&path),
+                        Some(mime) => protocol::image::read_file_as_data_url(&path, &mime),
+                        None => protocol::image::read_image_as_data_url(&path),
                     };
                     match result {
                         Ok(url) => serde_json::json!({ "url": url }),

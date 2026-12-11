@@ -2,9 +2,9 @@ use crate::fs::{FileKind, TEXT_WINDOW_LINE_LIMIT};
 use crate::tool::{blocking, int_arg, str_arg};
 use crate::{Args, Context, Tool};
 use futures_util::future::BoxFuture;
+use protocol::image;
 use protocol::{Access, ToolAttachment, ToolAttachmentModality, ToolOutcome};
 use serde_json::{json, Value};
-use smelt_llm::image;
 
 const UNCHANGED: &str =
     "file unchanged since last read; use the earlier read_file tool_result instead of re-reading";

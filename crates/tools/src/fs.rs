@@ -58,7 +58,7 @@ pub fn file_kind(path: &Path) -> Result<FileKind, String> {
 fn classify_sample(sample: &[u8], has_more: bool) -> FileKind {
     if sample.starts_with(b"%PDF-") {
         FileKind::Pdf
-    } else if smelt_llm::image::sniff_image_mime(sample).is_some() {
+    } else if protocol::image::sniff_image_mime(sample).is_some() {
         FileKind::Image
     } else {
         match std::str::from_utf8(sample) {

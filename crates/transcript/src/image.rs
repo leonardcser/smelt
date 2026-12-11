@@ -75,7 +75,7 @@ pub fn decode_base64_image(data: &str) -> Option<image::RgbaImage> {
 
 /// Decode a `data:<mime>;base64,<payload>` image URL.
 pub fn decode_data_url(url: &str) -> Option<image::RgbaImage> {
-    decode_base64_image(smelt_llm::image::split_data_url(url)?.1)
+    decode_base64_image(protocol::image::split_data_url(url)?.1)
 }
 
 #[cfg(test)]

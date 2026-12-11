@@ -16,7 +16,7 @@ pub fn is_image_file(path: &str) -> bool {
 }
 
 pub fn is_supported_image_tool_result_mime(mime: &str) -> bool {
-    protocol::supports_image_tool_attachment_mime(mime)
+    crate::supports_image_tool_attachment_mime(mime)
 }
 
 pub fn is_supported_image_tool_result_file(path: &str) -> bool {
@@ -114,13 +114,13 @@ pub fn read_file_as_data_url(path: &str, mime: &str) -> Result<String, String> {
 pub fn image_attachment_from_base64(
     data: &str,
     declared_mime: &str,
-) -> Option<protocol::ToolAttachment> {
+) -> Option<crate::ToolAttachment> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
     let mime = sniff_image_mime(&bytes).unwrap_or(declared_mime);
-    Some(protocol::ToolAttachment::from_base64(
-        protocol::ToolAttachmentModality::Image,
+    Some(crate::ToolAttachment::from_base64(
+        crate::ToolAttachmentModality::Image,
         mime,
         data,
         None,

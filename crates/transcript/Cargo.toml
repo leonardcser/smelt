@@ -35,7 +35,6 @@ regex = "1.13.1"
 memchr = "2.8.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 base64.workspace = true
-smelt-llm.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
