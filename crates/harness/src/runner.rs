@@ -15,7 +15,7 @@ use smelt_core::host::{ContextWork, EngineState, LuaSession, SessionStatus};
 use smelt_core::lua::ask::{AskContext, AskRequest};
 use smelt_core::messages::MessageKind;
 use smelt_core::runtime::Core;
-use smelt_session::document::{TurnStateMutation, UsageMutation};
+use smelt_session::document::TurnStateMutation;
 use smelt_session::writer::ClosePolicy;
 use smelt_session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
 
@@ -841,6 +841,23 @@ impl<C: Client> Runner<C> {
         Ok(claude_code)
     }
 
+    /// Applies a history change of the running turn, and saves it.
+    fn apply_history(&mut self, delta: &protocol::CanonicalHistoryDelta) -> Result<(), TurnEnd> {
+        let identity = self.core.config.context_token_identity();
+        if let Err(error) = self.session.document_mut().replace_history_from(
+            delta.first_index.get(),
+            delta.items.clone(),
+            identity,
+        ) {
+            self.client
+                .turn_error(&format!("history update failed: {error}"));
+            self.core.engine.send(UiCommand::Cancel);
+            return Err(TurnEnd::Failed);
+        }
+        self.save();
+        Ok(())
+    }
+
     async fn drive_turn(
         &mut self,
         session_id: &str,
@@ -933,49 +950,51 @@ impl<C: Client> Runner<C> {
             match &ev {
                 EngineEvent::TokenUsage {
                     usage,
+                    model,
                     cost_usd,
                     background,
                     ..
                 } => {
-                    if !background {
-                        let history_len = self.session.document().history_len();
-                        let identity = self.core.config.context_token_identity();
-                        run.context_tokens_updated |= self
-                            .session
-                            .document_mut()
-                            .apply_usage(UsageMutation::RecordTokens {
-                                usage: usage.clone(),
-                                history_len,
-                                identity,
-                            })
-                            .context_tokens_updated;
-                    }
-                    self.session
-                        .document_mut()
-                        .apply_usage(UsageMutation::Accumulate {
-                            usage: usage.clone(),
-                            cost_usd: cost_usd.unwrap_or(0.0),
-                        });
+                    run.context_tokens_updated |= crate::session_host::turn::record_usage(
+                        self,
+                        model.clone(),
+                        usage,
+                        *cost_usd,
+                        *background,
+                    );
                 }
-                EngineEvent::HistoryAppended { delta, .. }
-                | EngineEvent::HistoryUpdated { update: delta, .. } => {
-                    let identity = self.core.config.context_token_identity();
-                    if let Err(error) = self.session.document_mut().replace_history_from(
-                        delta.first_index.get(),
-                        delta.items.clone(),
-                        identity,
-                    ) {
-                        self.client
-                            .turn_error(&format!("history update failed: {error}"));
-                        self.core.engine.send(UiCommand::Cancel);
-                        return TurnEnd::Failed;
+                EngineEvent::ContextTokens { tokens } => {
+                    run.context_tokens_updated |= crate::session_host::turn::record_context(
+                        self,
+                        protocol::TokenUsage {
+                            context_tokens: Some(*tokens),
+                            ..Default::default()
+                        },
+                    );
+                }
+                EngineEvent::HistoryAppended { turn_id, delta }
+                | EngineEvent::HistoryUpdated {
+                    turn_id,
+                    update: delta,
+                } if self.active_turn == Some(*turn_id) => {
+                    if let Err(end) = self.apply_history(delta) {
+                        return end;
                     }
-                    self.save();
                 }
                 EngineEvent::TurnPreparationError { .. } | EngineEvent::TurnError { .. } => {
                     return TurnEnd::Failed;
                 }
-                EngineEvent::TurnComplete { meta, .. } => {
+                EngineEvent::TurnComplete {
+                    turn_id,
+                    history,
+                    meta,
+                } if self.active_turn == Some(*turn_id) => {
+                    // An interrupted turn reports the history it had not yet.
+                    if let Some(history) = history {
+                        if let Err(end) = self.apply_history(history) {
+                            return end;
+                        }
+                    }
                     run.meta = meta.clone();
                     return if cancelled || meta.as_ref().is_some_and(|meta| meta.interrupted) {
                         TurnEnd::Interrupted

@@ -785,6 +785,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn interrupted_turn_keeps_the_history_it_reports_on_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, mut cmd_rx, event_tx) = saving_headless_app(root.path());
+        let reported = vec![protocol::HistoryItem::user(Content::text("hello"))];
+        let engine = async {
+            let Some(UiCommand::StartTurn(payload)) = cmd_rx.recv().await else {
+                panic!("expected StartTurn");
+            };
+            let first_index = payload.history.items().expect("history items").items.len();
+            event_tx
+                .send(EngineEvent::TurnComplete {
+                    turn_id: payload.turn_id,
+                    history: Some(protocol::CanonicalHistoryDelta::new(
+                        first_index,
+                        reported.clone(),
+                    )),
+                    meta: Some(protocol::TurnMeta {
+                        elapsed_ms: 0,
+                        avg_tps: None,
+                        display_tps: None,
+                        interrupted: true,
+                    }),
+                })
+                .unwrap();
+            first_index
+        };
+
+        let (end, first_index) = tokio::join!(app.run_turn(Content::text("hello")), engine);
+
+        assert_eq!(end, TurnEnd::Interrupted);
+        assert_eq!(app.history().unwrap()[first_index..], reported[..]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn headless_run_saves_a_session_a_later_run_resumes() {
         let root = tempfile::tempdir().unwrap();
 

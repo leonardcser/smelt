@@ -11,6 +11,7 @@ pub mod permissions;
 pub mod prompt;
 pub mod requests;
 pub mod tools;
+pub mod turn;
 
 use protocol::ToolOutcome;
 use requests::{RequestDecision, RequestHooks, TurnRun};

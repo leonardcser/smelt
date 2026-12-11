@@ -99,19 +99,18 @@ impl TuiApp {
     }
 
     pub(crate) fn record_visible_token_usage(&mut self, usage: protocol::TokenUsage) {
-        if !self.session_is_read_only() {
-            let identity = self.active_context_token_identity();
-            if self
-                .conversation
-                .record_context_tokens(usage.clone(), identity)
-            {
-                self.conversation.mark_context_tokens_updated();
-                if self.active_provider_supports_mid_turn_reasoning_changes() {
-                    self.sync_reasoning_effort_applied();
-                }
-            }
+        if smelt_harness::session_host::turn::record_context(self, usage.clone()) {
+            self.context_tokens_updated();
         }
         self.publish_visible_token_usage(usage);
+    }
+
+    /// The session's context reading changed during the turn.
+    fn context_tokens_updated(&mut self) {
+        self.conversation.mark_context_tokens_updated();
+        if self.active_provider_supports_mid_turn_reasoning_changes() {
+            self.sync_reasoning_effort_applied();
+        }
     }
 
     fn resolve_tool_summary_for_engine_event(
@@ -714,34 +713,19 @@ impl TuiApp {
                 cost_usd,
                 background,
             } => {
+                let context_updated = smelt_harness::session_host::turn::record_usage(
+                    self, model, &usage, cost_usd, background,
+                );
                 if !background {
-                    self.record_visible_token_usage(usage.clone());
+                    if context_updated {
+                        self.context_tokens_updated();
+                    }
+                    self.publish_visible_token_usage(usage);
                     if let Some(tps) = tokens_per_sec {
                         self.working.record_tokens_per_sec(tps);
                     }
-                    {
-                        self.working.begin(TurnPhase::Working);
-                    };
+                    self.working.begin(TurnPhase::Working);
                 }
-                let cost = cost_usd.unwrap_or(0.0);
-                if !self.session_is_read_only() {
-                    self.conversation.accumulate_usage(usage.clone(), cost);
-                }
-                let _ = self
-                    .core
-                    .sessions
-                    .store()
-                    .record_usage(&smelt_store::UsageEntry {
-                        timestamp_ms: protocol::clock::unix_time_ms(self.core.clock.as_ref()),
-                        calls: 1,
-                        prompt_tokens: usage.prompt_tokens.unwrap_or(0).into(),
-                        completion_tokens: usage.completion_tokens.unwrap_or(0).into(),
-                        model,
-                        cost_usd,
-                        cache_read_tokens: usage.cache_read_tokens.map(u64::from),
-                        cache_write_tokens: usage.cache_write_tokens.map(u64::from),
-                        reasoning_tokens: usage.reasoning_tokens.map(u64::from),
-                    });
                 SessionControl::Continue
             }
             EngineEvent::ContextTokens { tokens } => {

@@ -1062,24 +1062,6 @@ impl ConversationRuntime {
         self.apply_metadata_mutation(MetadataMutation::SetCwd { cwd });
     }
 
-    pub(crate) fn record_context_tokens(
-        &mut self,
-        usage: protocol::TokenUsage,
-        identity: ContextTokenIdentity,
-    ) -> bool {
-        let history_len = self.history_len();
-        self.apply_usage_mutation(UsageMutation::RecordTokens {
-            usage,
-            history_len,
-            identity,
-        })
-        .context_tokens_updated
-    }
-
-    pub(crate) fn accumulate_usage(&mut self, usage: protocol::TokenUsage, cost_usd: f64) {
-        self.apply_usage_mutation(UsageMutation::Accumulate { usage, cost_usd });
-    }
-
     pub(crate) fn finish_turn_state(
         &mut self,
         history_len: usize,

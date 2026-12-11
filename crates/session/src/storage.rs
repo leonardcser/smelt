@@ -89,6 +89,30 @@ impl SessionStorage {
         &self.inner.store
     }
 
+    /// Adds one model call to the usage totals `smelt status` reports.
+    pub fn record_usage(
+        &self,
+        model: String,
+        usage: &protocol::TokenUsage,
+        cost_usd: Option<f64>,
+        at_ms: u64,
+    ) -> SessionStoreResult<()> {
+        self.inner
+            .store
+            .record_usage(&smelt_store::UsageEntry {
+                timestamp_ms: at_ms,
+                calls: 1,
+                prompt_tokens: usage.prompt_tokens.unwrap_or(0).into(),
+                completion_tokens: usage.completion_tokens.unwrap_or(0).into(),
+                model,
+                cost_usd,
+                cache_read_tokens: usage.cache_read_tokens.map(u64::from),
+                cache_write_tokens: usage.cache_write_tokens.map(u64::from),
+                reasoning_tokens: usage.reasoning_tokens.map(u64::from),
+            })
+            .context("record usage")
+    }
+
     pub fn create_private_dir_all(&self, path: &Path) -> std::io::Result<()> {
         create_private_dir_all_in(self.state_root(), path)
     }
