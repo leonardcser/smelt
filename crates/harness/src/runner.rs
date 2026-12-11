@@ -141,8 +141,8 @@ impl<C: Client> SessionFrontend for Runner<C> {
         &mut self.request_hooks
     }
 
-    fn task_failed(&mut self, message: String) {
-        self.client.warn(&message);
+    fn error(&mut self, message: String) {
+        self.client.notice(MessageKind::Error, &message);
     }
 
     fn warn(&mut self, message: String) {
@@ -555,14 +555,7 @@ impl<C: Client> Runner<C> {
     }
 
     pub(crate) fn handle_control_event(&mut self, ev: &EngineEvent) -> bool {
-        if let EngineEvent::AgentOutput { event, .. } = ev {
-            if let EngineEvent::ToolFinished { invocation_id, .. }
-            | EngineEvent::ToolRejected { invocation_id, .. } = event.as_ref()
-            {
-                self.lua.release_tool_preparation(*invocation_id);
-            }
-        }
-        if self.core.observe_agent_event(ev) {
+        if crate::session_host::events::apply(self, ev) {
             return true;
         }
         match ev {
@@ -577,11 +570,6 @@ impl<C: Client> Runner<C> {
             EngineEvent::NativeModeChanged { mode, .. } => {
                 self.apply_mode(mode.clone());
                 true
-            }
-            EngineEvent::ToolFinished { invocation_id, .. }
-            | EngineEvent::ToolRejected { invocation_id, .. } => {
-                self.lua.release_tool_preparation(*invocation_id);
-                false
             }
             EngineEvent::RequestPermission {
                 request_id,
@@ -606,63 +594,13 @@ impl<C: Client> Runner<C> {
                 );
                 true
             }
-            EngineEvent::ToolEvaluationRequest {
-                request_id,
-                invocation_id,
-                tool_name,
-                args,
-                mode,
-                ..
-            } => {
-                crate::session_host::tools::evaluate(
-                    self,
-                    *request_id,
-                    *invocation_id,
-                    tool_name.clone(),
-                    args.clone(),
-                    mode.clone(),
-                );
-                true
-            }
             EngineEvent::ToolExecutionCancelled {
                 turn_id,
                 invocation_id,
             } => {
                 if self.active_turn == Some(*turn_id) {
-                    self.lua.cancel_tool_tasks(*invocation_id);
+                    crate::session_host::events::cancel_call(self, *invocation_id);
                 }
-                true
-            }
-            EngineEvent::ToolDispatch {
-                request_id,
-                invocation_id,
-                call_id,
-                tool_name,
-                args,
-            } => {
-                crate::session_host::tools::dispatch(
-                    self,
-                    *request_id,
-                    *invocation_id,
-                    call_id.clone(),
-                    tool_name.clone(),
-                    args.clone(),
-                );
-                true
-            }
-            EngineEvent::CoreToolResult {
-                request_id,
-                content,
-                is_error,
-                metadata,
-            } => {
-                crate::session_host::tools::resolve_core_tool(
-                    self,
-                    *request_id,
-                    content.clone(),
-                    *is_error,
-                    metadata.clone(),
-                );
                 true
             }
             _ => false,

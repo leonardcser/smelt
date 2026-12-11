@@ -6,6 +6,7 @@
 //! supplies only what differs: how it lends itself to Lua, which tools it can
 //! show, and where results go when it intercepts them.
 
+pub mod events;
 pub mod model;
 pub mod permissions;
 pub mod prompt;
@@ -84,8 +85,9 @@ pub trait SessionFrontend {
         tools::send_result(self.core(), invocation, call_id, outcome);
     }
 
-    /// A Lua task failed outside any tool result.
-    fn task_failed(&mut self, message: String);
+    /// Something failed that the user should know about, such as a Lua task
+    /// outside any tool result or an action the engine could not apply.
+    fn error(&mut self, message: String);
 
     /// Something the user should know went wrong, without stopping the turn.
     fn warn(&mut self, message: String);

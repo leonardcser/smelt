@@ -208,7 +208,6 @@ impl TuiApp {
         elapsed_ms: Option<u64>,
         status: ToolStatus,
     ) {
-        self.lua.release_tool_preparation(invocation_id);
         let mut finished_tool_name: Option<String> = None;
         let mut finished_is_error = false;
         if let Some(idx) = pending
@@ -419,19 +418,9 @@ impl TuiApp {
                 self.set_native_working(&session_id, working);
                 return true;
             }
-            EngineEvent::NativeProcesses { processes } => {
-                self.core.set_native_processes(processes);
-                return true;
-            }
             EngineEvent::AgentModelsChanged { .. } => {
                 if let Err(error) = self.reconcile_runtime_snapshot() {
                     self.notify_workspace_error_sticky(error);
-                }
-                return true;
-            }
-            EngineEvent::ActionFailed { action, error } => {
-                if let Some(message) = self.core.action_failed(action, &error) {
-                    self.notify_error(message);
                 }
                 return true;
             }
@@ -455,14 +444,7 @@ impl TuiApp {
             }
             event => event,
         };
-        if let EngineEvent::AgentOutput { event, .. } = &ev {
-            if let EngineEvent::ToolFinished { invocation_id, .. }
-            | EngineEvent::ToolRejected { invocation_id, .. } = event.as_ref()
-            {
-                self.lua.release_tool_preparation(*invocation_id);
-            }
-        }
-        if self.core.observe_agent_event(&ev) {
+        if smelt_harness::session_host::events::apply(self, &ev) {
             return true;
         }
         if !self.conversation.is_active() {
@@ -601,13 +583,13 @@ impl TuiApp {
         event: EngineEvent,
         arrived_at: std::time::Instant,
     ) {
+        if smelt_harness::session_host::events::apply(self, &event) {
+            return;
+        }
         if self.conversation.is_active()
             && matches!(
                 event,
-                EngineEvent::RequestPermission { .. }
-                    | EngineEvent::ToolEvaluationRequest { .. }
-                    | EngineEvent::ToolDispatch { .. }
-                    | EngineEvent::ToolExecutionCancelled { .. }
+                EngineEvent::RequestPermission { .. } | EngineEvent::ToolExecutionCancelled { .. }
             )
         {
             self.dispatch_engine_event_now_at(event, arrived_at);
@@ -1176,67 +1158,14 @@ impl TuiApp {
                 invocation_id,
             } => {
                 if cancelled_turn == turn_id {
-                    self.lua.cancel_tool_tasks(invocation_id);
+                    smelt_harness::session_host::events::cancel_call(self, invocation_id);
                     self.overlays.cancel_deferred_confirm(invocation_id);
-                    for handle_id in self.core.confirms.cancel_invocation(invocation_id) {
-                        self.core.signals.emit_dyn(
-                            "confirm_resolved",
-                            std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
-                                handle_id,
-                                decision: "cancelled".into(),
-                            }),
-                        );
-                    }
                 }
                 SessionControl::Continue
             }
-            EngineEvent::ToolDispatch {
-                request_id,
-                invocation_id,
-                call_id,
-                tool_name,
-                args,
-            } => {
-                // Plugins open their own confirm dialogs via `smelt.dialog.new` inside `execute`.
-                smelt_harness::session_host::tools::dispatch(
-                    self,
-                    request_id,
-                    invocation_id,
-                    call_id,
-                    tool_name,
-                    args,
-                );
-                SessionControl::Continue
-            }
-            EngineEvent::ToolEvaluationRequest {
-                request_id,
-                invocation_id,
-                call_id: _,
-                tool_name,
-                args,
-                mode,
-            } => {
-                smelt_harness::session_host::tools::evaluate(
-                    self,
-                    request_id,
-                    invocation_id,
-                    tool_name,
-                    args,
-                    mode,
-                );
-                SessionControl::Continue
-            }
-            EngineEvent::CoreToolResult {
-                request_id,
-                content,
-                is_error,
-                metadata,
-            } => {
-                smelt_harness::session_host::tools::resolve_core_tool(
-                    self, request_id, content, is_error, metadata,
-                );
-                SessionControl::Continue
-            }
+            EngineEvent::ToolDispatch { .. }
+            | EngineEvent::ToolEvaluationRequest { .. }
+            | EngineEvent::CoreToolResult { .. } => SessionControl::Continue,
         };
         if let Some(first) = draft_boundary {
             self.conversation.track_response_draft_from(first);

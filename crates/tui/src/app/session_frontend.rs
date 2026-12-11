@@ -71,7 +71,7 @@ impl SessionFrontend for TuiApp {
         self.finish_lua_tool(invocation, call_id, outcome, cwd_change);
     }
 
-    fn task_failed(&mut self, message: String) {
+    fn error(&mut self, message: String) {
         self.notify_error(message);
     }
 

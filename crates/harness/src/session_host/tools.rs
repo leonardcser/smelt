@@ -140,7 +140,7 @@ pub fn apply_task_outputs(frontend: &mut impl SessionFrontend, outputs: Vec<Task
                 let metadata = frontend.lend(|| lua.finish_tool_evaluation(&request, result));
                 decide(frontend, *request, metadata);
             }
-            TaskDriveOutput::NotifyError(message) => frontend.task_failed(message),
+            TaskDriveOutput::NotifyError(message) => frontend.error(message),
         }
     }
 }
