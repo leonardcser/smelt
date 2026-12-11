@@ -1,3 +1,5 @@
+//! Session ids and the prefixes that name them.
+
 use std::fmt;
 
 pub const SESSION_ID_LEN: usize = 64;

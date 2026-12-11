@@ -794,7 +794,7 @@ smelt.provider.register("probe", {
 "#,
     )
     .unwrap();
-    let mut session = smelt_core::session::Session::new(1, root.path().to_owned());
+    let mut session = smelt_session::Session::new(1, root.path().to_owned());
     let mut transcript = smelt_transcript::content::transcript::Transcript::new();
     for turn in 0..1_024 {
         let text = format!("rewind fixture {turn}");
@@ -2225,7 +2225,7 @@ end)
 
     let session_id = "a100000000000000000000000000000000000000000000000000000000000001";
     let transcript_marker = "canonical resume startup marker";
-    let mut session = smelt_core::session::Session::new(1, restored_cwd.clone());
+    let mut session = smelt_session::Session::new(1, restored_cwd.clone());
     session.id = session_id.to_string();
     session
         .history
@@ -2323,7 +2323,7 @@ smelt.provider.register("local", {
     .unwrap();
     let state = root.path().join("state");
     let cwd = root.path().canonicalize().unwrap();
-    let mut session = smelt_core::session::Session::new(1, cwd.clone());
+    let mut session = smelt_session::Session::new(1, cwd.clone());
     session
         .history
         .push(protocol::HistoryItem::user(protocol::Content::text(
@@ -5576,16 +5576,16 @@ fn headless_config_errors_prevent_shell_dispatch() {
 /// Saves `session` with the given transcript rows as a fresh stored session.
 fn commit_session_fixture(
     state_root: &std::path::Path,
-    session: &smelt_core::session::Session,
+    session: &smelt_session::Session,
     records: Vec<smelt_store::StoredTranscriptBlock>,
 ) {
-    let mut commit = smelt_core::session::full_commit(session).expect("build session fixture");
+    let mut commit = smelt_session::full_commit(session).expect("build session fixture");
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
         0, records,
     ));
     smelt_store::Store::new(state_root)
         .writer(&session.id)
         .expect("own session fixture")
-        .commit(&smelt_core::session::store_identity(session), &commit)
+        .commit(&smelt_session::store_identity(session), &commit)
         .expect("commit session fixture");
 }

@@ -17,10 +17,10 @@ fn set_prompt(app: &mut TestApp, text: &str) {
 
 fn commit_session_fixture(
     app: &TestApp,
-    session: &smelt_core::session::Session,
+    session: &smelt_session::Session,
     records: Vec<smelt_store::StoredTranscriptBlock>,
 ) -> smelt_store::StoreHead {
-    let mut commit = smelt_core::session::full_commit(session).unwrap();
+    let mut commit = smelt_session::full_commit(session).unwrap();
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
         0, records,
     ));
@@ -30,7 +30,7 @@ fn commit_session_fixture(
         .store()
         .writer(&session.id)
         .unwrap()
-        .commit(&smelt_core::session::store_identity(session), &commit)
+        .commit(&smelt_session::store_identity(session), &commit)
         .unwrap()
 }
 
@@ -102,7 +102,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
     let started = std::time::Instant::now();
     app.press(KeyCode::Enter);
     // Waiting for the paused writer would run to the persistence deadline.
-    assert!(started.elapsed() < smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE);
+    assert!(started.elapsed() < smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE);
     assert!(app.agent_running());
     assert_eq!(app.state().prompt_text, "");
     assert_eq!(
@@ -118,7 +118,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
     release.send(()).unwrap();
     assert_eq!(
         app.flush_persist(),
-        smelt_core::session::writer::PersistenceFlushOutcome::Durable
+        smelt_session::writer::PersistenceFlushOutcome::Durable
     );
     assert_eq!(app.state().prompt_text, "draft while saving");
     let id = app.session_snapshot().id.clone();
@@ -179,8 +179,10 @@ fn enter_prepares_history_without_waiting_for_the_writer() {
         }
         eprintln!("dispatch retained={retained} Enter_us={enters:?}");
         // Waiting for the paused writer would run to the persistence deadline.
-        assert!(enters.iter().all(|elapsed| *elapsed
-            < smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE.as_micros()));
+        assert!(enters
+            .iter()
+            .all(|elapsed| *elapsed
+                < smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE.as_micros()));
     }
 }
 
@@ -202,7 +204,7 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
                 .live_suffix_len(),
             0
         );
-        let identity = smelt_core::session::store_identity(&app.session_snapshot());
+        let identity = smelt_session::store_identity(&app.session_snapshot());
         let (input_started, release) = app.tui.conversation.submissions.pause_input();
         app.drain_engine_sends();
         app.type_text("read stored context");
@@ -226,7 +228,7 @@ fn stored_history_preparation_is_responsive_and_rejects_invalid_results() {
             "changed" => app.session_append_history(HistoryItem::note(
                 protocol::HistoryNote::named_context("later", "retain later context"),
             )),
-            "compacted" => app.session_set_checkpoint(Some(smelt_core::ContextCheckpoint {
+            "compacted" => app.session_set_checkpoint(Some(smelt_session::ContextCheckpoint {
                 summary: "compacted baseline".into(),
                 first_live_index: 1,
                 ..Default::default()
@@ -697,12 +699,14 @@ fn completion_dispatches_queued_work_while_the_writer_is_busy() {
     }
 }
 
-fn loaded_session(app: &TestApp, id: &str) -> smelt_core::session::Session {
+fn loaded_session(app: &TestApp, id: &str) -> smelt_session::Session {
     crate::app::history::load_saved_session(&app.core_probe().sessions, id).expect("session saved")
 }
 
 fn session_reader(id: &str) -> smelt_store::SessionReader {
-    smelt_core::session::storage().reader(id).unwrap()
+    smelt_session::SessionStorage::in_state_dir()
+        .reader(id)
+        .unwrap()
 }
 
 /// How many saves of the current session reached the store.
@@ -1325,7 +1329,7 @@ fn rewind_truncates_the_stored_suffix_across_restart() {
             content: "discarded reply".into(),
         }),
     );
-    let sessions = smelt_core::session::storage();
+    let sessions = smelt_session::SessionStorage::in_state_dir();
     let store = sessions.store();
     assert!(session_reader(&session_id).head().unwrap().history_len > retained.head.history_len);
 
@@ -1476,7 +1480,7 @@ fn turn_submitted_after_a_failed_save_saves_everything_once() {
 
     assert!(matches!(
         outcome,
-        smelt_core::session::writer::PersistenceFlushOutcome::Durable
+        smelt_session::writer::PersistenceFlushOutcome::Durable
     ));
     assert!(app.agent_running());
     assert!(!app.session_is_read_only());
@@ -1547,7 +1551,7 @@ fn failed_submit_save_is_written_once_after_explicit_retry() {
     app.press(KeyCode::Enter);
     assert!(matches!(
         app.flush_persist(),
-        smelt_core::session::writer::PersistenceFlushOutcome::Durable
+        smelt_session::writer::PersistenceFlushOutcome::Durable
     ));
     assert!(app.agent_running());
     assert!(!app.session_is_read_only());
@@ -1588,7 +1592,9 @@ fn shutdown_keeps_permanent_storage_failure_visible_and_dirty() {
     let guard = test_home_guard();
     let mut app = TestApp::builder().build_with_test_home_guard(&guard);
     let session_id = app.session_snapshot().id.clone();
-    let store = smelt_core::session::storage().store().clone();
+    let store = smelt_session::SessionStorage::in_state_dir()
+        .store()
+        .clone();
     let locks_dir = store.locks_dir();
     std::fs::create_dir_all(store.root()).unwrap();
     std::fs::write(&locks_dir, "permanently blocks directory creation").unwrap();
@@ -1598,7 +1604,9 @@ fn shutdown_keeps_permanent_storage_failure_visible_and_dirty() {
 
     assert!(app.session_document_has_unflushed_work());
     assert!(app.overlays_probe().notification().is_some());
-    assert!(smelt_core::session::storage().reader(&session_id).is_err());
+    assert!(smelt_session::SessionStorage::in_state_dir()
+        .reader(&session_id)
+        .is_err());
 }
 
 #[test]
@@ -1607,7 +1615,9 @@ fn new_empty_session_is_not_saved() {
     let app = TestApp::builder().build_with_test_home_guard(&guard);
     let session_id = app.session_snapshot().id.clone();
     drop(app);
-    assert!(smelt_core::session::storage().reader(&session_id).is_err());
+    assert!(smelt_session::SessionStorage::in_state_dir()
+        .reader(&session_id)
+        .is_err());
 }
 
 #[test]
@@ -1782,7 +1792,9 @@ fn deleting_source_branch_leaves_active_fork_intact() {
         .expect("delete source branch through the user-facing session API");
 
     assert!(
-        smelt_core::session::storage().reader(&source_id).is_err(),
+        smelt_session::SessionStorage::in_state_dir()
+            .reader(&source_id)
+            .is_err(),
         "deleted source branch is no longer visible"
     );
     assert_eq!(resumed.session_snapshot().id, fork_id);
@@ -1810,8 +1822,8 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
     let persistence_deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         match app.flush_persist() {
-            smelt_core::session::writer::PersistenceFlushOutcome::Durable => break,
-            smelt_core::session::writer::PersistenceFlushOutcome::Deadline
+            smelt_session::writer::PersistenceFlushOutcome::Durable => break,
+            smelt_session::writer::PersistenceFlushOutcome::Deadline
                 if std::time::Instant::now() < persistence_deadline => {}
             outcome => panic!("large fork fixture persistence failed: {outcome:?}"),
         }
@@ -3042,7 +3054,7 @@ fn ownership_recovery_keeps_lease_until_writer_startup() {
     drop(owner);
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Ready);
 
-    let sessions = smelt_core::session::storage();
+    let sessions = smelt_session::SessionStorage::in_state_dir();
     let store = sessions.store();
     assert!(reader.session_is_read_only());
     assert!(matches!(
@@ -3078,7 +3090,7 @@ fn successful_manual_load_discards_ready_ownership_recovery() {
     assert_eq!(reader.session_snapshot().id, target_id);
     assert!(!reader.session_is_read_only());
     wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Stopped);
-    let _released = smelt_core::session::storage()
+    let _released = smelt_session::SessionStorage::in_state_dir()
         .store()
         .writer(&source_id)
         .expect("leaving a session must release its recovered writer");
@@ -3158,7 +3170,7 @@ fn ownership_recovery_loads_interrupted_turn_before_writer_startup() {
 fn resuming_session_with_writer_io_failure_still_reports_an_error() {
     let guard = test_home_guard();
     let session_id = saved_one_row_session(&guard);
-    let lock_path = smelt_core::session::storage()
+    let lock_path = smelt_session::SessionStorage::in_state_dir()
         .store()
         .locks_dir()
         .join(format!("{session_id}.lock"));
@@ -3427,7 +3439,7 @@ fn saved_new_session_keeps_only_unsaved_history_in_memory() {
     for idx in 0..4 {
         app.session_append_history(HistoryItem::user(Content::text(format!("row {idx}"))));
     }
-    app.session_set_checkpoint(Some(smelt_core::ContextCheckpoint {
+    app.session_set_checkpoint(Some(smelt_session::ContextCheckpoint {
         kind: "compaction".into(),
         summary: "summary".into(),
         first_live_index: 3,
@@ -3808,7 +3820,7 @@ fn live_rewind_below_checkpoint_then_next_append_saves_without_bad_checkpoint() 
                 }),
             );
         }
-        app.session_set_checkpoint(Some(smelt_core::ContextCheckpoint {
+        app.session_set_checkpoint(Some(smelt_session::ContextCheckpoint {
             kind: "compaction".into(),
             summary: "retained summary".into(),
             first_live_index: 3,

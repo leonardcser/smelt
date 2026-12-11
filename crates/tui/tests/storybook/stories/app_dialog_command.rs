@@ -741,7 +741,7 @@ app_story!(resume_dialog, |ctx| {
         ),
     ];
     for (id, title, ts, bytes, parent_id) in entries {
-        let meta = smelt_core::session::SessionMeta {
+        let meta = smelt_session::SessionMeta {
             id: id.to_string(),
             title: Some(title.to_string()),
             slug: None,

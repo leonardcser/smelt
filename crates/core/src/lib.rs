@@ -14,7 +14,6 @@ pub mod allocator;
 pub mod commands;
 pub mod config;
 pub mod confirms;
-pub mod context_estimate;
 pub mod context_notes;
 pub mod credentials;
 pub mod custom_commands;
@@ -44,12 +43,8 @@ pub mod public_status;
 pub mod runner;
 pub mod runtime;
 pub mod runtime_state;
-pub mod session;
 pub mod session_control;
 pub mod session_host;
-pub mod session_id;
-pub mod session_runtime;
-pub mod session_store;
 pub mod signals;
 pub mod state;
 pub mod timers;
@@ -93,7 +88,6 @@ pub use runtime_state::{
     ModelSelectionSource, ModelSelectionState, ModelUnavailableReason, ResolveError, RuntimeInputs,
     RuntimeSelections, RuntimeState, StartupOverrides,
 };
-pub use session::{ContextCheckpoint, Session};
 pub use signals::Signals;
 pub use timers::Timers;
 

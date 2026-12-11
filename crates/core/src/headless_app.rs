@@ -299,9 +299,9 @@ impl Runner<HeadlessClient> {
 mod tests {
     use super::*;
     use crate::runtime::Core;
-    use crate::session::SessionPersistence;
     use crate::{config, FrontendKind, RuntimeState, StartupOverrides};
     use protocol::UiCommand;
+    use smelt_session::SessionPersistence;
 
     fn runtime_state(tool_calling: bool) -> RuntimeState {
         let config = config::Config {
@@ -700,7 +700,7 @@ mod tests {
             Arc::new(protocol::clock::RealClock),
             env,
         );
-        core.sessions = crate::session::SessionStorage::new(root.to_path_buf());
+        core.sessions = smelt_session::SessionStorage::new(root.to_path_buf());
         let app = HeadlessApp::new(
             core,
             HeadlessClient::new(
@@ -768,7 +768,7 @@ mod tests {
         );
         assert_eq!(exit, HeadlessExit::Success);
         let id = first.session_id().to_owned();
-        let saved = crate::session::SessionStorage::new(root.path().to_path_buf())
+        let saved = smelt_session::SessionStorage::new(root.path().to_path_buf())
             .load_full(&id)
             .unwrap();
         assert_eq!(saved.history.len(), 3, "cwd note, prompt and reply");
@@ -785,7 +785,7 @@ mod tests {
             3,
             "the first run; the cwd is unchanged"
         );
-        let saved = crate::session::SessionStorage::new(root.path().to_path_buf())
+        let saved = smelt_session::SessionStorage::new(root.path().to_path_buf())
             .load_full(&id)
             .unwrap();
         assert_eq!(saved.history.len(), 5);

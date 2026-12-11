@@ -15,7 +15,7 @@ use smelt_kernel::PreparedRequestMessages;
 use tokio::sync::oneshot;
 
 use super::SessionFrontend;
-use crate::context_estimate::PrepareContextEstimate;
+use smelt_session::context_estimate::PrepareContextEstimate;
 
 type Reply = oneshot::Sender<smelt_kernel::RequestDecision>;
 
@@ -423,7 +423,7 @@ fn prepare_payload(
     let request = lua.create_table()?;
     request.set("estimated_tokens", estimated_tokens)?;
     request.set("estimated_context_tokens", estimate.total_context_tokens)?;
-    request.set("context_estimate", estimate.into_lua_table(lua)?)?;
+    request.set("context_estimate", context_estimate_table(estimate, lua)?)?;
     let hook = Rc::clone(hook);
     let metatable = lua.create_table()?;
     metatable.set(
@@ -477,6 +477,23 @@ pub fn run_response_hooks<F: SessionFrontend>(
             .then(|| crate::lua::lua_to_serde::<Message>(&lua.lua, &current))
             .flatten()
     })
+}
+
+fn context_estimate_table(
+    estimate: smelt_session::context_estimate::PrepareContextEstimate,
+    lua: &mlua::Lua,
+) -> mlua::Result<mlua::Table> {
+    let table = lua.create_table()?;
+    table.set("source", estimate.source.as_str())?;
+    table.set("total_context_tokens", estimate.total_context_tokens)?;
+    table.set("provider_context_tokens", estimate.provider_context_tokens)?;
+    table.set("estimated_delta_tokens", estimate.estimated_delta_tokens)?;
+    table.set(
+        "latest_snapshot_history_len",
+        estimate.latest_snapshot_history_len,
+    )?;
+    table.set("current_history_len", estimate.current_history_len)?;
+    Ok(table)
 }
 
 #[cfg(test)]

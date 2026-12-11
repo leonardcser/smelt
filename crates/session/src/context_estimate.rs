@@ -66,7 +66,7 @@ impl PrepareContextEstimate {
             };
         }
         let estimated_delta_tokens =
-            crate::session::estimate_message_tokens(&protocol::history_to_messages(history_delta));
+            crate::estimate_message_tokens(&protocol::history_to_messages(history_delta));
         Self {
             total_context_tokens: base.saturating_add(estimated_delta_tokens),
             provider_context_tokens: current_context_tokens,
@@ -86,20 +86,6 @@ impl PrepareContextEstimate {
             current_history_len,
             source: PrepareContextEstimateSource::FullRequestEstimate,
         }
-    }
-
-    pub fn into_lua_table(self, lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
-        let table = lua.create_table()?;
-        table.set("source", self.source.as_str())?;
-        table.set("total_context_tokens", self.total_context_tokens)?;
-        table.set("provider_context_tokens", self.provider_context_tokens)?;
-        table.set("estimated_delta_tokens", self.estimated_delta_tokens)?;
-        table.set(
-            "latest_snapshot_history_len",
-            self.latest_snapshot_history_len,
-        )?;
-        table.set("current_history_len", self.current_history_len)?;
-        Ok(table)
     }
 }
 

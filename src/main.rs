@@ -486,7 +486,7 @@ fn run_config_command(args: ConfigArgs, lua: smelt_core::lua::LuaRuntime) {
 }
 
 fn run_export_command(args: ExportArgs) {
-    let sessions = smelt_core::session::storage();
+    let sessions = smelt_session::SessionStorage::in_state_dir();
     let result = match args.command {
         ExportCommand::History(args) => export_jsonl(args, |session, out| {
             sessions
@@ -535,7 +535,7 @@ where
 }
 
 fn session_doctor(session: Option<&str>) -> Result<SessionDoctorOutput, String> {
-    let sessions = smelt_core::session::storage();
+    let sessions = smelt_session::SessionStorage::in_state_dir();
     let store = sessions.store();
     let issues = store
         .integrity_issues()
@@ -610,7 +610,7 @@ async fn run_session_command(args: SessionArgs) {
                 })
         }
         SessionCommand::Doctor(args) => run_session_doctor(args),
-        SessionCommand::Backup(args) => smelt_core::session::storage()
+        SessionCommand::Backup(args) => smelt_session::SessionStorage::in_state_dir()
             .store()
             .backup_to(&args.output)
             .map(|()| println!("backup: {}", args.output.display()))
@@ -663,7 +663,7 @@ fn restore_canonical_session_cwd_for_launch(
     env: &engine::env::RuntimeEnv,
     id_or_prefix: &str,
 ) -> Option<PathBuf> {
-    let sessions = smelt_core::session::SessionStorage::from_env(env);
+    let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
     let meta = sessions.load_meta(id_or_prefix).ok()?;
     let requested = meta.cwd.as_deref()?.trim();
     if requested.is_empty() {
@@ -1134,7 +1134,7 @@ async fn async_main(
     };
 
     let session_persistence = if args.ephemeral {
-        match smelt_core::session::SessionPersistence::ephemeral() {
+        match smelt_session::SessionPersistence::ephemeral() {
             Ok(persistence) => persistence,
             Err(err) => {
                 eprintln!("error: failed to create ephemeral session directory: {err}");
@@ -1142,7 +1142,7 @@ async fn async_main(
             }
         }
     } else {
-        smelt_core::session::SessionPersistence::Persistent
+        smelt_session::SessionPersistence::Persistent
     };
 
     if args.without_ui() {

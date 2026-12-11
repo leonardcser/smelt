@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use protocol::HistoryItem;
-use smelt_core::session::{Session, SessionStorage};
+use smelt_session::{Session, SessionStorage};
 
 use super::TuiApp;
 
@@ -191,7 +191,7 @@ mod tests {
         app.save_session_and_flush();
         assert!(matches!(
             app.flush_persist(),
-            smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            smelt_session::writer::PersistenceFlushOutcome::Durable
         ));
         app
     }

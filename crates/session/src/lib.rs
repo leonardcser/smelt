@@ -1,3 +1,10 @@
+//! Saved conversations: the session and its history, the document that turns
+//! changes into store commits, the writer thread that makes them durable, and
+//! loading, listing and resuming sessions from the store.
+//!
+//! The store is SQLite (`smelt-store`). A session in a temporary directory
+//! ([`EphemeralDir`]) serves runs that should leave nothing behind.
+
 use protocol::{
     history_item_message_count, HistoryItem, Message, ReasoningEffort, TokenUsage, TurnMeta,
 };
@@ -232,15 +239,21 @@ pub struct Session {
     pub last_turn_id: u64,
 }
 
-pub use crate::session_store::{SessionStoreError, SessionStoreResult};
+pub use crate::error::{SessionStoreError, SessionStoreResult};
 
+pub mod context_estimate;
 pub mod document;
 mod ephemeral_dir;
+mod error;
+pub mod id;
+pub mod live;
 mod open;
 mod snapshots;
 mod storage;
 pub mod writer;
-pub use document::{NoRecords, RecordLog, RuntimeSessionMetadata, SessionDocument};
+pub use document::{
+    HistoryView, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata, SessionDocument,
+};
 pub use ephemeral_dir::EphemeralDir;
 pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess};
 pub use snapshots::{CheckpointEvents, HistorySnapshots};

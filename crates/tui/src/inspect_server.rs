@@ -1,7 +1,7 @@
 //! Local HTTP server for the `/inspect` session introspection UI.
 //!
 //! Serves an embedded single-page application plus a small read-only JSON
-//! API backed by `smelt_core::session` and `smelt_store`.
+//! API backed by `smelt_session` and `smelt_store`.
 
 use serde::Serialize;
 use std::path::Path;
@@ -259,7 +259,7 @@ const INSPECT_ASSETS: &[StaticAsset] = &[
 #[derive(Debug, Clone, Serialize)]
 struct SessionListItem {
     #[serde(flatten)]
-    meta: smelt_core::session::SessionListMeta,
+    meta: smelt_session::SessionListMeta,
     project: Option<String>,
     path_group: Option<String>,
 }
@@ -267,7 +267,7 @@ struct SessionListItem {
 #[derive(Debug, Clone, Serialize)]
 struct SessionListPage {
     sessions: Vec<SessionListItem>,
-    next_cursor: Option<smelt_core::session::SessionListCursor>,
+    next_cursor: Option<smelt_session::SessionListCursor>,
 }
 
 type RequestStats = smelt_store::RequestAuditStats;
@@ -301,15 +301,12 @@ impl Drop for Server {
 impl Server {
     /// Bind a loopback address on an ephemeral port and start serving process storage.
     pub async fn start() -> std::io::Result<Self> {
-        Self::start_with_storage(smelt_core::session::SessionStorage::new(
-            smelt_core::config::state_dir(),
-        ))
-        .await
+        Self::start_with_storage(smelt_session::SessionStorage::new(smelt_paths::state_dir())).await
     }
 
     /// Bind a loopback address on an ephemeral port and serve explicit runtime storage.
     pub async fn start_with_storage(
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
     ) -> std::io::Result<Self> {
         Self::start_on_port_with_storage(None, sessions).await
     }
@@ -318,7 +315,7 @@ impl Server {
     pub async fn start_on_port(port: Option<u16>) -> std::io::Result<Self> {
         Self::start_on_port_with_storage(
             port,
-            smelt_core::session::SessionStorage::new(smelt_core::config::state_dir()),
+            smelt_session::SessionStorage::new(smelt_paths::state_dir()),
         )
         .await
     }
@@ -326,7 +323,7 @@ impl Server {
     /// Bind a loopback address and serve explicit runtime storage.
     pub async fn start_on_port_with_storage(
         port: Option<u16>,
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
     ) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", port.unwrap_or(0))).await?;
         let local_addr = listener.local_addr()?;
@@ -368,7 +365,7 @@ impl Server {
     }
 }
 
-async fn handle_connection(mut stream: TcpStream, sessions: smelt_core::session::SessionStorage) {
+async fn handle_connection(mut stream: TcpStream, sessions: smelt_session::SessionStorage) {
     let mut reader = BufReader::new(&mut stream);
     let mut first_line = String::new();
     if reader.read_line(&mut first_line).await.is_err() {
@@ -400,7 +397,7 @@ async fn handle_connection(mut stream: TcpStream, sessions: smelt_core::session:
 
 async fn route(
     path: &str,
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
 ) -> (&'static str, &'static str, String) {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     if let Some(rest) = path.strip_prefix("/api/sessions/") {
@@ -469,7 +466,7 @@ fn server_error(message: &str) -> (&'static str, &'static str, String) {
 }
 
 async fn list_sessions(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     query: &str,
 ) -> (&'static str, &'static str, String) {
     let query = match parse_session_list_query(query) {
@@ -489,7 +486,7 @@ async fn list_sessions(
     }
 }
 
-fn parse_session_list_query(query: &str) -> Result<smelt_core::session::SessionListQuery, String> {
+fn parse_session_list_query(query: &str) -> Result<smelt_session::SessionListQuery, String> {
     let mut limit = 200;
     let mut cursor_updated_at = None;
     let mut cursor_id = None;
@@ -517,13 +514,13 @@ fn parse_session_list_query(query: &str) -> Result<smelt_core::session::SessionL
     let cursor = match (cursor_updated_at, cursor_id) {
         (None, None) => None,
         (Some(updated_at_ms), Some(id)) => {
-            smelt_core::session_id::SessionId::parse(&id)
+            smelt_session::id::SessionId::parse(&id)
                 .map_err(|error| format!("invalid session cursor id: {error}"))?;
-            Some(smelt_core::session::SessionListCursor { updated_at_ms, id })
+            Some(smelt_session::SessionListCursor { updated_at_ms, id })
         }
         _ => return Err("session cursor requires both update time and id".into()),
     };
-    Ok(smelt_core::session::SessionListQuery {
+    Ok(smelt_session::SessionListQuery {
         limit,
         cursor,
         cwd: None,
@@ -531,7 +528,7 @@ fn parse_session_list_query(query: &str) -> Result<smelt_core::session::SessionL
 }
 
 async fn session_detail(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
 ) -> (&'static str, &'static str, String) {
     let id = id.to_string();
@@ -543,7 +540,7 @@ async fn session_detail(
     .await
     {
         Ok(Ok(session)) => session,
-        Ok(Err(smelt_core::session::SessionStoreError::SessionNotFound { .. })) => {
+        Ok(Err(smelt_session::SessionStoreError::SessionNotFound { .. })) => {
             return not_found();
         }
         Ok(Err(err)) => return server_error(&err.to_string()),
@@ -556,7 +553,7 @@ async fn session_detail(
 }
 
 async fn session_summary(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
 ) -> (&'static str, &'static str, String) {
     let id = id.to_string();
@@ -564,7 +561,7 @@ async fn session_summary(
     let summary =
         match tokio::task::spawn_blocking(move || build_session_summary(&sessions, &id)).await {
             Ok(Ok(summary)) => summary,
-            Ok(Err(smelt_core::session::SessionStoreError::SessionNotFound { .. })) => {
+            Ok(Err(smelt_session::SessionStoreError::SessionNotFound { .. })) => {
                 return not_found();
             }
             Ok(Err(err)) => return server_error(&err.to_string()),
@@ -577,7 +574,7 @@ async fn session_summary(
 }
 
 async fn session_requests(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
 ) -> (&'static str, &'static str, String) {
     let id = id.to_string();
@@ -596,18 +593,18 @@ async fn session_requests(
 
 /// The session's reader, or `None` when the session does not exist.
 fn session_reader(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
 ) -> std::result::Result<Option<smelt_store::SessionReader>, String> {
     match sessions.reader(id) {
         Ok(reader) => Ok(Some(reader)),
-        Err(smelt_core::session::SessionStoreError::SessionNotFound { .. }) => Ok(None),
+        Err(smelt_session::SessionStoreError::SessionNotFound { .. }) => Ok(None),
         Err(err) => Err(err.to_string()),
     }
 }
 
 fn session_requests_json(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
 ) -> std::result::Result<Option<String>, String> {
     let Some(reader) = session_reader(sessions, id)? else {
@@ -626,7 +623,7 @@ fn session_requests_json(
 }
 
 async fn session_request_payload(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
     request_id: &str,
 ) -> (&'static str, &'static str, String) {
@@ -652,7 +649,7 @@ async fn session_request_payload(
 }
 
 fn request_payload_json(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
     attempt_id: i64,
 ) -> std::result::Result<Option<String>, String> {
@@ -741,13 +738,13 @@ fn remove_null_json_fields(value: &mut serde_json::Value) {
 }
 
 pub fn is_safe_session_ref(id: &str) -> bool {
-    smelt_core::session_id::SessionPrefix::parse(id).is_ok()
+    smelt_session::id::SessionPrefix::parse(id).is_ok()
 }
 
 fn list_session_items(
-    sessions: &smelt_core::session::SessionStorage,
-    query: smelt_core::session::SessionListQuery,
-) -> smelt_core::session::SessionStoreResult<SessionListPage> {
+    sessions: &smelt_session::SessionStorage,
+    query: smelt_session::SessionListQuery,
+) -> smelt_session::SessionStoreResult<SessionListPage> {
     let page = sessions.list_page(query)?;
     let sessions = page
         .sessions
@@ -768,9 +765,9 @@ fn list_session_items(
 }
 
 fn build_session_summary(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
-) -> smelt_core::session::SessionStoreResult<SessionSummary> {
+) -> smelt_session::SessionStoreResult<SessionSummary> {
     let meta = sessions.load_meta(id)?;
     let (project, path_group) = project_labels(meta.cwd.as_deref());
     Ok(SessionSummary {
@@ -800,10 +797,7 @@ fn project_labels(cwd: Option<&str>) -> (Option<String>, Option<String>) {
     (project, path_group)
 }
 
-fn request_stats_for_session(
-    sessions: &smelt_core::session::SessionStorage,
-    id: &str,
-) -> RequestStats {
+fn request_stats_for_session(sessions: &smelt_session::SessionStorage, id: &str) -> RequestStats {
     sessions
         .reader(id)
         .ok()
@@ -825,14 +819,14 @@ mod tests {
         "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 
     struct IsolatedState {
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
         _directory: tempfile::TempDir,
     }
 
     impl IsolatedState {
         fn new() -> Self {
             let directory = tempfile::tempdir().expect("temporary state directory");
-            let sessions = smelt_core::session::SessionStorage::new(directory.path().join("smelt"));
+            let sessions = smelt_session::SessionStorage::new(directory.path().join("smelt"));
             Self {
                 sessions,
                 _directory: directory,
@@ -840,7 +834,7 @@ mod tests {
         }
     }
 
-    async fn fetch(sessions: &smelt_core::session::SessionStorage, path: &str) -> (String, String) {
+    async fn fetch(sessions: &smelt_session::SessionStorage, path: &str) -> (String, String) {
         let mut server = Server::start_with_storage(sessions.clone()).await.unwrap();
         let mut stream = TcpStream::connect(server.local_addr).await.unwrap();
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -861,13 +855,13 @@ mod tests {
     }
 
     fn seed_session(
-        sessions: &smelt_core::session::SessionStorage,
+        sessions: &smelt_session::SessionStorage,
         id: &str,
         title: &str,
         cwd: &str,
         updated_at_ms: u64,
     ) {
-        let mut session = smelt_core::session::Session::new(1, PathBuf::from(cwd));
+        let mut session = smelt_session::Session::new(1, PathBuf::from(cwd));
         session.id = id.to_string();
         session.title = Some(title.to_string());
         session.first_user_message = Some(format!("message for {title}").into());
@@ -882,7 +876,7 @@ mod tests {
     }
 
     fn append_request_audit(
-        sessions: &smelt_core::session::SessionStorage,
+        sessions: &smelt_session::SessionStorage,
         id: &str,
         mode: protocol::request_log::RequestAuditPayloadMode,
     ) -> i64 {

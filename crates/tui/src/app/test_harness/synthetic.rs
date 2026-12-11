@@ -684,7 +684,7 @@ impl TestApp {
     }
 
     /// Saves one session described by `meta` to the store.
-    pub fn seed_session_meta(&self, meta: &smelt_core::session::SessionMeta) {
+    pub fn seed_session_meta(&self, meta: &smelt_session::SessionMeta) {
         let history = if let Some(text_bytes) = meta.text_bytes.filter(|bytes| *bytes > 0) {
             let mut remaining = usize::try_from(text_bytes).expect("fixture text size fits usize");
             let mut history = Vec::new();
@@ -705,7 +705,7 @@ impl TestApp {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::new());
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::new());
         session.id = meta.id.clone();
         session.parent_id = meta.parent_id.clone();
         session.title = meta.title.clone();

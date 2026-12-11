@@ -364,7 +364,7 @@ mod tests {
 
     fn seed_store(root: &std::path::Path, marker: char) -> TranscriptStoreAddress {
         let session_id = marker.to_string().repeat(64);
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.id.clone_from(&session_id);
         let mut transcript = smelt_transcript::content::transcript::Transcript::new();
         for index in 0..32 {
@@ -372,7 +372,7 @@ mod tests {
                 content: format!("{marker} record {index}").into(),
             });
         }
-        let storage = smelt_core::session::SessionStorage::new(root.to_path_buf());
+        let storage = smelt_session::SessionStorage::new(root.to_path_buf());
         storage.save(&session).unwrap();
         let address = storage.address(session_id);
         crate::session_fixtures::write_transcript_record_suffix(

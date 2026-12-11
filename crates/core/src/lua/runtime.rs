@@ -290,7 +290,7 @@ impl LuaLoadPaths {
             home: smelt_paths::home_dir(),
             user_config: smelt_paths::UserConfig::default(),
             cli_lua: Arc::new([]),
-            state_root: crate::config::state_dir(),
+            state_root: smelt_paths::state_dir(),
             cache_root: smelt_paths::cache_dir(),
             runtime_override: std::env::var_os("SMELT_RUNTIME_DIR").map(PathBuf::from),
             development_runtime: Self::development_runtime(),

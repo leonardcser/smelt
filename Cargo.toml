@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -27,6 +27,7 @@ smelt-term = { path = "crates/term", version = "0.10.0" }
 smelt-edit = { path = "crates/edit" }
 smelt-core = { path = "crates/core" }
 smelt-store = { path = "crates/store" }
+smelt-session = { path = "crates/session" }
 smelt-tui = { path = "crates/tui", default-features = false }
 smelt-lua-doc-derive = { path = "crates/lua-doc-derive" }
 smelt-test-support = { path = "crates/test-support" }
@@ -110,6 +111,7 @@ sha2.workspace = true
 atomic-write-file = "0.3"
 smelt-kernel.workspace = true
 smelt-tools.workspace = true
+smelt-session.workspace = true
 
 [profile.release]
 strip = true

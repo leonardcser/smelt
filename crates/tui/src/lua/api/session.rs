@@ -62,8 +62,8 @@ struct SessionEntry {
     size_bytes: Option<u64>,
 }
 
-impl From<smelt_core::session::SessionListMeta> for SessionEntry {
-    fn from(meta: smelt_core::session::SessionListMeta) -> Self {
+impl From<smelt_session::SessionListMeta> for SessionEntry {
+    fn from(meta: smelt_session::SessionListMeta) -> Self {
         Self {
             id: meta.id,
             title: meta.title,
@@ -243,7 +243,7 @@ enum HistoryRows {
 /// A `smelt.session.messages` or `conversation` read, run off the UI thread
 /// when it needs storage.
 struct HistoryRequest {
-    history: smelt_core::session_runtime::HistoryRead,
+    history: smelt_session::live::HistoryRead,
     limit: Option<usize>,
     rows: HistoryRows,
 }
@@ -830,7 +830,7 @@ mod tests {
         }
         // Both turns precede the checkpoint, so a resume keeps them only in storage.
         app.tui
-            .session_set_checkpoint(Some(smelt_core::ContextCheckpoint {
+            .session_set_checkpoint(Some(smelt_session::ContextCheckpoint {
                 kind: "compaction".into(),
                 summary: "summary".into(),
                 first_live_index: 2,

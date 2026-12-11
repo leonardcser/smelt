@@ -46,7 +46,7 @@ use super::transcript_record_loader::{
     TranscriptWindowLoadResult, TranscriptWindowQueue, TranscriptWindowRequest,
 };
 
-pub(crate) type TranscriptStoreAddress = smelt_core::session::SessionStoreAddress;
+pub(crate) type TranscriptStoreAddress = smelt_session::SessionStoreAddress;
 
 pub(crate) struct LoadedTranscript {
     pub(crate) transcript: Transcript,
@@ -6493,9 +6493,9 @@ pub(crate) fn seed_test_transcript_rows_for(
     session_id: &str,
     records: Vec<smelt_store::StoredTranscriptBlock>,
 ) -> TranscriptStoreAddress {
-    let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+    let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
     session.id = session_id.into();
-    let mut commit = smelt_core::session::full_commit(&session).unwrap();
+    let mut commit = smelt_session::full_commit(&session).unwrap();
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
         0, records,
     ));
@@ -6503,7 +6503,7 @@ pub(crate) fn seed_test_transcript_rows_for(
     store
         .writer(session_id)
         .unwrap()
-        .commit(&smelt_core::session::store_identity(&session), &commit)
+        .commit(&smelt_session::store_identity(&session), &commit)
         .unwrap();
     TranscriptStoreAddress::new(store, session_id.into())
 }

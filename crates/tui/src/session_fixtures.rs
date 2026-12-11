@@ -4,10 +4,10 @@
 #[cfg(test)]
 pub fn save_session_fixture(
     state_root: &std::path::Path,
-    session: &smelt_core::session::Session,
+    session: &smelt_session::Session,
     records: &[smelt_core::TranscriptBlockRecord],
-) -> smelt_core::session::SessionStoreAddress {
-    let storage = smelt_core::session::SessionStorage::new(state_root.to_path_buf());
+) -> smelt_session::SessionStoreAddress {
+    let storage = smelt_session::SessionStorage::new(state_root.to_path_buf());
     storage.save(session).expect("save session fixture");
     let address = storage.address(session.id.clone());
     write_transcript_record_suffix(&address, 0, records).expect("save transcript fixture");
@@ -16,7 +16,7 @@ pub fn save_session_fixture(
 
 #[cfg(any(test, feature = "harness"))]
 pub fn write_transcript_record_suffix(
-    store: &smelt_core::session::SessionStoreAddress,
+    store: &smelt_session::SessionStoreAddress,
     start_record_idx: usize,
     records: &[smelt_core::TranscriptBlockRecord],
 ) -> Result<(), smelt_store::StoreError> {
@@ -34,7 +34,7 @@ pub fn write_transcript_record_suffix(
 /// Replaces stored transcript records from `start_record_idx` on, for test fixtures.
 #[cfg(any(test, feature = "harness"))]
 pub fn write_transcript_record_suffix_with_ids(
-    store: &smelt_core::session::SessionStoreAddress,
+    store: &smelt_session::SessionStoreAddress,
     start_record_idx: usize,
     records: &[smelt_core::TranscriptBlockRecordWithId],
 ) -> Result<(), smelt_store::StoreError> {

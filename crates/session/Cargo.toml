@@ -1,0 +1,26 @@
+[package]
+name = "smelt-session"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "smelt_session"
+
+[dependencies]
+libc.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+sha2.workspace = true
+smelt-paths.workspace = true
+smelt-perf.workspace = true
+smelt-protocol.workspace = true
+smelt-store.workspace = true
+smelt-text.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[features]
+# Test hooks for the in-process app harness.
+harness = []

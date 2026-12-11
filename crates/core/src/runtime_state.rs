@@ -288,9 +288,9 @@ impl RuntimeState {
     }
 
     /// The model a session's token counts are taken on.
-    pub fn context_token_identity(&self) -> crate::session::ContextTokenIdentity {
+    pub fn context_token_identity(&self) -> smelt_session::ContextTokenIdentity {
         let active = self.active_model();
-        crate::session::ContextTokenIdentity {
+        smelt_session::ContextTokenIdentity {
             model: active.map(|model| model.model_name.clone()),
             api_base: active.map(|model| model.api_base.clone()),
             provider_type: active.map(|model| model.provider_type.clone()),
@@ -300,10 +300,10 @@ impl RuntimeState {
     /// The runtime settings a save records with `session`.
     pub fn session_metadata(
         &self,
-        session: &crate::session::Session,
+        session: &smelt_session::Session,
         updated_at_ms: u64,
-    ) -> crate::session::RuntimeSessionMetadata {
-        crate::session::RuntimeSessionMetadata {
+    ) -> smelt_session::RuntimeSessionMetadata {
+        smelt_session::RuntimeSessionMetadata {
             updated_at_ms,
             mode: self.mode.as_str().to_string(),
             reasoning_effort: self.reasoning_effort.clone(),

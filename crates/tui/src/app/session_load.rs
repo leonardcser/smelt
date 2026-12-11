@@ -146,8 +146,8 @@ impl Drop for SessionOperationRuntime {
 }
 
 pub(super) struct PreparedSessionLoad {
-    session: smelt_core::session::Session,
-    live_session: smelt_core::session_runtime::LiveSession,
+    session: smelt_session::Session,
+    live_session: smelt_session::live::LiveSession,
     head: smelt_store::StoreHead,
     transcript: crate::app::transcript::LoadedTranscript,
     layout: (u16, u16),
@@ -157,7 +157,7 @@ impl PreparedSessionLoad {
     /// Reuses this load when the layout and the stored session are unchanged.
     fn refresh(
         self: Box<Self>,
-        sessions: &smelt_core::session::SessionStorage,
+        sessions: &smelt_session::SessionStorage,
         width: u16,
         target_rows: u16,
         cancelled: &dyn Fn() -> bool,
@@ -191,7 +191,7 @@ impl PreparedSessionLoad {
 
 pub(super) struct SessionForkRequest {
     pub(super) source_id: String,
-    pub(super) forked: smelt_core::session::Session,
+    pub(super) forked: smelt_session::Session,
     /// Changes the source has not saved, applied on top of the copied session.
     pub(super) unsaved: Option<smelt_store::SessionCommit>,
 }
@@ -204,7 +204,7 @@ enum SessionPreparation {
 }
 
 struct SessionLoadRequest {
-    sessions: smelt_core::session::SessionStorage,
+    sessions: smelt_session::SessionStorage,
     id: String,
     width: u16,
     target_rows: u16,
@@ -250,7 +250,7 @@ enum SessionAdoptionStage {
         deadline: std::time::Instant,
     },
     Closing {
-        close: Option<Box<smelt_core::session::writer::PendingPersistenceClose>>,
+        close: Option<Box<smelt_session::writer::PendingPersistenceClose>>,
     },
     Reloading,
 }
@@ -375,7 +375,7 @@ impl SessionLoadRuntime {
 }
 
 fn create_session_fork(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     request: SessionForkRequest,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
@@ -390,7 +390,7 @@ fn create_session_fork(
     let Some(unsaved) = request.unsaved else {
         return Ok(());
     };
-    let identity = smelt_core::session::store_identity(&request.forked);
+    let identity = smelt_session::store_identity(&request.forked);
     let saved = store
         .writer(&request.forked.id)
         .and_then(|mut writer| writer.commit(&identity, &unsaved));
@@ -406,7 +406,7 @@ fn create_session_fork(
 }
 
 pub(super) fn prepare_session_load(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
     width: u16,
     target_rows: u16,
@@ -419,7 +419,7 @@ pub(super) fn prepare_session_load(
     if cancelled() {
         return Err("session load cancelled".into());
     }
-    let smelt_core::session::SessionStoreResume {
+    let smelt_session::SessionStoreResume {
         session,
         address,
         head,
@@ -437,7 +437,7 @@ pub(super) fn prepare_session_load(
         )
         .ok_or_else(|| format!("session {id:?} has no stored transcript records"))?
     };
-    let live_session = smelt_core::session_runtime::LiveSession::from_store(
+    let live_session = smelt_session::live::LiveSession::from_store(
         address,
         head.history_len.as_usize(),
         user_turn_count,
@@ -475,7 +475,7 @@ pub(super) struct OwnershipRecovery {
 impl OwnershipRecovery {
     pub(super) fn request(
         &mut self,
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
         id: String,
         width: u16,
         target_rows: u16,
@@ -767,7 +767,7 @@ impl super::TuiApp {
                     adoption.source_revision = self.conversation.document_revision();
                     adoption.stage = SessionAdoptionStage::Flushing {
                         deadline: self.core.clock.instant_now()
-                            + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
+                            + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,
                     };
                     self.session_load.adoption = Some(adoption);
                     self.poll_session_adoption();
@@ -782,7 +782,7 @@ impl super::TuiApp {
                         Some(Ok(())) => {
                             let close = self.conversation.open().begin_close(
                                 self.core.clock.instant_now()
-                                    + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
+                                    + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,
                             );
                             adoption.stage = SessionAdoptionStage::Closing {
                                 close: close.map(Box::new),

@@ -1802,7 +1802,7 @@ fn signal_and_events_apis_reject_misuse() {
 fn display_only_resume_sets_resume_hint_state() {
     let mut app = TestApp::builder().build();
     let session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     let session_id = session.id.clone();
     let mut transcript = smelt_transcript::content::transcript::Transcript::new();
     transcript.push(smelt_transcript::transcript_model::Block::Text {
@@ -1913,12 +1913,12 @@ fn open_sparse_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
 fn resume_filter_finds_sessions_by_saved_conversation_text() {
     let guard = test_home_guard();
     drop(TestApp::builder().build_with_test_home_guard(&guard));
-    let sessions = smelt_core::session::storage();
+    let sessions = smelt_session::SessionStorage::in_state_dir();
     for (id, title, reply) in [
         ('a', "first", "the quokka lives on Rottnest"),
         ('b', "second", "nothing to see"),
     ] {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.id = id.to_string().repeat(64);
         session.title = Some(title.into());
         session.history = vec![
@@ -2144,7 +2144,7 @@ fn resume_overlay_reports_unreadable_preview_without_panicking() {
         app.save_session_and_flush();
     }
 
-    let sessions = smelt_core::session::storage();
+    let sessions = smelt_session::SessionStorage::in_state_dir();
     let db = rusqlite::Connection::open(sessions.store().database_path())
         .expect("open preview fixture database");
     db.execute(
@@ -7894,7 +7894,7 @@ pub(super) fn resumed_transcript_app_from_records(
     let dir = tempfile::tempdir().expect("sessions root");
     let serial = NEXT_SESSION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let session_id = format!("e{serial:063x}");
-    let mut session = smelt_core::session::Session::new(1, dir.path().to_path_buf());
+    let mut session = smelt_session::Session::new(1, dir.path().to_path_buf());
     session.id = session_id.clone();
     let store = crate::session_fixtures::save_session_fixture(dir.path(), &session, &records);
     let loaded = crate::app::transcript::LoadedTranscript::tail_from_sqlite(store, width, height)
@@ -9018,7 +9018,7 @@ fn store_backed_tall_chat_app(turns: usize) -> TestApp {
     app.set_terminal_size(80, 20);
     let session_id = app.session_snapshot().id.clone();
     let mut session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     session.id = session_id.clone();
     let mut source = smelt_transcript::content::transcript::Transcript::new();
     for t in 0..turns {
@@ -9045,8 +9045,8 @@ fn store_backed_tall_chat_app(turns: usize) -> TestApp {
         .writer(&session_id)
         .unwrap()
         .commit(
-            &smelt_core::session::store_identity(&session),
-            &smelt_core::session::full_commit(&session).unwrap(),
+            &smelt_session::store_identity(&session),
+            &smelt_session::full_commit(&session).unwrap(),
         )
         .unwrap();
     let store_address = sessions.address(session_id.clone());

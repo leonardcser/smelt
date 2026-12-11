@@ -6,10 +6,6 @@ pub fn config_dir() -> PathBuf {
     smelt_paths::config_dir()
 }
 
-pub fn state_dir() -> PathBuf {
-    smelt_paths::state_dir()
-}
-
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ProviderConfig {
     pub name: Option<String>,

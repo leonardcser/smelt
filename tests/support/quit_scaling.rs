@@ -8,9 +8,9 @@ enum Workload {
 }
 
 fn fixture(root: &Path, count: usize, workload: Workload) -> String {
-    let mut session = smelt_core::session::Session::new(1, root.to_owned());
+    let mut session = smelt_session::Session::new(1, root.to_owned());
     let mut transcript = smelt_transcript::content::transcript::Transcript::new();
-    let identity = smelt_core::session::ContextTokenIdentity {
+    let identity = smelt_session::ContextTokenIdentity {
         model: Some("local/test-model".into()),
         api_base: Some("http://127.0.0.1:9/v1".into()),
         provider_type: Some("openai-compatible".into()),
@@ -41,7 +41,7 @@ fn fixture(root: &Path, count: usize, workload: Workload) -> String {
             ));
             session.context_snapshots.push((
                 index + 1,
-                smelt_core::session::ContextSnapshot {
+                smelt_session::ContextSnapshot {
                     context_tokens: Some(1000),
                     context_tokens_history_len: Some(index + 1),
                     context_token_identity: Some(identity.clone()),
@@ -53,7 +53,7 @@ fn fixture(root: &Path, count: usize, workload: Workload) -> String {
         }
     }
     if !matches!(workload, Workload::ModelContext) {
-        session.checkpoint = Some(smelt_core::ContextCheckpoint {
+        session.checkpoint = Some(smelt_session::ContextCheckpoint {
             summary: "bounded logical model context".into(),
             first_live_index: count.saturating_sub(4),
             ..Default::default()

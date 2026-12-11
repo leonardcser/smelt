@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 #[cfg(test)]
 use protocol::HistoryItem;
@@ -16,8 +16,8 @@ use super::{
     Session, SessionContextSnapshotState, SessionListCursor, SessionListMeta, SessionListPage,
     SessionListQuery, SessionMeta,
 };
-use crate::session_id::{SessionId, SessionPrefix};
-use crate::session_store::{SessionStoreError, SessionStoreResult, StoreContext};
+use crate::error::{SessionStoreError, SessionStoreResult, StoreContext};
+use crate::id::{SessionId, SessionPrefix};
 
 /// Where one saved session lives.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,11 +66,12 @@ struct Inner {
 }
 
 /// Artifact file that marks a session as a spawned agent's record.
-pub(crate) const AGENT_VIEW_FILE: &str = "agent-view.json";
+pub const AGENT_VIEW_FILE: &str = "agent-view.json";
 
 impl SessionStorage {
-    pub fn from_env(env: &engine::env::RuntimeEnv) -> Self {
-        Self::new(env.state_dir().clone())
+    /// Storage under the user's state directory.
+    pub fn in_state_dir() -> Self {
+        Self::new(smelt_paths::state_dir())
     }
 
     pub fn new(state_root: PathBuf) -> Self {
@@ -92,11 +93,7 @@ impl SessionStorage {
         create_private_dir_all_in(self.state_root(), path)
     }
 
-    pub(crate) fn read_private_file(
-        &self,
-        path: &Path,
-        max_bytes: usize,
-    ) -> std::io::Result<Vec<u8>> {
+    pub fn read_private_file(&self, path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
         use std::io::Read;
         reject_filesystem_symlink_in(self.state_root(), path)?;
         let mut options = fs::OpenOptions::new();
@@ -384,20 +381,6 @@ impl SessionStorage {
         self.reader(id_or_prefix)?
             .export_requests_jsonl(out)
             .context("export session requests")
-    }
-}
-
-/// Storage under the configured state directory, shared by the process.
-pub fn storage() -> SessionStorage {
-    static STORAGE: OnceLock<Mutex<Option<SessionStorage>>> = OnceLock::new();
-    let state_root = crate::config::state_dir();
-    let mut current = STORAGE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    match current.as_ref() {
-        Some(storage) if storage.state_root() == state_root => storage.clone(),
-        _ => current.insert(SessionStorage::new(state_root)).clone(),
     }
 }
 
@@ -718,16 +701,6 @@ fn create_private_dir(state_root: &Path, path: &Path, recursive: bool) -> std::i
     Ok(())
 }
 
-pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
-    let state_root = smelt_paths::state_dir();
-    let root = if path.starts_with(&state_root) {
-        state_root.as_path()
-    } else {
-        path
-    };
-    create_private_dir_all_in(root, path)
-}
-
 fn create_private_dir_all_in(state_root: &Path, path: &Path) -> std::io::Result<()> {
     let relative = path.strip_prefix(state_root).map_err(|_| {
         std::io::Error::new(
@@ -754,21 +727,7 @@ fn create_private_dir_all_in(state_root: &Path, path: &Path) -> std::io::Result<
     Ok(())
 }
 
-pub fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let state_root = smelt_paths::state_dir();
-    let root = if path.starts_with(&state_root) {
-        state_root.as_path()
-    } else {
-        path
-    };
-    write_private_file_in(root, path, contents)
-}
-
-pub fn write_private_file_in(
-    state_root: &Path,
-    path: &Path,
-    contents: &[u8],
-) -> std::io::Result<()> {
+fn write_private_file_in(state_root: &Path, path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         reject_filesystem_symlink_in(state_root, parent)?;
     }
@@ -818,7 +777,7 @@ mod tests {
         let mut saved = session(vec![user("one"), user("two")]);
         saved.metadata_snapshots.push((
             1,
-            super::super::SessionMetadataSnapshot {
+            crate::SessionMetadataSnapshot {
                 title: Some("title".into()),
                 slug: None,
                 first_user_message: None,
@@ -846,7 +805,7 @@ mod tests {
 
         let resume = storage.load_resume(&saved.id, 80, 24).unwrap();
         assert_eq!(resume.user_turn_count, 5);
-        let live = crate::session_runtime::LiveSession::from_store(
+        let live = crate::live::LiveSession::from_store(
             resume.address,
             resume.head.history_len.as_usize(),
             resume.user_turn_count,

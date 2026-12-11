@@ -472,7 +472,7 @@ fn fast_mode_is_restored_per_loaded_session() {
     app.set_active_model_fast_mode_support(true);
 
     let mut enabled =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     enabled.id = "fast-enabled".into();
     enabled.fast_mode = Some(true);
     app.load_store_backed_session(
@@ -488,7 +488,7 @@ fn fast_mode_is_restored_per_loaded_session() {
     assert!(app.fast_mode());
 
     let mut disabled =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     disabled.id = "fast-disabled".into();
     disabled.fast_mode = Some(false);
     app.load_store_backed_session(

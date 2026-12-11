@@ -5,8 +5,8 @@ use protocol::{EngineEvent, ModelCatalogMetadata, ModelTarget, ReasoningEffort, 
 
 use super::{LuaHandle, LuaShared};
 use crate::runtime::Core;
-use crate::session_runtime::ModelHistoryRead;
 use crate::{ActiveModel, RuntimeState};
+use smelt_session::live::ModelHistoryRead;
 
 /// Frontend-owned inputs inherited by an auxiliary request.
 pub struct AskContext {

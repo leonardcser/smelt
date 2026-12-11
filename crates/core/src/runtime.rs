@@ -64,7 +64,7 @@ pub struct Core {
     /// Recent user choices rooted in this runtime's application state path.
     pub recent: crate::state::RecentStore,
     /// Canonical session storage and its derived catalog, rooted in the runtime state path.
-    pub sessions: crate::session::SessionStorage,
+    pub sessions: smelt_session::SessionStorage,
     /// Process-level env snapshot: pid, home, xdg dirs, working directory,
     /// available parallelism. Callers read here instead of touching
     /// `std::env` / `std::process` directly.
@@ -95,7 +95,7 @@ impl Core {
         let confirms_flag = confirms.is_clear_flag();
         let workspace_files = crate::workspace_files::WorkspaceFiles::new(env.state_dir().clone());
         let recent = crate::state::RecentStore::from_env(&env);
-        let sessions = crate::session::SessionStorage::from_env(&env);
+        let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
         // Read before the struct literal moves `config` into the field below.
         let clipboard =
             crate::Clipboard::new(clipboard_sink(frontend, config.settings.system_clipboard));

@@ -2801,7 +2801,7 @@ mod tests {
             .expect("release session writer");
         assert!(matches!(
             app.flush_persist(),
-            smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            smelt_session::writer::PersistenceFlushOutcome::Durable
         ));
         assert!(!app.session_is_read_only());
     }
@@ -3006,7 +3006,7 @@ mod tests {
         assert!(
             matches!(
                 flush,
-                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+                smelt_session::writer::PersistenceFlushOutcome::Durable
             ),
             "terminal transition did not become durable: {flush:?}"
         );

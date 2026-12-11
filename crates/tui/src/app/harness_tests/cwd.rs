@@ -836,7 +836,7 @@ fn loading_session_restores_persisted_cwd() {
     let expected = target.to_string_lossy().into_owned();
     let _ = app.drain_engine_sends();
 
-    let mut session = smelt_core::session::Session::new(app.core_probe().env.pid(), target.clone());
+    let mut session = smelt_session::Session::new(app.core_probe().env.pid(), target.clone());
     session
         .history
         .push(protocol::HistoryItem::user(protocol::Content::text(
@@ -871,7 +871,7 @@ fn loading_session_restores_persisted_cwd() {
         std::fs::canonicalize(display_target_dir.path()).expect("canonical display-only cwd");
     let display_expected = display_target.to_string_lossy().into_owned();
     let display_session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), display_target.clone());
+        smelt_session::Session::new(app.core_probe().env.pid(), display_target.clone());
     let display_session_id = display_session.id.clone();
     let transcript = smelt_transcript::content::transcript::Transcript::new();
 
@@ -918,7 +918,7 @@ fn loading_session_restores_persisted_cwd() {
     let fallback_path = app.core_probe().env.cwd();
     let missing_cwd = missing_path.to_string_lossy().into_owned();
     let missing_session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), missing_path.clone());
+        smelt_session::Session::new(app.core_probe().env.pid(), missing_path.clone());
 
     app.load_session(missing_session);
 

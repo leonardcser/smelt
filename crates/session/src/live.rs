@@ -1,4 +1,7 @@
-use crate::session::{ContextCheckpoint, Session, SessionStoreAddress};
+//! A resumed session whose durable history stays in the store: reads go to
+//! the store for stored rows and to memory for the rest.
+
+use crate::{ContextCheckpoint, Session, SessionStoreAddress};
 use protocol::{history_item_message_count, HistoryItem};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -86,7 +89,7 @@ pub fn rewind_label(item: &HistoryItem) -> Option<String> {
         .as_deref()
         .map(std::borrow::Cow::Borrowed)
         .unwrap_or_else(|| content.text_content());
-    let first_line = smelt_buffer::text::slice(&text, 0..REWIND_LABEL_BYTES)
+    let first_line = smelt_text::slice(&text, 0..REWIND_LABEL_BYTES)
         .lines()
         .next()
         .unwrap_or("");
@@ -98,7 +101,7 @@ pub fn rewind_label(item: &HistoryItem) -> Option<String> {
     } else {
         format!("{first_line} {}", images.join(" "))
     };
-    Some(smelt_buffer::text::slice(&label, 0..REWIND_LABEL_BYTES).to_owned())
+    Some(smelt_text::slice(&label, 0..REWIND_LABEL_BYTES).to_owned())
 }
 
 /// Mode preparation separates live lookup from the indexed stored reads it needs.
@@ -726,16 +729,6 @@ pub enum TurnHistoryForm {
     Items,
     /// For backends that keep their own conversation.
     Identity,
-}
-
-impl TurnHistoryForm {
-    pub fn for_provider(provider_type: &str) -> Self {
-        if smelt_llm::BackendKind::is_agent(provider_type) {
-            Self::Identity
-        } else {
-            Self::Items
-        }
-    }
 }
 
 /// A turn's model history, captured from a live session. Rows still in memory

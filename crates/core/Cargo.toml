@@ -44,6 +44,7 @@ clap = { version = "4.6.10", features = ["string"] }
 smelt-kernel.workspace = true
 futures-util.workspace = true
 smelt-tools.workspace = true
+smelt-session.workspace = true
 
 # musl's malloc maps and unmaps large blocks on every call. Overriding the C
 # allocator routes bundled C libraries such as SQLite through mimalloc too.

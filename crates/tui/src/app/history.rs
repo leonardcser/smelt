@@ -1,5 +1,4 @@
 use crate::app::{NotificationOperation, TuiApp};
-use smelt_core::session;
 use smelt_core::{Block, KeptHistoryItem, ToolOutput, ToolState, ToolStatus};
 use smelt_transcript::content::transcript::Transcript;
 use smelt_transcript::transcript_model::BlockHistory;
@@ -17,7 +16,7 @@ pub(crate) struct RewindTurn {
 const REWIND_PAGE_SIZE: usize = 128;
 
 pub(crate) struct RewindPageRequest {
-    store: Option<smelt_core::session::SessionStoreAddress>,
+    store: Option<smelt_session::SessionStoreAddress>,
     stored_end: usize,
     before: usize,
     live_turns: Vec<RewindTurn>,
@@ -71,7 +70,7 @@ impl RewindPageRequest {
                             as usize,
                         label: smelt_buffer::text::slice(
                             &record.profile.first_line,
-                            0..smelt_core::session_runtime::REWIND_LABEL_BYTES,
+                            0..smelt_session::live::REWIND_LABEL_BYTES,
                         )
                         .to_owned(),
                     }
@@ -114,12 +113,12 @@ enum RewindPreparation {
 }
 
 struct StoredRewindRequest {
-    store: smelt_core::session::SessionStoreAddress,
+    store: smelt_session::SessionStoreAddress,
     history_idx: usize,
     user_turn_count: Option<usize>,
     input: Option<RewindInput>,
     transcript: Option<TranscriptRewindTarget>,
-    mode: smelt_core::session_runtime::EffectiveModePlan,
+    mode: smelt_session::live::EffectiveModePlan,
     width: u16,
     target_rows: u16,
 }
@@ -306,8 +305,8 @@ impl HistoryDeltaKind {
 pub(crate) fn live_session_for_test(
     id: String,
     history_len: usize,
-) -> smelt_core::session_runtime::LiveSession {
-    smelt_core::session_runtime::LiveSession::from_parts(
+) -> smelt_session::live::LiveSession {
+    smelt_session::live::LiveSession::from_parts(
         id,
         std::path::PathBuf::new(),
         None,
@@ -319,14 +318,14 @@ pub(crate) fn live_session_for_test(
 /// A live session whose first `history_len` items are only in the store.
 #[cfg(test)]
 pub(crate) fn store_backed_live_session_for_test(
-    store_address: smelt_core::session::SessionStoreAddress,
+    store_address: smelt_session::SessionStoreAddress,
     history_len: usize,
-) -> smelt_core::session_runtime::LiveSession {
+) -> smelt_session::live::LiveSession {
     let user_turn_count = store_address
         .reader()
         .and_then(|reader| reader.history_user_turn_count_before(history_len as u64))
         .expect("count fixture user turns");
-    smelt_core::session_runtime::LiveSession::from_store(
+    smelt_session::live::LiveSession::from_store(
         store_address,
         history_len,
         user_turn_count as usize,
@@ -336,9 +335,9 @@ pub(crate) fn store_backed_live_session_for_test(
 /// The whole saved session, for assertions about what reached the store.
 #[cfg(test)]
 pub(crate) fn load_saved_session(
-    sessions: &session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
-) -> Option<session::Session> {
+) -> Option<smelt_session::Session> {
     sessions.load_full(id).ok()
 }
 
@@ -351,7 +350,7 @@ struct CheckpointMarker {
 }
 
 fn checkpoint_transcript_markers(
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) -> impl DoubleEndedIterator<Item = CheckpointMarker> + '_ {
     session
         .checkpoint_events
@@ -375,7 +374,7 @@ fn checkpoint_transcript_markers(
 }
 
 fn checkpoint_markers_by_completion_index(
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) -> BTreeMap<usize, Vec<CheckpointMarker>> {
     let mut markers = BTreeMap::<usize, Vec<CheckpointMarker>>::new();
     for marker in checkpoint_transcript_markers(session) {
@@ -463,7 +462,7 @@ fn kept_history_items(
 
 pub(crate) fn build_transcript_from_session(
     lua: &smelt_core::lua::LuaRuntime,
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) -> Transcript {
     let mut transcript = Transcript::new();
     append_session_history(&mut transcript, lua, session);
@@ -474,7 +473,7 @@ pub(crate) fn build_transcript_from_session(
 pub(crate) fn build_agent_transcript(
     lua: &smelt_core::lua::LuaRuntime,
     task: &str,
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) -> Transcript {
     let mut transcript = Transcript::new();
     if !task.is_empty() {
@@ -492,7 +491,7 @@ pub(crate) fn build_agent_transcript(
 fn append_session_history(
     transcript: &mut Transcript,
     lua: &smelt_core::lua::LuaRuntime,
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) {
     let _perf = smelt_perf::perf::begin("transcript:build_from_session");
     smelt_perf::perf::record_value(
@@ -544,7 +543,7 @@ fn append_session_history(
 
 #[cfg(feature = "transcript-fixture")]
 pub(crate) fn project_session_transcript_records(
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) -> Result<Vec<smelt_store::StoredTranscriptBlock>, smelt_store::StoreError> {
     let lua = crate::lua::LuaRuntime::new();
     let transcript = build_transcript_from_session(&lua, session);
@@ -564,8 +563,8 @@ pub(crate) fn project_session_transcript_records(
 }
 
 pub(crate) fn load_transcript_tail_from_sqlite(
-    sessions: &session::SessionStorage,
-    session: &session::Session,
+    sessions: &smelt_session::SessionStorage,
+    session: &smelt_session::Session,
     width: u16,
     viewport_rows: u16,
 ) -> Option<crate::app::transcript::LoadedTranscript> {
@@ -573,7 +572,7 @@ pub(crate) fn load_transcript_tail_from_sqlite(
 }
 
 pub(crate) fn load_transcript_tail_from_sqlite_id(
-    sessions: &session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
     width: u16,
     viewport_rows: u16,
@@ -586,16 +585,19 @@ pub(crate) fn load_transcript_tail_from_sqlite_id(
 }
 
 #[cfg(test)]
-fn transcript_covers_history(transcript: &Transcript, session: &session::Session) -> bool {
+fn transcript_covers_history(transcript: &Transcript, session: &smelt_session::Session) -> bool {
     block_history_covers_history(&transcript.history, session)
 }
 
 #[cfg(test)]
-fn block_history_covers_history(history: &BlockHistory, session: &session::Session) -> bool {
+fn block_history_covers_history(history: &BlockHistory, session: &smelt_session::Session) -> bool {
     records_cover_history(history.block_records().iter(), session)
 }
 
-fn block_history_reaches_history_tail(history: &BlockHistory, session: &session::Session) -> bool {
+fn block_history_reaches_history_tail(
+    history: &BlockHistory,
+    session: &smelt_session::Session,
+) -> bool {
     let Some(last_visible) = session
         .history
         .iter()
@@ -611,7 +613,7 @@ fn block_history_reaches_history_tail(history: &BlockHistory, session: &session:
 #[cfg(test)]
 fn records_cover_history<'a>(
     records: impl IntoIterator<Item = &'a smelt_core::TranscriptBlockRecord>,
-    session: &session::Session,
+    session: &smelt_session::Session,
 ) -> bool {
     let records = records.into_iter().collect::<Vec<_>>();
     session.history.iter().enumerate().all(|(idx, item)| {
@@ -1008,7 +1010,7 @@ mod tests {
     #[test]
     fn resumed_mcp_tool_calls_summarize_their_arguments() {
         let lua = crate::lua::LuaRuntime::new();
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history.push(HistoryItem::Assistant(
             protocol::AssistantStep::with_invocations(
                 None,
@@ -1040,7 +1042,7 @@ mod tests {
     #[test]
     fn rebuilt_transcript_shows_native_compaction_where_it_happened() {
         let lua = crate::lua::LuaRuntime::new();
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             HistoryItem::user(Content::text("before")),
             HistoryItem::note(protocol::HistoryNote::compaction(Some(27_445), Some(1_192))),
@@ -1061,7 +1063,7 @@ mod tests {
     #[test]
     fn rebuilt_compaction_marker_labels_the_kept_suffix() {
         let lua = crate::lua::LuaRuntime::new();
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             HistoryItem::user(Content::text("old request")),
             HistoryItem::Assistant(AssistantStep::terminal(
@@ -1134,7 +1136,7 @@ mod tests {
     #[test]
     fn rebuilt_blocks_stay_live_until_persisted() {
         let lua = crate::lua::LuaRuntime::new();
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             HistoryItem::user(Content::text("question")),
             HistoryItem::Assistant(AssistantStep::with_invocations(
@@ -1164,7 +1166,7 @@ mod tests {
     #[test]
     fn context_notes_do_not_render_in_transcript() {
         let lua = crate::lua::LuaRuntime::new();
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session
             .history
             .push(HistoryItem::note(protocol::HistoryNote::context(
@@ -1178,7 +1180,7 @@ mod tests {
     #[cfg(feature = "transcript-fixture")]
     #[test]
     fn projected_fixture_rows_use_production_rendering_and_origins() {
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             HistoryItem::system("hidden system"),
             HistoryItem::user(Content::text("visible user")),
@@ -1233,7 +1235,7 @@ mod tests {
 
     #[test]
     fn transcript_coverage_requires_rendered_history_origins() {
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session
             .history
             .push(HistoryItem::user(Content::text("first")));
@@ -1330,7 +1332,7 @@ mod tests {
 
     #[test]
     fn transcript_coverage_ignores_unrendered_context_notes() {
-        let mut session = session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session
             .history
             .push(HistoryItem::note(protocol::HistoryNote::context(
@@ -1837,10 +1839,7 @@ impl TuiApp {
         self.lua.cancel_tasks();
     }
 
-    fn begin_session_replacement(
-        &mut self,
-        policy: smelt_core::session::writer::ClosePolicy,
-    ) -> bool {
+    fn begin_session_replacement(&mut self, policy: smelt_session::writer::ClosePolicy) -> bool {
         if self.session_load.has_handoff() {
             self.cancel_pending_session_load();
             self.notify_error(
@@ -1849,11 +1848,11 @@ impl TuiApp {
             return false;
         }
         self.cancel_session_bound_work();
-        if policy == smelt_core::session::writer::ClosePolicy::RequireDurable {
+        if policy == smelt_session::writer::ClosePolicy::RequireDurable {
             self.save_session();
         }
-        let deadline = std::time::Instant::now()
-            + smelt_core::session::writer::INTERACTIVE_PERSISTENCE_DEADLINE;
+        let deadline =
+            std::time::Instant::now() + smelt_session::writer::INTERACTIVE_PERSISTENCE_DEADLINE;
         if !self.close_session_persistence_until(policy, deadline) {
             return false;
         }
@@ -1875,9 +1874,9 @@ impl TuiApp {
         }
         let source_is_read_only = self.session_is_read_only();
         let close_policy = if source_is_read_only {
-            smelt_core::session::writer::ClosePolicy::AllowUnsaved
+            smelt_session::writer::ClosePolicy::AllowUnsaved
         } else {
-            smelt_core::session::writer::ClosePolicy::RequireDurable
+            smelt_session::writer::ClosePolicy::RequireDurable
         };
         if !self.begin_session_replacement(close_policy) {
             return;
@@ -1916,8 +1915,7 @@ impl TuiApp {
         if !self.conversation.is_active() {
             self.core.engine.send(UiCommand::Cancel);
         }
-        if !self.begin_session_replacement(smelt_core::session::writer::ClosePolicy::RequireDurable)
-        {
+        if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
             return;
         }
         self.clear_session_scoped_permissions_for_session_boundary();
@@ -1948,7 +1946,7 @@ impl TuiApp {
         while self.core.engine.try_recv().is_ok() {}
     }
 
-    fn install_loaded_session(&mut self, loaded: session::Session) {
+    fn install_loaded_session(&mut self, loaded: smelt_session::Session) {
         let session_cwd = self.conversation.install_loaded_session(loaded);
         if let crate::app::cwd::SessionCwdRestore::Fallback {
             requested,
@@ -1971,9 +1969,9 @@ impl TuiApp {
 
     pub(super) fn notify_writer_startup_failure(
         &mut self,
-        cause: &smelt_core::session::writer::PersistenceCause,
+        cause: &smelt_session::writer::PersistenceCause,
     ) {
-        if cause.class == smelt_core::session::writer::PersistenceFailureClass::Ownership {
+        if cause.class == smelt_session::writer::PersistenceFailureClass::Ownership {
             let reason = "this session is already open in another window";
             self.conversation.mark_read_only(reason.into());
             self.record_notice_with_lifetime(
@@ -2066,7 +2064,7 @@ impl TuiApp {
         crate::lua::scope_app(self, || kept_history_items(&items, lua))
     }
 
-    pub fn load_session(&mut self, loaded: session::Session) {
+    pub fn load_session(&mut self, loaded: smelt_session::Session) {
         let lua = self.lua.execution();
         let transcript = crate::lua::scope_app(self, || {
             crate::app::transcript::LoadedTranscript::full(build_transcript_from_session(
@@ -2088,8 +2086,7 @@ impl TuiApp {
         // Loading a session is a hard boundary for engine and Lua work tied to
         // the previous session.
         let old_id = self.conversation.session().id.clone();
-        if !self.begin_session_replacement(smelt_core::session::writer::ClosePolicy::RequireDurable)
-        {
+        if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
             return;
         }
         self.conversation.clear_live_session();
@@ -2160,8 +2157,7 @@ impl TuiApp {
         document: crate::app::session_document::StoreBackedSessionDocument,
         writer: Option<smelt_store::SessionWriter>,
     ) -> bool {
-        if !self.begin_session_replacement(smelt_core::session::writer::ClosePolicy::RequireDurable)
-        {
+        if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
             return false;
         }
         self.adopt_store_backed_session(document, writer);
@@ -2343,7 +2339,7 @@ impl TuiApp {
 
     pub(crate) fn session_set_checkpoint(
         &mut self,
-        checkpoint: Option<smelt_core::ContextCheckpoint>,
+        checkpoint: Option<smelt_session::ContextCheckpoint>,
     ) {
         self.conversation.set_checkpoint(checkpoint);
     }
@@ -2406,8 +2402,8 @@ impl TuiApp {
     pub(crate) fn retry_blocked_persistence(&mut self) -> bool {
         let metadata = self.runtime_session_metadata();
         match self.conversation.retry_blocked_persistence(metadata) {
-            Ok(smelt_core::session::SaveStatus::Unchanged) => false,
-            Ok(smelt_core::session::SaveStatus::DeferredStartup) => {
+            Ok(smelt_session::SaveStatus::Unchanged) => false,
+            Ok(smelt_session::SaveStatus::DeferredStartup) => {
                 self.pending_session_save = true;
                 self.request_urgent_render();
                 true
@@ -2425,26 +2421,26 @@ impl TuiApp {
         let _perf = smelt_perf::perf::begin("session:save");
         let metadata = self.runtime_session_metadata();
         match self.conversation.save(metadata) {
-            Ok(smelt_core::session::SaveStatus::Unchanged) => {
+            Ok(smelt_session::SaveStatus::Unchanged) => {
                 smelt_perf::perf::record_value("session:save:skipped_unchanged", 1);
             }
-            Ok(smelt_core::session::SaveStatus::DeferredStartup) => {
+            Ok(smelt_session::SaveStatus::DeferredStartup) => {
                 self.pending_session_save = true;
                 self.request_urgent_render();
             }
-            Ok(smelt_core::session::SaveStatus::SkippedReadOnly)
-            | Ok(smelt_core::session::SaveStatus::DurableEphemeral)
-            | Ok(smelt_core::session::SaveStatus::Submitted) => {}
+            Ok(smelt_session::SaveStatus::SkippedReadOnly)
+            | Ok(smelt_session::SaveStatus::DurableEphemeral)
+            | Ok(smelt_session::SaveStatus::Submitted) => {}
             Err(message) => {
                 self.notify_session_save_failure(&self.conversation.session().id.clone(), &message);
             }
         }
     }
 
-    fn runtime_session_metadata(&self) -> smelt_core::session::RuntimeSessionMetadata {
+    fn runtime_session_metadata(&self) -> smelt_session::RuntimeSessionMetadata {
         self.core
             .config
-            .session_metadata(self.conversation.session(), session::now_ms())
+            .session_metadata(self.conversation.session(), smelt_session::now_ms())
     }
 
     pub(crate) fn update_session_persist_metadata(&mut self) {
@@ -2460,7 +2456,7 @@ impl TuiApp {
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn save_session_and_flush(&mut self) {
         self.save_session_and_flush_with_timeout(
-            smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
+            smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,
         );
     }
 
@@ -2474,9 +2470,9 @@ impl TuiApp {
 
     /// Waits until every submitted save is durable.
     #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn flush_persist(&mut self) -> smelt_core::session::writer::PersistenceFlushOutcome {
+    pub(crate) fn flush_persist(&mut self) -> smelt_session::writer::PersistenceFlushOutcome {
         self.flush_persist_until(
-            std::time::Instant::now() + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
+            std::time::Instant::now() + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,
         )
     }
 
@@ -2484,11 +2480,11 @@ impl TuiApp {
     pub(crate) fn flush_persist_until(
         &mut self,
         deadline: std::time::Instant,
-    ) -> smelt_core::session::writer::PersistenceFlushOutcome {
+    ) -> smelt_session::writer::PersistenceFlushOutcome {
         let outcome = self.conversation.open_mut().flush_until(deadline);
         // Failures reach the user through the persistence report.
         self.drain_persist_reports();
-        if outcome == smelt_core::session::writer::PersistenceFlushOutcome::Deadline {
+        if outcome == smelt_session::writer::PersistenceFlushOutcome::Deadline {
             self.notify_session_save_failure(
                 &self.conversation.session().id.clone(),
                 "session save did not finish in time",
@@ -2499,7 +2495,7 @@ impl TuiApp {
 
     fn close_session_persistence_until(
         &mut self,
-        policy: smelt_core::session::writer::ClosePolicy,
+        policy: smelt_session::writer::ClosePolicy,
         deadline: std::time::Instant,
     ) -> bool {
         let session_id = self.conversation.session().id.clone();
@@ -2528,9 +2524,9 @@ impl TuiApp {
     pub(crate) fn shutdown_persist(&mut self) -> Result<(), String> {
         self.save_session();
         let deadline =
-            std::time::Instant::now() + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE;
+            std::time::Instant::now() + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE;
         if self.close_session_persistence_until(
-            smelt_core::session::writer::ClosePolicy::RequireDurable,
+            smelt_session::writer::ClosePolicy::RequireDurable,
             deadline,
         ) {
             Ok(())
@@ -2739,7 +2735,7 @@ impl TuiApp {
             (
                 Some(input),
                 Some(transcript),
-                smelt_core::session_runtime::EffectiveModePlan::Ready(mode),
+                smelt_session::live::EffectiveModePlan::Ready(mode),
                 Some(user_turn_count),
             ) => Ok(RewindPreparation::Ready(PreparedRewind {
                 history_idx,
@@ -2991,7 +2987,7 @@ impl TuiApp {
         &mut self,
         item: HistoryItem,
         block: Option<Block>,
-    ) -> smelt_core::session_runtime::ModelHistoryRead {
+    ) -> smelt_session::live::ModelHistoryRead {
         let _perf = smelt_perf::perf::begin("agent:stage_request_history");
         let history = self.conversation.model_history_read();
         self.commit_request_history_item_to_document(item, block);
@@ -3027,7 +3023,7 @@ impl TuiApp {
 mod checkpoint_tests {
     use super::*;
     use protocol::Content;
-    use smelt_core::ContextCheckpoint;
+    use smelt_session::ContextCheckpoint;
 
     fn session_reader(
         app: &crate::app::test_harness::TestApp,
@@ -3209,7 +3205,7 @@ mod checkpoint_tests {
         assert!(
             matches!(
                 outcome,
-                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+                smelt_session::writer::PersistenceFlushOutcome::Durable
             ),
             "large fixture initial publication did not become durable: {outcome:?}"
         );
@@ -3293,7 +3289,7 @@ mod checkpoint_tests {
         );
         assert!(matches!(
             app.flush_persist(),
-            smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            smelt_session::writer::PersistenceFlushOutcome::Durable
         ));
 
         app.load_session(session);
@@ -3372,7 +3368,7 @@ mod checkpoint_tests {
     }
 
     fn is_compaction_summary_item(item: &HistoryItem) -> bool {
-        smelt_core::session::is_context_checkpoint_summary(item)
+        smelt_session::is_context_checkpoint_summary(item)
     }
 
     async fn add_background_process(app: &mut crate::app::test_harness::TestApp) -> String {
@@ -3403,9 +3399,9 @@ mod checkpoint_tests {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).expect("read rust source");
-                let direct_core = ["smelt_core::session::", "load_full("].concat();
-                let direct_imported = ["session::", "load_full("].concat();
-                let wrapper_call = ["session::", "load_full(id)"].concat();
+                let direct_core = ["smelt_session::", "load_full("].concat();
+                let direct_imported = ["smelt_session::", "load_full("].concat();
+                let wrapper_call = ["smelt_session::", "load_full(id)"].concat();
                 for (line_idx, line) in source.lines().enumerate() {
                     let is_direct = line.contains(&direct_core) || line.contains(&direct_imported);
                     let is_wrapper =
@@ -3451,7 +3447,7 @@ mod checkpoint_tests {
             .sessions
             .load_resume(&id, 80, 24)
             .expect("stored session resume should load");
-        let live = smelt_core::session_runtime::LiveSession::from_store(
+        let live = smelt_session::live::LiveSession::from_store(
             resume.address,
             resume.head.history_len.as_usize(),
             resume.user_turn_count,
@@ -3608,7 +3604,7 @@ mod checkpoint_tests {
         smelt_perf::perf::set_enabled(false);
         assert_eq!(page.turns.len(), 2);
         assert_eq!(page.turns[1].history_idx, 16_385);
-        assert!(page.turns[0].label.len() <= smelt_core::session_runtime::REWIND_LABEL_BYTES);
+        assert!(page.turns[0].label.len() <= smelt_session::live::REWIND_LABEL_BYTES);
         assert_eq!(
             smelt_perf::perf::snapshot()
                 .values
@@ -3793,7 +3789,7 @@ mod checkpoint_tests {
         };
         app.tui.apply_prepared_rewind(prepared);
         let read = app.tui.conversation.model_history_read();
-        assert!(read.needs_storage(smelt_core::session_runtime::TurnHistoryForm::Items));
+        assert!(read.needs_storage(smelt_session::live::TurnHistoryForm::Items));
         let identity = read.identity().unwrap();
         let history = read.read().unwrap().items;
         assert_eq!(history.len(), 64);
@@ -4395,7 +4391,7 @@ mod checkpoint_tests {
         let flush = app.flush_persist();
         assert!(matches!(
             flush,
-            smelt_core::session::writer::PersistenceFlushOutcome::Durable
+            smelt_session::writer::PersistenceFlushOutcome::Durable
         ));
 
         let history = app
@@ -5102,7 +5098,7 @@ mod checkpoint_tests {
         add_background_process(&mut app).await;
         assert_eq!(app.tui.core.jobs.running_count(), 1);
 
-        let loaded = smelt_core::session::Session::new(99, std::path::PathBuf::from("/tmp/loaded"));
+        let loaded = smelt_session::Session::new(99, std::path::PathBuf::from("/tmp/loaded"));
         app.load_session(loaded);
 
         assert_eq!(app.tui.core.jobs.running_count(), 0);
@@ -5240,8 +5236,7 @@ mod checkpoint_tests {
 
     #[test]
     fn history_snapshots_truncate_entries_beyond_idx() {
-        let mut snaps =
-            smelt_core::session::HistorySnapshots::from_vec(vec![(1, 10), (3, 30), (5, 50)]);
+        let mut snaps = smelt_session::HistorySnapshots::from_vec(vec![(1, 10), (3, 30), (5, 50)]);
         snaps.truncate_after(4);
         assert_eq!(snaps.as_slice(), &[(1, 10), (3, 30)]);
         snaps.truncate_after(0);
@@ -5250,7 +5245,7 @@ mod checkpoint_tests {
 
     #[test]
     fn model_history_checkpoint_skip_count() {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             user("0"),
             assistant("0a"),
@@ -5278,7 +5273,7 @@ mod checkpoint_tests {
 
     #[test]
     fn rewind_restores_context_snapshot_without_rewinding_cumulative_spend() {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![user("a"), assistant("b")];
         session.session_usage.prompt_tokens = Some(10);
         session.session_usage.completion_tokens = Some(1);
@@ -5436,7 +5431,7 @@ mod checkpoint_tests {
         assert!(
             matches!(
                 outcome,
-                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+                smelt_session::writer::PersistenceFlushOutcome::Durable
             ),
             "newer save should converge after truncation: {outcome:?}"
         );
@@ -5470,7 +5465,7 @@ mod checkpoint_tests {
     #[test]
     fn app_rewind_marks_context_tokens_stale_for_different_model() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
-        let old_identity = smelt_core::session::ContextTokenIdentity {
+        let old_identity = smelt_session::ContextTokenIdentity {
             model: Some("old-model".into()),
             api_base: Some("https://old.example".into()),
             provider_type: Some("old-provider".into()),
@@ -5587,7 +5582,7 @@ mod checkpoint_tests {
 
     #[test]
     fn rewind_past_all_context_snapshots_clears_context_not_cumulative_usage() {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![user("a"), assistant("b")];
         session.session_usage.prompt_tokens = Some(10);
         session.context_tokens = Some(50);
@@ -5604,7 +5599,7 @@ mod checkpoint_tests {
 
     #[test]
     fn rewind_past_checkpoint_restores_pre_checkpoint_snapshot() {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![user("old"), assistant("old reply")];
         session.session_usage.prompt_tokens = Some(10);
         session.context_tokens = Some(50);
@@ -5645,7 +5640,7 @@ mod checkpoint_tests {
 
     #[test]
     fn rewind_past_checkpoint_without_snapshot_clears_context_tokens() {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             user("old"),
             assistant("old reply"),
@@ -5682,7 +5677,7 @@ mod checkpoint_tests {
 
     #[test]
     fn rewind_keeps_checkpoint_clears_incompatible_context_snapshot() {
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.history = vec![
             user("old"),
             assistant("old reply"),

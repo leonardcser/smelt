@@ -24,7 +24,7 @@ fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
     app.set_terminal_size(80, 16);
     let session_id = app.session_snapshot().id.clone();
     let mut session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     session.id = session_id.clone();
     session.history = (0..count)
         .map(|idx| protocol::HistoryItem::user(protocol::Content::text(format!("item {idx}"))))
@@ -32,7 +32,7 @@ fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
     let records = (0..count)
         .map(|idx| test_block_record(idx, &content(idx)))
         .collect::<Vec<_>>();
-    let mut commit = smelt_core::session::full_commit(&session).unwrap();
+    let mut commit = smelt_session::full_commit(&session).unwrap();
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
         0, records,
     ));
@@ -41,7 +41,7 @@ fn sparse_search_app(count: u64, content: impl Fn(u64) -> String) -> TestApp {
         .store()
         .writer(&session_id)
         .unwrap()
-        .commit(&smelt_core::session::store_identity(&session), &commit)
+        .commit(&smelt_session::store_identity(&session), &commit)
         .unwrap();
     let store_address = sessions.address(session_id.clone());
 
@@ -506,7 +506,7 @@ fn transcript_search_session_switch_discards_pending_results() {
     let stale = pending_search_result(&mut app);
     let previous_id = app.session_snapshot().id.clone();
     let replacement =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
 
     app.load_session(replacement);
     assert_ne!(app.session_snapshot().id, previous_id);

@@ -3161,6 +3161,7 @@ dependencies = [
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
+ "smelt-session",
  "smelt-store",
  "smelt-test-support",
  "smelt-tools",
@@ -3225,6 +3226,7 @@ dependencies = [
  "smelt-perf",
  "smelt-protocol",
  "smelt-sandbox",
+ "smelt-session",
  "smelt-store",
  "smelt-test-support",
  "smelt-text",
@@ -3375,6 +3377,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "smelt-session"
+version = "0.0.0-dev"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smelt-paths",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-store",
+ "smelt-text",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "smelt-store"
 version = "0.0.0-dev"
 dependencies = [
@@ -3513,6 +3532,7 @@ dependencies = [
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
+ "smelt-session",
  "smelt-store",
  "smelt-term",
  "smelt-test-support",
@@ -4672,6 +4692,7 @@ dependencies = [
  "smelt-llm",
  "smelt-perf",
  "smelt-protocol",
+ "smelt-session",
  "smelt-store",
  "smelt-tui",
  "tempfile",

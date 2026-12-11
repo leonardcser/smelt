@@ -13,11 +13,11 @@ use crate::host::{ContextWork, EngineState, LuaSession, SessionStatus};
 use crate::lua::ask::{AskContext, AskRequest};
 use crate::messages::MessageKind;
 use crate::runtime::Core;
-use crate::session::document::{TurnStateMutation, UsageMutation};
-use crate::session::writer::ClosePolicy;
-use crate::session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
 use crate::session_host::requests::{self, RequestHooks, TurnRun};
 use crate::session_host::SessionFrontend;
+use smelt_session::document::{TurnStateMutation, UsageMutation};
+use smelt_session::writer::ClosePolicy;
+use smelt_session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
 
 /// How long closing waits for the session to be saved.
 const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -297,7 +297,7 @@ impl<C: Client> Runner<C> {
     }
 
     fn new_session(core: &Core, persistence: SessionPersistence) -> OpenSession<NoRecords> {
-        let mut session = crate::session::Session::new(core.env.pid(), core.env.cwd());
+        let mut session = smelt_session::Session::new(core.env.pid(), core.env.cwd());
         session.fast_mode = Some(core.config.settings.fast_mode);
         OpenSession::new(
             session,
@@ -354,7 +354,7 @@ impl<C: Client> Runner<C> {
             .sessions
             .load_resume(id, 0, 0)
             .map_err(|error| failed(&error))?;
-        let live = crate::session_runtime::LiveSession::from_store(
+        let live = smelt_session::live::LiveSession::from_store(
             resume.address,
             resume.head.history_len.as_usize(),
             resume.user_turn_count,
@@ -822,8 +822,7 @@ impl<C: Client> Runner<C> {
         self.session
             .document_mut()
             .apply_history_append(&cwd_note, identity)?;
-        let form =
-            crate::session_runtime::TurnHistoryForm::for_provider(&model_target.provider_type);
+        let form = crate::session_host::model::history_form(&model_target.provider_type);
         let history = self
             .session
             .document()

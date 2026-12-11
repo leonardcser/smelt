@@ -31,7 +31,7 @@ struct ActiveSessionPreview {
 
 enum SessionPreviewWorkerOperation {
     Load {
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
         id: String,
         width: u16,
         height: u16,
@@ -452,7 +452,7 @@ struct PreviewUnreadable;
 /// The tail of session `id`, or `None` when it is missing, has no saved
 /// transcript, or the load was cancelled.
 fn load_session_preview(
-    sessions: &smelt_core::session::SessionStorage,
+    sessions: &smelt_session::SessionStorage,
     id: &str,
     width: u16,
     height: u16,
@@ -941,10 +941,10 @@ mod tests {
     fn seed_session(
         state_root: &std::path::Path,
         marker: char,
-    ) -> (smelt_core::session::SessionStorage, String) {
-        let storage = smelt_core::session::SessionStorage::new(state_root.to_path_buf());
+    ) -> (smelt_session::SessionStorage, String) {
+        let storage = smelt_session::SessionStorage::new(state_root.to_path_buf());
         let session_id = marker.to_string().repeat(64);
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.id.clone_from(&session_id);
         storage.save(&session).expect("save preview session");
         let address = storage.address(session_id.clone());
@@ -965,7 +965,7 @@ mod tests {
 
     fn load_request(
         preview_generation: u64,
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
         id: String,
         width: u16,
         height: u16,
@@ -1007,9 +1007,9 @@ mod tests {
     #[test]
     fn worker_rejects_a_session_without_transcript_records() {
         let root = tempfile::tempdir().expect("preview state root");
-        let storage = smelt_core::session::SessionStorage::new(root.path().to_path_buf());
+        let storage = smelt_session::SessionStorage::new(root.path().to_path_buf());
         let session_id = "f".repeat(64);
-        let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+        let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
         session.id.clone_from(&session_id);
         storage.save(&session).expect("save recordless session");
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();

@@ -61,7 +61,7 @@ async fn wait_for_calls(app: &mut TestApp, path: &std::path::Path, count: usize)
 
 fn load_session(app: &mut TestApp) -> String {
     let session =
-        smelt_core::session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
     let id = session.id.clone();
     app.load_store_backed_session(
         crate::app::session_document::StoreBackedSessionDocument::new(

@@ -173,13 +173,13 @@ impl TestApp {
 
     /// Fresh, unsaved session bound to this app's process id and working
     /// directory.
-    pub fn new_session(&self) -> smelt_core::session::Session {
-        smelt_core::session::Session::new(self.tui.core.env.pid(), self.tui.core.env.cwd())
+    pub fn new_session(&self) -> smelt_session::Session {
+        smelt_session::Session::new(self.tui.core.env.pid(), self.tui.core.env.cwd())
     }
 
     /// Read-only copy of current session state, with its whole history, for
     /// integration assertions.
-    pub fn session_snapshot(&self) -> smelt_core::session::Session {
+    pub fn session_snapshot(&self) -> smelt_session::Session {
         let mut session = self.tui.conversation.session().clone();
         session.history = self.session_history();
         session
@@ -643,7 +643,7 @@ impl TestApp {
 
     pub(crate) fn wait_for_session_lifecycle(&mut self) {
         let deadline = std::time::Instant::now()
-            + smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE
+            + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE
             + std::time::Duration::from_secs(5);
         while self.tui.session_load.is_pending() || self.tui.conversation.open().writer_is_opening()
         {
@@ -861,7 +861,7 @@ impl TestApp {
 
     pub(crate) fn set_transcript_store_for_harness(
         &mut self,
-        store: Option<smelt_core::session::SessionStoreAddress>,
+        store: Option<smelt_session::SessionStoreAddress>,
     ) {
         self.tui
             .conversation
@@ -875,7 +875,7 @@ impl TestApp {
         self.tui.conversation.open().pause_persistence()
     }
 
-    pub(crate) fn flush_persist(&mut self) -> smelt_core::session::writer::PersistenceFlushOutcome {
+    pub(crate) fn flush_persist(&mut self) -> smelt_session::writer::PersistenceFlushOutcome {
         self.tui.flush_persist()
     }
 
@@ -887,7 +887,7 @@ impl TestApp {
         self.tui.session_is_read_only()
     }
 
-    pub(crate) fn load_session(&mut self, session: smelt_core::session::Session) {
+    pub(crate) fn load_session(&mut self, session: smelt_session::Session) {
         self.tui.load_session(session);
         self.wait_for_session_lifecycle();
     }
@@ -1079,9 +1079,7 @@ impl TestApp {
             .request_context_window(crate::app::ContextWindowRequest::Reconcile);
     }
 
-    pub(crate) fn active_context_token_identity(
-        &self,
-    ) -> smelt_core::session::ContextTokenIdentity {
+    pub(crate) fn active_context_token_identity(&self) -> smelt_session::ContextTokenIdentity {
         self.tui.active_context_token_identity()
     }
 
@@ -1206,7 +1204,7 @@ impl TestApp {
         &mut self,
         index: usize,
         truncate: bool,
-        identity: smelt_core::session::ContextTokenIdentity,
+        identity: smelt_session::ContextTokenIdentity,
     ) {
         self.tui
             .conversation
@@ -1224,7 +1222,7 @@ impl TestApp {
 
     pub(crate) fn session_set_checkpoint(
         &mut self,
-        checkpoint: Option<smelt_core::ContextCheckpoint>,
+        checkpoint: Option<smelt_session::ContextCheckpoint>,
     ) {
         self.tui.session_set_checkpoint(checkpoint);
     }
@@ -1332,7 +1330,7 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn install_live_session_for_harness(
         &mut self,
-        live_session: smelt_core::session_runtime::LiveSession,
+        live_session: smelt_session::live::LiveSession,
     ) {
         self.tui
             .conversation

@@ -62,7 +62,7 @@ pub(super) struct PlatformRuntime {
     terminal_focused: bool,
     terminal: Option<crate::term_setup::TuiTerminal>,
     input_pause: Option<crate::term_input::TerminalInputPause>,
-    sessions: smelt_core::session::SessionStorage,
+    sessions: smelt_session::SessionStorage,
     inspect_server: std::sync::Arc<std::sync::Mutex<Option<crate::inspect_server::Server>>>,
     sleep_inhibitor: crate::sleep_inhibit::SleepInhibitor,
     job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_tools::process::JobCompletion>,
@@ -82,7 +82,7 @@ impl PlatformRuntime {
     pub(super) fn new(
         env: &engine::env::RuntimeEnv,
         agent_session: bool,
-        sessions: smelt_core::session::SessionStorage,
+        sessions: smelt_session::SessionStorage,
         job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<
             smelt_tools::process::JobCompletion,
         >,
@@ -642,7 +642,7 @@ mod tests {
         let mut platform = PlatformRuntime::new(
             &env,
             true,
-            smelt_core::session::SessionStorage::from_env(&env),
+            smelt_session::SessionStorage::new(env.state_dir().clone()),
             job_completion_rx,
             None,
         );
@@ -746,7 +746,7 @@ mod tests {
         let mut platform = PlatformRuntime::new(
             &env,
             true,
-            smelt_core::session::SessionStorage::from_env(&env),
+            smelt_session::SessionStorage::new(env.state_dir().clone()),
             completion_rx,
             None,
         );

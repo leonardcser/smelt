@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::messages::MessageKind;
 use crate::runner::{Approval, ApprovalPrompt, Client, ClientInput, Runner, TurnEnd};
-use crate::session::{SessionListQuery, SessionPersistence};
+use smelt_session::{SessionListQuery, SessionPersistence};
 
 /// The ACP version smelt speaks.
 const PROTOCOL_VERSION: u64 = 1;

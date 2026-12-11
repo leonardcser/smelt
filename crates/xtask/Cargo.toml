@@ -23,3 +23,4 @@ tempfile.workspace = true
 libc.workspace = true
 clap = { version = "4", features = ["derive"] }
 smelt-llm.workspace = true
+smelt-session.workspace = true

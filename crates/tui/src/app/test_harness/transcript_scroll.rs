@@ -77,16 +77,16 @@ impl TranscriptScrollProbeState {
 
 struct SparseTranscriptFixture {
     root: std::path::PathBuf,
-    store: smelt_core::session::SessionStoreAddress,
+    store: smelt_session::SessionStoreAddress,
 }
 
 impl SparseTranscriptFixture {
     fn new(root: std::path::PathBuf, records: &[TranscriptBlockRecord]) -> Self {
         let _ = std::fs::remove_dir_all(&root);
         let session_id = "f".repeat(64);
-        let mut session = smelt_core::session::Session::new(1, root.clone());
+        let mut session = smelt_session::Session::new(1, root.clone());
         session.id = session_id.clone();
-        let sessions = smelt_core::session::SessionStorage::new(root.clone());
+        let sessions = smelt_session::SessionStorage::new(root.clone());
         sessions
             .save(&session)
             .expect("write transcript fixture session");
@@ -96,7 +96,7 @@ impl SparseTranscriptFixture {
         Self { root, store }
     }
 
-    fn store(&self) -> &smelt_core::session::SessionStoreAddress {
+    fn store(&self) -> &smelt_session::SessionStoreAddress {
         &self.store
     }
 }

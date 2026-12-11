@@ -628,12 +628,12 @@ impl TuiApp {
     fn prepare_request_input(
         &mut self,
         dispatch: PreparedTurnDispatch,
-        history: smelt_core::session_runtime::ModelHistoryRead,
+        history: smelt_session::live::ModelHistoryRead,
         block_id: Option<smelt_transcript::transcript_model::BlockId>,
         expand_files: bool,
     ) -> Option<TurnState> {
         let content = dispatch.turn.input.provider_content();
-        let form = smelt_core::session_runtime::TurnHistoryForm::for_provider(
+        let form = smelt_core::session_host::model::history_form(
             &dispatch.turn.model_target.provider_type,
         );
         if !expand_files && !history.needs_storage(form) {
@@ -964,7 +964,7 @@ impl TuiApp {
     fn dispatch_prepared_turn(
         &mut self,
         turn: PreparedTurn,
-        history: smelt_core::session_runtime::ModelHistoryRead,
+        history: smelt_session::live::ModelHistoryRead,
     ) -> Option<TurnState> {
         let dispatch = self.prepare_turn_dispatch(turn, None)?;
         self.prepare_request_input(dispatch, history, None, false)
@@ -2102,7 +2102,7 @@ mod tests {
 
     fn save_record_backed_session(
         app: &crate::app::test_harness::TestApp,
-        session: &smelt_core::session::Session,
+        session: &smelt_session::Session,
         transcript_text: &str,
     ) {
         app.tui.core.sessions.save(session).expect("save session");
@@ -2544,7 +2544,7 @@ mod tests {
         assert!(
             matches!(
                 flush,
-                smelt_core::session::writer::PersistenceFlushOutcome::Durable
+                smelt_session::writer::PersistenceFlushOutcome::Durable
             ),
             "cancel did not become durable: {flush:?}"
         );
@@ -2587,7 +2587,7 @@ mod tests {
                 assert!(
                     matches!(
                         flush,
-                        smelt_core::session::writer::PersistenceFlushOutcome::Durable
+                        smelt_session::writer::PersistenceFlushOutcome::Durable
                     ),
                     "{flush:?}"
                 );
@@ -3083,8 +3083,7 @@ mod tests {
         app.tui.request_session_load(&target.id);
         wait_for_session_load_result(&mut app);
         wait_for_source_close(&mut app);
-        let deadline_ms =
-            smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE.as_millis() as u64;
+        let deadline_ms = smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE.as_millis() as u64;
         app.feed_one(crate::app::test_harness::SourceEvent::Tick(deadline_ms - 1));
         app.tui.drain_persist_reports();
         assert!(app.tui.session_load.is_pending());

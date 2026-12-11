@@ -3033,7 +3033,6 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
- "ego-tree",
  "futures-util",
  "glob",
  "globset",
@@ -3046,14 +3045,11 @@ dependencies = [
  "neo_frizbee",
  "notify",
  "process-wrap",
- "reqwest",
  "rmcp",
  "scoped-tls-hkt",
- "scraper",
  "serde",
  "serde_json",
  "sha2",
- "shlex",
  "smelt-buffer",
  "smelt-engine",
  "smelt-kernel",
@@ -3063,6 +3059,7 @@ dependencies = [
  "smelt-perf",
  "smelt-protocol",
  "smelt-sandbox",
+ "smelt-session",
  "smelt-store",
  "smelt-text",
  "smelt-tools",
@@ -3228,6 +3225,23 @@ name = "smelt-sandbox"
 version = "0.0.0-dev"
 
 [[package]]
+name = "smelt-session"
+version = "0.0.0-dev"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smelt-paths",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-store",
+ "smelt-text",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "smelt-store"
 version = "0.0.0-dev"
 dependencies = [
@@ -3285,6 +3299,7 @@ version = "0.0.0-dev"
 dependencies = [
  "dirs",
  "ego-tree",
+ "futures-util",
  "glob",
  "globset",
  "ignore",
@@ -3295,6 +3310,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shlex",
+ "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
  "smelt-protocol",
@@ -3355,6 +3371,7 @@ dependencies = [
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
+ "smelt-session",
  "smelt-store",
  "smelt-term",
  "smelt-test-support",

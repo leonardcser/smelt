@@ -794,7 +794,7 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
         app.tui.save_deferred_session_batch_if_ready();
         let outcome = app.flush_persist();
         match outcome {
-            smelt_core::session::writer::PersistenceFlushOutcome::Durable => {
+            smelt_session::writer::PersistenceFlushOutcome::Durable => {
                 // The app takes the durable save in as the event loop would,
                 // so measurements start from a settled fixture.
                 app.tui.drain_persist_reports();
@@ -808,7 +808,7 @@ fn save_bench_fixture(app: &mut TestApp, label: &str) -> smelt_store::StoreHead 
                     .expect("durable save")
                     .head;
             }
-            smelt_core::session::writer::PersistenceFlushOutcome::Deadline
+            smelt_session::writer::PersistenceFlushOutcome::Deadline
                 if std::time::Instant::now() < deadline => {}
             other => panic!("{label} fixture persistence failed: {other:?}"),
         }
@@ -1221,7 +1221,7 @@ fn user_jump_bench_fixture() -> Option<(std::path::PathBuf, String)> {
         std::env::var_os("SMELT_TRANSCRIPT_USER_JUMP_FIXTURE").filter(|value| !value.is_empty())?;
     let session_id = std::env::var("SMELT_TRANSCRIPT_USER_JUMP_SESSION_ID")
         .expect("SMELT_TRANSCRIPT_USER_JUMP_SESSION_ID is required with a fixture");
-    smelt_core::session_id::SessionId::parse(&session_id)
+    smelt_session::id::SessionId::parse(&session_id)
         .expect("SMELT_TRANSCRIPT_USER_JUMP_SESSION_ID must be a session ID");
     Some((fixture.into(), session_id))
 }
@@ -1754,7 +1754,7 @@ fn resume_bench_preview_bytes() -> usize {
 }
 
 fn seed_resume_bench_session(id: String, updated_at_ms: u64, target_text_bytes: usize, cwd: &str) {
-    let mut session = smelt_core::session::Session::new(4242, std::path::PathBuf::from(cwd));
+    let mut session = smelt_session::Session::new(4242, std::path::PathBuf::from(cwd));
     session.id = id.clone();
     session.title = Some(format!("resume bench {id}"));
     session.first_user_message = Some(format!("open resume dialog for {id}").into());
@@ -1784,7 +1784,7 @@ fn seed_resume_bench_session(id: String, updated_at_ms: u64, target_text_bytes: 
         ));
         turn += 1;
     }
-    smelt_core::session::storage()
+    smelt_session::SessionStorage::in_state_dir()
         .save(&session)
         .expect("save resume bench session");
 }
@@ -4294,7 +4294,7 @@ fn hot_path_fixture_dir() -> Option<std::path::PathBuf> {
 fn hot_path_fixture_session_id() -> String {
     let session_id = std::env::var("SMELT_TRANSCRIPT_HOT_PATH_SESSION_ID")
         .expect("SMELT_TRANSCRIPT_HOT_PATH_SESSION_ID is required with a fixture");
-    smelt_core::session_id::SessionId::parse(&session_id)
+    smelt_session::id::SessionId::parse(&session_id)
         .expect("SMELT_TRANSCRIPT_HOT_PATH_SESSION_ID must be a session ID");
     session_id
 }
@@ -4396,11 +4396,11 @@ fn saved_hot_path_app(
     };
     session.history = (0..history_len).map(|idx| item(idx, item_bytes)).collect();
     if let Some(first_live_index) = checkpoint_first_live {
-        session.checkpoint = Some(smelt_core::ContextCheckpoint {
+        session.checkpoint = Some(smelt_session::ContextCheckpoint {
             kind: "benchmark".into(),
             summary: "checkpointed benchmark prefix".into(),
             first_live_index: first_live_index.min(history_len),
-            created_at_ms: smelt_core::session::now_ms(),
+            created_at_ms: smelt_session::now_ms(),
             tokens_before: Some(10_000),
             tokens_after_estimate: Some(1_000),
             tokens_after_estimate_history_len: Some(history_len),
@@ -4427,8 +4427,7 @@ fn saved_hot_path_app(
             })
             .collect::<Result<Vec<_>, _>>()
             .expect("project hot path fixture records");
-        let mut commit =
-            smelt_core::session::full_commit(&session).expect("prepare hot path fixture");
+        let mut commit = smelt_session::full_commit(&session).expect("prepare hot path fixture");
         commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
             0, records,
         ));
@@ -4438,7 +4437,7 @@ fn saved_hot_path_app(
             .store()
             .writer(&session_id)
             .expect("open hot path fixture writer")
-            .commit(&smelt_core::session::store_identity(&session), &commit)
+            .commit(&smelt_session::store_identity(&session), &commit)
             .expect("seed hot path fixture");
     }
     drop(session);
@@ -5157,7 +5156,7 @@ fn transcript_layout_hot_path_benchmark_suite() {
 fn saved_archive_bench_app(
     checkpoint_count: usize,
 ) -> (TestApp, smelt_store::SessionReader, usize) {
-    use smelt_core::session::{ContextCheckpoint, ContextCheckpointEvent};
+    use smelt_session::{ContextCheckpoint, ContextCheckpointEvent};
 
     let mut app = TestApp::builder().build();
     let history_len = 1024;
@@ -5273,7 +5272,7 @@ fn session_storage_store_fork_is_independent_of_archive_bytes() {
 #[test]
 #[ignore = "manual resource acceptance; see TESTING.md"]
 fn session_storage_clean_fork_capture_is_independent_of_record_count() {
-    use smelt_core::session::{ContextCheckpoint, ContextCheckpointEvent};
+    use smelt_session::{ContextCheckpoint, ContextCheckpointEvent};
 
     smelt_perf::alloc::enable();
     let mut samples = Vec::new();
@@ -5317,7 +5316,7 @@ fn session_storage_clean_fork_capture_is_independent_of_record_count() {
             first_live_index: 2,
             ..Default::default()
         });
-        let mut commit = smelt_core::session::full_commit(&session).unwrap();
+        let mut commit = smelt_session::full_commit(&session).unwrap();
         commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
             0,
             texts
@@ -5352,7 +5351,7 @@ fn session_storage_clean_fork_capture_is_independent_of_record_count() {
         store
             .writer(&session.id)
             .unwrap()
-            .commit(&smelt_core::session::store_identity(&session), &commit)
+            .commit(&smelt_session::store_identity(&session), &commit)
             .unwrap();
         assert!(app.resume_session(&session.id));
         assert_eq!(app.session_snapshot().id, session.id);

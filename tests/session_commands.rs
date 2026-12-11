@@ -88,13 +88,15 @@ fn session_storage_commands_doctor_and_backup() {
     let state = tempfile::tempdir().unwrap();
     let guard = ProcessEnvironmentGuard::capture();
     guard.set_var("XDG_STATE_HOME", state.path());
-    let mut session = smelt_core::session::Session::new(1, std::path::PathBuf::from("/tmp"));
+    let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
     session
         .history
         .push(protocol::HistoryItem::user(protocol::Content::text(
             "persist me",
         )));
-    smelt_core::session::storage().save(&session).unwrap();
+    smelt_session::SessionStorage::in_state_dir()
+        .save(&session)
+        .unwrap();
 
     let doctor = smelt(state.path(), &["session", "doctor", &session.id, "--json"]);
     assert!(

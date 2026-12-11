@@ -215,7 +215,7 @@ pub struct TuiAppOptions {
     /// Remembered startup selections applied after generation-zero Lua has
     /// declared the final model and mode catalogs.
     pub startup_selections: smelt_core::RuntimeSelections,
-    pub session_persistence: smelt_core::session::SessionPersistence,
+    pub session_persistence: smelt_session::SessionPersistence,
 }
 
 impl Default for TuiAppOptions {
@@ -227,7 +227,7 @@ impl Default for TuiAppOptions {
             mcp: None,
             prompt_inputs: None,
             startup_selections: smelt_core::RuntimeSelections::default(),
-            session_persistence: smelt_core::session::SessionPersistence::Persistent,
+            session_persistence: smelt_session::SessionPersistence::Persistent,
         }
     }
 }
@@ -1333,9 +1333,7 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn active_context_token_identity(
-        &self,
-    ) -> smelt_core::session::ContextTokenIdentity {
+    pub(crate) fn active_context_token_identity(&self) -> smelt_session::ContextTokenIdentity {
         self.core.config.context_token_identity()
     }
 
@@ -2135,7 +2133,7 @@ impl TuiApp {
         let initial_agent_mode = runtime_state.mode.clone();
         let initial_reasoning_effort = runtime_state.reasoning_effort.clone();
         let auto_reload_enabled = runtime_state.settings.auto_reload;
-        let mut session = smelt_core::session::Session::new(env.pid(), env.cwd());
+        let mut session = smelt_session::Session::new(env.pid(), env.cwd());
         session.fast_mode = Some(runtime_state.settings.fast_mode);
         let prompt_history = History::load(smelt_store::Store::new(env.state_dir()));
         let prompt_inputs = prompt_inputs
@@ -3172,15 +3170,13 @@ impl TuiApp {
     pub(crate) fn notify_session_persistence_failure(
         &mut self,
         session_id: &str,
-        cause: &smelt_core::session::writer::PersistenceCause,
+        cause: &smelt_session::writer::PersistenceCause,
     ) {
         let message = match cause.class {
-            smelt_core::session::writer::PersistenceFailureClass::Ownership => {
-                cause.message.clone()
-            }
-            smelt_core::session::writer::PersistenceFailureClass::Invariant
-            | smelt_core::session::writer::PersistenceFailureClass::Environment
-            | smelt_core::session::writer::PersistenceFailureClass::Unavailable => format!(
+            smelt_session::writer::PersistenceFailureClass::Ownership => cause.message.clone(),
+            smelt_session::writer::PersistenceFailureClass::Invariant
+            | smelt_session::writer::PersistenceFailureClass::Environment
+            | smelt_session::writer::PersistenceFailureClass::Unavailable => format!(
                 "{}; fix the storage problem, then run /retry-save to continue this session",
                 cause.message
             ),
@@ -4281,7 +4277,7 @@ impl TuiApp {
         let persistence_error = self.finalize_graceful_shutdown().err();
         let session_id = self.conversation.session().id.clone();
         let archive_error = tokio::time::timeout(
-            smelt_core::session::writer::DEFAULT_PERSISTENCE_DEADLINE,
+            smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE,
             self.core.agents.flush(&session_id),
         )
         .await

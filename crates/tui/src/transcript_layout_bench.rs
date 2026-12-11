@@ -619,8 +619,8 @@ fn resume_block_record(block_idx: usize, content: String) -> smelt_store::Stored
 }
 
 fn write_record_backed_resume_fixture(
-    sessions: &smelt_core::session::SessionStorage,
-    session: &smelt_core::session::Session,
+    sessions: &smelt_session::SessionStorage,
+    session: &smelt_session::Session,
     target_bytes: usize,
 ) -> (usize, usize, f64) {
     let setup_start = std::time::Instant::now();
@@ -628,9 +628,8 @@ fn write_record_backed_resume_fixture(
         .store()
         .writer(&session.id)
         .expect("open record resume fixture writer");
-    let identity = smelt_core::session::store_identity(session);
-    let commit =
-        smelt_core::session::full_commit(session).expect("prepare record resume fixture state");
+    let identity = smelt_session::store_identity(session);
+    let commit = smelt_session::full_commit(session).expect("prepare record resume fixture state");
     let mut head = writer
         .commit(&identity, &commit)
         .expect("initialize record resume fixture state");
@@ -667,13 +666,13 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
     smelt_perf::perf::set_enabled(true);
     let lua = crate::lua::LuaRuntime::new();
     let theme = Theme::default();
-    let session = smelt_core::session::Session::new(
+    let session = smelt_session::Session::new(
         std::process::id(),
         std::env::current_dir().unwrap_or_default(),
     );
     let session_id = session.id.clone();
     let storage_dir = tempfile::tempdir().expect("resume benchmark storage");
-    let sessions = smelt_core::session::SessionStorage::new(storage_dir.path().join("smelt"));
+    let sessions = smelt_session::SessionStorage::new(storage_dir.path().join("smelt"));
     let (record_count, generated_bytes, setup_ms) =
         write_record_backed_resume_fixture(&sessions, &session, target_bytes);
 

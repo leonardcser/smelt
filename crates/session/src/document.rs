@@ -8,11 +8,10 @@
 use std::collections::VecDeque;
 
 use protocol::{HistoryItem, ReasoningEffort, TokenUsage, TurnMeta};
-use smelt_transcript::transcript_model::{BlockOrigin, CapturedRecordChanges};
 
 use super::{ContextCheckpoint, ContextTokenIdentity, Session, SessionStoreAddress};
 use crate::context_estimate::PrepareContextEstimate;
-use crate::session_runtime::{HistoryNavigation, HistoryRead, LiveSession, ModelHistoryRead};
+use crate::live::{HistoryNavigation, HistoryRead, LiveSession, ModelHistoryRead};
 
 /// The transcript records saved with a session.
 pub trait RecordLog {
@@ -25,11 +24,20 @@ pub trait RecordLog {
     fn has_changes(&self) -> bool;
     /// Whether every change is durable.
     fn durable(&self) -> bool;
-    /// Takes the changes since the previous capture. Records whose origin is
-    /// history item `origins_rewritten_from` or later are written again.
-    fn capture(&mut self, origins_rewritten_from: Option<usize>) -> CapturedRecordChanges;
+    /// Takes the changes since the previous capture, saved with `history`.
+    /// Records whose origin is history item `origins_rewritten_from` or later
+    /// are written again. A capture that fails leaves its changes in place.
+    fn capture(
+        &mut self,
+        origins_rewritten_from: Option<usize>,
+        history: HistoryView<'_>,
+    ) -> Result<RecordChanges, String>;
     /// The changes the next capture would take, leaving them in place.
-    fn pending(&self, origins_rewritten_from: Option<usize>) -> CapturedRecordChanges;
+    fn pending(
+        &self,
+        origins_rewritten_from: Option<usize>,
+        history: HistoryView<'_>,
+    ) -> Result<RecordChanges, String>;
     /// The latest capture, `generation`, was never sent.
     fn abandon_capture(&mut self, generation: u64);
     /// Every capture of `epoch` through `generation` is durable.
@@ -42,6 +50,14 @@ pub trait RecordLog {
     fn clear_changes(&mut self);
     /// The store the records are read back from, if any.
     fn set_store(&mut self, store: Option<SessionStoreAddress>);
+}
+
+/// Record changes captured for one save.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecordChanges {
+    /// The capture they belong to.
+    pub generation: u64,
+    pub ops: smelt_store::TranscriptRecordChanges,
 }
 
 /// The records of a frontend that keeps no transcript. Records another
@@ -73,11 +89,12 @@ impl NoRecords {
         origins_rewritten_from.is_some() && self.stored > 0
     }
 
-    fn dropped(&self, generation: u64) -> CapturedRecordChanges {
-        CapturedRecordChanges {
+    fn dropped(&self, generation: u64) -> RecordChanges {
+        RecordChanges {
             generation,
-            shifts: vec![smelt_transcript::transcript_model::RecordShift::Truncate { len: 0 }],
-            puts: Vec::new(),
+            ops: smelt_store::TranscriptRecordChanges {
+                ops: vec![smelt_store::TranscriptRecordOp::Truncate { len: 0 }],
+            },
         }
     }
 }
@@ -98,27 +115,35 @@ impl RecordLog for NoRecords {
     fn durable(&self) -> bool {
         self.dropping.is_none()
     }
-    fn capture(&mut self, origins_rewritten_from: Option<usize>) -> CapturedRecordChanges {
+    fn capture(
+        &mut self,
+        origins_rewritten_from: Option<usize>,
+        _: HistoryView<'_>,
+    ) -> Result<RecordChanges, String> {
         if !self.drop_stored(origins_rewritten_from) {
-            return CapturedRecordChanges {
+            return Ok(RecordChanges {
                 generation: self.generation,
                 ..Default::default()
-            };
+            });
         }
         self.generation += 1;
         self.stored = 0;
         self.dropping = Some(self.generation);
-        self.dropped(self.generation)
+        Ok(self.dropped(self.generation))
     }
-    fn pending(&self, origins_rewritten_from: Option<usize>) -> CapturedRecordChanges {
-        if self.drop_stored(origins_rewritten_from) {
+    fn pending(
+        &self,
+        origins_rewritten_from: Option<usize>,
+        _: HistoryView<'_>,
+    ) -> Result<RecordChanges, String> {
+        Ok(if self.drop_stored(origins_rewritten_from) {
             self.dropped(self.generation + 1)
         } else {
-            CapturedRecordChanges {
+            RecordChanges {
                 generation: self.generation,
                 ..Default::default()
             }
-        }
+        })
     }
     fn abandon_capture(&mut self, generation: u64) {
         if self.dropping == Some(generation) {
@@ -316,8 +341,8 @@ impl<R: RecordLog> SessionDocument<R> {
             .map_or(&self.navigation, LiveSession::navigation)
     }
 
-    fn history(&self) -> SessionHistoryRef<'_> {
-        SessionHistoryRef::new(self.live_session.as_ref(), &self.session.history)
+    fn history(&self) -> HistoryView<'_> {
+        HistoryView::new(self.live_session.as_ref(), &self.session.history)
     }
 
     pub fn history_len(&self) -> usize {
@@ -349,7 +374,7 @@ impl<R: RecordLog> SessionDocument<R> {
         if let Some(live) = &self.live_session {
             return live.history_tail_read(max_items, max_bytes);
         }
-        crate::session_runtime::bounded_history_tail(&self.session.history, max_items, max_bytes)
+        crate::live::bounded_history_tail(&self.session.history, max_items, max_bytes)
             .map(HistoryRead::loaded)
     }
 
@@ -735,7 +760,7 @@ impl<R: RecordLog> SessionDocument<R> {
         } else {
             self.changes.captured_head
         };
-        let history = SessionHistoryRef::new(self.live_session.as_ref(), &self.session.history);
+        let history = HistoryView::new(self.live_session.as_ref(), &self.session.history);
         let history_len = history.len();
         let suffix = capture_suffix(
             RecordAccess::Take(&mut self.records),
@@ -974,7 +999,7 @@ struct CapturedSuffix {
 
 fn capture_suffix<R: RecordLog>(
     mut records: RecordAccess<'_, R>,
-    source_history: SessionHistoryRef<'_>,
+    source_history: HistoryView<'_>,
     base: smelt_store::StoreHead,
     history_dirty_from: Option<usize>,
 ) -> Result<CapturedSuffix, String> {
@@ -996,22 +1021,12 @@ fn capture_suffix<R: RecordLog>(
     // that point into a rewritten history suffix are written again.
     let origins_rewritten_from = history.as_ref().map(|suffix| suffix.start as usize);
     let changes = match &mut records {
-        RecordAccess::Take(records) => records.capture(origins_rewritten_from),
-        RecordAccess::Peek(records) => records.pending(origins_rewritten_from),
-    };
+        RecordAccess::Take(records) => records.capture(origins_rewritten_from, source_history),
+        RecordAccess::Peek(records) => records.pending(origins_rewritten_from, source_history),
+    }
+    .map_err(|error| format!("encode transcript records: {error}"))?;
     let record_generation = changes.generation;
-    let transcript = match (!changes.is_empty())
-        .then(|| record_ops(changes, source_history))
-        .transpose()
-    {
-        Ok(changes) => changes,
-        Err(error) => {
-            if let RecordAccess::Take(records) = &mut records {
-                records.abandon_capture(record_generation);
-            }
-            return Err(format!("encode transcript records: {error}"));
-        }
-    };
+    let transcript = (!changes.ops.is_empty()).then_some(changes.ops);
     Ok(CapturedSuffix {
         history,
         transcript,
@@ -1023,80 +1038,20 @@ fn capture_suffix<R: RecordLog>(
     })
 }
 
-/// The store operations for `changes`: the shifts in order, then the puts.
-fn record_ops(
-    changes: CapturedRecordChanges,
-    source_history: SessionHistoryRef<'_>,
-) -> Result<smelt_store::TranscriptRecordChanges, smelt_store::StoreError> {
-    use smelt_store::TranscriptRecordOp;
-    use smelt_transcript::transcript_model::RecordShift;
-    let row =
-        |idx: usize, record: smelt_transcript::transcript_model::CapturedTranscriptBlockRecord| {
-            let mut record = record.prepare();
-            // The store keeps only origins that name a history item. The
-            // in-memory origin stays: a pending rebuild may still need it.
-            if record
-                .record
-                .origin
-                .is_some_and(|origin| !origin_matches(&record.record, origin, source_history))
-            {
-                record.record.origin = None;
-            }
-            let _perf = smelt_perf::perf::begin("session:project_transcript_record");
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                idx,
-                record.block_id.get(),
-                &record.record,
-            )
-        };
-    let mut ops = Vec::with_capacity(changes.shifts.len() + changes.puts.len());
-    for shift in changes.shifts {
-        ops.push(match shift {
-            RecordShift::Insert { idx, record } => TranscriptRecordOp::Insert {
-                idx: idx as u64,
-                record: row(idx, *record)?,
-            },
-            RecordShift::Remove { idx } => TranscriptRecordOp::Remove { idx: idx as u64 },
-            RecordShift::Truncate { len } => TranscriptRecordOp::Truncate { len: len as u64 },
-        });
-    }
-    for (idx, record) in changes.puts {
-        ops.push(TranscriptRecordOp::Put {
-            idx: idx as u64,
-            record: row(idx, record)?,
-        });
-    }
-    Ok(smelt_store::TranscriptRecordChanges { ops })
-}
-
-/// Whether a history origin names a history item of the block's kind. Items
-/// outside memory are durable and were checked when their records were saved.
-fn origin_matches(
-    record: &crate::TranscriptBlockRecord,
-    origin: BlockOrigin,
-    history: SessionHistoryRef<'_>,
-) -> bool {
-    let BlockOrigin::History(index) = origin else {
-        return true;
-    };
-    index < history.len()
-        && history.in_memory(index).is_none_or(|item| {
-            protocol::transcript_block_kind_matches_history_item(record.block.kind(), item)
-        })
-}
-
+/// The history a save writes: in memory, or a live session whose durable
+/// prefix stays in the store.
 #[derive(Clone, Copy)]
-enum SessionHistoryRef<'a> {
+pub enum HistoryView<'a> {
     Materialized(&'a [HistoryItem]),
     StoreBacked(&'a LiveSession),
 }
 
-impl<'a> SessionHistoryRef<'a> {
+impl<'a> HistoryView<'a> {
     fn new(live_session: Option<&'a LiveSession>, session_history: &'a [HistoryItem]) -> Self {
         live_session.map_or(Self::Materialized(session_history), Self::StoreBacked)
     }
 
-    fn len(self) -> usize {
+    pub fn len(self) -> usize {
         match self {
             Self::Materialized(history) => history.len(),
             Self::StoreBacked(live) => live.history_len(),
@@ -1113,8 +1068,12 @@ impl<'a> SessionHistoryRef<'a> {
         }
     }
 
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
     /// The item at `index`, if it is held in memory.
-    fn in_memory(self, index: usize) -> Option<&'a HistoryItem> {
+    pub fn in_memory(self, index: usize) -> Option<&'a HistoryItem> {
         match self {
             Self::Materialized(history) => history.get(index),
             Self::StoreBacked(live) => index
@@ -2013,26 +1972,26 @@ mod tests {
         session
             .history
             .push(HistoryItem::user(Content::text("hello")));
-        let record = crate::TranscriptBlockRecord {
-            block: smelt_transcript::transcript_model::Block::Text {
-                content: "hello".into(),
-            },
-            content_hash: 0,
-            origin: Some(BlockOrigin::History(0)),
-            tool_state: None,
+        let record = smelt_store::StoredTranscriptBlock {
+            block_idx: 1,
+            history_idx: Some(0),
+            kind: "text".into(),
+            tool_call_id: None,
+            tool_name: None,
+            content_hash: "0".into(),
+            estimated_text_bytes: 5,
+            indexed_text: "hello".into(),
+            block_json: r#"{"Text":{"content":"hello"}}"#.into(),
+            origin_json: Some(r#"{"History":0}"#.into()),
+            tool_state_json: None,
             tool_render_revision: 0,
         };
-        let mut commit = super::super::full_commit(&session).unwrap();
+        let mut commit = crate::full_commit(&session).unwrap();
         commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
             0,
-            vec![
-                smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                    0, 1, &record,
-                )
-                .unwrap(),
-            ],
+            vec![record],
         ));
-        let identity = super::super::store_identity(&session);
+        let identity = crate::store_identity(&session);
         let head = store
             .writer(&session.id)
             .unwrap()
@@ -2056,7 +2015,7 @@ mod tests {
                 .unwrap()
                 .commit(&save.identity, &save.commit)
                 .unwrap();
-            assert!(document.acknowledge(super::super::writer::DurableSave {
+            assert!(document.acknowledge(crate::writer::DurableSave {
                 seq: save.seq,
                 head
             }));

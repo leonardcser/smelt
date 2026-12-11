@@ -510,7 +510,7 @@ impl AppStoryCtx {
     }
 
     /// Write a database-backed session fixture.
-    pub fn write_session_meta(&self, meta: &smelt_core::session::SessionMeta) {
+    pub fn write_session_meta(&self, meta: &smelt_session::SessionMeta) {
         self.app.seed_session_meta(meta);
     }
 

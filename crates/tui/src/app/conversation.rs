@@ -1,11 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use smelt_core::session::document::{
+use smelt_session::document::{
     DocumentChange, HistoryMutation, MetadataMutation, TurnStateMutation, UsageMutation,
 };
-use smelt_core::session::{
-    ContextTokenIdentity, OpenSession, RuntimeSessionMetadata, SessionDocument,
-};
+use smelt_session::{ContextTokenIdentity, OpenSession, RuntimeSessionMetadata, SessionDocument};
 use smelt_transcript::transcript_model::BlockId;
 
 use super::session_document::{StreamMutation, TranscriptChange, TranscriptMutation};
@@ -82,13 +80,13 @@ pub(crate) struct ConversationRuntime {
 
 impl ConversationRuntime {
     pub(crate) fn new(
-        session: smelt_core::session::Session,
+        session: smelt_session::Session,
         transcript: super::transcript::TranscriptDocument,
         resume_preview_cache: ResumePreviewCache,
         shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         turn: TurnLifecycle,
-        sessions: smelt_core::session::SessionStorage,
-        storage: smelt_core::session::SessionPersistence,
+        sessions: smelt_session::SessionStorage,
+        storage: smelt_session::SessionPersistence,
     ) -> Self {
         Self {
             open: OpenSession::new(session, transcript, sessions, storage),
@@ -109,7 +107,7 @@ impl ConversationRuntime {
         }
     }
 
-    pub(crate) fn session(&self) -> &smelt_core::session::Session {
+    pub(crate) fn session(&self) -> &smelt_session::Session {
         self.open.session()
     }
 
@@ -122,7 +120,7 @@ impl ConversationRuntime {
     }
 
     /// The session, for changes that need no saving.
-    fn session_mut(&mut self) -> &mut smelt_core::session::Session {
+    fn session_mut(&mut self) -> &mut smelt_session::Session {
         self.open.document_mut().session_mut()
     }
 
@@ -759,7 +757,7 @@ impl ConversationRuntime {
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn set_transcript_store_for_harness(
         &mut self,
-        store: Option<smelt_core::session::SessionStoreAddress>,
+        store: Option<smelt_session::SessionStoreAddress>,
     ) {
         self.document_mut().set_store(store);
     }
@@ -826,7 +824,7 @@ impl ConversationRuntime {
             .take_scroll_trace_interaction_events()
     }
 
-    pub(crate) fn live_session(&self) -> Option<&smelt_core::session_runtime::LiveSession> {
+    pub(crate) fn live_session(&self) -> Option<&smelt_session::live::LiveSession> {
         self.document().live_session()
     }
 
@@ -843,7 +841,7 @@ impl ConversationRuntime {
     }
 
     /// Captures model context; stored rows are read by request preparation.
-    pub(crate) fn model_history_read(&self) -> smelt_core::session_runtime::ModelHistoryRead {
+    pub(crate) fn model_history_read(&self) -> smelt_session::live::ModelHistoryRead {
         self.document().model_history_read()
     }
 
@@ -854,7 +852,7 @@ impl ConversationRuntime {
     /// The commit that copies this session's unsaved changes into `forked`.
     pub(crate) fn capture_fork_commit(
         &self,
-        forked: &mut smelt_core::session::Session,
+        forked: &mut smelt_session::Session,
         metadata: RuntimeSessionMetadata,
     ) -> Result<smelt_store::SessionCommit, String> {
         self.document().capture_fork_commit(forked, metadata)
@@ -864,7 +862,7 @@ impl ConversationRuntime {
         self.document_mut().clear_live_session();
     }
 
-    pub(crate) fn history_navigation(&self) -> &smelt_core::session_runtime::HistoryNavigation {
+    pub(crate) fn history_navigation(&self) -> &smelt_session::live::HistoryNavigation {
         self.document().navigation()
     }
 
@@ -882,7 +880,7 @@ impl ConversationRuntime {
     pub(crate) fn install_loaded_store_session(
         &mut self,
         transcript: super::transcript::LoadedTranscript,
-        live_session: smelt_core::session_runtime::LiveSession,
+        live_session: smelt_session::live::LiveSession,
         store_head: smelt_store::StoreHead,
     ) {
         let document = self.document_mut();
@@ -958,7 +956,7 @@ impl ConversationRuntime {
         first_index: usize,
         items: Vec<protocol::HistoryItem>,
         identity: ContextTokenIdentity,
-    ) -> Result<smelt_core::session::document::HistorySplice, String> {
+    ) -> Result<smelt_session::document::HistorySplice, String> {
         self.document_mut()
             .replace_history_from(first_index, items, identity)
     }
@@ -1099,10 +1097,7 @@ impl ConversationRuntime {
         .applied
     }
 
-    pub(crate) fn set_checkpoint(
-        &mut self,
-        checkpoint: Option<smelt_core::session::ContextCheckpoint>,
-    ) {
+    pub(crate) fn set_checkpoint(&mut self, checkpoint: Option<smelt_session::ContextCheckpoint>) {
         self.apply_turn_state_mutation(TurnStateMutation::SetCheckpoint { checkpoint });
     }
 
@@ -2067,7 +2062,7 @@ impl ConversationRuntime {
     #[cfg(test)]
     pub(crate) fn install_live_session_for_harness(
         &mut self,
-        live_session: smelt_core::session_runtime::LiveSession,
+        live_session: smelt_session::live::LiveSession,
     ) {
         self.document_mut()
             .install_live_session_for_test(live_session);
@@ -2086,7 +2081,7 @@ impl ConversationRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn install_session_for_harness(&mut self, session: smelt_core::session::Session) {
+    pub(crate) fn install_session_for_harness(&mut self, session: smelt_session::Session) {
         self.document_mut().replace_session(session);
     }
 
@@ -2302,7 +2297,7 @@ impl ConversationRuntime {
     pub(crate) fn history_range_read(
         &self,
         range: std::ops::Range<usize>,
-    ) -> smelt_core::session_runtime::HistoryRead {
+    ) -> smelt_session::live::HistoryRead {
         self.document().history_range_read(range)
     }
 
@@ -2421,7 +2416,7 @@ impl ConversationRuntime {
     pub(crate) fn reset(&mut self, pid: u32, cwd: std::path::PathBuf) -> String {
         self.ownership_recovery.cancel();
         let old_id = self.session().id.clone();
-        self.open.reset(smelt_core::session::Session::new(pid, cwd));
+        self.open.reset(smelt_session::Session::new(pid, cwd));
         self.turn.reset_session();
         self.clear_shared_state();
         old_id
@@ -2429,7 +2424,7 @@ impl ConversationRuntime {
 
     pub(crate) fn install_loaded_session(
         &mut self,
-        loaded: smelt_core::session::Session,
+        loaded: smelt_session::Session,
     ) -> Option<String> {
         self.ownership_recovery.cancel();
         self.open.install_loaded(loaded);
@@ -2442,14 +2437,14 @@ impl ConversationRuntime {
     pub(crate) fn save(
         &mut self,
         metadata: RuntimeSessionMetadata,
-    ) -> Result<smelt_core::session::SaveStatus, String> {
+    ) -> Result<smelt_session::SaveStatus, String> {
         let status = self.open.save(metadata);
         self.publish_saved_state(&status);
         status
     }
 
-    fn publish_saved_state(&self, status: &Result<smelt_core::session::SaveStatus, String>) {
-        use smelt_core::session::SaveStatus;
+    fn publish_saved_state(&self, status: &Result<smelt_session::SaveStatus, String>) {
+        use smelt_session::SaveStatus;
         if let Ok(SaveStatus::DurableEphemeral | SaveStatus::Submitted) = status {
             self.publish_shared_state();
         }
@@ -2459,9 +2454,9 @@ impl ConversationRuntime {
     pub(crate) fn retry_blocked_persistence(
         &mut self,
         metadata: RuntimeSessionMetadata,
-    ) -> Result<smelt_core::session::SaveStatus, String> {
+    ) -> Result<smelt_session::SaveStatus, String> {
         if !self.open.automatic_save_blocked() {
-            return Ok(smelt_core::session::SaveStatus::Unchanged);
+            return Ok(smelt_session::SaveStatus::Unchanged);
         }
         self.document_mut()
             .records_mut()

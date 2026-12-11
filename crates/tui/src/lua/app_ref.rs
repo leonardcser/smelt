@@ -1463,7 +1463,7 @@ impl SessionLuaHost<'_> {
     pub(crate) fn session_history_range_read(
         &self,
         range: std::ops::Range<usize>,
-    ) -> smelt_core::session_runtime::HistoryRead {
+    ) -> smelt_session::live::HistoryRead {
         self.app.conversation.history_range_read(range)
     }
 
@@ -1471,7 +1471,7 @@ impl SessionLuaHost<'_> {
         &self,
         max_items: usize,
         max_bytes: Option<usize>,
-    ) -> Result<smelt_core::session_runtime::HistoryRead, String> {
+    ) -> Result<smelt_session::live::HistoryRead, String> {
         self.app
             .conversation
             .open()
@@ -1527,7 +1527,7 @@ impl SessionLuaHost<'_> {
             .ok()
     }
 
-    pub(crate) fn session_storage(&self) -> smelt_core::session::SessionStorage {
+    pub(crate) fn session_storage(&self) -> smelt_session::SessionStorage {
         self.app.conversation.open().sessions().clone()
     }
 

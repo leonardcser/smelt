@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub struct Agent {
     pub info: AgentInfo,
     pub parent_session_id: String,
-    pub session: crate::session::Session,
+    pub session: smelt_session::Session,
     pub streaming_text: String,
     pub streaming_reasoning: String,
     pub live_tools: Vec<LiveTool>,
@@ -26,7 +26,7 @@ pub struct LiveTool {
     pub state: smelt_transcript::transcript_model::ToolState,
 }
 
-type RestoreResult = Result<Vec<(archive::SavedAgent, crate::session::Session)>, String>;
+type RestoreResult = Result<Vec<(archive::SavedAgent, smelt_session::Session)>, String>;
 
 #[derive(Default)]
 pub struct Agents {
@@ -45,7 +45,7 @@ impl Agents {
 
     pub fn restore(
         &mut self,
-        storage: &crate::session::SessionStorage,
+        storage: &smelt_session::SessionStorage,
         parent: &str,
     ) -> Result<(), String> {
         if self.restored.contains(parent) {
@@ -118,7 +118,7 @@ impl Agents {
             } => {
                 let key = (session_id.clone(), info.id.clone());
                 let agent = self.children.entry(key).or_insert_with(|| {
-                    let mut session = crate::session::Session::new(pid, cwd.to_owned());
+                    let mut session = smelt_session::Session::new(pid, cwd.to_owned());
                     let identity = serde_json::to_vec(&(session_id, info.owner, &info.id))
                         .expect("agent identity serializes");
                     session.id = Sha256::digest(identity)
@@ -338,7 +338,7 @@ mod tests {
     #[tokio::test]
     async fn observation_archive_flushes_and_restores_without_execution_controls() {
         let root = tempfile::tempdir().unwrap();
-        let storage = crate::session::SessionStorage::new(root.path().join("smelt"));
+        let storage = smelt_session::SessionStorage::new(root.path().join("smelt"));
         let parent = "a".repeat(64);
         let mut agents = Agents::default();
         let mut record = info(1, protocol::AgentStatus::Running);

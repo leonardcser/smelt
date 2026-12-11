@@ -8,7 +8,7 @@
 use std::error::Error;
 
 use protocol::Content;
-use smelt_core::session::{self, Session};
+use smelt_session::Session;
 
 pub fn run() {
     let mut turns: usize = 5000;
@@ -88,7 +88,7 @@ fn generate(turns: usize, words: usize, title: Option<String>) -> Result<(), Box
         ));
     }
 
-    session.updated_at_ms = session::now_ms();
+    session.updated_at_ms = smelt_session::now_ms();
 
     let transcript_rows = save_session_with_transcript_records(&session)?;
     println!("{}", stamp);
@@ -104,14 +104,14 @@ fn generate(turns: usize, words: usize, title: Option<String>) -> Result<(), Box
 fn save_session_with_transcript_records(session: &Session) -> Result<usize, Box<dyn Error>> {
     let records = tui::project_session_transcript_records(session)?;
     let record_count = records.len();
-    let mut commit = session::full_commit(session)?;
+    let mut commit = smelt_session::full_commit(session)?;
     commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
         0, records,
     ));
-    session::storage()
+    smelt_session::SessionStorage::in_state_dir()
         .store()
         .writer(&session.id)?
-        .commit(&session::store_identity(session), &commit)?;
+        .commit(&smelt_session::store_identity(session), &commit)?;
     Ok(record_count)
 }
 

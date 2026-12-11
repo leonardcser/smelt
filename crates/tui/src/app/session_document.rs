@@ -4,18 +4,20 @@
 use std::time::{Duration, Instant};
 
 use protocol::HistoryItem;
-use smelt_core::session::document::{DocumentChange, HistoryMutation};
-use smelt_core::session::{Session, SessionDocument};
+use smelt_session::document::{DocumentChange, HistoryMutation};
+use smelt_session::{HistoryView, RecordChanges};
+use smelt_session::{Session, SessionDocument};
 use smelt_transcript::content::stream_parser::{StreamParser, ToolStart};
 use smelt_transcript::transcript_model::{
-    Block, BlockId, BlockOrigin, CapturedRecordChanges, ToolOutputRef, ToolStatus,
+    Block, BlockId, BlockOrigin, CapturedRecordChanges, CapturedTranscriptBlockRecord, RecordShift,
+    ToolOutputRef, ToolStatus, TranscriptBlockRecord,
 };
 
 use crate::app::transcript::TranscriptDocument;
 
 type Document = SessionDocument<TranscriptDocument>;
 
-impl smelt_core::session::RecordLog for TranscriptDocument {
+impl smelt_session::RecordLog for TranscriptDocument {
     fn epoch(&self) -> u64 {
         self.record_epoch()
     }
@@ -36,13 +38,26 @@ impl smelt_core::session::RecordLog for TranscriptDocument {
         self.history().records_durable()
     }
 
-    fn capture(&mut self, origins_rewritten_from: Option<usize>) -> CapturedRecordChanges {
-        self.history_mut().capture_records(origins_rewritten_from)
+    fn capture(
+        &mut self,
+        origins_rewritten_from: Option<usize>,
+        history: HistoryView<'_>,
+    ) -> Result<RecordChanges, String> {
+        let changes = self.history_mut().capture_records(origins_rewritten_from);
+        let generation = changes.generation;
+        record_changes(changes, history).inspect_err(|_| self.abandon_capture(generation))
     }
 
-    fn pending(&self, origins_rewritten_from: Option<usize>) -> CapturedRecordChanges {
-        self.history()
-            .pending_record_changes(origins_rewritten_from)
+    fn pending(
+        &self,
+        origins_rewritten_from: Option<usize>,
+        history: HistoryView<'_>,
+    ) -> Result<RecordChanges, String> {
+        record_changes(
+            self.history()
+                .pending_record_changes(origins_rewritten_from),
+            history,
+        )
     }
 
     fn abandon_capture(&mut self, generation: u64) {
@@ -65,9 +80,80 @@ impl smelt_core::session::RecordLog for TranscriptDocument {
         self.history_mut().clear_record_changes();
     }
 
-    fn set_store(&mut self, store: Option<smelt_core::session::SessionStoreAddress>) {
+    fn set_store(&mut self, store: Option<smelt_session::SessionStoreAddress>) {
         self.set_store_address(store);
     }
+}
+
+/// `changes` as store operations: the shifts in order, then the puts.
+fn record_changes(
+    changes: CapturedRecordChanges,
+    history: HistoryView<'_>,
+) -> Result<RecordChanges, String> {
+    use smelt_store::TranscriptRecordOp;
+    let row = |idx: usize, record: CapturedTranscriptBlockRecord| {
+        let mut record = record.prepare();
+        // The store keeps only origins that name a history item. The
+        // in-memory origin stays: a pending rebuild may still need it.
+        if record
+            .record
+            .origin
+            .is_some_and(|origin| !origin_matches(&record.record, origin, history))
+        {
+            record.record.origin = None;
+        }
+        let _perf = smelt_perf::perf::begin("session:project_transcript_record");
+        smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
+            idx,
+            record.block_id.get(),
+            &record.record,
+        )
+        .map_err(|error| error.to_string())
+    };
+    let generation = changes.generation;
+    if changes.is_empty() {
+        return Ok(RecordChanges {
+            generation,
+            ..Default::default()
+        });
+    }
+    let mut ops = Vec::with_capacity(changes.shifts.len() + changes.puts.len());
+    for shift in changes.shifts {
+        ops.push(match shift {
+            RecordShift::Insert { idx, record } => TranscriptRecordOp::Insert {
+                idx: idx as u64,
+                record: row(idx, *record)?,
+            },
+            RecordShift::Remove { idx } => TranscriptRecordOp::Remove { idx: idx as u64 },
+            RecordShift::Truncate { len } => TranscriptRecordOp::Truncate { len: len as u64 },
+        });
+    }
+    for (idx, record) in changes.puts {
+        ops.push(TranscriptRecordOp::Put {
+            idx: idx as u64,
+            record: row(idx, record)?,
+        });
+    }
+    Ok(RecordChanges {
+        generation,
+        ops: smelt_store::TranscriptRecordChanges { ops },
+    })
+}
+
+/// Whether a history origin names a history item of the block's kind. Items
+/// outside memory are durable and were checked when their records were saved.
+fn origin_matches(
+    record: &TranscriptBlockRecord,
+    origin: BlockOrigin,
+    history: HistoryView<'_>,
+) -> bool {
+    let BlockOrigin::History(index) = origin else {
+        return true;
+    };
+    index < history.len()
+        && history.in_memory(index).is_none_or(|item| {
+            protocol::transcript_block_kind_matches_history_item(record.block.kind(), item)
+        })
 }
 
 pub(crate) struct FullSessionDocument {
@@ -78,7 +164,7 @@ pub(crate) struct FullSessionDocument {
 pub(crate) struct StoreBackedSessionDocument {
     pub(crate) session: Session,
     pub(crate) transcript: crate::app::transcript::LoadedTranscript,
-    pub(crate) live_session: smelt_core::session_runtime::LiveSession,
+    pub(crate) live_session: smelt_session::live::LiveSession,
     pub(crate) store_head: smelt_store::StoreHead,
 }
 
@@ -98,7 +184,7 @@ impl StoreBackedSessionDocument {
     pub(crate) fn new(
         session: Session,
         transcript: crate::app::transcript::LoadedTranscript,
-        live_session: smelt_core::session_runtime::LiveSession,
+        live_session: smelt_session::live::LiveSession,
         store_head: smelt_store::StoreHead,
     ) -> Self {
         Self {
@@ -556,9 +642,9 @@ fn apply_to_transcript(
 mod tests {
     use super::*;
     use protocol::{Content, ReasoningEffort, StyledLines};
-    use smelt_core::session::document::{MetadataMutation, RuntimeSessionMetadata};
-    use smelt_core::session::ContextTokenIdentity;
-    use smelt_core::session_runtime::LiveSession;
+    use smelt_session::document::{MetadataMutation, RuntimeSessionMetadata};
+    use smelt_session::live::LiveSession;
+    use smelt_session::ContextTokenIdentity;
     use std::collections::{HashMap, VecDeque};
 
     const INVOCATION_ID: protocol::InvocationId = protocol::InvocationId::new(1);
@@ -573,7 +659,7 @@ mod tests {
                 .history
                 .iter()
                 .take(history_len)
-                .filter_map(smelt_core::session_runtime::rewind_label)
+                .filter_map(smelt_session::live::rewind_label)
                 .count(),
         )
     }
@@ -1121,15 +1207,15 @@ mod tests {
 
         fn commit(
             &self,
-            save: &smelt_core::session::writer::SessionSave,
-        ) -> smelt_core::session::writer::DurableSave {
+            save: &smelt_session::writer::SessionSave,
+        ) -> smelt_session::writer::DurableSave {
             let head = self
                 .store
                 .writer(&save.identity.id)
                 .unwrap()
                 .commit(&save.identity, &save.commit)
                 .unwrap();
-            smelt_core::session::writer::DurableSave {
+            smelt_session::writer::DurableSave {
                 seq: save.seq,
                 head,
             }
@@ -1147,7 +1233,7 @@ mod tests {
         ) {
             let mut reference = session.clone();
             reference.id = "f".repeat(64);
-            let mut commit = smelt_core::session::full_commit(&reference).unwrap();
+            let mut commit = smelt_session::full_commit(&reference).unwrap();
             commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
                 0,
                 expected_records(transcript, &session.history),
@@ -1155,7 +1241,7 @@ mod tests {
             self.store
                 .writer(&reference.id)
                 .unwrap()
-                .commit(&smelt_core::session::store_identity(&reference), &commit)
+                .commit(&smelt_session::store_identity(&reference), &commit)
                 .unwrap();
             let stored = self.stored(&reference.id);
             self.store.delete(&reference.id).unwrap();
@@ -1297,7 +1383,7 @@ mod tests {
         for seed in 0..48_u64 {
             let store = TestStore::new();
             let mut document = document(Session::new(1, std::path::PathBuf::from("/tmp")));
-            let mut queued: VecDeque<smelt_core::session::writer::SessionSave> = VecDeque::new();
+            let mut queued: VecDeque<smelt_session::writer::SessionSave> = VecDeque::new();
             let mut writer_failed = false;
             let mut state = seed.wrapping_add(1);
             for step in 0..40 {

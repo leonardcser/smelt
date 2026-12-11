@@ -47,7 +47,7 @@ pub trait LuaSession {
     fn model_messages(&self) -> Result<Vec<protocol::Message>, String>;
 
     /// Installs a model-context checkpoint; see
-    /// [`crate::session::SessionDocument::install_context_checkpoint`].
+    /// [`smelt_session::SessionDocument::install_context_checkpoint`].
     fn install_checkpoint(
         &mut self,
         kind: String,
@@ -101,7 +101,7 @@ pub struct SessionStatus {
 
 impl SessionStatus {
     /// The status a frontend without pending configuration reports.
-    pub fn read(core: &Core, session: &crate::session::Session) -> Self {
+    pub fn read(core: &Core, session: &smelt_session::Session) -> Self {
         let context_tokens = session.display_context_tokens();
         Self {
             active_model: core.config.active_model().cloned(),

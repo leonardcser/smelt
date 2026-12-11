@@ -591,10 +591,9 @@ impl TestAppBuilder {
         lua.freeze_launch_inputs();
 
         let session_persistence = if self.ephemeral {
-            smelt_core::session::SessionPersistence::ephemeral()
-                .expect("ephemeral session directory")
+            smelt_session::SessionPersistence::ephemeral().expect("ephemeral session directory")
         } else {
-            smelt_core::session::SessionPersistence::Persistent
+            smelt_session::SessionPersistence::Persistent
         };
         let mut app = TuiApp::new(
             config,
@@ -745,7 +744,9 @@ fn reset_test_home(environment: &ProcessEnvironmentGuard) {
         }
     }
 
-    smelt_core::session::create_private_dir_all(&smelt_core::config::state_dir())
+    let sessions = smelt_session::SessionStorage::in_state_dir();
+    sessions
+        .create_private_dir_all(sessions.state_root())
         .expect("recreate test state directory");
 }
 
@@ -1056,7 +1057,7 @@ mod runtime_path_tests {
             .join(format!("{key}.json"));
         let first_path = first.runtime_home().join(&relative_path);
         let second_path = second.runtime_home().join(&relative_path);
-        let process_path = smelt_core::config::state_dir()
+        let process_path = smelt_paths::state_dir()
             .join("plugins")
             .join(format!("{key}.json"));
         let first_json: serde_json::Value =

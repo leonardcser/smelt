@@ -15,9 +15,9 @@ pub mod tools;
 use crate::lua::runtime::LuaExecution;
 use crate::lua::{ToolInvocationContext, ToolVisibility};
 use crate::runtime::Core;
-use crate::session::{OpenSession, RecordLog};
 use protocol::ToolOutcome;
 use requests::{RequestDecision, RequestHooks, TurnRun};
+use smelt_session::{OpenSession, RecordLog};
 
 /// The root a frontend runs a conversation from.
 pub trait SessionFrontend {

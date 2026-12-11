@@ -1,3 +1,5 @@
+//! Errors of loading and saving sessions.
+
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
