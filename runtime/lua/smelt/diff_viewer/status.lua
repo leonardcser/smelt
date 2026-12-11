@@ -6,6 +6,7 @@
 -- The view is its own file set (see `tree`): `diff`, `tree`, `file`, `row`.
 
 local preview = require("smelt.diff_viewer.preview")
+local slot = require("smelt.slot")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
 local display = util.display
@@ -13,14 +14,14 @@ local display = util.display
 ---@class smelt.diff_viewer.Status: smelt.diff_viewer.View, smelt.diff_viewer.Files
 ---@field tracking? smelt.git.Snapshot The branch and upstream of the shown snapshot.
 ---@field label? string The commit the preview shows, for the header.
----@field stats_task smelt.diff_viewer.Slot Loads line totals of the listed commits.
+---@field stats_task smelt.Slot Loads line totals of the listed commits.
 local Status = {}
 Status.__index = Status
 
 -- Make the view table `v` of `viewer` a Status view.
 function Status.attach(viewer, v)
   v.viewer = viewer
-  v.stats_task = util.slot()
+  v.stats_task = slot.new()
   return setmetatable(v, Status)
 end
 
@@ -80,10 +81,10 @@ function Status:preload(row, diff)
     local node = self.tree:node(r)
     if node and node.commit then
       targets[#targets + 1] = { key = node.commit.id, opts = self:commit_opts(node.commit),
-        diff = r == row and diff or nil }
+        value = r == row and diff or nil }
     end
   end
-  preview.preload(self, targets)
+  self.near:keep(targets)
 end
 
 -- Show what sidebar `row` names: a file, a commit, or a heading or folder.

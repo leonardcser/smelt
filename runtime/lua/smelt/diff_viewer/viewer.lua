@@ -17,9 +17,8 @@
 ---@field sidebar_buf smelt.buf.Buf
 ---@field preview smelt.win.Win The patch pane (see `preview`).
 ---@field preview_buf smelt.buf.Buf
----@field preview_task smelt.diff_viewer.Slot Loads comparisons for the patch pane.
----@field near table<string, smelt.diff.Diff> Patches kept around the selection (see `preview`).
----@field near_task smelt.diff_viewer.Slot Loads the kept patches ahead.
+---@field preview_task smelt.Slot Loads comparisons for the patch pane.
+---@field near smelt.Nearby Patches kept around the selection (see `preview`).
 ---@field info? smelt.win.Win A list's commit message pane.
 ---@field info_buf? smelt.buf.Buf
 ---@field stale? boolean The last refresh failed, so the view shows an older snapshot.
@@ -39,6 +38,7 @@ local Header = require("smelt.diff_viewer.header")
 local List = require("smelt.diff_viewer.list")
 local Status = require("smelt.diff_viewer.status")
 local Worker = require("smelt.diff_viewer.worker")
+local preview = require("smelt.diff_viewer.preview")
 local repository = require("smelt.diff_viewer.repository")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
@@ -564,7 +564,7 @@ function M.open(opts)
 
   self.views = {}
   for _, name in ipairs(VIEWS) do
-    local v = { name = name, focus = "files", preview_task = util.slot(), near = {}, near_task = util.slot() }
+    local v = { name = name, focus = "files" }
     v.sidebar, v.sidebar_buf = window(name .. ".files", {
       surface = "readonly_text", vim_enabled = true, hide_cursor = true, cursor_line = true,
       scrollbar = true, pad_left = 1, pad_right = 1,
@@ -575,6 +575,7 @@ function M.open(opts)
       surface = "readonly_text", vim_enabled = true, scrollbar = true, pad_left = 1, pad_right = 1,
       scroll_past_end = true,
     })
+    preview.attach(v)
     if name == "status" then
       Status.attach(self, v)
     else

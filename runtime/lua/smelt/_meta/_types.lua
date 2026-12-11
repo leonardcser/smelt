@@ -384,6 +384,18 @@
 --- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.document.Document
 ---@field row_count fun(self: smelt.document.Document): integer Current visible row count, including fold markers.
+---@field warm fun(self: smelt.document.Document, opts: { top?: integer, height: integer }): smelt.document.Warm Highlight `height` rows from the 1-based row `top` (default 1) in the background, as a window showing them would, so a window that shows them later paints them coloured at once. Lasts until the returned handle is released or collected.
+
+--- A file read for previewing by `smelt.document.file`. Its document keeps parsed syntax while its marks change.
+--- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+---@class smelt.document.File
+---@field document fun(self: smelt.document.File): smelt.document.Document Row source for `win:document`: numbered source lines. Native storage is shared, not copied.
+---@field mark fun(self: smelt.document.File, opts?: { query?: string, regex?: boolean, line?: integer }) Replace the marks: lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background. No options clears them.
+
+--- Background highlighting demand from `document:warm`. Highlighting already done stays cached after release.
+--- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+---@class smelt.document.Warm
+---@field release fun(self: smelt.document.Warm) Stop asking for the rows.
 
 --- Typed error table delivered to `on_response` when the underlying provider call fails. `kind` is a stable string the caller can branch on; `message` is a human-readable single-line description. The struct exists purely as a doc / LuaCATS schema target - the actual table is serialized by the shared auxiliary callback dispatcher.
 --- Classification: Supported - Primary alpha facade for user config and plugins.

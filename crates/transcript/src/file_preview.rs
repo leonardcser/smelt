@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use smelt_buffer::buffer::{LineDecoration, SourceLine, Span, SpanMeta};
 use smelt_buffer::document::{DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, ViewId};
@@ -23,9 +23,6 @@ const CHUNK_LINES: usize = 128;
 const CACHE_CHUNKS: usize = 64;
 /// Longer lines show as plain text, bounding parse cost on minified files.
 const MAX_HIGHLIGHT_LINE: usize = 16 * 1024;
-/// How long a frame that moved the viewport waits for its colours before
-/// painting plain text. Parsing a screen of a fresh file fits well inside.
-const PREPARE_BUDGET: Duration = Duration::from_millis(8);
 /// Bytes probed for a NUL to tell binary files apart.
 const BINARY_PROBE: usize = 8 * 1024;
 
@@ -143,6 +140,12 @@ impl State {
         self.visible().all(|start| self.chunks.contains_key(&start))
     }
 
+    fn view_ready(&self, view: ViewId) -> bool {
+        self.views.get(&view).is_none_or(|lines| {
+            chunk_starts(lines.clone()).all(|start| self.chunks.contains_key(&start))
+        })
+    }
+
     fn publish(&mut self, start: usize, chunk: Chunk, count: usize) {
         self.clock += 1;
         self.chunks.insert(start, (self.clock, Arc::new(chunk)));
@@ -179,7 +182,7 @@ pub struct FilePreview {
     source: Arc<Source>,
     syntax: Syntax,
     truncated: bool,
-    marks: Marks,
+    marks: Mutex<Marks>,
     shared: Arc<Shared>,
 }
 
@@ -193,7 +196,7 @@ impl Drop for FilePreview {
 impl FilePreview {
     /// Read up to `max_bytes` of `path`. Text past the bound is dropped at a
     /// line boundary and a final row says so.
-    pub fn open(path: &Path, max_bytes: usize, marks: Marks) -> Result<Self, OpenError> {
+    pub fn open(path: &Path, max_bytes: usize) -> Result<Self, OpenError> {
         let _perf = smelt_perf::perf::begin("file_preview:open");
         let metadata = std::fs::metadata(path).map_err(|err| OpenError::Io(err.to_string()))?;
         if !metadata.is_file() {
@@ -237,13 +240,19 @@ impl FilePreview {
             source: Arc::new(Source { text, lines }),
             syntax: Syntax::for_path(&path.to_string_lossy()),
             truncated,
-            marks,
+            marks: Mutex::default(),
             shared: Arc::default(),
         })
     }
 
     pub fn set_wake(&self, wake: crate::Wake) {
         self.shared.state.lock().unwrap().wake = Some(wake);
+    }
+
+    /// Show `marks` instead of the current ones. Parsed syntax is kept.
+    pub fn set_marks(&self, marks: Marks) {
+        *self.marks.lock().unwrap() = marks;
+        self.shared.generation.fetch_add(1, Ordering::Release);
     }
 
     pub fn line_count(&self) -> usize {
@@ -265,7 +274,13 @@ impl FilePreview {
             .spawn(move || run(&source, syntax, &shared));
     }
 
-    fn row(&self, index: usize, chunk: Option<&Chunk>, theme: &Theme) -> DocumentRow {
+    fn row(
+        &self,
+        index: usize,
+        chunk: Option<&Chunk>,
+        marks: &Marks,
+        theme: &Theme,
+    ) -> DocumentRow {
         let source = self.source.line_text(index);
         let text = display_text(source).into_owned();
         let mut spans = Vec::new();
@@ -290,7 +305,7 @@ impl FilePreview {
                 start = end;
             }
         }
-        if let Some(pattern) = &self.marks.pattern {
+        if let Some(pattern) = &marks.pattern {
             let mut map = DisplayOffsets::default();
             for range in pattern.find_in_line(source) {
                 let (col_start, col_end) = (
@@ -306,7 +321,7 @@ impl FilePreview {
             spans,
             decoration: LineDecoration {
                 source_line: Some(SourceLine::Linear { lineno }),
-                window_bg: (self.marks.focus == Some(lineno))
+                window_bg: (marks.focus == Some(lineno))
                     .then(|| theme.resolve(intern("CursorLine")).bg)
                     .flatten(),
                 ..Default::default()
@@ -387,19 +402,19 @@ impl RowSource for FilePreview {
             return;
         }
         self.shared.changed.notify_all();
-        let deadline = Instant::now() + PREPARE_BUDGET;
-        while !state.ready() && !self.shared.stopped.load(Ordering::Acquire) {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            state = self
-                .shared
-                .published
-                .wait_timeout(state, deadline - now)
-                .unwrap()
-                .0;
-        }
+    }
+
+    fn wait_ready(&self, view: ViewId, deadline: Instant) {
+        let state = self.shared.state.lock().unwrap();
+        let _ = self.shared.published.wait_timeout_while(
+            state,
+            deadline.saturating_duration_since(Instant::now()),
+            |state| {
+                state.worker
+                    && !self.shared.stopped.load(Ordering::Acquire)
+                    && !state.view_ready(view)
+            },
+        );
     }
 
     fn release(&self, view: ViewId) {
@@ -437,10 +452,11 @@ impl RowSource for FilePreview {
                 })
                 .collect()
         };
+        let marks = self.marks.lock().unwrap().clone();
         let mut rows: Vec<DocumentRow> = lines
             .map(|index| {
                 let chunk = chunks.get(&(index / CHUNK_LINES * CHUNK_LINES));
-                self.row(index, chunk.map(Arc::as_ref), theme)
+                self.row(index, chunk.map(Arc::as_ref), &marks, theme)
             })
             .collect();
         if range.end > count {
@@ -495,15 +511,12 @@ mod tests {
             .map(|i| format!("fn f{i}() {{ let x = \"{i}\"; }}\n"))
             .collect();
         let (_dir, path) = write(text.as_bytes(), "big.rs");
-        let preview = Arc::new(FilePreview::open(&path, usize::MAX, Marks::default()).unwrap());
+        let preview = Arc::new(FilePreview::open(&path, usize::MAX).unwrap());
         assert_eq!(preview.snapshot().total_rows, 20_000);
         let view = smelt_buffer::document::RowView::new(preview.clone());
-        let deadline = Instant::now() + Duration::from_secs(10);
         view.prepare(&viewport(15_000..15_040));
-        while preview.is_pending() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        view.wait_ready(Instant::now() + std::time::Duration::from_secs(10));
+        assert!(!preview.is_pending());
         let rows = preview.rows(15_000..15_040, &THEME);
         assert_eq!(rows.len(), 40);
         assert_eq!(rows[0].text, "fn f15000() { let x = \"15000\"; }");
@@ -519,11 +532,11 @@ mod tests {
     #[test]
     fn marks_tabs_truncation_and_binary() {
         let (_dir, path) = write(b"\tlet task = 1;\nother\nlast task\n", "a.txt");
-        let marks = Marks {
+        let preview = FilePreview::open(&path, 21).unwrap();
+        preview.set_marks(Marks {
             pattern: Some(Pattern::new("TASK", false).unwrap()),
             focus: Some(3),
-        };
-        let preview = FilePreview::open(&path, 21, marks).unwrap();
+        });
         let rows = preview.rows(0..10, &THEME);
         assert_eq!(
             rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
@@ -531,26 +544,33 @@ mod tests {
         );
         // Case-sensitive: the pattern has an uppercase letter.
         assert!(rows[0].spans.is_empty());
-        let marks = Marks {
+        let preview = FilePreview::open(&path, 1 << 20).unwrap();
+        let generation = preview.snapshot().generation;
+        preview.set_marks(Marks {
             pattern: Some(Pattern::new("task", false).unwrap()),
-            focus: Some(1),
-        };
-        let preview = FilePreview::open(&path, 1 << 20, marks).unwrap();
+            focus: Some(3),
+        });
+        assert_ne!(preview.snapshot().generation, generation);
         let rows = preview.rows(0..3, &THEME);
         let search = &rows[0].spans[0];
         assert_eq!((search.col_start, search.col_end), (8, 12));
         assert_eq!(rows[2].spans.len(), 1);
+        assert!(rows[0].decoration.window_bg.is_none());
+        assert_eq!(
+            rows[2].decoration.window_bg,
+            THEME.resolve(intern("CursorLine")).bg
+        );
         let (_dir, path) = write(b"abc\0def", "bin");
         assert_eq!(
-            FilePreview::open(&path, 1 << 20, Marks::default()).err(),
+            FilePreview::open(&path, 1 << 20).err(),
             Some(OpenError::Binary)
         );
         assert!(matches!(
-            FilePreview::open(&path.with_file_name("missing"), 1, Marks::default()),
+            FilePreview::open(&path.with_file_name("missing"), 1),
             Err(OpenError::Io(_))
         ));
         assert_eq!(
-            FilePreview::open(path.parent().unwrap(), 1, Marks::default()).err(),
+            FilePreview::open(path.parent().unwrap(), 1).err(),
             Some(OpenError::NotFile)
         );
     }

@@ -1,9 +1,12 @@
 -- /files and /search: find workspace or Git-tracked files by name, or search
 -- their contents, with a source preview beside the results.
+local nearby = require("smelt.nearby")
 local provider_rows = require("smelt.widgets.provider_rows")
 
 local active = false
 local FILE_LIMIT = 500
+-- Results on each side of the selection whose files stay loaded.
+local NEAR = 2
 
 smelt.keymap.scope("file_finder", {
   desc = "/files and /search pickers",
@@ -18,38 +21,77 @@ smelt.keymap.scope("file_finder", {
   },
 })
 
--- Shows one file in the preview pane. Previews are native documents that
--- build only visible rows, so every selection change renders immediately.
--- Returns the show function and one that makes the next show read the file
--- again, for after an editor changed it.
+-- Shows one file in the preview pane. `show(targets)` shows `targets[1]`,
+-- `{ path, line?, query?, regex? }`, and keeps the files of the others
+-- loaded and highlighted, so stepping to a neighbor shows it at once. Hits
+-- in one file share its preview. Returns the show function and one that
+-- drops what is kept, for after an editor changed files or on close.
 local function previewer(preview, preview_buf)
-  local key
+  -- The first preview row, keeping some context above the focused line.
+  local function top(line)
+    if not line then return 1 end
+    local height = (preview:rect() or {}).height or 0
+    return math.max(1, line - math.floor(height / 3))
+  end
+  local files = nearby.new({
+    load = function(target) return (smelt.document.file(target.path)) end,
+    warm = function(file, target)
+      local height = (preview:rect() or {}).height or smelt.terminal.size().height
+      return file:document():warm({ top = top(target.line), height = height })
+    end,
+  })
+  local key, shown
   local function notice(text)
+    shown = nil
     preview:document(nil)
     preview_buf:set_lines({ "  " .. text })
   end
-  local function show(path, opts)
-    opts = opts or {}
-    local next_key = path and table.concat({ path, opts.line or 0, opts.query or "", tostring(opts.regex) }, "\0")
-      or false
+  local function show(targets)
+    local target = targets[1]
+    local next_key = target
+      and table.concat({ target.path, target.line or 0, target.query or "", tostring(target.regex) }, "\0") or false
     if next_key == key then return end
     key = next_key
-    if not path then return notice("(no file selected)") end
-    local doc, err = smelt.document.file(path, { query = opts.query, regex = opts.regex, line = opts.line })
-    if not doc then
+    if not target then
+      files:clear()
+      return notice("(no file selected)")
+    end
+    local file, err = files:get(target.path)
+    if not file then file, err = smelt.document.file(target.path) end
+    -- The selection's file, when it opened, and its neighbors' files.
+    local kept = {}
+    for i, t in ipairs(targets) do
+      if i > 1 or file then
+        kept[#kept + 1] = { key = t.path, path = t.path, line = t.line, value = i == 1 and file or nil }
+      end
+    end
+    files:keep(kept)
+    if not file then
       return notice(err == "binary" and "(binary file)" or err == "not a file" and "(not a file)"
         or ("(file unavailable: " .. (err or "cannot read file") .. ")"))
     end
-    preview:document(doc)
-    local top = 1
-    if opts.line then
-      -- Keep some context above the focused line.
-      local height = (preview:rect() or {}).height or 0
-      top = math.max(1, opts.line - math.floor(height / 3))
+    file:mark({ query = target.query, regex = target.regex, line = target.line })
+    if file ~= shown then
+      shown = file
+      preview:document(file:document())
     end
-    preview:set_scroll(top)
+    preview:set_scroll(top(target.line))
   end
-  return show, function() key = nil end
+  return show, function()
+    key, shown = nil, nil
+    files:clear()
+  end
+end
+
+-- `first`, the target of result `index`, then the targets `target_at`
+-- gives for the results up to `NEAR` away, nearest first.
+local function around(first, index, target_at)
+  local targets = { first }
+  for distance = 1, NEAR do
+    targets[#targets + 1] = target_at(index + distance)
+    if index > distance then targets[#targets + 1] = target_at(index - distance) end
+  end
+  return targets
 end
 
 -- The overlay both pickers share: results above a query input, and a preview
@@ -87,9 +129,10 @@ local function shell(spec)
   local function wants_preview() return (smelt.terminal.size().width or 80) >= 100 end
   local show_preview = wants_preview()
   local shown = {}
-  function ui.preview(path, opts)
-    shown = { path, opts }
-    if show_preview then show(path, opts) end
+  -- Show `targets[1]` and keep the others ready (see `previewer`).
+  function ui.preview(targets)
+    shown = targets
+    if show_preview then show(targets) end
   end
 
   -- Open `path` in the editor. A standalone picker stays open for the next
@@ -101,13 +144,14 @@ local function shell(spec)
     if not ok then smelt.notify.error(err or "could not open editor") end
     if ui.closed then return end
     forget()
-    ui.preview(shown[1], shown[2])
+    ui.preview(shown)
   end
 
   local overlay
   function ui.close()
     if ui.closed then return end
     ui.closed, active = true, false
+    forget()
     spec.close()
     if overlay then overlay:close() end
   end
@@ -171,7 +215,7 @@ local function shell(spec)
     show_preview = wide
     mount()
     input:focus()
-    if wide then show(shown[1], shown[2]) end
+    if wide then show(shown) end
   end)
   return ui
 end
@@ -186,9 +230,15 @@ local function open_files(opts)
   local query, displayed_query = opts.query or ""
   local ui, list, poll
 
+  local function target_at(index)
+    local item = list:visible()[index]
+    return item and { path = smelt.path.join(result_root, item.path) }
+  end
+
   local function show_selected()
-    local item = list:selected()
-    ui.preview(item and smelt.path.join(result_root, item.path))
+    local index = list:cursor()
+    local target = index and target_at(index)
+    ui.preview(target and around(target, index, target_at) or {})
   end
 
   local function submit()
@@ -281,11 +331,20 @@ local function open_search(opts)
     return shown:item(ui.list_win:cursor() or 1)
   end
 
+  local function target(item)
+    return { path = smelt.path.join(shown:root(), item.path), line = item.line, query = query, regex = opts.regex }
+  end
+
+  local function target_at(index)
+    local row = shown:row(index)
+    local item = row and shown:item(row)
+    return item and target(item)
+  end
+
   local function show_selected()
     local item = selected_item()
     if item then selected = item.index end
-    ui.preview(item and smelt.path.join(shown:root(), item.path),
-      item and { query = query, regex = opts.regex, line = item.line })
+    ui.preview(item and around(target(item), item.index, target_at) or {})
   end
 
   -- The message the list shows instead of matches, if any.

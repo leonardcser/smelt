@@ -1278,17 +1278,39 @@ impl RowSource for DiffView {
                     .partition_point(|file| file.start <= raw)
                     .checked_sub(1)
             });
+        // Warm the first screen of the previous and next file, as stepping
+        // to one shows it from its header. Folds make that screen reach far
+        // into a long file's patch, never past its end.
+        let height = viewport.rows.end.saturating_sub(viewport.rows.start);
+        let adjacent = selected
+            .into_iter()
+            .flat_map(|file| [file.checked_sub(1), file.checked_add(1)])
+            .flatten()
+            .filter_map(|file| {
+                let start = self.diff.files.get(file)?.start;
+                let end = self
+                    .diff
+                    .files
+                    .get(file + 1)
+                    .map_or(self.diff.lines.len(), |next| next.start);
+                let top = projection.display_row(start);
+                Some(
+                    projection
+                        .source_rows(top..top.saturating_add(height))
+                        .take_while(move |&raw| raw < end),
+                )
+            })
+            .flatten();
         self.syntax.prepare(
             view,
             &self.diff,
             projection.source_rows(viewport.rows.clone()),
-            selected,
-            viewport
-                .rows
-                .end
-                .saturating_sub(viewport.rows.start)
-                .min(usize::MAX as u64) as usize,
+            adjacent,
         );
+    }
+
+    fn wait_ready(&self, view: ViewId, deadline: std::time::Instant) {
+        self.syntax.wait_ready(view, deadline);
     }
 
     fn release(&self, view: ViewId) {
@@ -1466,6 +1488,42 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         subscription
+    }
+
+    #[test]
+    fn waiting_view_returns_once_its_rows_have_syntax() {
+        let patch = "diff --git a/a.rs b/a.rs\n@@ -0,0 +1,400 @@\n".to_string()
+            + &"+fn f() { let x = 1; }\n".repeat(400);
+        let view = Arc::new(DiffView::new(Arc::new(Diff::parse(patch)), 3));
+        let subscription = smelt_buffer::document::RowView::new(view.clone());
+        subscription.prepare(&DocumentViewport {
+            rows: 300..340,
+            width: 80,
+            cursor: Some(300),
+        });
+        subscription.wait_ready(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        assert!(view
+            .rows(300..340, &THEME)
+            .iter()
+            .all(|row| row.spans.len() > 3));
+    }
+
+    #[test]
+    fn next_file_first_screen_is_warmed_through_its_folds() {
+        let patch = "diff --git a/a.rs b/a.rs\n@@ -0,0 +1,40 @@\n".to_string()
+            + &"+fn a() {}\n".repeat(40)
+            + "diff --git a/b.rs b/b.rs\n@@ -1,600 +1,602 @@\n+fn first() {}\n"
+            + &" fn same() { let x = 1; }\n".repeat(600)
+            + "+fn last() {}\n";
+        let view = DiffView::new(Arc::new(Diff::parse(patch)), 3);
+        let _subscription = subscribe(&view, 0..20);
+        let top = view.file_row(1).unwrap();
+        let screen = view.rows(top..top + 20, &THEME);
+        let last = screen
+            .iter()
+            .find(|row| row.text.contains("fn last()"))
+            .unwrap();
+        assert!(last.spans.len() > 3, "{last:?}");
     }
 
     #[test]

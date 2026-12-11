@@ -7,6 +7,7 @@
 -- it stay loaded, so stepping through the list shows each at once.
 
 local preview = require("smelt.diff_viewer.preview")
+local slot = require("smelt.slot")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
 local display = util.display
@@ -15,8 +16,8 @@ local display = util.display
 ---@field commits smelt.git.Commit[] The loaded commits, newest first.
 ---@field entries table[] What each sidebar row stands for: a commit, the combined changes, or more.
 ---@field opened? smelt.diff_viewer.Files The commit whose files the sidebar shows.
----@field page_task smelt.diff_viewer.Slot Loads commits; its info labels the header.
----@field stats_task smelt.diff_viewer.Slot Loads line totals.
+---@field page_task smelt.Slot Loads commits; its info labels the header.
+---@field stats_task smelt.Slot Loads line totals.
 local List = {}
 List.__index = List
 
@@ -25,7 +26,7 @@ function List.attach(viewer, v)
   v.viewer = viewer
   v.commits, v.entries = {}, {}
   -- The page load, labelled for the header, and the totals load.
-  v.page_task, v.stats_task = util.slot(), util.slot()
+  v.page_task, v.stats_task = slot.new(), slot.new()
   return setmetatable(v, List)
 end
 
@@ -198,10 +199,10 @@ function List:preload(row, diff)
     local entry = self.entries[r]
     local key, opts = self:target(entry)
     if key then
-      targets[#targets + 1] = { key = key, opts = opts, entry = entry, diff = r == row and diff or nil }
+      targets[#targets + 1] = { key = key, opts = opts, entry = entry, value = r == row and diff or nil }
     end
   end
-  preview.preload(self, targets, function(target, loaded) self:count(target.entry, loaded) end)
+  self.near:keep(targets, function(target, loaded) self:count(target.entry, loaded) end)
 end
 
 -- Move the list cursor `delta` entries.

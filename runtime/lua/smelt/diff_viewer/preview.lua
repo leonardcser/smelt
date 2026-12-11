@@ -1,14 +1,18 @@
 -- The patch pane of a /diff view: what it shows, and the comparison loading
--- for it. A view `v` has `v.preview`, `v.preview_buf` and `v.preview_task`, a
--- slot (see `util`) that loads comparisons. This module keeps `v.shown`, the
--- key of what the pane shows (a file set, a commit ID or the combined branch
--- changes), and `v.shown_diff`, the diff it shows. Showing anything cancels
--- the load in flight, so a late result never covers a newer selection.
+-- for it. A view `v` has `v.preview` and `v.preview_buf`; `attach` adds
+-- `v.preview_task`, a slot that loads comparisons. This module keeps
+-- `v.shown`, the key of what the pane shows (a file set, a commit ID or the
+-- combined branch changes), and `v.shown_diff`, the diff it shows. Showing
+-- anything cancels the load in flight, so a late result never covers a newer
+-- selection.
 --
--- `v.near` keeps the patches around the selection by key, and `v.near_task`
--- loads them ahead (see `preload`), so stepping to a neighbor shows it at
--- once. Their keys name comparisons that never change, such as commit IDs.
+-- `v.near` keeps the patches around the selection by key, loaded and
+-- highlighted ahead, so stepping to a neighbor shows it at once. Its targets
+-- are `{ key, opts, value? }`, where `opts` are the `smelt.git.diff` options;
+-- their keys name comparisons that never change, such as commit IDs.
 
+local nearby = require("smelt.nearby")
+local slot = require("smelt.slot")
 local util = require("smelt.diff_viewer.util")
 
 local M = {}
@@ -16,11 +20,27 @@ local M = {}
 -- A load says so only once it takes this long, so fast ones never flash.
 local LOADING_DELAY_MS = 150
 
+-- Give view `v` the loading state of its pane.
+function M.attach(v)
+  v.preview_task = slot.new()
+  v.near = nearby.new({
+    load = function(target)
+      local result = smelt.git.diff(target.opts)
+      return result and result.diff
+    end,
+    -- A patch shows from its top.
+    warm = function(diff)
+      local height = (v.preview:rect() or {}).height or smelt.terminal.size().height
+      return diff:document():warm({ height = height })
+    end,
+  })
+end
+
 function M.cancel(v)
   local loading = M.loading(v)
   if loading then loading.timer:remove() end
   v.preview_task:cancel()
-  v.near_task:cancel()
+  v.near:cancel()
 end
 
 -- Draw a dim one-line message, and a key hint that is dropped rather than
@@ -95,7 +115,7 @@ end
 
 -- The kept patch of `key`, if any.
 function M.kept(v, key)
-  return v.near[key]
+  return v.near:get(key)
 end
 
 -- Load the comparison `opts` of `smelt.git.diff` for `key`, unless the pane
@@ -105,7 +125,7 @@ end
 function M.load(v, key, opts, done)
   if M.has(v, key) then return end
   M.notice(v, "")
-  local kept = v.near[key]
+  local kept = v.near:get(key)
   if kept then
     done(kept, nil, { key = key })
     return
@@ -115,35 +135,6 @@ function M.load(v, key, opts, done)
   v.preview_task:run(loading, function() return smelt.git.diff(opts) end, function(result, err)
     loading.timer:remove()
     done(result and result.diff, err, loading)
-  end)
-end
-
--- Keep the patches of `targets`, a list of `{ key, opts, diff? }` with the
--- selection and its neighbors, and drop the others. The missing ones load in
--- the background; `loaded(target, diff)` runs for each. Showing anything
--- cancels the load.
-function M.preload(v, targets, loaded)
-  local near, missing = {}, {}
-  for _, target in ipairs(targets) do
-    near[target.key] = target.diff or v.near[target.key]
-    if not near[target.key] then missing[#missing + 1] = target end
-  end
-  v.near = near
-  if #missing == 0 then return end
-  v.near_task:run(nil, function()
-    local diffs = {}
-    for i, target in ipairs(missing) do
-      local result = smelt.git.diff(target.opts)
-      diffs[i] = result and result.diff
-    end
-    return diffs
-  end, function(diffs)
-    for i, target in ipairs(missing) do
-      if diffs[i] then
-        near[target.key] = diffs[i]
-        if loaded then loaded(target, diffs[i]) end
-      end
-    end
   end)
 end
 

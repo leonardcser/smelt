@@ -8,9 +8,8 @@
 ---@class smelt.document
 local document = {}
 
---- Read a file for previewing, up to `opts.max_bytes` (default 16 MiB; longer files end with a `[preview truncated]` row). Returns a document of numbered source lines, or `(nil, err)` where `err` is `"binary"` for binary files and `"not a file"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first. Options: `{ max_bytes?, query?, regex?, line? }`. Lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background.
----@see smelt.files.grep
----@type fun(path: string, opts: table?): smelt.document.Document?, string?
+--- Read a file for previewing, up to `opts.max_bytes` (default 16 MiB; longer files end with a `[preview truncated]` row). Returns a file handle, or `(nil, err)` where `err` is `"binary"` for binary files and `"not a file"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first.
+---@type fun(path: string, opts: table?): smelt.document.File?, string?
 document.file = nil
 
 --- Index plain text once without creating a Lua table or buffer line per row. Attach the result with `win:document(source)` for viewport-only rendering and Vim navigation.

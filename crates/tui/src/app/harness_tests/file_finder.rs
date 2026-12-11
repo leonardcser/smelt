@@ -735,9 +735,18 @@ fn search_lists_matching_lines_and_previews_each_at_its_line() {
     assert!(rows[first + 1].contains('├'), "{frame}");
     assert!(rows[first - 1].contains("\u{e68b} src/lib.rs"), "{frame}");
     assert!(frame.contains("  2 Task list"), "{frame}");
+    let preview_source = |app: &TestApp| {
+        let probe = app.ui_probe();
+        let win = probe.named_win("smelt.search.preview").unwrap();
+        std::sync::Arc::clone(probe.win(win).unwrap().row_source().unwrap())
+    };
     app.press(KeyCode::Up);
+    wait_for_frame(&mut app, "   2     let task");
+    let lib = preview_source(&app);
     app.press(KeyCode::Up);
     wait_for_frame(&mut app, "  63     run(task);");
+    // Hits in one file share its preview, so its syntax is parsed once.
+    assert!(std::sync::Arc::ptr_eq(&lib, &preview_source(&app)));
     let frame = app.render_to_frame();
     let cell = |needle: &str, offset: usize| {
         let row = frame

@@ -4,7 +4,7 @@
 -- Once no job is left, one snapshot load shows their combined result. A
 -- refresh asked for while work runs loads again after it.
 
-local util = require("smelt.diff_viewer.util")
+local slot = require("smelt.slot")
 
 ---@class smelt.diff_viewer.Job
 ---@field label string What the header says while the job runs, such as `staging`.
@@ -25,7 +25,7 @@ Worker.__index = Worker
 -- jobs were dropped after it. A Lua error in showing a result has no job.
 -- `o.changed()` runs whenever `label()` changes.
 function Worker.new(o)
-  return setmetatable({ o = o, queue = {}, task = util.slot(), want_load = false, refs = false }, Worker)
+  return setmetatable({ o = o, queue = {}, task = slot.new(), want_load = false, refs = false }, Worker)
 end
 
 -- Queue `job`, merged into the last queued job when that one can take it.

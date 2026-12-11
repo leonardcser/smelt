@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+use std::time::Instant;
 
 use crate::buffer::{Buffer, LineDecoration, SourceLine, Span};
 
@@ -52,6 +53,10 @@ pub trait RowSource: Send + Sync {
     ) -> Vec<DocumentRow> {
         self.rows(viewport.rows.clone(), theme)
     }
+    /// Block until the rows this view prepared are enriched, or `deadline`
+    /// passes. A frame that reveals new rows waits here briefly, so fast
+    /// enrichment paints with the rows instead of one frame after them.
+    fn wait_ready(&self, _view: ViewId, _deadline: Instant) {}
     /// Release only this viewport's demand when it detaches or closes.
     fn release(&self, _view: ViewId) {}
     /// Whether visible rows have background enrichment pending. Speculative
@@ -94,6 +99,10 @@ impl RowView {
 
     pub fn prepare(&self, viewport: &DocumentViewport) {
         self.source.prepare(self.id, viewport);
+    }
+
+    pub fn wait_ready(&self, deadline: Instant) {
+        self.source.wait_ready(self.id, deadline);
     }
 
     /// Suspend enrichment while unmounted. The subscription can prepare again

@@ -552,6 +552,28 @@ Native random-access row source. Attach with `win:document(source)`; each window
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `row_count` | `fun(self: smelt.document.Document): integer` | yes | Current visible row count, including fold markers. |
+| `warm` | `fun(self: smelt.document.Document, opts: { top?: integer, height: integer }): smelt.document.Warm` | yes | Highlight `height` rows from the 1-based row `top` (default 1) in the background, as a window showing them would, so a window that shows them later paints them coloured at once. Lasts until the returned handle is released or collected. |
+
+### `smelt.document.File`
+
+**Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+
+A file read for previewing by `smelt.document.file`. Its document keeps parsed syntax while its marks change.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `document` | `fun(self: smelt.document.File): smelt.document.Document` | yes | Row source for `win:document`: numbered source lines. Native storage is shared, not copied. |
+| `mark` | `fun(self: smelt.document.File, opts?: { query?: string, regex?: boolean, line?: integer })` | yes | Replace the marks: lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background. No options clears them. |
+
+### `smelt.document.Warm`
+
+**Classification:** `Advanced` - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
+
+Background highlighting demand from `document:warm`. Highlighting already done stays cached after release.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `release` | `fun(self: smelt.document.Warm)` | yes | Stop asking for the rows. |
 
 ### `smelt.engine.AskError`
 

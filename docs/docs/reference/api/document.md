@@ -16,12 +16,12 @@ Indexed read-only documents shared by native data providers and Lua-created wind
 ## `smelt.document.file`
 
 ```lua
-fun(path: string, opts: table?): smelt.document.Document?, string?
+fun(path: string, opts: table?): smelt.document.File?, string?
 ```
 
-Types: [`smelt.document.Document`](types.md#smeltdocumentdocument)
+Types: [`smelt.document.File`](types.md#smeltdocumentfile)
 
-Read a file for previewing, up to `opts.max_bytes` (default 16 MiB; longer files end with a `[preview truncated]` row). Returns a document of numbered source lines, or `(nil, err)` where `err` is `"binary"` for binary files and `"not a file"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first. Options: `{ max_bytes?, query?, regex?, line? }`. Lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background.
+Read a file for previewing, up to `opts.max_bytes` (default 16 MiB; longer files end with a `[preview truncated]` row). Returns a file handle, or `(nil, err)` where `err` is `"binary"` for binary files and `"not a file"` for directories and other special files. Only rows a window shows are built; their syntax colours are parsed on a background thread from a nearby point, so a deep line costs the same as the first.
 
 ## `smelt.document.text`
 

@@ -4780,6 +4780,8 @@ async fn diff_failed_stage_drops_the_changes_queued_after_it() {
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("staging · 2 queued"), "{frame}");
+    // Start the staging job before its sleep's time passes.
+    app.settle_lua();
     app.feed_one(SourceEvent::Tick(200));
     app.tick_timers();
     app.settle_lua();

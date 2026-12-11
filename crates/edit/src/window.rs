@@ -17,6 +17,10 @@ use smelt_term::grid::{GridSlice, Style};
 use smelt_term::layout::Rect;
 use std::sync::Arc;
 
+/// How long a frame that reveals new document rows waits for their
+/// highlighting before painting them plain. Parsing a screen of source fits.
+const REVEAL_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gutters {
     pub pad_left: u16,
@@ -1182,6 +1186,17 @@ impl Window {
             cursor: Some(self.cursor_abs_row()),
         };
         native.view.prepare(&viewport);
+        let revealed =
+            native
+                .projection
+                .is_none_or(|(_, _, shown_top, shown_width, shown_height, _)| {
+                    (shown_top, shown_width, shown_height) != (top, width, height)
+                });
+        if revealed {
+            native
+                .view
+                .wait_ready(std::time::Instant::now() + REVEAL_BUDGET);
+        }
         let snapshot = source.snapshot();
         let key = (
             snapshot.generation,

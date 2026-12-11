@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup};
 use syntect::parsing::Scope;
@@ -218,6 +219,17 @@ impl State {
             .min_by_key(|r| self.priority(diff, *r))
     }
 
+    /// Every row `view` shows has its syntax.
+    fn view_ready(&self, view: ViewId) -> bool {
+        self.views.get(&view).is_none_or(|demand| {
+            demand.visible.iter().all(|request| {
+                self.chunks
+                    .get(&request.start)
+                    .is_some_and(|(_, chunk)| chunk.syntax_ready)
+            })
+        })
+    }
+
     fn pending(&self) -> impl Iterator<Item = Request> + '_ {
         self.wanted
             .iter()
@@ -266,6 +278,8 @@ impl State {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    /// Wakes a waiting frame when syntax lands.
+    published: Condvar,
     stopped: AtomicBool,
     request: AtomicU64,
     generation: AtomicU64,
@@ -307,13 +321,15 @@ impl SyntaxCache {
             && self.shared.state.lock().unwrap().pending().next().is_some()
     }
 
+    /// Register the source rows `view` shows, and the source rows of
+    /// `adjacent` files it may step to next, which are warmed after visible
+    /// work.
     pub fn prepare(
         &self,
         view: ViewId,
         diff: &Diff,
         rows: impl Iterator<Item = usize>,
-        selected: Option<usize>,
-        height: usize,
+        adjacent: impl Iterator<Item = usize>,
     ) {
         let visible = requests(diff, rows);
         // Warm the chunks just above and below the viewport, so scrolling
@@ -328,27 +344,9 @@ impl SyntaxCache {
                     .map(|last| last.end..(last.end + CHUNK_ROWS).min(diff.lines.len())),
             )
             .flatten();
-        // Warm only the initial one or two chunks of adjacent files. Seeking to
-        // the tail of a huge folded neighbor is not speculative viewport work.
-        let adjacent_files = selected
-            .into_iter()
-            .flat_map(|file| {
-                [file.checked_sub(1), file.checked_add(1)]
-                    .into_iter()
-                    .flatten()
-            })
-            .filter_map(|file| {
-                let start = diff.files.get(file)?.start;
-                let end = diff
-                    .files
-                    .get(file + 1)
-                    .map_or(diff.lines.len(), |f| f.start);
-                Some(start..end.min(start + height.clamp(CHUNK_ROWS, CHUNK_ROWS * 2)))
-            })
-            .flatten();
         let demand = Demand {
             visible,
-            prefetch: requests(diff, neighbors.chain(adjacent_files)),
+            prefetch: requests(diff, neighbors.chain(adjacent)),
         };
         let mut state = self.shared.state.lock().unwrap();
         if state.views.get(&view) != Some(&demand) {
@@ -357,6 +355,15 @@ impl SyntaxCache {
             self.shared.request.fetch_add(1, Ordering::Release);
             self.shared.changed.notify_one();
         }
+    }
+
+    pub fn wait_ready(&self, view: ViewId, deadline: Instant) {
+        let state = self.shared.state.lock().unwrap();
+        let _ = self.shared.published.wait_timeout_while(
+            state,
+            deadline.saturating_duration_since(Instant::now()),
+            |state| !self.shared.stopped.load(Ordering::Acquire) && !state.view_ready(view),
+        );
     }
 
     pub fn release(&self, view: ViewId) {
@@ -628,6 +635,7 @@ fn publish_syntax(
         colors: Mutex::new((0, Arc::default())),
     });
     shared.generation.fetch_add(1, Ordering::Release);
+    shared.published.notify_all();
     if state.wanted.contains(&request) {
         if let Some(wake) = &state.wake {
             wake.wake();
