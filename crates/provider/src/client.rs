@@ -196,10 +196,14 @@ impl ProviderClient {
         if let Some(fmt) = request.response_format.as_ref() {
             apply_response_format(&mut body, wire_api, fmt);
         }
-        if matches!(provider_kind, ProviderKind::OpenAi | ProviderKind::Codex) {
-            if let Some(ref key) = request.cache.prompt_cache_key {
-                body["prompt_cache_key"] = serde_json::json!(clamp_prompt_cache_key(key));
-            }
+        let prompt_cache_key = request
+            .cache
+            .prompt_cache_key
+            .as_deref()
+            .filter(|_| matches!(provider_kind, ProviderKind::OpenAi | ProviderKind::Codex))
+            .map(clamp_prompt_cache_key);
+        if let Some(ref key) = prompt_cache_key {
+            body["prompt_cache_key"] = serde_json::json!(key);
         }
         let service_tier = (provider_kind == ProviderKind::Codex
             && request.fast_mode
@@ -232,8 +236,13 @@ impl ProviderClient {
                 transport.kimi_headers = Some(headers);
             }
             ChatProviderKind::Codex { tokens, turn_state } => {
-                transport.headers =
-                    codex_request_headers(Some(tokens), turn_state, request.model, service_tier);
+                transport.headers = codex_request_headers(
+                    Some(tokens),
+                    turn_state,
+                    prompt_cache_key.as_deref(),
+                    request.model,
+                    service_tier,
+                );
             }
             ChatProviderKind::Copilot {
                 tokens,
@@ -598,9 +607,12 @@ fn apply_service_tier(body: &mut Value, service_tier: Option<&str>) {
     }
 }
 
+/// Headers of a Codex request. ChatGPT derives prompt cache affinity from the
+/// `session-id` header, so it carries the body's `prompt_cache_key`.
 fn codex_request_headers(
     tokens: Option<&codex::CodexTokens>,
     turn_state: Option<&str>,
+    session_id: Option<&str>,
     model: &str,
     service_tier: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -616,6 +628,9 @@ fn codex_request_headers(
         }
         if let Some(ts) = turn_state {
             headers.push(("x-codex-turn-state".to_string(), ts.to_string()));
+        }
+        if let Some(session_id) = session_id {
+            headers.push(("session-id".to_string(), session_id.to_string()));
         }
         let routing_hint = match service_tier {
             Some(service_tier) => format!("model={model};tier={service_tier}"),
@@ -1563,9 +1578,15 @@ mod tests {
     }
 
     #[test]
-    fn codex_request_headers_include_auth_originator_and_turn_state() {
+    fn codex_request_headers_include_auth_originator_turn_state_and_session() {
         let tokens = test_codex_tokens();
-        let headers = codex_request_headers(Some(&tokens), Some("turn"), "gpt-test", None);
+        let headers = codex_request_headers(
+            Some(&tokens),
+            Some("turn"),
+            Some("session"),
+            "gpt-test",
+            None,
+        );
 
         assert_eq!(header_value(&headers, "Accept"), Some("text/event-stream"));
         assert_eq!(
@@ -1575,6 +1596,7 @@ mod tests {
         assert_eq!(header_value(&headers, "ChatGPT-Account-ID"), Some("acct"));
         assert_eq!(header_value(&headers, "originator"), Some("smelt"));
         assert_eq!(header_value(&headers, "x-codex-turn-state"), Some("turn"));
+        assert_eq!(header_value(&headers, "session-id"), Some("session"));
     }
 
     #[test]
@@ -1582,6 +1604,7 @@ mod tests {
         let tokens = test_codex_tokens();
         let headers = codex_request_headers(
             Some(&tokens),
+            None,
             None,
             "gpt-test",
             Some(codex::FAST_SERVICE_TIER),
