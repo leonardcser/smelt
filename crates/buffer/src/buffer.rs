@@ -309,6 +309,9 @@ pub struct LineDecoration {
     /// Rows of a fenced code block, including the continuation rows of wrapped
     /// lines. Vim's `ic` and `ac` select the contiguous run of these rows.
     pub code_block: bool,
+    /// A marker row that stands in for rows a cap left out, such as
+    /// "… 12 lines omitted …". Text on either side of it is not contiguous.
+    pub elision: bool,
     /// When `true`, copy treats this row as part of the previous row's copy
     /// group: the `source_text` on the group's first row stands for the whole
     /// group once all of it is selected. Unlike `soft_wrapped`, the row keeps
@@ -1911,6 +1914,7 @@ impl Buffer {
             cell_selectable: false,
             block_selectable: false,
             code_block: false,
+            elision: false,
             copy_continuation: false,
             copy_excluded: false,
             source_text: None,

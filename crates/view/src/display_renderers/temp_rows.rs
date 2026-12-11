@@ -37,6 +37,9 @@ pub(super) fn apply_temp_decoration(
     if dec.code_block {
         out.mark_code_block();
     }
+    if dec.elision {
+        out.mark_elision();
+    }
     if copy_fill_bg {
         if let Some(bg) = dec.fill_bg {
             out.fill_line_bg(bg);

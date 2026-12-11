@@ -2386,6 +2386,7 @@ fn render_cap_marker_text(
     direction: &str,
     max_cols: u16,
 ) {
+    out.mark_elision();
     out.push_dim();
     let text = cap_marker_text(skipped, kept, total, direction);
     let max_line_cols = out.current_line_width().saturating_add(max_cols);
@@ -4338,6 +4339,7 @@ fn render_cap_marker(
     direction: &str,
     gutter: Option<&GutterSpec>,
 ) {
+    out.mark_elision();
     if let Some(gutter) = gutter.filter(|g| !g.styled) {
         out.print_gutter(&gutter.text);
     }

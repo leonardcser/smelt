@@ -20,6 +20,9 @@ use smelt_transcript::transcript_model::{BlockHistory, BlockId, BlockText, Layou
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod row_position;
+pub use row_position::BlockRowPosition;
+
 const COPY_CHUNK_NODES: usize = 64;
 
 pub struct TranscriptProjection {
@@ -1484,52 +1487,6 @@ fn selectable_byte_ranges(buf: &Buffer, row: usize) -> (&str, Vec<std::ops::Rang
     (line, ranges)
 }
 
-fn selectable_row_string(buf: &Buffer, row: usize) -> String {
-    let (line, ranges) = selectable_byte_ranges(buf, row);
-    ranges
-        .into_iter()
-        .map(|range| smelt_buffer::text::slice(line, range))
-        .collect()
-}
-
-fn display_offset_for_buffer_row(buf: &Buffer, rows: usize, row: RowIndex) -> usize {
-    let start = row_to_usize(row).min(rows);
-    (0..start).fold(0usize, |offset, row| {
-        offset.saturating_add(selectable_row_string(buf, row).len())
-    })
-}
-
-fn display_offsets_for_buffer_rows(buf: &Buffer, rows: usize) -> Vec<usize> {
-    (0..rows)
-        .scan(0usize, |offset, row| {
-            let current = *offset;
-            *offset = offset.saturating_add(selectable_row_string(buf, row).len());
-            Some(current)
-        })
-        .collect()
-}
-
-fn row_offset_for_display_offset(
-    buf: &Buffer,
-    rows: usize,
-    display_offset: usize,
-    fallback: RowIndex,
-) -> RowIndex {
-    if rows == 0 {
-        return 0;
-    }
-    let offsets = display_offsets_for_buffer_rows(buf, rows);
-    if offsets.iter().all(|offset| *offset == 0) {
-        return fallback.min(rows.saturating_sub(1) as RowIndex);
-    }
-    let mut row = offsets.partition_point(|offset| *offset <= display_offset);
-    row = row.saturating_sub(1).min(rows.saturating_sub(1));
-    while row > 0 && offsets[row - 1] == offsets[row] {
-        row -= 1;
-    }
-    row as RowIndex
-}
-
 fn upsert_row_index_entry(
     entries: &mut VecDeque<DisplayRowIndexEntry>,
     entry: DisplayRowIndexEntry,
@@ -2811,6 +2768,17 @@ impl TranscriptProjection {
         identity.node_anchor()
     }
 
+    /// The materialized row that shows node row `anchor`. Unlike
+    /// [`Self::row_for_anchor`], it counts the rows the projection placed, so
+    /// it agrees with the projected scroll after estimates above it change.
+    pub fn materialized_row_for_anchor(&self, anchor: TranscriptRowAnchor) -> Option<RowIndex> {
+        self.visible
+            .row_identities
+            .iter()
+            .position(|identity| identity.node_anchor() == Some(anchor))
+            .map(|local| self.visible.row_base.saturating_add(local as RowIndex))
+    }
+
     /// The first materialized row and the node anchor of each materialized
     /// row, `None` for rows inside a partially rendered block.
     pub fn materialized_row_anchors(&self) -> (RowIndex, Vec<Option<TranscriptRowAnchor>>) {
@@ -3010,23 +2978,20 @@ impl TranscriptProjection {
         target
     }
 
-    /// Text position where `row_offset` starts inside `block_id`, while the
-    /// active layout is still at `width`.
-    pub fn block_display_offset(
+    /// Text position of row `row_offset` inside `block_id`, while the active
+    /// layout is still at `width`.
+    pub fn block_row_position(
         &self,
         history: &BlockHistory,
         width: u16,
         block_id: BlockId,
         row_offset: RowIndex,
-    ) -> Option<usize> {
-        if row_offset == 0 {
-            return Some(0);
-        }
+    ) -> Option<BlockRowPosition> {
         if self.active_width != width {
             return None;
         }
         let (block_buf, rendered_rows) = self.render_block_text(history, block_id)?;
-        Some(display_offset_for_buffer_row(
+        Some(row_position::row_position(
             &block_buf,
             rendered_rows,
             row_offset,
@@ -3067,17 +3032,17 @@ impl TranscriptProjection {
         })
     }
 
-    /// Row inside `block_id` at `width` that holds the text at `display_offset`.
-    pub fn block_row_for_display_offset(
+    /// Row inside `block_id` at `width` that holds `position`.
+    pub fn block_row_for_position(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,
         history: &mut BlockHistory,
         width: u16,
         block_id: BlockId,
-        display_offset: usize,
+        position: BlockRowPosition,
     ) -> Option<RowIndex> {
         self.with_exact_block_text(lua, history, width, block_id, |buf, rows| {
-            row_offset_for_display_offset(buf, rows, display_offset, 0)
+            row_position::position_row(buf, rows, position)
         })
     }
 

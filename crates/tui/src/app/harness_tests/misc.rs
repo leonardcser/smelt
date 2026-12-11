@@ -3824,6 +3824,86 @@ fn transcript_resize_after_scrolling_anchors_the_new_position() {
     assert_eq!(transcript_viewport_lines(&app), before);
 }
 
+/// Prose, a capped thinking peek, capped tool output, an image and capped
+/// exec output, repeated, with the viewport scrolled to the tail.
+fn mixed_transcript_with_caps_and_images(image: &std::path::Path) -> TestApp {
+    use smelt_transcript::transcript_model::Block;
+
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(120, 40);
+    app.start_turn(42);
+    for idx in 0..4u64 {
+        app.push_transcript_block(Block::Text {
+            content: format!(
+                "para{idx} {}\n\n- item{idx} {}\n- second\n\n```rust\nfn f{idx}() {{}}\n```",
+                "lorem ipsum dolor ".repeat(12),
+                "sit amet ".repeat(10),
+            )
+            .into(),
+        });
+        app.push_transcript_block(Block::Thinking {
+            title: None,
+            summary_titles: Vec::new(),
+            kind: protocol::ReasoningKind::Raw,
+            content: format!("think{idx} {}", "reasoning step ".repeat(60)).into(),
+        });
+        let output = (0..80)
+            .map(|line| format!("out{idx}-{line} word word word\n"))
+            .collect::<String>();
+        let call_id = format!("bash-{idx}");
+        let invocation_id = app.tool_started(&call_id, "bash", std::collections::HashMap::new());
+        app.tool_finished(
+            invocation_id,
+            call_id,
+            protocol::ToolOutcome::new(output, false, None),
+            Some(1),
+        );
+        display_tool(
+            &mut app,
+            100 + idx,
+            "show_image",
+            &[("file_path", serde_json::json!(image.to_string_lossy()))],
+        );
+        app.push_transcript_block(Block::Exec {
+            command: format!("echo {idx}"),
+            output: (0..40)
+                .map(|line| format!("exec{idx}-{line}\n"))
+                .collect::<String>()
+                .into(),
+        });
+    }
+    app.follow_transcript_tail();
+    app.render_silent();
+    app
+}
+
+#[test]
+fn transcript_zoom_round_trip_restores_capped_blocks_and_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = mixed_transcript_with_caps_and_images(&save_swatch(dir.path()));
+    for depth in (3..600).step_by(3) {
+        if app.transcript_window().scroll_top() == 0 {
+            return;
+        }
+        for _ in 0..3 {
+            wheel_and_render(&mut app, crossterm::event::MouseEventKind::ScrollUp);
+        }
+        let before = transcript_viewport_lines(&app);
+
+        for (width, height) in ZOOM_STEPS.into_iter().chain(ZOOM_STEPS.into_iter().rev()) {
+            resize_and_render(&mut app, width, height);
+        }
+        resize_and_render(&mut app, 120, 40);
+
+        assert_eq!(
+            transcript_viewport_lines(&app),
+            before,
+            "zoom moved the viewport {depth} wheel steps from the tail"
+        );
+    }
+    panic!("wheel scrolling never reached the top of the transcript");
+}
+
 #[test]
 fn transcript_height_growth_while_blocks_load_keeps_the_visible_rows() {
     let mut app = TestApp::builder().build();
@@ -9649,7 +9729,20 @@ fn run_display_tool(
 ) -> (TestApp, String) {
     app.set_terminal_size(80, 30);
     app.start_turn(42);
-    let invocation_id = protocol::InvocationId::new(1);
+    let content = display_tool(&mut app, 1, tool_name, args);
+    (app, content)
+}
+
+/// Runs the real tool `tool_name` as invocation `id` of the active turn and
+/// feeds its result back as the engine would. Returns the model-facing text.
+fn display_tool(
+    app: &mut TestApp,
+    id: u64,
+    tool_name: &str,
+    args: &[(&str, serde_json::Value)],
+) -> String {
+    let invocation_id = protocol::InvocationId::new(id);
+    let call_id = format!("show-{id}");
     let args: std::collections::HashMap<String, serde_json::Value> = args
         .iter()
         .map(|(name, value)| (name.to_string(), value.clone()))
@@ -9657,7 +9750,7 @@ fn run_display_tool(
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolStarted {
             invocation_id,
-            call_id: "show".into(),
+            call_id: call_id.clone(),
             tool_name: tool_name.into(),
             args: args.clone(),
             called_at_ms: 0,
@@ -9666,12 +9759,12 @@ fn run_display_tool(
     app.clear_actions();
     app.feed_one(SourceEvent::engine(EngineEvent::ToolDispatch {
         invocation_id,
-        request_id: 1,
-        call_id: "show".into(),
+        request_id: id,
+        call_id: call_id.clone(),
         tool_name: tool_name.into(),
         args,
     }));
-    app.wait_for_tool_result("show");
+    app.wait_for_tool_result(&call_id);
     let result = app
         .drain_engine_sends()
         .into_iter()
@@ -9693,12 +9786,12 @@ fn run_display_tool(
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolFinished {
             invocation_id,
-            call_id: "show".into(),
+            call_id,
             result,
             elapsed_ms: Some(1),
         },
     )));
-    (app, content)
+    content
 }
 
 fn half_block_rows(frame: &str) -> usize {

@@ -419,6 +419,11 @@ impl<'a> LineBuilder<'a> {
         self.cur_decoration.code_block = true;
     }
 
+    /// Mark the current row as a marker for rows a cap left out.
+    pub fn mark_elision(&mut self) {
+        self.cur_decoration.elision = true;
+    }
+
     /// Attach raw source text to the current line so copy emits markdown rather than display text.
     pub fn set_source_text(&mut self, text: &str) {
         self.cur_decoration.source_text = Some(text.to_string());
@@ -882,6 +887,7 @@ fn has_decoration(dec: &LineDecoration) -> bool {
         || dec.cell_selectable
         || dec.block_selectable
         || dec.code_block
+        || dec.elision
         || dec.copy_continuation
         || dec.source_text.is_some()
 }

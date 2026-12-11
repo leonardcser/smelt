@@ -432,7 +432,7 @@ struct TranscriptContentAnchor {
     rows_above_text: RowIndex,
     /// Text position of `block_row_offset`, taken at the first reflow so later
     /// reflows place the same text instead of the same row index.
-    display_offset: Option<usize>,
+    text_position: Option<smelt_view::transcript_buf::BlockRowPosition>,
     bias: TranscriptAnchorBias,
     /// Exact projected position while its render node remains present.
     row_anchor: TranscriptRowAnchor,
@@ -2661,7 +2661,7 @@ impl TranscriptDocument {
             block_id,
             block_row_offset: position.row,
             rows_above_text: position.rows_above_text,
-            display_offset: None,
+            text_position: None,
             bias,
             row_anchor,
             fallback_row,
@@ -3942,14 +3942,14 @@ impl TranscriptDocument {
             ..
         }) = self.viewport.state.resolved_anchor.as_mut()
         {
-            if anchor.display_offset.is_none() {
+            if anchor.text_position.is_none() {
                 let block_id = self
                     .content
                     .transcript
                     .history
                     .block_at_record(anchor.record_index)
                     .unwrap_or(anchor.block_id);
-                anchor.display_offset = self.content.projection.block_display_offset(
+                anchor.text_position = self.content.projection.block_row_position(
                     &self.content.transcript.history,
                     previous,
                     block_id,
@@ -3973,13 +3973,13 @@ impl TranscriptDocument {
             return;
         };
         let block_id = self.current_block_id_for_content_anchor(anchor);
-        if let Some(row) = anchor.display_offset.and_then(|display_offset| {
-            self.content.projection.block_row_for_display_offset(
+        if let Some(row) = anchor.text_position.and_then(|position| {
+            self.content.projection.block_row_for_position(
                 lua,
                 &mut self.content.transcript.history,
                 width,
                 block_id,
-                display_offset,
+                position,
             )
         }) {
             anchor.block_row_offset = row;
@@ -3987,6 +3987,39 @@ impl TranscriptDocument {
         if let Some(resolved) = self.viewport.state.resolved_anchor.as_mut() {
             resolved.top = TranscriptScrollAnchor::Content(anchor);
         }
+    }
+
+    /// The row that shows `anchor` among the materialized rows, the rows the
+    /// viewport's scroll top counts. Measurements can disagree with them once
+    /// estimates above the viewport change after the projection.
+    fn materialized_row_for_content_anchor(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        anchor: TranscriptContentAnchor,
+        row_offset: RowIndex,
+    ) -> Option<RowIndex> {
+        let node_row = anchor
+            .row_anchor
+            .id
+            .as_block_id()
+            .is_none()
+            .then(|| {
+                self.content
+                    .projection
+                    .materialized_row_for_anchor(anchor.row_anchor)
+            })
+            .flatten();
+        let row = match node_row {
+            Some(row) => row,
+            None => {
+                let row_anchor = self.block_row_anchor_for_content_anchor(lua, width, anchor)?;
+                self.content
+                    .projection
+                    .materialized_row_for_anchor(row_anchor)?
+            }
+        };
+        Some(row.saturating_add(row_offset))
     }
 
     fn capture_fallback_content_anchor_with_offset(
@@ -3998,7 +4031,9 @@ impl TranscriptDocument {
         mut anchor: TranscriptContentAnchor,
         row_offset: RowIndex,
     ) -> Option<(Option<TranscriptScrollAnchor>, isize)> {
-        let anchor_row = self.row_for_content_anchor_with_offset(lua, width, anchor, row_offset)?;
+        let anchor_row = self
+            .materialized_row_for_content_anchor(lua, width, anchor, row_offset)
+            .or_else(|| self.row_for_content_anchor_with_offset(lua, width, anchor, row_offset))?;
         let viewport_rows = RowIndex::from(viewport_rows.max(1));
         let visible_end = top_row.saturating_add(viewport_rows);
         let anchor_window_end = anchor_row.saturating_add(viewport_rows);
