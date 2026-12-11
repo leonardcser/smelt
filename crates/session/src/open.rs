@@ -105,6 +105,12 @@ impl<R: RecordLog> OpenSession<R> {
         self.storage.is_ephemeral()
     }
 
+    /// The directory that holds the artifacts of every session saved like
+    /// this one.
+    pub fn artifacts_root(&self) -> std::path::PathBuf {
+        self.storage.artifacts_root(&self.sessions)
+    }
+
     pub fn artifact_dir(&self) -> std::path::PathBuf {
         self.storage.artifact_dir(&self.sessions, self.session())
     }

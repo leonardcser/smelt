@@ -141,11 +141,12 @@ impl Core {
         records: R,
         persistence: smelt_session::SessionPersistence,
     ) -> smelt_session::OpenSession<R> {
-        self.permissions
-            .set_artifacts(persistence.artifacts_root(&self.sessions));
         let mut session = smelt_session::Session::new(self.env.pid(), self.env.cwd());
         session.fast_mode = Some(self.config.settings.fast_mode);
-        smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence)
+        let open =
+            smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence);
+        self.permissions.set_artifacts(open.artifacts_root());
+        open
     }
 
     /// Whether something that started at `at_ms`, in Unix milliseconds, started

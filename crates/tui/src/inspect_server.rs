@@ -301,7 +301,7 @@ impl Drop for Server {
 impl Server {
     /// Bind a loopback address on an ephemeral port and start serving process storage.
     pub async fn start() -> std::io::Result<Self> {
-        Self::start_with_storage(smelt_session::SessionStorage::new(smelt_paths::state_dir())).await
+        Self::start_with_storage(smelt_session::SessionStorage::in_state_dir()).await
     }
 
     /// Bind a loopback address on an ephemeral port and serve explicit runtime storage.
@@ -313,11 +313,7 @@ impl Server {
 
     /// Bind a loopback address on `port` (or an ephemeral port when `None`) and serve process storage.
     pub async fn start_on_port(port: Option<u16>) -> std::io::Result<Self> {
-        Self::start_on_port_with_storage(
-            port,
-            smelt_session::SessionStorage::new(smelt_paths::state_dir()),
-        )
-        .await
+        Self::start_on_port_with_storage(port, smelt_session::SessionStorage::in_state_dir()).await
     }
 
     /// Bind a loopback address and serve explicit runtime storage.

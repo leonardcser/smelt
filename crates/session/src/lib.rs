@@ -277,14 +277,18 @@ impl SessionPersistence {
     }
 
     /// The directory that holds every session's artifacts.
-    pub fn artifacts_root(&self, sessions: &SessionStorage) -> std::path::PathBuf {
+    pub(crate) fn artifacts_root(&self, sessions: &SessionStorage) -> std::path::PathBuf {
         match self {
             Self::Persistent => sessions.store().artifacts_dir(),
             Self::Ephemeral(ephemeral) => ephemeral.path().to_path_buf(),
         }
     }
 
-    pub fn artifact_dir(&self, sessions: &SessionStorage, session: &Session) -> std::path::PathBuf {
+    pub(crate) fn artifact_dir(
+        &self,
+        sessions: &SessionStorage,
+        session: &Session,
+    ) -> std::path::PathBuf {
         match self {
             Self::Persistent => sessions.artifact_dir_for(session),
             Self::Ephemeral(ephemeral) => ephemeral.path().to_path_buf(),
@@ -292,7 +296,7 @@ impl SessionPersistence {
     }
 
     /// Where the session is stored, if it is.
-    pub fn store_address(
+    pub(crate) fn store_address(
         &self,
         sessions: &SessionStorage,
         session: &Session,

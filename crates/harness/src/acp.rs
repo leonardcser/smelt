@@ -389,7 +389,6 @@ where
             }
         }
     });
-    let ephemeral = persistence.is_ephemeral();
     let mut agent = Agent {
         runner: Runner::new(
             core,
@@ -398,7 +397,6 @@ where
             lua,
             persistence,
         ),
-        ephemeral,
     };
     loop {
         let incoming = tokio::select! {
@@ -420,8 +418,6 @@ where
 
 struct Agent<R> {
     runner: Runner<AcpClient<R>>,
-    /// Whether sessions are never saved.
-    ephemeral: bool,
 }
 
 impl<R: AsyncBufRead + Unpin> Agent<R> {
@@ -487,7 +483,7 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
 
     async fn open(&mut self, id: Option<&str>) -> Result<(), RpcError> {
         let internal = RpcError::internal;
-        let persistence = if self.ephemeral {
+        let persistence = if self.runner.is_ephemeral() {
             SessionPersistence::ephemeral().map_err(|error| internal(error.to_string()))?
         } else {
             SessionPersistence::Persistent
