@@ -111,7 +111,6 @@ smelt-store = { workspace = true }
 semver = "1.0.28"
 sha2.workspace = true
 atomic-write-file = "0.3"
-smelt-kernel.workspace = true
 smelt-tools.workspace = true
 smelt-session.workspace = true
 smelt-harness.workspace = true

@@ -3157,7 +3157,6 @@ dependencies = [
  "smelt-core",
  "smelt-engine",
  "smelt-harness",
- "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
  "smelt-perf",
@@ -3200,8 +3199,6 @@ version = "0.0.0-dev"
 dependencies = [
  "chrono",
  "clap",
- "dirs",
- "futures-util",
  "glob",
  "globset",
  "ignore",
@@ -3227,7 +3224,6 @@ dependencies = [
  "smelt-protocol",
  "smelt-sandbox",
  "smelt-session",
- "smelt-store",
  "smelt-test-support",
  "smelt-text",
  "smelt-tools",
@@ -3253,7 +3249,6 @@ name = "smelt-engine"
 version = "0.0.0-dev"
 dependencies = [
  "agent-client-protocol-schema",
- "base64 0.23.1",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -3273,7 +3268,6 @@ dependencies = [
  "smelt-text",
  "tempfile",
  "tokio",
- "url",
  "uuid",
 ]
 
@@ -3506,7 +3500,6 @@ dependencies = [
  "dirs",
  "ego-tree",
  "futures-util",
- "glob",
  "globset",
  "ignore",
  "libc",
@@ -3564,7 +3557,6 @@ version = "0.0.0-dev"
 dependencies = [
  "base64 0.23.1",
  "crossterm",
- "glob",
  "image",
  "insta",
  "libc",
@@ -3620,7 +3612,6 @@ dependencies = [
  "smelt-buffer",
  "smelt-core",
  "smelt-edit",
- "smelt-llm",
  "smelt-mermaid",
  "smelt-perf",
  "smelt-protocol",

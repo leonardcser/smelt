@@ -24,7 +24,6 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 libc = { workspace = true }
 url = { workspace = true }
-dirs = { workspace = true }
 glob = { workspace = true }
 globset = { workspace = true }
 ignore = { workspace = true }
@@ -32,7 +31,6 @@ mlua = { workspace = true }
 include_dir = "0.7"
 neo_frizbee = { version = "0.13.3", features = ["safe_read"] }
 notify = { workspace = true }
-smelt-store = { workspace = true }
 chrono = "0.4.45"
 scoped-tls-hkt = "0.1.5"
 tempfile.workspace = true
@@ -40,7 +38,6 @@ mimalloc = "0.1.52"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 clap = { version = "4.6.10", features = ["string"] }
 smelt-kernel.workspace = true
-futures-util.workspace = true
 smelt-tools.workspace = true
 smelt-session.workspace = true
 smelt-mcp.workspace = true
@@ -51,7 +48,6 @@ smelt-mcp.workspace = true
 mimalloc = { version = "0.1.52", features = ["override"] }
 
 [dev-dependencies]
-smelt-store = { workspace = true }
 smelt-test-support = { workspace = true }
 
 [build-dependencies]
