@@ -56,11 +56,34 @@ pub(crate) struct CmdlineState {
 }
 
 /// Visible completer for the `:` cmdline. Holds ranked command candidates,
-/// the current logical selection, and the picker leaf that renders the list.
+/// the text typed before completion, the current selection, and the picker
+/// leaf that renders the list.
+///
+/// Like nvim's wildmenu, the selection previews in the cmdline and cycles
+/// through every candidate and then back to the typed text (`selected: None`).
 pub(crate) struct CmdlineCompleter {
     pub(crate) items: Vec<CmdlineCompletionItem>,
-    pub(crate) selected: usize,
-    pub(crate) picker: Option<WinId>,
+    pub(crate) typed: String,
+    pub(crate) selected: Option<usize>,
+    pub(crate) picker: WinId,
+}
+
+impl CmdlineCompleter {
+    /// Move the selection by `delta` through the candidates plus the typed
+    /// text, wrapping at both ends.
+    pub(crate) fn step(&mut self, delta: isize) {
+        let states = self.items.len() + 1;
+        let current = self.selected.unwrap_or(self.items.len());
+        let next = (current as isize + delta).rem_euclid(states as isize) as usize;
+        self.selected = (next < self.items.len()).then_some(next);
+    }
+
+    /// Cmdline text for the current selection.
+    pub(crate) fn shown_text(&self) -> &str {
+        self.selected
+            .and_then(|i| self.items.get(i))
+            .map_or(self.typed.as_str(), |item| item.label.as_str())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -75,14 +98,23 @@ enum CmdlineInputAction {
     CloseIfEmpty,
     HistoryPrevious,
     HistoryNext,
-    CompleteOpenOrAccept,
-    CompleteNext,
-    CompletePrevious,
+    CompleteOpenOrNext,
+    /// Completion keys that fall back to their line-editing meaning while the
+    /// completer is closed.
+    WhileCompleting(CompletionKey),
     Edit(crate::line_input::EditCommand),
 }
 
+#[derive(Clone, Copy)]
+enum CompletionKey {
+    Next,
+    Previous,
+    Accept,
+    Revert,
+}
+
 impl CmdlineInputAction {
-    fn from_key(mode: CmdlineMode, key: KeyEvent) -> Option<Self> {
+    fn from_key(key: KeyEvent) -> Option<Self> {
         use crossterm::event::KeyModifiers as M;
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) | (KeyCode::Char('c'), M::CONTROL) => Some(Self::Cancel),
@@ -90,16 +122,15 @@ impl CmdlineInputAction {
             (KeyCode::Backspace, _) | (KeyCode::Char('w'), M::CONTROL) => Some(Self::CloseIfEmpty),
             (KeyCode::Up, _) => Some(Self::HistoryPrevious),
             (KeyCode::Down, _) => Some(Self::HistoryNext),
-            (KeyCode::Tab, _) => Some(Self::CompleteOpenOrAccept),
-            (KeyCode::Char('j'), M::CONTROL) | (KeyCode::Char('n'), M::CONTROL) => {
-                Some(Self::CompleteNext)
+            (KeyCode::Tab, _) => Some(Self::CompleteOpenOrNext),
+            (KeyCode::Char('j' | 'n'), M::CONTROL) => {
+                Some(Self::WhileCompleting(CompletionKey::Next))
             }
-            (KeyCode::BackTab, _) | (KeyCode::Char('p'), M::CONTROL) => {
-                Some(Self::CompletePrevious)
+            (KeyCode::BackTab, _) | (KeyCode::Char('k' | 'p'), M::CONTROL) => {
+                Some(Self::WhileCompleting(CompletionKey::Previous))
             }
-            (KeyCode::Char('k'), M::CONTROL) if matches!(mode, CmdlineMode::Command) => {
-                Some(Self::CompletePrevious)
-            }
+            (KeyCode::Char('y'), M::CONTROL) => Some(Self::WhileCompleting(CompletionKey::Accept)),
+            (KeyCode::Char('e'), M::CONTROL) => Some(Self::WhileCompleting(CompletionKey::Revert)),
             _ => crate::line_input::command_for_key(key).map(Self::Edit),
         }
     }
@@ -203,10 +234,6 @@ impl TuiApp {
         }
     }
 
-    fn cmdline_dismiss_completer(&mut self) {
-        self.cmdline_close_completer();
-    }
-
     fn cmdline_completer_open(&self) -> bool {
         self.overlays.cmdline_completer_is_open()
     }
@@ -272,10 +299,10 @@ impl TuiApp {
 
     /// Handles a keystroke for a focused cmdline; `Some(true)` → quit, `Some(false)` → handled, `None` → unrecognised.
     pub(crate) fn cmdline_handle_key(&mut self, k: KeyEvent) -> Option<bool> {
-        match CmdlineInputAction::from_key(self.overlays.cmdline_mode(), k)? {
+        match CmdlineInputAction::from_key(k)? {
             CmdlineInputAction::Cancel => {
                 if self.cmdline_completer_open() {
-                    self.cmdline_dismiss_completer();
+                    self.cmdline_revert_completion();
                     return Some(false);
                 }
                 if matches!(self.overlays.cmdline_mode(), CmdlineMode::Search { .. }) {
@@ -299,7 +326,7 @@ impl TuiApp {
             }
             CmdlineInputAction::HistoryPrevious => {
                 if self.cmdline_completer_open() {
-                    self.cmdline_complete_move(1);
+                    self.cmdline_complete_step(-1);
                 } else {
                     self.cmdline_history_up();
                 }
@@ -307,22 +334,33 @@ impl TuiApp {
             }
             CmdlineInputAction::HistoryNext => {
                 if self.cmdline_completer_open() {
-                    self.cmdline_complete_move(-1);
+                    self.cmdline_complete_step(1);
                 } else {
                     self.cmdline_history_down();
                 }
                 Some(false)
             }
-            CmdlineInputAction::CompleteOpenOrAccept => {
-                self.cmdline_complete_open_or_accept();
+            CmdlineInputAction::CompleteOpenOrNext => {
+                if self.cmdline_completer_open() {
+                    self.cmdline_complete_step(1);
+                } else {
+                    self.cmdline_open_completer();
+                }
                 Some(false)
             }
-            CmdlineInputAction::CompleteNext => {
-                self.cmdline_complete_move(-1);
+            CmdlineInputAction::WhileCompleting(key) if self.cmdline_completer_open() => {
+                match key {
+                    CompletionKey::Next => self.cmdline_complete_step(1),
+                    CompletionKey::Previous => self.cmdline_complete_step(-1),
+                    CompletionKey::Accept => self.cmdline_close_completer(),
+                    CompletionKey::Revert => self.cmdline_revert_completion(),
+                }
                 Some(false)
             }
-            CmdlineInputAction::CompletePrevious => {
-                self.cmdline_complete_move(1);
+            CmdlineInputAction::WhileCompleting(_) => {
+                if let Some(command) = crate::line_input::command_for_key(k) {
+                    self.cmdline_apply_edit(command);
+                }
                 Some(false)
             }
             CmdlineInputAction::Edit(command) => {
@@ -356,7 +394,7 @@ impl TuiApp {
             }
         }
         if text != old_text {
-            self.cmdline_dismiss_completer();
+            self.cmdline_close_completer();
             self.overlays.reset_cmdline_history_browse();
             self.cmdline_search_text_changed(text);
         }
@@ -415,14 +453,14 @@ impl TuiApp {
                     .apply_cmdline_history_browse(idx, stash_current.then_some(current_for_stash));
                 let cursor = entry.len();
                 self.cmdline_set_payload(&entry, cursor);
-                self.cmdline_dismiss_completer();
+                self.cmdline_close_completer();
                 self.cmdline_search_text_changed(entry);
             }
             HistoryStepOwned::Restore { stash } => {
                 self.overlays.restore_cmdline_history_stash();
                 let cursor = stash.len();
                 self.cmdline_set_payload(&stash, cursor);
-                self.cmdline_dismiss_completer();
+                self.cmdline_close_completer();
                 self.cmdline_search_text_changed(stash);
             }
         }
@@ -462,27 +500,24 @@ impl TuiApp {
         }
     }
 
-    fn cmdline_complete_open_or_accept(&mut self) {
-        if self.cmdline_completer_open() {
-            self.cmdline_accept_completion();
-            return;
-        }
-        self.cmdline_open_completer();
-    }
-
-    fn cmdline_complete_move(&mut self, delta: isize) {
-        if !self.cmdline_completer_open() {
-            return;
-        }
-        let n = self.overlays.cmdline_completion_len();
-        let Some(selected) = self.overlays.cmdline_completion_selected() else {
+    /// Step the completion selection and preview it in the cmdline.
+    fn cmdline_complete_step(&mut self, delta: isize) {
+        let Some((picker, selected, text)) = self.overlays.step_cmdline_completion(delta) else {
             return;
         };
-        if n == 0 {
-            return;
+        crate::picker::set_selection(self, picker, selected);
+        let cursor = text.len();
+        self.cmdline_set_payload(&text, cursor);
+    }
+
+    /// Close the completer and restore the text typed before completion.
+    fn cmdline_revert_completion(&mut self) {
+        let typed = self.overlays.cmdline_completion_typed();
+        self.cmdline_close_completer();
+        if let Some(typed) = typed {
+            let cursor = typed.len();
+            self.cmdline_set_payload(&typed, cursor);
         }
-        let next = (selected as isize + delta).rem_euclid(n as isize) as usize;
-        self.cmdline_select_completion(next);
     }
 
     fn cmdline_open_completer(&mut self) {
@@ -509,9 +544,14 @@ impl TuiApp {
                 })
                 .collect()
         };
-        if ranked.is_empty() {
+        if let [only] = ranked.as_slice() {
+            let cursor = only.label.len();
+            self.cmdline_set_payload(&only.label, cursor);
             return;
         }
+        let Some(best) = ranked.first().map(|item| item.label.clone()) else {
+            return;
+        };
 
         let picker_items = ranked.iter().map(cmdline_picker_item).collect();
         let Some(picker) = crate::picker::open(
@@ -527,22 +567,9 @@ impl TuiApp {
         ) else {
             return;
         };
-        self.overlays.install_cmdline_completer(ranked, picker);
-    }
-
-    fn cmdline_accept_completion(&mut self) {
-        let label = self.overlays.selected_cmdline_completion_label();
-        let Some(label) = label else {
-            return;
-        };
-        self.cmdline_dismiss_completer();
-        let cursor = label.len();
-        self.cmdline_set_payload(&label, cursor);
-    }
-
-    fn cmdline_select_completion(&mut self, selected: usize) {
-        if let Some((picker, selected)) = self.overlays.select_cmdline_completion(selected) {
-            crate::picker::set_selected(self, picker, selected);
-        }
+        self.overlays
+            .install_cmdline_completer(ranked, typed, picker);
+        let cursor = best.len();
+        self.cmdline_set_payload(&best, cursor);
     }
 }

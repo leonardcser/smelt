@@ -275,20 +275,25 @@ for) to match it only as a whole word. `/nohl` clears the highlights.
 
 ## Command line (`:`)
 
-Vim-style cmdline (`:q`, `:wq`, etc.) supports tab completion over registered
-commands.
+Vim-style cmdline (`:q`, `:wq`, etc.) completes registered commands like nvim's
+wildmenu. `Tab` fills in the best match and lists the others, best first. Each
+step shows the selected match in the cmdline, and stepping past either end
+returns to the text you typed. A single match completes without a list.
 
-| Key                               | Action               |
-| --------------------------------- | -------------------- |
-| `Tab` / `Ctrl+N` / `Ctrl+J`       | Next completion      |
-| `Shift+Tab` / `Ctrl+P` / `Ctrl+K` | Previous completion  |
-| `↑` / `↓`                         | Cmdline history      |
-| `Enter`                           | Run command          |
-| `Esc` / `Ctrl+C`                  | Close cmdline        |
-| `Ctrl+W`                          | Delete word backward |
-| `Ctrl+U`                          | Clear cmdline        |
-| `Ctrl+A` / `Home`                 | Beginning            |
-| `Ctrl+E` / `End`                  | End                  |
+| Key                                                 | Action                                    |
+| --------------------------------------------------- | ----------------------------------------- |
+| `Tab`                                               | Complete, then next match                 |
+| `Ctrl+N` / `Ctrl+J` / `↓` (list open)               | Next match                                |
+| `Shift+Tab` / `Ctrl+P` / `Ctrl+K` / `↑` (list open) | Previous match                            |
+| `Ctrl+Y` (list open)                                | Keep the match and close the list         |
+| `Ctrl+E` / `Esc` (list open)                        | Restore the typed text and close the list |
+| `↑` / `↓`                                           | Cmdline history                           |
+| `Enter`                                             | Run command                               |
+| `Esc` / `Ctrl+C`                                    | Close cmdline                             |
+| `Ctrl+W`                                            | Delete word backward                      |
+| `Ctrl+U`                                            | Clear cmdline                             |
+| `Ctrl+A` / `Home`                                   | Beginning                                 |
+| `Ctrl+E` / `End`                                    | End                                       |
 
 ## Completer (slash / file pickers)
 

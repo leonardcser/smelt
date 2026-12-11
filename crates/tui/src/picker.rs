@@ -71,7 +71,7 @@ pub(crate) enum PickerPlacement {
     Cursor,
     /// Bottom of screen, full width, one row above the status bar.
     ScreenBottom,
-    /// Docked directly above the `:` cmdline; reversed so the best match is closest to input.
+    /// Docked directly above the `:` cmdline; best match first, like nvim's wildmenu.
     CmdlineDocked { max_rows: u16 },
 }
 
@@ -113,10 +113,7 @@ pub(crate) fn open(
         blocks_agent,
         owned_by,
     } = options;
-    let reversed = matches!(
-        placement,
-        PickerPlacement::PromptDocked { .. } | PickerPlacement::CmdlineDocked { .. }
-    );
+    let reversed = matches!(placement, PickerPlacement::PromptDocked { .. });
     let total = items.len();
     let selected = clamp_selected(selected, total);
 
@@ -188,6 +185,14 @@ pub(crate) fn set_items(app: &mut TuiApp, leaf: WinId, items: Vec<PickerItem>, s
 /// Update the picker's logical selection (clamped to `n - 1`).
 pub(crate) fn set_selected(app: &mut TuiApp, leaf: WinId, selected: usize) {
     sync_selected(app, leaf, selected);
+}
+
+/// Select a logical row, or `None` to highlight no row and scroll to the top.
+pub(crate) fn set_selection(app: &mut TuiApp, leaf: WinId, selected: Option<usize>) {
+    sync_selected(app, leaf, selected.unwrap_or(0));
+    if let Some(w) = app.ui.win_mut(leaf) {
+        w.configure(|c| c.set_list_selection_highlight(selected.is_some()));
+    }
 }
 
 /// Move the picker's logical selection by `delta`, clamped to the item set.

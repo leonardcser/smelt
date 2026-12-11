@@ -16,7 +16,23 @@ fn cmdline_completion_stays_hidden_until_tab() {
     app.press(KeyCode::Tab);
     let state = app.state();
     assert_eq!(state.picker_count, 1);
-    assert_eq!(state.cmdline_text, "zzban");
+    assert!(["zzbanana", "zzband"].contains(&state.cmdline_text.as_str()));
+    assert_eq!(cmdline_completion_selected(&app), Some(0));
+}
+
+#[test]
+fn cmdline_tab_completes_single_match_without_list() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    register_cmdline_test_commands(&mut app);
+
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Char(':'));
+    app.type_text("zzbana");
+    app.press(KeyCode::Tab);
+
+    let state = app.state();
+    assert_eq!(state.picker_count, 0);
+    assert_eq!(state.cmdline_text, "zzbanana");
 }
 
 #[test]
@@ -102,7 +118,7 @@ fn cmdline_up_down_use_history_when_completion_closed() {
 }
 
 #[test]
-fn cmdline_up_down_select_completion_when_picker_is_open() {
+fn cmdline_completion_cycles_through_matches_and_typed_text() {
     let mut app = TestApp::builder().with_vim(true).build();
     register_cmdline_test_commands(&mut app);
     app.push_cmdline_history(
@@ -112,30 +128,57 @@ fn cmdline_up_down_select_completion_when_picker_is_open() {
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Char(':'));
-    app.type_text("zz");
+    app.type_text("zzban");
     app.press(KeyCode::Tab);
-    assert_eq!(app.state().picker_count, 1);
-    assert_eq!(app.state().cmdline_text, "zz");
     assert_eq!(cmdline_completion_selected(&app), Some(0));
+    let first = app.state().cmdline_text;
 
-    app.press(KeyCode::Up);
-    assert_eq!(app.state().picker_count, 1);
-    assert_eq!(app.state().cmdline_text, "zz");
-    assert_eq!(cmdline_completion_selected(&app), Some(1));
-
-    let selected_label = cmdline_completion_selected_label(&app).expect("selected label");
     app.press(KeyCode::Tab);
+    assert_eq!(cmdline_completion_selected(&app), Some(1));
+    let second = app.state().cmdline_text;
+    assert_ne!(first, second);
+    assert!(["zzbanana", "zzband"].contains(&second.as_str()));
+
+    app.press_mod(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(cmdline_completion_selected(&app), None);
+    assert_eq!(app.state().cmdline_text, "zzban");
+
+    app.press(KeyCode::Down);
+    assert_eq!(app.state().cmdline_text, first);
+
+    app.press(KeyCode::BackTab);
+    assert_eq!(app.state().cmdline_text, "zzban");
+    app.press(KeyCode::Up);
+    assert_eq!(app.state().cmdline_text, second);
+    assert_eq!(app.state().picker_count, 1);
+}
+
+#[test]
+fn cmdline_completion_accepts_with_ctrl_y_and_reverts_with_ctrl_e() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    register_cmdline_test_commands(&mut app);
+
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Char(':'));
+    app.type_text("zzban");
+    app.press(KeyCode::Tab);
+    app.press_mod(KeyCode::Char('e'), KeyModifiers::CONTROL);
     let state = app.state();
     assert_eq!(state.picker_count, 0);
-    assert_eq!(state.cmdline_text, selected_label);
+    assert_eq!(state.cmdline_text, "zzban");
+
+    app.press(KeyCode::Tab);
+    app.press(KeyCode::Tab);
+    let shown = app.state().cmdline_text;
+    app.press_mod(KeyCode::Char('y'), KeyModifiers::CONTROL);
+    let state = app.state();
+    assert_eq!(state.picker_count, 0);
+    assert!(state.cmdline_open);
+    assert_eq!(state.cmdline_text, shown);
 }
 
 fn cmdline_completion_selected(app: &TestApp) -> Option<usize> {
     app.overlays_probe().cmdline_completion_selected()
-}
-
-fn cmdline_completion_selected_label(app: &TestApp) -> Option<String> {
-    app.overlays_probe().selected_cmdline_completion_label()
 }
 
 fn register_cmdline_test_commands(app: &mut TestApp) {

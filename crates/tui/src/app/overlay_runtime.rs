@@ -185,18 +185,14 @@ impl OverlayRuntime {
     }
 
     pub(crate) fn cmdline_completer_is_open(&self) -> bool {
-        self.cmdline
-            .completer
-            .as_ref()
-            .and_then(|completer| completer.picker)
-            .is_some()
+        self.cmdline.completer.is_some()
     }
 
     pub(crate) fn dismiss_cmdline_completer(&mut self) -> Option<WinId> {
         self.cmdline
             .completer
             .take()
-            .and_then(|mut completer| completer.picker.take())
+            .map(|completer| completer.picker)
     }
 
     pub(crate) fn reset_cmdline_history_browse(&mut self) {
@@ -234,44 +230,39 @@ impl OverlayRuntime {
     pub(crate) fn install_cmdline_completer(
         &mut self,
         items: Vec<CmdlineCompletionItem>,
+        typed: String,
         picker: WinId,
     ) {
         self.cmdline.completer = Some(CmdlineCompleter {
             items,
-            selected: 0,
-            picker: Some(picker),
+            typed,
+            selected: Some(0),
+            picker,
         });
     }
 
-    pub(crate) fn cmdline_completion_len(&self) -> usize {
-        self.cmdline
-            .completer
-            .as_ref()
-            .map_or(0, |completer| completer.items.len())
-    }
-
+    #[cfg(test)]
     pub(crate) fn cmdline_completion_selected(&self) -> Option<usize> {
-        self.cmdline
-            .completer
-            .as_ref()
-            .map(|completer| completer.selected)
+        self.cmdline.completer.as_ref()?.selected
     }
 
-    pub(crate) fn selected_cmdline_completion_label(&self) -> Option<String> {
-        let completer = self.cmdline.completer.as_ref()?;
-        completer
-            .items
-            .get(completer.selected)
-            .map(|item| item.label.clone())
+    pub(crate) fn cmdline_completion_typed(&self) -> Option<String> {
+        Some(self.cmdline.completer.as_ref()?.typed.clone())
     }
 
-    pub(crate) fn select_cmdline_completion(&mut self, selected: usize) -> Option<(WinId, usize)> {
+    /// Step the completion selection; returns the picker, the new selection,
+    /// and the text the cmdline should show.
+    pub(crate) fn step_cmdline_completion(
+        &mut self,
+        delta: isize,
+    ) -> Option<(WinId, Option<usize>, String)> {
         let completer = self.cmdline.completer.as_mut()?;
-        if completer.items.is_empty() {
-            return None;
-        }
-        completer.selected = selected.min(completer.items.len() - 1);
-        completer.picker.map(|picker| (picker, completer.selected))
+        completer.step(delta);
+        Some((
+            completer.picker,
+            completer.selected,
+            completer.shown_text().to_string(),
+        ))
     }
 
     pub(super) fn search_state(&self) -> &SearchState {
