@@ -269,7 +269,7 @@ impl TestApp {
         is_error: bool,
         metadata: Option<serde_json::Value>,
     ) {
-        smelt_core::session_host::SessionFrontend::tool_completed(
+        smelt_harness::session_host::SessionFrontend::tool_completed(
             &mut self.tui,
             invocation,
             call_id,

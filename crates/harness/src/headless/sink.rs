@@ -105,11 +105,11 @@ impl HeadlessSink {
         eprintln!("{d}\u{27f3} retry #{attempt} ({secs:.1}s){r}");
     }
 
-    pub(super) fn log_notice(&self, kind: crate::messages::MessageKind, body: &str) {
+    pub(super) fn log_notice(&self, kind: smelt_core::messages::MessageKind, body: &str) {
         match kind {
-            crate::messages::MessageKind::Error => self.log_error(body),
-            crate::messages::MessageKind::Warning => eprintln!("warning: {body}"),
-            crate::messages::MessageKind::Info => eprintln!("{}{body}{}", dim(), reset()),
+            smelt_core::messages::MessageKind::Error => self.log_error(body),
+            smelt_core::messages::MessageKind::Warning => eprintln!("warning: {body}"),
+            smelt_core::messages::MessageKind::Info => eprintln!("{}{body}{}", dim(), reset()),
         }
     }
 

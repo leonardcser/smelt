@@ -43,6 +43,7 @@ sha2.workspace = true
 smelt-kernel.workspace = true
 smelt-tools.workspace = true
 smelt-session = { workspace = true, features = ["harness"] }
+smelt-harness.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }

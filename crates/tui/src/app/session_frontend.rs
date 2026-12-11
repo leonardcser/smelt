@@ -2,8 +2,8 @@
 
 use protocol::ToolOutcome;
 use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
-use smelt_core::session_host::requests::{RequestDecision, RequestHooks, TurnRun};
-use smelt_core::session_host::SessionFrontend;
+use smelt_harness::session_host::requests::{RequestDecision, RequestHooks, TurnRun};
+use smelt_harness::session_host::SessionFrontend;
 use smelt_session::OpenSession;
 
 use super::transcript::TranscriptDocument;

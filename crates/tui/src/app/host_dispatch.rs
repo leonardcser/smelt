@@ -1,5 +1,5 @@
 //! The engine's calls into the TUI. Request hooks run through the shared
-//! driver in [`smelt_core::session_host::requests`]; the TUI adds a project
+//! driver in [`smelt_harness::session_host::requests`]; the TUI adds a project
 //! refresh before each provider request and the compaction phase and queued
 //! handoff around a hook.
 
@@ -7,8 +7,8 @@ use crate::app::cwd::PreparedProjectContext;
 use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
 use crate::app::TuiApp;
 use engine::HostCall;
-use smelt_core::session_host::requests::{self, PendingRequest, RequestDecision};
 use smelt_core::working::TurnPhase;
+use smelt_harness::session_host::requests::{self, PendingRequest, RequestDecision};
 
 #[derive(Default)]
 pub(super) struct HostWorkState {
@@ -86,7 +86,7 @@ impl TuiApp {
     }
 
     fn request_hook_is_current(&self) -> bool {
-        use smelt_core::session_host::SessionFrontend;
+        use smelt_harness::session_host::SessionFrontend;
         self.host_work
             .request_hooks
             .pending_run()

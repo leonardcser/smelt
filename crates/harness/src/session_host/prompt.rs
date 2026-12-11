@@ -1,7 +1,7 @@
 //! The system prompt a turn sends.
 
-use crate::prompt_inputs::PromptInputs;
-use crate::runtime::Core;
+use smelt_core::prompt_inputs::PromptInputs;
+use smelt_core::runtime::Core;
 
 /// What a native agent appends to its own system prompt.
 pub fn native(
@@ -52,17 +52,19 @@ pub fn system(
 pub fn project_context(
     core: &Core,
     inputs: &PromptInputs,
-    lua: &crate::lua::LuaRuntime,
-    visibility: crate::lua::ToolVisibility,
+    lua: &smelt_core::lua::LuaRuntime,
+    visibility: smelt_core::lua::ToolVisibility,
 ) -> protocol::AgentProjectContext {
     let behavior = match visibility {
-        crate::lua::ToolVisibility::Interactive => smelt_kernel::SystemPromptBehavior::Interactive,
-        crate::lua::ToolVisibility::Headless => smelt_kernel::SystemPromptBehavior::Autonomous,
+        smelt_core::lua::ToolVisibility::Interactive => {
+            smelt_kernel::SystemPromptBehavior::Interactive
+        }
+        smelt_core::lua::ToolVisibility::Headless => smelt_kernel::SystemPromptBehavior::Autonomous,
     };
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
         system_prompt: system(core, inputs, &lua.system_prompt_fragments(), behavior),
-        tools: lua.tool_defs(crate::lua::ToolVisibility::Interactive),
+        tools: lua.tool_defs(smelt_core::lua::ToolVisibility::Interactive),
     }
 }
 

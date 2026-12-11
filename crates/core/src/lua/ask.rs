@@ -71,7 +71,7 @@ pub fn send(core: &mut Core, context: AskContext, request: AskRequest) -> Result
     let api_key = match request.model {
         Some(_) => crate::credentials::lookup_api_key(&model.api_key_env, |v| std::env::var(v))
             .map_err(|error| error.message())?,
-        None => crate::session_host::model::target(core)?.api_key,
+        None => crate::credentials::model_target(&mut core.config)?.api_key,
     };
     let catalog = model.reasoning_catalog();
     let command = prepare_request(

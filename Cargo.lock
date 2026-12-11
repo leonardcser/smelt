@@ -3156,6 +3156,7 @@ dependencies = [
  "sha2",
  "smelt-core",
  "smelt-engine",
+ "smelt-harness",
  "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
@@ -3274,6 +3275,27 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "smelt-harness"
+version = "0.0.0-dev"
+dependencies = [
+ "chrono",
+ "mlua",
+ "serde",
+ "serde_json",
+ "smelt-core",
+ "smelt-engine",
+ "smelt-kernel",
+ "smelt-llm",
+ "smelt-protocol",
+ "smelt-session",
+ "smelt-text",
+ "smelt-tools",
+ "smelt-worktree",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -3526,6 +3548,7 @@ dependencies = [
  "smelt-core",
  "smelt-edit",
  "smelt-engine",
+ "smelt-harness",
  "smelt-kernel",
  "smelt-llm",
  "smelt-lua-doc-derive",

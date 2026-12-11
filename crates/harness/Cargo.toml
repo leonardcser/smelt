@@ -1,0 +1,28 @@
+[package]
+name = "smelt-harness"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "smelt_harness"
+
+[dependencies]
+chrono = "0.4.45"
+mlua.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smelt-core.workspace = true
+smelt-engine.workspace = true
+smelt-kernel.workspace = true
+smelt-llm.workspace = true
+smelt-protocol.workspace = true
+smelt-session.workspace = true
+smelt-text.workspace = true
+smelt-worktree.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "io-std"] }
+
+[dev-dependencies]
+smelt-tools.workspace = true
+tempfile.workspace = true

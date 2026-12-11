@@ -104,7 +104,7 @@ fn decision_from_lua(lua: &mlua::Lua, value: mlua::Value) -> mlua::Result<Reques
         Some("replace") => table
             .get::<mlua::Value>("messages")
             .ok()
-            .and_then(|messages| crate::lua::lua_to_serde::<Vec<Message>>(lua, &messages))
+            .and_then(|messages| smelt_core::lua::lua_to_serde::<Vec<Message>>(lua, &messages))
             .map_or(RequestDecision::Continue, RequestDecision::ReplaceCanonical),
         _ => RequestDecision::Continue,
     })
@@ -207,7 +207,7 @@ pub fn dispatch<F: SessionFrontend>(frontend: &mut F, call: HostCall) {
                 && !frontend.open_session().is_read_only()
             {
                 let lua = frontend.lua();
-                frontend.lend(|| crate::native_policy::evaluate(&lua, mode, &call))
+                frontend.lend(|| smelt_core::native_policy::evaluate(&lua, mode, &call))
             } else {
                 protocol::ToolEvaluation::deny()
             };
@@ -375,7 +375,7 @@ fn recover_from_context_limit<F: SessionFrontend>(
         frontend,
         "on_context_limit",
         hook,
-        |lua, _| crate::lua::serde_to_lua_preserving_nulls(lua, &messages),
+        |lua, _| smelt_core::lua::serde_to_lua_preserving_nulls(lua, &messages),
         reply,
     );
 }
@@ -440,7 +440,7 @@ fn prepare_payload(
                     "request.messages is only readable until the hook replies",
                 ));
             };
-            let value = crate::lua::serde_to_lua_preserving_nulls(lua, &messages.model())?;
+            let value = smelt_core::lua::serde_to_lua_preserving_nulls(lua, &messages.model())?;
             table.raw_set("messages", value.clone())?;
             Ok(value)
         })?,
@@ -460,7 +460,7 @@ pub fn run_response_hooks<F: SessionFrontend>(
     if functions.is_empty() {
         return None;
     }
-    let mut current = crate::lua::serde_to_lua_preserving_nulls(&lua.lua, &message).ok()?;
+    let mut current = smelt_core::lua::serde_to_lua_preserving_nulls(&lua.lua, &message).ok()?;
     frontend.lend(|| {
         let mut replaced = false;
         for function in functions {
@@ -474,7 +474,7 @@ pub fn run_response_hooks<F: SessionFrontend>(
             }
         }
         replaced
-            .then(|| crate::lua::lua_to_serde::<Message>(&lua.lua, &current))
+            .then(|| smelt_core::lua::lua_to_serde::<Message>(&lua.lua, &current))
             .flatten()
     })
 }

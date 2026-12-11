@@ -1224,7 +1224,7 @@ impl TuiApp {
                 args,
             } => {
                 // Plugins open their own confirm dialogs via `smelt.dialog.new` inside `execute`.
-                smelt_core::session_host::tools::dispatch(
+                smelt_harness::session_host::tools::dispatch(
                     self,
                     request_id,
                     invocation_id,
@@ -1242,7 +1242,7 @@ impl TuiApp {
                 args,
                 mode,
             } => {
-                smelt_core::session_host::tools::evaluate(
+                smelt_harness::session_host::tools::evaluate(
                     self,
                     request_id,
                     invocation_id,
@@ -1258,7 +1258,7 @@ impl TuiApp {
                 is_error,
                 metadata,
             } => {
-                smelt_core::session_host::tools::resolve_core_tool(
+                smelt_harness::session_host::tools::resolve_core_tool(
                     self, request_id, content, is_error, metadata,
                 );
                 SessionControl::Continue

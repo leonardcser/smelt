@@ -7,12 +7,12 @@ use protocol::{InvocationId, UiCommand};
 use serde_json::Value;
 
 use super::SessionFrontend;
-use crate::lua::{
+use protocol::ToolOutcome;
+use smelt_core::lua::{
     TaskDriveOutput, TaskScope, ToolCallIds, ToolEnv, ToolEvaluationRequest, ToolExecResult,
     ToolInvocationContext,
 };
-use crate::runtime::Core;
-use protocol::ToolOutcome;
+use smelt_core::runtime::Core;
 
 /// Judges a call the engine is about to make: Lua prepares its metadata,
 /// maybe in a task, then decides it.
@@ -39,7 +39,7 @@ pub fn evaluate(
         return;
     }
     let request = ToolEvaluationRequest {
-        scope: crate::lua::current_task_scope().unwrap_or(TaskScope::Turn),
+        scope: smelt_core::lua::current_task_scope().unwrap_or(TaskScope::Turn),
         request_id,
         invocation_id,
         tool_name,

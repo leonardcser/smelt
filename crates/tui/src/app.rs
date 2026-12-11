@@ -2250,7 +2250,7 @@ impl TuiApp {
     }
 
     pub(crate) fn native_system_prompt(&self) -> protocol::NativeSystemPrompt {
-        smelt_core::session_host::prompt::native(
+        smelt_harness::session_host::prompt::native(
             &self.core,
             &self.prompt_inputs,
             &self.lua.system_prompt_fragments(),
@@ -2258,7 +2258,7 @@ impl TuiApp {
     }
 
     pub(crate) fn assemble_system_prompt(&self) -> String {
-        smelt_core::session_host::prompt::system(
+        smelt_harness::session_host::prompt::system(
             &self.core,
             &self.prompt_inputs,
             &self.lua.system_prompt_fragments(),

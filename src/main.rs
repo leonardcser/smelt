@@ -1128,9 +1128,9 @@ async fn async_main(
     drop(services_startup);
 
     let color_mode = match args.color {
-        ColorMode::Auto => smelt_core::ColorMode::Auto,
-        ColorMode::Always => smelt_core::ColorMode::Always,
-        ColorMode::Never => smelt_core::ColorMode::Never,
+        ColorMode::Auto => smelt_harness::headless::ColorMode::Auto,
+        ColorMode::Always => smelt_harness::headless::ColorMode::Always,
+        ColorMode::Never => smelt_harness::headless::ColorMode::Never,
     };
 
     let session_persistence = if args.ephemeral {
@@ -1168,7 +1168,7 @@ async fn async_main(
                 eprintln!("error: --acp opens sessions through the client; drop --resume");
                 std::process::exit(2);
             }
-            let served = smelt_core::acp_agent::serve(
+            let served = smelt_harness::acp::serve(
                 core,
                 prompt_inputs,
                 lua_runtime,
@@ -1185,13 +1185,14 @@ async fn async_main(
             return None;
         }
         let output_format = match args.format {
-            OutputFormat::Text => smelt_core::OutputFormat::Text,
-            OutputFormat::Json => smelt_core::OutputFormat::Json,
+            OutputFormat::Text => smelt_harness::headless::OutputFormat::Text,
+            OutputFormat::Json => smelt_harness::headless::OutputFormat::Json,
         };
-        let sink = smelt_core::HeadlessSink::new(output_format, color_mode, args.verbose);
-        let mut headless = smelt_core::HeadlessApp::new(
+        let sink =
+            smelt_harness::headless::HeadlessSink::new(output_format, color_mode, args.verbose);
+        let mut headless = smelt_harness::headless::HeadlessApp::new(
             core,
-            smelt_core::HeadlessClient::new(sink, headless_cancel),
+            smelt_harness::headless::HeadlessClient::new(sink, headless_cancel),
             prompt_inputs,
             lua_runtime,
             session_persistence,
@@ -1233,7 +1234,7 @@ async fn async_main(
         }
         let exit = headless.run_oneshot(initial_message.unwrap()).await;
         headless.core.engine.shutdown().await;
-        if exit != smelt_core::HeadlessExit::Success {
+        if exit != smelt_harness::headless::HeadlessExit::Success {
             std::process::exit(exit.code());
         }
     } else {

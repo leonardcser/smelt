@@ -530,7 +530,7 @@ impl TuiApp {
     }
 
     fn agent_project_context(&self) -> protocol::AgentProjectContext {
-        smelt_core::session_host::prompt::project_context(
+        smelt_harness::session_host::prompt::project_context(
             &self.core,
             &self.prompt_inputs,
             &self.lua,
@@ -633,7 +633,7 @@ impl TuiApp {
         expand_files: bool,
     ) -> Option<TurnState> {
         let content = dispatch.turn.input.provider_content();
-        let form = smelt_core::session_host::model::history_form(
+        let form = smelt_harness::session_host::model::history_form(
             &dispatch.turn.model_target.provider_type,
         );
         if !expand_files && !history.needs_storage(form) {
@@ -1702,7 +1702,7 @@ impl TuiApp {
                 annotate_cwd_metadata(&mut metadata, false, Some(&error));
             }
         }
-        smelt_core::session_host::tools::send_result(
+        smelt_harness::session_host::tools::send_result(
             &mut self.core,
             invocation,
             call_id,
@@ -1717,7 +1717,7 @@ impl TuiApp {
     }
 
     pub(crate) fn resolve_model_target(&mut self) -> Option<protocol::ModelTarget> {
-        smelt_core::session_host::model::target(&mut self.core)
+        smelt_core::credentials::model_target(&mut self.core.config)
             .map_err(|error| {
                 self.notify_operation_error_sticky(NotificationOperation::TurnStart, error)
             })
@@ -1889,10 +1889,10 @@ impl TuiApp {
         req: &ConfirmRequest,
     ) -> (Decision, Option<smelt_core::lua::PermissionTarget>) {
         let mode = self.engine_mode().clone();
-        smelt_core::session_host::permissions::recheck(
+        smelt_harness::session_host::permissions::recheck(
             self,
             mode,
-            &smelt_core::session_host::permissions::ApprovalRequest {
+            &smelt_harness::session_host::permissions::ApprovalRequest {
                 tool_name: &req.tool_name,
                 args: &req.args,
                 access: req.access,

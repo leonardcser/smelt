@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::SessionFrontend;
-use crate::lua::PermissionTarget;
+use smelt_core::lua::PermissionTarget;
 
 /// A call the engine asks approval for.
 pub struct ApprovalRequest<'a> {

@@ -9,12 +9,12 @@ use std::future::Future;
 
 use protocol::{Content, EngineEvent, UiCommand};
 
-use crate::host::{ContextWork, EngineState, LuaSession, SessionStatus};
-use crate::lua::ask::{AskContext, AskRequest};
-use crate::messages::MessageKind;
-use crate::runtime::Core;
 use crate::session_host::requests::{self, RequestHooks, TurnRun};
 use crate::session_host::SessionFrontend;
+use smelt_core::host::{ContextWork, EngineState, LuaSession, SessionStatus};
+use smelt_core::lua::ask::{AskContext, AskRequest};
+use smelt_core::messages::MessageKind;
+use smelt_core::runtime::Core;
 use smelt_session::document::{TurnStateMutation, UsageMutation};
 use smelt_session::writer::ClosePolicy;
 use smelt_session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
@@ -94,8 +94,8 @@ pub struct Runner<C> {
     pub core: Core,
     pub(crate) session: OpenSession<NoRecords>,
     pub(crate) client: C,
-    prompt_inputs: crate::prompt_inputs::PromptInputs,
-    pub(crate) lua: crate::lua::LuaRuntime,
+    prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
+    pub(crate) lua: smelt_core::lua::LuaRuntime,
     lua_wakeup_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
     active_turn: Option<u64>,
     request_hooks: RequestHooks,
@@ -118,16 +118,16 @@ impl<C: Client> SessionFrontend for Runner<C> {
         &mut self.session
     }
 
-    fn lua(&self) -> crate::lua::runtime::LuaExecution {
+    fn lua(&self) -> smelt_core::lua::runtime::LuaExecution {
         self.lua.execution()
     }
 
     fn scope<R>(&mut self, body: impl FnOnce() -> R) -> R {
-        crate::host::scope_host(self, body)
+        smelt_core::host::scope_host(self, body)
     }
 
-    fn tool_visibility(&self) -> crate::lua::ToolVisibility {
-        crate::lua::ToolVisibility::Headless
+    fn tool_visibility(&self) -> smelt_core::lua::ToolVisibility {
+        smelt_core::lua::ToolVisibility::Headless
     }
 
     fn active_run(&self) -> Option<TurnRun> {
@@ -150,7 +150,7 @@ impl<C: Client> SessionFrontend for Runner<C> {
     }
 }
 
-impl<C: Client> crate::host::LuaHost for Runner<C> {
+impl<C: Client> smelt_core::host::LuaHost for Runner<C> {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core)) {
         callback(&mut self.core);
     }
@@ -256,7 +256,7 @@ impl<C: Client> LuaSession for Runner<C> {
                 }
             }
         };
-        crate::lua::ask::send(&mut self.core, context, request)
+        smelt_core::lua::ask::send(&mut self.core, context, request)
     }
 
     fn begin_context_recalculation(&mut self, _label: String) -> Box<dyn ContextWork> {
@@ -270,8 +270,8 @@ impl<C: Client> Runner<C> {
     pub fn new(
         core: Core,
         client: C,
-        prompt_inputs: crate::prompt_inputs::PromptInputs,
-        lua: crate::lua::LuaRuntime,
+        prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
+        lua: smelt_core::lua::LuaRuntime,
         persistence: SessionPersistence,
     ) -> Self {
         let (tx, lua_wakeup_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -491,7 +491,8 @@ impl<C: Client> Runner<C> {
             return false;
         }
         let lua = self.lua.execution();
-        match self.lend(|| crate::lua::ask::dispatch_callbacks(lua.shared(), &lua.lua, event)) {
+        match self.lend(|| smelt_core::lua::ask::dispatch_callbacks(lua.shared(), &lua.lua, event))
+        {
             Ok(handled) => handled,
             Err(error) => {
                 self.lend(|| lua.record_error(format!("smelt.engine.ask: {error}")));
@@ -811,7 +812,7 @@ impl<C: Client> Runner<C> {
             tools,
             ..
         } = self.project_context();
-        let model_target = crate::session_host::model::target(&mut self.core)?;
+        let model_target = smelt_core::credentials::model_target(&mut self.core.config)?;
         let native_prompt = crate::session_host::prompt::native(
             &self.core,
             &self.prompt_inputs,
@@ -929,7 +930,7 @@ impl<C: Client> Runner<C> {
                 event => (event, false),
             };
             let handled = if native {
-                crate::lua::with_task_scope(crate::lua::TaskScope::NativeSession, || {
+                smelt_core::lua::with_task_scope(smelt_core::lua::TaskScope::NativeSession, || {
                     self.handle_control_event(&ev)
                 })
             } else {

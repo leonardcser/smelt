@@ -12,11 +12,11 @@ pub mod prompt;
 pub mod requests;
 pub mod tools;
 
-use crate::lua::runtime::LuaExecution;
-use crate::lua::{ToolInvocationContext, ToolVisibility};
-use crate::runtime::Core;
 use protocol::ToolOutcome;
 use requests::{RequestDecision, RequestHooks, TurnRun};
+use smelt_core::lua::runtime::LuaExecution;
+use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
+use smelt_core::runtime::Core;
 use smelt_session::{OpenSession, RecordLog};
 
 /// The root a frontend runs a conversation from.

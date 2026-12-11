@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use protocol::{Content, EngineEvent};
 
-use super::headless::{HeadlessSink, OutputFormat};
-use crate::messages::MessageKind;
+mod sink;
+
 use crate::runner::{Approval, ApprovalPrompt, Client, ClientInput, Runner, TurnEnd};
+pub use sink::{ColorMode, HeadlessSink, OutputFormat};
+use smelt_core::messages::MessageKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadlessExit {
@@ -109,11 +111,7 @@ impl Client for HeadlessClient {
             }
             EngineEvent::ResponseDraftRejected => {
                 let end = self.final_message.len();
-                smelt_buffer::text::replace_range(
-                    &mut self.final_message,
-                    self.draft_text_start..end,
-                    "",
-                );
+                smelt_text::replace_range(&mut self.final_message, self.draft_text_start..end, "");
             }
             EngineEvent::TextDelta { delta } => {
                 self.final_message.push_str(delta);
@@ -232,10 +230,10 @@ impl Runner<HeadlessClient> {
     /// Runs `message` - a prompt, or a `!` shell command - then closes the
     /// session and prints the answer.
     pub async fn run_oneshot(&mut self, message: String) -> HeadlessExit {
-        let trimmed = smelt_buffer::text::trim_whitespace(&message);
+        let trimmed = smelt_text::trim_whitespace(&message);
 
         if let Some(cmd) = trimmed.strip_prefix('!') {
-            let cmd = smelt_buffer::text::trim_whitespace(cmd);
+            let cmd = smelt_text::trim_whitespace(cmd);
             if cmd.is_empty() {
                 return HeadlessExit::Success;
             }
@@ -263,7 +261,7 @@ impl Runner<HeadlessClient> {
             };
         }
 
-        if crate::commands::command_name(trimmed).is_some() {
+        if smelt_core::commands::command_name(trimmed).is_some() {
             eprintln!("\"{}\" requires interactive mode", trimmed);
             return HeadlessExit::Error;
         }
@@ -273,7 +271,7 @@ impl Runner<HeadlessClient> {
             self.client.sink.report_session(&id);
         }
         let cwd = self.core.env.cwd().to_string_lossy().into_owned();
-        let content = crate::file_ref::expand_at_file_refs(&message, &cwd, &self.core.files);
+        let content = smelt_core::file_ref::expand_at_file_refs(&message, &cwd, &self.core.files);
         let mut exit = match self.run_turn(Content::text(content)).await {
             TurnEnd::Completed => HeadlessExit::Success,
             TurnEnd::Interrupted => HeadlessExit::Interrupted,
@@ -298,9 +296,9 @@ impl Runner<HeadlessClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::Core;
-    use crate::{config, FrontendKind, RuntimeState, StartupOverrides};
     use protocol::UiCommand;
+    use smelt_core::runtime::Core;
+    use smelt_core::{config, FrontendKind, RuntimeState, StartupOverrides};
     use smelt_session::SessionPersistence;
 
     fn runtime_state(tool_calling: bool) -> RuntimeState {
@@ -320,12 +318,12 @@ mod tests {
             ..Default::default()
         };
         let models = config.resolve_models();
-        crate::resolve_runtime(crate::RuntimeInputs {
+        smelt_core::resolve_runtime(smelt_core::RuntimeInputs {
             config: &config,
             startup: &StartupOverrides::default(),
             available_models: &models,
             registered_modes: &[],
-            selections: &crate::RuntimeSelections::default(),
+            selections: &smelt_core::RuntimeSelections::default(),
             previous: None,
             headless: true,
         })
@@ -333,8 +331,8 @@ mod tests {
     }
 
     /// A runtime without the bundled plugins, so the compact plugin is off.
-    fn bare_lua() -> crate::lua::LuaRuntime {
-        let lua = crate::lua::LuaRuntime::new();
+    fn bare_lua() -> smelt_core::lua::LuaRuntime {
+        let lua = smelt_core::lua::LuaRuntime::new();
         lua.shared()
             .disabled_modules
             .lock()
@@ -343,7 +341,7 @@ mod tests {
         lua
     }
 
-    fn lua_with_probe_tools() -> crate::lua::LuaRuntime {
+    fn lua_with_probe_tools() -> smelt_core::lua::LuaRuntime {
         let lua = bare_lua();
         lua.lua
             .load(
@@ -378,7 +376,7 @@ mod tests {
         let (engine, cmd_rx, _event_tx) = engine::EngineHandle::for_test();
         let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
-        let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
+        let prompt_inputs = smelt_core::prompt_inputs::PromptInputs::for_runtime(&env);
         let core = Core::new(
             runtime_state(tool_calling),
             StartupOverrides::default(),
@@ -396,7 +394,7 @@ mod tests {
             HeadlessApp::new(
                 core,
                 HeadlessClient::new(
-                    HeadlessSink::new(OutputFormat::Json, crate::ColorMode::Never, false),
+                    HeadlessSink::new(OutputFormat::Json, ColorMode::Never, false),
                     Arc::new(tokio::sync::Notify::new()),
                 ),
                 prompt_inputs,
@@ -448,9 +446,9 @@ mod tests {
         let lua = &app.lua;
         lua.lua
             .load(include_str!(
-                "../../../runtime/lua/smelt/plugins/notebook.lua"
+                "../../../../runtime/lua/smelt/plugins/notebook.lua"
             ))
-            .set_environment(crate::lua::module::bundled_chunk_environment(&lua.lua).unwrap())
+            .set_environment(smelt_core::lua::module::bundled_chunk_environment(&lua.lua).unwrap())
             .exec()
             .unwrap();
         let args = HashMap::from([
@@ -546,7 +544,7 @@ mod tests {
         let active = config.active_model_mut().unwrap();
         active.config.max_tokens = Some(3210);
         config.settings.cache_ttl_long = true;
-        let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
+        let prompt_inputs = smelt_core::prompt_inputs::PromptInputs::for_runtime(&env);
         let core = Core::new(
             config,
             StartupOverrides::default(),
@@ -558,7 +556,7 @@ mod tests {
         let mut app = HeadlessApp::new(
             core,
             HeadlessClient::new(
-                HeadlessSink::new(OutputFormat::Text, crate::ColorMode::Never, false),
+                HeadlessSink::new(OutputFormat::Text, ColorMode::Never, false),
                 Arc::new(tokio::sync::Notify::new()),
             ),
             prompt_inputs,
@@ -691,7 +689,7 @@ mod tests {
     ) {
         let (engine, cmd_rx, event_tx) = engine::EngineHandle::for_test();
         let env = Arc::new(engine::env::RuntimeEnv::snapshot());
-        let prompt_inputs = crate::prompt_inputs::PromptInputs::for_runtime(&env);
+        let prompt_inputs = smelt_core::prompt_inputs::PromptInputs::for_runtime(&env);
         let mut core = Core::new(
             runtime_state(false),
             StartupOverrides::default(),
@@ -704,7 +702,7 @@ mod tests {
         let app = HeadlessApp::new(
             core,
             HeadlessClient::new(
-                HeadlessSink::new(OutputFormat::Json, crate::ColorMode::Never, false),
+                HeadlessSink::new(OutputFormat::Json, ColorMode::Never, false),
                 Arc::new(tokio::sync::Notify::new()),
             ),
             prompt_inputs,

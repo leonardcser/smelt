@@ -14,8 +14,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
-use crate::messages::MessageKind;
 use crate::runner::{Approval, ApprovalPrompt, Client, ClientInput, Runner, TurnEnd};
+use smelt_core::messages::MessageKind;
 use smelt_session::{SessionListQuery, SessionPersistence};
 
 /// The ACP version smelt speaks.
@@ -368,9 +368,9 @@ type Served = Result<Value, RpcError>;
 /// `shutdown` is notified, then stops the engine. Returns why the session
 /// could not be saved, if it could not.
 pub async fn serve<R, W>(
-    core: crate::Core,
-    prompt_inputs: crate::prompt_inputs::PromptInputs,
-    lua: crate::lua::LuaRuntime,
+    core: smelt_core::Core,
+    prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
+    lua: smelt_core::lua::LuaRuntime,
     persistence: SessionPersistence,
     reader: R,
     writer: W,

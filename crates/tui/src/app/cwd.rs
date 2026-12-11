@@ -244,7 +244,7 @@ impl WorkspaceState {
     }
 
     pub(crate) fn context_note(&self) -> String {
-        smelt_core::context_notes::cwd_note_for_project(self.cwd_path(), &self.context)
+        smelt_harness::context_notes::cwd_note_for_project(self.cwd_path(), &self.context)
     }
 
     pub(super) fn install_context(&mut self, context: smelt_worktree::ProjectContext) {

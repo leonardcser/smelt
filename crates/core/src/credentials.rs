@@ -79,6 +79,43 @@ pub fn mark_missing_credentials(
     Some(error)
 }
 
+/// The active model with its credentials. A model that lacked credentials
+/// becomes available again once they resolve; one that still lacks them is
+/// marked so.
+pub fn model_target(config: &mut RuntimeState) -> Result<protocol::ModelTarget, String> {
+    let active = config
+        .active_model()
+        .cloned()
+        .ok_or("no model is available; configure a provider or wait for model refresh")?;
+    let missing_credentials = matches!(
+        active.availability,
+        ModelAvailability::Unavailable {
+            reason: ModelUnavailableReason::MissingCredentials,
+        }
+    );
+    if matches!(active.availability, ModelAvailability::Unavailable { .. }) && !missing_credentials
+    {
+        return Err(format!("model '{}' is unavailable", active.key));
+    }
+    let api_key = lookup_api_key(&active.api_key_env, |v| std::env::var(v));
+    let availability = match &api_key {
+        Ok(_) => ModelAvailability::Available,
+        Err(_) => ModelAvailability::Unavailable {
+            reason: ModelUnavailableReason::MissingCredentials,
+        },
+    };
+    // The credentials appeared or went away since the model was last tried.
+    if api_key.is_ok() == missing_credentials {
+        if let Some(current) = config.active_model_mut() {
+            current.availability = availability;
+            config.revision = config.revision.wrapping_add(1);
+        }
+    }
+    api_key
+        .map(|key| active.target(key))
+        .map_err(|error| error.message())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

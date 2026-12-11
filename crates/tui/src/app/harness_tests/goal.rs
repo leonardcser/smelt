@@ -127,7 +127,7 @@ fn clear_goal_tool_removes_goal_and_context_without_interrupting_turn() {
         app.press(KeyCode::Enter);
         app.clear_actions();
 
-        smelt_core::session_host::tools::dispatch(
+        smelt_harness::session_host::tools::dispatch(
             &mut app.tui,
             1,
             protocol::InvocationId::new(1),
@@ -179,7 +179,7 @@ fn call_update_goal(app: &mut TestApp, args: serde_json::Value) -> (String, bool
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    smelt_core::session_host::tools::dispatch(
+    smelt_harness::session_host::tools::dispatch(
         &mut app.tui,
         1,
         protocol::InvocationId::new(1),
@@ -254,7 +254,7 @@ fn clear_goal_prevents_pending_auto_continuation() {
     app.discard_turn(crate::app::TurnEnd::Complete);
     app.wait_for_turn_dispatch();
 
-    smelt_core::session_host::tools::dispatch(
+    smelt_harness::session_host::tools::dispatch(
         &mut app.tui,
         1,
         protocol::InvocationId::new(1),

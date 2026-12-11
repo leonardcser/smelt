@@ -7,14 +7,12 @@ extern crate self as smelt_core;
 #[global_allocator]
 static GLOBAL_ALLOCATOR: allocator::Allocator = allocator::ALLOCATOR;
 
-pub mod acp_agent;
 pub mod actions;
 pub mod agents;
 pub mod allocator;
 pub mod commands;
 pub mod config;
 pub mod confirms;
-pub mod context_notes;
 pub mod credentials;
 pub mod custom_commands;
 pub mod engine_client;
@@ -23,8 +21,6 @@ pub mod frontmatter;
 pub mod fs_watch;
 pub mod fuzzy;
 pub mod git;
-pub mod headless;
-pub mod headless_app;
 pub mod history;
 pub mod host;
 pub mod instructions;
@@ -40,11 +36,9 @@ pub mod permissions;
 pub mod processes;
 pub mod prompt_inputs;
 pub mod public_status;
-pub mod runner;
 pub mod runtime;
 pub mod runtime_state;
 pub mod session_control;
-pub mod session_host;
 pub mod signals;
 pub mod state;
 pub mod timers;
@@ -79,8 +73,6 @@ pub mod theme {
 pub use clipboard::{Clipboard, NullSink, Sink};
 pub(crate) use clipboard::{Osc52Sink, SystemSink};
 pub use engine_client::EngineClient;
-pub use headless::{ColorMode, HeadlessSink, OutputFormat};
-pub use headless_app::{HeadlessApp, HeadlessClient, HeadlessExit};
 pub use managed_models::{ManagedModels, ManagedModelsStatus, ManagedProviderModels, RefreshToken};
 pub use runtime::{Core, FrontendKind};
 pub use runtime_state::{
