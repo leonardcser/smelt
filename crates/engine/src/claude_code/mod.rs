@@ -27,6 +27,7 @@ fn native_id(provider: &str, task: &str) -> String {
     format!("{provider}:{task}")
 }
 mod session;
+pub(crate) use session::ForkPoint;
 mod shells;
 #[cfg(all(test, unix))]
 mod tests;
@@ -40,7 +41,7 @@ use crate::native::{
     edited_file, emit_complete, emit_error, history_items, imported_history, input_history,
     is_continuation, until, Failure, CONTINUE_PROMPT,
 };
-use crate::{agent, EngineConfig, EngineEventSender};
+use crate::{agent, EngineEventSender};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use protocol::log;
 use protocol::{
@@ -501,13 +502,13 @@ impl Runtime<'_> {
         let ctx = self.session.background_ctx();
         match agent::AskTask::from_command(command) {
             Ok(task) => match self.live_fork(&task) {
-                Some(fork) => spawn_auxiliary(
-                    self.session.config,
-                    task,
-                    Some(fork),
-                    self.session.tx,
-                    ctx.bg_cancel,
-                ),
+                Some(fork) => {
+                    let answerer = agent::Answerer::ClaudeCode {
+                        cwd: self.session.config.cwd.clone(),
+                        fork: Some(fork),
+                    };
+                    agent::spawn_answer(task, answerer, &ctx);
+                }
                 None => agent::spawn_ask_task(task, &ctx),
             },
             Err(command) => {
@@ -2289,62 +2290,39 @@ impl UsageTracker {
     }
 }
 
-pub(crate) fn spawn_ask(
-    config: &EngineConfig,
-    task: agent::AskTask,
-    tx: &EngineEventSender,
-    cancel: CancellationToken,
-) {
-    spawn_auxiliary(config, task, None, tx, cancel);
-}
-
-/// Runs an auxiliary request in its own Claude Code process. One that
+/// Answers an auxiliary request in its own Claude Code process. One that
 /// inherits the session history forks the native session holding it at
 /// `fork`, or where the session link places that history.
-fn spawn_auxiliary(
-    config: &EngineConfig,
-    task: agent::AskTask,
-    fork: Option<session::ForkPoint>,
+pub(crate) async fn ask(
+    cwd: &std::path::Path,
+    task: &agent::AskTask,
+    fork: Option<ForkPoint>,
     tx: &EngineEventSender,
-    cancel: CancellationToken,
-) {
-    let cwd = config.cwd.clone();
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let fork = fork.or_else(|| {
-            let inherited = task.inherited.as_ref()?;
-            session::fork_point(&inherited.artifact_dir, &cwd, &inherited.identity)
-        });
-        let result = auxiliary(&cwd, &task, fork.as_ref(), &tx, &cancel).await;
-        let (message, error) = match result {
-            Ok(answer) => {
-                let message =
-                    protocol::Message::assistant(Some(Content::text(answer.text)), None, None);
-                if message.is_empty_answer() {
-                    let error = protocol::ModelError::empty_answer(answer.stop_reason.as_deref());
-                    (None, Some(error))
-                } else {
-                    (Some(message), None)
-                }
-            }
-            Err(failure) => (
-                None,
-                Some(ModelError {
-                    kind: if cancel.is_cancelled() {
-                        ModelErrorKind::Cancelled
-                    } else {
-                        failure.kind
-                    },
-                    message: failure.message,
-                }),
-            ),
-        };
-        let _ = tx.send(EngineEvent::EngineAskResponse {
-            id: task.id,
-            message,
-            error,
-        });
+    cancel: &CancellationToken,
+) -> Result<protocol::Message, ModelError> {
+    let fork = fork.or_else(|| {
+        let inherited = task.inherited.as_ref()?;
+        session::fork_point(&inherited.artifact_dir, cwd, &inherited.identity)
     });
+    match auxiliary(cwd, task, fork.as_ref(), tx, cancel).await {
+        Ok(answer) => {
+            let message =
+                protocol::Message::assistant(Some(Content::text(answer.text)), None, None);
+            if message.is_empty_answer() {
+                Err(ModelError::empty_answer(answer.stop_reason.as_deref()))
+            } else {
+                Ok(message)
+            }
+        }
+        Err(failure) => Err(ModelError {
+            kind: if cancel.is_cancelled() {
+                ModelErrorKind::Cancelled
+            } else {
+                failure.kind
+            },
+            message: failure.message,
+        }),
+    }
 }
 
 /// The text an auxiliary request answered with, and why the model stopped.

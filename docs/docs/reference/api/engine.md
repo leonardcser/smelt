@@ -37,6 +37,20 @@ fun(): nil
 
 Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.
 
+## `smelt.engine.compact`
+
+```lua
+fun(spec: smelt.engine.CompactSpec): integer?, integer?
+```
+
+Types: [`smelt.engine.CompactSpec`](types.md#smeltenginecompactspec)
+
+**Availability:** Everywhere, including headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Summarize the older part of a conversation so it fits its model again, keeping the most recent exchanges word for word. The request inherits the session's system prompt, tools and reasoning effort, sharing the main turn's prompt cache; the model may not call tools, and empty answers are retried. Returns the request id and the 1-based index of the first message kept, or `nil` when nothing is old enough to summarize. `spec.on_response` fires once with `(response, err)`, where `response.content` is the summary. See `smelt.engine.CompactSpec`.
+
 ## `smelt.engine.on_context_limit`
 
 ```lua

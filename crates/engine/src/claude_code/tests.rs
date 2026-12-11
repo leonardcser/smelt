@@ -1452,6 +1452,7 @@ async fn auxiliary_ask(
         stream: true,
         visible_retries: false,
         inherited: None,
+        compaction: None,
     });
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse { id, message, error }) =
@@ -1495,6 +1496,7 @@ async fn side_question(
         stream: false,
         visible_retries: false,
         inherited: Some(Box::new(inherited)),
+        compaction: None,
     });
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse {

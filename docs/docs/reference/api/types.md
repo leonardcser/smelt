@@ -638,6 +638,23 @@ Spec for `smelt.engine.submit_command`.
 | `overrides` | [smelt.engine.CommandOverrides](types.md#smeltenginecommandoverrides) |  | Per-turn sampling and model overrides. |
 | `continuation_token` | `integer` |  | Continue the most recent completed turn instead of queuing: start only while idle and when this matches `state().continuation_token`. The work elapsed timer then carries forward from that turn. |
 
+### `smelt.engine.CompactSpec`
+
+**Classification:** `Supported` - Primary alpha facade for user config and plugins.
+
+Spec for `smelt.engine.compact`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `messages` | `table` | yes | The conversation to compact, as `protocol::Message`-shaped rows like `smelt.engine.AskSpec.messages`. |
+| `keep_recent` | `integer` |  | Exchanges at the end kept word for word. An exchange is one user message, or one assistant message with the tool results answering it. Defaults to 1. |
+| `instructions` | `string` |  | What the summary should pay special attention to. |
+| `model` | `string` |  | Model reference that writes the summary. When `nil`, falls back to the primary model. |
+| `guard` | `table` |  | Guard from `smelt.guard(...)`. No callback fires once it is dead. |
+| `on_delta` | `fun(value: string)` |  | Fires for each streamed summary text delta. |
+| `on_draft_rejected` | `fun()` |  | Discard the streamed draft before a retry or terminal failure. |
+| `on_response` | `fun(arg1: any, arg2: smelt.engine.AskError?)` |  | Fires once with `(response, err)`. On success `response` is an assistant message table whose content is the summary. |
+
 ### `smelt.engine.PrepareContextEstimate`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.

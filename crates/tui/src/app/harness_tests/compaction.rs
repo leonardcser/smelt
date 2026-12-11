@@ -80,15 +80,11 @@ fn smaller_model_compaction_stops_on_context_rejection() {
             .drain_engine_sends()
             .into_iter()
             .find_map(|command| match command {
-                protocol::UiCommand::EngineAsk { id, messages, .. }
-                    if messages.iter().any(|message| {
-                        message.content.as_ref().is_some_and(|content| {
-                            content.as_text().contains("CONTEXT CHECKPOINT COMPACTION")
-                        })
-                    }) =>
-                {
-                    Some(id)
-                }
+                protocol::UiCommand::EngineAsk {
+                    id,
+                    compaction: Some(_),
+                    ..
+                } => Some(id),
                 _ => None,
             })
             .expect("manual retry summary request");
@@ -190,7 +186,7 @@ fn identity_response_hook_preserves_model_message() {
 }
 
 #[test]
-fn compaction_preserves_full_model_message_prefix() {
+fn compaction_sends_the_full_model_messages() {
     for trigger in ["auto", "manual", "context_limit"] {
         let mut app = TestApp::builder().build();
         app.set_context_window(Some(100));
@@ -216,7 +212,6 @@ fn compaction_preserves_full_model_message_prefix() {
             app.start_turn(42);
         }
         let full_history = protocol::history_to_messages(&app.model_history());
-        let expected_prefix = &full_history[..full_history.len() - 1];
         let (tx, _rx) = tokio::sync::oneshot::channel();
         match trigger {
             "auto" => app.dispatch_host_call(engine::HostCall::PrepareRequest {
@@ -237,7 +232,9 @@ fn compaction_preserves_full_model_message_prefix() {
             _ => unreachable!(),
         }
 
-        let asks = ask_messages(app.drain_engine_sends());
+        let sends = app.drain_engine_sends();
+        assert!(sends.iter().all(is_compaction_ask), "{trigger}");
+        let asks = ask_messages(sends);
         assert_eq!(
             asks.len(),
             1,
@@ -245,35 +242,7 @@ fn compaction_preserves_full_model_message_prefix() {
         );
         let (system, messages) = &asks[0];
         assert_eq!(system, &app.assemble_system_prompt());
-        assert_eq!(messages.len(), expected_prefix.len() + 1);
-        assert_eq!(&messages[..expected_prefix.len()], expected_prefix);
-        assert!(messages
-            .last()
-            .unwrap()
-            .content
-            .as_ref()
-            .unwrap()
-            .as_text()
-            .contains("CONTEXT CHECKPOINT COMPACTION"));
-
-        let mut response = expected_prefix[1].clone();
-        response.tool_calls.as_mut().unwrap()[0].id = "call_denied".into();
-        app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
-            id: app.pending_ask_id().expect("pending compaction ask"),
-            message: Some(response.clone()),
-            error: None,
-        });
-        app.drive_lua_tasks();
-        let retries = ask_messages(app.drain_engine_sends());
-        assert_eq!(retries.len(), 1, "tool denial should retry compaction");
-        let (retry_system, retry_messages) = &retries[0];
-        assert_eq!(retry_system, system);
-        assert_eq!(retry_messages.len(), messages.len() + 2);
-        assert_eq!(&retry_messages[..messages.len()], messages);
-        assert_eq!(retry_messages[messages.len()], response);
-        let denial = retry_messages.last().unwrap();
-        assert_eq!(denial.tool_call_id.as_deref(), Some("call_denied"));
-        assert!(denial.is_error);
+        assert_eq!(messages, &full_history, "{trigger}");
     }
 }
 
@@ -417,48 +386,6 @@ fn streaming_compaction_preview_keeps_sparse_projection_viewport_bounded() {
         "streaming projection materialized {} rows for a {viewport_rows}-row viewport",
         counters.max_range_materialized_rows
     );
-}
-
-#[test]
-fn compact_command_retries_an_empty_answer() {
-    let mut app = TestApp::builder().build();
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
-    app.push_assistant_text("a1");
-    app.set_context_token_baseline_for_harness(Some(500));
-
-    assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
-    let first = app.pending_ask_id().expect("/compact registered ask");
-    app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
-        id: first,
-        message: None,
-        error: Some(protocol::ModelError {
-            kind: protocol::ModelErrorKind::EmptyAnswer,
-            message: "The model returned no answer".into(),
-        }),
-    });
-    app.drive_lua_tasks();
-
-    let retry = app.pending_ask_id().expect("empty answer is retried");
-    assert_ne!(retry, first);
-    assert!(!app.lua_messages_contain("compaction failed"));
-    app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
-        id: retry,
-        message: Some(protocol::Message::assistant(
-            Some(protocol::Content::text("# Goal\nretried summary")),
-            None,
-            None,
-        )),
-        error: None,
-    });
-    app.drive_lua_tasks();
-
-    let history = app.conversation_probe().transcript().history();
-    let marker = *history.window().last().expect("compacted marker");
-    assert!(matches!(
-        history.block(marker),
-        Some(smelt_transcript::transcript_model::Block::Compacted { summary, .. })
-            if summary == "# Goal\nretried summary"
-    ));
 }
 
 #[test]
@@ -1988,17 +1915,11 @@ fn late_compaction_callbacks_preserve_new_preview() {
         app.drain_engine_sends()
             .into_iter()
             .filter_map(|command| match command {
-                protocol::UiCommand::EngineAsk { id, messages, .. }
-                    if messages.last().is_some_and(|message| {
-                        message.content.as_ref().is_some_and(|content| {
-                            content
-                                .text_content()
-                                .contains("CONTEXT CHECKPOINT COMPACTION")
-                        })
-                    }) =>
-                {
-                    Some(id)
-                }
+                protocol::UiCommand::EngineAsk {
+                    id,
+                    compaction: Some(_),
+                    ..
+                } => Some(id),
                 _ => None,
             })
             .next_back()

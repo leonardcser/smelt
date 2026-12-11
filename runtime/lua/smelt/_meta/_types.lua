@@ -440,6 +440,18 @@
 ---@field overrides? smelt.engine.CommandOverrides Per-turn sampling and model overrides.
 ---@field continuation_token? integer Continue the most recent completed turn instead of queuing: start only while idle and when this matches `state().continuation_token`. The work elapsed timer then carries forward from that turn.
 
+--- Spec for `smelt.engine.compact`.
+--- Classification: Supported - Primary alpha facade for user config and plugins.
+---@class smelt.engine.CompactSpec
+---@field messages table The conversation to compact, as `protocol::Message`-shaped rows like `smelt.engine.AskSpec.messages`.
+---@field keep_recent? integer Exchanges at the end kept word for word. An exchange is one user message, or one assistant message with the tool results answering it. Defaults to 1.
+---@field instructions? string What the summary should pay special attention to.
+---@field model? string Model reference that writes the summary. When `nil`, falls back to the primary model.
+---@field guard? table Guard from `smelt.guard(...)`. No callback fires once it is dead.
+---@field on_delta? fun(value: string) Fires for each streamed summary text delta.
+---@field on_draft_rejected? fun() Discard the streamed draft before a retry or terminal failure.
+---@field on_response? fun(arg1: any, arg2: smelt.engine.AskError?) Fires once with `(response, err)`. On success `response` is an assistant message table whose content is the summary.
+
 --- Token accounting breakdown passed inside `smelt.engine.PrepareRequest`.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.PrepareContextEstimate

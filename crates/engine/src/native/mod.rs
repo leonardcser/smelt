@@ -9,7 +9,7 @@ pub(crate) use session::Session;
 pub(crate) mod stdio;
 pub(crate) mod tools;
 
-use crate::{agent, EngineConfig, EngineEventSender, HostCall, HostCallSender};
+use crate::{EngineConfig, EngineEventSender, HostCall, HostCallSender};
 use protocol::{
     Access, AgentMode, EngineEvent, HistoryItem, ModelErrorKind, StartTurnInput, StartTurnPayload,
     ToolEvaluation, UiCommand,
@@ -50,20 +50,6 @@ pub(crate) async fn run_session(
     match agent {
         AgentKind::ClaudeCode => crate::claude_code::run_session(session, payload).await,
         AgentKind::Acp => crate::acp::run_session(session, payload).await,
-    }
-}
-
-/// Answers an auxiliary request, such as a title, with the agent.
-pub(crate) fn spawn_ask(
-    agent: AgentKind,
-    config: &EngineConfig,
-    task: agent::AskTask,
-    tx: &EngineEventSender,
-    cancel: CancellationToken,
-) {
-    match agent {
-        AgentKind::ClaudeCode => crate::claude_code::spawn_ask(config, task, tx, cancel),
-        AgentKind::Acp => crate::acp::spawn_ask(config, task, tx, cancel),
     }
 }
 

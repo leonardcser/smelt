@@ -10,6 +10,7 @@
 
 mod agent;
 mod ask;
+mod compact;
 mod control;
 mod errors;
 mod estimate;
@@ -26,10 +27,12 @@ mod usage;
 
 pub use agent::Agent;
 pub use ask::{ask, Ask};
+pub use compact::{boundary, compact, summary_message, Compacted};
 pub use control::{Control, Controls};
 pub use estimate::serialized_json_len;
 /// The future type the kernel's traits return.
 pub use futures_util::future::BoxFuture;
+pub use protocol::Compaction;
 pub use result_dedup::dedup_tool_results;
 pub use services::{
     AllowAll, CombinedTools, Events, Hooks, NoHooks, NoTools, OutputSink, Policy,

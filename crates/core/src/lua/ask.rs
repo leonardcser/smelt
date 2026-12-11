@@ -44,6 +44,8 @@ pub struct AskRequest {
     pub visible_retries: bool,
     /// The live session history `messages` continue.
     pub inherited: Option<protocol::InheritedHistory>,
+    /// Summarize the older `messages` instead of answering them.
+    pub compaction: Option<protocol::Compaction>,
 }
 
 impl AskRequest {
@@ -139,6 +141,7 @@ pub fn prepare_request(
         stream: request.stream,
         visible_retries: request.visible_retries,
         inherited: request.inherited.map(Box::new),
+        compaction: request.compaction,
     })
 }
 

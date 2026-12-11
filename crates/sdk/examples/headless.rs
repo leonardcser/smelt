@@ -13,7 +13,7 @@
 //! the task fails or hits the limit, and 2 on bad usage.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{model_from_env, Agent, Content, HistoryItem, TurnEvent};
+use smelt_sdk::{model_from_env, Agent, Compaction, Content, HistoryItem, TurnEvent};
 use std::io::Read;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::Notify;
@@ -76,7 +76,8 @@ async fn main() {
     let cwd = std::env::current_dir().expect("current directory");
     let mut agent = Agent::new(model)
         .system_prompt(SYSTEM_PROMPT)
-        .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }));
+        .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }))
+        .compaction(Compaction::default());
 
     let steps = AtomicU32::new(0);
     let limit_reached = Notify::new();

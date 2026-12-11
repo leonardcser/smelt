@@ -19,6 +19,27 @@ pub struct AskResponseFormat {
     pub schema: serde_json::Value,
 }
 
+/// How to compact a conversation: summarize its older messages and keep the
+/// most recent exchanges word for word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compaction {
+    /// Exchanges at the end kept word for word. An exchange is one user
+    /// message, or one assistant message with the tool results answering it.
+    pub keep_recent: usize,
+    /// What the summary should pay special attention to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+impl Default for Compaction {
+    fn default() -> Self {
+        Self {
+            keep_recent: 1,
+            instructions: None,
+        }
+    }
+}
+
 /// The live session history an auxiliary request continues. Agent backends
 /// that keep their own copy of the conversation continue that copy instead of
 /// receiving the history again.
@@ -1169,6 +1190,11 @@ pub enum UiCommand {
         /// The live session history `messages` continue.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inherited: Option<Box<InheritedHistory>>,
+        /// Summarize the older `messages` instead of answering them. The
+        /// response is the summary; nothing old enough answers with neither
+        /// a message nor an error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compaction: Option<Compaction>,
     },
 
     /// Result of a tool execution (response to `ToolDispatch`).
@@ -1399,6 +1425,7 @@ mod tests {
             stream: true,
             visible_retries: false,
             inherited: None,
+            compaction: None,
         };
 
         let decoded: UiCommand =

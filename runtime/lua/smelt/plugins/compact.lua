@@ -67,14 +67,10 @@ local compact = require("smelt.compact").new({
 	summary_prefix = smelt.engine.summary_prefix(),
 	state = smelt.state.get("compact"),
 	settings = smelt.settings,
-	truncate = smelt.text.truncate,
 	notify = smelt.notify,
 	log = smelt.log.info,
 	context_failure = context_failure,
-	ask = function(spec)
-		spec.inherit = true
-		return smelt.engine.ask(spec)
-	end,
+	compact = smelt.engine.compact,
 	-- A summary carries the whole conversation forward, so it defaults to the
 	-- main model rather than the cheaper one other helpers use.
 	preferred_model = function()

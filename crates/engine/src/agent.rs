@@ -1,7 +1,10 @@
 use crate::EngineConfig;
-use protocol::TurnEvent;
-use protocol::{EngineEvent, ModelTarget, ReasoningEffort, RequestRuntimeConfig, UiCommand};
+use protocol::{
+    Content, EngineEvent, Message, ModelError, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
+    TurnEvent, UiCommand,
+};
 use smelt_kernel::Tools;
+use smelt_llm::AgentKind;
 use smelt_llm::CancellationToken;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
@@ -105,6 +108,7 @@ pub(crate) async fn engine_task(
 /// One pending out-of-band LLM call. Mirrors the fields plumbed through
 /// `UiCommand::EngineAsk`; bundles them so the spawn surface stays a
 /// two-arg function (config + task) instead of an ever-growing arg list.
+#[derive(Clone)]
 pub(crate) struct AskTask {
     pub id: u64,
     pub system: String,
@@ -130,6 +134,8 @@ pub(crate) struct AskTask {
     pub visible_retries: bool,
     /// The live session history `messages` continue.
     pub inherited: Option<Box<protocol::InheritedHistory>>,
+    /// Summarize the older `messages` instead of answering them.
+    pub compaction: Option<protocol::Compaction>,
 }
 
 /// What out-of-band command dispatch needs. Every loop that reads commands
@@ -163,6 +169,7 @@ impl AskTask {
                 stream,
                 visible_retries,
                 inherited,
+                compaction,
             } => Ok(Self {
                 id,
                 system,
@@ -178,6 +185,7 @@ impl AskTask {
                 stream,
                 visible_retries,
                 inherited,
+                compaction,
             }),
             other => Err(Box::new(other)),
         }
@@ -203,93 +211,148 @@ pub(crate) fn dispatch_background_cmd(
 }
 
 pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
-    spawn_engine_ask(
-        ctx.config,
-        ctx.http_client,
-        ctx.core_tools,
-        task,
-        ctx.event_tx,
-        ctx.host_tx,
-        ctx.bg_cancel.clone(),
-    );
+    let answerer = Answerer::for_task(&task, ctx);
+    spawn_answer(task, answerer, ctx);
 }
 
-fn spawn_engine_ask(
-    config: &EngineConfig,
-    client: &reqwest::Client,
-    core_tools: &dyn Tools,
-    task: AskTask,
-    event_tx: &crate::EngineEventSender,
-    host_tx: &crate::HostCallSender,
-    cancel: CancellationToken,
-) {
-    if let Some(agent) = smelt_llm::BackendKind::agent_of(&task.target.provider_type) {
-        crate::native::spawn_ask(agent, config, task, event_tx, cancel);
-        return;
-    }
-    let AskTask {
-        id,
-        system,
-        messages,
-        target,
-        request_config,
-        response_format,
-        reasoning_effort,
-        fast_mode,
-        tools,
-        mode,
-        session_id,
-        stream,
-        visible_retries,
-        inherited,
-    } = task;
-    let messages = match inherited {
-        Some(inherited) => inherited.messages(messages),
-        None => messages,
-    };
-    // A request that inherits the session carries its host tools and offers
-    // what the main turn offers, so it shares its prompt cache. Plain
-    // callers (predict, title) carry none and offer none.
-    let tools = if tools.is_empty() {
-        Vec::new()
-    } else {
-        crate::turn::tool_section(core_tools.definitions(), &tools, &mode)
-    };
-    let client = provider_client(client, config);
-    let ask = smelt_kernel::Ask {
-        id,
-        settings: smelt_kernel::TurnSettings {
-            system_prompt: system,
-            reasoning_effort,
-            fast_mode,
-            cache_ttl_long: request_config.cache_ttl_long,
-            session_id,
-            ..smelt_kernel::TurnSettings::new(target)
-        },
-        messages,
-        response_format,
-        tools,
-        stream,
-        visible_retries,
-    };
-    let tx = event_tx.clone();
-    let hooks = crate::turn::HostHooks::new(host_tx.clone(), request_config.request_audit);
+/// Answers `task` with `answerer` and reports the answer as `EngineAskResponse`.
+pub(crate) fn spawn_answer(task: AskTask, answerer: Answerer, ctx: &BackgroundCtx<'_>) {
+    let tx = ctx.event_tx.clone();
+    let cancel = ctx.bg_cancel.clone();
     tokio::spawn(async move {
-        let events = |event| {
-            let event = match event {
-                TurnEvent::TextDelta { delta } => EngineEvent::EngineAskDelta { id, delta },
-                TurnEvent::ResponseDraftRejected => EngineEvent::EngineAskDraftRejected { id },
-                event => event.into(),
-            };
-            let _ = tx.send(event);
-        };
-        let (message, error) = match smelt_kernel::ask(ask, &client, &cancel, &events, &hooks).await
-        {
-            Ok(message) => (Some(message), None),
+        let id = task.id;
+        let (message, error) = match answerer.respond(task, &tx, &cancel).await {
+            Ok(message) => (message, None),
             Err(error) => (None, Some(error)),
         };
         let _ = tx.send(EngineEvent::EngineAskResponse { id, message, error });
     });
+}
+
+/// Where an ask is answered: by the kernel on a provider, or by an agent.
+pub(crate) enum Answerer {
+    Kernel {
+        client: smelt_llm::ProviderClient,
+        tools: Vec<smelt_llm::ToolDefinition>,
+        hooks: crate::turn::HostHooks,
+    },
+    ClaudeCode {
+        cwd: std::path::PathBuf,
+        /// Where to fork the native session for a request that inherits it.
+        fork: Option<crate::claude_code::ForkPoint>,
+    },
+    Acp {
+        cwd: std::path::PathBuf,
+    },
+}
+
+impl Answerer {
+    fn for_task(task: &AskTask, ctx: &BackgroundCtx<'_>) -> Self {
+        let cwd = ctx.config.cwd.clone();
+        match smelt_llm::BackendKind::agent_of(&task.target.provider_type) {
+            Some(AgentKind::ClaudeCode) => return Self::ClaudeCode { cwd, fork: None },
+            Some(AgentKind::Acp) => return Self::Acp { cwd },
+            None => {}
+        }
+        // A request that inherits the session carries its host tools and
+        // offers what the main turn offers, so it shares its prompt cache.
+        // Other requests offer none.
+        let tools = if task.tools.is_empty() {
+            Vec::new()
+        } else {
+            crate::turn::tool_section(ctx.core_tools.definitions(), &task.tools, &task.mode)
+        };
+        Self::Kernel {
+            client: provider_client(ctx.http_client, ctx.config),
+            tools,
+            hooks: crate::turn::HostHooks::new(
+                ctx.host_tx.clone(),
+                task.request_config.request_audit,
+            ),
+        }
+    }
+
+    /// The answer to `task`: the model's reply, or for a compaction the
+    /// summary, `None` when nothing was old enough to summarize.
+    async fn respond(
+        &self,
+        mut task: AskTask,
+        tx: &crate::EngineEventSender,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Message>, ModelError> {
+        let Some(compaction) = task.compaction.take() else {
+            return self.answer(&task, tx, cancel).await.map(Some);
+        };
+        let messages = std::mem::take(&mut task.messages);
+        let mut attempts = 0;
+        let compacted = smelt_kernel::compact(&messages, &compaction, |messages| {
+            if attempts > 0 {
+                let _ = tx.send(EngineEvent::EngineAskDraftRejected { id: task.id });
+            }
+            attempts += 1;
+            let attempt = AskTask {
+                messages,
+                ..task.clone()
+            };
+            Box::pin(async move { self.answer(&attempt, tx, cancel).await })
+        })
+        .await?;
+        Ok(compacted.map(|compacted| {
+            Message::assistant(Some(Content::text(compacted.summary)), None, None)
+        }))
+    }
+
+    async fn answer(
+        &self,
+        task: &AskTask,
+        tx: &crate::EngineEventSender,
+        cancel: &CancellationToken,
+    ) -> Result<Message, ModelError> {
+        match self {
+            Self::Kernel {
+                client,
+                tools,
+                hooks,
+            } => {
+                let messages = match &task.inherited {
+                    Some(inherited) => inherited.messages(task.messages.clone()),
+                    None => task.messages.clone(),
+                };
+                let ask = smelt_kernel::Ask {
+                    id: task.id,
+                    settings: smelt_kernel::TurnSettings {
+                        system_prompt: task.system.clone(),
+                        reasoning_effort: task.reasoning_effort.clone(),
+                        fast_mode: task.fast_mode,
+                        cache_ttl_long: task.request_config.cache_ttl_long,
+                        session_id: task.session_id.clone(),
+                        ..smelt_kernel::TurnSettings::new(task.target.clone())
+                    },
+                    messages,
+                    response_format: task.response_format.clone(),
+                    tools: tools.clone(),
+                    stream: task.stream,
+                    visible_retries: task.visible_retries,
+                };
+                let id = task.id;
+                let events = |event| {
+                    let event = match event {
+                        TurnEvent::TextDelta { delta } => EngineEvent::EngineAskDelta { id, delta },
+                        TurnEvent::ResponseDraftRejected => {
+                            EngineEvent::EngineAskDraftRejected { id }
+                        }
+                        event => event.into(),
+                    };
+                    let _ = tx.send(event);
+                };
+                smelt_kernel::ask(ask, client, cancel, &events, hooks).await
+            }
+            Self::ClaudeCode { cwd, fork } => {
+                crate::claude_code::ask(cwd, task, fork.clone(), tx, cancel).await
+            }
+            Self::Acp { cwd } => crate::acp::ask(cwd, task, tx, cancel).await,
+        }
+    }
 }
 
 /// How the engine's turns and asks reach model providers.

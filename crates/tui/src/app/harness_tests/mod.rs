@@ -66,6 +66,17 @@ fn ask_messages(cmds: Vec<protocol::UiCommand>) -> Vec<(String, Vec<protocol::Me
         .collect()
 }
 
+/// Whether `command` asks the engine for a compaction summary.
+fn is_compaction_ask(command: &protocol::UiCommand) -> bool {
+    matches!(
+        command,
+        protocol::UiCommand::EngineAsk {
+            compaction: Some(_),
+            ..
+        }
+    )
+}
+
 fn user_message(text: &str) -> protocol::Message {
     protocol::Message::user(protocol::Content::text(text))
 }
@@ -508,7 +519,7 @@ fn find_anon_paint(app: &TestApp) -> crate::smelt_edit::layout::PaintId {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary_instruction() {
+async fn compaction_prepare_request_compacts_the_session_and_installs_the_summary() {
     let mut app = TestApp::builder().build();
     app.set_context_window(Some(100));
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
@@ -517,34 +528,21 @@ async fn compaction_prepare_request_preserves_session_prefix_and_appends_summary
 
     app.start_turn(42);
     let full_history = protocol::history_to_messages(&app.model_history());
-    let expected_prefix = &full_history[..2];
     let (tx, rx) = tokio::sync::oneshot::channel();
-    {
-        app.dispatch_host_call(engine::HostCall::PrepareRequest {
-            turn_id: app.current_turn_id().expect("active request turn"),
-            messages: smelt_kernel::PreparedRequestMessages::model_only(full_history.clone()),
-            estimated_tokens: 200,
-            reply: tx,
-        });
-    }
+    app.dispatch_host_call(engine::HostCall::PrepareRequest {
+        turn_id: app.current_turn_id().expect("active request turn"),
+        messages: smelt_kernel::PreparedRequestMessages::model_only(full_history.clone()),
+        estimated_tokens: 200,
+        reply: tx,
+    });
 
-    let asks = ask_messages(app.drain_engine_sends());
+    let sends = app.drain_engine_sends();
+    assert!(sends.iter().all(is_compaction_ask));
+    let asks = ask_messages(sends);
     assert_eq!(asks.len(), 1, "compaction should issue one EngineAsk");
     let (system, messages) = &asks[0];
     assert_eq!(system, &app.assemble_system_prompt());
-    assert_eq!(
-            &messages[..expected_prefix.len()],
-            expected_prefix,
-            "initial compaction attempt must preserve the exact session prefix up to the current boundary"
-        );
-    let last_text = messages
-        .last()
-        .and_then(|m| m.content.as_ref())
-        .map(|c| c.text_content())
-        .expect("summary task");
-    assert!(last_text.contains("CONTEXT CHECKPOINT COMPACTION"));
-    assert!(last_text.contains("Under no circumstances use tools"));
-    assert!(last_text.contains("# Goal"));
+    assert_eq!(messages, &full_history);
 
     respond_pending_ask_with_text(&mut app, "# Goal\nok");
     let replacement =
@@ -645,53 +643,6 @@ async fn compaction_context_limit_stops_without_reducing_history() {
     assert!(matches!(rx.await.expect("recovery reply"),
         smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
     ));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compaction_context_limit_denies_tool_calls_without_moving_boundary() {
-    let mut app = TestApp::builder().build();
-    app.start_turn(42);
-    let messages = vec![
-        user_message("u1"),
-        assistant_message("a1"),
-        user_message("u2"),
-    ];
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    {
-        app.dispatch_host_call(engine::HostCall::RecoverFromContextLimit {
-            turn_id: app.current_turn_id().expect("active request turn"),
-            messages: messages.clone(),
-            reply: tx,
-        });
-    }
-
-    let first = ask_messages(app.drain_engine_sends());
-    assert_eq!(first.len(), 1);
-    let first_messages = first[0].1.clone();
-
-    respond_pending_ask_with_tool_call(&mut app, "call-1", "read_file");
-
-    let second = ask_messages(app.drain_engine_sends());
-    assert_eq!(second.len(), 1);
-    let second_messages = &second[0].1;
-    assert_eq!(
-        &second_messages[..first_messages.len()],
-        first_messages.as_slice(),
-        "tool denial retry must keep the same boundary prefix"
-    );
-    assert_eq!(
-        second_messages[first_messages.len()].role,
-        protocol::Role::Assistant
-    );
-    assert_eq!(
-        second_messages[first_messages.len() + 1].role,
-        protocol::Role::Tool
-    );
-    assert!(second_messages[first_messages.len() + 1].is_error);
-
-    respond_pending_ask_with_text(&mut app, "# Goal\nok");
-    let replacement = replacement_from_decision(rx.await.expect("recovery reply"), "recovery");
-    assert_eq!(replacement.first().unwrap().role, protocol::Role::User);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

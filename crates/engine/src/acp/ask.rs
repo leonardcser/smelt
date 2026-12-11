@@ -5,7 +5,7 @@ use super::connect::Connection;
 use super::{options, SETTING_TIMEOUT};
 use crate::jsonrpc::Incoming;
 use crate::native::{imported_history, Failure};
-use crate::{agent, EngineConfig, EngineEventSender};
+use crate::{agent, EngineEventSender};
 use agent_client_protocol_schema::v1 as acp;
 use protocol::{Content, EngineEvent};
 use serde_json::json;
@@ -14,46 +14,34 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 /// Answers a helper request in a session of its own.
-pub(crate) fn spawn_ask(
-    config: &EngineConfig,
-    task: agent::AskTask,
+pub(crate) async fn ask(
+    cwd: &std::path::Path,
+    task: &agent::AskTask,
     tx: &EngineEventSender,
-    cancel: CancellationToken,
-) {
-    let cwd = config.cwd.clone();
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let result = tokio::select! {
-            result = auxiliary(&cwd, &task, &tx) => result,
-            _ = cancel.cancelled() => Err("cancelled".into()),
-        };
-        let (message, error) = match result {
-            Ok(text) => {
-                let message = protocol::Message::assistant(Some(Content::text(text)), None, None);
-                if message.is_empty_answer() {
-                    (None, Some(protocol::ModelError::empty_answer(None)))
-                } else {
-                    (Some(message), None)
-                }
+    cancel: &CancellationToken,
+) -> Result<protocol::Message, protocol::ModelError> {
+    let result = tokio::select! {
+        result = auxiliary(cwd, task, tx) => result,
+        _ = cancel.cancelled() => Err("cancelled".into()),
+    };
+    match result {
+        Ok(text) => {
+            let message = protocol::Message::assistant(Some(Content::text(text)), None, None);
+            if message.is_empty_answer() {
+                Err(protocol::ModelError::empty_answer(None))
+            } else {
+                Ok(message)
             }
-            Err(failure) => (
-                None,
-                Some(protocol::ModelError {
-                    kind: if cancel.is_cancelled() {
-                        protocol::ModelErrorKind::Cancelled
-                    } else {
-                        failure.kind
-                    },
-                    message: failure.message,
-                }),
-            ),
-        };
-        let _ = tx.send(EngineEvent::EngineAskResponse {
-            id: task.id,
-            message,
-            error,
-        });
-    });
+        }
+        Err(failure) => Err(protocol::ModelError {
+            kind: if cancel.is_cancelled() {
+                protocol::ModelErrorKind::Cancelled
+            } else {
+                failure.kind
+            },
+            message: failure.message,
+        }),
+    }
 }
 
 async fn auxiliary(

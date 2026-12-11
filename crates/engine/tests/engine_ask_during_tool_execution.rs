@@ -217,6 +217,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         stream: false,
         visible_retries: false,
         inherited: None,
+        compaction: None,
     };
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
@@ -584,6 +585,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                             stream: false,
                             visible_retries: false,
                             inherited: None,
+                            compaction: None,
                         });
                     }
                 }
@@ -757,6 +759,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         stream: false,
         visible_retries: false,
         inherited: None,
+        compaction: None,
     });
     tokio::time::timeout(TEST_DEADLINE, async {
         loop {
@@ -1461,6 +1464,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         stream: true,
         visible_retries: false,
         inherited: None,
+        compaction: None,
     });
     let (message, error) = tokio::time::timeout(TEST_DEADLINE, async {
         loop {

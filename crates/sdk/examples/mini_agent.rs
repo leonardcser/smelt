@@ -11,7 +11,7 @@
 //! `smelt_sdk::model_from_env` describes the variables.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{model_from_env, Agent, TurnEvent};
+use smelt_sdk::{model_from_env, Agent, Compaction, TurnEvent};
 use std::io::{BufRead, Write};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent in a terminal. Use the bash tool to \
@@ -51,7 +51,8 @@ async fn main() {
     let cwd = std::env::current_dir().expect("current directory");
     let mut agent = Agent::new(model)
         .system_prompt(SYSTEM_PROMPT)
-        .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }));
+        .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }))
+        .compaction(Compaction::default());
 
     loop {
         print!("\n> ");

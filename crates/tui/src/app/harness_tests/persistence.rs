@@ -4028,16 +4028,3 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
             if step.content.as_ref().is_some_and(|content| content.text_content() == "rewritten reply")
     ));
 }
-
-/// Whether `command` asks for a compaction summary. Any submit may also ask
-/// for a session title, which is not one.
-fn is_compaction_ask(command: &protocol::UiCommand) -> bool {
-    match command {
-        protocol::UiCommand::EngineAsk {
-            response_format, ..
-        } => response_format
-            .as_ref()
-            .is_none_or(|format| format.name != "session_title"),
-        _ => false,
-    }
-}

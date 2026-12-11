@@ -21,6 +21,12 @@ engine.ask = nil
 ---@type fun(): nil
 engine.cancel = nil
 
+--- Summarize the older part of a conversation so it fits its model again, keeping the most recent exchanges word for word. The request inherits the session's system prompt, tools and reasoning effort, sharing the main turn's prompt cache; the model may not call tools, and empty answers are retried. Returns the request id and the 1-based index of the first message kept, or `nil` when nothing is old enough to summarize. `spec.on_response` fires once with `(response, err)`, where `response.content` is the summary. See `smelt.engine.CompactSpec`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@see smelt.engine.CompactSpec
+---@type fun(spec: smelt.engine.CompactSpec): integer?, integer?
+engine.compact = nil
+
 --- Register a recovery hook the engine calls when a provider returns a context-window error mid-turn. `hook` receives the conversation so far (excluding the system prompt) and a `reply` callback the hook MUST call exactly once - with `{ action = "replace", messages = messages }` (engine swaps it in and retries the turn), `{ action = "abort", message = message }` (engine aborts with that terminal error), or `nil` / `{ action = "continue" }` (engine continues without recovery). The first registered hook to call `reply` wins; later hooks are ignored. Returns a `Reg` whose `:remove()` drops the hook. Bundled `compact.lua` registers a hook that runs the standard summarization flow.
 ---@type fun(hook: fun(arg1: smelt.engine.AskMessage[], arg2: fun(value: any))): smelt.Reg
 engine.on_context_limit = nil

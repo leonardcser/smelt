@@ -38,8 +38,12 @@
 //!   those of MCP servers, and [`CombinedTools`] offers several sources as one.
 //!   [`tools::Tool::describe`] tells the model about a tool in your own words.
 //! - [`Policy`] decides whether a call may run, as by asking the user.
-//! - [`Hooks`] edits requests and responses, as for compaction, and sees
-//!   every request attempt, as for logging.
+//! - [`Hooks`] edits requests and responses and sees every request attempt,
+//!   as for logging.
+//!
+//! When a conversation outgrows its model's context window, [`compact`]
+//! summarizes its older messages. [`Agent::compaction`] does it on its own
+//! when a turn hits the limit, and [`Agent::compact`] on demand.
 //!
 //! [`TurnSettings`] say how a conversation talks to its model. To steer or
 //! cancel a turn while it runs, use [`run`] with a [`Turn`] instead of an
@@ -61,11 +65,11 @@ pub use smelt_mcp as mcp;
 pub use smelt_tools as tools;
 
 pub use protocol::{
-    Content, HistoryItem, Message, ModelError, ModelErrorKind, ModelTarget, ReasoningEffort,
-    StartTurnInput, TokenUsage, ToolOutcome, TurnEvent,
+    Compaction, Content, HistoryItem, Message, ModelError, ModelErrorKind, ModelTarget,
+    ReasoningEffort, StartTurnInput, TokenUsage, ToolOutcome, TurnEvent,
 };
 pub use smelt_kernel::{
-    ask, run, Agent, AllowAll, Ask, BoxFuture, CombinedTools, Control, Controls, Hooks, NoHooks,
-    NoTools, Outcome, OutputSink, Policy, Services, ToolCall, ToolOutputBudget, Tools, Turn,
-    TurnSettings, Verdict,
+    ask, compact, run, Agent, AllowAll, Ask, BoxFuture, CombinedTools, Compacted, Control,
+    Controls, Hooks, NoHooks, NoTools, Outcome, OutputSink, Policy, Services, ToolCall,
+    ToolOutputBudget, Tools, Turn, TurnSettings, Verdict,
 };

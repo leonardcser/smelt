@@ -71,8 +71,8 @@ pub(super) fn load(artifact_dir: &Path, cwd: &Path, history: &HistoryIdentity) -
 }
 
 /// An assistant message of a native session that a new process can fork it at.
-#[derive(Debug, PartialEq)]
-pub(super) struct ForkPoint {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ForkPoint {
     pub(super) native_id: String,
     pub(super) message: String,
 }

@@ -234,6 +234,33 @@ pub struct LuaAskSpec {
     pub on_response: Option<LuaCallback<(mlua::Value, Option<LuaAskErrorTable>), ()>>,
 }
 
+/// Spec for `smelt.engine.compact`.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.engine.CompactSpec")]
+pub struct LuaCompactSpec {
+    /// The conversation to compact, as `protocol::Message`-shaped rows like
+    /// `smelt.engine.AskSpec.messages`.
+    pub messages: mlua::Table,
+    /// Exchanges at the end kept word for word. An exchange is one user
+    /// message, or one assistant message with the tool results answering it.
+    /// Defaults to 1.
+    pub keep_recent: Option<usize>,
+    /// What the summary should pay special attention to.
+    pub instructions: Option<String>,
+    /// Model reference that writes the summary. When `nil`, falls back to the
+    /// primary model.
+    pub model: Option<String>,
+    /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
+    pub guard: Option<mlua::Table>,
+    /// Fires for each streamed summary text delta.
+    pub on_delta: Option<LuaCallback<(String,), ()>>,
+    /// Discard the streamed draft before a retry or terminal failure.
+    pub on_draft_rejected: Option<LuaCallback<(), ()>>,
+    /// Fires once with `(response, err)`. On success `response` is an
+    /// assistant message table whose content is the summary.
+    pub on_response: Option<LuaCallback<(mlua::Value, Option<LuaAskErrorTable>), ()>>,
+}
+
 fn parse_reasoning_effort(value: Option<String>) -> LuaResult<Option<protocol::ReasoningEffort>> {
     value
         .map(|label| {
@@ -388,6 +415,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     stream,
                     visible_retries: spec.visible_retries.unwrap_or(false),
                     inherited: None,
+                    compaction: None,
                 };
                 let dispatch = with_session(|session| session.ask(system, request))
                     .and_then(|result| result.map_err(LuaError::external));
@@ -396,6 +424,53 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     return Err(LuaError::external(format!("smelt.engine.ask: {error}")));
                 }
                 Ok(id)
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        m.live_only_fn(
+            "compact",
+            "Summarize the older part of a conversation so it fits its model again, keeping the most recent exchanges word for word. The request inherits the session's system prompt, tools and reasoning effort, sharing the main turn's prompt cache; the model may not call tools, and empty answers are retried. Returns the request id and the 1-based index of the first message kept, or `nil` when nothing is old enough to summarize. `spec.on_response` fires once with `(response, err)`, where `response.content` is the summary. See `smelt.engine.CompactSpec`.",
+            &["spec"],
+            move |lua, spec: LuaCompactSpec| -> LuaResult<(Option<u64>, Option<usize>)> {
+                let messages = lua_messages(lua, &spec.messages);
+                let compaction = protocol::Compaction {
+                    keep_recent: spec
+                        .keep_recent
+                        .unwrap_or(protocol::Compaction::default().keep_recent),
+                    instructions: spec.instructions,
+                };
+                let Some(first_kept) = smelt_kernel::boundary(&messages, compaction.keep_recent)
+                else {
+                    return Ok((None, None));
+                };
+                let (id, stream) = ask::register_callbacks(
+                    &s,
+                    lua,
+                    ask::AskHandlers {
+                        response: spec.on_response.map(LuaCallback::into_inner),
+                        delta: spec.on_delta.map(LuaCallback::into_inner),
+                        rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
+                        guard: spec.guard,
+                    },
+                )?;
+                let request = AskRequest {
+                    id,
+                    messages,
+                    model: spec.model,
+                    stream,
+                    visible_retries: true,
+                    compaction: Some(compaction),
+                    ..AskRequest::default()
+                };
+                let dispatch = with_session(|session| session.ask(None, request))
+                    .and_then(|result| result.map_err(LuaError::external));
+                if let Err(error) = dispatch {
+                    ask::remove_callbacks(&s, id);
+                    return Err(LuaError::external(format!("smelt.engine.compact: {error}")));
+                }
+                Ok((Some(id), Some(first_kept + 1)))
             },
         )?;
     }

@@ -59,15 +59,25 @@ impl ChatTransport for Transport {
             .unwrap()
             .pop_front()
             .expect("a scripted reply for every request");
-        let stream: String = events
-            .iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect();
-        let response = http::Response::builder()
-            .status(200)
-            .header("content-type", "text/event-stream")
-            .body(reqwest::Body::from(stream))
-            .unwrap();
+        let response = match events.as_slice() {
+            [Value::String(error)] => http::Response::builder()
+                .status(400)
+                .body(reqwest::Body::from(error.clone())),
+            [message] if message["type"] == "message" => http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(reqwest::Body::from(message.to_string())),
+            events => http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(reqwest::Body::from(
+                    events
+                        .iter()
+                        .map(|event| format!("data: {event}\n\n"))
+                        .collect::<String>(),
+                )),
+        }
+        .unwrap();
         Box::pin(async move { Ok(reqwest::Response::from(response)) })
     }
 }
@@ -87,6 +97,20 @@ fn text_reply(text: &str) -> Vec<Value> {
         json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 3}}),
         json!({"type": "message_stop"}),
     ]
+}
+
+/// A whole answer, for a request that does not stream.
+fn message_reply(text: &str) -> Vec<Value> {
+    vec![json!({
+        "id": "msg", "type": "message", "role": "assistant", "model": "m",
+        "content": [{"type": "text", "text": text}],
+        "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": {"input_tokens": 5, "output_tokens": 3}})]
+}
+
+/// A request the provider rejects with `body`.
+fn error_reply(body: &str) -> Vec<Value> {
+    vec![Value::String(body.into())]
 }
 
 fn tool_reply(id: &str, name: &str, args: Value) -> Vec<Value> {
@@ -407,4 +431,36 @@ async fn ask_offers_no_tools_to_a_model_without_tool_calling() {
     let requests = script.requests();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].get("tools").is_none(), "{}", requests[0]);
+}
+
+#[tokio::test]
+async fn an_agent_compacts_when_a_turn_outgrows_the_context_window() {
+    let script = Script::new(vec![
+        text_reply("first answer"),
+        error_reply(r#"{"error":{"message":"prompt is too long"}}"#),
+        message_reply("the summary"),
+        text_reply("second answer"),
+    ]);
+    let mut agent = smelt_kernel::Agent::new(model())
+        .client(client(&script))
+        .compaction(smelt_kernel::Compaction::default());
+
+    agent.send("first question", &|_| {}).await;
+    let outcome = agent.send("second question", &|_| {}).await;
+
+    assert_eq!(outcome.error, None);
+    let requests = script.requests();
+    let summarize = request_text(&requests[2]);
+    assert!(summarize.contains("first question"));
+    assert!(summarize.contains("CONTEXT CHECKPOINT COMPACTION"));
+    let retried = request_text(&requests[3]);
+    assert!(retried.contains("the summary"));
+    assert!(!retried.contains("first answer"));
+    assert!(retried.contains("second question"));
+    assert_eq!(agent.history.len(), 3, "summary, question, answer");
+}
+
+/// Every text a request carries, joined.
+fn request_text(request: &Value) -> String {
+    request["messages"].to_string()
 }

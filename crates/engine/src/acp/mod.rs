@@ -21,7 +21,7 @@ mod tests;
 mod tools;
 mod transcript;
 
-pub(crate) use ask::spawn_ask;
+pub(crate) use ask::ask;
 pub use models::cached as cached_models;
 
 use crate::jsonrpc::{Incoming, RpcError};
