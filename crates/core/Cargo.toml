@@ -57,7 +57,3 @@ smelt-test-support = { workspace = true }
 
 [build-dependencies]
 mlua.workspace = true
-
-[features]
-# Test hooks other crates' tests drive, such as failing or pausing session saves.
-harness = []

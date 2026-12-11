@@ -42,15 +42,15 @@ strsim = "0.11.1"
 sha2.workspace = true
 smelt-kernel.workspace = true
 smelt-tools.workspace = true
-smelt-session = { workspace = true, features = ["harness"] }
+smelt-session.workspace = true
 smelt-harness.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 insta = { workspace = true }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-smelt-core = { workspace = true, features = ["harness"] }
 smelt-test-support = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [features]
 # Expose the in-process `TestApp` harness (and the few `pub(crate)`
@@ -58,7 +58,7 @@ smelt-test-support = { workspace = true }
 # workspace builds keep this off; tests, storybook, and examples that need it
 # opt in explicitly.
 default = []
-harness = ["dep:smelt-test-support", "smelt-view/harness", "smelt-transcript/harness"]
+harness = ["dep:smelt-test-support", "smelt-view/harness", "smelt-transcript/harness", "smelt-session/harness"]
 transcript-fixture = []
 transcript-bench = ["harness"]
 
