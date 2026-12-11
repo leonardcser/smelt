@@ -28,7 +28,7 @@ use crossterm::event::{
 };
 use protocol::UiCommand;
 use protocol::{
-    AgentMode, CanonicalHistoryDelta, Content, EngineEvent, Message, ModelError, ModelErrorKind,
+    AgentMode, Content, EngineEvent, HistoryDelta, Message, ModelError, ModelErrorKind,
     ReasoningBlock, ReasoningKind, TokenUsage, ToolOutcome,
 };
 use serde::{Deserialize, Serialize};

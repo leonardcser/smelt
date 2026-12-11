@@ -922,8 +922,8 @@ impl Sim {
 
     /// Canonical deltas replace the history suffix starting at `first_index`
     /// and must not leave a gap.
-    fn apply_delta(&mut self, delta: protocol::CanonicalHistoryDelta) {
-        let first = delta.first_index.get();
+    fn apply_delta(&mut self, delta: protocol::HistoryDelta) {
+        let first = delta.first_index;
         assert!(
             first <= self.history.len(),
             "history delta starts at {first} but only {} items exist",

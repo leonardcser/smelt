@@ -7,8 +7,8 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use protocol::{
-    AgentMode, CanonicalHistoryDelta, Content, EngineEvent, HistoryItem, ModelError,
-    ModelErrorKind, ReasoningKind, TokenUsage, ToolOutcome, UiCommand,
+    AgentMode, Content, EngineEvent, HistoryDelta, HistoryItem, ModelError, ModelErrorKind,
+    ReasoningKind, TokenUsage, ToolOutcome, UiCommand,
 };
 use smelt_fuzz::{runtime::with_current_thread_runtime, TestApp};
 use std::collections::HashMap;
@@ -230,7 +230,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 EngineEvent::Turn(protocol::TurnEvent::Steered {
                     turn_id: model.active_turn.expect("active turn"),
                     ids: Vec::new(),
-                    delta: CanonicalHistoryDelta::new(model.history.len(), items.clone()),
+                    delta: HistoryDelta::new(model.history.len(), items.clone()),
                 }),
             );
             model.history.extend(items);
@@ -561,7 +561,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 app,
                 EngineEvent::Turn(protocol::TurnEvent::HistoryAppended {
                     turn_id: model.active_turn.unwrap(),
-                    delta: CanonicalHistoryDelta::new(first, items.clone()),
+                    delta: HistoryDelta::new(first, items.clone()),
                 }),
             );
             model.history.extend(items);
@@ -574,7 +574,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 app,
                 EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                     turn_id: model.active_turn.unwrap(),
-                    update: CanonicalHistoryDelta::new(first, items.clone()),
+                    update: HistoryDelta::new(first, items.clone()),
                 }),
             );
             model.history.truncate(first);
@@ -586,7 +586,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 let first = usize::from(first) % (model.history.len() + 1);
                 let items = history_items(items);
                 model.complete_history(first, &items);
-                CanonicalHistoryDelta::new(first, items)
+                HistoryDelta::new(first, items)
             });
             feed(
                 app,
@@ -626,7 +626,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 app,
                 EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                     turn_id: wrong,
-                    update: CanonicalHistoryDelta::new(0, history_items(items)),
+                    update: HistoryDelta::new(0, history_items(items)),
                 }),
             );
         }

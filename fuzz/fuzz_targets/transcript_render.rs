@@ -6,7 +6,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use protocol::{CanonicalHistoryDelta, Content, EngineEvent, HistoryItem, ReasoningKind};
+use protocol::{Content, EngineEvent, HistoryDelta, HistoryItem, ReasoningKind};
 use smelt_fuzz::{runtime::with_current_thread_runtime, TestApp};
 use tui::app::test_harness::SourceEvent;
 
@@ -121,7 +121,7 @@ fn run_with_app(input: Input) {
                 app.feed_one(SourceEvent::engine(EngineEvent::Turn(
                     protocol::TurnEvent::TurnComplete {
                         turn_id,
-                        history: Some(CanonicalHistoryDelta::new(0, history(count))),
+                        history: Some(HistoryDelta::new(0, history(count))),
                         meta: None,
                     },
                 )));

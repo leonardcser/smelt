@@ -184,10 +184,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
                 SourceEvent::engine(protocol::EngineEvent::Turn(protocol::TurnEvent::Steered {
                     turn_id: app.current_turn_id().unwrap_or(0),
                     ids,
-                    delta: protocol::CanonicalHistoryDelta::new(
-                        app.session_message_count(),
-                        vec![item; n],
-                    ),
+                    delta: protocol::HistoryDelta::new(app.session_message_count(), vec![item; n]),
                 }));
             (Some(ev), PostCheck::Steered { count: n })
         }
@@ -710,10 +707,7 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::TurnComplete {
                     turn_id: id,
-                    history: Some(CanonicalHistoryDelta::new(
-                        first_index,
-                        synth_history(count),
-                    )),
+                    history: Some(HistoryDelta::new(first_index, synth_history(count))),
                     meta: None,
                 },
             ));
@@ -732,7 +726,7 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::HistoryUpdated {
                     turn_id: id,
-                    update: CanonicalHistoryDelta::new(first_index, synth_history(count)),
+                    update: HistoryDelta::new(first_index, synth_history(count)),
                 },
             ));
             (
