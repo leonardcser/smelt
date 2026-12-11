@@ -182,6 +182,7 @@ macro_rules! settings {
     (@effect auto_compact) => { SettingEffect::Compaction };
     (@effect compact_threshold) => { SettingEffect::Compaction };
     (@effect compact_keep_recent_groups) => { SettingEffect::Compaction };
+    (@effect compact_ahead_tokens) => { SettingEffect::Compaction };
     (@effect auto_continue) => { SettingEffect::AutoContinue };
     (@effect web_search_provider) => { SettingEffect::WebSearch };
     (@effect brave_search_api_key_env) => { SettingEffect::WebSearch };
@@ -236,6 +237,9 @@ settings! {
     /// compaction. A group is a user message, a plain assistant message,
     /// or an assistant tool-use step together with its tool outputs.
     compact_keep_recent_groups: Number = 1.0;
+    /// Start auto-compaction in the background this many tokens before
+    /// `compact_threshold`, so turns rarely wait for it. `0` turns it off.
+    compact_ahead_tokens:  Number = 0.0;
     /// Request audit storage mode. `summary` keeps timing, token, cost, and size
     /// metadata only; `full` stores reconstructable provider payloads; `off`
     /// disables request audit writes.
@@ -1036,6 +1040,7 @@ mod tests {
             ("auto_compact", SettingEffect::Compaction),
             ("compact_threshold", SettingEffect::Compaction),
             ("compact_keep_recent_groups", SettingEffect::Compaction),
+            ("compact_ahead_tokens", SettingEffect::Compaction),
             ("auto_continue", SettingEffect::AutoContinue),
             ("web_search_provider", SettingEffect::WebSearch),
             ("brave_search_api_key_env", SettingEffect::WebSearch),

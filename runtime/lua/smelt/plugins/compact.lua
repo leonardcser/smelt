@@ -88,17 +88,14 @@ local compact = require("smelt.compact").new({
 		return smelt.guard("turn")
 	end,
 	preview = __smelt_internal.session._set_compaction_preview,
-	begin_work = function()
-		local handle = __smelt_internal.session._context_recalculation("compacting")
-		local guard = smelt.guard({ "turn", "session", "history" }):latest("compaction")
-		return {
-			alive = function()
-				return handle:alive() and guard:alive()
-			end,
-			remove = function()
-				handle:remove()
-			end,
-		}
+	show_work = function()
+		return __smelt_internal.session._context_recalculation("compacting")
+	end,
+	-- A compaction ends with a rewind, a session change or a newer compaction,
+	-- and unless it runs ahead in the background, with its turn.
+	compaction_guard = function(opts)
+		local scopes = opts.outlive_turn and { "session", "history" } or { "turn", "session", "history" }
+		return smelt.guard(scopes):latest("compaction")
 	end,
 })
 

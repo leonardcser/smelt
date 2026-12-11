@@ -605,6 +605,7 @@ Read or write via `smelt.settings.<key>` from `init.lua`. Saved Lua config reloa
 | `auto_reload` | `boolean` | `true` | Watch the `.lua` files under the config folders (`~/.config/smelt/`, `.smelt/`, runtime overrides) and reload the Lua config when any of them changes. Prompt inputs such as AGENTS.md, SKILL.md, and `--system-prompt` reload only with `/reload`, `F5` or the `smelt_reload` tool. |
 | `compact_threshold` | `number` | `0.8` | Fraction of the configured context window (0, 1] at which the bundled compact plugin auto-triggers before oversized requests. |
 | `compact_keep_recent_groups` | `number` | `1` | Minimum number of trailing message groups kept verbatim after compaction. A group is a user message, a plain assistant message, or an assistant tool-use step together with its tool outputs. |
+| `compact_ahead_tokens` | `number` | `0` | Start auto-compaction in the background this many tokens before `compact_threshold`, so turns rarely wait for it. `0` turns it off. |
 | `request_audit` | `"off"` \| `"summary"` \| `"full"` | `"summary"` | Request audit storage mode. `summary` keeps timing, token, cost, and size metadata only; `full` stores reconstructable provider payloads; `off` disables request audit writes. |
 | `fast_mode` | `boolean` | `false` | Request the provider's accelerated inference mode when supported. |
 | `cache_ttl_long` | `boolean` | `false` | Anthropic prompt cache TTL. `false` uses the 5-minute ephemeral TTL; `true` opts into the 1-hour TTL. Has no effect on non-Anthropic providers. |

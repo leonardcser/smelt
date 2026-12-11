@@ -92,6 +92,13 @@ Press `Esc Esc` to cancel compaction. Tune the automatic behavior with the
 `auto_compact`, `compact_threshold` and `compact_keep_recent_groups`
 [settings](../customize/settings.md).
 
+To skip the wait for the summary, start compaction early in the background.
+Messages added meanwhile are kept as they are:
+
+```lua
+smelt.settings.compact_ahead_tokens = 25000
+```
+
 ## Goals and auto-continue
 
 A goal is an objective that smelt keeps working on across turns, with a progress

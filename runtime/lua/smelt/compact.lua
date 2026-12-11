@@ -73,81 +73,94 @@ function M.new(host)
 		return math.max(0, math.floor(host.settings.compact_keep_recent_groups or 1))
 	end
 
-	-- Summarizes the older messages of `history`, streaming the summary into
-	-- the preview, then calls `done(summary, err, first_live_message_index)`.
-	-- Returns false, without calling `done`, when nothing is old enough.
-	local function summarize(history, instructions, done)
+	-- Sends the summary request for the older messages of `history` and
+	-- returns its job, or nil when nothing is old enough. The job settles once,
+	-- with `job.summary` or `job.err`, and runs its waiters. `guard` scopes it:
+	-- once dead, the job no longer streams into the preview.
+	local function start_job(history, instructions, guard)
 		if not history or #history == 0 then
-			return false
+			return nil
 		end
-		local handle = host.begin_work()
-		local finished = false
-		local first_live_message_index
-		local streamed = ""
-		local function current()
-			return not finished and handle:alive()
-		end
-		local function finish(summary, err)
-			if finished then
-				return
-			end
-			if not summary and current() then
-				set_compaction_preview(nil)
-			end
-			finished = true
-			local ok, callback_err = pcall(done, summary, err, summary and first_live_message_index or nil)
-			handle:remove()
-			if not ok then
-				error(callback_err)
+		local job = { guard = guard, streamed = "", waiters = {} }
+		local function stream(text)
+			job.streamed = text
+			if job.work and job.work:alive() and guard:alive() then
+				set_compaction_preview(text)
 			end
 		end
-
-		local ok, id, first_kept = pcall(host.compact, {
+		local id, first_kept = host.compact({
 			messages = history,
 			keep_recent = keep_recent(),
 			instructions = instructions,
 			model = host.preferred_model(),
 			on_delta = function(delta)
-				if current() then
-					streamed = streamed .. delta
-					set_compaction_preview(streamed)
-				end
+				stream(job.streamed .. delta)
 			end,
 			on_draft_rejected = function()
-				if current() then
-					streamed = ""
-					set_compaction_preview(streamed)
-				end
+				stream("")
 			end,
 			on_response = function(response, err)
-				if not current() then
-					finish(nil, { kind = "cancelled", message = "compaction superseded" })
-					return
+				local summary = not err and response and content_text(response.content) or ""
+				job.settled = true
+				job.summary = summary ~= "" and summary or nil
+				job.err = err
+				local waiters = job.waiters
+				job.waiters = {}
+				for _, waiter in ipairs(waiters) do
+					waiter()
 				end
-				if err then
-					if is_terminal_provider_error(err) then
-						set_consecutive_failures(MAX_CONSECUTIVE_FAILURES)
-					elseif err.kind ~= "cancelled" and err.kind ~= "context_window" then
-						host.notify.error("compaction failed: " .. err.message)
-					end
-					finish(nil, err)
-					return
-				end
-				local summary = response and content_text(response.content) or ""
-				finish(summary ~= "" and summary or nil, nil)
 			end,
 		})
-		if not ok then
-			handle:remove()
-			error(id)
-		end
 		if not id then
-			finished = true
-			handle:remove()
+			return nil
+		end
+		job.first_live_message_index = first_kept
+		return job
+	end
+
+	-- Waits for `job` with the compacting work and its preview showing, then
+	-- calls `done(summary, err, first_live_message_index)`. Cancelling the work
+	-- or the job's guard dying ends it as cancelled.
+	local function await_job(job, done)
+		local work = host.show_work()
+		job.work = work
+		set_compaction_preview(job.streamed)
+		local function finish()
+			job.work = nil
+			local current = work:alive() and job.guard:alive()
+			work:remove()
+			local summary = current and job.summary or nil
+			local err = current and job.err or nil
+			if not current then
+				err = { kind = "cancelled", message = "compaction superseded" }
+			elseif err then
+				if is_terminal_provider_error(err) then
+					set_consecutive_failures(MAX_CONSECUTIVE_FAILURES)
+				elseif err.kind ~= "cancelled" and err.kind ~= "context_window" then
+					host.notify.error("compaction failed: " .. err.message)
+				end
+			end
+			if not summary and current then
+				set_compaction_preview(nil)
+			end
+			done(summary, err, summary and job.first_live_message_index or nil)
+		end
+		if job.settled then
+			finish()
+		else
+			table.insert(job.waiters, finish)
+		end
+	end
+
+	-- Summarizes the older messages of `history` in the foreground, then calls
+	-- `done(summary, err, first_live_message_index)`. Returns false, without
+	-- calling `done`, when nothing is old enough.
+	local function summarize(history, instructions, done)
+		local job = start_job(history, instructions, host.compaction_guard({ outlive_turn = false }))
+		if not job then
 			return false
 		end
-		first_live_message_index = first_kept
-		set_compaction_preview(streamed)
+		await_job(job, done)
 		return true
 	end
 
@@ -232,33 +245,33 @@ function M.new(host)
 		end
 	end
 
-	local function auto_compact_due(tokens)
+	-- Context tokens at which auto-compaction fires, or nil while it cannot.
+	local function auto_compact_limit()
 		if not host.settings.auto_compact then
-			return false
+			return nil
 		end
 		if consecutive_failures >= MAX_CONSECUTIVE_FAILURES then
-			return false
+			return nil
 		end
 		local window = host.context_window()
 		if not window then
-			return false
+			return nil
 		end
 		local threshold = host.settings.compact_threshold
 		if not (threshold > 0 and threshold <= 1) then
 			threshold = 0.80
 		end
-		if not tokens then
-			return false
-		end
-		return tokens >= window * threshold
+		return window * threshold
 	end
 
 	local function is_unchanged_checkpoint_estimate(estimate)
 		return estimate and estimate.source == "checkpoint_estimate" and estimate.estimated_delta_tokens == 0
 	end
 
-	local function compact_live_session(before_tokens, phase, opts, done)
-		local started = summarize(host.messages(), nil, function(summary, err, first_live_message_index)
+	-- Installs the summary of `job`, or of a fresh foreground job when `job`
+	-- is nil, as the live session's checkpoint. Calls `done(replaced, err)`.
+	local function compact_live_session(job, before_tokens, phase, opts, done)
+		local function install(summary, err, first_live_message_index)
 			if opts and opts.guard and not opts.guard:alive() then
 				done(nil, nil)
 				return
@@ -292,8 +305,10 @@ function M.new(host)
 				first_live_message_index = first_live_message_index,
 			})
 			done(true)
-		end)
-		if not started then
+		end
+		if job then
+			await_job(job, install)
+		elseif not summarize(host.messages(), nil, install) then
 			done(nil)
 		end
 	end
@@ -303,6 +318,64 @@ function M.new(host)
 	local function manual(arg)
 		set_consecutive_failures(0)
 		run_compact({ instructions = arg })
+	end
+
+	-- ── compaction ahead of the threshold ─────────────────────────────────
+	--
+	-- With `compact_ahead_tokens` set, the auto-compaction job starts that many
+	-- tokens before the threshold and runs in the background. History only
+	-- grows meanwhile, so its summary still covers the same older messages and
+	-- the threshold keeps everything added since word for word. A rewind, a
+	-- session change or another compaction drops the job.
+
+	local ahead
+
+	local function ahead_lead()
+		return math.max(0, math.floor(host.settings.compact_ahead_tokens or 0))
+	end
+
+	local function live_ahead()
+		if ahead and not ahead.guard:alive() then
+			ahead = nil
+		end
+		return ahead
+	end
+
+	-- Starts the background job. One that cannot start or fails stays until
+	-- the next compaction, so later requests do not retry it.
+	local function start_ahead(tokens)
+		local guard = host.compaction_guard({ outlive_turn = true })
+		local ok, job = pcall(start_job, host.messages(), nil, guard)
+		if not ok then
+			emit_event("ahead-failed", tokens, nil, { error = tostring(job) })
+		end
+		ahead = ok and job or { guard = guard, settled = true }
+		ahead.tokens = tokens
+		if ok and job then
+			emit_event("ahead-start", tokens, nil, { first_live_message_index = job.first_live_message_index })
+			table.insert(job.waiters, function()
+				if job.err then
+					emit_event("ahead-failed", tokens, nil, { error_kind = job.err.kind })
+				end
+			end)
+		end
+	end
+
+	-- The background job worth installing at `tokens`: one with a summary or
+	-- on its way to one, whose kept tail is within twice the lead and half the
+	-- threshold `limit`, so the compacted context stays well below it.
+	local function usable_ahead(tokens, limit)
+		local job = live_ahead()
+		if job and job.settled and not job.summary then
+			ahead = nil
+			return nil
+		end
+		if job and tokens - job.tokens > math.min(2 * ahead_lead(), limit / 2) then
+			emit_event("ahead-discarded", tokens, nil, { started_tokens = job.tokens })
+			ahead = nil
+			return nil
+		end
+		return job
 	end
 
 	-- ── pre-request auto-compaction ───────────────────────────────────────
@@ -322,10 +395,20 @@ function M.new(host)
 			return
 		end
 		local estimated_tokens = request and (request.estimated_context_tokens or request.estimated_tokens)
-		if not auto_compact_due(estimated_tokens) then
+		local limit = auto_compact_limit()
+		if not (limit and estimated_tokens) then
 			reply(nil)
 			return
 		end
+		if estimated_tokens < limit then
+			local lead = ahead_lead()
+			if lead > 0 and estimated_tokens >= limit - lead and not live_ahead() then
+				start_ahead(estimated_tokens)
+			end
+			reply(nil)
+			return
+		end
+		local job = usable_ahead(estimated_tokens, limit)
 		emit_event("trigger-pre-request", estimated_tokens, nil, {
 			estimate_source = estimate and estimate.source or nil,
 			provider_context_tokens = estimate and estimate.provider_context_tokens or nil,
@@ -334,7 +417,12 @@ function M.new(host)
 			current_history_len = estimate and estimate.current_history_len or nil,
 		})
 		local guard = host.guard()
-		compact_live_session(estimated_tokens, "summarize-pre-request", { guard = guard }, function(replaced, err)
+		local phase = job and "summarize-ahead" or "summarize-pre-request"
+		compact_live_session(job, estimated_tokens, phase, { guard = guard }, function(replaced, err)
+			-- A turn that moves on while waiting leaves the job for the next one.
+			if job and ahead == job and (replaced or (job.settled and not job.summary)) then
+				ahead = nil
+			end
 			if err and err.kind == "context_window" then
 				reply(context_failure())
 				return
