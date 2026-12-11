@@ -40,16 +40,10 @@ pub(crate) fn with_runner(f: impl FnOnce(&mut Runner<'_>)) {
     let target = model_target();
     let mut runner = Runner::new(
         crate::Turn {
-            turn_id: 1,
             session_id: "s".into(),
-            history: Vec::new(),
-            coordinates: protocol::ModelHistoryCoordinates::canonical(),
-            input: protocol::StartTurnInput::user(protocol::Content::text("")),
             system_prompt: "sys".into(),
             reasoning_effort: protocol::ReasoningEffort::Off,
-            fast_mode: false,
-            request_config: protocol::RequestRuntimeConfig::default(),
-            model: target,
+            ..crate::Turn::new(target, "")
         },
         crate::Services {
             client: smelt_llm::ProviderClient::new(smelt_llm::http_client()),

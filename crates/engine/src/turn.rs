@@ -73,12 +73,11 @@ pub(crate) async fn run(
             session_id,
             history: history.items,
             coordinates: history.coordinates,
-            input,
             system_prompt,
             reasoning_effort,
             fast_mode,
             request_config,
-            model: model_target,
+            ..Turn::new(model_target, input)
         },
         Services {
             client: provider_client(client, config),

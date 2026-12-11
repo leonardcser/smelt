@@ -35,4 +35,5 @@ pub use services::{
     PreparedRequestMessages, RequestDecision, Services, ToolCall, Tools, Verdict,
 };
 pub use stream::{normalize_reasoning_summary, ReasoningSummaryPhase};
+pub use trim::ToolOutputBudget;
 pub use turn::{run, Outcome, Turn};

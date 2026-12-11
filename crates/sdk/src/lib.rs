@@ -36,6 +36,7 @@
 //! - [`Tools`] offers tools and runs their calls. [`tools::Toolset`] holds
 //!   built-in tools and your own [`tools::Tool`]s, `mcp::tools::McpTools`
 //!   those of MCP servers, and [`CombinedTools`] offers several sources as one.
+//!   [`tools::Tool::describe`] tells the model about a tool in your own words.
 //! - [`Policy`] decides whether a call may run, as by asking the user.
 //! - [`Hooks`] edits requests and responses, as for compaction.
 //!
@@ -62,5 +63,5 @@ pub use protocol::{
 };
 pub use smelt_kernel::{
     run, Agent, AllowAll, BoxFuture, CombinedTools, Control, Controls, Hooks, NoHooks, NoTools,
-    Outcome, OutputSink, Policy, Services, ToolCall, Tools, Turn, Verdict,
+    Outcome, OutputSink, Policy, Services, ToolCall, ToolOutputBudget, Tools, Turn, Verdict,
 };

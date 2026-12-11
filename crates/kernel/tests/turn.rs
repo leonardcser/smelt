@@ -8,7 +8,7 @@ use protocol::{
     StartTurnInput, SteerId, ToolExecutionMode, ToolOutcome, TurnEvent,
 };
 use serde_json::{json, Value};
-use smelt_kernel::{AllowAll, Control, NoHooks, Services, ToolCall, Tools, Turn};
+use smelt_kernel::{AllowAll, Control, NoHooks, Services, ToolCall, ToolOutputBudget, Tools, Turn};
 use smelt_llm::{CancellationToken, ChatTransport, FunctionSchema, ProviderClient, ToolDefinition};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -250,6 +250,40 @@ async fn tool_call_result_reaches_the_model_and_the_history() {
     let second = requests[1].to_string();
     assert!(second.contains("tool_result"), "{second}");
     assert!(second.contains("contents of a.txt"), "{second}");
+}
+
+#[tokio::test]
+async fn the_model_sees_tool_output_within_the_turn_budget() {
+    let script = Script::new(vec![
+        tool_reply("call-1", "read_file", json!({"path": "a.txt"})),
+        text_reply("done"),
+    ]);
+    let tools = ReadFile::new(ToolExecutionMode::Concurrent);
+    let services = Services {
+        client: client(&script),
+        clock: &RealClock,
+        tools: &tools,
+        policy: &AllowAll,
+        hooks: &NoHooks,
+        events: &|_| {},
+    };
+    let (_controls_tx, mut controls) = mpsc::unbounded_channel();
+    let turn = Turn {
+        tool_output: ToolOutputBudget {
+            tokens: 2,
+            ..ToolOutputBudget::default()
+        },
+        ..turn("read a.txt")
+    };
+
+    let outcome = smelt_kernel::run(turn, services, &mut controls).await;
+
+    let HistoryItem::Assistant(call) = &outcome.history[1] else {
+        panic!("unexpected history: {:?}", outcome.history);
+    };
+    assert_eq!(call.invocations[0].result.content, "contents");
+    let second = script.requests()[1].to_string();
+    assert!(!second.contains("contents of a.txt"), "{second}");
 }
 
 #[tokio::test]

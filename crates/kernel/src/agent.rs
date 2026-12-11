@@ -1,6 +1,7 @@
 //! A conversation that keeps its history from one turn to the next.
 
 use crate::services::{AllowAll, Events, Hooks, NoHooks, NoTools, Policy, Services, Tools};
+use crate::trim::ToolOutputBudget;
 use crate::turn::{Outcome, Turn};
 use protocol::clock::{Clock, RealClock};
 use protocol::{HistoryItem, ModelTarget, ReasoningEffort, StartTurnInput};
@@ -22,6 +23,8 @@ pub struct Agent {
     pub model: ModelTarget,
     pub system_prompt: String,
     pub reasoning_effort: ReasoningEffort,
+    /// How much of each tool result the model sees.
+    pub tool_output: ToolOutputBudget,
     /// The conversation so far.
     pub history: Vec<HistoryItem>,
     client: ProviderClient,
@@ -40,6 +43,7 @@ impl Agent {
             model,
             system_prompt: String::new(),
             reasoning_effort: ReasoningEffort::default(),
+            tool_output: ToolOutputBudget::default(),
             history: Vec::new(),
             client: ProviderClient::new(smelt_llm::http_client()),
             clock: Box::new(RealClock),
@@ -92,6 +96,7 @@ impl Agent {
                 history: self.history.clone(),
                 system_prompt: self.system_prompt.clone(),
                 reasoning_effort: self.reasoning_effort.clone(),
+                tool_output: self.tool_output,
                 ..Turn::new(self.model.clone(), input)
             },
             Services {

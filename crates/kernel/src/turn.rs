@@ -12,6 +12,7 @@ use crate::services::{
 };
 use crate::steer::SteerLedger;
 use crate::stream::{normalize_reasoning_part, ProviderStreamState};
+use crate::trim::ToolOutputBudget;
 use crate::usage::usage_event;
 use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
@@ -44,6 +45,8 @@ pub struct Turn {
     pub reasoning_effort: ReasoningEffort,
     pub fast_mode: bool,
     pub request_config: RequestRuntimeConfig,
+    /// How much of each tool result the model sees.
+    pub tool_output: ToolOutputBudget,
     /// The model the turn talks to.
     pub model: ModelTarget,
 }
@@ -63,6 +66,7 @@ impl Turn {
             reasoning_effort: ReasoningEffort::default(),
             fast_mode: false,
             request_config: RequestRuntimeConfig::default(),
+            tool_output: ToolOutputBudget::default(),
             model,
         }
     }
@@ -140,6 +144,7 @@ pub(crate) struct Runner<'a> {
     /// model is prepared again.
     model_revision: u64,
     request_config: RequestRuntimeConfig,
+    tool_output: ToolOutputBudget,
     system_prompt: String,
     pending_history_items: Vec<HistoryItem>,
     next_history_changed_from: usize,
@@ -211,6 +216,7 @@ impl<'a> Runner<'a> {
             model: turn.model,
             model_revision: 0,
             request_config: turn.request_config,
+            tool_output: turn.tool_output,
             system_prompt: turn.system_prompt,
             pending_history_items: Vec::new(),
             next_history_changed_from: 0,
@@ -508,7 +514,7 @@ impl Runner<'_> {
                 mut invocations,
             } = self.run_tools(&dispatched_calls).await;
             self.hooks.on_tool_results(&mut invocations, &self.history);
-            crate::trim::budget_tool_invocations(&mut invocations);
+            self.tool_output.apply(&mut invocations);
             let first_index = self.public_history_len();
             self.push_assistant_step(AssistantStep::with_invocations(
                 hooked.content,
