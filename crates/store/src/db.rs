@@ -58,11 +58,14 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
     Ok(conn)
 }
 
+/// The database's `(application_id, user_version)`, read in one statement so
+/// a schema another process commits meanwhile shows whole or not at all.
 pub(crate) fn schema_of(conn: &Connection) -> Result<(i32, i32)> {
-    Ok((
-        conn.query_row("PRAGMA application_id", [], |row| row.get(0))?,
-        conn.query_row("PRAGMA user_version", [], |row| row.get(0))?,
-    ))
+    Ok(conn.query_row(
+        "SELECT application_id, user_version FROM pragma_application_id, pragma_user_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
 }
 
 /// Creates the schema in a new database, unless another process did while this
@@ -241,6 +244,28 @@ mod tests {
             largest <= 2 * WAL_SIZE_LIMIT as u64,
             "WAL reached {largest} bytes"
         );
+    }
+
+    #[test]
+    fn processes_creating_the_database_at_once_all_open_it() {
+        for _ in 0..10 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::new(dir.path());
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let opens: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            open(&store).map(drop)
+                        })
+                    })
+                    .collect();
+                for open in opens {
+                    open.join().unwrap().unwrap();
+                }
+            });
+        }
     }
 
     #[test]
