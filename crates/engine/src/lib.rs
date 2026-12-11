@@ -11,7 +11,6 @@ pub use claude_code::models_stale as claude_code_models_stale;
 pub use claude_code::plan_directory as claude_code_plan_directory;
 pub use claude_code::refresh_models as claude_code_refresh_models;
 pub use claude_code::tool_call as claude_code_tool_call;
-pub mod env;
 pub mod host;
 pub mod jsonrpc;
 mod native;
@@ -25,8 +24,6 @@ pub use prompt::{
     assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
     HOST_INSTRUCTIONS,
 };
-pub mod opener;
-pub(crate) mod skills;
 mod turn;
 pub mod usage;
 
@@ -40,8 +37,6 @@ use tokio::sync::mpsc;
 /// Re-export so non-engine crates (the TUI) can store an HTTP client
 /// without depending on `reqwest` directly.
 pub use reqwest::Client as HttpClient;
-
-pub use skills::SkillLoader;
 
 /// The context window of `model` on `provider`. The Claude Code agent backend
 /// reports its own window; every other backend answers through

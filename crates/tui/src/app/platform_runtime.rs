@@ -80,7 +80,7 @@ pub(super) struct PlatformRuntime {
 
 impl PlatformRuntime {
     pub(super) fn new(
-        env: &engine::env::RuntimeEnv,
+        env: &smelt_core::env::RuntimeEnv,
         agent_session: bool,
         sessions: smelt_session::SessionStorage,
         job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn shutdown_is_idempotent_and_releases_runtime_resources() {
         let root = tempfile::tempdir().unwrap();
-        let env = engine::env::RuntimeEnv::scripted(
+        let env = smelt_core::env::RuntimeEnv::scripted(
             4242,
             root.path().join("home"),
             root.path().join("config"),
@@ -729,7 +729,7 @@ mod tests {
     #[tokio::test]
     async fn receive_wakes_for_successful_and_failed_background_processes() {
         let root = tempfile::tempdir().unwrap();
-        let env = engine::env::RuntimeEnv::scripted(
+        let env = smelt_core::env::RuntimeEnv::scripted(
             4242,
             root.path().join("home"),
             root.path().join("config"),

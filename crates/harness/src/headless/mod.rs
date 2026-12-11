@@ -388,7 +388,7 @@ mod tests {
         config: RuntimeState,
         engine: engine::EngineHandle,
         clock: Arc<dyn protocol::clock::Clock>,
-        env: &Arc<engine::env::RuntimeEnv>,
+        env: &Arc<smelt_core::env::RuntimeEnv>,
     ) -> Core {
         Core::new(
             config,
@@ -412,7 +412,7 @@ mod tests {
     ) -> (HeadlessApp, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
         let (engine, cmd_rx, _event_tx) = engine::EngineHandle::for_test();
         let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
-        let env = Arc::new(engine::env::RuntimeEnv::snapshot());
+        let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot());
         let core = test_core(runtime_state(tool_calling), engine, clock, &env);
         let lua = if tool_calling {
             lua_with_probe_tools()
@@ -578,7 +578,7 @@ mod tests {
     async fn headless_startup_dispatches_complete_target_and_request_config() {
         let (engine, mut cmd_rx, event_tx) = engine::EngineHandle::for_test();
         let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
-        let env = Arc::new(engine::env::RuntimeEnv::snapshot());
+        let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot());
         let mut config = runtime_state(false);
         let active = config.active_model_mut().unwrap();
         active.config.max_tokens = Some(3210);
@@ -714,7 +714,7 @@ mod tests {
         engine::EngineOutputInjector,
     ) {
         let (engine, cmd_rx, event_tx) = engine::EngineHandle::for_test();
-        let env = Arc::new(engine::env::RuntimeEnv::snapshot());
+        let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot());
         let mut core = test_core(
             runtime_state(false),
             engine,

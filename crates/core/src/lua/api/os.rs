@@ -95,15 +95,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         move |lua, url: String| -> LuaResult<mlua::Table> {
             let result = lua.create_table()?;
             let cwd = open_url_context.evaluation_cwd();
-            match engine::opener::open_url_if_available_in(&url, &cwd) {
-                engine::opener::OpenResult::Opened => {
+            match crate::opener::open_url_if_available_in(&url, &cwd) {
+                crate::opener::OpenResult::Opened => {
                     result.set("opened", true)?;
                 }
-                engine::opener::OpenResult::Unavailable(reason) => {
+                crate::opener::OpenResult::Unavailable(reason) => {
                     result.set("opened", false)?;
                     result.set("reason", reason)?;
                 }
-                engine::opener::OpenResult::Failed(err) => {
+                crate::opener::OpenResult::Failed(err) => {
                     result.set("opened", false)?;
                     result.set("error", err)?;
                 }

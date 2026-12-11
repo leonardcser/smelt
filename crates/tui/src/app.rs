@@ -211,7 +211,7 @@ pub struct TuiAppOptions {
         tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
     )>,
     pub managed_models: Option<smelt_core::ManagedModels>,
-    pub skills: Option<Arc<engine::SkillLoader>>,
+    pub skills: Option<Arc<smelt_core::skills::SkillLoader>>,
     pub mcp: Option<Arc<smelt_mcp::McpManager>>,
     pub prompt_inputs: Option<smelt_core::prompt_inputs::PromptInputs>,
     /// Remembered startup selections applied after generation-zero Lua has
@@ -1955,7 +1955,7 @@ impl TuiApp {
         shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         lua: crate::lua::LuaRuntime,
         clock: Arc<dyn protocol::clock::Clock>,
-        env: Arc<engine::env::RuntimeEnv>,
+        env: Arc<smelt_core::env::RuntimeEnv>,
         options: TuiAppOptions,
     ) -> Self {
         lua.core_shared().set_clock(Arc::clone(&clock));

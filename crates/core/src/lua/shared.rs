@@ -308,7 +308,7 @@ pub struct LuaShared {
     /// live-only APIs work. Cleared while it loads as a candidate; its VM
     /// reads the same flag.
     live: Arc<AtomicBool>,
-    candidate_skills: Mutex<Option<Arc<engine::SkillLoader>>>,
+    candidate_skills: Mutex<Option<Arc<crate::skills::SkillLoader>>>,
     staged_logs: Mutex<Vec<(protocol::log::Level, String, serde_json::Value)>>,
     staged_notices: Mutex<Vec<Notice>>,
     /// Environment writes made while external effects are staged. `None`
@@ -704,14 +704,14 @@ impl LuaShared {
         changed
     }
 
-    pub fn set_candidate_skills(&self, skills: Arc<engine::SkillLoader>) {
+    pub fn set_candidate_skills(&self, skills: Arc<crate::skills::SkillLoader>) {
         *self
             .candidate_skills
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(skills);
     }
 
-    pub fn candidate_skills(&self) -> Option<Arc<engine::SkillLoader>> {
+    pub fn candidate_skills(&self) -> Option<Arc<crate::skills::SkillLoader>> {
         self.candidate_skills
             .lock()
             .unwrap_or_else(|error| error.into_inner())

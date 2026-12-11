@@ -4,7 +4,8 @@ use super::{
     confirms::Confirms, engine_client::EngineClient, runtime_state::RuntimeState, signals,
     signals::Signals, timers::Timers, NullSink, Osc52Sink, StartupOverrides, SystemSink,
 };
-use engine::{EngineHandle, SkillLoader};
+use crate::skills::SkillLoader;
+use engine::EngineHandle;
 use smelt_tools::process::JobSupervisor;
 use std::sync::Arc;
 
@@ -99,7 +100,7 @@ pub struct Core {
     /// Process-level env snapshot: pid, home, xdg dirs, working directory,
     /// available parallelism. Callers read here instead of touching
     /// `std::env` / `std::process` directly.
-    pub env: Arc<engine::env::RuntimeEnv>,
+    pub env: Arc<crate::env::RuntimeEnv>,
 }
 
 impl Core {
@@ -107,7 +108,7 @@ impl Core {
         config: RuntimeState,
         engine: EngineHandle,
         clock: Arc<dyn protocol::clock::Clock>,
-        env: Arc<engine::env::RuntimeEnv>,
+        env: Arc<crate::env::RuntimeEnv>,
         options: CoreOptions,
     ) -> Self {
         let CoreOptions {

@@ -669,7 +669,7 @@ impl LuaRuntime {
     }
 
     pub fn new_for_runtime(
-        env: &engine::env::RuntimeEnv,
+        env: &smelt_core::env::RuntimeEnv,
         frontend: smelt_core::FrontendKind,
         runtime_override: Option<std::path::PathBuf>,
         project_cwd: Option<std::path::PathBuf>,
@@ -915,7 +915,7 @@ impl LuaCandidate {
 /// Inputs every candidate shares, whatever generation it replaces.
 pub struct CandidateInputs<'a> {
     pub target_cwd: &'a std::path::Path,
-    pub skills: std::sync::Arc<engine::SkillLoader>,
+    pub skills: std::sync::Arc<smelt_core::skills::SkillLoader>,
     pub wakeup: tokio::sync::mpsc::UnboundedSender<()>,
     pub source: smelt_core::lua::LoadSource,
 }
@@ -1634,7 +1634,7 @@ mod tests {
         )
         .expect("notebook fixture");
 
-        let env = Arc::new(engine::env::RuntimeEnv::scripted(
+        let env = Arc::new(smelt_core::env::RuntimeEnv::scripted(
             4242,
             root.path().join("home"),
             root.path().join("config"),

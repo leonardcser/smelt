@@ -465,7 +465,7 @@ impl TestApp {
 
     pub(crate) fn install_skill_loader_for_harness(
         &mut self,
-        loader: std::sync::Arc<engine::SkillLoader>,
+        loader: std::sync::Arc<smelt_core::skills::SkillLoader>,
     ) {
         self.tui.core.skills = Some(loader);
     }

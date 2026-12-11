@@ -1,11 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-struct SkillFrontmatter {
-    name: String,
-    description: String,
-}
-
 #[derive(Debug, Clone)]
 pub struct SkillShadowInfo {
     pub source: SkillSource,
@@ -325,19 +320,25 @@ fn xml_escape_attr(s: &str) -> String {
 
 fn parse_command_skill(path: &Path) -> Option<SkillEntry> {
     let text = std::fs::read_to_string(path).ok()?;
-    let (fm, body) = split_frontmatter(&text)?;
-    if !frontmatter_bool(fm, &["agent_skill", "agent-skill"]) {
+    let (fields, body) = split_frontmatter(&text)?;
+    let agent_skill = ["agent_skill", "agent-skill"].iter().any(|key| {
+        field(&fields, key).is_some_and(|value| {
+            matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "1")
+        })
+    });
+    if !agent_skill {
         return None;
     }
     let name = path.file_stem()?.to_string_lossy().to_string();
     if name.is_empty() || name.contains(['/', '.']) {
         return None;
     }
-    let description = frontmatter_string(fm, "description")
+    let description = field(&fields, "description")
+        .filter(|description| !description.is_empty())
+        .map(str::to_owned)
         .or_else(|| first_nonempty_line(body).map(trim_description))
         .unwrap_or_default();
     let location = path.display().to_string();
-    let body = smelt_text::trim_start_whitespace(body);
     let name_attr = xml_escape_attr(&name);
     let formatted = format!(
         "<skill name=\"{name_attr}\" included_by=\"smelt\" source=\"custom_command\">\n{body}\n\n## Slash command\n\nThis skill is also available to users as `/{name}`. When loaded as a skill, it is static, receives no slash-command arguments, and does not evaluate shell output markers.\n</skill>"
@@ -369,10 +370,11 @@ fn parse_skill_text(
     location: &str,
     source: SkillSource,
 ) -> Option<SkillEntry> {
-    let (fm, body) = split_frontmatter(text)?;
-    let meta = parse_frontmatter(fm)?;
+    let (fields, body) = split_frontmatter(text)?;
+    let name = field(&fields, "name")?.to_owned();
+    let description = field(&fields, "description").unwrap_or_default().to_owned();
 
-    let name_attr = xml_escape_attr(&meta.name);
+    let name_attr = xml_escape_attr(&name);
     let source_attr = source.as_str();
     let mut formatted = format!(
         "<skill name=\"{name_attr}\" included_by=\"smelt\" source=\"{source_attr}\">\n{body}"
@@ -392,8 +394,8 @@ fn parse_skill_text(
     formatted.push_str("\n</skill>");
 
     Some(SkillEntry {
-        name: meta.name,
-        description: meta.description,
+        name,
+        description,
         source,
         location: location.to_string(),
         body: body.trim_end().to_string(),
@@ -403,79 +405,14 @@ fn parse_skill_text(
     })
 }
 
-fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
-    let text = smelt_text::trim_start_whitespace(text);
-    if !text.starts_with("---") {
-        return None;
-    }
-    let after_first = &text[3..];
-    let end = after_first.find("\n---")?;
-    let yaml = smelt_text::trim_whitespace(&after_first[..end]);
-    let body = smelt_text::trim_start_whitespace(&after_first[end + 4..]);
-    Some((yaml, body))
+/// Frontmatter fields and the body, which starts at its first visible line.
+fn split_frontmatter(text: &str) -> Option<(serde_json::Value, &str)> {
+    let (fields, body) = crate::frontmatter::split(text)?;
+    Some((fields, smelt_text::trim_start_whitespace(body)))
 }
 
-/// Parse `name` and `description` from a minimal YAML frontmatter block.
-fn parse_frontmatter(yaml: &str) -> Option<SkillFrontmatter> {
-    let mut name = None;
-    let mut description = String::new();
-    let mut reading_description = false;
-
-    for raw_line in yaml.lines() {
-        let line = smelt_text::trim_whitespace(raw_line);
-        if line.is_empty() {
-            continue;
-        }
-
-        if let Some(rest) = line.strip_prefix("name:") {
-            name = Some(unquote_yaml(smelt_text::trim_whitespace(rest)));
-            reading_description = false;
-            continue;
-        }
-
-        if let Some(rest) = line.strip_prefix("description:") {
-            description = unquote_yaml(smelt_text::trim_whitespace(rest));
-            reading_description = true;
-            continue;
-        }
-
-        if reading_description && raw_line.starts_with(char::is_whitespace) {
-            let continuation = unquote_yaml(line);
-            if !continuation.is_empty() {
-                if !description.is_empty() {
-                    description.push(' ');
-                }
-                description.push_str(&continuation);
-            }
-            continue;
-        }
-
-        reading_description = false;
-    }
-
-    name.map(|name| SkillFrontmatter { name, description })
-}
-
-fn frontmatter_string(yaml: &str, key: &str) -> Option<String> {
-    let prefix = format!("{key}:");
-    yaml.lines()
-        .map(smelt_text::trim_whitespace)
-        .find_map(|line| line.strip_prefix(&prefix).map(smelt_text::trim_whitespace))
-        .map(unquote_yaml)
-        .filter(|s| !s.is_empty())
-}
-
-fn frontmatter_bool(yaml: &str, keys: &[&str]) -> bool {
-    keys.iter().any(|key| {
-        frontmatter_string(yaml, key).is_some_and(|value| {
-            matches!(
-                smelt_text::trim_whitespace(&value)
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "true" | "yes" | "1"
-            )
-        })
-    })
+fn field<'a>(fields: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    fields.get(key)?.as_str()
 }
 
 fn first_nonempty_line(body: &str) -> Option<&str> {
@@ -493,18 +430,6 @@ fn trim_description(s: &str) -> String {
     } else {
         out
     }
-}
-
-fn unquote_yaml(s: &str) -> String {
-    if s.len() >= 2 {
-        let bytes = s.as_bytes();
-        let first = bytes[0] as char;
-        let last = bytes[bytes.len() - 1] as char;
-        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
-            return s[1..s.len() - 1].to_string();
-        }
-    }
-    s.to_string()
 }
 
 fn list_bundled_files(dir: &Path) -> Vec<String> {
@@ -544,98 +469,37 @@ mod tests {
         );
     }
 
-    #[test]
-    fn split_frontmatter_basic() {
-        let text = "---\nname: test\ndescription: A test\n---\n\nbody here";
-        let (yaml, body) = split_frontmatter(text).unwrap();
-        assert!(yaml.contains("name: test"));
-        assert!(body.contains("body here"));
+    fn parsed(text: &str) -> Option<SkillEntry> {
+        parse_skill_text(text, None, "test", SkillSource::Skill)
     }
 
     #[test]
-    fn split_frontmatter_keeps_leading_graphemes_atomic() {
-        let text = "---\nname: test\n---\n \u{301}body\u{600} ";
-        let (_, body) = split_frontmatter(text).unwrap();
-        assert_eq!(body, " \u{301}body\u{600} ");
+    fn skill_text_reads_name_description_and_body() {
+        let entry = parsed(
+            "\n  \n---\nname: \"customize\"\ndescription:\n  Change theme,\n  write skills.\n---\n\nbody here\n",
+        )
+        .unwrap();
+        assert_eq!(entry.name, "customize");
+        assert_eq!(entry.description, "Change theme, write skills.");
+        assert_eq!(entry.body, "body here");
     }
 
     #[test]
-    fn split_frontmatter_missing() {
-        assert!(split_frontmatter("no frontmatter here").is_none());
+    fn skill_body_keeps_leading_graphemes_atomic() {
+        let entry = parsed("---\nname: test\n---\n \u{301}body\u{600} ").unwrap();
+        assert_eq!(entry.body, " \u{301}body\u{600}");
     }
 
     #[test]
-    fn parse_frontmatter_with_serde() {
-        let yaml = "name: test-skill\ndescription: A test skill";
-        let fm = parse_frontmatter(yaml).unwrap();
-        assert_eq!(fm.name, "test-skill");
-        assert_eq!(fm.description, "A test skill");
+    fn skill_text_without_name_or_frontmatter_is_not_a_skill() {
+        assert!(parsed("---\ndescription: only\n---\nbody").is_none());
+        assert!(parsed("no frontmatter here").is_none());
+        assert!(parsed("---\nname: x\nbody no closer").is_none());
     }
 
     #[test]
-    fn parse_frontmatter_quoted() {
-        let yaml = "name: \"quoted-name\"\ndescription: 'quoted desc'";
-        let fm = parse_frontmatter(yaml).unwrap();
-        assert_eq!(fm.name, "quoted-name");
-        assert_eq!(fm.description, "quoted desc");
-    }
-
-    #[test]
-    fn split_frontmatter_returns_none_when_only_opening_delimiter() {
-        assert!(split_frontmatter("---\nname: x\nbody no closer").is_none());
-    }
-
-    #[test]
-    fn split_frontmatter_trims_leading_whitespace_before_delimiter() {
-        let (yaml, body) = split_frontmatter("\n   \n---\nname: x\n---\nbody").unwrap();
-        assert!(yaml.contains("name: x"));
-        assert_eq!(body, "body");
-    }
-
-    #[test]
-    fn parse_frontmatter_returns_none_when_name_missing() {
-        let fm = parse_frontmatter("description: only");
-        assert!(fm.is_none());
-    }
-
-    #[test]
-    fn parse_frontmatter_description_defaults_to_empty_when_absent() {
-        let fm = parse_frontmatter("name: only").unwrap();
-        assert_eq!(fm.name, "only");
-        assert_eq!(fm.description, "");
-    }
-
-    #[test]
-    fn parse_frontmatter_skips_blank_lines() {
-        let fm = parse_frontmatter("\nname: a\n\ndescription: b\n").unwrap();
-        assert_eq!(fm.name, "a");
-        assert_eq!(fm.description, "b");
-    }
-
-    #[test]
-    fn parse_frontmatter_reads_indented_multiline_description() {
-        let yaml =
-            "name: customize\ndescription:\n  Change theme/colors, rebind keys,\n  write skills.";
-        let fm = parse_frontmatter(yaml).unwrap();
-        assert_eq!(fm.name, "customize");
-        assert_eq!(
-            fm.description,
-            "Change theme/colors, rebind keys, write skills."
-        );
-    }
-
-    #[test]
-    fn unquote_yaml_strips_matched_quotes() {
-        assert_eq!(unquote_yaml("\"x\""), "x");
-        assert_eq!(unquote_yaml("'x'"), "x");
-    }
-
-    #[test]
-    fn unquote_yaml_leaves_unquoted_or_mismatched_intact() {
-        assert_eq!(unquote_yaml("plain"), "plain");
-        assert_eq!(unquote_yaml("\"mismatched'"), "\"mismatched'");
-        assert_eq!(unquote_yaml(""), "");
-        assert_eq!(unquote_yaml("\""), "\"");
+    fn skill_description_defaults_to_empty() {
+        assert_eq!(parsed("---\nname: only\n---\n").unwrap().description, "");
     }
 
     // ---- SkillLoader (constructed directly to bypass dir scanning) ----

@@ -17,7 +17,7 @@ pub(super) struct PreparedLuaInputs {
     pub(super) cwd: std::path::PathBuf,
     pub(super) project: smelt_worktree::ProjectContext,
     pub(super) prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
-    pub(super) skills: std::sync::Arc<engine::SkillLoader>,
+    pub(super) skills: std::sync::Arc<smelt_core::skills::SkillLoader>,
     pub(super) system_prompt_read_error: Option<String>,
 }
 

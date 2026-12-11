@@ -1777,14 +1777,15 @@ impl TuiApp {
 
         let (result, fallback_text) = match action {
             SpanAction::OpenUrl(url) => {
-                let result = engine::opener::open_url_if_available_in(&url, &self.core.env.cwd());
+                let result =
+                    smelt_core::opener::open_url_if_available_in(&url, &self.core.env.cwd());
                 (result, url)
             }
             SpanAction::OpenFile { path, line, col } => {
-                let target = engine::opener::FileOpenTarget::new(path, line, col);
+                let target = smelt_core::opener::FileOpenTarget::new(path, line, col);
                 let fallback_text = target.display_location();
                 let result =
-                    engine::opener::open_file_if_available_in(&target, &self.core.env.cwd());
+                    smelt_core::opener::open_file_if_available_in(&target, &self.core.env.cwd());
                 if result.opened() {
                     self.record_notice(
                         MessageKind::Info,
@@ -1797,11 +1798,11 @@ impl TuiApp {
         };
 
         match result {
-            engine::opener::OpenResult::Opened => {}
-            engine::opener::OpenResult::Unavailable(reason) => {
+            smelt_core::opener::OpenResult::Opened => {}
+            smelt_core::opener::OpenResult::Unavailable(reason) => {
                 self.record_action_open_fallback(reason, &fallback_text);
             }
-            engine::opener::OpenResult::Failed(err) => {
+            smelt_core::opener::OpenResult::Failed(err) => {
                 self.record_action_open_fallback(&err, &fallback_text);
             }
         }

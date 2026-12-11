@@ -1980,7 +1980,7 @@ fn runtime_constructor_defers_bootstrap_until_explicit_load() {
         std::fs::write(path, source).expect("bootstrap override");
     }
 
-    let env = engine::env::RuntimeEnv::scripted(
+    let env = smelt_core::env::RuntimeEnv::scripted(
         4242,
         root.path().join("home"),
         root.path().join("config"),
@@ -2014,7 +2014,7 @@ async fn process_run_uses_runtime_cwd_without_core_host() {
     let root = tempfile::tempdir().expect("runtime root");
     let cwd = root.path().join("workspace");
     std::fs::create_dir(&cwd).expect("runtime cwd");
-    let env = engine::env::RuntimeEnv::scripted(
+    let env = smelt_core::env::RuntimeEnv::scripted(
         4242,
         root.path().join("home"),
         root.path().join("config"),

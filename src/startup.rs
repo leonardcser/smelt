@@ -322,7 +322,7 @@ where
 /// Parse immutable startup policy without depending on declarations from normal
 /// Lua configuration. Interactive startup resolves these inputs again after the
 /// generation-zero load has declared its final model and mode catalogs.
-pub fn parse(args: &Args, env: &engine::env::RuntimeEnv) -> StartupInputs {
+pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
     let mut settings = std::collections::HashMap::new();
     for pair in &args.set {
         let Some((key, value)) = pair.split_once('=') else {
@@ -447,7 +447,7 @@ mod tests {
         let args = Args::try_parse_from(["smelt", "--fast", "--set", "fast_mode=false"]).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
-        let env = engine::env::RuntimeEnv::scripted(
+        let env = smelt_core::env::RuntimeEnv::scripted(
             1,
             root.clone(),
             root.clone(),

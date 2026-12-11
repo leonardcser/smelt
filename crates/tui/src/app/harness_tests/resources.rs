@@ -1118,7 +1118,7 @@ fn keystroke_stays_within_default_alloc_budget() {
 #[test]
 fn skill_backed_commands_submit_plain_skill_body_and_focus() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let loader = std::sync::Arc::new(engine::SkillLoader::load_for_runtime(
+    let loader = std::sync::Arc::new(smelt_core::skills::SkillLoader::load_for_runtime(
         &[],
         app.core_probe().env.home(),
         app.core_probe().env.config_dir(),

@@ -4,7 +4,7 @@
 //! refreshed together on `/reload`) so a frontend deals with one field
 //! instead of five.
 
-use engine::SkillLoader;
+use crate::skills::SkillLoader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ pub struct RefreshOutcome {
 }
 
 impl PromptInputs {
-    pub fn for_runtime(env: &engine::env::RuntimeEnv) -> Self {
+    pub fn for_runtime(env: &crate::env::RuntimeEnv) -> Self {
         Self {
             runtime_home: env.home().clone(),
             config_dir: env.config_dir().map(Path::to_path_buf),
@@ -61,7 +61,7 @@ impl PromptInputs {
     /// Load every input from scratch. Called once at startup; the same
     /// work runs again inside [`Self::refresh`] on `/reload`.
     pub fn load(
-        env: &engine::env::RuntimeEnv,
+        env: &crate::env::RuntimeEnv,
         skill_extra_paths: Vec<PathBuf>,
         system_prompt_path: Option<PathBuf>,
         instructions: Option<protocol::Instructions>,

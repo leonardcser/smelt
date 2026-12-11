@@ -551,7 +551,7 @@ impl TestAppBuilder {
         ] {
             std::fs::create_dir_all(path).expect("create isolated app runtime path");
         }
-        let env = Arc::new(engine::env::RuntimeEnv::scripted(
+        let env = Arc::new(smelt_core::env::RuntimeEnv::scripted(
             4242,
             home,
             config_dir,

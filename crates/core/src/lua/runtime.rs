@@ -300,7 +300,7 @@ impl LuaLoadPaths {
     }
 
     fn from_runtime(
-        env: &engine::env::RuntimeEnv,
+        env: &crate::env::RuntimeEnv,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
@@ -440,7 +440,7 @@ impl LuaRuntime {
     /// Build a launch runtime for `frontend` with host APIs and no evaluated
     /// bootstrap chunks.
     pub fn new_for_runtime(
-        env: &engine::env::RuntimeEnv,
+        env: &crate::env::RuntimeEnv,
         frontend: crate::FrontendKind,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
@@ -457,7 +457,7 @@ impl LuaRuntime {
     /// exactly once after its host capabilities are available.
     pub fn with_shared_for_runtime(
         shared: Arc<LuaShared>,
-        env: &engine::env::RuntimeEnv,
+        env: &crate::env::RuntimeEnv,
         runtime_override: Option<PathBuf>,
         project_cwd: Option<PathBuf>,
     ) -> Self {
@@ -4250,7 +4250,7 @@ mod tests {
 
     #[test]
     fn frontend_is_fixed_at_launch_and_survives_reload() {
-        let env = engine::env::RuntimeEnv::snapshot();
+        let env = crate::env::RuntimeEnv::snapshot();
         let rt = LuaRuntime::new_for_runtime(&env, crate::FrontendKind::Headless, None, None);
 
         let interactive: bool = rt
@@ -5250,7 +5250,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let init = tmp.path().join("work.lua");
         std::fs::write(&init, "ORDER = { 'init' }\n").unwrap();
-        let env = engine::env::RuntimeEnv::snapshot()
+        let env = crate::env::RuntimeEnv::snapshot()
             .with_user_config(smelt_paths::UserConfig::File(init.clone()));
         let mut rt = LuaRuntime::new_for_runtime(
             &env,

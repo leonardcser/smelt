@@ -342,20 +342,20 @@ async fn run_inspect_command(args: InspectArgs) {
     if args.no_open {
         println!("Browser auto-open disabled; press Ctrl-C to stop.");
     } else if args.open {
-        match engine::opener::open_url(&url) {
+        match smelt_core::opener::open_url(&url) {
             Ok(()) => println!("Opened inspector in your browser."),
             Err(err) => eprintln!("warning: could not open browser: {err}"),
         }
         println!("Press Ctrl-C to stop.");
     } else {
-        match engine::opener::open_url_if_available(&url) {
-            engine::opener::OpenResult::Opened => {
+        match smelt_core::opener::open_url_if_available(&url) {
+            smelt_core::opener::OpenResult::Opened => {
                 println!("Opened inspector in your browser. Press Ctrl-C to stop.");
             }
-            engine::opener::OpenResult::Unavailable(reason) => {
+            smelt_core::opener::OpenResult::Unavailable(reason) => {
                 println!("Browser auto-open unavailable ({reason}); press Ctrl-C to stop.");
             }
-            engine::opener::OpenResult::Failed(err) => {
+            smelt_core::opener::OpenResult::Failed(err) => {
                 eprintln!("warning: could not open browser: {err}");
                 println!("Press Ctrl-C to stop.");
             }
@@ -660,7 +660,7 @@ fn maybe_run_lsp_daemon_command(runtime: &tokio::runtime::Runtime) -> bool {
 }
 
 fn restore_canonical_session_cwd_for_launch(
-    env: &engine::env::RuntimeEnv,
+    env: &smelt_core::env::RuntimeEnv,
     id_or_prefix: &str,
 ) -> Option<PathBuf> {
     let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
@@ -759,7 +759,7 @@ async fn async_main(
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     );
     let environment_startup = smelt_perf::perf::begin("startup:environment");
-    let env = Arc::new(engine::env::RuntimeEnv::snapshot().with_user_config(config));
+    let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot().with_user_config(config));
     drop(environment_startup);
 
     // Mirror the embedded runtime tree to the user data directory's `builtins/` tree

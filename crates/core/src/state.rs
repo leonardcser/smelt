@@ -32,7 +32,7 @@ impl RecentStore {
         }
     }
 
-    pub fn from_env(env: &engine::env::RuntimeEnv) -> Self {
+    pub fn from_env(env: &crate::env::RuntimeEnv) -> Self {
         Self::new(env.state_dir().clone())
     }
 

@@ -68,7 +68,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
 fn skill_text(
     shared: &LuaShared,
-    read: impl FnOnce(&engine::SkillLoader) -> Result<String, String>,
+    read: impl FnOnce(&crate::skills::SkillLoader) -> Result<String, String>,
 ) -> (Option<String>, Option<String>) {
     match skill_loader(shared).map(|loader| read(&loader)) {
         Some(Ok(text)) => (Some(text), None),
@@ -77,7 +77,7 @@ fn skill_text(
     }
 }
 
-fn skill_loader(shared: &LuaShared) -> Option<Arc<engine::SkillLoader>> {
+fn skill_loader(shared: &LuaShared) -> Option<Arc<crate::skills::SkillLoader>> {
     if !shared.is_live() {
         return shared.candidate_skills();
     }

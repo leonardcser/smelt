@@ -334,7 +334,7 @@ fn non_empty(value: &str) -> Option<&str> {
 async fn run_login(kind: AuthProvider) -> bool {
     let method = match kind {
         AuthProvider::Codex => {
-            let open_status = engine::opener::open_status();
+            let open_status = smelt_core::opener::open_status();
             let methods = &["Browser callback", "Device code (headless / SSH)"];
             let default = if open_status.can_open() { 0 } else { 1 };
             let choice = match select_option("Login method", methods, default, true) {
@@ -389,16 +389,16 @@ async fn run_login(kind: AuthProvider) -> bool {
 
 fn present_auth_link(progress: &LoginProgress<'_>, url: &str, code: &str) {
     present_auth_link_with_opener(progress, url, code, || {
-        engine::opener::open_url_if_available(url)
+        smelt_core::opener::open_url_if_available(url)
     });
 }
 
 fn present_auth_link_with_opener<F>(progress: &LoginProgress<'_>, url: &str, code: &str, opener: F)
 where
-    F: FnOnce() -> engine::opener::OpenResult,
+    F: FnOnce() -> smelt_core::opener::OpenResult,
 {
     match opener() {
-        engine::opener::OpenResult::Opened => {
+        smelt_core::opener::OpenResult::Opened => {
             if code.is_empty() {
                 (progress.on_message)("Opened authorization page in your browser.");
             } else {
@@ -409,10 +409,10 @@ where
             // Fall through: always print the URL too. Auto-open is not reliable
             // everywhere (e.g. WSL2 reports success without a visible page).
         }
-        engine::opener::OpenResult::Unavailable(reason) => {
+        smelt_core::opener::OpenResult::Unavailable(reason) => {
             (progress.on_message)(&format!("Browser auto-open unavailable ({reason})."));
         }
-        engine::opener::OpenResult::Failed(err) => {
+        smelt_core::opener::OpenResult::Failed(err) => {
             (progress.on_message)(&format!("Could not open browser automatically: {err}"));
         }
     }
@@ -896,7 +896,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push("https://example.test/auth".to_string());
-            engine::opener::OpenResult::Opened
+            smelt_core::opener::OpenResult::Opened
         });
 
         assert_eq!(
@@ -933,7 +933,7 @@ mod tests {
         };
 
         present_auth_link_with_opener(&progress, "https://example.test/auth", "", || {
-            engine::opener::OpenResult::Unavailable("headless")
+            smelt_core::opener::OpenResult::Unavailable("headless")
         });
 
         assert_eq!(
@@ -963,7 +963,7 @@ mod tests {
         };
 
         present_auth_link_with_opener(&progress, "https://example.test/auth", "CODE", || {
-            engine::opener::OpenResult::Failed("missing opener".to_string())
+            smelt_core::opener::OpenResult::Failed("missing opener".to_string())
         });
 
         assert_eq!(
