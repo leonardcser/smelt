@@ -241,3 +241,27 @@ async fn bash_stops_when_its_call_is_cancelled() {
 
     assert_eq!(outcome.content, "cancelled");
 }
+
+#[tokio::test]
+async fn foreground_bash_offers_no_background_and_stops_at_its_timeout() {
+    let dir = TempDir::new().unwrap();
+    let tools = Toolset::new(crate::Env::new(dir.path())).with(super::Bash { background: false });
+    let parameters = &tools.definitions()[0].function.parameters["properties"];
+    assert!(parameters.get("run_mode").is_none(), "{parameters}");
+    assert!(
+        parameters.get("background_on_timeout").is_none(),
+        "{parameters}"
+    );
+
+    let timed_out = call(
+        &tools,
+        "bash",
+        json!({ "command": "sleep 5", "timeout_ms": 50, "run_mode": "background" }),
+    )
+    .await;
+
+    assert!(timed_out.content.starts_with("timed out"), "{timed_out:?}");
+    let metadata = timed_out.metadata.unwrap();
+    assert_eq!(metadata["termination"], "stopped", "{metadata}");
+    assert!(metadata.get("background").is_none(), "{metadata}");
+}

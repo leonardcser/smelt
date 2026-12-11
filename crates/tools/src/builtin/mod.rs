@@ -27,7 +27,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(EditFile),
         Arc::new(Glob),
         Arc::new(Grep),
-        Arc::new(Bash),
+        Arc::new(Bash::default()),
         Arc::new(ReadProcessOutput),
         Arc::new(StopProcess),
     ]

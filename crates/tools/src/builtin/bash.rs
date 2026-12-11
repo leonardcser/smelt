@@ -10,12 +10,30 @@ use std::time::Duration;
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
+macro_rules! description {
+    () => {
+        "Run a non-interactive Bash command. Use a non-interactive alternative to editors, pagers, or interactive rebases, or ask the user to run them. \
+         Each call starts in the session working directory; `cd` does not persist. Prefer absolute paths. Limit long output with `head`, `tail`, or `grep`."
+    };
+}
+
 /// Runs a shell command in the working directory, in the call's sandbox.
 ///
-/// A foreground command streams its output to `Context::output`. A
-/// background command, or one that outlives its timeout, keeps running in
-/// `Context::jobs`.
-pub struct Bash;
+/// A foreground command streams its output to `Context::output`. With
+/// `background`, a command may also run as a job in `Context::jobs`, which
+/// [`super::ReadProcessOutput`] and [`super::StopProcess`] reach, and a
+/// command that outlives its timeout keeps running there. Without it, every
+/// command runs in the foreground and stops at its timeout.
+#[derive(Clone, Copy, Debug)]
+pub struct Bash {
+    pub background: bool,
+}
+
+impl Default for Bash {
+    fn default() -> Self {
+        Self { background: true }
+    }
+}
 
 impl Tool for Bash {
     fn name(&self) -> &str {
@@ -23,14 +41,19 @@ impl Tool for Bash {
     }
 
     fn description(&self) -> &str {
-        "Run a non-interactive Bash command. Use a non-interactive alternative to editors, pagers, or interactive rebases, or ask the user to run them. \
-         Each call starts in the session working directory; `cd` does not persist. Prefer absolute paths. Limit long output with `head`, `tail`, or `grep`. \
-         Use `run_mode`, not shell `&`, for background jobs. While waiting for a result, do other work or end the turn instead of sleeping or polling. \
-         Use `read_process_output` and `stop_process` with the job ID. For unmanaged processes, verify the exact PID; avoid broad `pkill -f` or `killall` commands."
+        if self.background {
+            concat!(
+                description!(),
+                " Use `run_mode`, not shell `&`, for background jobs. While waiting for a result, do other work or end the turn instead of sleeping or polling. \
+                 Use `read_process_output` and `stop_process` with the job ID. For unmanaged processes, verify the exact PID; avoid broad `pkill -f` or `killall` commands."
+            )
+        } else {
+            description!()
+        }
     }
 
     fn parameters(&self) -> Value {
-        json!({
+        let mut parameters = json!({
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command to execute." },
@@ -51,7 +74,13 @@ impl Tool for Bash {
                 },
             },
             "required": ["command"],
-        })
+        });
+        if !self.background {
+            let properties = parameters["properties"].as_object_mut().unwrap();
+            properties.remove("run_mode");
+            properties.remove("background_on_timeout");
+        }
+        parameters
     }
 
     /// A command may do anything its sandbox allows, which only the host
@@ -66,7 +95,7 @@ impl Tool for Bash {
     }
 
     fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome> {
-        Box::pin(run(args, cx))
+        Box::pin(run(self.background, args, cx))
     }
 }
 
@@ -77,11 +106,11 @@ pub fn timeout_ms(args: &Args) -> u64 {
         .min(MAX_TIMEOUT_MS)
 }
 
-async fn run(args: &Args, cx: &Context) -> ToolOutcome {
+async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
     let command = str_arg(args, "command");
-    if let Some(error) =
-        shell::check_interactive(command).or_else(|| shell::check_background_operator(command))
-    {
+    let error = shell::check_interactive(command)
+        .or_else(|| shell::check_background_operator(command).filter(|_| background));
+    if let Some(error) = error {
         return ToolOutcome::error(error);
     }
     let shell = match cx.sandbox(None) {
@@ -92,7 +121,12 @@ async fn run(args: &Args, cx: &Context) -> ToolOutcome {
         Err(error) => return ToolOutcome::error(error),
     };
 
-    let notify = match str_arg(args, "run_mode") {
+    let run_mode = if background {
+        str_arg(args, "run_mode")
+    } else {
+        "foreground"
+    };
+    let notify = match run_mode {
         "" | "foreground" => None,
         "background" => Some(true),
         "background_no_followup" => Some(false),
@@ -137,8 +171,9 @@ async fn run(args: &Args, cx: &Context) -> ToolOutcome {
         cwd: cx.env.cwd.clone(),
         started_at: cx.env.clock.instant_now(),
         cancel: Some(cx.cancel.clone()),
-        background_on_timeout: bool_arg(args, "background_on_timeout").unwrap_or(true),
-        detachable: true,
+        background_on_timeout: background
+            && bool_arg(args, "background_on_timeout").unwrap_or(true),
+        detachable: background,
     };
     let on_line = |line: String| {
         if let Some(output) = &cx.output {

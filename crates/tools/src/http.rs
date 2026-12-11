@@ -3,9 +3,8 @@
 //! clients, enforce a total timeout and streaming body limit, and can retry
 //! transient GET failures when requested.
 //!
-//! Callers spawn these futures via [`crate::lua::shared::LuaResumeSink`] so a
-//! parked Lua coroutine wakes up when the response lands. The Lua runtime is
-//! never blocked on the request.
+//! Requests are futures, so a caller can spawn them and resume its own work,
+//! such as a parked Lua coroutine, when the response lands.
 
 use std::collections::HashMap;
 use std::fmt;

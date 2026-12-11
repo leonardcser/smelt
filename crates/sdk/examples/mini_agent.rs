@@ -77,7 +77,7 @@ async fn main() {
     let cwd = std::env::current_dir().expect("current directory");
     let mut agent = Agent::new(model)
         .system_prompt(SYSTEM_PROMPT)
-        .tools(Toolset::new(Env::new(cwd)).with(Bash));
+        .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }));
 
     loop {
         print!("\n> ");
