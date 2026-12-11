@@ -60,9 +60,13 @@ pub async fn ask(
     } = ask;
     let provider = Provider::for_model(&target, client);
     messages.insert(0, Message::system(&system));
-    // Sorted like the turn's tools, so a request that carries them hits the
+    // Offered like the turn's tools, so a request that carries them hits the
     // same prompt cache slot.
-    smelt_llm::sort_tools_for_cache_stability(&mut tools);
+    if provider.tool_calling() {
+        smelt_llm::sort_tools_for_cache_stability(&mut tools);
+    } else {
+        tools.clear();
+    }
 
     let mut request_opts = ChatRequestOptions {
         cache: provider.default_cache_config(request_config.cache_ttl_long, Some(&session_id)),

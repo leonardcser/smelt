@@ -1,4 +1,4 @@
-//! Drives whole turns through the public API against a scripted provider.
+//! Drives whole turns and asks through the public API against a scripted provider.
 
 use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
@@ -347,4 +347,39 @@ async fn cancelling_the_turn_cancels_its_running_call() {
     let cancels = tools.cancels.lock().unwrap();
     assert_eq!(cancels.len(), 1);
     assert!(cancels[0].is_cancelled());
+}
+
+#[tokio::test]
+async fn ask_offers_no_tools_to_a_model_without_tool_calling() {
+    let script = Script::new(vec![text_reply("done")]);
+    let mut target = model();
+    target.config.tool_calling = Some(false);
+    let ask = smelt_kernel::Ask {
+        id: 1,
+        system: "You are a test.".into(),
+        messages: vec![protocol::Message::user(Content::text("hi"))],
+        target,
+        request_config: RequestRuntimeConfig::default(),
+        response_format: None,
+        reasoning_effort: ReasoningEffort::default(),
+        fast_mode: false,
+        tools: ReadFile::new(ToolExecutionMode::Concurrent).definitions(),
+        session_id: "session".into(),
+        stream: true,
+        visible_retries: false,
+    };
+
+    smelt_kernel::ask(
+        ask,
+        &client(&script),
+        &CancellationToken::new(),
+        &|_| {},
+        &NoHooks,
+    )
+    .await
+    .unwrap();
+
+    let requests = script.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].get("tools").is_none(), "{}", requests[0]);
 }
