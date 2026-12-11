@@ -1146,6 +1146,10 @@ async fn async_main(
     };
 
     if args.without_ui() {
+        let project = smelt_worktree::project_context(
+            &cwd,
+            Some(std::path::Path::new(&runtime.settings.worktree_root)),
+        );
         let mut core = smelt_core::Core::new(
             runtime,
             startup_overrides,
@@ -1153,14 +1157,8 @@ async fn async_main(
             lua_runtime.shared().frontend(),
             Arc::clone(&clock),
             Arc::clone(&env),
+            &project,
         );
-        core.permissions
-            .set_project(&smelt_worktree::project_context(
-                &cwd,
-                Some(std::path::Path::new(&core.config.settings.worktree_root)),
-            ));
-        core.permissions
-            .set_artifacts(core.sessions.store().artifacts_dir());
         core.skills = Some(Arc::clone(&skill_loader));
         core.mcp = Some(Arc::clone(&mcp_manager));
         if args.acp {

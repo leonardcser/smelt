@@ -80,16 +80,13 @@ pub(crate) struct ConversationRuntime {
 
 impl ConversationRuntime {
     pub(crate) fn new(
-        session: smelt_session::Session,
-        transcript: super::transcript::TranscriptDocument,
+        open: OpenSession<TranscriptDocument>,
         resume_preview_cache: ResumePreviewCache,
         shared_session: Arc<Mutex<Option<SharedSessionState>>>,
         turn: TurnLifecycle,
-        sessions: smelt_session::SessionStorage,
-        storage: smelt_session::SessionPersistence,
     ) -> Self {
         Self {
-            open: OpenSession::new(session, transcript, sessions, storage),
+            open,
             committed_transcript_view: None,
             parser: smelt_transcript::content::stream_parser::StreamParser::new(),
             reveal: StreamReveal::default(),

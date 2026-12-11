@@ -268,7 +268,7 @@ impl<C: Client> LuaSession for Runner<C> {
 
 impl<C: Client> Runner<C> {
     pub fn new(
-        core: Core,
+        mut core: Core,
         client: C,
         prompt_inputs: smelt_core::prompt_inputs::PromptInputs,
         lua: smelt_core::lua::LuaRuntime,
@@ -276,7 +276,7 @@ impl<C: Client> Runner<C> {
     ) -> Self {
         let (tx, lua_wakeup_rx) = tokio::sync::mpsc::unbounded_channel();
         lua.set_wakeup_sender(tx);
-        let session = Self::new_session(&core, persistence);
+        let session = core.open_session(NoRecords::default(), persistence);
         let mut runner = Self {
             core,
             session,
@@ -294,17 +294,6 @@ impl<C: Client> Runner<C> {
             runner.client.notice(notice.kind, &notice.body);
         }
         runner
-    }
-
-    fn new_session(core: &Core, persistence: SessionPersistence) -> OpenSession<NoRecords> {
-        let mut session = smelt_session::Session::new(core.env.pid(), core.env.cwd());
-        session.fast_mode = Some(core.config.settings.fast_mode);
-        OpenSession::new(
-            session,
-            NoRecords::default(),
-            core.sessions.clone(),
-            persistence,
-        )
     }
 
     pub fn session_id(&self) -> &str {
@@ -444,7 +433,7 @@ impl<C: Client> Runner<C> {
     /// Closes the open session and starts a new one.
     pub async fn replace_session(&mut self, persistence: SessionPersistence) -> Result<(), String> {
         let closed = self.close().await;
-        self.session = Self::new_session(&self.core, persistence);
+        self.session = self.core.open_session(NoRecords::default(), persistence);
         self.core.permissions.clear_approvals();
         closed
     }

@@ -72,6 +72,7 @@ pub struct Core {
 }
 
 impl Core {
+    /// A runtime whose workspace is `project`.
     pub fn new(
         config: RuntimeState,
         startup_overrides: StartupOverrides,
@@ -79,6 +80,7 @@ impl Core {
         frontend: FrontendKind,
         clock: Arc<dyn protocol::clock::Clock>,
         env: Arc<engine::env::RuntimeEnv>,
+        project: &smelt_worktree::ProjectContext,
     ) -> Self {
         let cwd = env.cwd().to_str().map(String::from).unwrap_or_default();
         let signals = signals::build_with_builtins(signals::SignalSeeds {
@@ -99,6 +101,9 @@ impl Core {
         // Read before the struct literal moves `config` into the field below.
         let clipboard =
             crate::Clipboard::new(clipboard_sink(frontend, config.settings.system_clipboard));
+        let mut permissions =
+            crate::permissions::Permissions::with_credentials(smelt_paths::auth_dir());
+        permissions.set_project(project);
         Self {
             native_session: None,
             native_processes: Vec::new(),
@@ -118,7 +123,7 @@ impl Core {
             workspace_files,
             jobs: JobSupervisor::new(),
             session_control: crate::session_control::SessionControl::default(),
-            permissions: crate::permissions::Permissions::with_credentials(smelt_paths::auth_dir()),
+            permissions,
             mcp: None,
             started_at: clock.instant_now(),
             started_at_ms: protocol::clock::unix_time_ms(clock.as_ref()),
@@ -127,6 +132,20 @@ impl Core {
             sessions,
             env,
         }
+    }
+
+    /// Opens a new session in the working directory that saves through
+    /// `persistence`, and lets tools write its artifacts.
+    pub fn open_session<R: smelt_session::RecordLog>(
+        &mut self,
+        records: R,
+        persistence: smelt_session::SessionPersistence,
+    ) -> smelt_session::OpenSession<R> {
+        self.permissions
+            .set_artifacts(persistence.artifacts_root(&self.sessions));
+        let mut session = smelt_session::Session::new(self.env.pid(), self.env.cwd());
+        session.fast_mode = Some(self.config.settings.fast_mode);
+        smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence)
     }
 
     /// Whether something that started at `at_ms`, in Unix milliseconds, started

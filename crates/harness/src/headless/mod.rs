@@ -383,7 +383,8 @@ mod tests {
             engine,
             FrontendKind::Headless,
             clock,
-            env,
+            Arc::clone(&env),
+            &smelt_worktree::project_context(&env.cwd(), None),
         );
         let lua = if tool_calling {
             lua_with_probe_tools()
@@ -403,6 +404,17 @@ mod tests {
             ),
             cmd_rx,
         )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ephemeral_session_artifacts_are_writable_at_read_access() {
+        let app = headless_app(false);
+        let plan = app.session.artifact_dir().join("plan.md");
+        let rules = app.core.permissions.rules(Vec::new());
+        assert_eq!(
+            rules.need(&plan, smelt_core::permissions::Intent::Write),
+            Some(protocol::Access::Read)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -551,7 +563,8 @@ mod tests {
             engine,
             FrontendKind::Headless,
             Arc::clone(&clock),
-            env,
+            Arc::clone(&env),
+            &smelt_worktree::project_context(&env.cwd(), None),
         );
         let mut app = HeadlessApp::new(
             core,
@@ -696,7 +709,8 @@ mod tests {
             engine,
             FrontendKind::Headless,
             Arc::new(protocol::clock::RealClock),
-            env,
+            Arc::clone(&env),
+            &smelt_worktree::project_context(&env.cwd(), None),
         );
         core.sessions = smelt_session::SessionStorage::new(root.to_path_buf());
         let app = HeadlessApp::new(

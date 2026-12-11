@@ -1704,7 +1704,8 @@ mod tests {
             engine,
             smelt_core::FrontendKind::Headless,
             clock,
-            env,
+            Arc::clone(&env),
+            &smelt_worktree::project_context(&env.cwd(), None),
         );
 
         core.permissions

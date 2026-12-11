@@ -2133,8 +2133,6 @@ impl TuiApp {
         let initial_agent_mode = runtime_state.mode.clone();
         let initial_reasoning_effort = runtime_state.reasoning_effort.clone();
         let auto_reload_enabled = runtime_state.settings.auto_reload;
-        let mut session = smelt_session::Session::new(env.pid(), env.cwd());
-        session.fast_mode = Some(runtime_state.settings.fast_mode);
         let prompt_history = History::load(smelt_store::Store::new(env.state_dir()));
         let prompt_inputs = prompt_inputs
             .unwrap_or_else(|| smelt_core::prompt_inputs::PromptInputs::for_runtime(&env));
@@ -2151,19 +2149,17 @@ impl TuiApp {
             frontend,
             clock,
             env,
+            &workspace.project_context(),
         );
-        core.permissions.set_project(&workspace.project_context());
-        core.permissions
-            .set_artifacts(session_persistence.artifacts_root(&core.sessions));
+        let open_session = core.open_session(transcript, session_persistence);
         core.skills = skills;
         core.mcp = mcp;
-        let sessions = core.sessions.clone();
         let (job_completion_tx, job_completion_rx) = tokio::sync::mpsc::unbounded_channel();
         core.jobs.set_completion_sender(job_completion_tx);
         let platform = crate::app::platform_runtime::PlatformRuntime::new(
             &core.env,
             agent_session,
-            sessions.clone(),
+            core.sessions.clone(),
             job_completion_rx,
             app_events,
         );
@@ -2178,13 +2174,10 @@ impl TuiApp {
         Self {
             core,
             conversation: crate::app::conversation::ConversationRuntime::new(
-                session,
-                transcript,
+                open_session,
                 resume_preview_cache,
                 shared_session,
                 crate::app::agent::TurnLifecycle::new(initial_agent_mode, initial_reasoning_effort),
-                sessions,
-                session_persistence,
             ),
             lua,
             loading_lua: None,
