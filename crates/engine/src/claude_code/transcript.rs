@@ -1,5 +1,6 @@
 use super::catalog::ResultShape;
 use crate::EngineEventSender;
+use protocol::TurnEvent;
 use protocol::{
     displayed_tool_name, AssistantStep, Content, EngineEvent, HistoryItem, InvocationId,
     ReasoningKind, SteerId, ToolInvocation, ToolOutcome,
@@ -131,11 +132,11 @@ impl Transcript {
             return;
         }
         for line in lines {
-            self.emit(EngineEvent::ToolOutput {
+            self.emit(EngineEvent::Turn(TurnEvent::ToolOutput {
                 invocation_id,
                 call_id: id.into(),
                 line,
-            });
+            }));
         }
     }
 
@@ -189,10 +190,10 @@ impl Transcript {
     }
 
     pub(super) fn append(&mut self, item: HistoryItem) {
-        self.emit(EngineEvent::HistoryAppended {
+        self.emit(EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: self.turn_id,
             delta: protocol::CanonicalHistoryDelta::new(self.next_index, vec![item.clone()]),
-        });
+        }));
         self.next_index += 1;
         self.committed.push(item);
     }
@@ -290,21 +291,21 @@ impl Transcript {
                         let id = block["id"].as_str().unwrap_or("").to_owned();
                         let call = presented(block["name"].as_str().unwrap_or(""), HashMap::new());
                         let name = displayed_tool_name(self.namespace(&call), &call.name);
-                        self.emit(EngineEvent::ToolCallDraftStarted {
+                        self.emit(EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
                             stream_id: id.clone(),
                             call_id: Some(id.clone()),
                             tool_name: Some(name.clone()),
                             native: call.native,
-                        });
+                        }));
                         self.drafts.insert(index, (id, name, String::new()));
                     }
                     Some("thinking") => {
                         let id = format!("{}:{index}", self.reasoning_id);
                         self.thinking.insert(index, (id.clone(), String::new()));
-                        self.emit(EngineEvent::ReasoningPartStarted {
+                        self.emit(EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
                             id,
                             kind: ReasoningKind::Raw,
-                        });
+                        }));
                     }
                     _ => {}
                 }
@@ -315,9 +316,9 @@ impl Transcript {
                     Some("text_delta") => {
                         let text = delta["text"].as_str().unwrap_or("");
                         self.partial_text.push_str(text);
-                        self.emit(EngineEvent::TextDelta {
+                        self.emit(EngineEvent::Turn(TurnEvent::TextDelta {
                             delta: text.to_owned(),
-                        });
+                        }));
                     }
                     Some("thinking_delta") => {
                         let text = delta["thinking"].as_str().unwrap_or("");
@@ -325,24 +326,24 @@ impl Transcript {
                         if let Some((id, content)) = self.thinking.get_mut(&index) {
                             content.push_str(text);
                             let id = id.clone();
-                            self.emit(EngineEvent::ReasoningPartDelta {
+                            self.emit(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                                 id,
                                 kind: ReasoningKind::Raw,
                                 delta: text.to_owned(),
                                 title: None,
-                            });
+                            }));
                         }
                     }
                     Some("input_json_delta") => {
                         if let Some((id, name, args)) = self.drafts.get_mut(&index) {
                             let delta = delta["partial_json"].as_str().unwrap_or("");
                             args.push_str(delta);
-                            let event = EngineEvent::ToolCallDraftDelta {
+                            let event = EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
                                 stream_id: id.clone(),
                                 call_id: Some(id.clone()),
                                 tool_name: Some(name.clone()),
                                 delta: delta.to_owned(),
-                            };
+                            });
                             self.emit(event);
                         }
                     }
@@ -351,20 +352,20 @@ impl Transcript {
             }
             Some("content_block_stop") => {
                 if let Some((id, content)) = self.thinking.remove(&index) {
-                    self.emit(EngineEvent::ReasoningPartFinished {
+                    self.emit(EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                         id,
                         kind: ReasoningKind::Raw,
                         title: None,
                         content,
-                    });
+                    }));
                 }
                 if let Some((id, name, args)) = self.drafts.remove(&index) {
-                    self.emit(EngineEvent::ToolCallDraftFinished {
+                    self.emit(EngineEvent::Turn(TurnEvent::ToolCallDraftFinished {
                         stream_id: id.clone(),
                         call_id: id,
                         tool_name: name,
                         arguments: if args.is_empty() { "{}".into() } else { args },
-                    });
+                    }));
                 }
             }
             Some("message_stop") => {
@@ -429,13 +430,13 @@ impl Transcript {
                     let call = presented(raw_name, input);
                     let provider = self.namespace(&call).map(str::to_owned);
                     let arguments = serde_json::to_string(&call.args).unwrap_or_default();
-                    self.emit(EngineEvent::ToolStarted {
+                    self.emit(EngineEvent::Turn(TurnEvent::ToolStarted {
                         invocation_id,
                         call_id: id.into(),
                         tool_name: displayed_tool_name(provider.as_deref(), &call.name),
                         args: call.args,
                         called_at_ms: now_ms,
-                    });
+                    }));
                     remaining.insert(id.to_owned());
                     tools.push(ToolInvocation {
                         call_id: id.into(),
@@ -458,23 +459,23 @@ impl Transcript {
             if let Some(rest) = self.partial_text.strip_prefix(&text) {
                 self.partial_text = rest.to_owned();
             } else {
-                self.emit(EngineEvent::TextDelta {
+                self.emit(EngineEvent::Turn(TurnEvent::TextDelta {
                     delta: text.clone(),
-                });
+                }));
             }
         }
         if !reasoning.is_empty() {
             if let Some(rest) = self.partial_reasoning.strip_prefix(&reasoning) {
                 self.partial_reasoning = rest.to_owned();
             } else {
-                self.emit(EngineEvent::Reasoning {
+                self.emit(EngineEvent::Turn(TurnEvent::Reasoning {
                     kind: ReasoningKind::Raw,
                     title: None,
                     content: reasoning.clone(),
-                });
+                }));
             }
         }
-        self.emit(EngineEvent::ResponseDraftAccepted);
+        self.emit(EngineEvent::Turn(TurnEvent::ResponseDraftAccepted));
         if text.is_empty() && reasoning.is_empty() && tools.is_empty() {
             return;
         }
@@ -544,12 +545,12 @@ impl Transcript {
                         tool.result = result.clone();
                         tool.elapsed_ms = elapsed_ms;
                     }
-                    let _ = self.tx.send(EngineEvent::ToolFinished {
+                    let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
                         invocation_id,
                         call_id: id.into(),
                         result,
                         elapsed_ms,
-                    });
+                    }));
                     break;
                 }
             }
@@ -580,11 +581,11 @@ impl Transcript {
         if !self.steers.is_empty() {
             let (ids, items): (Vec<_>, Vec<_>) =
                 std::mem::take(&mut self.steers).into_iter().unzip();
-            self.emit(EngineEvent::Steered {
+            self.emit(EngineEvent::Turn(TurnEvent::Steered {
                 turn_id: self.turn_id,
                 ids,
                 delta: protocol::CanonicalHistoryDelta::new(self.next_index, items.clone()),
-            });
+            }));
             self.next_index += items.len();
             self.committed.extend(items);
         }
@@ -608,12 +609,12 @@ impl Transcript {
     pub(super) fn finish(&mut self) {
         self.streaming = false;
         for (_, (id, content)) in std::mem::take(&mut self.thinking) {
-            self.emit(EngineEvent::ReasoningPartFinished {
+            self.emit(EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                 id,
                 kind: ReasoningKind::Raw,
                 title: None,
                 content,
-            });
+            }));
         }
         self.edits.clear();
         for step in &mut self.pending {
@@ -629,19 +630,19 @@ impl Transcript {
                     if let Some(tool) = step.tools.iter_mut().find(|tool| tool.call_id == id) {
                         tool.result = result.clone();
                     }
-                    let _ = self.tx.send(EngineEvent::ToolFinished {
+                    let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
                         invocation_id,
                         call_id: id,
                         result,
                         elapsed_ms: None,
-                    });
+                    }));
                 }
             }
         }
         if !self.partial_text.is_empty() || !self.partial_reasoning.is_empty() {
             let text = std::mem::take(&mut self.partial_text);
             let reasoning = std::mem::take(&mut self.partial_reasoning);
-            self.emit(EngineEvent::ResponseDraftAccepted);
+            self.emit(EngineEvent::Turn(TurnEvent::ResponseDraftAccepted));
             self.pending.push_back(Step {
                 content: (!text.is_empty()).then(|| Content::text(text)),
                 reasoning: (!reasoning.is_empty()).then_some(reasoning),

@@ -44,8 +44,8 @@ use crate::{agent, EngineConfig, EngineEventSender};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use protocol::log;
 use protocol::{
-    Content, Decision, EngineAskError, EngineAskErrorKind, EngineEvent, HistoryItem,
-    ReasoningEffort, StartTurnInput, StartTurnPayload, SteerId, ToolEvaluation, UiCommand,
+    Content, Decision, EngineEvent, HistoryItem, ModelError, ModelErrorKind, ReasoningEffort,
+    StartTurnInput, StartTurnPayload, SteerId, ToolEvaluation, UiCommand,
 };
 use serde_json::{json, Value};
 use smelt_llm::CancellationToken;
@@ -678,10 +678,13 @@ impl Runtime<'_> {
     /// Tells the host the steers of `ids` never join the conversation.
     fn withdrawn(&self, ids: Vec<SteerId>) {
         if let Some(turn) = self.turn.as_ref().filter(|_| !ids.is_empty()) {
-            let _ = self.session.tx.send(EngineEvent::Withdrawn {
-                turn_id: turn.id,
-                ids,
-            });
+            let _ = self
+                .session
+                .tx
+                .send(EngineEvent::Turn(protocol::TurnEvent::Withdrawn {
+                    turn_id: turn.id,
+                    ids,
+                }));
         }
     }
 
@@ -2277,13 +2280,13 @@ impl UsageTracker {
         if let Some(ms) = api_ms {
             self.api_ms = ms;
         }
-        let _ = tx.send(EngineEvent::TokenUsage {
+        let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TokenUsage {
             usage,
             model: model.to_owned(),
             tokens_per_sec,
             cost_usd: delta,
             background,
-        });
+        }));
     }
 }
 
@@ -2319,8 +2322,7 @@ fn spawn_auxiliary(
                 let message =
                     protocol::Message::assistant(Some(Content::text(answer.text)), None, None);
                 if message.is_empty_answer() {
-                    let error =
-                        protocol::EngineAskError::empty_answer(answer.stop_reason.as_deref());
+                    let error = protocol::ModelError::empty_answer(answer.stop_reason.as_deref());
                     (None, Some(error))
                 } else {
                     (Some(message), None)
@@ -2328,9 +2330,9 @@ fn spawn_auxiliary(
             }
             Err(failure) => (
                 None,
-                Some(EngineAskError {
+                Some(ModelError {
                     kind: if cancel.is_cancelled() {
-                        EngineAskErrorKind::Cancelled
+                        ModelErrorKind::Cancelled
                     } else {
                         failure.kind
                     },

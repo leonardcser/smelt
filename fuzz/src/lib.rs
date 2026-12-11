@@ -28,8 +28,8 @@ use crossterm::event::{
 };
 use protocol::UiCommand;
 use protocol::{
-    AgentMode, CanonicalHistoryDelta, Content, EngineAskError, EngineAskErrorKind, EngineEvent,
-    Message, ReasoningBlock, ReasoningKind, TokenUsage, ToolOutcome,
+    AgentMode, CanonicalHistoryDelta, Content, EngineEvent, Message, ModelError, ModelErrorKind,
+    ReasoningBlock, ReasoningKind, TokenUsage, ToolOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

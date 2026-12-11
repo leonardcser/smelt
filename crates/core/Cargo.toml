@@ -21,7 +21,6 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util
 tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
-rmcp = { version = "3.8.0", default-features = false, features = ["client", "transport-child-process"] }
 sha2 = { workspace = true }
 libc = { workspace = true }
 url = { workspace = true }
@@ -36,7 +35,6 @@ notify = { workspace = true }
 smelt-store = { workspace = true }
 chrono = "0.4.45"
 scoped-tls-hkt = "0.1.5"
-process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 tempfile.workspace = true
 mimalloc = "0.1.52"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
@@ -45,6 +43,7 @@ smelt-kernel.workspace = true
 futures-util.workspace = true
 smelt-tools.workspace = true
 smelt-session.workspace = true
+smelt-mcp.workspace = true
 
 # musl's malloc maps and unmaps large blocks on every call. Overriding the C
 # allocator routes bundled C libraries such as SQLite through mimalloc too.

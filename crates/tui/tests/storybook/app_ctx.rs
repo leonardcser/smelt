@@ -21,6 +21,7 @@
 #![allow(dead_code)]
 
 use insta::{assert_snapshot, with_settings};
+use protocol::TurnEvent;
 use protocol::{EngineEvent, TokenUsage, ToolOutcome};
 use tui::app::test_harness::{SourceEvent, TestApp};
 use tui::smelt_edit::SnapshotFrame;
@@ -370,24 +371,24 @@ impl AppStoryCtx {
         self.call_counter += 1;
         let stream_id = format!("draft-{}", self.call_counter);
         let call_id = format!("{tool_name}-draft-{}", self.call_counter);
-        self.engine(EngineEvent::ToolCallDraftStarted {
+        self.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
             stream_id: stream_id.clone(),
             call_id: Some(call_id.clone()),
             tool_name: Some(tool_name.into()),
             native: false,
-        });
-        self.engine(EngineEvent::ToolCallDraftDelta {
+        }));
+        self.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
             stream_id: stream_id.clone(),
             call_id: Some(call_id.clone()),
             tool_name: Some(tool_name.into()),
             delta: args_json.into(),
-        });
-        self.engine(EngineEvent::ToolCallDraftFinished {
+        }));
+        self.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftFinished {
             stream_id,
             call_id,
             tool_name: tool_name.into(),
             arguments: args_json.into(),
-        });
+        }));
     }
 
     /// Emit one in-flight streaming tool-call draft delta without the finished
@@ -397,18 +398,18 @@ impl AppStoryCtx {
         self.call_counter += 1;
         let stream_id = format!("draft-{}", self.call_counter);
         let call_id = format!("{tool_name}-draft-{}", self.call_counter);
-        self.engine(EngineEvent::ToolCallDraftStarted {
+        self.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
             stream_id: stream_id.clone(),
             call_id: Some(call_id.clone()),
             tool_name: Some(tool_name.into()),
             native: false,
-        });
-        self.engine(EngineEvent::ToolCallDraftDelta {
+        }));
+        self.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
             stream_id,
             call_id: Some(call_id),
             tool_name: Some(tool_name.into()),
             delta: args_json_delta.into(),
-        });
+        }));
     }
 
     fn tool_call_full(
@@ -653,7 +654,7 @@ impl AppStoryCtx {
     /// normal engine event path so prompt-bar stories exercise the live
     /// bookkeeping.
     pub fn set_context_tokens(&mut self, context_tokens: u32) {
-        self.engine(EngineEvent::TokenUsage {
+        self.engine(EngineEvent::Turn(TurnEvent::TokenUsage {
             model: "test-model".into(),
             usage: TokenUsage {
                 context_tokens: Some(context_tokens),
@@ -662,7 +663,7 @@ impl AppStoryCtx {
             tokens_per_sec: None,
             cost_usd: None,
             background: false,
-        });
+        }));
     }
 
     /// Seed a user turn on the transcript. Required by `/rewind` (and
@@ -690,7 +691,7 @@ impl AppStoryCtx {
         self.app.pending_ask_id()
     }
 
-    pub fn reject_pending_ask(&mut self, error: protocol::EngineAskError) {
+    pub fn reject_pending_ask(&mut self, error: protocol::ModelError) {
         let id = self.pending_ask_id().expect("pending auxiliary request");
         self.app.engine_event(EngineEvent::EngineAskResponse {
             id,

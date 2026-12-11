@@ -607,11 +607,11 @@ mod tests {
                 app.press(KeyCode::Enter);
                 assert_eq!(app.current_turn_id(), Some(42));
             }
-            app.dispatch_engine_event(EngineEvent::TurnComplete {
+            app.dispatch_engine_event(EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
                 turn_id: 42,
                 history: None,
                 meta: None,
-            });
+            }));
             app.wait_for_turn_dispatch();
             let commands = app.drain_engine_sends();
             if cancel {
@@ -717,11 +717,13 @@ mod tests {
                 if matches!(finish, "abort" | "cancel") {
                     assert!(app.tui.host_work.handoff_turn.is_none());
                     if finish == "abort" {
-                        app.dispatch_engine_event(EngineEvent::TurnError {
-                            message: "terminal failure".into(),
-                            kind: None,
-                            retry_at_ms: None,
-                        });
+                        app.dispatch_engine_event(EngineEvent::Turn(
+                            protocol::TurnEvent::TurnError {
+                                message: "terminal failure".into(),
+                                kind: None,
+                                retry_at_ms: None,
+                            },
+                        ));
                         assert_eq!(app.queued_request_count(), usize::from(handoff));
                         assert!(!app
                             .drain_engine_sends()
@@ -731,11 +733,13 @@ mod tests {
                 } else if handoff {
                     app.press(KeyCode::Enter);
                     assert_eq!(app.current_turn_id(), Some(42));
-                    app.dispatch_engine_event(EngineEvent::TurnComplete {
-                        turn_id: 42,
-                        history: None,
-                        meta: None,
-                    });
+                    app.dispatch_engine_event(EngineEvent::Turn(
+                        protocol::TurnEvent::TurnComplete {
+                            turn_id: 42,
+                            history: None,
+                            meta: None,
+                        },
+                    ));
                     app.wait_for_turn_dispatch();
                     assert!(app
                         .drain_engine_sends()

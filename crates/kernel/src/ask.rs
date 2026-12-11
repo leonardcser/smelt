@@ -5,8 +5,8 @@ use crate::request_log::RequestContext;
 use crate::services::{Events, Hooks};
 use crate::usage::usage_event;
 use protocol::{
-    AskResponseFormat, EngineAskError, EngineEvent, Message, ModelTarget, ReasoningEffort,
-    RequestRuntimeConfig,
+    AskResponseFormat, Message, ModelError, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
+    TurnEvent,
 };
 use smelt_llm::{
     CancellationToken, ChatOptions, ChatRequestOptions, Provider, ProviderClient, ProviderError,
@@ -43,7 +43,7 @@ pub async fn ask(
     cancel: &CancellationToken,
     events: Events<'_>,
     hooks: &dyn Hooks,
-) -> Result<Message, EngineAskError> {
+) -> Result<Message, ModelError> {
     let Ask {
         id,
         system,
@@ -83,17 +83,16 @@ pub async fn ask(
     let target = &target;
     let session_id = session_id.as_str();
     let on_retry = |delay: std::time::Duration, attempt: u32| {
-        events(EngineEvent::Retrying {
+        events(TurnEvent::Retrying {
             delay_ms: delay.as_millis() as u64,
             attempt,
         });
     };
     let on_delta = |delta: ProviderStreamEvent| match delta {
-        ProviderStreamEvent::TextDelta(text) => events(EngineEvent::EngineAskDelta {
-            id,
+        ProviderStreamEvent::TextDelta(text) => events(TurnEvent::TextDelta {
             delta: text.to_string(),
         }),
-        ProviderStreamEvent::DraftRejected => events(EngineEvent::EngineAskDraftRejected { id }),
+        ProviderStreamEvent::DraftRejected => events(TurnEvent::ResponseDraftRejected),
         _ => {}
     };
     let on_attempt = |info: RequestAttemptInfo<'_>| {
@@ -153,14 +152,14 @@ pub async fn ask(
                 (!response.tool_calls.is_empty()).then_some(response.tool_calls),
             );
             if message.is_empty_answer() {
-                Err(EngineAskError::empty_answer(
+                Err(ModelError::empty_answer(
                     response.metadata.finish_reason.as_deref(),
                 ))
             } else {
                 Ok(message)
             }
         }
-        Err(error) => Err(EngineAskError {
+        Err(error) => Err(ModelError {
             kind: classify_provider_error(&error),
             message: error.to_string().replace('\n', " "),
         }),

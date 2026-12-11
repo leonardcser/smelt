@@ -201,12 +201,12 @@ impl TestApp {
         self.drive_lua_tasks();
     }
 
-    pub(crate) fn respond_ask_with_error(&mut self, id: u64, kind: protocol::EngineAskErrorKind) {
+    pub(crate) fn respond_ask_with_error(&mut self, id: u64, kind: protocol::ModelErrorKind) {
         self.tui
             .dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
                 id,
                 message: None,
-                error: Some(protocol::EngineAskError {
+                error: Some(protocol::ModelError {
                     kind,
                     message: kind.as_str().to_string(),
                 }),
@@ -382,11 +382,13 @@ impl TestApp {
         }
         let mut prediction_ids = Vec::new();
         match variant % 4 {
-            2 => self.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                message: "fuzz turn error".into(),
-                kind: None,
-                retry_at_ms: None,
-            })),
+            2 => self.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::TurnError {
+                    message: "fuzz turn error".into(),
+                    kind: None,
+                    retry_at_ms: None,
+                },
+            ))),
             3 => self.cancel(),
             _ => {
                 let history = if prediction_probe {
@@ -394,12 +396,14 @@ impl TestApp {
                 } else {
                     vec![]
                 };
-                self.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                    turn_id,
-                    history: (!history.is_empty())
-                        .then(|| protocol::CanonicalHistoryDelta::new(0, history)),
-                    meta: None,
-                }));
+                self.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                    protocol::TurnEvent::TurnComplete {
+                        turn_id,
+                        history: (!history.is_empty())
+                            .then(|| protocol::CanonicalHistoryDelta::new(0, history)),
+                        meta: None,
+                    },
+                )));
                 if prediction_probe {
                     prediction_ids = self.drain_engine_ask_ids();
                 }

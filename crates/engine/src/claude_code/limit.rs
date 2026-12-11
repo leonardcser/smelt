@@ -1,7 +1,7 @@
 //! The rate limits Claude Code hits, so a turn they stop pauses until the
 //! limit resets instead of failing outright.
 
-use protocol::EngineAskErrorKind;
+use protocol::ModelErrorKind;
 use serde_json::Value;
 
 /// What Claude Code has reported about its rate limits in this process.
@@ -15,7 +15,7 @@ pub(super) struct Limits {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Hit {
-    pub kind: EngineAskErrorKind,
+    pub kind: ModelErrorKind,
     pub retry_at_ms: Option<u64>,
 }
 
@@ -37,9 +37,9 @@ impl Limits {
                 let resets_at = info["resetsAt"].as_u64().or(self.resets_at);
                 self.hit = Some(Hit {
                     kind: if quota {
-                        EngineAskErrorKind::Quota
+                        ModelErrorKind::Quota
                     } else {
-                        EngineAskErrorKind::RateLimited
+                        ModelErrorKind::RateLimited
                     },
                     retry_at_ms: resets_at.map(|at| at.saturating_mul(1000)),
                 });
@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(
             limits.take_hit(),
             Some(Hit {
-                kind: EngineAskErrorKind::Quota,
+                kind: ModelErrorKind::Quota,
                 retry_at_ms: Some(1_793_447_400_000),
             })
         );
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(
             limits.take_hit(),
             Some(Hit {
-                kind: EngineAskErrorKind::RateLimited,
+                kind: ModelErrorKind::RateLimited,
                 retry_at_ms: None,
             })
         );

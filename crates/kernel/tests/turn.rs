@@ -4,8 +4,8 @@ use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 use protocol::clock::RealClock;
 use protocol::{
-    Content, EngineEvent, HistoryItem, ModelConfig, ModelHistoryCoordinates, ModelTarget,
-    ReasoningEffort, RequestRuntimeConfig, StartTurnInput, SteerId, ToolExecutionMode, ToolOutcome,
+    Content, HistoryItem, ModelConfig, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
+    StartTurnInput, SteerId, ToolExecutionMode, ToolOutcome, TurnEvent,
 };
 use serde_json::{json, Value};
 use smelt_kernel::{AllowAll, Control, NoHooks, Services, ToolCall, Tools, Turn};
@@ -119,16 +119,8 @@ fn client(script: &Arc<Script>) -> ProviderClient {
 
 fn turn(prompt: &str) -> Turn {
     Turn {
-        turn_id: 1,
-        session_id: "session".into(),
-        history: Vec::new(),
-        coordinates: ModelHistoryCoordinates::canonical(),
-        input: StartTurnInput::user(Content::text(prompt)),
         system_prompt: "You are a test.".into(),
-        reasoning_effort: ReasoningEffort::default(),
-        fast_mode: false,
-        request_config: RequestRuntimeConfig::default(),
-        model: model(),
+        ..Turn::new(model(), prompt)
     }
 }
 
@@ -174,6 +166,7 @@ impl Tools for ReadFile {
                 self.release.notified().await;
             }
             let path = call.args["path"].as_str().unwrap_or_default();
+            call.output.line(format!("reading {path}"));
             ToolOutcome::new(format!("contents of {path}"), false, None)
         }
         .boxed()
@@ -181,10 +174,10 @@ impl Tools for ReadFile {
 }
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<EngineEvent>>);
+struct Recorder(Mutex<Vec<TurnEvent>>);
 
 impl Recorder {
-    fn record(&self, event: EngineEvent) {
+    fn record(&self, event: TurnEvent) {
         self.0.lock().unwrap().push(event);
     }
 
@@ -195,14 +188,15 @@ impl Recorder {
             .unwrap()
             .iter()
             .filter_map(|event| match event {
-                EngineEvent::ToolStarted { tool_name, .. } => Some(format!("started {tool_name}")),
-                EngineEvent::ToolFinished { result, .. } => {
+                TurnEvent::ToolStarted { tool_name, .. } => Some(format!("started {tool_name}")),
+                TurnEvent::ToolOutput { line, .. } => Some(format!("output {line}")),
+                TurnEvent::ToolFinished { result, .. } => {
                     Some(format!("finished {}", result.content))
                 }
-                EngineEvent::Steered { ids, .. } => Some(format!("steered {ids:?}")),
-                EngineEvent::TextDelta { delta } => Some(format!("text {delta}")),
-                EngineEvent::TurnComplete { .. } => Some("complete".into()),
-                EngineEvent::TurnError { message, .. } => Some(format!("error {message}")),
+                TurnEvent::Steered { ids, .. } => Some(format!("steered {ids:?}")),
+                TurnEvent::TextDelta { delta } => Some(format!("text {delta}")),
+                TurnEvent::TurnComplete { .. } => Some("complete".into()),
+                TurnEvent::TurnError { message, .. } => Some(format!("error {message}")),
                 _ => None,
             })
             .collect()
@@ -235,6 +229,7 @@ async fn tool_call_result_reaches_the_model_and_the_history() {
         recorder.milestones(),
         [
             "started read_file",
+            "output reading a.txt",
             "finished contents of a.txt",
             "text done",
             "complete"
@@ -297,6 +292,7 @@ async fn steer_during_a_sequential_tool_follows_its_result() {
         recorder.milestones(),
         [
             "started read_file",
+            "output reading a.txt",
             "finished contents of a.txt",
             "steered [SteerId(7)]",
             "text done",

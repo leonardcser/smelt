@@ -1,5 +1,6 @@
 use super::*;
 use crate::{EngineConfig, EngineOutput, HostCall, HostCallbacks};
+use protocol::TurnEvent;
 use protocol::{ModelTarget, ReasoningEffort};
 use serial_test::serial;
 use std::path::Path;
@@ -161,20 +162,35 @@ async fn finish_steering(
 ) -> protocol::TurnMeta {
     loop {
         match output(handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 assert_eq!(delta.first_index.get(), history.len());
                 history.extend(delta.items);
             }
-            EngineOutput::Event(EngineEvent::Steered { ids, delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::Steered {
+                ids,
+                delta,
+                ..
+            })) => {
                 assert_eq!(delta.first_index.get(), history.len());
                 history.extend(delta.items);
                 answers.steered.extend(ids);
             }
-            EngineOutput::Event(EngineEvent::Withdrawn { ids, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::Withdrawn {
+                ids, ..
+            })) => {
                 answers.withdrawn.extend(ids);
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { meta, .. }) => return meta.unwrap(),
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                meta,
+                ..
+            })) => return meta.unwrap(),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             EngineOutput::HostCall(crate::HostCall::NativeToolEvaluation { reply, .. }) => {
                 let _ = reply.send(ToolEvaluation {
                     decision: Decision::Allow,
@@ -233,9 +249,12 @@ async fn stopping_one_native_child_preserves_sibling_and_parent() {
             EngineOutput::Event(EngineEvent::AgentOutput {
                 event, agent_id, ..
             }) if agent_id == "claude-code:two" => {
-                sibling_output |= matches!(event.as_ref(), EngineEvent::TextDelta { delta } if delta == "CHILD_SIBLING_REPORT");
+                sibling_output |= matches!(event.as_ref(), protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta }) if delta == "CHILD_SIBLING_REPORT");
             }
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 assert!(!serde_json::to_string(&delta.items)
                     .unwrap()
                     .contains("CHILD_SIBLING_REPORT"));
@@ -246,11 +265,17 @@ async fn stopping_one_native_child_preserves_sibling_and_parent() {
                     metadata: Default::default(),
                 });
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { meta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                meta,
+                ..
+            })) => {
                 assert!(!meta.unwrap().interrupted);
                 break;
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -280,7 +305,10 @@ async fn foreground_child_isolated_transcript_and_policy_callbacks() {
     let mut completed = false;
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 let text = serde_json::to_string(&delta.items).unwrap();
                 assert!(!text.contains("CHILD_"));
                 assert!(!text.contains("child-read"));
@@ -290,13 +318,15 @@ async fn foreground_child_isolated_transcript_and_policy_callbacks() {
             }) => {
                 assert_eq!(agent_id, "claude-code:child-task");
                 match *event {
-                    EngineEvent::HistoryAppended { delta, .. } => {
+                    protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. }) => {
                         assert_eq!(delta.first_index.get(), child_history.len());
                         child_history.extend(delta.items);
                     }
-                    EngineEvent::ToolFinished {
-                        result, call_id, ..
-                    } => {
+                    protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
+                        result,
+                        call_id,
+                        ..
+                    }) => {
                         assert_eq!(call_id, "child-read");
                         assert!(result.is_error);
                         assert_eq!(result.content, "CHILD_READ_DENIED");
@@ -320,8 +350,13 @@ async fn foreground_child_isolated_transcript_and_policy_callbacks() {
                     metadata: Default::default(),
                 });
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => break,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -341,7 +376,9 @@ async fn a_background_child_waiting_on_smelt_leaves_the_main_agent_idle() {
     let mut working = None;
     let held = loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => completions += 1,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => completions += 1,
             EngineOutput::Event(EngineEvent::NativeSessionState { working: state, .. }) => {
                 working = Some(state);
             }
@@ -356,7 +393,10 @@ async fn a_background_child_waiting_on_smelt_leaves_the_main_agent_idle() {
                     metadata: Default::default(),
                 });
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     };
@@ -372,7 +412,10 @@ async fn a_background_child_waiting_on_smelt_leaves_the_main_agent_idle() {
             EngineOutput::Event(EngineEvent::NativeSessionState { working: state, .. }) => {
                 working = Some(state);
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -386,7 +429,10 @@ async fn a_background_child_waiting_on_smelt_leaves_the_main_agent_idle() {
     let mut woke = false;
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 history.extend(delta.items);
             }
             EngineOutput::Event(EngineEvent::NativeSessionState { working: true, .. }) => {
@@ -395,7 +441,10 @@ async fn a_background_child_waiting_on_smelt_leaves_the_main_agent_idle() {
             EngineOutput::Event(EngineEvent::NativeSessionState { working: false, .. }) if woke => {
                 break;
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -418,17 +467,27 @@ async fn background_child_outlives_parent_result_and_reports_only_its_summary_to
     let (mut prompt_tokens, mut completion_tokens) = (0, 0);
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 assert_eq!(delta.first_index.get(), history.len());
                 history.extend(delta.items);
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => completions += 1,
-            EngineOutput::Event(EngineEvent::TokenUsage { usage, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => completions += 1,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage {
+                usage,
+                ..
+            })) => {
                 prompt_tokens += usage.prompt_tokens.unwrap_or(0);
                 completion_tokens += usage.completion_tokens.unwrap_or(0);
             }
             EngineOutput::Event(EngineEvent::AgentOutput { event, .. }) => {
-                if let EngineEvent::HistoryAppended { delta, .. } = *event {
+                if let protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. }) =
+                    *event
+                {
                     child_history.push_str(&serde_json::to_string(&delta.items).unwrap());
                 }
             }
@@ -460,7 +519,10 @@ async fn background_child_outlives_parent_result_and_reports_only_its_summary_to
                 }
                 idle_beside_child = true;
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -562,8 +624,13 @@ async fn an_interactive_turn_completes_once_claude_code_is_idle() {
             EngineOutput::Event(EngineEvent::NativeSessionState { working: now, .. }) => {
                 working = Some(now);
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => break,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -708,8 +775,13 @@ async fn resumed_native_plan_uses_the_saved_acknowledged_write() {
                     attachments: Vec::new(),
                 });
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => break,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -942,11 +1014,19 @@ async fn wait_for_tool(
     handle.send(payload(fixture.root.path(), 1, history.clone()));
     loop {
         match output(handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 history.extend(delta.items);
             }
-            EngineOutput::Event(EngineEvent::ToolStarted { .. }) => return,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::ToolStarted { .. })) => {
+                return
+            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -999,8 +1079,10 @@ async fn cancellation_ends_the_turn_and_the_session_end_reaps_claude_code() {
     handle.send(payload(fixture.root.path(), 1, Vec::new()));
     let mut history = Vec::new();
     loop {
-        if let EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) =
-            output(&mut handle).await
+        if let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+            delta,
+            ..
+        })) = output(&mut handle).await
         {
             history.extend(delta.items);
             break;
@@ -1053,9 +1135,10 @@ async fn a_turn_after_cancellation_continues_on_the_same_process() {
         .contains("KEPT_STEP")
     {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             EngineOutput::Event(EngineEvent::NativeProcesses { processes }) => shells = processes,
             _ => {}
         }
@@ -1064,7 +1147,10 @@ async fn a_turn_after_cancellation_continues_on_the_same_process() {
     loop {
         match output(&mut handle).await {
             EngineOutput::Event(EngineEvent::NativeProcesses { processes }) => shells = processes,
-            EngineOutput::Event(EngineEvent::TurnComplete { meta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                meta,
+                ..
+            })) => {
                 assert!(meta.unwrap().interrupted);
                 break;
             }
@@ -1166,8 +1252,10 @@ async fn cancelling_a_prompt_claude_code_has_not_taken_withdraws_it() {
 
     handle.send(UiCommand::Cancel);
     let meta = loop {
-        if let EngineOutput::Event(EngineEvent::TurnComplete { meta, .. }) =
-            output(&mut handle).await
+        if let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+            meta,
+            ..
+        })) = output(&mut handle).await
         {
             break meta.unwrap();
         }
@@ -1275,8 +1363,10 @@ async fn missing_executable_and_invalid_transport_fail_without_http_fallback() {
     let mut handle = fixture.handle();
     handle.send(payload(fixture.root.path(), 1, Vec::new()));
     loop {
-        if let EngineOutput::Event(EngineEvent::TurnError { message, .. }) =
-            output(&mut handle).await
+        if let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+            message,
+            ..
+        })) = output(&mut handle).await
         {
             assert!(message.contains("Install Claude Code"));
             break;
@@ -1288,8 +1378,10 @@ async fn missing_executable_and_invalid_transport_fail_without_http_fallback() {
     }
     handle.send(request);
     loop {
-        if let EngineOutput::Event(EngineEvent::TurnError { message, .. }) =
-            output(&mut handle).await
+        if let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+            message,
+            ..
+        })) = output(&mut handle).await
         {
             assert!(message.contains("remove api_base"));
             break;
@@ -1309,22 +1401,25 @@ async fn usage_limit_pauses_the_turn_until_its_reset() {
         .as_secs();
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 assert!(
                     !format!("{:?}", delta.items).contains("hit your"),
                     "{delta:?}"
                 );
             }
-            EngineOutput::Event(EngineEvent::TurnError {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
                 message,
                 kind,
                 retry_at_ms,
-            }) => {
+            })) => {
                 assert!(
                     message.contains("You've hit your 5-hour limit"),
                     "{message}"
                 );
-                assert_eq!(kind, Some(EngineAskErrorKind::Quota));
+                assert_eq!(kind, Some(ModelErrorKind::Quota));
                 let retry_at = retry_at_ms.unwrap() / 1000;
                 assert!((started..=started + 2).contains(&retry_at), "{retry_at}");
                 break;
@@ -1337,7 +1432,7 @@ async fn usage_limit_pauses_the_turn_until_its_reset() {
 async fn auxiliary_ask(
     fixture: &Fixture,
     response_format: Option<protocol::AskResponseFormat>,
-) -> Result<String, EngineAskError> {
+) -> Result<String, ModelError> {
     let mut handle = fixture.handle();
     let UiCommand::StartTurn(payload) = payload(fixture.root.path(), 1, Vec::new()) else {
         unreachable!()
@@ -1467,7 +1562,7 @@ async fn side_question_during_turn_forks_at_latest_message() {
     handle.send(payload(fixture.root.path(), 2, history.clone()));
     while !matches!(
         output(&mut handle).await,
-        EngineOutput::Event(EngineEvent::ToolStarted { .. })
+        EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::ToolStarted { .. }))
     ) {}
 
     side_question(&mut handle, fixture.root.path(), &history).await;
@@ -1539,7 +1634,7 @@ async fn auxiliary_request_keeps_text_the_result_dropped() {
 async fn auxiliary_request_without_text_reports_why() {
     let fixture = Fixture::new("aux-no-answer");
     let error = auxiliary_ask(&fixture, None).await.unwrap_err();
-    assert_eq!(error.kind, EngineAskErrorKind::EmptyAnswer);
+    assert_eq!(error.kind, ModelErrorKind::EmptyAnswer);
     assert_eq!(
         error.message,
         "The model returned no answer (stop reason: refusal)"
@@ -1556,9 +1651,10 @@ async fn permission_mode_change_rejects_pending_evaluation_and_approval() {
         let mut history = Vec::new();
         loop {
             match output(&mut handle).await {
-                EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                    history.extend(delta.items)
-                }
+                EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                    delta,
+                    ..
+                })) => history.extend(delta.items),
                 EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => {
                     if !ask {
                         handle.send(UiCommand::SetMode {
@@ -1704,14 +1800,18 @@ fn reasoning_parts_finish_without_repeating_per_block_messages() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, EngineEvent::TextDelta { .. }))
+            .filter(|event| matches!(
+                event,
+                protocol::EngineEvent::Turn(TurnEvent::TextDelta { .. })
+            ))
             .count(),
         1
     );
-    assert_eq!(events.iter().filter(|event| matches!(event, EngineEvent::ReasoningPartFinished { content, .. } if content == "think")).count(), 1);
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, EngineEvent::Reasoning { .. })));
+    assert_eq!(events.iter().filter(|event| matches!(event, protocol::EngineEvent::Turn(TurnEvent::ReasoningPartFinished { content, .. }) if content == "think")).count(), 1);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        protocol::EngineEvent::Turn(TurnEvent::Reasoning { .. })
+    )));
     assert_eq!(transcript.committed.len(), 2);
 }
 
@@ -1741,20 +1841,21 @@ fn native_tools_start_as_their_smelt_counterpart_and_report_execution_time() {
     while let Ok(EngineOutput::Event(event)) = rx.try_recv() {
         events.push(event);
     }
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, EngineEvent::ToolCallDraftFinished { .. })));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftFinished { .. })
+    )));
     assert!(events.iter().any(|event| matches!(event,
-        EngineEvent::ToolCallDraftStarted { tool_name: Some(name), native: true, .. } if name == "bash")));
+        protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftStarted { tool_name: Some(name), native: true, .. }) if name == "bash")));
     let args = events
         .iter()
         .find_map(|event| match event {
-            EngineEvent::ToolStarted {
+            protocol::EngineEvent::Turn(TurnEvent::ToolStarted {
                 tool_name,
                 args,
                 called_at_ms: 2_000,
                 ..
-            } if tool_name == "bash" => Some(args),
+            }) if tool_name == "bash" => Some(args),
             _ => None,
         })
         .expect("native Bash starts as bash");
@@ -1763,10 +1864,10 @@ fn native_tools_start_as_their_smelt_counterpart_and_report_execution_time() {
     assert_eq!(args.get("run_mode"), Some(&json!("foreground")));
     assert!(events.iter().any(|event| matches!(
         event,
-        EngineEvent::ToolFinished {
+        protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
             elapsed_ms: Some(1_500),
             ..
-        }
+        })
     )));
     let [HistoryItem::Assistant(step)] = transcript.committed.as_slice() else {
         panic!("one committed step: {:?}", transcript.committed);
@@ -1798,9 +1899,9 @@ fn untranslated_native_tools_are_shown_under_their_provider() {
         events.push(event);
     }
     assert!(events.iter().any(|event| matches!(event,
-        EngineEvent::ToolCallDraftStarted { tool_name: Some(name), native: true, .. } if name == "claude/ToolSearch")));
+        protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftStarted { tool_name: Some(name), native: true, .. }) if name == "claude/ToolSearch")));
     assert!(events.iter().any(|event| matches!(event,
-        EngineEvent::ToolStarted { tool_name, .. } if tool_name == "claude/ToolSearch")));
+        protocol::EngineEvent::Turn(TurnEvent::ToolStarted { tool_name, .. }) if tool_name == "claude/ToolSearch")));
     let [HistoryItem::Assistant(step)] = transcript.committed.as_slice() else {
         panic!("one committed step: {:?}", transcript.committed);
     };
@@ -1819,9 +1920,10 @@ async fn native_edits_show_the_file_as_it_was_around_the_call() {
     let mut history = Vec::new();
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => {
                 reply
                     .send(ToolEvaluation {
@@ -1830,7 +1932,9 @@ async fn native_edits_show_the_file_as_it_was_around_the_call() {
                     })
                     .ok();
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => break,
             _ => {}
         }
     }
@@ -1893,12 +1997,12 @@ fn cumulative_cost_time_and_model_usage_are_counted_once() {
     let mut tracker = UsageTracker::default();
     for count in [1, 2] {
         tracker.emit(&tx, "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
-        let EngineOutput::Event(EngineEvent::TokenUsage {
+        let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage {
             usage,
             cost_usd,
             tokens_per_sec,
             ..
-        }) = rx.try_recv().unwrap()
+        })) = rx.try_recv().unwrap()
         else {
             unreachable!()
         };
@@ -1934,9 +2038,10 @@ async fn workspace_change_moves_claude_code_and_continues_the_turn() {
     let mut history = Vec::new();
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             EngineOutput::Event(EngineEvent::ToolEvaluationRequest { request_id, .. }) => handle
                 .send(UiCommand::ToolEvaluationResponse {
                     request_id,
@@ -1970,7 +2075,10 @@ async fn workspace_change_moves_claude_code_and_continues_the_turn() {
                 });
                 break;
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -2029,9 +2137,10 @@ async fn smelt_tool_approval_keeps_its_smelt_identity() {
     let mut history = Vec::new();
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             EngineOutput::Event(EngineEvent::ToolEvaluationRequest { request_id, .. }) => handle
                 .send(UiCommand::ToolEvaluationResponse {
                     request_id,
@@ -2072,7 +2181,10 @@ async fn smelt_tool_approval_keeps_its_smelt_identity() {
                 });
                 break;
             }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -2140,10 +2252,14 @@ async fn native_plan_approval_survives_mode_echo_and_keeps_native_identity() {
                 });
                 break;
             }
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -2207,9 +2323,10 @@ async fn native_question_policy_change_rejects_stale_evaluation() {
                 });
                 break;
             }
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             _ => {}
         }
     }
@@ -2232,13 +2349,14 @@ async fn cancelled_native_control_ignores_late_permission_response() {
     let mut pending = None;
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => {
                 pending = Some(reply)
             }
-            EngineOutput::Event(EngineEvent::TextDelta { .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TextDelta { .. })) => {
                 let _ = pending.take().unwrap().send(ToolEvaluation {
                     decision: Decision::Allow,
                     metadata: Default::default(),
@@ -2438,7 +2556,10 @@ async fn live_model_switches_are_tracked_for_the_next_turn() {
     let recount = loop {
         match output(&mut handle).await {
             EngineOutput::Event(EngineEvent::ContextTokens { tokens }) => break tokens,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     };
@@ -2523,10 +2644,13 @@ async fn background_shell_keeps_claude_code_until_it_wakes_smelt() {
             EngineOutput::Event(EngineEvent::NativeProcesses { processes }) => {
                 lists.push(processes)
             }
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => {
                 completions += 1;
                 // Outlast the idle timeout before looking at the output.
                 tokio::time::sleep(Duration::from_millis(400)).await;
@@ -2543,7 +2667,10 @@ async fn background_shell_keeps_claude_code_until_it_wakes_smelt() {
                 }
             }
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => allow(reply),
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -2610,11 +2737,15 @@ async fn limit_hit_between_turns(
             .expect("engine output timed out")
             .expect("engine disconnected");
         match output {
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => handle.send(read_shell()),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => handle.send(read_shell()),
             EngineOutput::Event(EngineEvent::NativeSessionEvent { session_id, event }) => {
                 assert_eq!(session_id, "test-session");
                 match *event {
-                    EngineEvent::HistoryAppended { delta, .. } if error.is_none() => {
+                    protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
+                        if error.is_none() =>
+                    {
                         notes.extend(
                             delta
                                 .items
@@ -2624,12 +2755,17 @@ async fn limit_hit_between_turns(
                                 .map(protocol::DeliveryEvent::channel),
                         );
                     }
-                    event @ EngineEvent::TurnError { .. } => error = Some(event),
+                    event @ protocol::EngineEvent::Turn(TurnEvent::TurnError { .. }) => {
+                        error = Some(event)
+                    }
                     _ => {}
                 }
             }
             EngineOutput::Event(EngineEvent::NativeSessionState { active: false, .. }) => break,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => allow(reply),
             _ => {}
         }
@@ -2652,11 +2788,11 @@ async fn limit_hit_between_turns_reaches_the_host_before_the_session_ends() {
         assert!(
             matches!(
                 error,
-                Some(EngineEvent::TurnError {
-                    kind: Some(EngineAskErrorKind::Quota),
+                Some(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                    kind: Some(ModelErrorKind::Quota),
                     retry_at_ms: Some(_),
                     ..
-                })
+                }))
             ),
             "{scenario}: {error:?}"
         );
@@ -2676,17 +2812,23 @@ async fn headless_turns_wait_for_background_shells_and_their_wake() {
     let mut history = Vec::new();
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
-                history.extend(delta.items)
-            }
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => history.extend(delta.items),
             EngineOutput::Event(EngineEvent::NativeProcesses { processes })
                 if !processes.is_empty() =>
             {
                 handle.send(read_shell())
             }
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => allow(reply),
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => break,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -2704,7 +2846,11 @@ async fn foreground_shell_output_streams_into_its_tool_block() {
     let mut foreground = false;
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::ToolOutput { call_id, line, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::ToolOutput {
+                call_id,
+                line,
+                ..
+            })) => {
                 assert_eq!(call_id, "shell-call");
                 lines.push(line);
             }
@@ -2712,8 +2858,13 @@ async fn foreground_shell_output_streams_into_its_tool_block() {
                 foreground |= processes.first().is_some_and(|shell| !shell.background);
             }
             EngineOutput::HostCall(HostCall::NativeToolEvaluation { reply, .. }) => allow(reply),
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => break,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => break,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             _ => {}
         }
     }
@@ -2772,8 +2923,13 @@ async fn events_until_complete(handle: &mut crate::EngineHandle) -> Vec<EngineEv
     let mut events = Vec::new();
     loop {
         match output(handle).await {
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => return events,
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => return events,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             EngineOutput::Event(event) => events.push(event),
             _ => {}
         }
@@ -2807,7 +2963,9 @@ async fn claude_codes_compaction_is_reported_and_resets_the_context_reading() {
     let notes: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            EngineEvent::HistoryAppended { delta, .. } => Some(delta.items.clone()),
+            protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. }) => {
+                Some(delta.items.clone())
+            }
             _ => None,
         })
         .flatten()
@@ -2834,7 +2992,9 @@ async fn claude_codes_compaction_is_reported_and_resets_the_context_reading() {
         "the boundary's estimate shows at once, then Claude Code's count"
     );
     let result_context = events.iter().rev().find_map(|event| match event {
-        EngineEvent::TokenUsage { usage, .. } => Some(usage.context_tokens),
+        protocol::EngineEvent::Turn(TurnEvent::TokenUsage { usage, .. }) => {
+            Some(usage.context_tokens)
+        }
         _ => None,
     });
     assert_eq!(
@@ -2903,7 +3063,7 @@ async fn notes_wait_for_claude_codes_compaction_however_it_ends() {
         let joined = events
             .iter()
             .position(|event| {
-                matches!(event, EngineEvent::HistoryAppended { delta, .. }
+                matches!(event, protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
                     if delta.items.iter().any(|item| item.as_note().is_some_and(is_message)))
             })
             .unwrap_or_else(|| panic!("{scenario}: the message joins once it ends"));

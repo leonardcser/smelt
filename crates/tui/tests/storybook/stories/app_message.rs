@@ -4,6 +4,7 @@
 //! (`push_user_message` or an `EngineEvent`).
 
 use protocol::EngineEvent;
+use protocol::TurnEvent;
 use serde_json::json;
 
 use crate::app_story;
@@ -12,31 +13,31 @@ use crate::app_story;
 
 app_story!(text_block_plain, |ctx| {
     ctx.set_viewport(40, 12);
-    ctx.engine(EngineEvent::Text {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "hello, world.".into(),
-    });
+    }));
     ctx.assert_snapshot();
 });
 
 app_story!(thinking_block_then_answer, |ctx| {
     ctx.set_viewport(40, 12);
-    ctx.engine(EngineEvent::Reasoning {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
         kind: protocol::ReasoningKind::Raw,
         title: None,
         content: "let me think about this carefully.".into(),
-    });
-    ctx.engine(EngineEvent::Text {
+    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "the answer is 42.".into(),
-    });
+    }));
     ctx.assert_snapshot();
 });
 
 app_story!(text_streams_via_deltas, |ctx| {
     ctx.set_viewport(40, 12);
     for chunk in ["stream ", "of ", "tokens."] {
-        ctx.engine(EngineEvent::TextDelta {
+        ctx.engine(EngineEvent::Turn(TurnEvent::TextDelta {
             delta: chunk.into(),
-        });
+        }));
     }
     ctx.finish_stream_reveal();
     ctx.assert_snapshot();
@@ -47,19 +48,19 @@ app_story!(text_block_code_fence_no_language, |ctx| {
     // emit the code chrome (gutter, monospace body) but skip the
     // syntax highlighting pipeline. Pins the fallback path.
     ctx.set_viewport(60, 12);
-    ctx.engine(EngineEvent::Text {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "Raw output:\n\n```\nhello\nworld\n```\n\nDone.".into(),
-    });
+    }));
     ctx.assert_snapshot();
 });
 
 app_story!(thinking_block_renders_full_markdown_when_expanded, |ctx| {
     ctx.set_viewport(70, 18);
-    ctx.engine(EngineEvent::Reasoning {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
         kind: protocol::ReasoningKind::Raw,
         title: None,
         content: "Plan:\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |".into(),
-    });
+    }));
     ctx.run_lua("smelt.transcript.fold('all', 'open')");
 
     let frame = ctx.frame_text();
@@ -73,12 +74,12 @@ app_story!(thinking_block_renders_full_markdown_when_expanded, |ctx| {
 app_story!(thinking_streams_table_in_tiny_deltas, |ctx| {
     ctx.set_viewport(70, 18);
     for ch in "| A | B |\n|---|---|\n| 1 | 2 |\n".chars() {
-        ctx.engine(EngineEvent::ReasoningPartDelta {
+        ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
             id: "raw:0".into(),
             kind: protocol::ReasoningKind::Raw,
             title: None,
             delta: ch.to_string(),
-        });
+        }));
         ctx.advance_time(16);
         ctx.frame_text();
         ctx.run_lua("smelt.transcript.fold('all', 'open')");
@@ -101,12 +102,12 @@ app_story!(thinking_streams_table_in_tiny_deltas, |ctx| {
 
 app_story!(thinking_peek_suppresses_blank_only_omission, |ctx| {
     ctx.set_viewport(72, 12);
-    ctx.engine(EngineEvent::ReasoningPartDelta {
+    ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
         id: "raw:0".into(),
         kind: protocol::ReasoningKind::Raw,
         title: None,
         delta: "first paragraph\n\nsecond paragraph\nthird paragraph\nfourth paragraph".into(),
-    });
+    }));
     ctx.finish_stream_reveal();
     ctx.frame_text();
     ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'peek')");
@@ -115,7 +116,7 @@ app_story!(thinking_peek_suppresses_blank_only_omission, |ctx| {
 
 app_story!(thinking_stream_title_sections, |ctx| {
     ctx.set_viewport(88, 16);
-    ctx.engine(EngineEvent::ReasoningPartDelta {
+    ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
         id: "raw:0".into(),
         kind: protocol::ReasoningKind::Raw,
         title: None,
@@ -126,7 +127,7 @@ app_story!(thinking_stream_title_sections, |ctx| {
             "I'm considering which directories to include or exclude."
         )
         .into(),
-    });
+    }));
     ctx.finish_stream_reveal();
     ctx.frame_text();
     ctx.run_lua("smelt.transcript.fold('all', 'open')");
@@ -146,17 +147,17 @@ app_story!(reasoning_summary_titles_update_thinking_block, |ctx| {
 
     for (index, title) in titles.iter().enumerate() {
         let id = format!("reasoning:summary:{index}");
-        ctx.engine(EngineEvent::ReasoningPartStarted {
+        ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
             id: id.clone(),
             kind: protocol::ReasoningKind::Summary,
-        });
-        ctx.engine(EngineEvent::ReasoningPartDelta {
+        }));
+        ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
             id: id.clone(),
             kind: protocol::ReasoningKind::Summary,
             delta: format!("**{title}**\n\n<!-- -->"),
             title: Some((*title).to_string()),
-        });
-        ctx.engine(EngineEvent::ReasoningPartFinished {
+        }));
+        ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
             id,
             kind: protocol::ReasoningKind::Summary,
             title: Some((*title).to_string()),
@@ -165,7 +166,7 @@ app_story!(reasoning_summary_titles_update_thinking_block, |ctx| {
             } else {
                 String::new()
             },
-        });
+        }));
     }
 
     let latest_title = titles.last().unwrap();
@@ -203,10 +204,10 @@ app_story!(reasoning_summary_titles_update_thinking_block, |ctx| {
     }
     ctx.assert_snapshot_named("expanded");
 
-    ctx.engine(EngineEvent::ReasoningPartStarted {
+    ctx.engine(EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
         id: "reasoning:raw:0".into(),
         kind: protocol::ReasoningKind::Raw,
-    });
+    }));
     let frame = ctx.frame_text();
     assert!(
         frame.contains(latest_title),
@@ -313,20 +314,20 @@ app_story!(
             "second",
             Some(2_400),
         );
-        ctx.engine(EngineEvent::ToolStarted {
+        ctx.engine(EngineEvent::Turn(TurnEvent::ToolStarted {
             invocation_id: protocol::InvocationId::new(100),
             call_id: "timestamp-bash".into(),
             tool_name: "bash".into(),
             args: std::collections::HashMap::from([("command".into(), json!("cargo test"))]),
             called_at_ms: 1_742_567_823_000,
-        });
+        }));
         ctx.advance_time(2_400);
-        ctx.engine(EngineEvent::ToolFinished {
+        ctx.engine(EngineEvent::Turn(TurnEvent::ToolFinished {
             invocation_id: protocol::InvocationId::new(100),
             call_id: "timestamp-bash".into(),
             result: protocol::ToolOutcome::new("passed".into(), false, None),
             elapsed_ms: Some(2_400),
-        });
+        }));
 
         let visible = ctx.frame_text();
         assert_eq!(visible.matches("14:37:03").count(), 3, "{visible}");
@@ -369,14 +370,14 @@ app_story!(turn_error_block, |ctx| {
     // `TurnError` renders as the assistant's error block - its own
     // chrome and color group, distinct from a regular text block.
     ctx.set_viewport(60, 10);
-    ctx.engine(EngineEvent::Text {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "Working on it…".into(),
-    });
-    ctx.engine(EngineEvent::TurnError {
+    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::TurnError {
         message: "provider returned 503: service unavailable".into(),
         kind: None,
         retry_at_ms: None,
-    });
+    }));
     ctx.assert_snapshot();
 });
 
@@ -405,8 +406,8 @@ app_story!(context_limit_recovery_dialog, |ctx| {
     ctx.push_assistant_text("I inspected the parser and its tests.");
     ctx.push_user_turn("Continue with the smaller model.");
     ctx.run_command("compact");
-    ctx.reject_pending_ask(protocol::EngineAskError {
-        kind: protocol::EngineAskErrorKind::ContextWindow,
+    ctx.reject_pending_ask(protocol::ModelError {
+        kind: protocol::ModelErrorKind::ContextWindow,
         message: "maximum context length exceeded".into(),
     });
     assert!(ctx.frame_text().contains("Archive and continue"));
@@ -443,14 +444,14 @@ app_story!(full_agent_turn_composite, |ctx| {
     // before any per-block story catches it.
     ctx.set_viewport(70, 22);
     ctx.push_user_turn("rename `add` to `checked_add`");
-    ctx.engine(EngineEvent::Reasoning {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
         kind: protocol::ReasoningKind::Raw,
         title: None,
         content: "scan the file, then issue an edit_file with the renamed signature.".into(),
-    });
-    ctx.engine(EngineEvent::Text {
+    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "I'll rename the function and harden it against overflow.".into(),
-    });
+    }));
     ctx.tool_call_with_display_content(
         "edit_file",
         &[
@@ -466,8 +467,8 @@ app_story!(full_agent_turn_composite, |ctx| {
         ],
         Some(9),
     );
-    ctx.engine(EngineEvent::Text {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "Done. Want me to update the call sites too?".into(),
-    });
+    }));
     ctx.assert_snapshot();
 });

@@ -2,6 +2,7 @@ use crate::app::test_harness::*;
 use crate::app::AppFocus;
 use crate::smelt_edit::VimMode;
 use crossterm::event::{KeyCode, KeyModifiers};
+use protocol::TurnEvent;
 use smelt_test_support::bench::Stats;
 
 fn transcript_row_cursor_row(app: &TestApp) -> crate::smelt_edit::RowIndex {
@@ -71,11 +72,11 @@ fn default_ui_frame_benchmark_suite() {
             match case {
                 "typing" if i % 2 == 0 => app.type_char('a'),
                 "typing" => app.press(KeyCode::Backspace),
-                "streaming" => {
-                    app.feed_one(SourceEvent::engine(protocol::EngineEvent::TextDelta {
+                "streaming" => app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                    TurnEvent::TextDelta {
                         delta: "streamed text ".into(),
-                    }))
-                }
+                    },
+                ))),
                 "scrolling" => {
                     use crossterm::event::{Event, MouseEvent, MouseEventKind};
                     let rect = app.tui.layout.transcript;
@@ -2792,7 +2793,7 @@ fn render_autonomous_frames(app: &mut TestApp, frames: usize) {
 fn begin_autonomous_text_turn(app: &mut TestApp, turn_id: u64, warmup_frames: usize) {
     app.start_turn(turn_id);
     app.tui.dispatch_engine_event_in_render_loop_to(
-        protocol::EngineEvent::TextDelta { delta: "x".into() },
+        protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta: "x".into() }),
         &mut std::io::sink(),
         |_| {},
     );
@@ -2862,11 +2863,11 @@ fn transcript_sparse_autonomous_frame_benchmark_suite() {
     begin_autonomous_text_turn(&mut app, 42, warmup_frames);
     let live = measure_autonomous_frames(&mut app, frames);
     app.tui.dispatch_engine_event_in_render_loop_to(
-        protocol::EngineEvent::TurnComplete {
+        protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
             turn_id: 42,
             history: None,
             meta: None,
-        },
+        }),
         &mut std::io::sink(),
         |_| {},
     );
@@ -3422,7 +3423,7 @@ fn stream_benchmark_events(
     let tool_started = || {
         stream_engine_event(
             StreamEventKind::Lifecycle,
-            protocol::EngineEvent::ToolStarted {
+            protocol::EngineEvent::Turn(TurnEvent::ToolStarted {
                 invocation_id,
                 call_id: call_id.clone(),
                 tool_name: "bash".into(),
@@ -3431,28 +3432,28 @@ fn stream_benchmark_events(
                     serde_json::json!("cargo nextest run --workspace --features smelt-tui/harness"),
                 )]),
                 called_at_ms: 0,
-            },
+            }),
         )
     };
     let tool_output = |line: String| {
         stream_engine_event(
             StreamEventKind::ToolOutput,
-            protocol::EngineEvent::ToolOutput {
+            protocol::EngineEvent::Turn(TurnEvent::ToolOutput {
                 invocation_id,
                 call_id: call_id.clone(),
                 line,
-            },
+            }),
         )
     };
     let tool_finished = |output: String| {
         stream_engine_event(
             StreamEventKind::Lifecycle,
-            protocol::EngineEvent::ToolFinished {
+            protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
                 invocation_id,
                 call_id: call_id.clone(),
                 result: protocol::ToolOutcome::new(output, false, None),
                 elapsed_ms: Some(1_250),
-            },
+            }),
         )
     };
 
@@ -3461,9 +3462,9 @@ fn stream_benchmark_events(
             for (index, len) in lengths.into_iter().enumerate() {
                 events.push(stream_engine_event(
                     StreamEventKind::Text,
-                    protocol::EngineEvent::TextDelta {
+                    protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                         delta: stream_benchmark_payload(index, len, false),
-                    },
+                    }),
                 ));
             }
             final_bytes
@@ -3486,10 +3487,10 @@ fn stream_benchmark_events(
             let tool_end = chunks * 7 / 8;
             events.push(stream_engine_event(
                 StreamEventKind::Lifecycle,
-                protocol::EngineEvent::ReasoningPartStarted {
+                protocol::EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
                     id: "stream-benchmark-reasoning".into(),
                     kind: protocol::ReasoningKind::Raw,
-                },
+                }),
             ));
             let mut tool_started_sent = false;
             let mut output = String::with_capacity(final_bytes / 2 + chunks);
@@ -3498,30 +3499,30 @@ fn stream_benchmark_events(
                 if index < reasoning_end {
                     events.push(stream_engine_event(
                         StreamEventKind::Reasoning,
-                        protocol::EngineEvent::ReasoningPartDelta {
+                        protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                             id: "stream-benchmark-reasoning".into(),
                             kind: protocol::ReasoningKind::Raw,
                             delta: stream_benchmark_payload(index, len, false),
                             title: None,
-                        },
+                        }),
                     ));
                 } else if index < leading_text_end {
                     events.push(stream_engine_event(
                         StreamEventKind::Text,
-                        protocol::EngineEvent::TextDelta {
+                        protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                             delta: stream_benchmark_payload(index, len, false),
-                        },
+                        }),
                     ));
                 } else if index < tool_end {
                     if !tool_started_sent {
                         events.push(stream_engine_event(
                             StreamEventKind::Lifecycle,
-                            protocol::EngineEvent::ReasoningPartFinished {
+                            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                                 id: "stream-benchmark-reasoning".into(),
                                 kind: protocol::ReasoningKind::Raw,
                                 title: None,
                                 content: String::new(),
-                            },
+                            }),
                         ));
                         events.push(tool_started());
                         tool_started_sent = true;
@@ -3537,9 +3538,9 @@ fn stream_benchmark_events(
                     }
                     events.push(stream_engine_event(
                         StreamEventKind::Text,
-                        protocol::EngineEvent::TextDelta {
+                        protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                             delta: stream_benchmark_payload(index, len, false),
-                        },
+                        }),
                     ));
                 }
             }
@@ -3571,12 +3572,12 @@ fn stream_benchmark_events(
             .expect("serialize write_file arguments");
             events.push(stream_engine_event(
                 StreamEventKind::Lifecycle,
-                protocol::EngineEvent::ToolCallDraftStarted {
+                protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
                     stream_id: stream_id.clone(),
                     call_id: Some(call_id.clone()),
                     tool_name: Some("write_file".into()),
                     native: false,
-                },
+                }),
             ));
             let argument_lengths = stream_benchmark_chunk_lengths(chunks, arguments.len());
             let mut offset = 0usize;
@@ -3584,23 +3585,23 @@ fn stream_benchmark_events(
                 let end = offset + len;
                 events.push(stream_engine_event(
                     StreamEventKind::ToolDraft,
-                    protocol::EngineEvent::ToolCallDraftDelta {
+                    protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
                         stream_id: stream_id.clone(),
                         call_id: Some(call_id.clone()),
                         tool_name: Some("write_file".into()),
                         delta: arguments[offset..end].to_string(),
-                    },
+                    }),
                 ));
                 offset = end;
             }
             events.push(stream_engine_event(
                 StreamEventKind::Lifecycle,
-                protocol::EngineEvent::ToolCallDraftFinished {
+                protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftFinished {
                     stream_id,
                     call_id,
                     tool_name: "write_file".into(),
                     arguments: arguments.clone(),
-                },
+                }),
             ));
             arguments.len()
         }
@@ -3621,13 +3622,13 @@ fn stream_benchmark_events(
                 ]);
                 events.push(stream_engine_event(
                     StreamEventKind::Lifecycle,
-                    protocol::EngineEvent::ToolStarted {
+                    protocol::EngineEvent::Turn(TurnEvent::ToolStarted {
                         invocation_id,
                         call_id,
                         tool_name: tool_name.into(),
                         args,
                         called_at_ms: tool_index as u64,
-                    },
+                    }),
                 ));
             }
             for (chunk_index, len) in lengths.into_iter().enumerate() {
@@ -3642,11 +3643,11 @@ fn stream_benchmark_events(
                     append_streamed_output(output, &line);
                     events.push(stream_engine_event(
                         StreamEventKind::ToolOutput,
-                        protocol::EngineEvent::ToolOutput {
+                        protocol::EngineEvent::Turn(TurnEvent::ToolOutput {
                             invocation_id,
                             call_id,
                             line,
-                        },
+                        }),
                     ));
                 }
             }
@@ -3654,12 +3655,12 @@ fn stream_benchmark_events(
             for (tool_index, output) in outputs.into_iter().enumerate() {
                 events.push(stream_engine_event(
                     StreamEventKind::Lifecycle,
-                    protocol::EngineEvent::ToolFinished {
+                    protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
                         invocation_id: protocol::InvocationId::new(tool_index as u64 + 1),
                         call_id: format!("stream-benchmark-explore-{tool_index}"),
                         result: protocol::ToolOutcome::new(output, false, None),
                         elapsed_ms: Some(1_250),
-                    },
+                    }),
                 ));
             }
             active_output_bytes
@@ -3669,11 +3670,11 @@ fn stream_benchmark_events(
     if workload.uses_agent_turn() {
         events.push(stream_engine_event(
             StreamEventKind::Lifecycle,
-            protocol::EngineEvent::TurnComplete {
+            protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
                 turn_id: 42,
                 history: None,
                 meta: None,
-            },
+            }),
         ));
     }
     (events, active_output_bytes)
@@ -4622,10 +4623,10 @@ fn run_history_appended_hot_path(
     app.start_turn(1);
     let item = hot_path_assistant("hot path assistant update");
     let (sample, snapshot) = capture_hot_path_sample("history_appended", history_len, || {
-        app.dispatch_engine_event(protocol::EngineEvent::HistoryAppended {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 1,
             delta: protocol::CanonicalHistoryDelta::new(history_len, vec![item]),
-        });
+        }));
         app.flush_persist();
     });
     assert_hot_path_at_most(&snapshot, sample.operation, "store:commit:history_rows", 1);
@@ -4643,11 +4644,11 @@ fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
         interrupted: false,
     };
     let (sample, snapshot) = capture_hot_path_sample("turn_complete", history_len, || {
-        app.dispatch_engine_event(protocol::EngineEvent::TurnComplete {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
             turn_id: 1,
             history: None,
             meta: Some(meta),
-        });
+        }));
         app.flush_persist();
     });
     assert_hot_path_at_most(&snapshot, sample.operation, "store:commit:history_rows", 0);
@@ -6316,9 +6317,9 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
     begin_autonomous_text_turn(&mut app, 9_001, 4);
     samples.push(scaling_measure(&mut app, reps, |app, rep| {
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: format!(" streamed token {rep}"),
-            },
+            }),
             &mut std::io::sink(),
             |_| {},
         );

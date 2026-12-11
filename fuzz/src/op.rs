@@ -110,15 +110,15 @@ impl From<FuzzJobTermination> for protocol::JobTermination {
 pub(crate) const MOUSE_BUTTONS: &[MouseButton] =
     &[MouseButton::Left, MouseButton::Right, MouseButton::Middle];
 
-pub(crate) const ENGINE_ASK_ERROR_KINDS: &[EngineAskErrorKind] = &[
-    EngineAskErrorKind::Network,
-    EngineAskErrorKind::RateLimited,
-    EngineAskErrorKind::Quota,
-    EngineAskErrorKind::InvalidResponse,
-    EngineAskErrorKind::ContextWindow,
-    EngineAskErrorKind::CyberPolicy,
-    EngineAskErrorKind::Cancelled,
-    EngineAskErrorKind::Other,
+pub(crate) const ENGINE_ASK_ERROR_KINDS: &[ModelErrorKind] = &[
+    ModelErrorKind::Network,
+    ModelErrorKind::RateLimited,
+    ModelErrorKind::Quota,
+    ModelErrorKind::InvalidResponse,
+    ModelErrorKind::ContextWindow,
+    ModelErrorKind::CyberPolicy,
+    ModelErrorKind::Cancelled,
+    ModelErrorKind::Other,
 ];
 
 pub(crate) fn decode_mouse_kind(kind: u8, button: u8) -> MouseEventKind {
@@ -345,7 +345,7 @@ pub enum FuzzOp {
     /// Resumes a waiting Lua coroutine with the failure branch so plugins
     /// like compact.lua exercise their `err.kind` dispatch. `kind_idx` is
     /// modded against `ENGINE_ASK_ERROR_KINDS`.
-    EngineAskError {
+    ModelError {
         id: u64,
         kind_idx: u8,
         message: String,
@@ -547,7 +547,7 @@ impl FuzzOp {
             TogglePaneFocus => "toggle pane focus".into(),
             EngineToolDraftDelta { tool_name, .. } => format!("tool draft delta {tool_name}"),
             EngineAskResponse { id, .. } => format!("ask response {id}"),
-            EngineAskError { id, kind_idx, .. } => format!("ask error {id} k={kind_idx}"),
+            ModelError { id, kind_idx, .. } => format!("ask error {id} k={kind_idx}"),
             ReloadLua => "reload lua".into(),
             OpenOverlay { variant } => format!("open overlay v={variant}"),
             InstallPlaceholder { variant, .. } => format!("install placeholder v={variant}"),

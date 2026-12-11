@@ -41,12 +41,11 @@ impl InheritedHistory {
     }
 }
 
-/// Classification of a `smelt.engine.ask` failure. Surfaced to Lua as
-/// the `kind` field on the error table so plugins can branch on the
-/// failure mode without parsing message text.
+/// Why a model request failed, for a turn or an ask. Lua sees it as the
+/// `kind` field of an error, so plugins branch on it instead of parsing text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EngineAskErrorKind {
+pub enum ModelErrorKind {
     Network,
     RateLimited,
     Quota,
@@ -59,18 +58,18 @@ pub enum EngineAskErrorKind {
     Other,
 }
 
-impl EngineAskErrorKind {
+impl ModelErrorKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            EngineAskErrorKind::Network => "network",
-            EngineAskErrorKind::RateLimited => "rate_limited",
-            EngineAskErrorKind::Quota => "quota",
-            EngineAskErrorKind::InvalidResponse => "invalid_response",
-            EngineAskErrorKind::EmptyAnswer => "empty_answer",
-            EngineAskErrorKind::ContextWindow => "context_window",
-            EngineAskErrorKind::CyberPolicy => "cyber_policy",
-            EngineAskErrorKind::Cancelled => "cancelled",
-            EngineAskErrorKind::Other => "other",
+            ModelErrorKind::Network => "network",
+            ModelErrorKind::RateLimited => "rate_limited",
+            ModelErrorKind::Quota => "quota",
+            ModelErrorKind::InvalidResponse => "invalid_response",
+            ModelErrorKind::EmptyAnswer => "empty_answer",
+            ModelErrorKind::ContextWindow => "context_window",
+            ModelErrorKind::CyberPolicy => "cyber_policy",
+            ModelErrorKind::Cancelled => "cancelled",
+            ModelErrorKind::Other => "other",
         }
     }
 }
@@ -91,20 +90,19 @@ pub enum NativeCompaction {
     Stopped,
 }
 
-/// Typed error payload returned alongside `EngineAskResponse` when the
-/// underlying provider call failed.
+/// A failed model request: its kind and a one-line description.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineAskError {
-    pub kind: EngineAskErrorKind,
+pub struct ModelError {
+    pub kind: ModelErrorKind,
     /// Human-readable single-line description (newlines collapsed to spaces).
     pub message: String,
 }
 
-impl EngineAskError {
+impl ModelError {
     /// The model gave no answer, stopping for `stop_reason` when it said why.
     pub fn empty_answer(stop_reason: Option<&str>) -> Self {
         Self {
-            kind: EngineAskErrorKind::EmptyAnswer,
+            kind: ModelErrorKind::EmptyAnswer,
             message: match stop_reason {
                 Some(reason) => format!("The model returned no answer (stop reason: {reason})"),
                 None => "The model returned no answer".into(),
@@ -476,31 +474,154 @@ pub enum EngineEvent {
         active: bool,
         working: bool,
     },
+
     NativeSessionEvent {
         session_id: String,
         event: Box<EngineEvent>,
     },
+
     AgentUpdated {
         session_id: String,
         agent: Box<crate::AgentInfo>,
     },
+
     /// The engine could not apply the user action `action`.
     ActionFailed { action: ActionId, error: String },
+
     /// The shell commands the native session runs, replacing the previous list.
     NativeProcesses { processes: Vec<NativeProcess> },
+
     /// The notes the native session holds until the steps before them
     /// finish, in the order they will join the history, replacing the
     /// previous list. Each one later arrives in `HistoryAppended`.
     NativeHeldNotes { notes: Vec<crate::HistoryNote> },
+
     AgentOutput {
         session_id: String,
         agent_id: String,
         generation: u64,
         event: Box<EngineEvent>,
     },
+
     /// Engine has initialized and is ready to accept commands.
     Ready,
 
+    /// Engine needs user permission before executing a tool.
+    RequestPermission {
+        request_id: u64,
+        invocation_id: InvocationId,
+        call_id: String,
+        /// The name permission rules match.
+        tool_name: String,
+        /// The provider that runs this tool natively, when it is not smelt's.
+        provider: Option<String>,
+        /// The agent's own tool for a call it runs natively, even when
+        /// `tool_name` is a smelt tool.
+        native: Option<NativeTool>,
+        args: HashMap<String, serde_json::Value>,
+        called_at_ms: u64,
+        /// Styled summary of the pending call - the dialog body header.
+        summary: StyledLines,
+        /// The access the permission policy resolved for this call.
+        access: Access,
+    },
+
+    /// The conversation's context size, counted without an LLM call.
+    ContextTokens { tokens: u32 },
+
+    /// The models the agent of `provider` offers changed. The host reads
+    /// them from the agent's model cache.
+    AgentModelsChanged { provider: String },
+
+    /// A native agent compacts its own context. smelt only reports it: the
+    /// agent owns the summary and the canonical history is unchanged.
+    NativeCompaction { state: NativeCompaction },
+
+    /// Request audit persistence failed. The turn can continue, but request
+    /// inspection for this attempt may be incomplete.
+    RequestAuditError { message: String },
+
+    /// Incremental text token from a background `UiCommand::EngineAsk` request.
+    /// The final `EngineAskResponse` still carries the full assistant message.
+    EngineAskDelta { id: u64, delta: String },
+
+    /// Discard only this auxiliary request's current streamed draft.
+    EngineAskDraftRejected { id: u64 },
+
+    /// Response to a `UiCommand::EngineAsk` request. On success
+    /// `error` is `None` and `message` is the assistant reply in the
+    /// normal `protocol::Message` shape. On failure `error` carries a
+    /// typed classification and `message` is absent.
+    EngineAskResponse {
+        id: u64,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        message: Option<Message>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<ModelError>,
+    },
+
+    /// A native agent entered a host-visible interaction mode.
+    NativeModeChanged { turn_id: u64, mode: AgentMode },
+
+    /// Cancel host-owned evaluation, execution, and interaction UI for one call.
+    ToolExecutionCancelled {
+        turn_id: u64,
+        invocation_id: InvocationId,
+    },
+
+    /// Request preparation failed before the provider started.
+    TurnPreparationError {
+        turn_id: u64,
+        session_id: String,
+        message: String,
+    },
+
+    /// Engine is shutting down.
+    Shutdown { reason: Option<String> },
+
+    /// Engine needs the TUI to execute a Lua-defined tool.
+    ToolDispatch {
+        request_id: u64,
+        invocation_id: InvocationId,
+        call_id: String,
+        tool_name: String,
+        args: HashMap<String, serde_json::Value>,
+    },
+
+    /// Engine asks the TUI to evaluate a Lua tool's metadata
+    /// callbacks (`summary`, `prepare`, `preflight`) for a
+    /// specific invocation. The TUI replies with
+    /// `UiCommand::ToolEvaluationResponse`, after which the engine
+    /// resumes the standard Allow / Deny / Ask flow.
+    ToolEvaluationRequest {
+        request_id: u64,
+        invocation_id: InvocationId,
+        call_id: String,
+        tool_name: String,
+        args: HashMap<String, serde_json::Value>,
+        mode: AgentMode,
+    },
+
+    /// Result of a core-tool side call requested by Lua via
+    /// `smelt.tools.call`. Streamed back so the suspended Lua coroutine
+    /// can resume with the tool's output.
+    CoreToolResult {
+        request_id: u64,
+        content: String,
+        is_error: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        metadata: Option<serde_json::Value>,
+    },
+
+    /// What the running turn reports.
+    #[serde(untagged)]
+    Turn(TurnEvent),
+}
+
+/// What a turn reports while it runs: its streamed output, its tool calls,
+/// the history it commits, and how it ends. Every backend speaks it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TurnEvent {
     /// A complete non-streamed reasoning part.
     Reasoning {
         kind: ReasoningKind,
@@ -618,26 +739,6 @@ pub enum EngineEvent {
         called_at_ms: u64,
     },
 
-    /// Engine needs user permission before executing a tool.
-    RequestPermission {
-        request_id: u64,
-        invocation_id: InvocationId,
-        call_id: String,
-        /// The name permission rules match.
-        tool_name: String,
-        /// The provider that runs this tool natively, when it is not smelt's.
-        provider: Option<String>,
-        /// The agent's own tool for a call it runs natively, even when
-        /// `tool_name` is a smelt tool.
-        native: Option<NativeTool>,
-        args: HashMap<String, serde_json::Value>,
-        called_at_ms: u64,
-        /// Styled summary of the pending call - the dialog body header.
-        summary: StyledLines,
-        /// The access the permission policy resolved for this call.
-        access: Access,
-    },
-
     /// Token usage update after an LLM call.
     TokenUsage {
         usage: TokenUsage,
@@ -652,42 +753,8 @@ pub enum EngineEvent {
         background: bool,
     },
 
-    /// The conversation's context size, counted without an LLM call.
-    ContextTokens { tokens: u32 },
-
-    /// The models the agent of `provider` offers changed. The host reads
-    /// them from the agent's model cache.
-    AgentModelsChanged { provider: String },
-
-    /// A native agent compacts its own context. smelt only reports it: the
-    /// agent owns the summary and the canonical history is unchanged.
-    NativeCompaction { state: NativeCompaction },
-
     /// LLM call failed, engine is retrying.
     Retrying { delay_ms: u64, attempt: u32 },
-
-    /// Request audit persistence failed. The turn can continue, but request
-    /// inspection for this attempt may be incomplete.
-    RequestAuditError { message: String },
-
-    /// Incremental text token from a background `UiCommand::EngineAsk` request.
-    /// The final `EngineAskResponse` still carries the full assistant message.
-    EngineAskDelta { id: u64, delta: String },
-
-    /// Discard only this auxiliary request's current streamed draft.
-    EngineAskDraftRejected { id: u64 },
-
-    /// Response to a `UiCommand::EngineAsk` request. On success
-    /// `error` is `None` and `message` is the assistant reply in the
-    /// normal `protocol::Message` shape. On failure `error` carries a
-    /// typed classification and `message` is absent.
-    EngineAskResponse {
-        id: u64,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        message: Option<Message>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<EngineAskError>,
-    },
 
     /// Append-only committed history delta. The boundary is always canonical,
     /// even when the provider is operating on compacted model-visible history.
@@ -716,67 +783,20 @@ pub enum EngineEvent {
         meta: Option<TurnMeta>,
     },
 
-    /// A native agent entered a host-visible interaction mode.
-    NativeModeChanged { turn_id: u64, mode: AgentMode },
-
-    /// Cancel host-owned evaluation, execution, and interaction UI for one call.
-    ToolExecutionCancelled {
-        turn_id: u64,
-        invocation_id: InvocationId,
-    },
-
-    /// Request preparation failed before the provider started.
-    TurnPreparationError {
-        turn_id: u64,
-        session_id: String,
-        message: String,
-    },
-
     /// The agent turn ended with an error.
     TurnError {
         message: String,
         #[serde(skip_serializing_if = "Option::is_none", default)]
-        kind: Option<EngineAskErrorKind>,
+        kind: Option<ModelErrorKind>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         retry_at_ms: Option<u64>,
     },
+}
 
-    /// Engine is shutting down.
-    Shutdown { reason: Option<String> },
-
-    /// Engine needs the TUI to execute a Lua-defined tool.
-    ToolDispatch {
-        request_id: u64,
-        invocation_id: InvocationId,
-        call_id: String,
-        tool_name: String,
-        args: HashMap<String, serde_json::Value>,
-    },
-
-    /// Engine asks the TUI to evaluate a Lua tool's metadata
-    /// callbacks (`summary`, `prepare`, `preflight`) for a
-    /// specific invocation. The TUI replies with
-    /// `UiCommand::ToolEvaluationResponse`, after which the engine
-    /// resumes the standard Allow / Deny / Ask flow.
-    ToolEvaluationRequest {
-        request_id: u64,
-        invocation_id: InvocationId,
-        call_id: String,
-        tool_name: String,
-        args: HashMap<String, serde_json::Value>,
-        mode: AgentMode,
-    },
-
-    /// Result of a core-tool side call requested by Lua via
-    /// `smelt.tools.call`. Streamed back so the suspended Lua coroutine
-    /// can resume with the tool's output.
-    CoreToolResult {
-        request_id: u64,
-        content: String,
-        is_error: bool,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        metadata: Option<serde_json::Value>,
-    },
+impl From<TurnEvent> for EngineEvent {
+    fn from(event: TurnEvent) -> Self {
+        Self::Turn(event)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1112,7 +1132,7 @@ pub enum UiCommand {
     /// resolved by the frontend; `response_format` enforces a JSON schema
     /// when present; `reasoning_effort` controls effort (defaults to `Off`).
     /// Overflow handling is the caller's responsibility - context-window failures
-    /// surface through `EngineAskError { kind = "context_window" }` and
+    /// surface through `ModelError { kind = "context_window" }` and
     /// plugins compose retry strategy in Lua.
     EngineAsk {
         id: u64,
@@ -1294,7 +1314,7 @@ mod tests {
         });
         let e: EngineEvent = serde_json::from_value(v).unwrap();
         match e {
-            EngineEvent::TokenUsage { background, .. } => assert!(!background),
+            EngineEvent::Turn(TurnEvent::TokenUsage { background, .. }) => assert!(!background),
             _ => panic!("expected TokenUsage"),
         }
     }

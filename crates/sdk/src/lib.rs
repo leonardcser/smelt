@@ -1,0 +1,60 @@
+//! Build coding agents and agent harnesses on the foundations smelt runs on.
+//!
+//! An [`Agent`] holds a conversation with one model. Each [`Agent::send`]
+//! runs a turn: it asks the model, runs the tool calls the model makes, and
+//! asks again until the model answers. Everything a turn does arrives as a
+//! [`TurnEvent`].
+//!
+//! ```no_run
+//! # async fn demo() {
+//! use smelt_sdk::{Agent, ModelTarget, TurnEvent};
+//!
+//! let model = ModelTarget::new(
+//!     "anthropic",
+//!     "https://api.anthropic.com/v1",
+//!     std::env::var("ANTHROPIC_API_KEY").unwrap(),
+//!     "claude-sonnet-5-5",
+//! );
+//! let mut agent = Agent::new(model)
+//!     .system_prompt("You are a coding agent.")
+//!     .tools(smelt_sdk::tools::Toolset::builtin("."));
+//! agent
+//!     .send("List the files here.", &|event| {
+//!         if let TurnEvent::TextDelta { delta } = event {
+//!             print!("{delta}");
+//!         }
+//!     })
+//!     .await;
+//! # }
+//! ```
+//!
+//! A harness shapes a turn through three traits:
+//!
+//! - [`Tools`] offers tools and runs their calls. [`tools::Toolset`] holds
+//!   built-in tools and your own [`tools::Tool`]s, `mcp::tools::McpTools`
+//!   those of MCP servers, and [`CombinedTools`] offers several sources as one.
+//! - [`Policy`] decides whether a call may run, as by asking the user.
+//! - [`Hooks`] edits requests and responses, as for compaction.
+//!
+//! To steer or cancel a turn while it runs, use [`run`] with a [`Turn`]
+//! instead of an [`Agent`].
+//!
+//! The layers underneath stay available: [`llm`] talks to model providers,
+//! [`kernel`] runs turns, and [`protocol`] holds the types they share.
+
+pub use protocol;
+pub use smelt_kernel as kernel;
+pub use smelt_llm as llm;
+#[cfg(feature = "mcp")]
+pub use smelt_mcp as mcp;
+#[cfg(feature = "tools")]
+pub use smelt_tools as tools;
+
+pub use protocol::{
+    Content, HistoryItem, Message, ModelTarget, ReasoningEffort, StartTurnInput, TokenUsage,
+    ToolOutcome, TurnEvent,
+};
+pub use smelt_kernel::{
+    run, Agent, AllowAll, BoxFuture, CombinedTools, Control, Controls, Hooks, NoHooks, NoTools,
+    Outcome, OutputSink, Policy, Services, ToolCall, Tools, Turn, Verdict,
+};

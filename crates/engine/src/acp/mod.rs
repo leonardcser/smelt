@@ -438,10 +438,13 @@ impl Runtime<'_> {
             .filter_map(|followup| followup.steer)
             .collect();
         if let Some(turn) = self.turn.as_ref().filter(|_| !withdrawn.is_empty()) {
-            let _ = self.session.tx.send(EngineEvent::Withdrawn {
-                turn_id: turn.id,
-                ids: withdrawn,
-            });
+            let _ = self
+                .session
+                .tx
+                .send(EngineEvent::Turn(protocol::TurnEvent::Withdrawn {
+                    turn_id: turn.id,
+                    ids: withdrawn,
+                }));
         }
         self.turn.take()
     }
@@ -635,10 +638,13 @@ impl Runtime<'_> {
                     _ => true,
                 });
                 if let Some(turn) = self.turn.as_ref().filter(|_| !withdrawn.is_empty()) {
-                    let _ = self.session.tx.send(EngineEvent::Withdrawn {
-                        turn_id: turn.id,
-                        ids: withdrawn,
-                    });
+                    let _ =
+                        self.session
+                            .tx
+                            .send(EngineEvent::Turn(protocol::TurnEvent::Withdrawn {
+                                turn_id: turn.id,
+                                ids: withdrawn,
+                            }));
                 }
             }
             UiCommand::AppendHistoryItem { append } if self.turn.is_some() => {

@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 #[test]
 fn restored_background_calls_keep_known_results_and_stop_unmatched_work() {
@@ -387,7 +388,9 @@ fn working_indicator_follows_the_turn_lifecycle() {
     assert!(typed.contains("working…"), "{typed}");
 
     // The word is steady: streaming and tool activity do not change it.
-    app.engine_event(EngineEvent::TextDelta { delta: "hi".into() });
+    app.engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
+        delta: "hi".into(),
+    }));
     app.tool_started("call-1", "bash", Default::default());
     let busy = at(&mut app, 2500);
     assert!(busy.starts_with("─ ●"), "{busy}");
@@ -803,11 +806,11 @@ fn job_completion_after_final_request_starts_follow_up_turn() {
 fn platform_completion_before_ready_turn_complete_starts_follow_up_turn() {
     let mut app = TestApp::builder().build();
     app.start_turn(7);
-    app.inject_engine(EngineEvent::TurnComplete {
+    app.inject_engine(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
         turn_id: 7,
         history: None,
         meta: None,
-    })
+    }))
     .expect("queue ready turn completion");
 
     app.tui
@@ -856,13 +859,15 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
                 output: String::new(),
             },
         ));
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id: 7,
-        delta: protocol::CanonicalHistoryDelta::new(
-            app.session_snapshot().history.len(),
-            vec![protocol::HistoryItem::note(note)],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id: 7,
+            delta: protocol::CanonicalHistoryDelta::new(
+                app.session_snapshot().history.len(),
+                vec![protocol::HistoryItem::note(note)],
+            ),
+        },
+    )));
     assert_eq!(app.conversation_probe().pending_history_append_count(), 0);
 
     assert!(app.finish_turn());
@@ -917,10 +922,15 @@ fn mid_turn_job_completions_wait_dimmed_under_the_transcript() {
         .iter()
         .all(|line| !line.contains("background process")));
 
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id: 7,
-        delta: protocol::CanonicalHistoryDelta::new(app.session_snapshot().history.len(), notes),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id: 7,
+            delta: protocol::CanonicalHistoryDelta::new(
+                app.session_snapshot().history.len(),
+                notes,
+            ),
+        },
+    )));
     let frame = app.render_to_frame();
     let (col, row) = app
         .screen_position("background processes finished: 2, 1 failed: 4243 exited with code 1")

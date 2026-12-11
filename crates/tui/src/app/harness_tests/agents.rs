@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 fn observed(app: &mut TestApp, status: protocol::AgentStatus) -> String {
     let parent = app.session_snapshot().id;
@@ -108,9 +109,9 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
         session_id: parent,
         agent_id: "b".into(),
         generation: 1,
-        event: Box::new(EngineEvent::TextDelta {
+        event: Box::new(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "Streaming update".into(),
-        }),
+        })),
     }));
     app.feed_one(SourceEvent::Tick(300));
     drive_lua_tasks(&mut app);
@@ -221,9 +222,9 @@ fn agent_observation_viewer_does_not_enable_delegation_or_require_a_parent_turn(
         session_id: parent.clone(),
         agent_id: "native-child".into(),
         generation: 1,
-        event: Box::new(EngineEvent::TextDelta {
+        event: Box::new(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "Child report marker".into(),
-        }),
+        })),
     }));
     assert!(app.run_lua(
         r#"
@@ -431,7 +432,7 @@ fn native_session_events_for_another_session_are_ignored() {
     native_background_session(&mut app);
     app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
         session_id: "other-session".into(),
-        event: Box::new(EngineEvent::HistoryAppended {
+        event: Box::new(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 1,
             delta: protocol::CanonicalHistoryDelta::new(
                 0,
@@ -443,7 +444,7 @@ fn native_session_events_for_another_session_are_ignored() {
                     ),
                 )],
             ),
-        }),
+        })),
     }));
     assert!(app.session_history().is_empty());
 }
@@ -670,9 +671,9 @@ fn rewinding_drops_a_reply_claude_code_is_streaming_on_its_own() {
     assert!(app.finish_turn());
     app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
         session_id,
-        event: Box::new(EngineEvent::TextDelta {
+        event: Box::new(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "WAKE_REPLY\n\nstill streaming".into(),
-        }),
+        })),
     }));
     for _ in 0..10 {
         app.advance_animation(100);
@@ -684,22 +685,26 @@ fn rewinding_drops_a_reply_claude_code_is_streaming_on_its_own() {
     app.press_mod(KeyCode::Char('u'), KeyModifiers::CONTROL);
     app.start_submitted_turn("again");
     let turn_id = app.current_turn_id().unwrap();
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "AFTER".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id,
-        delta: protocol::CanonicalHistoryDelta::new(
-            app.session_history().len(),
-            vec![protocol::HistoryItem::Assistant(
-                protocol::AssistantStep::terminal(
-                    Some(protocol::Content::text("AFTER")),
-                    None,
-                    Vec::new(),
-                ),
-            )],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "AFTER".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id,
+            delta: protocol::CanonicalHistoryDelta::new(
+                app.session_history().len(),
+                vec![protocol::HistoryItem::Assistant(
+                    protocol::AssistantStep::terminal(
+                        Some(protocol::Content::text("AFTER")),
+                        None,
+                        Vec::new(),
+                    ),
+                )],
+            ),
+        },
+    )));
     assert!(app.finish_turn());
     let frame = app.render_to_frame().text();
     assert!(frame.contains("AFTER"), "{frame}");
@@ -863,16 +868,18 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
     assert!(frame.styles[process_row as usize][process_col as usize].dim);
     assert!(frame.styles[message_row as usize][message_col as usize].dim);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id: 7,
-        delta: protocol::CanonicalHistoryDelta::new(
-            app.session_snapshot().history.len(),
-            vec![
-                protocol::HistoryItem::note(process),
-                protocol::HistoryItem::note(message),
-            ],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id: 7,
+            delta: protocol::CanonicalHistoryDelta::new(
+                app.session_snapshot().history.len(),
+                vec![
+                    protocol::HistoryItem::note(process),
+                    protocol::HistoryItem::note(message),
+                ],
+            ),
+        },
+    )));
     let frame = app.render_to_frame();
     assert_eq!(
         frame.text().matches("message from worker").count(),
@@ -906,10 +913,10 @@ fn agent_says(app: &mut TestApp, parent: &str, id: &str, index: usize, text: &st
         app,
         parent,
         id,
-        EngineEvent::HistoryAppended {
+        protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 0,
             delta: protocol::CanonicalHistoryDelta::new(index, said(text)),
-        },
+        }),
     );
 }
 
@@ -1056,7 +1063,7 @@ fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
         &mut app,
         &parent,
         "a",
-        EngineEvent::Steered {
+        protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id: 0,
             ids: Vec::new(),
             delta: protocol::CanonicalHistoryDelta::new(
@@ -1065,14 +1072,14 @@ fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
                     "STEERED_TEXT",
                 ))],
             ),
-        },
+        }),
     );
     agent_says(&mut app, &parent, "a", 2, "AFTER_STEER");
     agent_event(
         &mut app,
         &parent,
         "a",
-        EngineEvent::ToolStarted {
+        protocol::EngineEvent::Turn(TurnEvent::ToolStarted {
             invocation_id: protocol::InvocationId::new(41),
             call_id: "call-41".into(),
             tool_name: "bash".into(),
@@ -1081,7 +1088,7 @@ fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
                 serde_json::json!("sleep 4; echo LIVE_COMMAND"),
             )]),
             called_at_ms: 0,
-        },
+        }),
     );
     app.advance_animation(300);
     let frame = app.render_to_frame().text();

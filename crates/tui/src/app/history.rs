@@ -4411,14 +4411,14 @@ mod checkpoint_tests {
             .any(|item| matches!(item, HistoryItem::Assistant(_))));
 
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
-            protocol::EngineEvent::TurnComplete {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
                 turn_id,
                 history: Some(protocol::CanonicalHistoryDelta::new(
                     submitted_history_idx,
                     vec![submitted.clone()],
                 )),
                 meta: None,
-            },
+            }),
         ));
 
         assert!(app.tui.overlays.notification().is_none());

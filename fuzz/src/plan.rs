@@ -78,28 +78,36 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             PostCheck::None,
         ),
         FuzzOp::EngineText(s) => (
-            Some(SourceEvent::engine(EngineEvent::Text { content: s })),
+            Some(SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::Text { content: s },
+            ))),
             PostCheck::TextFlushed,
         ),
         FuzzOp::EngineTextDelta(s) => (
-            Some(SourceEvent::engine(EngineEvent::TextDelta { delta: s })),
+            Some(SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::TextDelta { delta: s },
+            ))),
             PostCheck::None,
         ),
         FuzzOp::EngineThinking(s) => (
-            Some(SourceEvent::engine(EngineEvent::Reasoning {
-                kind: ReasoningKind::Raw,
-                title: None,
-                content: s,
-            })),
+            Some(SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::Reasoning {
+                    kind: ReasoningKind::Raw,
+                    title: None,
+                    content: s,
+                },
+            ))),
             PostCheck::ThinkingFlushed,
         ),
         FuzzOp::EngineThinkingDelta(s) => (
-            Some(SourceEvent::engine(EngineEvent::ReasoningPartDelta {
-                id: "fuzz:raw:0".into(),
-                kind: ReasoningKind::Raw,
-                delta: s,
-                title: None,
-            })),
+            Some(SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::ReasoningPartDelta {
+                    id: "fuzz:raw:0".into(),
+                    kind: ReasoningKind::Raw,
+                    delta: s,
+                    title: None,
+                },
+            ))),
             PostCheck::None,
         ),
         FuzzOp::EngineToolStart {
@@ -109,23 +117,27 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
         } => {
             let invocation_id = fuzz_invocation_id(call_id);
             let cid = call_id_string(call_id);
-            let ev = SourceEvent::engine(EngineEvent::ToolStarted {
-                invocation_id,
-                call_id: cid,
-                tool_name,
-                args: args.into_map(),
-                called_at_ms: u64::from(call_id),
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::ToolStarted {
+                    invocation_id,
+                    call_id: cid,
+                    tool_name,
+                    args: args.into_map(),
+                    called_at_ms: u64::from(call_id),
+                },
+            ));
             (Some(ev), PostCheck::ToolStarted { invocation_id })
         }
         FuzzOp::EngineToolOutput { call_id, chunk } => {
             let invocation_id = fuzz_invocation_id(call_id);
             let cid = call_id_string(call_id);
-            let ev = SourceEvent::engine(EngineEvent::ToolOutput {
-                invocation_id,
-                call_id: cid,
-                line: chunk.replace(['\r', '\n'], " "),
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::ToolOutput {
+                    invocation_id,
+                    call_id: cid,
+                    line: chunk.replace(['\r', '\n'], " "),
+                },
+            ));
             (Some(ev), PostCheck::ToolOutput { invocation_id })
         }
         FuzzOp::EngineToolFinish {
@@ -135,12 +147,14 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
         } => {
             let invocation_id = fuzz_invocation_id(call_id);
             let cid = call_id_string(call_id);
-            let ev = SourceEvent::engine(EngineEvent::ToolFinished {
-                invocation_id,
-                call_id: cid,
-                result: ToolOutcome::new(content, is_error, None),
-                elapsed_ms: Some(0),
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::ToolFinished {
+                    invocation_id,
+                    call_id: cid,
+                    result: ToolOutcome::new(content, is_error, None),
+                    elapsed_ms: Some(0),
+                },
+            ));
             (Some(ev), PostCheck::ToolFinished { invocation_id })
         }
         FuzzOp::ExecOutput(s) => (Some(SourceEvent::ExecOutput(s)), PostCheck::None),
@@ -151,11 +165,13 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             unreachable!("EngineTurnComplete handled inline in apply()")
         }
         FuzzOp::EngineTurnError(message) => {
-            let ev = SourceEvent::engine(EngineEvent::TurnError {
-                message,
-                kind: None,
-                retry_at_ms: None,
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::TurnError {
+                    message,
+                    kind: None,
+                    retry_at_ms: None,
+                },
+            ));
             (Some(ev), PostCheck::TurnErrored)
         }
         FuzzOp::EngineSteered { text, count } => {
@@ -164,21 +180,23 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
                 .with_sent_at_ms(1_742_567_823_000);
             let mut ids = app.queued_steer_ids();
             ids.truncate(n);
-            let ev = SourceEvent::engine(EngineEvent::Steered {
-                turn_id: app.current_turn_id().unwrap_or(0),
-                ids,
-                delta: protocol::CanonicalHistoryDelta::new(
-                    app.session_message_count(),
-                    vec![item; n],
-                ),
-            });
+            let ev =
+                SourceEvent::engine(protocol::EngineEvent::Turn(protocol::TurnEvent::Steered {
+                    turn_id: app.current_turn_id().unwrap_or(0),
+                    ids,
+                    delta: protocol::CanonicalHistoryDelta::new(
+                        app.session_message_count(),
+                        vec![item; n],
+                    ),
+                }));
             (Some(ev), PostCheck::Steered { count: n })
         }
         FuzzOp::EngineRetrying { delay_ms, attempt } => {
-            let ev = SourceEvent::engine(EngineEvent::Retrying {
-                delay_ms: u64::from(delay_ms),
-                attempt: u32::from(attempt),
-            });
+            let ev =
+                SourceEvent::engine(protocol::EngineEvent::Turn(protocol::TurnEvent::Retrying {
+                    delay_ms: u64::from(delay_ms),
+                    attempt: u32::from(attempt),
+                }));
             (Some(ev), PostCheck::Retrying)
         }
         FuzzOp::EngineTokenUsage {
@@ -199,13 +217,15 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
                 cache_write_tokens: None,
                 reasoning_tokens: None,
             };
-            let ev = SourceEvent::engine(EngineEvent::TokenUsage {
-                usage,
-                model: String::new(),
-                tokens_per_sec: Some(f64::from(tps)),
-                cost_usd: Some(cost_usd),
-                background,
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::TokenUsage {
+                    usage,
+                    model: String::new(),
+                    tokens_per_sec: Some(f64::from(tps)),
+                    cost_usd: Some(cost_usd),
+                    background,
+                },
+            ));
             (
                 Some(ev),
                 PostCheck::TokenUsageReceived {
@@ -346,12 +366,14 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             tool_name,
             delta,
         } => {
-            let ev = SourceEvent::engine(EngineEvent::ToolCallDraftDelta {
-                stream_id: call_id.clone(),
-                call_id: Some(call_id),
-                tool_name: Some(tool_name),
-                delta,
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::ToolCallDraftDelta {
+                    stream_id: call_id.clone(),
+                    call_id: Some(call_id),
+                    tool_name: Some(tool_name),
+                    delta,
+                },
+            ));
             (Some(ev), PostCheck::None)
         }
         FuzzOp::EngineAskResponse { id, content } => {
@@ -362,7 +384,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             });
             (Some(ev), PostCheck::None)
         }
-        FuzzOp::EngineAskError {
+        FuzzOp::ModelError {
             id,
             kind_idx,
             message,
@@ -371,7 +393,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             let ev = SourceEvent::engine(EngineEvent::EngineAskResponse {
                 id,
                 message: None,
-                error: Some(EngineAskError { kind, message }),
+                error: Some(ModelError { kind, message }),
             });
             (Some(ev), PostCheck::None)
         }
@@ -571,7 +593,7 @@ pub(crate) fn try_dispatch_side_channel(app: &mut TestApp, op: FuzzOp) -> Result
                 let ev = SourceEvent::engine(EngineEvent::EngineAskResponse {
                     id,
                     message: None,
-                    error: Some(EngineAskError { kind, message }),
+                    error: Some(ModelError { kind, message }),
                 });
                 app.feed_one(ev);
             }
@@ -685,14 +707,16 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
             let count = usize::from(msg_count);
             let id = app.current_turn_id().unwrap_or(0);
             let first_index = pre.checkpoint_first_live_index.unwrap_or(0);
-            let ev = SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id: id,
-                history: Some(CanonicalHistoryDelta::new(
-                    first_index,
-                    synth_history(count),
-                )),
-                meta: None,
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::TurnComplete {
+                    turn_id: id,
+                    history: Some(CanonicalHistoryDelta::new(
+                        first_index,
+                        synth_history(count),
+                    )),
+                    meta: None,
+                },
+            ));
             (
                 Some(ev),
                 PostCheck::TurnCompleted {
@@ -705,10 +729,12 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
             let count = usize::from(msg_count);
             let id = app.current_turn_id().unwrap_or(0);
             let first_index = pre.checkpoint_first_live_index.unwrap_or(0);
-            let ev = SourceEvent::engine(EngineEvent::HistoryUpdated {
-                turn_id: id,
-                update: CanonicalHistoryDelta::new(first_index, synth_history(count)),
-            });
+            let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::HistoryUpdated {
+                    turn_id: id,
+                    update: CanonicalHistoryDelta::new(first_index, synth_history(count)),
+                },
+            ));
             (
                 Some(ev),
                 PostCheck::MessagesReplaced {

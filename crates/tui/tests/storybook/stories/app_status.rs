@@ -1,18 +1,19 @@
 //! Statusline width and priority stories.
 
 use crate::app_story;
-use protocol::{EngineAskErrorKind, EngineEvent};
+use protocol::TurnEvent;
+use protocol::{EngineEvent, ModelErrorKind};
 
 app_story!(quota_pause, |ctx| {
     ctx.set_viewport(80, 12);
     ctx.run_lua(r#"smelt.settings.auto_continue = "always""#);
     ctx.push_user_turn("Finish the current task.");
     ctx.push_queued_message("Then run the tests.");
-    ctx.engine(EngineEvent::TurnError {
+    ctx.engine(EngineEvent::Turn(TurnEvent::TurnError {
         message: "quota exceeded".into(),
-        kind: Some(EngineAskErrorKind::Quota),
+        kind: Some(ModelErrorKind::Quota),
         retry_at_ms: Some(1_742_576_400_000),
-    });
+    }));
     ctx.assert_snapshot_named("scheduled");
     ctx.set_viewport(36, 12);
     ctx.assert_snapshot_named("narrow");
@@ -168,18 +169,18 @@ app_story!(statusline_built_ins_all_visible, |ctx| {
         smelt.session.set_title("Fix parser", { slug = "fix-parser" })
         "#,
     );
-    ctx.engine(EngineEvent::TokenUsage {
+    ctx.engine(EngineEvent::Turn(TurnEvent::TokenUsage {
         model: "test-model".into(),
         usage: protocol::TokenUsage::default(),
         tokens_per_sec: Some(42.0),
         cost_usd: None,
         background: false,
-    });
-    ctx.engine(EngineEvent::TurnComplete {
+    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::TurnComplete {
         turn_id: 1,
         history: None,
         meta: None,
-    });
+    }));
     let session_id = ctx.session_id();
     ctx.engine(running_agent(session_id.clone(), "agent-review", "Review"));
     ctx.engine(running_agent(session_id, "agent-docs", "Docs"));

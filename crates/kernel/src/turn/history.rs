@@ -2,9 +2,9 @@
 
 use super::Runner;
 use protocol::{
-    AssistantStep, CanonicalHistoryDelta, Content, EngineEvent, HistoryAppend, HistoryAppendPlan,
+    AssistantStep, CanonicalHistoryDelta, Content, HistoryAppend, HistoryAppendPlan,
     HistoryAppendPolicy, HistoryAppendResult, HistoryItem, HistoryNote, HistoryNoteKind,
-    ModelHistoryCoordinates, ModelHistoryIndex, StartTurnInput, SteerId,
+    ModelHistoryCoordinates, ModelHistoryIndex, StartTurnInput, SteerId, TurnEvent,
 };
 
 impl Runner<'_> {
@@ -102,7 +102,7 @@ impl Runner<'_> {
         let first_index = self.public_history_len();
         self.push_current_turn_input(input);
         let delta = self.history_append_delta_from(first_index);
-        self.emit(EngineEvent::Steered {
+        self.emit(TurnEvent::Steered {
             turn_id: self.turn_id,
             ids: vec![id],
             delta,
@@ -164,7 +164,7 @@ impl Runner<'_> {
     pub(super) fn emit_history_appended_from(&mut self, first_index: usize) {
         let delta = self.history_append_delta_from(first_index);
         if !delta.items.is_empty() {
-            self.emit(EngineEvent::HistoryAppended {
+            self.emit(TurnEvent::HistoryAppended {
                 turn_id: self.turn_id,
                 delta,
             });
@@ -187,7 +187,7 @@ impl Runner<'_> {
     pub(super) fn emit_messages_snapshot(&mut self) {
         let _perf = smelt_perf::perf::begin("kernel:history:emit_snapshot");
         let update = self.unreported_history();
-        self.emit(EngineEvent::HistoryUpdated {
+        self.emit(TurnEvent::HistoryUpdated {
             turn_id: self.turn_id,
             update,
         });

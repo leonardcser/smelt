@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 /// Records the latest `turn_end` payload in the Lua global `turn_end`.
 fn record_turn_end(app: &mut TestApp) {
@@ -22,11 +23,13 @@ fn turn_error_ends_the_turn_and_preserves_both_queue_stages() {
     app.steer("steer during error");
     app.push_queued_message("next turn after error".to_string());
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-        message: "connection failed".to_string(),
-        kind: None,
-        retry_at_ms: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "connection failed".to_string(),
+            kind: None,
+            retry_at_ms: None,
+        },
+    )));
 
     assert!(!app.agent_running());
     assert_eq!(app.queued_request_count(), 1);
@@ -72,11 +75,13 @@ fn ctrl_c_quits_from_interrupted_and_interrupted_paused() {
         let mut app = TestApp::builder().build();
         app.start_turn(1);
         if paused {
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                message: "connection failed".to_string(),
-                kind: Some(protocol::EngineAskErrorKind::Network),
-                retry_at_ms: None,
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnError {
+                    message: "connection failed".to_string(),
+                    kind: Some(protocol::ModelErrorKind::Network),
+                    retry_at_ms: None,
+                },
+            )));
             assert_eq!(
                 app.tui.prompt_work_state(),
                 crate::app::PromptWorkState::Paused
@@ -116,11 +121,13 @@ fn paused_commands_run_like_interrupted_commands() {
             )));
             app.start_turn(1);
             if paused {
-                app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                    message: "connection failed".to_string(),
-                    kind: Some(protocol::EngineAskErrorKind::Network),
-                    retry_at_ms: None,
-                }));
+                app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                    TurnEvent::TurnError {
+                        message: "connection failed".to_string(),
+                        kind: Some(protocol::ModelErrorKind::Network),
+                        retry_at_ms: None,
+                    },
+                )));
                 assert_eq!(
                     app.tui.prompt_work_state(),
                     crate::app::PromptWorkState::Paused
@@ -150,11 +157,13 @@ fn paused_commands_run_like_interrupted_commands() {
 fn paused_prompt_still_queues_messages_and_resumes_on_empty_enter() {
     let mut app = TestApp::builder().build();
     start_canonical_turn(&mut app);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-        message: "connection failed".to_string(),
-        kind: Some(protocol::EngineAskErrorKind::Network),
-        retry_at_ms: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "connection failed".to_string(),
+            kind: Some(protocol::ModelErrorKind::Network),
+            retry_at_ms: None,
+        },
+    )));
     app.wait_for_turn_dispatch();
 
     app.type_text("queued turn");
@@ -181,18 +190,20 @@ fn paused_prompt_still_queues_messages_and_resumes_on_empty_enter() {
 #[test]
 fn only_quota_errors_publish_a_continuation_token() {
     for (kind, name, resumable) in [
-        (protocol::EngineAskErrorKind::Quota, "quota", true),
-        (protocol::EngineAskErrorKind::Network, "network", false),
+        (protocol::ModelErrorKind::Quota, "quota", true),
+        (protocol::ModelErrorKind::Network, "network", false),
     ] {
         let mut app = TestApp::builder().build();
         record_turn_end(&mut app);
         app.start_turn(1);
 
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-            message: "provider error".into(),
-            kind: Some(kind),
-            retry_at_ms: Some(123_000),
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "provider error".into(),
+                kind: Some(kind),
+                retry_at_ms: Some(123_000),
+            },
+        )));
 
         let turn_end = recorded_turn_end(&mut app);
         assert!(turn_end.get::<bool>("cancelled").unwrap());
@@ -283,11 +294,13 @@ fn quota_pause_resumes_without_goal() {
     clear_goal(&mut app);
     start_canonical_turn(&mut app);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-        message: "quota exceeded".to_string(),
-        kind: Some(protocol::EngineAskErrorKind::Quota),
-        retry_at_ms: Some(0),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "quota exceeded".to_string(),
+            kind: Some(protocol::ModelErrorKind::Quota),
+            retry_at_ms: Some(0),
+        },
+    )));
     app.wait_for_turn_dispatch();
 
     let cmds = run_due_timers(&mut app, 1300);
@@ -303,11 +316,13 @@ fn clearing_a_goal_stops_only_its_own_paused_turns() {
             // The goal turn waits behind another turn, so it starts from the queue.
             let turn_id = start_canonical_turn(&mut app);
             assert!(app.run_lua(r#"require("smelt.goal").start("queued goal")"#));
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id,
-                history: None,
-                meta: None,
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnComplete {
+                    turn_id,
+                    history: None,
+                    meta: None,
+                },
+            )));
             app.wait_for_turn_dispatch();
         } else if goal_turn {
             assert!(app.run_lua(r#"require("smelt.goal").start("goal work")"#));
@@ -356,11 +371,11 @@ fn auto_continuation_keeps_work_signals_and_status_busy() {
         "#
         ));
         let release = app.pause_persistence();
-        app.dispatch_engine_event(EngineEvent::TurnComplete {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
             turn_id,
             history: None,
             meta: None,
-        });
+        }));
         app.tui.tick_runtime();
         app.clock.advance(std::time::Duration::from_millis(1199));
         app.tui.tick_runtime();
@@ -419,11 +434,13 @@ fn stopped_continuation_reports_completion() {
         create_auto_goal(&mut app, "stop scheduled work");
         let turn_id = start_canonical_turn(&mut app);
         app.set_terminal_focus_for_harness(false);
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         app.wait_for_turn_dispatch();
         assert!(app.run_lua(stop));
         app.pump_lua();
@@ -444,11 +461,13 @@ fn scheduled_continuation_follows_session_lifecycle() {
             with_advancing_clock(TestApp::builder().with_config_dir(config.path()).build());
         create_auto_goal(&mut app, "follow session lifecycle");
         let turn_id = start_canonical_turn(&mut app);
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         app.wait_for_turn_dispatch();
         if reset {
             app.reset_session();
@@ -478,11 +497,13 @@ fn auto_continue_goal_mode_ignores_sessions_without_goal() {
     clear_goal(&mut app);
     let turn_id = start_canonical_turn(&mut app);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
 
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
 }
@@ -493,21 +514,25 @@ fn goal_auto_continue_ignores_non_quota_errors() {
     create_auto_goal(&mut app, "finish quota test");
     start_canonical_turn(&mut app);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-        message: "network failed".to_string(),
-        kind: Some(protocol::EngineAskErrorKind::Network),
-        retry_at_ms: Some(0),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "network failed".to_string(),
+            kind: Some(protocol::ModelErrorKind::Network),
+            retry_at_ms: Some(0),
+        },
+    )));
 
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
 }
 
 fn quota_error(app: &mut TestApp, retry_at_ms: Option<u64>) {
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-        message: "quota exceeded".into(),
-        kind: Some(protocol::EngineAskErrorKind::Quota),
-        retry_at_ms,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "quota exceeded".into(),
+            kind: Some(protocol::ModelErrorKind::Quota),
+            retry_at_ms,
+        },
+    )));
     app.wait_for_turn_dispatch();
 }
 
@@ -526,18 +551,20 @@ fn scheduled_limit_recovery_reports_waiting_until_resume_or_cancellation() {
     use smelt_core::public_status::PublicState;
 
     for kind in [
-        protocol::EngineAskErrorKind::Quota,
-        protocol::EngineAskErrorKind::RateLimited,
+        protocol::ModelErrorKind::Quota,
+        protocol::ModelErrorKind::RateLimited,
     ] {
         for cancel in [false, true] {
             let mut app = isolated_app();
             start_canonical_turn(&mut app);
             let reset_at_ms = protocol::clock::unix_time_ms(app.clock.as_ref()) + 5_000;
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                message: "limit reached".into(),
-                kind: Some(kind),
-                retry_at_ms: Some(reset_at_ms),
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnError {
+                    message: "limit reached".into(),
+                    kind: Some(kind),
+                    retry_at_ms: Some(reset_at_ms),
+                },
+            )));
             app.wait_for_turn_dispatch();
 
             assert_eq!(
@@ -622,11 +649,13 @@ fn rewind_command_resubmits_edited_prompt_before_preserved_queue() {
         app.type_text("queued follow-up");
         app.press(KeyCode::Enter);
         let release = app.pause_persistence();
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-            message: "quota exceeded".into(),
-            kind: Some(protocol::EngineAskErrorKind::Quota),
-            retry_at_ms: Some(123_000),
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "quota exceeded".into(),
+                kind: Some(protocol::ModelErrorKind::Quota),
+                retry_at_ms: Some(123_000),
+            },
+        )));
         app.type_text("/rewind-first");
         app.press(KeyCode::Enter);
         assert_eq!(app.state().prompt_text, "first request");
@@ -665,11 +694,13 @@ fn rewind_keeps_existing_queue_paused_until_explicit_submission() {
             app.push_queued_message("queued follow-up".into());
             let queued = app.state().queued_inputs;
             let release = pending_persistence.then(|| app.pause_persistence());
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                message: "quota exceeded".into(),
-                kind: Some(protocol::EngineAskErrorKind::Quota),
-                retry_at_ms: Some(123_000),
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnError {
+                    message: "quota exceeded".into(),
+                    kind: Some(protocol::ModelErrorKind::Quota),
+                    retry_at_ms: Some(123_000),
+                },
+            )));
             if !pending_persistence {
                 app.wait_for_turn_dispatch();
             }
@@ -806,11 +837,13 @@ fn quota_resume_preserves_command_scope_across_reload_and_cancellation() {
         assert!(!frame.lines().any(|line| line.trim() == "/"), "{frame}");
 
         let turn_id = app.current_turn_id().unwrap();
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         app.wait_for_turn_dispatch();
         assert!(app.drain_engine_sends().iter().any(
             |cmd| matches!(cmd, protocol::UiCommand::StartTurn(payload)
@@ -934,8 +967,8 @@ fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
 #[test]
 fn quota_recovery_resumes_at_the_reported_reset_and_then_backs_off() {
     for kind in [
-        protocol::EngineAskErrorKind::Quota,
-        protocol::EngineAskErrorKind::RateLimited,
+        protocol::ModelErrorKind::Quota,
+        protocol::ModelErrorKind::RateLimited,
     ] {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "wait for the reset");
@@ -944,11 +977,13 @@ fn quota_recovery_resumes_at_the_reported_reset_and_then_backs_off() {
         quota_error(&mut app, Some(reset));
         assert!(!has_started_turn(&run_due_timers(&mut app, 150_999)));
         assert!(has_started_turn(&run_due_timers(&mut app, 1)));
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-            message: "provider limit".into(),
-            kind: Some(kind),
-            retry_at_ms: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "provider limit".into(),
+                kind: Some(kind),
+                retry_at_ms: None,
+            },
+        )));
         app.wait_for_turn_dispatch();
         assert!(app.run_lua(r#"smelt.settings.auto_continue = "off""#));
         app.reload_lua();
@@ -971,11 +1006,13 @@ fn quota_retry_starts_at_its_deadline_while_the_writer_is_paused() {
     assert!(has_started_turn(&run_due_timers(&mut app, 151_000)));
 
     let release = app.pause_persistence();
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-        message: "provider limit".into(),
-        kind: Some(protocol::EngineAskErrorKind::Quota),
-        retry_at_ms: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "provider limit".into(),
+            kind: Some(protocol::ModelErrorKind::Quota),
+            retry_at_ms: None,
+        },
+    )));
     app.feed_one(SourceEvent::Tick(59_999));
     app.tick_timers();
     assert!(!has_started_turn(&app.drain_engine_sends()));
@@ -1047,11 +1084,13 @@ fn normal_auto_continue_waits_for_background_busy_token() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "wait for background work");
     let turn_id = start_canonical_turn(&mut app);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     app.wait_for_turn_dispatch();
     assert!(app.run_lua(r#"_G.quota_busy = smelt.work.busy("background work")"#));
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
@@ -1092,21 +1131,25 @@ fn background_follow_up_invalidates_old_auto_continue_timer() {
     let mut app = isolated_app();
     create_auto_goal(&mut app, "handle background result");
     let turn_id = start_canonical_turn(&mut app);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     complete_background_job(&mut app);
     app.wait_for_turn_dispatch();
     assert!(has_started_turn(&app.drain_engine_sends()));
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
     let turn_id = app.current_turn_id().unwrap();
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     app.wait_for_turn_dispatch();
     assert!(has_started_turn(&run_due_timers(&mut app, 1300)));
 }
@@ -1148,19 +1191,21 @@ fn repeated_expired_quota_deadline_keeps_backoff_across_reload() {
 #[test]
 fn quota_retry_backs_off_to_five_minutes_once_the_reset_has_passed() {
     for kind in [
-        protocol::EngineAskErrorKind::Quota,
-        protocol::EngineAskErrorKind::RateLimited,
+        protocol::ModelErrorKind::Quota,
+        protocol::ModelErrorKind::RateLimited,
     ] {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "keep trying after the reset");
         start_canonical_turn(&mut app);
         app.push_queued_message("keep queued".into());
         for delay in [1_200, 60_000, 120_000, 240_000, 300_000] {
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                message: "provider limit".into(),
-                kind: Some(kind),
-                retry_at_ms: Some(0),
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnError {
+                    message: "provider limit".into(),
+                    kind: Some(kind),
+                    retry_at_ms: Some(0),
+                },
+            )));
             app.wait_for_turn_dispatch();
             assert!(!has_started_turn(&run_due_timers(&mut app, delay - 1)));
             let cmds = run_due_timers(&mut app, 1);
@@ -1247,11 +1292,13 @@ fn quota_recovery_starts_fresh_after_success_or_manual_resume() {
             app.wait_for_turn_dispatch();
         } else {
             let turn_id = app.current_turn_id().unwrap();
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id,
-                history: None,
-                meta: None,
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnComplete {
+                    turn_id,
+                    history: None,
+                    meta: None,
+                },
+            )));
             start_canonical_turn(&mut app);
         }
         app.drain_engine_sends();
@@ -1284,9 +1331,11 @@ fn resuming_turn_keeps_the_pause_status_until_output_arrives() {
 
     quota_error(&mut app, Some(0));
     assert!(has_started_turn(&run_due_timers(&mut app, 120_000)));
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "back".into(),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "back".into(),
+        },
+    )));
     assert!(app.run_lua(
         r#"
         assert(smelt.signal.get("auto_continue_status") == nil)
@@ -1344,11 +1393,13 @@ fn cancellation_after_completion_prevents_auto_continue_and_background_restart()
     let mut app = isolated_app();
     create_auto_goal(&mut app, "cancel completed turn continuation");
     let turn_id = start_canonical_turn(&mut app);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     assert!(app.run_lua("smelt.engine.cancel()"));
     complete_background_job(&mut app);
     assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
@@ -1357,18 +1408,20 @@ fn cancellation_after_completion_prevents_auto_continue_and_background_restart()
 #[test]
 fn nearby_quota_and_rate_limit_resets_preempt_the_first_periodic_retry() {
     for kind in [
-        protocol::EngineAskErrorKind::Quota,
-        protocol::EngineAskErrorKind::RateLimited,
+        protocol::ModelErrorKind::Quota,
+        protocol::ModelErrorKind::RateLimited,
     ] {
         let mut app = isolated_app();
         create_auto_goal(&mut app, "wait for the reset");
         start_canonical_turn(&mut app);
         let now = protocol::clock::unix_time_ms(app.clock.as_ref());
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-            message: "provider limit".into(),
-            kind: Some(kind),
-            retry_at_ms: Some(now + 5_000),
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "provider limit".into(),
+                kind: Some(kind),
+                retry_at_ms: Some(now + 5_000),
+            },
+        )));
         app.wait_for_turn_dispatch();
         assert!(!has_started_turn(&run_due_timers(&mut app, 5_999)));
         assert!(has_started_turn(&run_due_timers(&mut app, 1)));
@@ -1385,11 +1438,13 @@ fn auto_continue_waits_for_modal_prompt_ownership() {
         if paused {
             quota_error(&mut app, Some(0));
         } else {
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id,
-                history: None,
-                meta: None,
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnComplete {
+                    turn_id,
+                    history: None,
+                    meta: None,
+                },
+            )));
         }
         app.wait_for_turn_dispatch();
         assert!(app.run_lua("_G.modal_owner = smelt.prompt.acquire()"));
@@ -1500,9 +1555,11 @@ fn withdrawing_queued_goal_creation_does_not_activate_or_replace_a_goal() {
                 ));
             }
             let turn_id = start_canonical_turn(&mut app);
-            app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-                delta: "Working on the original request".into(),
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TextDelta {
+                    delta: "Working on the original request".into(),
+                },
+            )));
             app.type_text("/goal withdrawn objective");
             app.press_mod(KeyCode::Enter, modifiers);
             app.press(KeyCode::Esc);
@@ -1525,11 +1582,13 @@ fn withdrawing_queued_goal_creation_does_not_activate_or_replace_a_goal() {
             } else {
                 r#"assert(require("smelt.goal").current() == nil)"#
             }));
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id,
-                history: None,
-                meta: None,
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnComplete {
+                    turn_id,
+                    history: None,
+                    meta: None,
+                },
+            )));
             assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
             assert!(!app.agent_running());
         }
@@ -1564,11 +1623,13 @@ fn goal_stop_controls_while_running_prevent_auto_continuation_after_turn_end() {
             if quota {
                 quota_error(&mut app, Some(0));
             } else {
-                app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                    turn_id,
-                    history: None,
-                    meta: None,
-                }));
+                app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                    TurnEvent::TurnComplete {
+                        turn_id,
+                        history: None,
+                        meta: None,
+                    },
+                )));
             }
             assert!(
                 !has_started_turn(&run_due_timers(&mut app, 1300)),
@@ -1598,11 +1659,13 @@ fn goal_resume_controls_while_running_continue_only_after_turn_end() {
         assert!(!has_started_turn(&run_due_timers(&mut app, 1300)));
         assert_eq!(app.current_turn_id(), Some(turn_id));
 
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         app.wait_for_turn_dispatch();
         assert!(
             has_started_turn(&run_due_timers(&mut app, 1300)),
@@ -1665,11 +1728,13 @@ fn turn_complete_still_chains_queued_turn() {
     app.start_turn(1);
     app.push_queued_message("next turn after complete".to_string());
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: None,
+        },
+    )));
 
     app.wait_for_turn_dispatch();
     assert!(
@@ -1711,15 +1776,17 @@ fn native_compaction_shows_its_phase_and_leaves_a_marker() {
     assert_eq!(compaction_blocks(&app), (Vec::new(), true));
 
     app.engine_event(EngineEvent::ContextTokens { tokens: 1_192 });
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id: 1,
-        delta: protocol::CanonicalHistoryDelta::new(
-            app.session_snapshot().history.len(),
-            vec![protocol::HistoryItem::note(
-                protocol::HistoryNote::compaction(Some(27_445), Some(1_192)),
-            )],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id: 1,
+            delta: protocol::CanonicalHistoryDelta::new(
+                app.session_snapshot().history.len(),
+                vec![protocol::HistoryItem::note(
+                    protocol::HistoryNote::compaction(Some(27_445), Some(1_192)),
+                )],
+            ),
+        },
+    )));
     app.engine_event(EngineEvent::NativeCompaction {
         state: NativeCompaction::Finished {
             before_tokens: Some(27_445),
@@ -1776,11 +1843,13 @@ fn complete_native_turn(app: &mut TestApp) -> String {
     let turn_id = start_canonical_turn(app);
     let session_id = app.session_snapshot().id;
     native_state(app, &session_id, true, false);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     app.wait_for_turn_dispatch();
     assert!(!app.agent_running());
     session_id
@@ -1797,11 +1866,11 @@ fn native_state(app: &mut TestApp, session_id: &str, active: bool, working: bool
 fn native_quota_error(app: &mut TestApp, session_id: &str) {
     app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
         session_id: session_id.into(),
-        event: Box::new(EngineEvent::TurnError {
+        event: Box::new(protocol::EngineEvent::Turn(TurnEvent::TurnError {
             message: "quota exceeded".into(),
-            kind: Some(protocol::EngineAskErrorKind::Quota),
+            kind: Some(protocol::ModelErrorKind::Quota),
             retry_at_ms: Some(0),
-        }),
+        })),
     }));
 }
 
@@ -1809,11 +1878,13 @@ fn native_quota_error(app: &mut TestApp, session_id: &str) {
 fn quota_error_between_turns_pauses_and_resumes() {
     let mut app = isolated_app();
     let turn_id = start_canonical_turn(&mut app);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     app.wait_for_turn_dispatch();
     assert!(!app.agent_running());
 

@@ -148,6 +148,20 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             self.executions.insert(request_id, call);
             return;
         }
+        let output = {
+            let tx = tx.clone();
+            let (invocation_id, call_id) = (call.invocation_id, call.call_id.clone());
+            smelt_kernel::OutputSink::new(move |line| {
+                let _ = tx.send(
+                    protocol::TurnEvent::ToolOutput {
+                        invocation_id,
+                        call_id: call_id.clone(),
+                        line,
+                    }
+                    .into(),
+                );
+            })
+        };
         let tool_call = smelt_kernel::ToolCall {
             invocation_id: call.invocation_id,
             call_id: call.call_id.clone(),
@@ -155,6 +169,7 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             args: call.args.clone(),
             called_at_ms: 0,
             cancel: self.cancel.child_token(),
+            output,
         };
         self.running.push(Box::pin(async move {
             (call, crate::run_core_tool(core_tools, tool_call).await)

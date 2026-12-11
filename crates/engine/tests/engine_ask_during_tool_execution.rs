@@ -2,6 +2,7 @@
 //! across in-flight provider requests and concurrent or sequential tool waits.
 
 use engine::EngineConfig;
+use protocol::TurnEvent;
 use protocol::{
     AgentMode, Content, EngineEvent, Message, ModelConfig, ModelTarget, ReasoningEffort,
     RequestRuntimeConfig, StartTurnPayload, ToolDef, ToolExecutionMode, ToolMetadata, UiCommand,
@@ -275,7 +276,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
                 }
             }
             Some(engine::EngineOutput::Event(event)) => match event {
-                EngineEvent::TextDelta { .. } if first_delta => {
+                EngineEvent::Turn(TurnEvent::TextDelta { .. }) if first_delta => {
                     first_delta = false;
                     if case == ResponseSteeringCase::ProviderAndHook {
                         handle.send(UiCommand::Steer {
@@ -296,20 +297,25 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
                         response.send(None).unwrap();
                     }
                 }
-                EngineEvent::HistoryAppended { delta, .. } | EngineEvent::Steered { delta, .. } => {
+                EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
+                | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
                     assert_eq!(delta.first_index.get(), history.len(), "{case:?}");
                     history.extend(delta.items);
                 }
-                EngineEvent::HistoryUpdated { update, .. } => {
+                EngineEvent::Turn(TurnEvent::HistoryUpdated { update, .. }) => {
                     history.truncate(update.first_index.get());
                     history.extend(update.items);
                 }
-                EngineEvent::Withdrawn { ids, .. } => withdrawn.extend(ids),
-                EngineEvent::ResponseDraftRejected => panic!("valid answer was rejected: {case:?}"),
-                EngineEvent::TurnError { message, .. } => panic!("{message}"),
-                EngineEvent::TurnComplete {
+                EngineEvent::Turn(TurnEvent::Withdrawn { ids, .. }) => withdrawn.extend(ids),
+                EngineEvent::Turn(TurnEvent::ResponseDraftRejected) => {
+                    panic!("valid answer was rejected: {case:?}")
+                }
+                EngineEvent::Turn(TurnEvent::TurnError { message, .. }) => {
+                    panic!("{message}")
+                }
+                EngineEvent::Turn(TurnEvent::TurnComplete {
                     history: update, ..
-                } => {
+                }) => {
                     if let Some(update) = update {
                         history.truncate(update.first_index.get());
                         history.extend(update.items);
@@ -597,11 +603,13 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                         });
                     }
                 }
-                Some(EngineEvent::TurnComplete { .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => {
                     turn_completed = true;
                     break;
                 }
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(_) => {}
                 None => panic!("engine stopped before turn completion"),
             }
@@ -754,7 +762,9 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         loop {
             match handle.recv().await {
                 Some(EngineEvent::EngineAskResponse { id, .. }) if id == barrier_id => break,
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -771,21 +781,27 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
     tokio::time::timeout(TEST_DEADLINE, async {
         while lifecycle.len() < 2 {
             match handle.recv().await {
-                Some(EngineEvent::ToolStarted { call_id, .. }) if call_id == TOOL_CALL_ID => {
+                Some(EngineEvent::Turn(TurnEvent::ToolStarted { call_id, .. }))
+                    if call_id == TOOL_CALL_ID =>
+                {
                     lifecycle.push("tool_started");
                     release_tool.add_permits(1);
                 }
-                Some(EngineEvent::ToolFinished { call_id, .. }) if call_id == TOOL_CALL_ID => {
+                Some(EngineEvent::Turn(TurnEvent::ToolFinished { call_id, .. }))
+                    if call_id == TOOL_CALL_ID =>
+                {
                     lifecycle.push("tool_finished");
                 }
-                Some(EngineEvent::Steered { delta, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::Steered { delta, .. })) => {
                     assert!(matches!(delta.items.as_slice(),
                         [protocol::HistoryItem::User { content, .. }]
                             if content.text_content() == "queued follow-up"
                     ));
                     lifecycle.push("steered");
                 }
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -806,7 +822,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
     tokio::time::timeout(TEST_DEADLINE, async {
         loop {
             match handle.recv().await {
-                Some(EngineEvent::Steered { turn_id, delta, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::Steered { turn_id, delta, .. })) => {
                     assert_eq!(turn_id, 1);
                     assert!(matches!(
                         delta.items.as_slice(),
@@ -818,7 +834,9 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
                     ));
                     break;
                 }
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -894,12 +912,14 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
     tokio::time::timeout(TEST_DEADLINE, async {
         while started.len() < expected_calls.len() {
             match handle.recv().await {
-                Some(EngineEvent::ToolStarted { call_id, .. })
+                Some(EngineEvent::Turn(TurnEvent::ToolStarted { call_id, .. }))
                     if expected_calls.contains(call_id.as_str()) =>
                 {
                     started.insert(call_id);
                 }
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -923,20 +943,22 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
     tokio::time::timeout(TEST_DEADLINE, async {
         while lifecycle.len() < 3 {
             match handle.recv().await {
-                Some(EngineEvent::ToolFinished { call_id, .. })
+                Some(EngineEvent::Turn(TurnEvent::ToolFinished { call_id, .. }))
                     if expected_calls.contains(call_id.as_str()) =>
                 {
                     assert!(finished.insert(call_id), "tool finished more than once");
                     lifecycle.push("tool_finished");
                 }
-                Some(EngineEvent::Steered { delta, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::Steered { delta, .. })) => {
                     assert!(matches!(delta.items.as_slice(),
                         [protocol::HistoryItem::User { content, .. }]
                             if content.text_content() == "queued follow-up"
                     ));
                     lifecycle.push("steered");
                 }
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -957,8 +979,10 @@ async fn queued_message_is_acknowledged_after_all_parallel_tools_finish() {
     tokio::time::timeout(TEST_DEADLINE, async {
         loop {
             match handle.recv().await {
-                Some(EngineEvent::TurnComplete { .. }) => break,
-                Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+                Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => break,
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    panic!("turn failed: {message}")
+                }
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -1091,7 +1115,7 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
                             attachments: Vec::new(),
                         });
                     }
-                    Some(EngineEvent::HistoryAppended { delta, .. }) => {
+                    Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {
                         for item in delta.items.iter() {
                             if let protocol::HistoryItem::Assistant(step) = item {
                                 if let Some(reasoning) = &step.reasoning {
@@ -1106,8 +1130,8 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
                             }
                         }
                     }
-                    Some(EngineEvent::TurnComplete { .. }) => break,
-                    Some(EngineEvent::TurnError { message, .. }) => {
+                    Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => break,
+                    Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
                         panic!("turn failed: {message}")
                     }
                     Some(_) => {}
@@ -1246,8 +1270,10 @@ async fn model_switch_during_in_flight_request_applies_at_next_request_boundary(
 
     loop {
         match handle.recv().await {
-            Some(EngineEvent::TurnComplete { .. }) => break,
-            Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+            Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => break,
+            Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                panic!("turn failed: {message}")
+            }
             Some(_) => {}
             None => panic!("engine stopped before turn completion"),
         }
@@ -1353,18 +1379,22 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
                     attachments: Vec::new(),
                 });
             }
-            Some(EngineEvent::ToolFinished { call_id, .. }) if call_id == TOOL_CALL_ID => {
+            Some(EngineEvent::Turn(TurnEvent::ToolFinished { call_id, .. }))
+                if call_id == TOOL_CALL_ID =>
+            {
                 lifecycle.push("tool_finished");
             }
-            Some(EngineEvent::Steered { delta, .. }) => {
+            Some(EngineEvent::Turn(TurnEvent::Steered { delta, .. })) => {
                 assert!(matches!(delta.items.as_slice(),
                     [protocol::HistoryItem::User { content, .. }]
                         if content.text_content() == "queued during tool"
                 ));
                 lifecycle.push("steered");
             }
-            Some(EngineEvent::TurnComplete { .. }) => break,
-            Some(EngineEvent::TurnError { message, .. }) => panic!("turn failed: {message}"),
+            Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => break,
+            Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                panic!("turn failed: {message}")
+            }
             Some(_) => {}
             None => panic!("engine stopped before turn completion"),
         }
@@ -1448,7 +1478,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
     .expect("empty engine ask must still answer");
     assert!(message.is_none());
     let error = error.expect("empty answer is an error");
-    assert_eq!(error.kind, protocol::EngineAskErrorKind::EmptyAnswer);
+    assert_eq!(error.kind, protocol::ModelErrorKind::EmptyAnswer);
     assert!(
         error.message.starts_with("The model returned no answer"),
         "{}",

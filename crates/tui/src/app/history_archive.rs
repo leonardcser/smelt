@@ -204,8 +204,8 @@ mod tests {
         app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
             id: app.pending_ask_id().expect("pending summary"),
             message: None,
-            error: Some(protocol::EngineAskError {
-                kind: protocol::EngineAskErrorKind::ContextWindow,
+            error: Some(protocol::ModelError {
+                kind: protocol::ModelErrorKind::ContextWindow,
                 message: "maximum context length exceeded".into(),
             }),
         });

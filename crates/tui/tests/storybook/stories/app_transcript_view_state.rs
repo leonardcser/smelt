@@ -2,6 +2,7 @@
 //! their own story modules so block-level collapsed/peek/expanded behavior is
 //! easy to inspect without duplicate tool coverage.
 
+use protocol::TurnEvent;
 use protocol::{EngineEvent, StyledLines};
 use serde_json::json;
 use smelt_core::{KeptHistoryItem, ToolStatus};
@@ -30,9 +31,9 @@ app_story!(user_message_block_states, |ctx| {
 
 app_story!(assistant_text_block_states, |ctx| {
     ctx.set_viewport(64, 14);
-    ctx.engine(EngineEvent::Text {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Text {
         content: "I'll inspect the parser, update the call sites, and then run the focused regression tests.".into(),
-    });
+    }));
     ctx.assert_snapshot_named("expanded");
 
     ctx.run_lua("smelt.transcript.fold({ kind = 'assistant' }, 'close')");
@@ -93,16 +94,16 @@ app_story!(exec_block_states, |ctx| {
 
 app_story!(thinking_block_states, |ctx| {
     ctx.set_viewport(56, 18);
-    ctx.engine(EngineEvent::Reasoning {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
         kind: protocol::ReasoningKind::Raw,
         title: None,
         content: THINKING.into(),
-    });
-    ctx.engine(EngineEvent::Reasoning {
+    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
         kind: protocol::ReasoningKind::Raw,
         title: None,
         content: THINKING_UNTITLED.into(),
-    });
+    }));
 
     ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'close')");
     ctx.assert_snapshot_named("collapsed");

@@ -2,7 +2,7 @@
 //! and the partial answer kept in case the request is cancelled.
 
 use crate::Events;
-use protocol::{EngineEvent, ReasoningKind};
+use protocol::{ReasoningKind, TurnEvent};
 use smelt_llm::{
     CompletedReasoningPart, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent,
 };
@@ -22,11 +22,11 @@ impl ProviderStreamState {
                 self.text.lock().unwrap().clear();
                 self.reasoning.lock().unwrap().clear();
                 *self.reasoning_parts.lock().unwrap() = ReasoningStreamState::default();
-                events(EngineEvent::ResponseDraftRejected);
+                events(TurnEvent::ResponseDraftRejected);
             }
             ProviderStreamEvent::TextDelta(text) => {
                 self.text.lock().unwrap().push_str(text);
-                events(EngineEvent::TextDelta {
+                events(TurnEvent::TextDelta {
                     delta: text.to_string(),
                 });
             }
@@ -42,7 +42,7 @@ impl ProviderStreamState {
                     call_id,
                     tool_name,
                 } => {
-                    events(EngineEvent::ToolCallDraftStarted {
+                    events(TurnEvent::ToolCallDraftStarted {
                         stream_id: stream_id.to_string(),
                         call_id: call_id.map(str::to_string),
                         tool_name: tool_name.map(str::to_string),
@@ -55,7 +55,7 @@ impl ProviderStreamState {
                     tool_name,
                     delta,
                 } => {
-                    events(EngineEvent::ToolCallDraftDelta {
+                    events(TurnEvent::ToolCallDraftDelta {
                         stream_id: stream_id.to_string(),
                         call_id: call_id.map(str::to_string),
                         tool_name: tool_name.map(str::to_string),
@@ -68,7 +68,7 @@ impl ProviderStreamState {
                     tool_name,
                     arguments,
                 } => {
-                    events(EngineEvent::ToolCallDraftFinished {
+                    events(TurnEvent::ToolCallDraftFinished {
                         stream_id: stream_id.to_string(),
                         call_id: call_id.to_string(),
                         tool_name: tool_name.to_string(),
@@ -142,7 +142,7 @@ impl ReasoningStreamState {
                 let title = (kind == ReasoningKind::Summary)
                     .then(|| streaming_summary_title(&part.source))
                     .flatten();
-                events(EngineEvent::ReasoningPartDelta {
+                events(TurnEvent::ReasoningPartDelta {
                     id,
                     kind,
                     delta: delta.to_string(),
@@ -166,7 +166,7 @@ impl ReasoningStreamState {
                         let title = (kind == ReasoningKind::Summary)
                             .then(|| streaming_summary_title(content))
                             .flatten();
-                        events(EngineEvent::ReasoningPartDelta {
+                        events(TurnEvent::ReasoningPartDelta {
                             id: id.clone(),
                             kind,
                             delta: content.to_string(),
@@ -217,7 +217,7 @@ fn start_reasoning_part(
     item_id: &str,
     kind: ReasoningKind,
 ) -> ActiveReasoningPart {
-    events(EngineEvent::ReasoningPartStarted { id, kind });
+    events(TurnEvent::ReasoningPartStarted { id, kind });
     ActiveReasoningPart {
         item_id: item_id.to_string(),
         kind,
@@ -305,7 +305,7 @@ fn send_reasoning_part_finished(
     part: ActiveReasoningPart,
 ) -> CompletedReasoningPart {
     let (title, content) = normalize_reasoning_part(part.kind, &part.source);
-    events(EngineEvent::ReasoningPartFinished {
+    events(TurnEvent::ReasoningPartFinished {
         id,
         kind: part.kind,
         title,
@@ -342,22 +342,22 @@ mod tests {
 
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartStarted { .. })
+            Ok(TurnEvent::ReasoningPartStarted { .. })
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartDelta { delta, .. }) if delta == "complete thought"
+            Ok(TurnEvent::ReasoningPartDelta { delta, .. }) if delta == "complete thought"
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartFinished { content, .. }) if content == "complete thought"
+            Ok(TurnEvent::ReasoningPartFinished { content, .. }) if content == "complete thought"
         ));
         assert_eq!(partial_reasoning.into_inner().unwrap(), "complete thought");
     }
 
     #[test]
     fn rejected_provider_attempt_discards_completed_reasoning_for_replay() {
-        let tx = |_: EngineEvent| {};
+        let tx = |_: TurnEvent| {};
         let stream = ProviderStreamState::default();
         for (item_id, content) in [
             ("old", "discarded summary"),
@@ -440,17 +440,19 @@ mod tests {
         }
         let finished_index = emitted
             .iter()
-            .position(|event| matches!(event, EngineEvent::ReasoningPartFinished { .. }))
+            .position(|event| matches!(event, TurnEvent::ReasoningPartFinished { .. }))
             .expect("reasoning completion event");
         let text_index = emitted
             .iter()
-            .position(|event| matches!(event, EngineEvent::TextDelta { delta } if delta == "Final answer"))
+            .position(
+                |event| matches!(event, TurnEvent::TextDelta { delta } if delta == "Final answer"),
+            )
             .expect("answer text event");
         assert!(finished_index < text_index, "events: {emitted:#?}");
         assert_eq!(
             emitted
                 .iter()
-                .filter(|event| matches!(event, EngineEvent::ReasoningPartFinished { .. }))
+                .filter(|event| matches!(event, TurnEvent::ReasoningPartFinished { .. }))
                 .count(),
             1,
             "events: {emitted:#?}"
@@ -482,15 +484,15 @@ mod tests {
 
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartStarted { .. })
+            Ok(TurnEvent::ReasoningPartStarted { .. })
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartDelta { .. })
+            Ok(TurnEvent::ReasoningPartDelta { .. })
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartFinished { content, .. })
+            Ok(TurnEvent::ReasoningPartFinished { content, .. })
                 if content == "**Checking accounting**"
         ));
         assert!(rx.try_recv().is_err());
@@ -515,15 +517,15 @@ mod tests {
         );
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartStarted { .. })
+            Ok(TurnEvent::ReasoningPartStarted { .. })
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartDelta { .. })
+            Ok(TurnEvent::ReasoningPartDelta { .. })
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(EngineEvent::ReasoningPartFinished { .. })
+            Ok(TurnEvent::ReasoningPartFinished { .. })
         ));
 
         state.apply(

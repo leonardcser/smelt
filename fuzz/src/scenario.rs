@@ -260,7 +260,7 @@ pub(crate) const FUZZOP_BUILDERS: &[FuzzOpBuilder] = &[
         })
     },
     |u| {
-        Ok(FuzzOp::EngineAskError {
+        Ok(FuzzOp::ModelError {
             id: u.arbitrary()?,
             kind_idx: u.arbitrary()?,
             message: u.arbitrary()?,

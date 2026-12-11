@@ -7,8 +7,8 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use protocol::{
-    AgentMode, CanonicalHistoryDelta, Content, EngineAskError, EngineAskErrorKind, EngineEvent,
-    HistoryItem, ReasoningKind, TokenUsage, ToolOutcome, UiCommand,
+    AgentMode, CanonicalHistoryDelta, Content, EngineEvent, HistoryItem, ModelError,
+    ModelErrorKind, ReasoningKind, TokenUsage, ToolOutcome, UiCommand,
 };
 use smelt_fuzz::{runtime::with_current_thread_runtime, TestApp};
 use std::collections::HashMap;
@@ -199,16 +199,16 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             for delta in deltas.into_iter().take(8) {
                 feed(
                     app,
-                    EngineEvent::TextDelta {
+                    EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                         delta: small_text(delta),
-                    },
+                    }),
                 );
             }
             feed(
                 app,
-                EngineEvent::Text {
+                EngineEvent::Turn(protocol::TurnEvent::Text {
                     content: small_text(final_text),
-                },
+                }),
             );
             assert!(!app.streaming_state().text);
         }
@@ -216,9 +216,9 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             ensure_turn(app, model);
             feed(
                 app,
-                EngineEvent::TextDelta {
+                EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                     delta: "partial".to_string(),
-                },
+                }),
             );
             let items = vec![
                 HistoryItem::user(Content::text(small_text(text)))
@@ -227,11 +227,11 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             ];
             feed(
                 app,
-                EngineEvent::Steered {
+                EngineEvent::Turn(protocol::TurnEvent::Steered {
                     turn_id: model.active_turn.expect("active turn"),
                     ids: Vec::new(),
                     delta: CanonicalHistoryDelta::new(model.history.len(), items.clone()),
-                },
+                }),
             );
             model.history.extend(items);
             let streaming = app.streaming_state();
@@ -241,16 +241,16 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             ensure_turn(app, model);
             feed(
                 app,
-                EngineEvent::TextDelta {
+                EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                     delta: "partial".to_string(),
-                },
+                }),
             );
             feed(
                 app,
-                EngineEvent::Retrying {
+                EngineEvent::Turn(protocol::TurnEvent::Retrying {
                     delay_ms: u64::from(delay_ms),
                     attempt: u32::from(attempt),
-                },
+                }),
             );
             let streaming = app.streaming_state();
             assert!(!streaming.text && !streaming.thinking);
@@ -268,7 +268,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let cost_usd = f64::from(cost_cents) / 100.0;
             feed(
                 app,
-                EngineEvent::TokenUsage {
+                EngineEvent::Turn(protocol::TurnEvent::TokenUsage {
                     usage: TokenUsage {
                         context_tokens: None,
                         prompt_tokens: Some(prompt),
@@ -281,7 +281,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                     tokens_per_sec: None,
                     cost_usd: Some(cost_usd),
                     background,
-                },
+                }),
             );
             assert!((app.session_cost_usd() - (before_cost + cost_usd)).abs() < 1e-6);
             if !background && prompt > 0 {
@@ -380,30 +380,30 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let kind = reasoning_kind(kind);
             feed(
                 app,
-                EngineEvent::ReasoningPartStarted {
+                EngineEvent::Turn(protocol::TurnEvent::ReasoningPartStarted {
                     id: id.clone(),
                     kind,
-                },
+                }),
             );
             for delta in deltas.into_iter().take(8) {
                 feed(
                     app,
-                    EngineEvent::ReasoningPartDelta {
+                    EngineEvent::Turn(protocol::TurnEvent::ReasoningPartDelta {
                         id: id.clone(),
                         kind,
                         delta: small_text(delta),
                         title: title.clone().map(small_text),
-                    },
+                    }),
                 );
             }
             feed(
                 app,
-                EngineEvent::ReasoningPartFinished {
+                EngineEvent::Turn(protocol::TurnEvent::ReasoningPartFinished {
                     id,
                     kind,
                     title: title.map(small_text),
                     content: small_text(final_text),
-                },
+                }),
             );
         }
         Op::ToolDraftRoundTrip {
@@ -417,32 +417,32 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let name = small_text(name);
             feed(
                 app,
-                EngineEvent::ToolCallDraftStarted {
+                EngineEvent::Turn(protocol::TurnEvent::ToolCallDraftStarted {
                     stream_id: stream_id.clone(),
                     call_id: Some(call_id.clone()),
                     tool_name: Some(name.clone()),
                     native: false,
-                },
+                }),
             );
             for delta in deltas.into_iter().take(8) {
                 feed(
                     app,
-                    EngineEvent::ToolCallDraftDelta {
+                    EngineEvent::Turn(protocol::TurnEvent::ToolCallDraftDelta {
                         stream_id: stream_id.clone(),
                         call_id: Some(call_id.clone()),
                         tool_name: Some(name.clone()),
                         delta: small_text(delta),
-                    },
+                    }),
                 );
             }
             feed(
                 app,
-                EngineEvent::ToolCallDraftFinished {
+                EngineEvent::Turn(protocol::TurnEvent::ToolCallDraftFinished {
                     stream_id,
                     call_id,
                     tool_name: name,
                     arguments: small_text(arguments),
-                },
+                }),
             );
         }
         Op::ToolRoundTrip {
@@ -455,31 +455,31 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let call_id = format!("call-{}", model.sequence);
             feed(
                 app,
-                EngineEvent::ToolStarted {
+                EngineEvent::Turn(protocol::TurnEvent::ToolStarted {
                     invocation_id,
                     call_id: call_id.clone(),
                     tool_name: small_text(name),
                     args: HashMap::new(),
                     called_at_ms: model.sequence,
-                },
+                }),
             );
             assert!(app.pending_tool_invocation_ids().contains(&invocation_id));
             feed(
                 app,
-                EngineEvent::ToolOutput {
+                EngineEvent::Turn(protocol::TurnEvent::ToolOutput {
                     invocation_id,
                     call_id: call_id.clone(),
                     line: small_text(output.clone()),
-                },
+                }),
             );
             feed(
                 app,
-                EngineEvent::ToolFinished {
+                EngineEvent::Turn(protocol::TurnEvent::ToolFinished {
                     invocation_id,
                     call_id: call_id.clone(),
                     result: ToolOutcome::new(small_text(output), is_error, None),
                     elapsed_ms: Some(model.sequence),
-                },
+                }),
             );
             assert!(!app.pending_tool_invocation_ids().contains(&invocation_id));
         }
@@ -493,7 +493,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let message = small_text(message);
             feed(
                 app,
-                EngineEvent::ToolRejected {
+                EngineEvent::Turn(protocol::TurnEvent::ToolRejected {
                     invocation_id: protocol::InvocationId::new(model.sequence),
                     call_id: format!("rejected-{}", model.sequence),
                     tool_name: name,
@@ -502,7 +502,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                     result: ToolOutcome::new(message, is_error, None),
                     elapsed_ms: Some(model.sequence),
                     called_at_ms: model.sequence,
-                },
+                }),
             );
         }
         Op::Permission { name, approve } => {
@@ -560,10 +560,10 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let first = model.history.len();
             feed(
                 app,
-                EngineEvent::HistoryAppended {
+                EngineEvent::Turn(protocol::TurnEvent::HistoryAppended {
                     turn_id: model.active_turn.unwrap(),
                     delta: CanonicalHistoryDelta::new(first, items.clone()),
-                },
+                }),
             );
             model.history.extend(items);
         }
@@ -573,10 +573,10 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let items = history_items(items);
             feed(
                 app,
-                EngineEvent::HistoryUpdated {
+                EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                     turn_id: model.active_turn.unwrap(),
                     update: CanonicalHistoryDelta::new(first, items.clone()),
-                },
+                }),
             );
             model.history.truncate(first);
             model.history.extend(items);
@@ -591,11 +591,11 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             });
             feed(
                 app,
-                EngineEvent::TurnComplete {
+                EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
                     turn_id: model.active_turn.unwrap(),
                     history,
                     meta: None,
-                },
+                }),
             );
             model.active_turn = None;
         }
@@ -603,11 +603,11 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             ensure_turn(app, model);
             feed(
                 app,
-                EngineEvent::TurnError {
+                EngineEvent::Turn(protocol::TurnEvent::TurnError {
                     message: small_text(message),
                     kind: None,
                     retry_at_ms: None,
-                },
+                }),
             );
             model.active_turn = None;
         }
@@ -625,10 +625,10 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             }
             feed(
                 app,
-                EngineEvent::HistoryUpdated {
+                EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                     turn_id: wrong,
                     update: CanonicalHistoryDelta::new(0, history_items(items)),
-                },
+                }),
             );
         }
         Op::Render => {}
@@ -673,8 +673,8 @@ fn ask_round_trip(
     let (message, error) = if fail {
         (
             None,
-            Some(EngineAskError {
-                kind: EngineAskErrorKind::Other,
+            Some(ModelError {
+                kind: ModelErrorKind::Other,
                 message: small_text(response),
             }),
         )

@@ -1113,7 +1113,7 @@ mod tests {
         assert!(mode_blocks(&app.tui).is_empty());
 
         app.feed_one(crate::event_source::SourceEvent::engine(
-            protocol::EngineEvent::HistoryUpdated {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id: 1,
                 update: protocol::CanonicalHistoryDelta::new(
                     0,
@@ -1121,7 +1121,7 @@ mod tests {
                         protocol::HistoryNote::mode_change(note),
                     )],
                 ),
-            },
+            }),
         ));
 
         assert_eq!(mode_blocks(&app.tui), vec!["now in write mode"]);
@@ -1147,10 +1147,10 @@ mod tests {
         assert!(mode_blocks(&app.tui).is_empty());
 
         app.feed_one(crate::event_source::SourceEvent::engine(
-            protocol::EngineEvent::HistoryAppended {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryAppended {
                 turn_id: 1,
                 delta: protocol::CanonicalHistoryDelta::new(1, vec![item]),
-            },
+            }),
         ));
 
         assert!(app.tui.agent_is_running());
@@ -1169,7 +1169,7 @@ mod tests {
         settle(&mut app);
 
         app.feed_one(crate::event_source::SourceEvent::engine(
-            protocol::EngineEvent::HistoryUpdated {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id: 1,
                 update: protocol::CanonicalHistoryDelta::new(
                     0,
@@ -1177,7 +1177,7 @@ mod tests {
                         protocol::HistoryNote::mode_change(note),
                     )],
                 ),
-            },
+            }),
         ));
 
         assert_eq!(mode_blocks(&app.tui), vec!["now in yolo mode"]);

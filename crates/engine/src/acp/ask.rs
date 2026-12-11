@@ -31,16 +31,16 @@ pub(crate) fn spawn_ask(
             Ok(text) => {
                 let message = protocol::Message::assistant(Some(Content::text(text)), None, None);
                 if message.is_empty_answer() {
-                    (None, Some(protocol::EngineAskError::empty_answer(None)))
+                    (None, Some(protocol::ModelError::empty_answer(None)))
                 } else {
                     (Some(message), None)
                 }
             }
             Err(failure) => (
                 None,
-                Some(protocol::EngineAskError {
+                Some(protocol::ModelError {
                     kind: if cancel.is_cancelled() {
-                        protocol::EngineAskErrorKind::Cancelled
+                        protocol::ModelErrorKind::Cancelled
                     } else {
                         failure.kind
                     },

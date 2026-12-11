@@ -26,7 +26,6 @@ pub mod keymap;
 pub mod lsp;
 pub mod lua;
 pub mod managed_models;
-pub mod mcp;
 pub mod messages;
 pub mod modes;
 pub mod native_policy;

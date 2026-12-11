@@ -4,9 +4,9 @@ use crate::lua::doc::Tier;
 use crate::lua::lua_type::{LuaType, LuaTypeTuple};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
-use crate::mcp::{McpServerConfig, McpStatus, McpToolDef, McpTransportConfig};
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
+use smelt_mcp::{McpServerConfig, McpStatus, McpToolDef, McpTransportConfig};
 use std::sync::Arc;
 
 fn status_to_table(lua: &Lua, status: &McpStatus) -> LuaResult<mlua::Table> {

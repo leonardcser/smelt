@@ -52,7 +52,7 @@ impl TranscriptWork {
     fn pending_tool_output_invocation(&self) -> Option<InvocationId> {
         match self {
             Self::ProviderContinuation {
-                event: EngineEvent::ToolOutput { invocation_id, .. },
+                event: EngineEvent::Turn(protocol::TurnEvent::ToolOutput { invocation_id, .. }),
                 ..
             } => Some(*invocation_id),
             Self::ToolOutputAppend(pending) => Some(pending.invocation_id),

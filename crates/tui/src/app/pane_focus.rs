@@ -232,9 +232,9 @@ mod tests {
         app.start_submitted_turn("where does the rounding happen?");
         for n in 0..40 {
             app.feed_one(crate::app::test_harness::SourceEvent::engine(
-                protocol::EngineEvent::TextDelta {
+                protocol::EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                     delta: format!("paragraph {n}\n\n"),
-                },
+                }),
             ));
             app.render();
         }

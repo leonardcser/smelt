@@ -17,9 +17,9 @@ use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
 use protocol::log;
 use protocol::{
-    AssistantStep, Content, EngineAskErrorKind, EngineEvent, HistoryItem, Message,
-    ModelHistoryCoordinates, ModelTarget, ReasoningEffort, ReasoningKind, RequestRuntimeConfig,
-    StartTurnInput, TurnMeta,
+    AssistantStep, Content, HistoryItem, Message, ModelErrorKind, ModelHistoryCoordinates,
+    ModelTarget, ReasoningEffort, ReasoningKind, RequestRuntimeConfig, StartTurnInput, TurnEvent,
+    TurnMeta,
 };
 use smelt_llm::{
     quota_exceeded_message, CancellationToken, ChatOptions, ChatRequestOptions, ChatResponse,
@@ -44,8 +44,28 @@ pub struct Turn {
     pub reasoning_effort: ReasoningEffort,
     pub fast_mode: bool,
     pub request_config: RequestRuntimeConfig,
-    /// The model [`Services::provider`] serves.
+    /// The model the turn talks to.
     pub model: ModelTarget,
+}
+
+impl Turn {
+    /// The first turn of a conversation with `model`, starting with `input`:
+    /// no history, no system prompt, default settings. Set fields to change
+    /// any of them.
+    pub fn new(model: ModelTarget, input: impl Into<StartTurnInput>) -> Self {
+        Self {
+            turn_id: 1,
+            session_id: String::new(),
+            history: Vec::new(),
+            coordinates: ModelHistoryCoordinates::canonical(),
+            input: input.into(),
+            system_prompt: String::new(),
+            reasoning_effort: ReasoningEffort::default(),
+            fast_mode: false,
+            request_config: RequestRuntimeConfig::default(),
+            model,
+        }
+    }
 }
 
 /// How a turn ended.
@@ -207,18 +227,13 @@ impl<'a> Runner<'a> {
 }
 
 impl Runner<'_> {
-    fn emit(&self, event: EngineEvent) {
+    fn emit(&self, event: TurnEvent) {
         (self.events)(event)
     }
 
-    fn fail(
-        &mut self,
-        message: String,
-        kind: Option<EngineAskErrorKind>,
-        retry_at_ms: Option<u64>,
-    ) {
+    fn fail(&mut self, message: String, kind: Option<ModelErrorKind>, retry_at_ms: Option<u64>) {
         self.error = Some(message.clone());
-        self.emit(EngineEvent::TurnError {
+        self.emit(TurnEvent::TurnError {
             message,
             kind,
             retry_at_ms,
@@ -313,7 +328,7 @@ impl Runner<'_> {
                     );
                     self.fail(
                         quota_exceeded_message().to_string(),
-                        Some(EngineAskErrorKind::Quota),
+                        Some(ModelErrorKind::Quota),
                         resets_at.map(|epoch| epoch.saturating_mul(1000)),
                     );
                     return self.complete(false);
@@ -403,7 +418,7 @@ impl Runner<'_> {
             {
                 let history_len = self.public_history_len();
                 self.apply_all(std::mem::take(&mut steers));
-                self.emit(EngineEvent::ResponseDraftRejected);
+                self.emit(TurnEvent::ResponseDraftRejected);
                 if self.public_history_len() > history_len {
                     continue;
                 }
@@ -414,7 +429,7 @@ impl Runner<'_> {
                         "unusable_response_retry",
                         &serde_json::json!({ "attempt": unusable_retries }),
                     );
-                    self.emit(EngineEvent::Retrying {
+                    self.emit(TurnEvent::Retrying {
                         delay_ms: 0,
                         attempt: u32::from(unusable_retries),
                     });
@@ -425,7 +440,7 @@ impl Runner<'_> {
                         "The response contained no answer or tool calls after {} attempts.",
                         MAX_UNUSABLE_RETRIES + 1
                     ),
-                    Some(EngineAskErrorKind::InvalidResponse),
+                    Some(ModelErrorKind::InvalidResponse),
                     None,
                 );
                 return self.complete(false);
@@ -435,7 +450,7 @@ impl Runner<'_> {
                 || hooked.tool_calls != original.tool_calls;
             if rewritten {
                 // Tool drafts are speculative too, even when their surrounding text is unchanged.
-                self.emit(EngineEvent::ResponseDraftRejected);
+                self.emit(TurnEvent::ResponseDraftRejected);
             }
             if rewritten || (partial_text.is_empty() && partial_reasoning.is_empty()) {
                 let parts = if hooked.reasoning_content == original.reasoning_content {
@@ -445,7 +460,7 @@ impl Runner<'_> {
                 };
                 self.emit_response(&hooked, parts);
             }
-            self.emit(EngineEvent::ResponseDraftAccepted);
+            self.emit(TurnEvent::ResponseDraftAccepted);
 
             if terminal_response {
                 let step = AssistantStep::terminal(
@@ -531,7 +546,7 @@ impl Runner<'_> {
         }
         let meta = self.build_meta(interrupted);
         let history = interrupted.then(|| self.unreported_history());
-        self.emit(EngineEvent::TurnComplete {
+        self.emit(TurnEvent::TurnComplete {
             turn_id: self.turn_id,
             history,
             meta: Some(meta.clone()),
@@ -680,7 +695,7 @@ impl Runner<'_> {
             if let Some(reasoning) = &message.reasoning_content {
                 let trimmed = smelt_text::trim_whitespace(reasoning);
                 if !trimmed.is_empty() {
-                    self.emit(EngineEvent::Reasoning {
+                    self.emit(TurnEvent::Reasoning {
                         kind: ReasoningKind::Raw,
                         title: None,
                         content: trimmed.to_string(),
@@ -690,7 +705,7 @@ impl Runner<'_> {
         } else {
             for part in reasoning_parts {
                 let (title, content) = normalize_reasoning_part(part.kind, &part.content);
-                self.emit(EngineEvent::Reasoning {
+                self.emit(TurnEvent::Reasoning {
                     kind: part.kind,
                     title,
                     content,
@@ -700,7 +715,7 @@ impl Runner<'_> {
         if let Some(content) = &message.content {
             let trimmed = smelt_text::trim_whitespace(content.as_text());
             if !trimmed.is_empty() {
-                self.emit(EngineEvent::Text {
+                self.emit(TurnEvent::Text {
                     content: trimmed.to_string(),
                 });
             }
@@ -723,7 +738,7 @@ impl Runner<'_> {
 
         let result = {
             let on_retry = |delay: std::time::Duration, attempt: u32| {
-                events(EngineEvent::Retrying {
+                events(TurnEvent::Retrying {
                     delay_ms: delay.as_millis() as u64,
                     attempt,
                 });
@@ -916,7 +931,7 @@ fn withdraw_steers(
 ) {
     let ids = ledger.withdraw(ids);
     if !ids.is_empty() {
-        events(EngineEvent::Withdrawn { turn_id, ids });
+        events(TurnEvent::Withdrawn { turn_id, ids });
     }
 }
 

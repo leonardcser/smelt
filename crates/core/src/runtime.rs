@@ -31,7 +31,7 @@ pub struct CoreOptions {
     pub project: smelt_worktree::ProjectContext,
     pub prompt_inputs: crate::prompt_inputs::PromptInputs,
     pub skills: Option<Arc<SkillLoader>>,
-    pub mcp: Option<Arc<crate::mcp::McpManager>>,
+    pub mcp: Option<Arc<smelt_mcp::McpManager>>,
 }
 
 impl CoreOptions {
@@ -83,7 +83,7 @@ pub struct Core {
     /// `McpTools`; `None` when the user declared no MCP servers.
     /// Lua introspection reads through this handle without locking out
     /// the engine's tool dispatch path.
-    pub mcp: Option<Arc<crate::mcp::McpManager>>,
+    pub mcp: Option<Arc<smelt_mcp::McpManager>>,
     /// Source of monotonic + wall-clock time. Same instance backs the
     /// engine task; swap in [`protocol::clock::VirtualClock`] for tests
     /// that need to drive time deterministically.

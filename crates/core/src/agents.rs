@@ -2,6 +2,7 @@
 //! This registry never launches engines or grants tool permissions.
 
 mod archive;
+use protocol::TurnEvent;
 use protocol::{AgentInfo, EngineEvent};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -176,21 +177,25 @@ impl Agent {
         use smelt_transcript::transcript_model::{ToolOutput, ToolState, ToolStatus};
         self.revision = self.revision.wrapping_add(1);
         match event {
-            EngineEvent::TextDelta { delta } => self.streaming_text.push_str(delta),
-            EngineEvent::Text { content } => self.streaming_text = content.clone(),
-            EngineEvent::ReasoningPartDelta {
+            EngineEvent::Turn(TurnEvent::TextDelta { delta }) => {
+                self.streaming_text.push_str(delta)
+            }
+            EngineEvent::Turn(TurnEvent::Text { content }) => self.streaming_text = content.clone(),
+            EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 delta,
                 kind: protocol::ReasoningKind::Raw,
                 ..
-            } => self.streaming_reasoning.push_str(delta),
-            EngineEvent::Reasoning { content, .. } => self.streaming_reasoning = content.clone(),
-            EngineEvent::ToolStarted {
+            }) => self.streaming_reasoning.push_str(delta),
+            EngineEvent::Turn(TurnEvent::Reasoning { content, .. }) => {
+                self.streaming_reasoning = content.clone()
+            }
+            EngineEvent::Turn(TurnEvent::ToolStarted {
                 invocation_id,
                 call_id,
                 tool_name,
                 args,
                 called_at_ms,
-            } => {
+            }) => {
                 self.live_tools.push(LiveTool {
                     invocation_id: *invocation_id,
                     call_id: call_id.clone(),
@@ -209,12 +214,12 @@ impl Agent {
                     },
                 });
             }
-            EngineEvent::ToolFinished {
+            EngineEvent::Turn(TurnEvent::ToolFinished {
                 invocation_id,
                 result,
                 elapsed_ms,
                 ..
-            } => {
+            }) => {
                 if let Some(state) = self
                     .live_tools
                     .iter_mut()
@@ -235,9 +240,9 @@ impl Agent {
                     )));
                 }
             }
-            EngineEvent::HistoryAppended { delta, .. }
-            | EngineEvent::HistoryUpdated { update: delta, .. }
-            | EngineEvent::Steered { delta, .. } => {
+            EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
+            | EngineEvent::Turn(TurnEvent::HistoryUpdated { update: delta, .. })
+            | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
                 let index = delta.first_index.get();
                 if index > self.session.history.len() {
                     protocol::log::entry(
@@ -279,9 +284,9 @@ impl crate::Core {
                 ..
             } if matches!(
                 event.as_ref(),
-                EngineEvent::HistoryAppended { .. }
-                    | EngineEvent::HistoryUpdated { .. }
-                    | EngineEvent::Steered { .. }
+                EngineEvent::Turn(TurnEvent::HistoryAppended { .. })
+                    | EngineEvent::Turn(TurnEvent::HistoryUpdated { .. })
+                    | EngineEvent::Turn(TurnEvent::Steered { .. })
             ) =>
             {
                 Some((session_id.clone(), agent_id.clone()))
@@ -420,7 +425,9 @@ mod tests {
                     session_id: "parent".into(),
                     agent_id: "child".into(),
                     generation,
-                    event: Box::new(EngineEvent::TextDelta { delta: text.into() }),
+                    event: Box::new(EngineEvent::Turn(TurnEvent::TextDelta {
+                        delta: text.into(),
+                    })),
                 },
                 cwd,
                 1,

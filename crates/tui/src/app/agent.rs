@@ -44,7 +44,7 @@ pub(crate) struct CommandScope {
 /// Stops automatic dispatch without treating an interrupted turn as idle work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TurnPause {
-    pub(crate) kind: Option<protocol::EngineAskErrorKind>,
+    pub(crate) kind: Option<protocol::ModelErrorKind>,
     pub(crate) retry_at_ms: Option<u64>,
 }
 
@@ -473,10 +473,10 @@ struct PreparedTurnDispatch {
     tools: Vec<protocol::ToolDef>,
 }
 
-pub(crate) fn is_resumable_turn_error(kind: Option<protocol::EngineAskErrorKind>) -> bool {
+pub(crate) fn is_resumable_turn_error(kind: Option<protocol::ModelErrorKind>) -> bool {
     matches!(
         kind,
-        Some(protocol::EngineAskErrorKind::Quota | protocol::EngineAskErrorKind::RateLimited)
+        Some(protocol::ModelErrorKind::Quota | protocol::ModelErrorKind::RateLimited)
     )
 }
 
@@ -1429,7 +1429,7 @@ impl TuiApp {
         let turn_id = self.conversation.active().map(|turn| turn.turn_id);
         self.cancel_turn_work();
         self.conversation.set_turn_pause(Some(TurnPause {
-            kind: Some(protocol::EngineAskErrorKind::Cancelled),
+            kind: Some(protocol::ModelErrorKind::Cancelled),
             retry_at_ms: None,
         }));
         // A turn is ending without going through `finish_turn`. Commit any
@@ -1494,7 +1494,7 @@ impl TuiApp {
         } else if matches!(end, crate::app::TurnEnd::Cancelled) {
             if self.conversation.turn_pause().is_none() {
                 self.conversation.set_turn_pause(Some(TurnPause {
-                    kind: Some(protocol::EngineAskErrorKind::Cancelled),
+                    kind: Some(protocol::ModelErrorKind::Cancelled),
                     retry_at_ms: None,
                 }));
             }
@@ -1518,7 +1518,7 @@ impl TuiApp {
         self.conversation.set_turn_pause(match end {
             TurnEnd::Complete => None,
             TurnEnd::Cancelled => Some(TurnPause {
-                kind: Some(protocol::EngineAskErrorKind::Cancelled),
+                kind: Some(protocol::ModelErrorKind::Cancelled),
                 retry_at_ms: None,
             }),
             TurnEnd::Errored { kind, retry_at_ms } => Some(TurnPause { kind, retry_at_ms }),
@@ -3671,7 +3671,7 @@ mod tests {
         );
 
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
-            protocol::EngineEvent::HistoryUpdated {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id,
                 update: protocol::CanonicalHistoryDelta::new(
                     0,
@@ -3680,7 +3680,7 @@ mod tests {
                         HistoryItem::note(current_note.clone()),
                     ],
                 ),
-            },
+            }),
         ));
 
         assert!(matches!(

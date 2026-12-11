@@ -53,17 +53,17 @@ pub(crate) async fn run(
         ..
     } = payload;
     let TurnHistory::Items(history) = history else {
-        let _ = event_tx.send(EngineEvent::TurnError {
+        let _ = event_tx.send(EngineEvent::Turn(protocol::TurnEvent::TurnError {
             message: "this backend needs the model history items".into(),
             kind: None,
             retry_at_ms: None,
-        });
+        }));
         return;
     };
     let frontend = Frontend::new(core_tools, event_tx, tool_visibility, tools, mode);
     let hooks = HostHooks::new(host_tx.clone());
-    let events = |event| {
-        let _ = event_tx.send(event);
+    let events = |event: protocol::TurnEvent| {
+        let _ = event_tx.send(event.into());
     };
     let clock = std::sync::Arc::clone(&config.clock);
     let (control_tx, mut controls) = mpsc::unbounded_channel();

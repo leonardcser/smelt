@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 #[test]
 fn upgrade_status_view_shows_shared_download_progress() {
@@ -735,9 +736,9 @@ fn usage_dialog_opened_during_active_turn_stays_dismissible() {
         ));
         app.settle_lua();
 
-        app.engine_event(protocol::EngineEvent::TextDelta {
+        app.engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "working".into(),
-        });
+        }));
         app.feed_one(SourceEvent::Tick(10));
         app.tick_timers();
         app.settle_lua();
@@ -1687,20 +1688,22 @@ fn native_tool_permission_shows_its_provider_and_matches_rules_by_raw_name() {
 fn native_monitor_block_keeps_its_name_and_shows_the_bash_summary() {
     let mut app = TestApp::builder().build();
     app.start_submitted_turn("watch");
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolStarted {
-        invocation_id: protocol::InvocationId::new(8),
-        call_id: "call-8".into(),
-        tool_name: "claude-code/Monitor".into(),
-        args: std::collections::HashMap::from([
-            (
-                "command".into(),
-                serde_json::json!("while true; do\n  sleep 120\ndone"),
-            ),
-            ("description".into(), serde_json::json!("watch runs")),
-            ("timeout_ms".into(), serde_json::json!(1_800_000)),
-        ]),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(8),
+            call_id: "call-8".into(),
+            tool_name: "claude-code/Monitor".into(),
+            args: std::collections::HashMap::from([
+                (
+                    "command".into(),
+                    serde_json::json!("while true; do\n  sleep 120\ndone"),
+                ),
+                ("description".into(), serde_json::json!("watch runs")),
+                ("timeout_ms".into(), serde_json::json!(1_800_000)),
+            ]),
+            called_at_ms: 0,
+        },
+    )));
     let frame = app.render_to_frame().text();
     assert!(
         frame.contains("claude-code/Monitor while true; do  background"),
@@ -1806,10 +1809,12 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
         vec![protocol::InvocationId::new(12)]
     );
 
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::HistoryUpdated {
-        turn_id,
-        update: protocol::CanonicalHistoryDelta::new(0, Vec::new()),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryUpdated {
+            turn_id,
+            update: protocol::CanonicalHistoryDelta::new(0, Vec::new()),
+        },
+    )));
 
     assert_eq!(
         app.tui
@@ -1821,10 +1826,12 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
 
     app.resolve_first_confirm(false, Some("skip".into()));
     assert!(app.pending_tool_invocation_ids().is_empty());
-    app.feed_one(SourceEvent::engine(protocol::EngineEvent::HistoryUpdated {
-        turn_id,
-        update: protocol::CanonicalHistoryDelta::new(0, Vec::new()),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryUpdated {
+            turn_id,
+            update: protocol::CanonicalHistoryDelta::new(0, Vec::new()),
+        },
+    )));
 
     assert_eq!(
         app.tui
@@ -3463,8 +3470,8 @@ fn btw_dialog_shows_a_failed_answer() {
         protocol::EngineEvent::EngineAskResponse {
             id,
             message: None,
-            error: Some(protocol::EngineAskError {
-                kind: protocol::EngineAskErrorKind::InvalidResponse,
+            error: Some(protocol::ModelError {
+                kind: protocol::ModelErrorKind::InvalidResponse,
                 message: "Claude Code returned no answer".into(),
             }),
         },

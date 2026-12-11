@@ -2,6 +2,7 @@ use super::*;
 use crate::native::NativeToolCall;
 use crate::{EngineConfig, EngineOutput, HostCall, HostCallbacks};
 use protocol::Decision;
+use protocol::TurnEvent;
 use protocol::{ModelTarget, ReasoningEffort};
 use serial_test::serial;
 use std::sync::Arc;
@@ -144,14 +145,21 @@ async fn run(
                     metadata: Default::default(),
                 });
             }
-            EngineOutput::Event(EngineEvent::HistoryAppended { delta, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+                delta,
+                ..
+            })) => {
                 assert_eq!(delta.first_index.get(), history.len());
                 history.extend(delta.items);
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { meta, .. }) => {
-                return meta.unwrap().interrupted
-            }
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => panic!("{message}"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                meta,
+                ..
+            })) => return meta.unwrap().interrupted,
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => panic!("{message}"),
             EngineOutput::HostCall(HostCall::ModelHistory {
                 identity, reply, ..
             }) => {
@@ -356,7 +364,9 @@ async fn cancel_ends_the_turn_and_the_next_turn_gets_none_of_the_cancelled_answe
         fixture.turn("hang", 1, &history),
     )));
     let interrupted = finish(&mut handle, &mut history, |handle, output| {
-        if let EngineOutput::Event(EngineEvent::TextDelta { delta }) = output {
+        if let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta })) =
+            output
+        {
             assert_eq!(delta, "working");
             handle.send(UiCommand::Cancel);
         }
@@ -368,7 +378,9 @@ async fn cancel_ends_the_turn_and_the_next_turn_gets_none_of_the_cancelled_answe
         fixture.turn("hang", 2, &history),
     )));
     let interrupted = finish(&mut handle, &mut history, |_, output| {
-        if let EngineOutput::Event(EngineEvent::TextDelta { delta }) = output {
+        if let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TextDelta { delta })) =
+            output
+        {
             assert_ne!(delta, "LATE");
         }
     })
@@ -387,12 +399,17 @@ async fn an_agent_that_needs_a_login_says_how_to_sign_in() {
     handle.send(UiCommand::StartTurn(Box::new(fixture.turn("auth", 1, &[]))));
     loop {
         match output(&mut handle).await {
-            EngineOutput::Event(EngineEvent::TurnError { message, .. }) => {
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnError {
+                message,
+                ..
+            })) => {
                 assert!(message.contains("sign in"), "{message}");
                 assert!(message.contains("Google (run fixture login)"), "{message}");
                 break;
             }
-            EngineOutput::Event(EngineEvent::TurnComplete { .. }) => panic!("turn completed"),
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
+                ..
+            })) => panic!("turn completed"),
             _ => {}
         }
     }

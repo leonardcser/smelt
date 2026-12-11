@@ -6,46 +6,59 @@ use crate::app::transcript_scroll_trace::{
 };
 use crate::app::TuiApp;
 use crate::smelt_edit::RowIndex;
+use protocol::TurnEvent;
 
 #[test]
 fn response_draft_rejection_removes_only_attempt_output() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id: protocol::InvocationId::new(99),
-        call_id: "background".into(),
-        tool_name: "background_probe".into(),
-        args: Default::default(),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(99),
+            call_id: "background".into(),
+            tool_name: "background_probe".into(),
+            args: Default::default(),
+            called_at_ms: 0,
+        },
+    )));
     let before = app
         .conversation_probe()
         .transcript()
         .history()
         .window()
         .len();
-    app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartDelta {
-        id: "raw:0".into(),
-        kind: protocol::ReasoningKind::Raw,
-        delta: "rejected thought".into(),
-        title: None,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "rejected answer".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-        stream_id: "draft".into(),
-        call_id: Some("bad-call".into()),
-        tool_name: Some("read_file".into()),
-        native: false,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ReasoningPartDelta {
+            id: "raw:0".into(),
+            kind: protocol::ReasoningKind::Raw,
+            delta: "rejected thought".into(),
+            title: None,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "rejected answer".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftStarted {
+            stream_id: "draft".into(),
+            call_id: Some("bad-call".into()),
+            tool_name: Some("read_file".into()),
+            native: false,
+        },
+    )));
     // Background factual output must survive rejection of a model response.
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id: protocol::InvocationId::new(99),
-        call_id: "background".into(),
-        line: "background output".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ResponseDraftRejected));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id: protocol::InvocationId::new(99),
+            call_id: "background".into(),
+            line: "background output".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ResponseDraftRejected,
+    )));
     assert_eq!(
         app.conversation_probe()
             .transcript()
@@ -57,9 +70,11 @@ fn response_draft_rejection_removes_only_attempt_output() {
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("rejected thought"));
     assert!(!frame.contains("rejected answer"));
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "valid answer".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "valid answer".into(),
+        },
+    )));
     app.render_to_frame();
     app.feed_one(SourceEvent::Tick(
         crate::app::test_harness::STREAM_REVEAL_LIMIT.as_millis() as u64,
@@ -72,9 +87,11 @@ fn response_draft_rejection_removes_only_attempt_output() {
 fn rewritten_response_replaces_visible_draft_with_structured_reasoning() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "discarded provider answer".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "discarded provider answer".into(),
+        },
+    )));
     app.render_to_frame();
     app.feed_one(SourceEvent::Tick(
         crate::app::test_harness::STREAM_REVEAL_LIMIT.as_millis() as u64,
@@ -84,16 +101,16 @@ fn rewritten_response_replaces_visible_draft_with_structured_reasoning() {
         .text()
         .contains("discarded provider answer"));
     for event in [
-        EngineEvent::ResponseDraftRejected,
-        EngineEvent::Reasoning {
+        EngineEvent::Turn(TurnEvent::ResponseDraftRejected),
+        EngineEvent::Turn(TurnEvent::Reasoning {
             kind: protocol::ReasoningKind::Summary,
             title: Some("Safety".into()),
             content: "Checked before acting.".into(),
-        },
-        EngineEvent::Text {
+        }),
+        EngineEvent::Turn(TurnEvent::Text {
             content: "accepted hook answer".into(),
-        },
-        EngineEvent::ResponseDraftAccepted,
+        }),
+        EngineEvent::Turn(TurnEvent::ResponseDraftAccepted),
     ] {
         app.feed_one(SourceEvent::engine(event));
     }
@@ -109,14 +126,14 @@ fn response_draft_acceptance_separates_attempts() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
     for event in [
-        EngineEvent::TextDelta {
+        EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "accepted answer".into(),
-        },
-        EngineEvent::ResponseDraftAccepted,
-        EngineEvent::TextDelta {
+        }),
+        EngineEvent::Turn(TurnEvent::ResponseDraftAccepted),
+        EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "rejected answer".into(),
-        },
-        EngineEvent::ResponseDraftRejected,
+        }),
+        EngineEvent::Turn(TurnEvent::ResponseDraftRejected),
     ] {
         app.feed_one(SourceEvent::engine(event));
     }
@@ -140,24 +157,30 @@ fn renderer_extensions_wrap_streamed_answers_once_they_finish() {
         "#,
     ));
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "streamed ".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "streamed ".into(),
+        },
+    )));
     app.render_silent();
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "answer".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "answer".into(),
+        },
+    )));
     app.render_silent();
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: Some(protocol::TurnMeta {
-            elapsed_ms: 1,
-            avg_tps: None,
-            display_tps: None,
-            interrupted: false,
-        }),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: Some(protocol::TurnMeta {
+                elapsed_ms: 1,
+                avg_tps: None,
+                display_tps: None,
+                interrupted: false,
+            }),
+        },
+    )));
     let frame = app.render_to_frame().text();
     assert!(frame.contains("answer-marker"), "{frame}");
     assert!(frame.contains("streamed answer"), "{frame}");
@@ -168,28 +191,36 @@ fn renderer_extensions_wrap_streamed_answers_once_they_finish() {
 fn response_draft_rejection_preserves_cancelled_previous_turn() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "retained partial answer".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: Some(protocol::TurnMeta {
-            elapsed_ms: 1,
-            avg_tps: None,
-            display_tps: None,
-            interrupted: true,
-        }),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "retained partial answer".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: Some(protocol::TurnMeta {
+                elapsed_ms: 1,
+                avg_tps: None,
+                display_tps: None,
+                interrupted: true,
+            }),
+        },
+    )));
     assert!(app
         .render_to_frame()
         .text()
         .contains("retained partial answer"));
     app.start_turn(2);
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "rejected next answer".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ResponseDraftRejected));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "rejected next answer".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ResponseDraftRejected,
+    )));
     let frame = app.render_to_frame().text();
     assert!(frame.contains("retained partial answer"));
     assert!(!frame.contains("rejected next answer"));
@@ -200,17 +231,19 @@ fn response_draft_rejection_preserves_cancelled_previous_turn() {
 fn response_draft_acceptance_separates_reasoning_summaries() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    let summary = |title: &str| EngineEvent::ReasoningPartFinished {
-        id: title.into(),
-        kind: protocol::ReasoningKind::Summary,
-        title: Some(title.into()),
-        content: title.into(),
+    let summary = |title: &str| {
+        EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
+            id: title.into(),
+            kind: protocol::ReasoningKind::Summary,
+            title: Some(title.into()),
+            content: title.into(),
+        })
     };
     for event in [
         summary("accepted summary"),
-        EngineEvent::ResponseDraftAccepted,
+        EngineEvent::Turn(TurnEvent::ResponseDraftAccepted),
         summary("rejected summary"),
-        EngineEvent::ResponseDraftRejected,
+        EngineEvent::Turn(TurnEvent::ResponseDraftRejected),
     ] {
         app.feed_one(SourceEvent::engine(event));
     }
@@ -225,17 +258,25 @@ fn response_draft_acceptance_separates_batched_output() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
     for (label, boundary) in [
-        ("accepted", EngineEvent::ResponseDraftAccepted),
-        ("rejected", EngineEvent::ResponseDraftRejected),
+        (
+            "accepted",
+            EngineEvent::Turn(TurnEvent::ResponseDraftAccepted),
+        ),
+        (
+            "rejected",
+            EngineEvent::Turn(TurnEvent::ResponseDraftRejected),
+        ),
     ] {
-        app.feed_one(SourceEvent::engine(EngineEvent::Reasoning {
-            kind: protocol::ReasoningKind::Summary,
-            title: Some(format!("{label} summary")),
-            content: format!("{label} summary"),
-        }));
-        app.feed_one(SourceEvent::engine(EngineEvent::Text {
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::Reasoning {
+                kind: protocol::ReasoningKind::Summary,
+                title: Some(format!("{label} summary")),
+                content: format!("{label} summary"),
+            },
+        )));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(TurnEvent::Text {
             content: format!("{label} answer"),
-        }));
+        })));
         app.feed_one(SourceEvent::engine(boundary));
     }
     let frame = app.render_to_frame().text();
@@ -250,22 +291,30 @@ fn response_draft_acceptance_separates_batched_output() {
 fn response_draft_rejection_survives_unrelated_tool_start() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "rejected answer".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id: protocol::InvocationId::new(99),
-        call_id: "background".into(),
-        tool_name: "background_probe".into(),
-        args: Default::default(),
-        called_at_ms: 0,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id: protocol::InvocationId::new(99),
-        call_id: "background".into(),
-        line: "factual output".into(),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ResponseDraftRejected));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "rejected answer".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(99),
+            call_id: "background".into(),
+            tool_name: "background_probe".into(),
+            args: Default::default(),
+            called_at_ms: 0,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id: protocol::InvocationId::new(99),
+            call_id: "background".into(),
+            line: "factual output".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ResponseDraftRejected,
+    )));
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("rejected answer"));
     assert!(frame.contains("background_probe"));
@@ -327,13 +376,15 @@ fn notification_highlight_uses_terminal_width_for_unicode() {
 fn starting_a_new_turn_keeps_long_tool_names_materialized_at_tail() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id: protocol::InvocationId::new(1),
-        call_id: "call-1".into(),
-        tool_name: format!("\0\0%\0\0\0c{}", "\u{1c}".repeat(68)),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 1,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(1),
+            call_id: "call-1".into(),
+            tool_name: format!("\0\0%\0\0\0c{}", "\u{1c}".repeat(68)),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 1,
+        },
+    )));
     app.render_to_frame();
 
     app.start_turn(255);
@@ -652,18 +703,22 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
         let stream_id = format!("{tool_name}-stream");
         let call_id = format!("{tool_name}-call");
 
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-            stream_id: stream_id.clone(),
-            call_id: Some(call_id.clone()),
-            tool_name: Some(tool_name.into()),
-            native: false,
-        }));
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftDelta {
-            stream_id: stream_id.clone(),
-            call_id: Some(call_id.clone()),
-            tool_name: Some(tool_name.into()),
-            delta: format!(r#"{{"pattern":{}"#, serde_json::to_string(pattern).unwrap()),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolCallDraftStarted {
+                stream_id: stream_id.clone(),
+                call_id: Some(call_id.clone()),
+                tool_name: Some(tool_name.into()),
+                native: false,
+            },
+        )));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolCallDraftDelta {
+                stream_id: stream_id.clone(),
+                call_id: Some(call_id.clone()),
+                tool_name: Some(tool_name.into()),
+                delta: format!(r#"{{"pattern":{}"#, serde_json::to_string(pattern).unwrap()),
+            },
+        )));
         app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
         let pattern_frame = app.render_to_frame().text();
         let expected_pattern = format!("* {tool_name} {pattern}");
@@ -677,12 +732,14 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
         let partial_cwd = serialized_cwd
             .strip_suffix('"')
             .expect("serialized path ends with a quote");
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftDelta {
-            stream_id: stream_id.clone(),
-            call_id: Some(call_id.clone()),
-            tool_name: Some(tool_name.into()),
-            delta: format!(r#","path":{}"#, partial_cwd),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolCallDraftDelta {
+                stream_id: stream_id.clone(),
+                call_id: Some(call_id.clone()),
+                tool_name: Some(tool_name.into()),
+                delta: format!(r#","path":{}"#, partial_cwd),
+            },
+        )));
         app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
         let hidden_path_frame = app.render_to_frame().text();
         assert!(
@@ -694,12 +751,14 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
             "hidden path left a dangling separator for {tool_name}: {hidden_path_frame}"
         );
 
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftDelta {
-            stream_id,
-            call_id: Some(call_id),
-            tool_name: Some(tool_name.into()),
-            delta: "/crates/core/src/content".into(),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolCallDraftDelta {
+                stream_id,
+                call_id: Some(call_id),
+                tool_name: Some(tool_name.into()),
+                delta: "/crates/core/src/content".into(),
+            },
+        )));
         app.feed_one(SourceEvent::Tick(
             crate::app::test_harness::STREAM_REVEAL_LIMIT.as_millis() as u64,
         ));
@@ -719,9 +778,9 @@ fn assistant_inline_math_keeps_operators_and_fraction_structure() {
     app.set_terminal_size(80, 18);
     assert!(app.run_lua("smelt.settings.math_rendering = 'unicode'"));
     app.start_turn(42);
-    app.feed_one(SourceEvent::engine(EngineEvent::Text {
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(TurnEvent::Text {
         content: r"The product is \(a*b*c\) and the ratio is $\frac{a}{b}$.".into(),
-    }));
+    })));
     let text = app.render_to_frame().text();
     assert!(text.contains("a · b · c"), "{text}");
     assert!(text.contains("(a)/(b)"), "{text}");
@@ -734,23 +793,23 @@ fn empty_engine_output_is_a_transcript_noop() {
     let before = app.transcript_block_count();
 
     for event in [
-        EngineEvent::Text {
+        EngineEvent::Turn(TurnEvent::Text {
             content: String::new(),
-        },
-        EngineEvent::Text {
+        }),
+        EngineEvent::Turn(TurnEvent::Text {
             content: "  \n\t".into(),
-        },
-        EngineEvent::Reasoning {
+        }),
+        EngineEvent::Turn(TurnEvent::Reasoning {
             kind: protocol::ReasoningKind::Raw,
             title: None,
             content: "  \n\t".into(),
-        },
-        EngineEvent::ReasoningPartFinished {
+        }),
+        EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
             id: "summary".into(),
             kind: protocol::ReasoningKind::Summary,
             title: Some("  ".into()),
             content: "\n\t".into(),
-        },
+        }),
     ] {
         app.feed_one(SourceEvent::engine(event));
     }
@@ -769,34 +828,34 @@ fn fast_streaming_keeps_thinking_before_answer() {
 
         let thinking = "The user is asking for a longer story. Let me write a longer, more developed version of that lighthouse story.";
         for event in [
-            EngineEvent::ReasoningPartStarted {
+            EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
                 id: "raw:0".into(),
                 kind: protocol::ReasoningKind::Raw,
-            },
-            EngineEvent::ReasoningPartDelta {
+            }),
+            EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 id: "raw:0".into(),
                 kind: protocol::ReasoningKind::Raw,
                 title: None,
                 delta: thinking.strip_suffix(" lighthouse story.").unwrap().into(),
-            },
-            EngineEvent::ReasoningPartDelta {
+            }),
+            EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 id: "raw:0".into(),
                 kind: protocol::ReasoningKind::Raw,
                 title: None,
                 delta: " lighthouse story.".into(),
-            },
-            EngineEvent::TextDelta {
+            }),
+            EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: "The".into(),
-            },
-            EngineEvent::TextDelta {
+            }),
+            EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " lighthouse stood on the cliff.".into(),
-            },
-            EngineEvent::ReasoningPartFinished {
+            }),
+            EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                 id: "raw:0".into(),
                 kind: protocol::ReasoningKind::Raw,
                 title: None,
                 content: thinking.into(),
-            },
+            }),
         ] {
             app.inject_engine(event).unwrap();
         }
@@ -861,15 +920,15 @@ fn main_transcript_paints_a_selected_delta_before_a_coalesced_turn_completion() 
     app.start_turn(42);
     app.render_to_frame();
 
-    app.inject_engine(EngineEvent::TextDelta {
+    app.inject_engine(EngineEvent::Turn(TurnEvent::TextDelta {
         delta: "coalesced live transcript marker".into(),
-    })
+    }))
     .expect("queue transcript delta");
-    app.inject_engine(EngineEvent::TurnComplete {
+    app.inject_engine(EngineEvent::Turn(TurnEvent::TurnComplete {
         turn_id: 42,
         history: None,
         meta: None,
-    })
+    }))
     .expect("queue turn completion");
 
     let selected_delta = app
@@ -903,16 +962,16 @@ fn main_transcript_streams_before_a_busy_engine_queue_completes_the_turn() {
 
     let queued_deltas = crate::app::READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME * 2;
     for index in 0..queued_deltas {
-        app.inject_engine(EngineEvent::TextDelta {
+        app.inject_engine(EngineEvent::Turn(TurnEvent::TextDelta {
             delta: format!("live transcript marker {index}\n"),
-        })
+        }))
         .expect("queue transcript delta");
     }
-    app.inject_engine(EngineEvent::TurnComplete {
+    app.inject_engine(EngineEvent::Turn(TurnEvent::TurnComplete {
         turn_id: 42,
         history: None,
         meta: None,
-    })
+    }))
     .expect("queue turn completion");
 
     app.drain_ready_engine_outputs_for_frame_to(&mut std::io::sink(), |_| {});
@@ -951,26 +1010,26 @@ fn tool_output_paints_before_a_coalesced_tool_completion() {
 
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "streaming-tool".to_string();
-    app.inject_engine(EngineEvent::ToolStarted {
+    app.inject_engine(EngineEvent::Turn(TurnEvent::ToolStarted {
         invocation_id,
         call_id: call_id.clone(),
         tool_name: "bash".into(),
         args: std::collections::HashMap::from([("command".into(), serde_json::json!("sleep 1"))]),
         called_at_ms: 0,
-    })
+    }))
     .expect("queue tool start");
-    app.inject_engine(EngineEvent::ToolOutput {
+    app.inject_engine(EngineEvent::Turn(TurnEvent::ToolOutput {
         invocation_id,
         call_id: call_id.clone(),
         line: "coalesced live tool marker".into(),
-    })
+    }))
     .expect("queue tool output");
-    app.inject_engine(EngineEvent::ToolFinished {
+    app.inject_engine(EngineEvent::Turn(TurnEvent::ToolFinished {
         invocation_id,
         call_id,
         result: protocol::ToolOutcome::new("done".into(), false, None),
         elapsed_ms: Some(10),
-    })
+    }))
     .expect("queue tool completion");
 
     let selected_start = app
@@ -996,19 +1055,23 @@ fn provider_tool_completion_reuses_streamed_content_identity() {
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "streamed-identity".to_string();
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 0,
-    }));
-    for line in ["first streamed line", "second streamed line"] {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
             invocation_id,
             call_id: call_id.clone(),
-            line: line.into(),
-        }));
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 0,
+        },
+    )));
+    for line in ["first streamed line", "second streamed line"] {
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolOutput {
+                invocation_id,
+                call_id: call_id.clone(),
+                line: line.into(),
+            },
+        )));
     }
     app.render_silent();
 
@@ -1027,20 +1090,22 @@ fn provider_tool_completion_reuses_streamed_content_identity() {
         .map(|output| output.content.id())
         .expect("streamed output");
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id,
-        result: protocol::ToolOutcome::new(
-            "provider final payload must not replace streamed content".into(),
-            false,
-            Some(serde_json::json!({ "exit_code": 0 })),
-        )
-        .with_display_content(vec![protocol::ToolDisplayContent::new(
-            "summary",
-            "display summary".into(),
-        )]),
-        elapsed_ms: Some(10),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolFinished {
+            invocation_id,
+            call_id,
+            result: protocol::ToolOutcome::new(
+                "provider final payload must not replace streamed content".into(),
+                false,
+                Some(serde_json::json!({ "exit_code": 0 })),
+            )
+            .with_display_content(vec![protocol::ToolDisplayContent::new(
+                "summary",
+                "display summary".into(),
+            )]),
+            elapsed_ms: Some(10),
+        },
+    )));
 
     let output = app
         .conversation_probe()
@@ -1200,23 +1265,27 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "truncated-preview".to_string();
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: call_id.clone(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 0,
+        },
+    )));
     for line in [
         "line 1",
         "line 2",
         smelt_tools::process::LIVE_OUTPUT_TRUNCATION_NOTICE,
     ] {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-            invocation_id,
-            call_id: call_id.clone(),
-            line: line.into(),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolOutput {
+                invocation_id,
+                call_id: call_id.clone(),
+                line: line.into(),
+            },
+        )));
     }
     app.render_silent();
     let block_id = app
@@ -1226,12 +1295,14 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
         .last_transcript_block_id()
         .expect("tool block");
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id,
-        result: protocol::ToolOutcome::new("line 1\nline 2\nline 3".into(), false, None),
-        elapsed_ms: Some(10),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolFinished {
+            invocation_id,
+            call_id,
+            result: protocol::ToolOutcome::new("line 1\nline 2\nline 3".into(), false, None),
+            elapsed_ms: Some(10),
+        },
+    )));
 
     let output = app
         .conversation_probe()
@@ -1251,19 +1322,23 @@ fn oversized_provider_output_is_sliced_before_completion_and_turn_finalization()
     app.start_turn(42);
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "bounded-provider-output".to_string();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: call_id.clone(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 0,
+        },
+    )));
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id,
-        call_id: call_id.clone(),
-        line: "x".repeat(3 * SLICE_BYTES),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id,
+            call_id: call_id.clone(),
+            line: "x".repeat(3 * SLICE_BYTES),
+        },
+    )));
     app.render_silent();
     let block_id = app
         .conversation_probe()
@@ -1290,16 +1365,18 @@ fn oversized_provider_output_is_sliced_before_completion_and_turn_finalization()
         "provider dispatch must ingest only the first bounded slice"
     );
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id,
-        result: protocol::ToolOutcome::new(
-            "provider final payload must not replace streamed content".into(),
-            false,
-            Some(serde_json::json!({ "exit_code": 0 })),
-        ),
-        elapsed_ms: Some(10),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolFinished {
+            invocation_id,
+            call_id,
+            result: protocol::ToolOutcome::new(
+                "provider final payload must not replace streamed content".into(),
+                false,
+                Some(serde_json::json!({ "exit_code": 0 })),
+            ),
+            elapsed_ms: Some(10),
+        },
+    )));
     assert_eq!(
         app.conversation_probe()
             .transcript()
@@ -1310,11 +1387,13 @@ fn oversized_provider_output_is_sliced_before_completion_and_turn_finalization()
         "tool completion must wait for queued output slices"
     );
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 42,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 42,
+            history: None,
+            meta: None,
+        },
+    )));
     assert!(
         app.tui.conversation.is_active(),
         "turn completion must wait for queued output slices"
@@ -1381,26 +1460,30 @@ fn oversized_output_does_not_block_an_independent_tool() {
     app.start_turn(42);
     let first_invocation = protocol::InvocationId::new(1);
     let second_invocation = protocol::InvocationId::new(2);
-    assert!(app.dispatch_engine_event(EngineEvent::ToolStarted {
-        invocation_id: first_invocation,
-        call_id: "large-tool".into(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 0,
-    }));
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolStarted {
+            invocation_id: first_invocation,
+            call_id: "large-tool".into(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 0,
+        }))
+    );
     let first_block = app
         .conversation_probe()
         .transcript()
         .history()
         .last_transcript_block_id()
         .expect("large tool block");
-    assert!(app.dispatch_engine_event(EngineEvent::ToolStarted {
-        invocation_id: second_invocation,
-        call_id: "small-tool".into(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 0,
-    }));
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolStarted {
+            invocation_id: second_invocation,
+            call_id: "small-tool".into(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 0,
+        }))
+    );
     let second_block = app
         .conversation_probe()
         .transcript()
@@ -1408,22 +1491,28 @@ fn oversized_output_does_not_block_an_independent_tool() {
         .last_transcript_block_id()
         .expect("small tool block");
 
-    assert!(app.dispatch_engine_event(EngineEvent::ToolOutput {
-        invocation_id: first_invocation,
-        call_id: "large-tool".into(),
-        line: "a".repeat(2 * SLICE_BYTES),
-    }));
-    assert!(app.dispatch_engine_event(EngineEvent::ToolOutput {
-        invocation_id: second_invocation,
-        call_id: "small-tool".into(),
-        line: "small output".into(),
-    }));
-    assert!(app.dispatch_engine_event(EngineEvent::ToolFinished {
-        invocation_id: second_invocation,
-        call_id: "small-tool".into(),
-        result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
-        elapsed_ms: Some(1),
-    }));
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolOutput {
+            invocation_id: first_invocation,
+            call_id: "large-tool".into(),
+            line: "a".repeat(2 * SLICE_BYTES),
+        }))
+    );
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolOutput {
+            invocation_id: second_invocation,
+            call_id: "small-tool".into(),
+            line: "small output".into(),
+        }))
+    );
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
+            invocation_id: second_invocation,
+            call_id: "small-tool".into(),
+            result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
+            elapsed_ms: Some(1),
+        }))
+    );
 
     let history = app.conversation_probe().transcript().history();
     assert_eq!(
@@ -1446,12 +1535,14 @@ fn oversized_output_does_not_block_an_independent_tool() {
         "independent tool events must not synchronously drain the large output"
     );
 
-    assert!(app.dispatch_engine_event(EngineEvent::ToolFinished {
-        invocation_id: first_invocation,
-        call_id: "large-tool".into(),
-        result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
-        elapsed_ms: Some(2),
-    }));
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
+            invocation_id: first_invocation,
+            call_id: "large-tool".into(),
+            result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
+            elapsed_ms: Some(2),
+        }))
+    );
     app.render_silent();
     assert_eq!(
         app.conversation_probe()
@@ -1482,35 +1573,43 @@ fn cancellation_discards_queued_provider_output_and_lifecycle_events() {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
     let invocation_id = protocol::InvocationId::new(1);
-    assert!(app.dispatch_engine_event(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: "cancelled-large-tool".into(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::new(),
-        called_at_ms: 0,
-    }));
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: "cancelled-large-tool".into(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::new(),
+            called_at_ms: 0,
+        }))
+    );
     let block_id = app
         .conversation_probe()
         .transcript()
         .history()
         .last_transcript_block_id()
         .expect("tool block");
-    assert!(app.dispatch_engine_event(EngineEvent::ToolOutput {
-        invocation_id,
-        call_id: "cancelled-large-tool".into(),
-        line: "x".repeat(3 * SLICE_BYTES),
-    }));
-    assert!(app.dispatch_engine_event(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id: "cancelled-large-tool".into(),
-        result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
-        elapsed_ms: Some(1),
-    }));
-    assert!(app.dispatch_engine_event(EngineEvent::TurnComplete {
-        turn_id: 42,
-        history: None,
-        meta: None,
-    }));
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolOutput {
+            invocation_id,
+            call_id: "cancelled-large-tool".into(),
+            line: "x".repeat(3 * SLICE_BYTES),
+        }))
+    );
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
+            invocation_id,
+            call_id: "cancelled-large-tool".into(),
+            result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
+            elapsed_ms: Some(1),
+        }))
+    );
+    assert!(
+        app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::TurnComplete {
+            turn_id: 42,
+            history: None,
+            meta: None,
+        }))
+    );
 
     app.cancel();
     for _ in 0..4 {
@@ -1543,34 +1642,42 @@ fn streaming_tool_output_preserves_decomposed_unicode_across_frames() {
     app.start_turn(42);
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "unicode-stream".to_string();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::from([(
-            "command".into(),
-            serde_json::json!("unicode output"),
-        )]),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: call_id.clone(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::from([(
+                "command".into(),
+                serde_json::json!("unicode output"),
+            )]),
+            called_at_ms: 0,
+        },
+    )));
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id,
-        call_id: call_id.clone(),
-        line: "[1/2] Bestellung 10500 besta".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id,
+            call_id: call_id.clone(),
+            line: "[1/2] Bestellung 10500 besta".into(),
+        },
+    )));
     app.render_silent();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id,
-        call_id: call_id.clone(),
-        line: "\u{308}tigt.pdf\n[2/2] Commande 10551 confirme".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id,
+            call_id: call_id.clone(),
+            line: "\u{308}tigt.pdf\n[2/2] Commande 10551 confirme".into(),
+        },
+    )));
     app.render_silent();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id,
-        call_id,
-        line: "\u{301}e.pdf\n".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id,
+            call_id,
+            line: "\u{301}e.pdf\n".into(),
+        },
+    )));
 
     let frame = app.render_to_frame().text();
     assert!(
@@ -1606,13 +1713,18 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
     let mut block_ids = Vec::new();
 
     for (invocation_id, command, called_at_ms, _) in invocations {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-            invocation_id,
-            call_id: "duplicate".into(),
-            tool_name: "bash".into(),
-            args: std::collections::HashMap::from([("command".into(), serde_json::json!(command))]),
-            called_at_ms,
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolStarted {
+                invocation_id,
+                call_id: "duplicate".into(),
+                tool_name: "bash".into(),
+                args: std::collections::HashMap::from([(
+                    "command".into(),
+                    serde_json::json!(command),
+                )]),
+                called_at_ms,
+            },
+        )));
         block_ids.push(
             app.conversation_probe()
                 .transcript()
@@ -1628,12 +1740,14 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
     );
 
     for ((invocation_id, _, _, output), block_id) in invocations.into_iter().zip(&block_ids) {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-            invocation_id,
-            call_id: "duplicate".into(),
-            result: protocol::ToolOutcome::new(output.into(), false, None),
-            elapsed_ms: Some(10),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolFinished {
+                invocation_id,
+                call_id: "duplicate".into(),
+                result: protocol::ToolOutcome::new(output.into(), false, None),
+                elapsed_ms: Some(10),
+            },
+        )));
         assert_eq!(
             app.conversation_probe()
                 .transcript()
@@ -2450,18 +2564,22 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     }))
     .unwrap();
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-        stream_id: stream_id.clone(),
-        call_id: Some(call_id.clone()),
-        tool_name: Some("edit_file".into()),
-        native: false,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftFinished {
-        stream_id,
-        call_id: call_id.clone(),
-        tool_name: "edit_file".into(),
-        arguments,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftStarted {
+            stream_id: stream_id.clone(),
+            call_id: Some(call_id.clone()),
+            tool_name: Some("edit_file".into()),
+            native: false,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftFinished {
+            stream_id,
+            call_id: call_id.clone(),
+            tool_name: "edit_file".into(),
+            arguments,
+        },
+    )));
     let draft_frame = app.render_to_frame().text();
     assert!(
         !draft_frame.contains("replacement snippet (not validated)"),
@@ -2474,13 +2592,15 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     );
 
     let invocation_id = protocol::InvocationId::new(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "edit_file".into(),
-        args,
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: call_id.clone(),
+            tool_name: "edit_file".into(),
+            args,
+            called_at_ms: 0,
+        },
+    )));
     let block_id = app
         .conversation_probe()
         .transcript()
@@ -2518,20 +2638,22 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     let after_write_frame = app.render_to_frame().text();
     assert_edit_file_diff_visible(&after_write_frame, "pending-after-file-state-write");
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id: call_id.clone(),
-        result: protocol::ToolOutcome::new(
-            format!("edited {path}"),
-            false,
-            Some(serde_json::json!({ "path": path.as_str() })),
-        )
-        .with_display_content(vec![
-            protocol::ToolDisplayContent::new("old_content", old_content.into()),
-            protocol::ToolDisplayContent::new("new_content", new_content.into()),
-        ]),
-        elapsed_ms: Some(5),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolFinished {
+            invocation_id,
+            call_id: call_id.clone(),
+            result: protocol::ToolOutcome::new(
+                format!("edited {path}"),
+                false,
+                Some(serde_json::json!({ "path": path.as_str() })),
+            )
+            .with_display_content(vec![
+                protocol::ToolDisplayContent::new("old_content", old_content.into()),
+                protocol::ToolDisplayContent::new("new_content", new_content.into()),
+            ]),
+            elapsed_ms: Some(5),
+        },
+    )));
     assert!(
         app.conversation_probe()
             .transcript()
@@ -2670,18 +2792,22 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
     ]);
     let arguments = serde_json::to_string(&args).unwrap();
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-        stream_id: stream_id.clone(),
-        call_id: Some(call_id.clone()),
-        tool_name: Some("edit_file".into()),
-        native: false,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftFinished {
-        stream_id,
-        call_id: call_id.clone(),
-        tool_name: "edit_file".into(),
-        arguments,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftStarted {
+            stream_id: stream_id.clone(),
+            call_id: Some(call_id.clone()),
+            tool_name: Some("edit_file".into()),
+            native: false,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftFinished {
+            stream_id,
+            call_id: call_id.clone(),
+            tool_name: "edit_file".into(),
+            arguments,
+        },
+    )));
 
     let draft_frame = app.render_to_frame().text();
     assert!(draft_frame.contains("* edit_file"), "frame: {draft_frame}");
@@ -2703,16 +2829,18 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
         case.name
     );
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolRejected {
-        invocation_id,
-        call_id,
-        tool_name: "edit_file".into(),
-        args,
-        summary: protocol::StyledLines::empty(),
-        result: protocol::ToolOutcome::new(case.error.into(), true, None),
-        elapsed_ms: Some(1),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolRejected {
+            invocation_id,
+            call_id,
+            tool_name: "edit_file".into(),
+            args,
+            summary: protocol::StyledLines::empty(),
+            result: protocol::ToolOutcome::new(case.error.into(), true, None),
+            elapsed_ms: Some(1),
+            called_at_ms: 0,
+        },
+    )));
     let error_frame = app.render_to_frame().text();
     assert!(
         error_frame.contains(case.error),
@@ -2762,18 +2890,22 @@ fn unread_edit_notebook_draft_shows_the_error_instead_of_the_source() {
     assert!(app.run_lua("require('smelt.plugins.notebook')"));
     app.set_terminal_size(100, 24);
     app.start_turn(7);
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-        stream_id: "unread-notebook".into(),
-        call_id: Some("unread-notebook".into()),
-        tool_name: Some("edit_notebook".into()),
-        native: false,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftFinished {
-        stream_id: "unread-notebook".into(),
-        call_id: "unread-notebook".into(),
-        tool_name: "edit_notebook".into(),
-        arguments,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftStarted {
+            stream_id: "unread-notebook".into(),
+            call_id: Some("unread-notebook".into()),
+            tool_name: Some("edit_notebook".into()),
+            native: false,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftFinished {
+            stream_id: "unread-notebook".into(),
+            call_id: "unread-notebook".into(),
+            tool_name: "edit_notebook".into(),
+            arguments,
+        },
+    )));
 
     let frame = app.render_to_frame().text();
     assert!(
@@ -2798,18 +2930,22 @@ fn native_edit_file_draft_shows_the_edit_for_a_file_smelt_never_read() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(100, 24);
     app.start_turn(7);
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-        stream_id: "native-edit".into(),
-        call_id: Some("native-edit".into()),
-        tool_name: Some("edit_file".into()),
-        native: true,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftFinished {
-        stream_id: "native-edit".into(),
-        call_id: "native-edit".into(),
-        tool_name: "edit_file".into(),
-        arguments,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftStarted {
+            stream_id: "native-edit".into(),
+            call_id: Some("native-edit".into()),
+            tool_name: Some("edit_file".into()),
+            native: true,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolCallDraftFinished {
+            stream_id: "native-edit".into(),
+            call_id: "native-edit".into(),
+            tool_name: "edit_file".into(),
+            arguments,
+        },
+    )));
 
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("before editing"), "frame: {frame}");
@@ -2855,13 +2991,18 @@ fn parallel_pending_tool_timers_refresh_live() {
     app.set_terminal_size(80, 20);
     app.start_turn(7);
     for (id, call_id, path) in [(1, "read-a", "a.rs"), (2, "read-b", "b.rs")] {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-            invocation_id: protocol::InvocationId::new(id),
-            call_id: call_id.into(),
-            tool_name: "read_file".into(),
-            args: std::collections::HashMap::from([("file_path".into(), serde_json::json!(path))]),
-            called_at_ms: 0,
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolStarted {
+                invocation_id: protocol::InvocationId::new(id),
+                call_id: call_id.into(),
+                tool_name: "read_file".into(),
+                args: std::collections::HashMap::from([(
+                    "file_path".into(),
+                    serde_json::json!(path),
+                )]),
+                called_at_ms: 0,
+            },
+        )));
     }
 
     app.render_silent();
@@ -2935,11 +3076,7 @@ fn cancelled_title_request_does_not_fallback_to_submitted_text() {
     let ask_ids = engine_ask_ids(app.drain_engine_sends());
     assert_eq!(ask_ids.len(), 1, "title should issue one background ask");
 
-    respond_ask_with_error(
-        &mut app,
-        ask_ids[0],
-        protocol::EngineAskErrorKind::Cancelled,
-    );
+    respond_ask_with_error(&mut app, ask_ids[0], protocol::ModelErrorKind::Cancelled);
 
     assert_eq!(app.session_snapshot().title, None);
     assert_eq!(app.session_snapshot().slug, None);
@@ -4690,22 +4827,26 @@ fn resumed_sparse_transcript_reaches_exact_bottom_while_bash_output_streams() {
     app.start_turn(42);
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "streaming-bash-scroll".to_string();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::from([(
-            "command".into(),
-            serde_json::json!("cargo test --workspace"),
-        )]),
-        called_at_ms: 0,
-    }));
-    for line in 0..12 {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
             invocation_id,
             call_id: call_id.clone(),
-            line: format!("initial streaming output line {line:02}"),
-        }));
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::from([(
+                "command".into(),
+                serde_json::json!("cargo test --workspace"),
+            )]),
+            called_at_ms: 0,
+        },
+    )));
+    for line in 0..12 {
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolOutput {
+                invocation_id,
+                call_id: call_id.clone(),
+                line: format!("initial streaming output line {line:02}"),
+            },
+        )));
         app.render_silent();
     }
 
@@ -4717,11 +4858,13 @@ fn resumed_sparse_transcript_reaches_exact_bottom_while_bash_output_streams() {
 
     for line in 12..96 {
         wheel_transcript(&mut app, crossterm::event::MouseEventKind::ScrollDown);
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-            invocation_id,
-            call_id: call_id.clone(),
-            line: format!("continued streaming output line {line:02}"),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolOutput {
+                invocation_id,
+                call_id: call_id.clone(),
+                line: format!("continued streaming output line {line:02}"),
+            },
+        )));
         app.render_silent();
         if app.transcript_window().following_tail {
             break;
@@ -4735,11 +4878,13 @@ fn resumed_sparse_transcript_reaches_exact_bottom_while_bash_output_streams() {
         .expect("streaming transcript viewport before append")
         .total_rows;
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-        invocation_id,
-        call_id,
-        line: "output appended after reaching the tail".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolOutput {
+            invocation_id,
+            call_id,
+            line: "output appended after reaching the tail".into(),
+        },
+    )));
     app.render_silent();
     assert_transcript_window_at_tail(&app, "new streaming bash output");
 
@@ -9510,13 +9655,15 @@ fn run_display_tool(
         .iter()
         .map(|(name, value)| (name.to_string(), value.clone()))
         .collect();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: "show".into(),
-        tool_name: tool_name.into(),
-        args: args.clone(),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: "show".into(),
+            tool_name: tool_name.into(),
+            args: args.clone(),
+            called_at_ms: 0,
+        },
+    )));
     app.clear_actions();
     app.feed_one(SourceEvent::engine(EngineEvent::ToolDispatch {
         invocation_id,
@@ -9544,12 +9691,14 @@ fn run_display_tool(
         })
         .expect("tool result");
     let content = result.content.clone();
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id: "show".into(),
-        result,
-        elapsed_ms: Some(1),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolFinished {
+            invocation_id,
+            call_id: "show".into(),
+            result,
+            elapsed_ms: Some(1),
+        },
+    )));
     (app, content)
 }
 
@@ -9943,18 +10092,22 @@ fn streamed_summary_parts_keep_earlier_parts_shown_once() {
         ("c", "Deciding", "Third body."),
     ];
     for (index, (id, title, body)) in parts.iter().enumerate() {
-        app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartStarted {
-            id: (*id).into(),
-            kind: protocol::ReasoningKind::Summary,
-        }));
-        let text: Vec<char> = format!("**{title}**\n\n{body}").chars().collect();
-        for chunk in text.chunks(5) {
-            app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartDelta {
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ReasoningPartStarted {
                 id: (*id).into(),
                 kind: protocol::ReasoningKind::Summary,
-                title: None,
-                delta: chunk.iter().collect(),
-            }));
+            },
+        )));
+        let text: Vec<char> = format!("**{title}**\n\n{body}").chars().collect();
+        for chunk in text.chunks(5) {
+            app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                TurnEvent::ReasoningPartDelta {
+                    id: (*id).into(),
+                    kind: protocol::ReasoningKind::Summary,
+                    title: None,
+                    delta: chunk.iter().collect(),
+                },
+            )));
             for _ in 0..3 {
                 let frame = app.render_to_frame().text();
                 for (_, _, earlier) in &parts[..index] {
@@ -9963,12 +10116,14 @@ fn streamed_summary_parts_keep_earlier_parts_shown_once() {
                 app.clock.advance(std::time::Duration::from_millis(15));
             }
         }
-        app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartFinished {
-            id: (*id).into(),
-            kind: protocol::ReasoningKind::Summary,
-            title: Some((*title).into()),
-            content: (*body).into(),
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ReasoningPartFinished {
+                id: (*id).into(),
+                kind: protocol::ReasoningKind::Summary,
+                title: Some((*title).into()),
+                content: (*body).into(),
+            },
+        )));
     }
     let frame = app.render_to_frame().text();
     for (_, _, body) in parts {

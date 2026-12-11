@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use protocol::AgentMode;
 use smelt_core::config::Config;
-use smelt_core::mcp::{McpManager, McpServerConfig};
 use smelt_core::{ManagedModels, RuntimeSelections, RuntimeState, StartupOverrides};
+use smelt_mcp::{McpManager, McpServerConfig};
 
 /// What a launch chose before normal Lua configuration runs: overrides from
 /// its command line and the selections remembered from earlier sessions.
@@ -133,7 +133,7 @@ impl Services {
         clock: Arc<dyn protocol::clock::Clock>,
     ) -> Self {
         let mcp = McpManager::start_detached(servers, cwd);
-        let tools = Box::new(smelt_core::mcp::tools::McpTools::new(Arc::clone(&mcp)));
+        let tools = Box::new(smelt_mcp::tools::McpTools::new(Arc::clone(&mcp)));
         let engine = engine::start(engine::EngineConfig::new(cwd.to_path_buf(), clock), tools);
         Self { mcp, engine }
     }

@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 fn user_blocks(app: &mut TestApp) -> Vec<(String, Vec<String>)> {
     let ids = app
@@ -78,11 +79,13 @@ fn double_esc_can_rewind_after_cancelling_quota_pause() {
     for vim in [false, true] {
         let mut app = TestApp::builder().with_vim(vim).build();
         app.start_submitted_turn("retry this request");
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-            message: "quota exceeded".into(),
-            kind: Some(protocol::EngineAskErrorKind::Quota),
-            retry_at_ms: Some(123_000),
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "quota exceeded".into(),
+                kind: Some(protocol::ModelErrorKind::Quota),
+                retry_at_ms: Some(123_000),
+            },
+        )));
 
         app.press(KeyCode::Esc);
         app.press(KeyCode::Esc);
@@ -147,11 +150,13 @@ fn escape_unqueues_before_cancelling_or_rewinding_quota_pause() {
             for double in [false, true] {
                 let mut app = TestApp::builder().with_vim(vim).build();
                 app.start_submitted_turn("retry this request");
-                app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                    message: "quota exceeded".into(),
-                    kind: Some(protocol::EngineAskErrorKind::Quota),
-                    retry_at_ms: Some(123_000),
-                }));
+                app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                    TurnEvent::TurnError {
+                        message: "quota exceeded".into(),
+                        kind: Some(protocol::ModelErrorKind::Quota),
+                        retry_at_ms: Some(123_000),
+                    },
+                )));
                 app.wait_for_turn_dispatch();
                 if cancelled {
                     assert!(app.run_lua("smelt.engine.cancel()"));
@@ -272,14 +277,14 @@ fn vim_insert_double_esc_rewinds_active_command_by_history_index() {
 fn empty_reasoning_does_not_count_as_assistant_output() {
     let mut app = TestApp::builder().with_vim(true).build();
     app.start_submitted_turn("wrong prompt");
-    app.feed_one(SourceEvent::engine(
-        protocol::EngineEvent::ReasoningPartFinished {
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::ReasoningPartFinished {
             id: "summary".into(),
             kind: protocol::ReasoningKind::Summary,
             title: Some("  ".into()),
             content: "\n\t".into(),
         },
-    ));
+    )));
 
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
@@ -295,9 +300,9 @@ fn empty_reasoning_does_not_count_as_assistant_output() {
 fn vim_insert_double_esc_only_cancels_after_assistant_output() {
     let mut app = TestApp::builder().with_vim(true).build();
     app.start_submitted_turn("keep prompt");
-    app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
         delta: "started".into(),
-    });
+    }));
 
     app.press(KeyCode::Esc);
     assert!(app.agent_running(), "first Esc is the local Vim action");

@@ -4,15 +4,16 @@
 
 use super::{withdraw_steers, Runner};
 use crate::control::Control;
-use crate::services::{ToolCall, Verdict};
+use crate::services::{Events, OutputSink, ToolCall, Verdict};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
 use protocol::{
-    EngineEvent, InvocationId, StyledLines, ToolExecutionMode, ToolInvocation, ToolOutcome,
+    InvocationId, StyledLines, ToolExecutionMode, ToolInvocation, ToolOutcome, TurnEvent,
 };
 use std::collections::HashSet;
 use std::time::Instant;
+use tokio::sync::mpsc;
 
 /// What a round of tool calls left.
 pub(super) struct ToolRound {
@@ -42,12 +43,15 @@ impl Runner<'_> {
     /// boundary; appends and settings received while concurrent calls run
     /// apply once they finished, and at once during a sequential call.
     pub(super) async fn run_tools(&mut self, tool_calls: &[protocol::ToolCall]) -> ToolRound {
+        let (output_tx, mut output) = mpsc::unbounded_channel();
         let planned: Vec<PlannedCall> = tool_calls
             .iter()
             .map(|tc| {
                 let invocation_id = InvocationId::next();
                 let args = serde_json::from_str(&tc.function.arguments).unwrap_or_default();
                 let start = self.clock.instant_now();
+                let output_tx = output_tx.clone();
+                let call_id = tc.id.clone();
                 PlannedCall {
                     call: ToolCall {
                         invocation_id,
@@ -56,6 +60,13 @@ impl Runner<'_> {
                         args,
                         called_at_ms: protocol::clock::unix_time_ms(self.clock),
                         cancel: self.cancel.child_token(),
+                        output: OutputSink::new(move |line| {
+                            let _ = output_tx.send(TurnEvent::ToolOutput {
+                                invocation_id,
+                                call_id: call_id.clone(),
+                                line,
+                            });
+                        }),
                     },
                     start,
                     execution: self.tools.execution(&tc.function.name),
@@ -116,6 +127,7 @@ impl Runner<'_> {
                     }
                     other => deferred.push(other),
                 },
+                Some(line) = output.recv() => events(line),
                 Some((index, step)) = running.next() => {
                     let planned = &planned[index];
                     match step {
@@ -141,6 +153,7 @@ impl Runner<'_> {
                             outcomes[index] = Some((outcome, elapsed_ms));
                         }
                         Step::Checked(Verdict::Decline { outcome }) | Step::Finished(outcome) => {
+                            forward_output(&mut output, events);
                             let elapsed_ms = elapsed_ms(planned.start);
                             events(finished(&planned.call, outcome.clone(), elapsed_ms));
                             outcomes[index] = Some((outcome, elapsed_ms));
@@ -169,16 +182,14 @@ impl Runner<'_> {
                 cancelled_outcome()
             } else {
                 events(started(&planned.call));
-                match self
-                    .wait_for_tool(tools.call(&planned.call), &mut steers)
-                    .await
-                {
-                    Some(outcome) => outcome,
-                    None => {
-                        sequential_cancelled = true;
-                        cancelled_outcome()
-                    }
-                }
+                let outcome = self
+                    .wait_for_tool(tools.call(&planned.call), &mut output, &mut steers)
+                    .await;
+                forward_output(&mut output, events);
+                outcome.unwrap_or_else(|| {
+                    sequential_cancelled = true;
+                    cancelled_outcome()
+                })
             };
             let elapsed_ms = elapsed_ms(planned.start);
             events(finished(&planned.call, outcome.clone(), elapsed_ms));
@@ -206,6 +217,7 @@ impl Runner<'_> {
     async fn wait_for_tool(
         &mut self,
         mut call: BoxFuture<'_, ToolOutcome>,
+        output: &mut mpsc::UnboundedReceiver<TurnEvent>,
         steers: &mut Vec<Control>,
     ) -> Option<ToolOutcome> {
         loop {
@@ -219,9 +231,17 @@ impl Runner<'_> {
                     steer @ Control::Steer { .. } => steers.push(steer),
                     other => self.apply(other),
                 },
+                Some(line) = output.recv() => (self.events)(line),
                 outcome = &mut call => return Some(outcome),
             }
         }
+    }
+}
+
+/// Reports the output calls streamed so far, so it precedes their end.
+fn forward_output(output: &mut mpsc::UnboundedReceiver<TurnEvent>, events: Events<'_>) {
+    while let Ok(line) = output.try_recv() {
+        events(line);
     }
 }
 
@@ -229,8 +249,8 @@ fn cancelled_outcome() -> ToolOutcome {
     ToolOutcome::new("cancelled".to_string(), true, None)
 }
 
-fn started(call: &ToolCall) -> EngineEvent {
-    EngineEvent::ToolStarted {
+fn started(call: &ToolCall) -> TurnEvent {
+    TurnEvent::ToolStarted {
         invocation_id: call.invocation_id,
         call_id: call.call_id.clone(),
         tool_name: call.name.clone(),
@@ -239,8 +259,8 @@ fn started(call: &ToolCall) -> EngineEvent {
     }
 }
 
-fn finished(call: &ToolCall, result: ToolOutcome, elapsed_ms: Option<u64>) -> EngineEvent {
-    EngineEvent::ToolFinished {
+fn finished(call: &ToolCall, result: ToolOutcome, elapsed_ms: Option<u64>) -> TurnEvent {
+    TurnEvent::ToolFinished {
         invocation_id: call.invocation_id,
         call_id: call.call_id.clone(),
         result,
@@ -253,8 +273,8 @@ fn rejected(
     summary: StyledLines,
     result: ToolOutcome,
     elapsed_ms: Option<u64>,
-) -> EngineEvent {
-    EngineEvent::ToolRejected {
+) -> TurnEvent {
+    TurnEvent::ToolRejected {
         invocation_id: call.invocation_id,
         call_id: call.call_id.clone(),
         tool_name: call.name.clone(),
@@ -382,6 +402,7 @@ mod tests {
                 args: Default::default(),
                 called_at_ms,
                 cancel: Default::default(),
+                output: OutputSink::discard(),
             },
             start: Instant::now(),
             execution: Some(ToolExecutionMode::Concurrent),
@@ -435,7 +456,7 @@ mod tests {
     fn tool_started_event_and_committed_invocation_share_called_at_timestamp() {
         let called_at_ms = 1_700_000_000_123;
         let planned = planned(called_at_ms);
-        let EngineEvent::ToolStarted {
+        let TurnEvent::ToolStarted {
             called_at_ms: event_called_at_ms,
             ..
         } = started(&planned.call)

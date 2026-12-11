@@ -221,8 +221,10 @@ impl Tools for Toolset {
         match self.get(&call.name) {
             Some(tool) => {
                 let tool = Arc::clone(tool);
+                let output = call.output.clone();
                 let cx = Context {
                     cancel: call.cancel.clone(),
+                    output: Some(Arc::new(move |line| output.line(line))),
                     ..Context::new(self.env.clone())
                 };
                 Box::pin(async move { tool.call(&call.args, &cx).await })

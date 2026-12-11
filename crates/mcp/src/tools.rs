@@ -1,4 +1,4 @@
-use crate::mcp::{McpManager, McpToolDef};
+use crate::{McpManager, McpToolDef};
 use futures_util::future::BoxFuture;
 use protocol::{ToolExecutionMode, ToolOutcome};
 use serde_json::Value;

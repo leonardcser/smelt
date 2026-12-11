@@ -7,6 +7,7 @@
 //! full pending request-id plan for `execute_concurrent`.
 
 use engine::EngineConfig;
+use protocol::TurnEvent;
 use protocol::{
     AgentMode, Content, EngineEvent, ModelConfig, ModelTarget, ReasoningEffort,
     RequestRuntimeConfig, StartTurnPayload, ToolDef, ToolExecutionMode, ToolMetadata, UiCommand,
@@ -263,14 +264,14 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
                     },
                 });
             }
-            Ok(Some(EngineEvent::ToolStarted { .. })) => saw_started = true,
+            Ok(Some(EngineEvent::Turn(TurnEvent::ToolStarted { .. }))) => saw_started = true,
             Ok(Some(EngineEvent::ToolDispatch { .. })) => panic!("rejected tool was dispatched"),
-            Ok(Some(EngineEvent::ToolRejected {
+            Ok(Some(EngineEvent::Turn(TurnEvent::ToolRejected {
                 call_id,
                 tool_name,
                 result,
                 ..
-            })) => {
+            }))) => {
                 assert!(!saw_started, "ToolStarted arrived before ToolRejected");
                 assert_eq!(call_id, "call-1");
                 assert_eq!(tool_name, TOOL_NAME);
@@ -278,7 +279,9 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
                 assert_eq!(result.content, "read the file first");
                 break;
             }
-            Ok(Some(EngineEvent::TurnError { message, .. })) => panic!("turn errored: {message}"),
+            Ok(Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. }))) => {
+                panic!("turn errored: {message}")
+            }
             Ok(Some(_)) | Ok(None) | Err(_) => {}
         }
     }
@@ -380,11 +383,11 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
                             attachments: Vec::new(),
                         });
                     }
-                    Ok(Some(EngineEvent::TurnError { message, .. })) => {
+                    Ok(Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. }))) => {
                         turn_error = Some(message);
                         break;
                     }
-                    Ok(Some(EngineEvent::TurnComplete { .. })) => {
+                    Ok(Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. }))) => {
                         completed = true;
                         break;
                     }

@@ -27,7 +27,7 @@ pub mod lua;
 pub use lua::{
     is_release_build, BUILD_SHA, BUILD_TAG, BUILD_TARGET, DISPLAY, SOURCE_BUILD_VERSION,
 };
-pub use smelt_core::mcp;
+pub use smelt_mcp;
 pub(crate) mod picker;
 pub mod program_resume;
 pub(crate) mod sleep_inhibit;

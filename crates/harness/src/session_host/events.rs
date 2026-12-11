@@ -1,5 +1,6 @@
 //! What every frontend does with an engine event, before showing it.
 
+use protocol::TurnEvent;
 use std::rc::Rc;
 
 use protocol::{EngineEvent, InvocationId};
@@ -11,8 +12,8 @@ use super::SessionFrontend;
 /// the engine asks the host to run. Returns whether nothing else needs it.
 pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool {
     if let EngineEvent::AgentOutput { event, .. } = event {
-        if let EngineEvent::ToolFinished { invocation_id, .. }
-        | EngineEvent::ToolRejected { invocation_id, .. } = event.as_ref()
+        if let EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. })
+        | EngineEvent::Turn(TurnEvent::ToolRejected { invocation_id, .. }) = event.as_ref()
         {
             frontend.lua().release_tool_preparation(*invocation_id);
         }
@@ -21,8 +22,8 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool 
         return true;
     }
     match event {
-        EngineEvent::ToolFinished { invocation_id, .. }
-        | EngineEvent::ToolRejected { invocation_id, .. } => {
+        EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. })
+        | EngineEvent::Turn(TurnEvent::ToolRejected { invocation_id, .. }) => {
             frontend.lua().release_tool_preparation(*invocation_id);
             false
         }

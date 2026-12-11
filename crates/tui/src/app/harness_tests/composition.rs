@@ -457,9 +457,11 @@ fn tool_turns_extend_the_row_index_without_rebuilding_it() {
         app.push_user_block(&format!("turn {turn} prompt"));
         app.start_turn(turn);
         for step in 0..3 {
-            app.engine_event(protocol::EngineEvent::TextDelta {
-                delta: "checking the fixture ".into(),
-            });
+            app.engine_event(protocol::EngineEvent::Turn(
+                protocol::TurnEvent::TextDelta {
+                    delta: "checking the fixture ".into(),
+                },
+            ));
             app.render_silent();
             let call = format!("call-{turn}-{step}");
             let id = app.tool_started(
@@ -476,9 +478,11 @@ fn tool_turns_extend_the_row_index_without_rebuilding_it() {
             );
             app.render_silent();
         }
-        app.engine_event(protocol::EngineEvent::TextDelta {
-            delta: "done".into(),
-        });
+        app.engine_event(protocol::EngineEvent::Turn(
+            protocol::TurnEvent::TextDelta {
+                delta: "done".into(),
+            },
+        ));
         app.finish_turn();
         app.render_silent();
         let rebuilds = smelt_perf::perf::snapshot()

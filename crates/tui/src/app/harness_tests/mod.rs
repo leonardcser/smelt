@@ -97,7 +97,7 @@ fn respond_ask_with_text(app: &mut TestApp, id: u64, text: &str) {
     app.respond_ask_with_text(id, text);
 }
 
-fn respond_ask_with_error(app: &mut TestApp, id: u64, kind: protocol::EngineAskErrorKind) {
+fn respond_ask_with_error(app: &mut TestApp, id: u64, kind: protocol::ModelErrorKind) {
     app.respond_ask_with_error(id, kind);
 }
 
@@ -634,8 +634,8 @@ async fn compaction_context_limit_stops_without_reducing_history() {
         app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
             id: app.pending_ask_id().expect("pending ask id"),
             message: None,
-            error: Some(protocol::EngineAskError {
-                kind: protocol::EngineAskErrorKind::ContextWindow,
+            error: Some(protocol::ModelError {
+                kind: protocol::ModelErrorKind::ContextWindow,
                 message: "too large".into(),
             }),
         });
@@ -712,8 +712,8 @@ async fn compaction_context_limit_offers_archive_when_summary_cannot_fit() {
         app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
             id: app.pending_ask_id().expect("pending ask id"),
             message: None,
-            error: Some(protocol::EngineAskError {
-                kind: protocol::EngineAskErrorKind::ContextWindow,
+            error: Some(protocol::ModelError {
+                kind: protocol::ModelErrorKind::ContextWindow,
                 message: "too large".into(),
             }),
         });

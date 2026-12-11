@@ -1,6 +1,7 @@
 //! Headless frontend (`smelt --headless`): one prompt, its output on stdout
 //! and stderr.
 
+use protocol::TurnEvent;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -103,49 +104,49 @@ impl Client for HeadlessClient {
     fn event(&mut self, event: &EngineEvent) {
         let text = self.sink.format == OutputFormat::Text;
         match event {
-            EngineEvent::Reasoning { content, .. } if text => {
+            EngineEvent::Turn(TurnEvent::Reasoning { content, .. }) if text => {
                 self.sink.log_thinking(content);
             }
-            EngineEvent::ResponseDraftAccepted => {
+            EngineEvent::Turn(TurnEvent::ResponseDraftAccepted) => {
                 self.draft_text_start = self.final_message.len();
             }
-            EngineEvent::ResponseDraftRejected => {
+            EngineEvent::Turn(TurnEvent::ResponseDraftRejected) => {
                 let end = self.final_message.len();
                 smelt_text::replace_range(&mut self.final_message, self.draft_text_start..end, "");
             }
-            EngineEvent::TextDelta { delta } => {
+            EngineEvent::Turn(TurnEvent::TextDelta { delta }) => {
                 self.final_message.push_str(delta);
             }
-            EngineEvent::Text { content } => {
+            EngineEvent::Turn(TurnEvent::Text { content }) => {
                 self.final_message = content.clone();
             }
-            EngineEvent::ToolStarted {
+            EngineEvent::Turn(TurnEvent::ToolStarted {
                 invocation_id,
                 tool_name,
                 args,
                 ..
-            } => {
+            }) => {
                 let mut arg_keys: Vec<String> = args.keys().cloned().collect();
                 arg_keys.sort();
                 let summary = format!("{tool_name}({})", arg_keys.join(", "));
                 self.pending_tools
                     .insert(*invocation_id, (tool_name.clone(), summary, Vec::new()));
             }
-            EngineEvent::ToolOutput {
+            EngineEvent::Turn(TurnEvent::ToolOutput {
                 invocation_id,
                 line,
                 ..
-            } if text && self.sink.verbose => {
+            }) if text && self.sink.verbose => {
                 if let Some((_, _, output)) = self.pending_tools.get_mut(invocation_id) {
                     output.push(line.clone());
                 }
             }
-            EngineEvent::ToolFinished {
+            EngineEvent::Turn(TurnEvent::ToolFinished {
                 invocation_id,
                 result,
                 elapsed_ms,
                 ..
-            } => {
+            }) => {
                 let (name, summary, output) =
                     self.pending_tools.remove(invocation_id).unwrap_or_default();
                 if text {
@@ -165,22 +166,22 @@ impl Client for HeadlessClient {
                     );
                 }
             }
-            EngineEvent::TokenUsage {
+            EngineEvent::Turn(TurnEvent::TokenUsage {
                 usage,
                 tokens_per_sec,
                 cost_usd,
                 ..
-            } => {
+            }) => {
                 self.total_cost += cost_usd.unwrap_or(0.0);
                 self.total_usage.accumulate(usage);
                 self.last_tps = tokens_per_sec.or(self.last_tps);
             }
-            EngineEvent::Retrying { delay_ms, attempt } if text => {
+            EngineEvent::Turn(TurnEvent::Retrying { delay_ms, attempt }) if text => {
                 self.sink.log_retry(*attempt, *delay_ms);
             }
             EngineEvent::RequestAuditError { message }
             | EngineEvent::TurnPreparationError { message, .. }
-            | EngineEvent::TurnError { message, .. }
+            | EngineEvent::Turn(TurnEvent::TurnError { message, .. })
                 if text =>
             {
                 self.sink.log_error(message);
@@ -210,11 +211,12 @@ impl Client for HeadlessClient {
 
     fn turn_error(&mut self, message: &str) {
         if self.sink.format == OutputFormat::Json {
-            self.sink.emit_json(&EngineEvent::TurnError {
-                message: message.into(),
-                kind: None,
-                retry_at_ms: None,
-            });
+            self.sink
+                .emit_json(&EngineEvent::Turn(TurnEvent::TurnError {
+                    message: message.into(),
+                    kind: None,
+                    retry_at_ms: None,
+                }));
         } else {
             self.sink.log_error(message);
         }
@@ -234,7 +236,7 @@ impl Runner<HeadlessClient> {
             return;
         };
         let readiness = manager
-            .wait_until_ready(smelt_core::mcp::STARTUP_DISCOVERY_WAIT)
+            .wait_until_ready(smelt_mcp::STARTUP_DISCOVERY_WAIT)
             .await;
         if let Some(warning) = manager.unavailable_warning(readiness) {
             self.client.warn(&warning);
@@ -604,11 +606,11 @@ mod tests {
             assert_eq!(payload.model_target.config.tool_calling, Some(false));
             assert!(payload.request_config.cache_ttl_long);
             event_tx
-                .send(EngineEvent::TurnComplete {
+                .send(EngineEvent::Turn(TurnEvent::TurnComplete {
                     turn_id: 1,
                     history: None,
                     meta: None,
-                })
+                }))
                 .unwrap();
         };
 
@@ -750,7 +752,7 @@ mod tests {
             .clone();
         let first_index = history.len();
         event_tx
-            .send(EngineEvent::HistoryAppended {
+            .send(EngineEvent::Turn(TurnEvent::HistoryAppended {
                 turn_id: payload.turn_id,
                 delta: protocol::CanonicalHistoryDelta::new(
                     first_index,
@@ -763,14 +765,14 @@ mod tests {
                         )),
                     ],
                 ),
-            })
+            }))
             .unwrap();
         event_tx
-            .send(EngineEvent::TurnComplete {
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
                 turn_id: payload.turn_id,
                 history: None,
                 meta: None,
-            })
+            }))
             .unwrap();
         history
     }
@@ -815,7 +817,7 @@ mod tests {
             };
             let first_index = payload.history.items().expect("history items").items.len();
             event_tx
-                .send(EngineEvent::TurnComplete {
+                .send(EngineEvent::Turn(TurnEvent::TurnComplete {
                     turn_id: payload.turn_id,
                     history: Some(protocol::CanonicalHistoryDelta::new(
                         first_index,
@@ -827,7 +829,7 @@ mod tests {
                         display_tps: None,
                         interrupted: true,
                     }),
-                })
+                }))
                 .unwrap();
             first_index
         };

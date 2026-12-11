@@ -98,11 +98,11 @@ impl McpToolDef {
 
     /// Read-only tools run at `read`. Anything else may change files
     /// anywhere, so it runs at `full`.
-    pub fn access(&self) -> crate::permissions::Access {
+    pub fn access(&self) -> protocol::Access {
         if self.read_only {
-            crate::permissions::Access::Read
+            protocol::Access::Read
         } else {
-            crate::permissions::Access::Full
+            protocol::Access::Full
         }
     }
 }
@@ -853,7 +853,7 @@ impl McpManager {
     /// Sorted by `(server_name, tool_name)` so callers see a stable order
     /// despite the underlying `HashMap`.
     /// The access level of the MCP tool `qualified_name`, when one exists.
-    pub fn tool_access(&self, qualified_name: &str) -> Option<crate::permissions::Access> {
+    pub fn tool_access(&self, qualified_name: &str) -> Option<protocol::Access> {
         self.servers_snapshot()
             .iter()
             .flat_map(|server| server.tools())
@@ -1484,7 +1484,7 @@ mod tests {
         let old_reconcile = manager
             .prepare_reconcile(old_desired, test_cwd())
             .expect("old desired revision");
-        let (control, completion) = crate::test_util::controlled_completion(());
+        let (control, completion) = smelt_test_support::controlled_completion(());
         let old_task = tokio::spawn(async move {
             completion.complete().await;
             old_reconcile.apply().await;
@@ -1584,7 +1584,7 @@ mod tests {
             .unwrap();
         let old_server = manager.server("old").expect("installed old server");
         assert!(!old_server.cancel.is_cancelled());
-        let (control, completion) = crate::test_util::controlled_completion(());
+        let (control, completion) = smelt_test_support::controlled_completion(());
         let old_task = tokio::spawn(async move {
             completion.complete().await;
             connections.finish().await;

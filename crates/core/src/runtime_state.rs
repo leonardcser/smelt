@@ -278,7 +278,7 @@ pub struct RuntimeState {
     pub reasoning_cycle: Vec<ReasoningEffort>,
     pub request_audit: RequestAuditMode,
     pub context_window: Option<u32>,
-    pub mcp: HashMap<String, crate::mcp::McpServerConfig>,
+    pub mcp: HashMap<String, smelt_mcp::McpServerConfig>,
     pub lsp: crate::lsp::LspConfig,
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::session_load::OwnershipRecoveryEvent;
+use protocol::TurnEvent;
 use protocol::{
     AssistantStep, Content, EngineEvent, HistoryAppend, HistoryAppendResult, HistoryItem, Role,
     TokenUsage, ToolInvocation, ToolOutcome,
@@ -618,27 +619,33 @@ fn large_response_starts_follow_up_while_the_writer_is_paused() {
     app.drain_engine_sends();
     let turn_id = app.current_turn_id().unwrap();
     let body = format!("```\n{}\n```", "x".repeat(1024 * 1024));
-    app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: body.clone(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: body.clone(),
+        },
+    )));
     let release = app.pause_persistence();
 
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id,
-        delta: protocol::CanonicalHistoryDelta::new(
-            1,
-            vec![HistoryItem::Assistant(protocol::AssistantStep::terminal(
-                Some(Content::text(body)),
-                None,
-                Vec::new(),
-            ))],
-        ),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id,
+            delta: protocol::CanonicalHistoryDelta::new(
+                1,
+                vec![HistoryItem::Assistant(protocol::AssistantStep::terminal(
+                    Some(Content::text(body)),
+                    None,
+                    Vec::new(),
+                ))],
+            ),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id,
+            history: None,
+            meta: None,
+        },
+    )));
     assert!(!app.agent_running());
     assert!(!app.working_probe().is_animating());
     app.type_text("follow-up request");
@@ -919,11 +926,13 @@ fn user_timestamp_survives_submission_save_resume_and_history_rebuild() {
             .expect("start turn dispatched");
         assert_eq!(input.sent_at_ms(), Some(SENT_AT_MS));
         let turn_id = app.current_turn_id().expect("submitted turn");
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         app.save_session_and_flush();
         let session_id = app.session_snapshot().id.clone();
         let saved = loaded_session(&app, &session_id);
@@ -1033,12 +1042,14 @@ fn reasoning_summary_event_merges_into_the_saved_tail() {
     let guard = test_home_guard();
     let mut app = TestApp::builder().build_with_test_home_guard(&guard);
     app.start_turn(42);
-    app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartFinished {
-        id: "summary-1".into(),
-        kind: protocol::ReasoningKind::Summary,
-        title: Some("Inspecting the report".into()),
-        content: String::new(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ReasoningPartFinished {
+            id: "summary-1".into(),
+            kind: protocol::ReasoningKind::Summary,
+            title: Some("Inspecting the report".into()),
+            content: String::new(),
+        },
+    )));
     app.save_session_and_flush();
 
     let (len, original_id) = app
@@ -1046,12 +1057,14 @@ fn reasoning_summary_event_merges_into_the_saved_tail() {
         .expect("saved reasoning summary");
     assert_eq!(len, 1);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartFinished {
-        id: "summary-2".into(),
-        kind: protocol::ReasoningKind::Summary,
-        title: Some("Planning the fix".into()),
-        content: "The stored tail remains mergeable.".into(),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ReasoningPartFinished {
+            id: "summary-2".into(),
+            kind: protocol::ReasoningKind::Summary,
+            title: Some("Planning the fix".into()),
+            content: "The stored tail remains mergeable.".into(),
+        },
+    )));
     app.render_silent();
 
     let (len, id, block) = app
@@ -1207,11 +1220,13 @@ fn delivery_session_accepts_persisted_follow_up() {
         app.handle_job_completed("4242".into(), Some(0), protocol::JobTermination::Exited);
         app.wait_for_turn_dispatch();
         let turn_id = app.current_turn_id().expect("process-status turn started");
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         app.save_session_and_flush();
         assert!(!app.session_is_read_only());
         app.session_snapshot().id.clone()
@@ -2034,9 +2049,11 @@ fn record_resume_interrupt_save_compacts_and_appends_again() {
         Some(2)
     );
     resumed.start_turn(3030);
-    resumed.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "interrupted after sparse record load".into(),
-    }));
+    resumed.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "interrupted after sparse record load".into(),
+        },
+    )));
     resumed.cancel();
     resumed.save_session_and_flush();
     assert!(
@@ -2380,21 +2397,25 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
                 }),
             );
             app.start_turn(turn_id);
-            app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
-                model: "test-model".into(),
-                usage: TokenUsage {
-                    context_tokens: Some(context_tokens),
-                    ..Default::default()
+            app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                TurnEvent::TokenUsage {
+                    model: "test-model".into(),
+                    usage: TokenUsage {
+                        context_tokens: Some(context_tokens),
+                        ..Default::default()
+                    },
+                    tokens_per_sec: None,
+                    cost_usd: None,
+                    background: false,
                 },
-                tokens_per_sec: None,
-                cost_usd: None,
-                background: false,
-            }));
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id,
-                history: None,
-                meta: None,
-            }));
+            )));
+            app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                TurnEvent::TurnComplete {
+                    turn_id,
+                    history: None,
+                    meta: None,
+                },
+            )));
         }
         app.save_session_and_flush();
         app.session_snapshot().id.clone()
@@ -2491,21 +2512,25 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
             }),
         );
         app.start_turn(1);
-        app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
-            model: "test-model".into(),
-            usage: TokenUsage {
-                context_tokens: Some(100),
-                ..Default::default()
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::TokenUsage {
+                model: "test-model".into(),
+                usage: TokenUsage {
+                    context_tokens: Some(100),
+                    ..Default::default()
+                },
+                tokens_per_sec: None,
+                cost_usd: None,
+                background: false,
             },
-            tokens_per_sec: None,
-            cost_usd: None,
-            background: false,
-        }));
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id: 1,
-            history: None,
-            meta: None,
-        }));
+        )));
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id: 1,
+                history: None,
+                meta: None,
+            },
+        )));
         app.save_session_and_flush();
 
         let second_prompt_history_idx = app.session_snapshot().history.len();
@@ -2519,16 +2544,18 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
             }),
         );
         app.start_turn(2);
-        app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
-            model: "test-model".into(),
-            usage: TokenUsage {
-                context_tokens: Some(250),
-                ..Default::default()
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::TokenUsage {
+                model: "test-model".into(),
+                usage: TokenUsage {
+                    context_tokens: Some(250),
+                    ..Default::default()
+                },
+                tokens_per_sec: None,
+                cost_usd: None,
+                background: false,
             },
-            tokens_per_sec: None,
-            cost_usd: None,
-            background: false,
-        }));
+        )));
 
         app.rewind_to_history_index(Some(second_prompt_history_idx), false);
         app.wait_for_rewind();
@@ -2566,12 +2593,12 @@ fn cancel_or_shutdown_preserves_committed_tool_invocations() {
     for finalizer in [Finalizer::Cancel, Finalizer::Shutdown] {
         let mut app = TestApp::builder().build_with_test_home_guard(&guard);
         app.start_turn(42);
-        app.feed_one(SourceEvent::engine(
-            protocol::EngineEvent::HistoryAppended {
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::HistoryAppended {
                 turn_id: 42,
                 delta: protocol::CanonicalHistoryDelta::new(0, tool_history()),
             },
-        ));
+        )));
 
         match finalizer {
             Finalizer::Cancel => app.cancel(),
@@ -3385,9 +3412,11 @@ fn ownership_loss_with_dirty_state_can_fork_to_a_writable_session() {
             .map(|notification| notification.summary.as_str())
     );
     resumed.start_turn(42);
-    resumed.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-        delta: "stream finalized by fork cancellation".into(),
-    }));
+    resumed.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "stream finalized by fork cancellation".into(),
+        },
+    )));
     assert!(resumed.streaming_state().text);
     resumed.inject_commit_failure(smelt_store::StoreError::Owned {
         session_id: String::new(),
@@ -3527,21 +3556,25 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     }
     let compacted_prefix_len = app.session_message_count();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TokenUsage {
-        model: "test-model".into(),
-        usage: TokenUsage {
-            context_tokens: Some(100),
-            ..Default::default()
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TokenUsage {
+            model: "test-model".into(),
+            usage: TokenUsage {
+                context_tokens: Some(100),
+                ..Default::default()
+            },
+            tokens_per_sec: None,
+            cost_usd: None,
+            background: false,
         },
-        tokens_per_sec: None,
-        cost_usd: None,
-        background: false,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: None,
-    }));
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: None,
+        },
+    )));
     app.save_session_and_flush();
 
     let mut settings = app.core_probe().config.settings.clone();
@@ -3608,22 +3641,26 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     assert_eq!(coordinates.canonical_start().get(), compacted_prefix_len);
     assert_eq!(replacement.len(), 2);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryUpdated {
-        turn_id: 42,
-        update: coordinates.canonical_delta(protocol::ModelHistoryIndex::ZERO, replacement),
-    }));
-    assert_eq!(compacted_marker_count(&app), 1);
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-        turn_id: 42,
-        delta: protocol::CanonicalHistoryDelta {
-            first_index: coordinates.canonical_index(protocol::ModelHistoryIndex::new(2)),
-            items: vec![HistoryItem::Assistant(AssistantStep::terminal(
-                Some(Content::text("reply after compaction")),
-                None,
-                Vec::new(),
-            ))],
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::HistoryUpdated {
+            turn_id: 42,
+            update: coordinates.canonical_delta(protocol::ModelHistoryIndex::ZERO, replacement),
         },
-    }));
+    )));
+    assert_eq!(compacted_marker_count(&app), 1);
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::HistoryAppended {
+            turn_id: 42,
+            delta: protocol::CanonicalHistoryDelta {
+                first_index: coordinates.canonical_index(protocol::ModelHistoryIndex::new(2)),
+                items: vec![HistoryItem::Assistant(AssistantStep::terminal(
+                    Some(Content::text("reply after compaction")),
+                    None,
+                    Vec::new(),
+                ))],
+            },
+        },
+    )));
     app.save_session_and_flush();
 
     assert!(
@@ -3950,15 +3987,19 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
         Vec::new(),
     ));
     app.start_turn(7);
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryUpdated {
-        turn_id: 7,
-        update: protocol::CanonicalHistoryDelta::new(0, replacement),
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 7,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::HistoryUpdated {
+            turn_id: 7,
+            update: protocol::CanonicalHistoryDelta::new(0, replacement),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 7,
+            history: None,
+            meta: None,
+        },
+    )));
     app.render_silent();
     app.save_session_and_flush();
 

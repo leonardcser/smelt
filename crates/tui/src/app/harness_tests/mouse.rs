@@ -328,11 +328,13 @@ fn running_tool_output_app() -> TestApp {
         std::collections::HashMap::from([("command".into(), serde_json::json!("cargo test"))]),
     );
     for line in 0..4 {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
-            invocation_id,
-            call_id: "shell".into(),
-            line: format!("output line {line} with several words"),
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            protocol::TurnEvent::ToolOutput {
+                invocation_id,
+                call_id: "shell".into(),
+                line: format!("output line {line} with several words"),
+            },
+        )));
     }
     app.render_silent();
     app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
@@ -426,13 +428,15 @@ fn transcript_drag_copy_preserves_bash_command_hard_newlines_only() {
     app.set_terminal_size(52, 16);
     app.start_turn(42);
     let command = "printf 'first-logical-line alpha beta gamma delta epsilon zeta eta theta'\nprintf 'second-logical-line iota kappa lambda mu nu xi omicron pi'";
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id: protocol::InvocationId::new(1),
-        call_id: "wrapped-bash-copy".into(),
-        tool_name: "bash".into(),
-        args: std::collections::HashMap::from([("command".into(), serde_json::json!(command))]),
-        called_at_ms: 0,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        protocol::TurnEvent::ToolStarted {
+            invocation_id: protocol::InvocationId::new(1),
+            call_id: "wrapped-bash-copy".into(),
+            tool_name: "bash".into(),
+            args: std::collections::HashMap::from([("command".into(), serde_json::json!(command))]),
+            called_at_ms: 0,
+        },
+    )));
     app.render_silent();
 
     let selected_rows = drag_transcript_text(&mut app, "printf", "pi'");

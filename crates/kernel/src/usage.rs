@@ -1,6 +1,6 @@
 //! Token usage a request reports, priced for its model.
 
-use protocol::{EngineEvent, ModelTarget, TokenUsage};
+use protocol::{ModelTarget, TokenUsage, TurnEvent};
 
 /// The `TokenUsage` event for `usage` on `target`, with its cost when the
 /// model's pricing is known. `background` marks requests outside the turn.
@@ -9,7 +9,7 @@ pub(crate) fn usage_event(
     usage: TokenUsage,
     tokens_per_sec: Option<f64>,
     background: bool,
-) -> EngineEvent {
+) -> TurnEvent {
     let resolved = smelt_llm::resolve_pricing(
         &target.model,
         &target.provider_type,
@@ -17,7 +17,7 @@ pub(crate) fn usage_event(
         &target.config,
     );
     let cost = resolved.pricing.cost(&usage);
-    EngineEvent::TokenUsage {
+    TurnEvent::TokenUsage {
         usage,
         model: target.model.clone(),
         tokens_per_sec,
@@ -52,7 +52,7 @@ mod tests {
             reasoning_tokens: None,
         };
         match usage_event(&target, usage, Some(50.0), false) {
-            EngineEvent::TokenUsage {
+            TurnEvent::TokenUsage {
                 cost_usd,
                 tokens_per_sec,
                 background,
@@ -75,7 +75,7 @@ mod tests {
             ..model_target()
         };
         match usage_event(&target, TokenUsage::default(), None, false) {
-            EngineEvent::TokenUsage { cost_usd, .. } => assert!(cost_usd.is_none()),
+            TurnEvent::TokenUsage { cost_usd, .. } => assert!(cost_usd.is_none()),
             _ => panic!("expected TokenUsage"),
         }
     }
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn usage_event_can_mark_background_requests() {
         match usage_event(&model_target(), TokenUsage::default(), None, true) {
-            EngineEvent::TokenUsage {
+            TurnEvent::TokenUsage {
                 background,
                 tokens_per_sec,
                 ..

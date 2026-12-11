@@ -6,6 +6,7 @@
 //! layout (diff, file_view, notebook preview, …) through the live
 //! tool-body IR preview pipeline.
 
+use protocol::TurnEvent;
 use std::collections::HashMap;
 
 use protocol::EngineEvent;
@@ -55,11 +56,11 @@ app_story!(permission_request_deferred_while_typing, |ctx| {
 
 app_story!(bash_permission_preserves_reasoning_context, |ctx| {
     ctx.set_viewport(80, 22);
-    ctx.engine(EngineEvent::Reasoning {
+    ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
         kind: protocol::ReasoningKind::Raw,
         title: None,
         content: "I need to inspect the generated fixtures before choosing an implementation.\n\nThe temporary directory should reveal whether reusable outputs already exist.".into(),
-    });
+    }));
     ctx.run_lua("smelt.transcript.fold('all', 'open')");
     open_bash_permission_dialog(ctx, true);
     ctx.assert_snapshot();
@@ -165,13 +166,13 @@ fn open_edit_file_permission_after_draft(ctx: &mut AppStoryCtx) {
     ctx.cache_file_read(&path, content);
     let old_string = "println!(\"hello, world\");";
     let new_string = "println!(\"hello, smelt\");";
-    ctx.engine(EngineEvent::ToolCallDraftStarted {
+    ctx.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
         stream_id: "draft-1".into(),
         call_id: Some("call-1".into()),
         tool_name: Some("edit_file".into()),
         native: false,
-    });
-    ctx.engine(EngineEvent::ToolCallDraftFinished {
+    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftFinished {
         stream_id: "draft-1".into(),
         call_id: "call-1".into(),
         tool_name: "edit_file".into(),
@@ -181,7 +182,7 @@ fn open_edit_file_permission_after_draft(ctx: &mut AppStoryCtx) {
             "new_string": new_string,
         })
         .to_string(),
-    });
+    }));
     ctx.request_permission(
         "edit_file",
         args([
@@ -214,18 +215,18 @@ app_story!(
     |ctx| {
         ctx.set_viewport(80, 30);
         let content = "fn main() {\n    println!(\"hello, world\");\n}\n";
-        ctx.engine(EngineEvent::ToolCallDraftStarted {
+        ctx.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
             stream_id: "draft-1".into(),
             call_id: Some("call-1".into()),
             tool_name: Some("write_file".into()),
             native: false,
-        });
-        ctx.engine(EngineEvent::ToolCallDraftFinished {
+        }));
+        ctx.engine(EngineEvent::Turn(TurnEvent::ToolCallDraftFinished {
             stream_id: "draft-1".into(),
             call_id: "call-1".into(),
             tool_name: "write_file".into(),
             arguments: json!({ "file_path": "src/main.rs", "content": content }).to_string(),
-        });
+        }));
         ctx.request_permission(
             "write_file",
             args([

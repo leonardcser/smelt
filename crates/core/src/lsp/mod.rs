@@ -2719,7 +2719,7 @@ mod tests {
         let old_configure = manager
             .prepare_configure(old_config, &cwd, &home)
             .expect("old desired revision");
-        let (control, completion) = crate::test_util::controlled_completion(());
+        let (control, completion) = smelt_test_support::controlled_completion(());
         let old_task = tokio::spawn(async move {
             completion.complete().await;
             old_configure.apply().await;
@@ -2862,7 +2862,7 @@ mod tests {
             .install()
             .unwrap();
         assert!(manager.config_snapshot().servers.contains_key("old"));
-        let (control, completion) = crate::test_util::controlled_completion(());
+        let (control, completion) = smelt_test_support::controlled_completion(());
         let old_task = tokio::spawn(async move {
             completion.complete().await;
             old_completion.finish().await;

@@ -138,7 +138,7 @@ impl TuiApp {
         self.conversation
             .set_turn_pause((!self.prompt.queue_is_empty()).then_some(
                 crate::app::agent::TurnPause {
-                    kind: Some(protocol::EngineAskErrorKind::Cancelled),
+                    kind: Some(protocol::ModelErrorKind::Cancelled),
                     retry_at_ms: None,
                 },
             ));

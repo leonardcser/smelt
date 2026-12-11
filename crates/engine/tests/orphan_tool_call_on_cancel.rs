@@ -15,6 +15,7 @@
 //! LLM emitting a tool_use mid-turn.
 
 use engine::EngineConfig;
+use protocol::TurnEvent;
 use protocol::{
     AgentMode, Content, EngineEvent, HistoryItem, ModelConfig, ModelTarget, ReasoningEffort,
     RequestRuntimeConfig, StartTurnPayload, UiCommand,
@@ -156,19 +157,19 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match handle.recv().await {
-                Some(EngineEvent::HistoryUpdated { update, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::HistoryUpdated { update, .. })) => {
                     if let Some(orphans) = snapshot_has_orphan(&update.items) {
                         bad_snapshots.push(("HistoryUpdated", update.items.clone(), orphans));
                     }
                     all_snapshots.push(("HistoryUpdated", update.items));
                 }
-                Some(EngineEvent::HistoryAppended { delta, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {
                     if let Some(orphans) = snapshot_has_orphan(&delta.items) {
                         bad_snapshots.push(("HistoryAppended", delta.items.clone(), orphans));
                     }
                     all_snapshots.push(("HistoryAppended", delta.items));
                 }
-                Some(EngineEvent::TurnComplete { history, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::TurnComplete { history, .. })) => {
                     if let Some(history) = history {
                         if let Some(orphans) = snapshot_has_orphan(&history.items) {
                             bad_snapshots.push(("TurnComplete", history.items.clone(), orphans));

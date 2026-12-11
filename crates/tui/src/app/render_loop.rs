@@ -4,14 +4,15 @@
 
 use crate::app::TuiApp;
 use crate::content::layout;
+use protocol::TurnEvent;
 
 pub(super) fn is_engine_continuation(event: &protocol::EngineEvent) -> bool {
     matches!(
         event,
-        protocol::EngineEvent::ReasoningPartDelta { .. }
-            | protocol::EngineEvent::TextDelta { .. }
-            | protocol::EngineEvent::ToolCallDraftDelta { .. }
-            | protocol::EngineEvent::ToolOutput { .. }
+        protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta { .. })
+            | protocol::EngineEvent::Turn(TurnEvent::TextDelta { .. })
+            | protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta { .. })
+            | protocol::EngineEvent::Turn(TurnEvent::ToolOutput { .. })
             | protocol::EngineEvent::EngineAskDelta { .. }
     )
 }
@@ -2022,25 +2023,25 @@ mod tests {
         let mut sink = std::io::sink();
 
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: "first".into(),
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.render_pending_transient_frame_to(&mut sink);
 
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " second".into(),
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " third".into(),
-            },
+            }),
             &mut sink,
             |_| {},
         );
@@ -2085,18 +2086,20 @@ mod tests {
     fn response_draft_rejection_waits_for_queued_stream_continuations() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.start_turn(1);
-        app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "rejected first".into(),
-        });
+        }));
         app.tui
-            .queue_engine_continuation(protocol::EngineEvent::TextDelta {
+            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " rejected queued".into(),
-            });
-        app.dispatch_engine_event(protocol::EngineEvent::ResponseDraftRejected);
+            }));
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(
+            TurnEvent::ResponseDraftRejected,
+        ));
         app.tui
-            .queue_engine_continuation(protocol::EngineEvent::TextDelta {
+            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: "valid answer".into(),
-            });
+            }));
         app.tui.apply_pending_transcript_work();
         app.render_to_frame();
         app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
@@ -2110,19 +2113,23 @@ mod tests {
     fn response_draft_acceptance_waits_for_queued_stream_continuations() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.start_turn(1);
-        app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "accepted first".into(),
-        });
+        }));
         app.tui
-            .queue_engine_continuation(protocol::EngineEvent::TextDelta {
+            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " accepted queued".into(),
-            });
-        app.dispatch_engine_event(protocol::EngineEvent::ResponseDraftAccepted);
+            }));
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(
+            TurnEvent::ResponseDraftAccepted,
+        ));
         app.tui
-            .queue_engine_continuation(protocol::EngineEvent::TextDelta {
+            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: "rejected next".into(),
-            });
-        app.dispatch_engine_event(protocol::EngineEvent::ResponseDraftRejected);
+            }));
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(
+            TurnEvent::ResponseDraftRejected,
+        ));
         app.tui.apply_pending_transcript_work();
         let frame = app.render_to_frame().text();
         assert!(frame.contains("accepted first accepted queued"));
@@ -2133,26 +2140,26 @@ mod tests {
     #[test]
     fn every_engine_continuation_uses_the_shared_classification() {
         let events = [
-            protocol::EngineEvent::ReasoningPartDelta {
+            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 id: "reasoning".into(),
                 kind: protocol::ReasoningKind::Raw,
                 delta: "delta".into(),
                 title: None,
-            },
-            protocol::EngineEvent::TextDelta {
+            }),
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: "delta".into(),
-            },
-            protocol::EngineEvent::ToolCallDraftDelta {
+            }),
+            protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
                 stream_id: "draft".into(),
                 call_id: None,
                 tool_name: Some("read_file".into()),
                 delta: "delta".into(),
-            },
-            protocol::EngineEvent::ToolOutput {
+            }),
+            protocol::EngineEvent::Turn(TurnEvent::ToolOutput {
                 invocation_id: protocol::InvocationId::new(1),
                 call_id: "call".into(),
                 line: "delta".into(),
-            },
+            }),
             protocol::EngineEvent::EngineAskDelta {
                 id: 1,
                 delta: "delta".into(),
@@ -2160,12 +2167,12 @@ mod tests {
         ];
 
         assert!(events.iter().all(is_engine_continuation));
-        assert!(!is_engine_continuation(
-            &protocol::EngineEvent::ReasoningPartStarted {
+        assert!(!is_engine_continuation(&protocol::EngineEvent::Turn(
+            TurnEvent::ReasoningPartStarted {
                 id: "reasoning".into(),
                 kind: protocol::ReasoningKind::Raw,
             }
-        ));
+        )));
     }
 
     #[test]
@@ -2217,55 +2224,55 @@ mod tests {
         let mut sink = std::io::sink();
 
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: "visible before cancellation".into(),
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.render_pending_transient_frame_to(&mut sink);
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::ReasoningPartStarted {
+            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
                 id: "reasoning".into(),
                 kind: protocol::ReasoningKind::Raw,
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::ToolCallDraftStarted {
+            protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
                 stream_id: "draft".into(),
                 call_id: None,
                 tool_name: Some("read_file".into()),
                 native: false,
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " queued text".into(),
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::ReasoningPartDelta {
+            protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 id: "reasoning".into(),
                 kind: protocol::ReasoningKind::Raw,
                 delta: "queued reasoning".into(),
                 title: None,
-            },
+            }),
             &mut sink,
             |_| {},
         );
         app.tui.dispatch_engine_event_in_render_loop_to(
-            protocol::EngineEvent::ToolCallDraftDelta {
+            protocol::EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
                 stream_id: "draft".into(),
                 call_id: None,
                 tool_name: Some("read_file".into()),
                 delta: "queued draft".into(),
-            },
+            }),
             &mut sink,
             |_| {},
         );
@@ -2328,9 +2335,9 @@ mod tests {
     fn animation_only_frames_refresh_prompt_top_without_reprojecting_transcript() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.start_turn(1);
-        app.dispatch_engine_event(protocol::EngineEvent::Text {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::Text {
             content: "retained transcript".into(),
-        });
+        }));
         app.run_lua_result(
             r#"
             _G.animation_renderer_calls = 0
@@ -2675,18 +2682,18 @@ mod tests {
         app.render_to_frame();
         assert!(app.render_to_frame().text().contains('\u{25CF}'));
 
-        app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             delta: "answer".into(),
-        });
+        }));
         app.tui
-            .queue_engine_continuation(protocol::EngineEvent::TextDelta {
+            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
                 delta: " tail".into(),
-            });
-        app.dispatch_engine_event(protocol::EngineEvent::TurnComplete {
+            }));
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
             turn_id: 1,
             history: None,
             meta: None,
-        });
+        }));
         assert!(app.agent_running());
 
         let mut sink = std::io::sink();

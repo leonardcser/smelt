@@ -2,20 +2,20 @@
 
 use crate::services::{AllowAll, NoHooks, NoTools};
 use crate::turn::Runner;
-use protocol::{EngineEvent, ModelConfig, ModelTarget};
+use protocol::{ModelConfig, ModelTarget, TurnEvent};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
 /// Keeps the events a test emits, oldest first.
 #[derive(Default)]
-pub(crate) struct Recorder(Mutex<VecDeque<EngineEvent>>);
+pub(crate) struct Recorder(Mutex<VecDeque<TurnEvent>>);
 
 impl Recorder {
-    pub(crate) fn push(&self, event: EngineEvent) {
+    pub(crate) fn push(&self, event: TurnEvent) {
         self.0.lock().unwrap().push_back(event);
     }
 
-    pub(crate) fn try_recv(&self) -> Result<EngineEvent, ()> {
+    pub(crate) fn try_recv(&self) -> Result<TurnEvent, ()> {
         self.0.lock().unwrap().pop_front().ok_or(())
     }
 }
@@ -35,7 +35,7 @@ pub(crate) fn model_target() -> ModelTarget {
 /// Runs `f` on a turn with system prompt "sys", no tools and no hooks.
 pub(crate) fn with_runner(f: impl FnOnce(&mut Runner<'_>)) {
     let (_controls_tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
-    let events = |_: EngineEvent| {};
+    let events = |_: TurnEvent| {};
     let clock = protocol::clock::RealClock;
     let target = model_target();
     let mut runner = Runner::new(

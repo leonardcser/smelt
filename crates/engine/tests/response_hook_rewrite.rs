@@ -1,6 +1,7 @@
 //! Provider response rewriting and bounded context-limit recovery through host hooks.
 
 use engine::EngineConfig;
+use protocol::TurnEvent;
 use protocol::{
     AgentMode, Content, EngineEvent, Message, ModelConfig, ModelTarget, ReasoningEffort,
     RequestRuntimeConfig, StartTurnPayload, UiCommand,
@@ -170,9 +171,12 @@ async fn run_responses(
                         ))
                         .unwrap();
                 }
-                Some(engine::EngineOutput::Event(EngineEvent::TurnComplete { .. })) => break,
+                Some(engine::EngineOutput::Event(EngineEvent::Turn(TurnEvent::TurnComplete {
+                    ..
+                }))) => break,
                 Some(engine::EngineOutput::Event(event))
-                    if hooked || matches!(event, EngineEvent::TurnError { .. }) =>
+                    if hooked
+                        || matches!(event, EngineEvent::Turn(TurnEvent::TurnError { .. })) =>
                 {
                     after_hook.push(event)
                 }
@@ -202,10 +206,10 @@ async fn consecutive_context_rejections_allow_only_one_recovery() {
     assert_eq!(recoveries, 1);
     assert!(events.iter().any(|event| matches!(
         event,
-        EngineEvent::TurnError {
-            kind: Some(protocol::EngineAskErrorKind::ContextWindow),
+        EngineEvent::Turn(TurnEvent::TurnError {
+            kind: Some(protocol::ModelErrorKind::ContextWindow),
             ..
-        }
+        })
     )));
 }
 
@@ -221,13 +225,13 @@ async fn successful_response_resets_context_recovery_allowance() {
     assert_eq!(recoveries, 2);
     assert!(events
         .iter()
-        .any(|event| matches!(event, EngineEvent::ResponseDraftAccepted)));
+        .any(|event| matches!(event, EngineEvent::Turn(TurnEvent::ResponseDraftAccepted))));
     assert!(events.iter().any(|event| matches!(
         event,
-        EngineEvent::TurnError {
-            kind: Some(protocol::EngineAskErrorKind::ContextWindow),
+        EngineEvent::Turn(TurnEvent::TurnError {
+            kind: Some(protocol::ModelErrorKind::ContextWindow),
             ..
-        }
+        })
     )));
 }
 
@@ -241,23 +245,25 @@ async fn hook_that_removes_every_tool_call_ends_the_turn_with_its_text() {
     assert_eq!(requests, 1, "the model was asked again");
     assert!(!after_hook
         .iter()
-        .any(|e| matches!(e, EngineEvent::TurnError { .. })));
+        .any(|e| matches!(e, EngineEvent::Turn(TurnEvent::TurnError { .. }))));
     let rejected = after_hook
         .iter()
-        .position(|e| matches!(e, EngineEvent::ResponseDraftRejected))
+        .position(|e| matches!(e, EngineEvent::Turn(TurnEvent::ResponseDraftRejected)))
         .expect("the streamed draft was not rejected");
     let text = after_hook
         .iter()
-        .position(|e| matches!(e, EngineEvent::Text { content } if content == REWRITTEN))
+        .position(
+            |e| matches!(e, EngineEvent::Turn(TurnEvent::Text { content }) if content == REWRITTEN),
+        )
         .expect("the hook's text was not shown");
     let accepted = after_hook
         .iter()
-        .position(|e| matches!(e, EngineEvent::ResponseDraftAccepted))
+        .position(|e| matches!(e, EngineEvent::Turn(TurnEvent::ResponseDraftAccepted)))
         .expect("the response was not accepted");
     assert!(rejected < text && text < accepted);
-    assert!(!after_hook
-        .iter()
-        .any(|e| matches!(e, EngineEvent::Text { content } if content == STREAMED)));
+    assert!(!after_hook.iter().any(
+        |e| matches!(e, EngineEvent::Turn(TurnEvent::Text { content }) if content == STREAMED)
+    ));
 }
 
 fn summary_sse() -> String {
@@ -284,17 +290,17 @@ async fn text_rewrite_preserves_streamed_reasoning_summary() {
     assert_eq!(requests, 1);
     assert!(
         events.iter().any(|event| matches!(event,
-            EngineEvent::Reasoning { kind: protocol::ReasoningKind::Summary, title, content }
+            EngineEvent::Turn(TurnEvent::Reasoning { kind: protocol::ReasoningKind::Summary, title, content })
             if title.as_deref() == Some("Safety") && content == "Check first."
         )),
         "summary structure was lost: {events:?}"
     );
     assert!(!events.iter().any(|event| matches!(
         event,
-        EngineEvent::Reasoning {
+        EngineEvent::Turn(TurnEvent::Reasoning {
             kind: protocol::ReasoningKind::Raw,
             ..
-        }
+        })
     )));
 }
 
@@ -307,15 +313,15 @@ async fn rewritten_reasoning_replaces_original_summary() {
     .await;
     assert_eq!(requests, 1);
     assert!(events.iter().any(|event| matches!(event,
-        EngineEvent::Reasoning { kind: protocol::ReasoningKind::Raw, content, .. }
+        EngineEvent::Turn(TurnEvent::Reasoning { kind: protocol::ReasoningKind::Raw, content, .. })
         if content == "New reasoning."
     )));
     assert!(!events.iter().any(|event| matches!(
         event,
-        EngineEvent::Reasoning {
+        EngineEvent::Turn(TurnEvent::Reasoning {
             kind: protocol::ReasoningKind::Summary,
             ..
-        }
+        })
     )));
 }
 
@@ -329,12 +335,12 @@ async fn removing_tools_without_rewriting_text_rejects_speculative_calls() {
     assert_eq!(requests, 1);
     assert!(events
         .iter()
-        .any(|event| matches!(event, EngineEvent::ResponseDraftRejected)));
+        .any(|event| matches!(event, EngineEvent::Turn(TurnEvent::ResponseDraftRejected))));
     assert!(!events
         .iter()
-        .any(|event| matches!(event, EngineEvent::ToolStarted { .. })));
+        .any(|event| matches!(event, EngineEvent::Turn(TurnEvent::ToolStarted { .. }))));
     assert!(events.iter().any(|event| matches!(event,
-        EngineEvent::Text { content } if content == STREAMED
+        EngineEvent::Turn(TurnEvent::Text { content }) if content == STREAMED
     )));
 }
 
@@ -344,14 +350,14 @@ async fn unchanged_response_keeps_streamed_output_without_batch_replay() {
     assert_eq!(requests, 1);
     assert!(!events.iter().any(|event| matches!(
         event,
-        EngineEvent::ResponseDraftRejected
-            | EngineEvent::Text { .. }
-            | EngineEvent::Reasoning { .. }
+        EngineEvent::Turn(TurnEvent::ResponseDraftRejected)
+            | EngineEvent::Turn(TurnEvent::Text { .. })
+            | EngineEvent::Turn(TurnEvent::Reasoning { .. })
     )));
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, EngineEvent::ResponseDraftAccepted))
+            .filter(|event| matches!(event, EngineEvent::Turn(TurnEvent::ResponseDraftAccepted)))
             .count(),
         1
     );
@@ -366,8 +372,8 @@ async fn empty_hook_output_is_retried_then_reported_without_acceptance() {
     assert_eq!(requests, 3, "empty hook output must use bounded retries");
     assert!(events
         .iter()
-        .any(|event| matches!(event, EngineEvent::TurnError { .. })));
+        .any(|event| matches!(event, EngineEvent::Turn(TurnEvent::TurnError { .. }))));
     assert!(!events
         .iter()
-        .any(|event| matches!(event, EngineEvent::ResponseDraftAccepted)));
+        .any(|event| matches!(event, EngineEvent::Turn(TurnEvent::ResponseDraftAccepted))));
 }

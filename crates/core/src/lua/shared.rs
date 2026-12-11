@@ -272,7 +272,7 @@ pub struct LuaShared {
     /// The sandbox of each running tool call: the commands it starts run in
     /// it. Released with the call's preparation.
     pub(crate) call_sandboxes: Mutex<HashMap<protocol::InvocationId, CallSandbox>>,
-    pub mcp_configs: Mutex<HashMap<String, crate::mcp::McpServerConfig>>,
+    pub mcp_configs: Mutex<HashMap<String, smelt_mcp::McpServerConfig>>,
     /// Generation-local desired LSP declaration. Loading Lua never mutates the
     /// stable manager; the app applies this value only after commit.
     pub lsp_config: Mutex<crate::lsp::LspConfig>,

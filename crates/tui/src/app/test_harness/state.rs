@@ -115,11 +115,13 @@ impl TestApp {
         let Some(turn_id) = self.current_turn_id() else {
             return false;
         };
-        self.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: None,
-            meta: None,
-        }));
+        self.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            protocol::TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            },
+        )));
         true
     }
 

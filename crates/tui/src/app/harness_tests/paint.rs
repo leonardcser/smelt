@@ -1,5 +1,6 @@
 use super::*;
 use crossterm::event::{MouseEvent, MouseEventKind};
+use protocol::TurnEvent;
 
 fn moved(x: u16, y: u16) -> MouseEvent {
     MouseEvent {
@@ -612,9 +613,9 @@ fn streamed_text_types_in_when_the_session_is_partly_loaded() {
     for _ in 0..3 {
         app.render_silent();
     }
-    app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
         delta: "these streamed words arrive in one burst".into(),
-    });
+    }));
     let first = app.render_to_frame().text();
     assert!(first.contains("reply number 699"), "{first}");
     assert!(!first.contains("one burst"), "{first}");
@@ -673,9 +674,9 @@ fn visible_blocks_report_screen_rects_and_streaming() {
         content: "settled reply".into(),
     });
     app.start_submitted_turn("question");
-    app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
         delta: "streaming words".into(),
-    });
+    }));
     assert!(app.run_lua(
         r#"
         smelt.paint.frame(function(slice)
@@ -821,11 +822,11 @@ fn freshink_example_inks_only_new_text_while_the_view_follows_it() {
     for (i, word) in words.iter().enumerate() {
         // The glyphs inked over the frames that reveal this delta, in order.
         let mut ink_seen = String::new();
-        app.dispatch_engine_event(protocol::EngineEvent::TextDelta {
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
             // One paragraph that wraps over many rows, so the streaming block
             // itself scrolls.
             delta: format!("{word} words keep the one paragraph going on "),
-        });
+        }));
         for _ in 0..12 {
             let frame = app.render_to_frame();
             for (y, row) in frame.rows.iter().enumerate() {

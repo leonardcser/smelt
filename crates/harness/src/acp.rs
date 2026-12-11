@@ -4,6 +4,7 @@
 //! One session is open at a time. A prompt for another saved session closes
 //! the open one and continues that one.
 
+use protocol::TurnEvent;
 use std::collections::{HashMap, VecDeque};
 
 use engine::acp_schema as acp;
@@ -107,42 +108,46 @@ impl<R: AsyncBufRead + Unpin> AcpClient<R> {
 impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
     fn event(&mut self, event: &EngineEvent) {
         match event {
-            EngineEvent::TextDelta { delta } => self.chunk("agent_message_chunk", delta),
-            EngineEvent::Text { content } => self.chunk("agent_message_chunk", content),
-            EngineEvent::ReasoningPartDelta {
+            EngineEvent::Turn(TurnEvent::TextDelta { delta }) => {
+                self.chunk("agent_message_chunk", delta)
+            }
+            EngineEvent::Turn(TurnEvent::Text { content }) => {
+                self.chunk("agent_message_chunk", content)
+            }
+            EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 kind: protocol::ReasoningKind::Raw,
                 delta,
                 ..
-            } => self.chunk("agent_thought_chunk", delta),
-            EngineEvent::ReasoningPartFinished {
+            }) => self.chunk("agent_thought_chunk", delta),
+            EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                 kind: protocol::ReasoningKind::Summary,
                 content,
                 ..
-            }
-            | EngineEvent::Reasoning { content, .. } => {
+            })
+            | EngineEvent::Turn(TurnEvent::Reasoning { content, .. }) => {
                 self.chunk("agent_thought_chunk", content);
             }
-            EngineEvent::ToolStarted {
+            EngineEvent::Turn(TurnEvent::ToolStarted {
                 call_id,
                 tool_name,
                 args,
                 ..
-            } => self.update(tool_call(call_id, tool_name, args, "in_progress", None)),
-            EngineEvent::ToolFinished {
+            }) => self.update(tool_call(call_id, tool_name, args, "in_progress", None)),
+            EngineEvent::Turn(TurnEvent::ToolFinished {
                 call_id, result, ..
-            } => self.update(json!({
+            }) => self.update(json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": call_id,
                 "status": if result.is_error { "failed" } else { "completed" },
                 "content": text_content(&result.content),
             })),
-            EngineEvent::ToolRejected {
+            EngineEvent::Turn(TurnEvent::ToolRejected {
                 call_id,
                 tool_name,
                 args,
                 result,
                 ..
-            } => self.update(tool_call(
+            }) => self.update(tool_call(
                 call_id,
                 tool_name,
                 args,
@@ -150,7 +155,7 @@ impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
                 Some(&result.content),
             )),
             EngineEvent::TurnPreparationError { message, .. }
-            | EngineEvent::TurnError { message, .. } => {
+            | EngineEvent::Turn(TurnEvent::TurnError { message, .. }) => {
                 self.error = Some(message.clone());
             }
             _ => {}

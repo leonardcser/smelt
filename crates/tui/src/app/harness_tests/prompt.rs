@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 #[test]
 fn prompt_prediction_tab_accepts_after_non_path_typing() {
@@ -614,11 +615,13 @@ fn queued_turn_preserves_work_elapsed() {
     app.push_queued_message("follow up".to_string());
 
     let before = app.working_probe().elapsed().expect("live turn elapsed");
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: None,
+        },
+    )));
     app.wait_for_turn_dispatch();
     let after = app.working_probe().elapsed().expect("queued turn elapsed");
 
@@ -653,13 +656,15 @@ fn engine_history_replacement_preserves_work_elapsed() {
     app.start_turn(1);
     app.feed_one(SourceEvent::Tick(750));
 
-    app.feed_one(SourceEvent::engine(EngineEvent::HistoryUpdated {
-        turn_id: 1,
-        update: protocol::CanonicalHistoryDelta::new(
-            0,
-            vec![protocol::HistoryItem::user(protocol::Content::text("new"))],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::HistoryUpdated {
+            turn_id: 1,
+            update: protocol::CanonicalHistoryDelta::new(
+                0,
+                vec![protocol::HistoryItem::user(protocol::Content::text("new"))],
+            ),
+        },
+    )));
 
     assert_eq!(
         app.working_probe().elapsed(),
@@ -686,11 +691,13 @@ fn queued_timestamp_survives_waiting_and_promotion() {
         app.feed_one(SourceEvent::Tick(60_000));
         app.clear_actions();
         if disposition == "complete" {
-            app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                turn_id: 1,
-                history: None,
-                meta: None,
-            }));
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                TurnEvent::TurnComplete {
+                    turn_id: 1,
+                    history: None,
+                    meta: None,
+                },
+            )));
         } else {
             app.press(KeyCode::Enter);
             if disposition == "interrupt" {
@@ -890,17 +897,19 @@ fn queued_request_stays_out_of_transcript_until_all_tools_finish() {
     assert!(!app.transcript_buffer_text().contains("queued follow-up"));
 
     let transcript_blocks_before_ack = app.transcript_block_count();
-    app.feed_one(SourceEvent::engine(EngineEvent::Steered {
-        turn_id: 1,
-        ids: vec![app.sent_steer_id("queued follow-up")],
-        delta: protocol::CanonicalHistoryDelta::new(
-            0,
-            vec![
-                protocol::HistoryItem::user(protocol::Content::text("queued follow-up"))
-                    .with_sent_at_ms(1_742_567_823_000),
-            ],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::Steered {
+            turn_id: 1,
+            ids: vec![app.sent_steer_id("queued follow-up")],
+            delta: protocol::CanonicalHistoryDelta::new(
+                0,
+                vec![
+                    protocol::HistoryItem::user(protocol::Content::text("queued follow-up"))
+                        .with_sent_at_ms(1_742_567_823_000),
+                ],
+            ),
+        },
+    )));
 
     assert_eq!(app.queued_request_count(), 0);
     assert_eq!(app.state().prompt_text, "");
@@ -925,10 +934,11 @@ fn steering_waits_for_transcript_work_before_acknowledging_input() {
         let before = app.session_message_count();
         app.type_text("keep this visible");
         app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
-        app.tui.queue_engine_continuation(EngineEvent::TextDelta {
-            delta: "earlier output".into(),
-        });
-        app.dispatch_engine_event(EngineEvent::Steered {
+        app.tui
+            .queue_engine_continuation(protocol::EngineEvent::Turn(TurnEvent::TextDelta {
+                delta: "earlier output".into(),
+            }));
+        app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id: app.current_turn_id().expect("active turn"),
             ids: vec![app.sent_steer_id("keep this visible")],
             delta: protocol::CanonicalHistoryDelta::new(
@@ -938,7 +948,7 @@ fn steering_waits_for_transcript_work_before_acknowledging_input() {
                         .with_sent_at_ms(1_742_567_823_000),
                 ],
             ),
-        });
+        }));
         assert_eq!(app.state().queued_inputs, vec!["keep this visible"]);
         assert_eq!(app.session_message_count(), before);
         if cancel_before_apply {
@@ -974,30 +984,32 @@ fn replayed_stale_or_invalid_steering_keeps_the_next_request_queued() {
                 .with_sent_at_ms(1_742_567_823_000),
         ],
     );
-    app.feed_one(SourceEvent::engine(EngineEvent::Steered {
-        turn_id,
-        ids: vec![first_id],
-        delta: delta.clone(),
-    }));
-    app.type_text("next follow-up");
-    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
-    let block_count = app.transcript_block_count();
-    for event in [
-        EngineEvent::Steered {
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::Steered {
             turn_id,
             ids: vec![first_id],
             delta: delta.clone(),
         },
-        EngineEvent::Steered {
+    )));
+    app.type_text("next follow-up");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    let block_count = app.transcript_block_count();
+    for event in [
+        protocol::EngineEvent::Turn(TurnEvent::Steered {
+            turn_id,
+            ids: vec![first_id],
+            delta: delta.clone(),
+        }),
+        protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id: turn_id + 1,
             ids: vec![first_id],
             delta: protocol::CanonicalHistoryDelta::new(first_index + 1, delta.items.clone()),
-        },
-        EngineEvent::Steered {
+        }),
+        protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id,
             ids: vec![first_id],
             delta: protocol::CanonicalHistoryDelta::new(first_index + 2, delta.items),
-        },
+        }),
     ] {
         app.feed_one(SourceEvent::engine(event));
         assert_eq!(app.state().queued_inputs, vec!["next follow-up"]);
@@ -1012,11 +1024,11 @@ fn user_item(text: &str) -> protocol::HistoryItem {
 }
 
 fn turn_complete(turn_id: u64) -> SourceEvent {
-    SourceEvent::engine(EngineEvent::TurnComplete {
+    SourceEvent::engine(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
         turn_id,
         history: None,
         meta: None,
-    })
+    }))
 }
 
 #[test]
@@ -1036,14 +1048,16 @@ fn unqueueing_a_steer_the_engine_already_took_leaves_it_in_the_transcript_only()
     );
     assert_eq!(app.state().queued_inputs, vec!["taken follow-up"]);
 
-    app.feed_one(SourceEvent::engine(EngineEvent::Steered {
-        turn_id: 1,
-        ids: vec![id],
-        delta: protocol::CanonicalHistoryDelta::new(
-            app.session_message_count(),
-            vec![user_item("taken follow-up")],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::Steered {
+            turn_id: 1,
+            ids: vec![id],
+            delta: protocol::CanonicalHistoryDelta::new(
+                app.session_message_count(),
+                vec![user_item("taken follow-up")],
+            ),
+        },
+    )));
 
     assert_eq!(app.state().prompt_text, "");
     assert!(app.state().queued_inputs.is_empty());
@@ -1110,26 +1124,30 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
         app.start_submitted_turn("initial request");
         let turn_id = app.current_turn_id().expect("active turn");
         let assistant_idx = app.session_history().len();
-        app.feed_one(SourceEvent::engine(EngineEvent::TextDelta {
-            delta: "work before follow-up".into(),
-        }));
-        app.feed_one(SourceEvent::engine(EngineEvent::HistoryAppended {
-            turn_id,
-            delta: protocol::CanonicalHistoryDelta::new(
-                assistant_idx,
-                vec![protocol::HistoryItem::Assistant(
-                    protocol::AssistantStep::terminal(
-                        Some(protocol::Content::text("work before follow-up")),
-                        None,
-                        Vec::new(),
-                    ),
-                )],
-            ),
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TextDelta {
+                delta: "work before follow-up".into(),
+            },
+        )));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::HistoryAppended {
+                turn_id,
+                delta: protocol::CanonicalHistoryDelta::new(
+                    assistant_idx,
+                    vec![protocol::HistoryItem::Assistant(
+                        protocol::AssistantStep::terminal(
+                            Some(protocol::Content::text("work before follow-up")),
+                            None,
+                            Vec::new(),
+                        ),
+                    )],
+                ),
+            },
+        )));
         let history_idx = app.session_history().len();
         app.type_text("changed my mind");
         app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
-        let appended = EngineEvent::Steered {
+        let appended = protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id,
             ids: vec![app.sent_steer_id("changed my mind")],
             delta: protocol::CanonicalHistoryDelta::new(
@@ -1139,7 +1157,7 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
                         .with_sent_at_ms(1_742_567_823_000),
                 ],
             ),
-        };
+        });
         app.feed_one(SourceEvent::engine(appended.clone()));
         let block_count = app.transcript_block_count();
         app.feed_one(SourceEvent::engine(appended));
@@ -1193,10 +1211,10 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
     };
     let follow_up = protocol::HistoryItem::user(protocol::Content::text("second follow-up"));
     items.extend([command, follow_up]);
-    let appended = EngineEvent::HistoryAppended {
+    let appended = protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
         turn_id: app.current_turn_id().expect("active turn"),
         delta: protocol::CanonicalHistoryDelta::new(0, items),
-    };
+    });
     app.feed_one(SourceEvent::engine(appended.clone()));
     app.feed_one(SourceEvent::engine(appended));
 
@@ -1227,18 +1245,22 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
 fn steering_during_streamed_tool_call_leaves_one_completed_transcript_row() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftStarted {
-        stream_id: "stream-1".into(),
-        call_id: Some("read-1".into()),
-        tool_name: Some("read_file".into()),
-        native: false,
-    }));
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolCallDraftFinished {
-        stream_id: "stream-1".into(),
-        call_id: "read-1".into(),
-        tool_name: "read_file".into(),
-        arguments: r#"{"file_path":"src/main.rs"}"#.into(),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::ToolCallDraftStarted {
+            stream_id: "stream-1".into(),
+            call_id: Some("read-1".into()),
+            tool_name: Some("read_file".into()),
+            native: false,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::ToolCallDraftFinished {
+            stream_id: "stream-1".into(),
+            call_id: "read-1".into(),
+            tool_name: "read_file".into(),
+            arguments: r#"{"file_path":"src/main.rs"}"#.into(),
+        },
+    )));
 
     app.type_text("queued follow-up");
     app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
@@ -1262,17 +1284,19 @@ fn steering_during_streamed_tool_call_leaves_one_completed_transcript_row() {
         ),
         Some(10),
     );
-    app.feed_one(SourceEvent::engine(EngineEvent::Steered {
-        turn_id: 1,
-        ids: Vec::new(),
-        delta: protocol::CanonicalHistoryDelta::new(
-            0,
-            vec![
-                protocol::HistoryItem::user(protocol::Content::text("queued follow-up"))
-                    .with_sent_at_ms(1_742_567_823_000),
-            ],
-        ),
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::Steered {
+            turn_id: 1,
+            ids: Vec::new(),
+            delta: protocol::CanonicalHistoryDelta::new(
+                0,
+                vec![
+                    protocol::HistoryItem::user(protocol::Content::text("queued follow-up"))
+                        .with_sent_at_ms(1_742_567_823_000),
+                ],
+            ),
+        },
+    )));
 
     let transcript = app.render_to_frame().text();
     assert_eq!(
@@ -2048,11 +2072,13 @@ fn keyboard_input_cancels_stale_prompt_mouse_endpoint() {
 fn typing_after_turn_complete_keeps_prompt_cursor_coherent() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.start_turn(1);
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: None,
+        },
+    )));
     app.render_silent();
 
     for (idx, ch) in "Hello".chars().enumerate() {

@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 #[test]
 fn smaller_model_compaction_stops_on_context_rejection() {
@@ -51,8 +52,8 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
             id: app.pending_ask_id().expect("pending summary"),
             message: None,
-            error: Some(protocol::EngineAskError {
-                kind: protocol::EngineAskErrorKind::ContextWindow,
+            error: Some(protocol::ModelError {
+                kind: protocol::ModelErrorKind::ContextWindow,
                 message: "maximum context length exceeded".into(),
             }),
         });
@@ -94,8 +95,8 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
             id: retry_id,
             message: None,
-            error: Some(protocol::EngineAskError {
-                kind: protocol::EngineAskErrorKind::ContextWindow,
+            error: Some(protocol::ModelError {
+                kind: protocol::ModelErrorKind::ContextWindow,
                 message: "maximum context length exceeded".into(),
             }),
         });
@@ -430,8 +431,8 @@ fn compact_command_retries_an_empty_answer() {
     app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
         id: first,
         message: None,
-        error: Some(protocol::EngineAskError {
-            kind: protocol::EngineAskErrorKind::EmptyAnswer,
+        error: Some(protocol::ModelError {
+            kind: protocol::ModelErrorKind::EmptyAnswer,
             message: "The model returned no answer".into(),
         }),
     });
@@ -1517,7 +1518,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
                 tokio::select! {
                     output = app.tui.core.engine.recv_output() => {
                         let output = output.expect("engine output");
-                        let complete = matches!(&output, engine::EngineOutput::Event(protocol::EngineEvent::TurnComplete { .. }));
+                        let complete = matches!(&output, engine::EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete { .. })));
                         app.tui.dispatch_selected_engine_output_in_render_loop_to(output, &mut terminal_output);
                         if complete { break; }
                     }
@@ -1735,11 +1736,15 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
             );
             let is_history_update = matches!(
                 &output,
-                engine::EngineOutput::Event(protocol::EngineEvent::HistoryUpdated { .. })
+                engine::EngineOutput::Event(protocol::EngineEvent::Turn(
+                    TurnEvent::HistoryUpdated { .. }
+                ))
             );
             saw_turn_complete = matches!(
                 &output,
-                engine::EngineOutput::Event(protocol::EngineEvent::TurnComplete { .. })
+                engine::EngineOutput::Event(protocol::EngineEvent::Turn(
+                    TurnEvent::TurnComplete { .. }
+                ))
             );
 
             app.tui
@@ -2035,8 +2040,8 @@ fn late_compaction_callbacks_preserve_new_preview() {
             app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
                 id: old_ask,
                 message: None,
-                error: Some(protocol::EngineAskError {
-                    kind: protocol::EngineAskErrorKind::Cancelled,
+                error: Some(protocol::ModelError {
+                    kind: protocol::ModelErrorKind::Cancelled,
                     message: "cancelled".into(),
                 }),
             });
@@ -2211,7 +2216,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                     ) if delta.contains("CHECKPOINT_READY"));
                     if matches!(
                         &output,
-                        engine::EngineOutput::Event(protocol::EngineEvent::TurnComplete { .. })
+                        engine::EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete { .. }))
                     ) {
                         completed += 1;
                     }

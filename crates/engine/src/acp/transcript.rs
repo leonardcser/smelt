@@ -8,6 +8,7 @@
 use super::tools::Call;
 use crate::EngineEventSender;
 use agent_client_protocol_schema::v1 as acp;
+use protocol::TurnEvent;
 use protocol::{
     displayed_tool_name, AssistantStep, Content, EngineEvent, HistoryItem, InvocationId,
     ReasoningKind, ToolInvocation, ToolOutcome,
@@ -89,21 +90,21 @@ impl Transcript {
 
     /// Records `item`, which the agent has now seen.
     pub(super) fn append(&mut self, item: HistoryItem) {
-        self.emit(EngineEvent::HistoryAppended {
+        self.emit(EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: self.turn_id,
             delta: protocol::CanonicalHistoryDelta::new(self.next_index, vec![item.clone()]),
-        });
+        }));
         self.next_index += 1;
         self.committed.push(item);
     }
 
     /// Records steers the agent now has.
     pub(super) fn steered(&mut self, ids: Vec<protocol::SteerId>, items: Vec<HistoryItem>) {
-        self.emit(EngineEvent::Steered {
+        self.emit(EngineEvent::Turn(TurnEvent::Steered {
             turn_id: self.turn_id,
             ids,
             delta: protocol::CanonicalHistoryDelta::new(self.next_index, items.clone()),
-        });
+        }));
         self.next_index += items.len();
         self.committed.extend(items);
     }
@@ -160,9 +161,9 @@ impl Transcript {
             self.close_step();
         }
         self.current.text.push_str(text);
-        self.emit(EngineEvent::TextDelta {
+        self.emit(EngineEvent::Turn(TurnEvent::TextDelta {
             delta: text.to_owned(),
-        });
+        }));
     }
 
     fn thought(&mut self, text: &str) {
@@ -172,31 +173,33 @@ impl Transcript {
         let (id, content) = self.thought.get_or_insert_with(|| {
             self.next_thought += 1;
             let id = format!("acp-thought:{}:{}", self.turn_id, self.next_thought);
-            let _ = self.tx.send(EngineEvent::ReasoningPartStarted {
-                id: id.clone(),
-                kind: ReasoningKind::Raw,
-            });
+            let _ = self
+                .tx
+                .send(EngineEvent::Turn(TurnEvent::ReasoningPartStarted {
+                    id: id.clone(),
+                    kind: ReasoningKind::Raw,
+                }));
             (id, String::new())
         });
         content.push_str(text);
         let id = id.clone();
         self.current.reasoning.push_str(text);
-        self.emit(EngineEvent::ReasoningPartDelta {
+        self.emit(EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
             id,
             kind: ReasoningKind::Raw,
             delta: text.to_owned(),
             title: None,
-        });
+        }));
     }
 
     fn end_thought(&mut self) {
         if let Some((id, content)) = self.thought.take() {
-            self.emit(EngineEvent::ReasoningPartFinished {
+            self.emit(EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                 id,
                 kind: ReasoningKind::Raw,
                 title: None,
                 content,
-            });
+            }));
         }
     }
 
@@ -251,13 +254,13 @@ impl Transcript {
         self.end_thought();
         let args = call.args();
         let name = displayed_tool_name(Some(&self.provider), call.name());
-        self.emit(EngineEvent::ToolStarted {
+        self.emit(EngineEvent::Turn(TurnEvent::ToolStarted {
             invocation_id,
             call_id: id.into(),
             tool_name: name,
             args: args.clone(),
             called_at_ms: now_ms,
-        });
+        }));
         self.current.remaining.insert(id.to_owned());
         self.current.tools.push(ToolInvocation {
             call_id: id.into(),
@@ -311,12 +314,12 @@ impl Transcript {
                 tool.result = result.clone();
                 tool.elapsed_ms = elapsed_ms;
             }
-            self.emit(EngineEvent::ToolFinished {
+            self.emit(EngineEvent::Turn(TurnEvent::ToolFinished {
                 invocation_id,
                 call_id: id.into(),
                 result,
                 elapsed_ms,
-            });
+            }));
             break;
         }
         self.flush();
@@ -327,7 +330,7 @@ impl Transcript {
     fn close_step(&mut self) {
         let step = std::mem::take(&mut self.current);
         if !step.is_empty() {
-            self.emit(EngineEvent::ResponseDraftAccepted);
+            self.emit(EngineEvent::Turn(TurnEvent::ResponseDraftAccepted));
             self.pending.push_back(step);
         }
         self.flush();

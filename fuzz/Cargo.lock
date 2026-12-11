@@ -3044,8 +3044,6 @@ dependencies = [
  "mlua",
  "neo_frizbee",
  "notify",
- "process-wrap",
- "rmcp",
  "scoped-tls-hkt",
  "serde",
  "serde_json",
@@ -3055,6 +3053,7 @@ dependencies = [
  "smelt-kernel",
  "smelt-llm",
  "smelt-lua-doc-derive",
+ "smelt-mcp",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
@@ -3137,6 +3136,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "smelt-harness"
+version = "0.0.0-dev"
+dependencies = [
+ "chrono",
+ "mlua",
+ "serde",
+ "serde_json",
+ "smelt-core",
+ "smelt-engine",
+ "smelt-kernel",
+ "smelt-llm",
+ "smelt-mcp",
+ "smelt-perf",
+ "smelt-protocol",
+ "smelt-session",
+ "smelt-text",
+ "smelt-worktree",
+ "tokio",
+]
+
+[[package]]
 name = "smelt-kernel"
 version = "0.0.0-dev"
 dependencies = [
@@ -3159,7 +3179,6 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "image",
  "rand 0.10.3",
  "reqwest",
  "rustls",
@@ -3187,6 +3206,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "smelt-mcp"
+version = "0.0.0-dev"
+dependencies = [
+ "futures-util",
+ "process-wrap",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "smelt-kernel",
+ "smelt-llm",
+ "smelt-protocol",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3325,6 +3360,8 @@ dependencies = [
 name = "smelt-transcript"
 version = "0.0.0-dev"
 dependencies = [
+ "base64",
+ "image",
  "memchr",
  "pulldown-cmark",
  "ratex-font",
@@ -3337,6 +3374,7 @@ dependencies = [
  "similar",
  "smelt-ansi",
  "smelt-buffer",
+ "smelt-llm",
  "smelt-perf",
  "smelt-protocol",
  "smelt-store",
@@ -3365,9 +3403,11 @@ dependencies = [
  "smelt-core",
  "smelt-edit",
  "smelt-engine",
+ "smelt-harness",
  "smelt-kernel",
  "smelt-llm",
  "smelt-lua-doc-derive",
+ "smelt-mcp",
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",

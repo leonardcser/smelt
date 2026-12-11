@@ -1187,7 +1187,7 @@ impl smelt_core::host::LuaSession for SessionLuaHost<'_> {
             pause: conversation
                 .turn_pause()
                 .map(|pause| smelt_core::host::EnginePause {
-                    error_kind: pause.kind.map(protocol::EngineAskErrorKind::as_str),
+                    error_kind: pause.kind.map(protocol::ModelErrorKind::as_str),
                     retry_at_ms: pause.retry_at_ms,
                 }),
             command: conversation.turn_command().name.clone(),

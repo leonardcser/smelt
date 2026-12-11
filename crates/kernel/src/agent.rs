@@ -3,10 +3,7 @@
 use crate::services::{AllowAll, Events, Hooks, NoHooks, NoTools, Policy, Services, Tools};
 use crate::turn::{Outcome, Turn};
 use protocol::clock::{Clock, RealClock};
-use protocol::{
-    HistoryItem, ModelHistoryCoordinates, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
-    StartTurnInput,
-};
+use protocol::{HistoryItem, ModelTarget, ReasoningEffort, StartTurnInput};
 use smelt_llm::ProviderClient;
 
 /// A conversation with one model, the simplest way to use the kernel:
@@ -92,15 +89,10 @@ impl Agent {
         let outcome = crate::run(
             Turn {
                 turn_id: self.turns,
-                session_id: String::new(),
                 history: self.history.clone(),
-                coordinates: ModelHistoryCoordinates::canonical(),
-                input: input.into(),
                 system_prompt: self.system_prompt.clone(),
                 reasoning_effort: self.reasoning_effort.clone(),
-                fast_mode: false,
-                request_config: RequestRuntimeConfig::default(),
-                model: self.model.clone(),
+                ..Turn::new(self.model.clone(), input)
             },
             Services {
                 client: self.client.clone(),

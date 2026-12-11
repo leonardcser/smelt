@@ -27,14 +27,16 @@ mod usage;
 pub use agent::Agent;
 pub use ask::{ask, Ask};
 pub use control::{Control, Controls};
+/// The future type the kernel's traits return.
+pub use futures_util::future::BoxFuture;
 pub use prompt::{
     assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
     HOST_INSTRUCTIONS,
 };
 pub use request_log::serialized_json_len;
 pub use services::{
-    AllowAll, Events, Hooks, NoHooks, NoTools, Policy, PreparedRequestMessages, RequestDecision,
-    Services, ToolCall, Tools, Verdict,
+    AllowAll, CombinedTools, Events, Hooks, NoHooks, NoTools, OutputSink, Policy,
+    PreparedRequestMessages, RequestDecision, Services, ToolCall, Tools, Verdict,
 };
 pub use stream::{normalize_reasoning_summary, ReasoningSummaryPhase};
 pub use turn::{run, Outcome, Turn};

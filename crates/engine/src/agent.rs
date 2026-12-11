@@ -1,4 +1,5 @@
 use crate::EngineConfig;
+use protocol::TurnEvent;
 use protocol::{EngineEvent, ModelTarget, ReasoningEffort, RequestRuntimeConfig, UiCommand};
 use smelt_kernel::Tools;
 use smelt_llm::CancellationToken;
@@ -273,6 +274,11 @@ fn spawn_engine_ask(
     let hooks = crate::turn::HostHooks::new(host_tx.clone());
     tokio::spawn(async move {
         let events = |event| {
+            let event = match event {
+                TurnEvent::TextDelta { delta } => EngineEvent::EngineAskDelta { id, delta },
+                TurnEvent::ResponseDraftRejected => EngineEvent::EngineAskDraftRejected { id },
+                event => event.into(),
+            };
             let _ = tx.send(event);
         };
         let (message, error) = match smelt_kernel::ask(ask, &client, &cancel, &events, &hooks).await
@@ -372,7 +378,7 @@ mod tests {
                 .await
                 .expect("history snapshot")
             {
-                Some(EngineEvent::HistoryUpdated { update, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::HistoryUpdated { update, .. })) => {
                     assert_eq!(update.items, vec![HistoryItem::note(note)]);
                     assert_eq!(update.first_index.get(), 25);
                     break;

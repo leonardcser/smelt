@@ -5,6 +5,7 @@
 //! reports to and takes input from: stdout for a headless run, an ACP client
 //! over JSON-RPC.
 
+use protocol::TurnEvent;
 use std::future::Future;
 
 use protocol::{Content, EngineEvent, UiCommand};
@@ -87,7 +88,7 @@ pub enum TurnEnd {
 struct TurnRecord {
     meta: Option<protocol::TurnMeta>,
     context_tokens_updated: bool,
-    error_kind: Option<protocol::EngineAskErrorKind>,
+    error_kind: Option<protocol::ModelErrorKind>,
     retry_at_ms: Option<u64>,
 }
 
@@ -841,13 +842,13 @@ impl<C: Client> Runner<C> {
             self.client.event(&ev);
 
             match &ev {
-                EngineEvent::TokenUsage {
+                EngineEvent::Turn(TurnEvent::TokenUsage {
                     usage,
                     model,
                     cost_usd,
                     background,
                     ..
-                } => {
+                }) => {
                     run.context_tokens_updated |= crate::session_host::turn::record_usage(
                         self,
                         model.clone(),
@@ -865,11 +866,11 @@ impl<C: Client> Runner<C> {
                         },
                     );
                 }
-                EngineEvent::HistoryAppended { turn_id, delta }
-                | EngineEvent::HistoryUpdated {
+                EngineEvent::Turn(TurnEvent::HistoryAppended { turn_id, delta })
+                | EngineEvent::Turn(TurnEvent::HistoryUpdated {
                     turn_id,
                     update: delta,
-                } if self.active_turn == Some(*turn_id) => {
+                }) if self.active_turn == Some(*turn_id) => {
                     if let Err(end) = self.apply_history(delta) {
                         return end;
                     }
@@ -878,21 +879,21 @@ impl<C: Client> Runner<C> {
                     crate::session_host::turn::announce_error(&mut self.core, message);
                     return TurnEnd::Failed;
                 }
-                EngineEvent::TurnError {
+                EngineEvent::Turn(TurnEvent::TurnError {
                     message,
                     kind,
                     retry_at_ms,
-                } => {
+                }) => {
                     crate::session_host::turn::announce_error(&mut self.core, message);
                     run.error_kind = *kind;
                     run.retry_at_ms = *retry_at_ms;
                     return TurnEnd::Failed;
                 }
-                EngineEvent::TurnComplete {
+                EngineEvent::Turn(TurnEvent::TurnComplete {
                     turn_id,
                     history,
                     meta,
-                } if self.active_turn == Some(*turn_id) => {
+                }) if self.active_turn == Some(*turn_id) => {
                     // An interrupted turn reports the history it had not yet.
                     if let Some(history) = history {
                         if let Err(end) = self.apply_history(history) {

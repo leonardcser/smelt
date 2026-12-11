@@ -23,7 +23,7 @@ const ROWS: u16 = 12;
 /// The preview picture of an attachment, from the picture cache or built now.
 fn preview_picture(attachment: &Attachment) -> Option<Arc<Picture>> {
     picture::fitted(attachment.content_key(), COLS, ROWS, Align::Bottom, || {
-        smelt_llm::image::decode_data_url(attachment.data_url())
+        smelt_transcript::image::decode_data_url(attachment.data_url())
     })
 }
 

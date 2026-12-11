@@ -129,7 +129,7 @@ pub struct ControllerRevisionStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeControllerStatus {
-    pub mcp: Option<smelt_core::mcp::McpControllerStatus>,
+    pub mcp: Option<smelt_mcp::McpControllerStatus>,
     pub lsp: smelt_core::lsp::LspControllerStatus,
     pub auto_reload: ControllerRevisionStatus,
     pub context_window: ControllerRevisionStatus,
@@ -212,7 +212,7 @@ pub struct TuiAppOptions {
     )>,
     pub managed_models: Option<smelt_core::ManagedModels>,
     pub skills: Option<Arc<engine::SkillLoader>>,
-    pub mcp: Option<Arc<smelt_core::mcp::McpManager>>,
+    pub mcp: Option<Arc<smelt_mcp::McpManager>>,
     pub prompt_inputs: Option<smelt_core::prompt_inputs::PromptInputs>,
     /// Remembered startup selections applied after generation-zero Lua has
     /// declared the final model and mode catalogs.
@@ -493,7 +493,7 @@ pub enum AppEvent {
     },
     McpStartupReady {
         busy_token: u64,
-        readiness: smelt_core::mcp::McpReadiness,
+        readiness: smelt_mcp::McpReadiness,
     },
     TranscriptSearchCompleted(crate::app::transcript_search::TranscriptSearchWorkerResult),
     TranscriptWindowLoaded(Box<crate::app::transcript_record_loader::TranscriptWindowLoadResult>),
@@ -1088,7 +1088,7 @@ pub(crate) enum SessionControl {
     NeedsConfirm(Box<ConfirmRequest>),
     Done,
     Error {
-        kind: Option<protocol::EngineAskErrorKind>,
+        kind: Option<protocol::ModelErrorKind>,
         retry_at_ms: Option<u64>,
     },
 }
@@ -1103,7 +1103,7 @@ pub(crate) enum TurnEnd {
     Cancelled,
     /// Provider/engine error: queue is preserved so the user can retry.
     Errored {
-        kind: Option<protocol::EngineAskErrorKind>,
+        kind: Option<protocol::ModelErrorKind>,
         retry_at_ms: Option<u64>,
     },
 }
@@ -1414,7 +1414,7 @@ impl TuiApp {
         } else if self
             .conversation
             .turn_pause()
-            .is_some_and(|pause| pause.kind != Some(protocol::EngineAskErrorKind::Cancelled))
+            .is_some_and(|pause| pause.kind != Some(protocol::ModelErrorKind::Cancelled))
         {
             PromptWorkState::Paused
         } else {
@@ -1494,7 +1494,7 @@ impl TuiApp {
         if self
             .conversation
             .turn_pause()
-            .is_some_and(|pause| pause.kind == Some(protocol::EngineAskErrorKind::Cancelled))
+            .is_some_and(|pause| pause.kind == Some(protocol::ModelErrorKind::Cancelled))
         {
             self.conversation.set_turn_pause(None);
         }
@@ -1504,7 +1504,7 @@ impl TuiApp {
         if self
             .conversation
             .turn_pause()
-            .is_some_and(|pause| pause.kind != Some(protocol::EngineAskErrorKind::Cancelled))
+            .is_some_and(|pause| pause.kind != Some(protocol::ModelErrorKind::Cancelled))
         {
             return self.prompt.try_queue_request(queued);
         }
@@ -3813,7 +3813,7 @@ impl TuiApp {
                     let app_event_tx = self.platform.app_event_sender();
                     tokio::spawn(async move {
                         let readiness = manager
-                            .wait_until_ready(smelt_core::mcp::STARTUP_DISCOVERY_WAIT)
+                            .wait_until_ready(smelt_mcp::STARTUP_DISCOVERY_WAIT)
                             .await;
                         let _ = app_event_tx.send(AppEvent::McpStartupReady {
                             busy_token,

@@ -181,13 +181,13 @@ fn interrupted_tool_turn_in_a_sparse_transcript_saves() {
     assert!(app.agent_running());
     let _ = app.flush_persist();
     app.feed_one(crate::app::test_harness::SourceEvent::engine(
-        protocol::EngineEvent::ToolStarted {
+        protocol::EngineEvent::Turn(protocol::TurnEvent::ToolStarted {
             invocation_id: protocol::InvocationId::new(1),
             call_id: "call-1".into(),
             tool_name: "read_file".into(),
             args: std::collections::HashMap::new(),
             called_at_ms: 1,
-        },
+        }),
     ));
 
     app.type_text("next turn");

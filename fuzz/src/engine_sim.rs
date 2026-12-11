@@ -826,14 +826,14 @@ impl Sim {
                     call_id,
                 });
             }
-            EngineEvent::ToolStarted { invocation_id, .. } => {
+            EngineEvent::Turn(protocol::TurnEvent::ToolStarted { invocation_id, .. }) => {
                 let previous = self.tools.insert(invocation_id, ToolPhase::Started);
                 assert!(
                     previous.is_none(),
                     "invocation {invocation_id:?} started twice"
                 );
             }
-            EngineEvent::ToolFinished { invocation_id, .. } => {
+            EngineEvent::Turn(protocol::TurnEvent::ToolFinished { invocation_id, .. }) => {
                 // A cancel that lands while a request is still held finishes
                 // the invocation without a preceding `ToolStarted`.
                 let phase = self.tools.insert(invocation_id, ToolPhase::Settled);
@@ -842,26 +842,26 @@ impl Sim {
                     "invocation {invocation_id:?} settled twice"
                 );
             }
-            EngineEvent::ToolRejected { invocation_id, .. } => {
+            EngineEvent::Turn(protocol::TurnEvent::ToolRejected { invocation_id, .. }) => {
                 let previous = self.tools.insert(invocation_id, ToolPhase::Settled);
                 assert!(
                     previous != Some(ToolPhase::Settled),
                     "invocation {invocation_id:?} settled twice"
                 );
             }
-            EngineEvent::HistoryAppended { turn_id, delta } => {
+            EngineEvent::Turn(protocol::TurnEvent::HistoryAppended { turn_id, delta }) => {
                 self.expect_active(turn_id, "history append");
                 self.apply_delta(delta);
             }
-            EngineEvent::HistoryUpdated { turn_id, update } => {
+            EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated { turn_id, update }) => {
                 self.expect_active(turn_id, "history update");
                 self.apply_delta(update);
             }
-            EngineEvent::Steered {
+            EngineEvent::Turn(protocol::TurnEvent::Steered {
                 turn_id,
                 ids,
                 delta,
-            } => {
+            }) => {
                 self.expect_active(turn_id, "steering");
                 let text = serde_json::to_string(&delta.items).expect("serialize steered items");
                 for id in ids {
@@ -878,15 +878,15 @@ impl Sim {
                 }
                 self.apply_delta(delta);
             }
-            EngineEvent::Withdrawn { turn_id, ids } => {
+            EngineEvent::Turn(protocol::TurnEvent::Withdrawn { turn_id, ids }) => {
                 self.expect_active(turn_id, "withdrawal");
                 for id in ids {
                     self.answer(id, SteerAnswer::Withdrawn);
                 }
             }
-            EngineEvent::TurnComplete {
+            EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
                 turn_id, history, ..
-            } => {
+            }) => {
                 self.expect_active(turn_id, "turn completion");
                 if let Some(delta) = history {
                     self.apply_delta(delta);
@@ -897,7 +897,7 @@ impl Sim {
                 self.expect_active(turn_id, "preparation error");
                 self.active_turn = None;
             }
-            EngineEvent::TurnError { .. } => {
+            EngineEvent::Turn(protocol::TurnEvent::TurnError { .. }) => {
                 // An error notice precedes the turn's `TurnComplete`.
                 assert!(
                     self.active_turn.is_some(),

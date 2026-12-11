@@ -7,4 +7,4 @@ publish = false
 
 [dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "rt"] }
+tokio = { workspace = true, features = ["net", "io-util", "rt", "sync"] }

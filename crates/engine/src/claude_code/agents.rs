@@ -801,7 +801,7 @@ mod tests {
         )));
         assert!(output.iter().any(|event| matches!(event,
             EngineEvent::AgentOutput { agent_id, event, .. }
-            if agent_id == "claude-code:nested" && matches!(event.as_ref(), EngineEvent::TextDelta { delta } if delta == "Nested report"))));
+            if agent_id == "claude-code:nested" && matches!(event.as_ref(), EngineEvent::Turn(protocol::TurnEvent::TextDelta { delta }) if delta == "Nested report"))));
     }
 
     #[test]
@@ -839,7 +839,7 @@ mod tests {
             EngineEvent::AgentOutput { .. } | EngineEvent::AgentUpdated { .. }
         )));
         assert_eq!(output.iter().filter(|event| matches!(event,
-            EngineEvent::AgentOutput { event, .. } if matches!(event.as_ref(), EngineEvent::TextDelta { delta } if delta == "Child streamed report"))).count(), 1);
+            EngineEvent::AgentOutput { event, .. } if matches!(event.as_ref(), EngineEvent::Turn(protocol::TurnEvent::TextDelta { delta }) if delta == "Child streamed report"))).count(), 1);
     }
 
     #[test]
@@ -972,7 +972,7 @@ mod tests {
         assert_eq!(child.transcript.committed.len(), 2);
         assert!(events(&mut rx).iter().any(|event| matches!(event,
             EngineEvent::AgentOutput { generation:2, event, .. }
-            if matches!(event.as_ref(), EngineEvent::HistoryAppended { delta, .. } if delta.first_index.get() == 1))));
+            if matches!(event.as_ref(), EngineEvent::Turn(protocol::TurnEvent::HistoryAppended { delta, .. }) if delta.first_index.get() == 1))));
     }
 
     #[test]

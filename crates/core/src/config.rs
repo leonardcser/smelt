@@ -360,7 +360,7 @@ pub struct Config {
     pub providers: Vec<ProviderConfig>,
     pub settings: ResolvedSettings,
     /// MCP server configurations.
-    pub mcp: std::collections::HashMap<String, crate::mcp::McpServerConfig>,
+    pub mcp: std::collections::HashMap<String, smelt_mcp::McpServerConfig>,
     /// LSP server configurations.
     pub lsp: crate::lsp::LspConfig,
     pub defaults: DefaultsConfig,

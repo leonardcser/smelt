@@ -68,64 +68,72 @@ fn run_with_app(input: Input) {
     for op in input.ops.into_iter().take(96) {
         match op {
             Op::StartTurn(id) => app.start_turn(u64::from(id)),
-            Op::Text(content) => app.feed_one(SourceEvent::engine(EngineEvent::Text { content })),
-            Op::TextDelta(delta) => {
-                app.feed_one(SourceEvent::engine(EngineEvent::TextDelta { delta }))
-            }
-            Op::Thinking(content) => app.feed_one(SourceEvent::engine(EngineEvent::Reasoning {
-                kind: ReasoningKind::Raw,
-                title: None,
-                content,
-            })),
-            Op::ThinkingDelta(delta) => {
-                app.feed_one(SourceEvent::engine(EngineEvent::ReasoningPartDelta {
+            Op::Text(content) => app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                protocol::TurnEvent::Text { content },
+            ))),
+            Op::TextDelta(delta) => app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                protocol::TurnEvent::TextDelta { delta },
+            ))),
+            Op::Thinking(content) => app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                protocol::TurnEvent::Reasoning {
+                    kind: ReasoningKind::Raw,
+                    title: None,
+                    content,
+                },
+            ))),
+            Op::ThinkingDelta(delta) => app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                protocol::TurnEvent::ReasoningPartDelta {
                     id: "fuzz:raw:0".into(),
                     kind: ReasoningKind::Raw,
                     delta,
                     title: None,
-                }))
-            }
-            Op::ToolStart { id, name } => {
-                app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
+                },
+            ))),
+            Op::ToolStart { id, name } => app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                protocol::TurnEvent::ToolStarted {
                     invocation_id: protocol::InvocationId::new(u64::from(id)),
                     call_id: call_id(id),
                     tool_name: name,
                     args: std::collections::HashMap::new(),
                     called_at_ms: u64::from(id),
-                }))
-            }
-            Op::ToolOutput { id, text } => {
-                app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
+                },
+            ))),
+            Op::ToolOutput { id, text } => app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                protocol::TurnEvent::ToolOutput {
                     invocation_id: protocol::InvocationId::new(u64::from(id)),
                     call_id: call_id(id),
                     line: text,
-                }))
-            }
-            Op::ToolFinish { id, is_error, text } => {
-                app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
+                },
+            ))),
+            Op::ToolFinish { id, is_error, text } => app.feed_one(SourceEvent::engine(
+                EngineEvent::Turn(protocol::TurnEvent::ToolFinished {
                     invocation_id: protocol::InvocationId::new(u64::from(id)),
                     call_id: call_id(id),
                     result: protocol::ToolOutcome::new(text, is_error, None),
                     elapsed_ms: None,
-                }))
-            }
+                }),
+            )),
             Op::KnownToolRoundTrip { id, kind, is_error } => {
                 known_tool_round_trip(&mut app, id, kind, is_error)
             }
             Op::Complete { count } => {
                 let turn_id = app.current_turn_id().unwrap_or(0);
-                app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-                    turn_id,
-                    history: Some(CanonicalHistoryDelta::new(0, history(count))),
-                    meta: None,
-                }));
+                app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                    protocol::TurnEvent::TurnComplete {
+                        turn_id,
+                        history: Some(CanonicalHistoryDelta::new(0, history(count))),
+                        meta: None,
+                    },
+                )));
             }
             Op::Error(message) => {
-                app.feed_one(SourceEvent::engine(EngineEvent::TurnError {
-                    message,
-                    kind: None,
-                    retry_at_ms: None,
-                }));
+                app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                    protocol::TurnEvent::TurnError {
+                        message,
+                        kind: None,
+                        retry_at_ms: None,
+                    },
+                )));
             }
             Op::Resize { w, h } => app.feed_one(SourceEvent::Resize {
                 width: u16::from(w % 120).max(1),
@@ -150,26 +158,32 @@ fn known_tool_round_trip(app: &mut TestApp, id: u8, kind: u8, is_error: bool) {
     if app.current_turn_id().is_none() {
         app.start_turn(u64::from(id));
     }
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolStarted {
-        invocation_id,
-        call_id: call_id.clone(),
-        tool_name: tool_name.to_string(),
-        args,
-        called_at_ms: u64::from(id),
-    }));
-    for line in content.lines() {
-        app.feed_one(SourceEvent::engine(EngineEvent::ToolOutput {
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        protocol::TurnEvent::ToolStarted {
             invocation_id,
             call_id: call_id.clone(),
-            line: line.to_string(),
-        }));
+            tool_name: tool_name.to_string(),
+            args,
+            called_at_ms: u64::from(id),
+        },
+    )));
+    for line in content.lines() {
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            protocol::TurnEvent::ToolOutput {
+                invocation_id,
+                call_id: call_id.clone(),
+                line: line.to_string(),
+            },
+        )));
     }
-    app.feed_one(SourceEvent::engine(EngineEvent::ToolFinished {
-        invocation_id,
-        call_id,
-        result: protocol::ToolOutcome::new(content, is_error, metadata),
-        elapsed_ms: Some(123),
-    }));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        protocol::TurnEvent::ToolFinished {
+            invocation_id,
+            call_id,
+            result: protocol::ToolOutcome::new(content, is_error, metadata),
+            elapsed_ms: Some(123),
+        },
+    )));
 }
 
 fn known_tool_payload(

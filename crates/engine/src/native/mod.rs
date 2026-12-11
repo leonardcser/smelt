@@ -11,8 +11,8 @@ pub(crate) mod tools;
 
 use crate::{agent, EngineConfig, EngineEventSender, HostCall, HostCallSender};
 use protocol::{
-    Access, AgentMode, EngineAskErrorKind, EngineEvent, HistoryItem, StartTurnInput,
-    StartTurnPayload, ToolEvaluation, UiCommand,
+    Access, AgentMode, EngineEvent, HistoryItem, ModelErrorKind, StartTurnInput, StartTurnPayload,
+    ToolEvaluation, UiCommand,
 };
 use serde_json::Value;
 use smelt_llm::{AgentKind, BackendKind, CancellationToken};
@@ -246,7 +246,7 @@ pub(crate) fn imported_history(history: &[HistoryItem]) -> String {
 /// Why a turn failed, as the host needs it to report the turn or pause it.
 pub(crate) struct Failure {
     pub(crate) message: String,
-    pub(crate) kind: EngineAskErrorKind,
+    pub(crate) kind: ModelErrorKind,
     pub(crate) retry_at_ms: Option<u64>,
 }
 
@@ -254,7 +254,7 @@ impl From<String> for Failure {
     fn from(message: String) -> Self {
         Self {
             message,
-            kind: EngineAskErrorKind::Other,
+            kind: ModelErrorKind::Other,
             retry_at_ms: None,
         }
     }
@@ -271,11 +271,11 @@ pub(crate) fn emit_error(tx: &EngineEventSender, message: String) {
 }
 
 pub(crate) fn emit_failure(tx: &EngineEventSender, failure: Failure) {
-    let _ = tx.send(EngineEvent::TurnError {
+    let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TurnError {
         message: failure.message,
         kind: Some(failure.kind),
         retry_at_ms: failure.retry_at_ms,
-    });
+    }));
 }
 
 pub(crate) fn emit_complete(
@@ -284,7 +284,7 @@ pub(crate) fn emit_complete(
     elapsed: Duration,
     interrupted: bool,
 ) {
-    let _ = tx.send(EngineEvent::TurnComplete {
+    let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
         turn_id,
         history: None,
         meta: Some(protocol::TurnMeta {
@@ -293,7 +293,7 @@ pub(crate) fn emit_complete(
             avg_tps: None,
             display_tps: None,
         }),
-    });
+    }));
 }
 
 #[cfg(test)]

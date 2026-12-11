@@ -4,8 +4,8 @@
 use futures_util::future::BoxFuture;
 use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
 use protocol::{
-    EngineEvent, HistoryItem, InvocationId, Message, ModelHistoryCoordinates, StyledLines,
-    ToolExecutionMode, ToolOutcome,
+    HistoryItem, InvocationId, Message, ModelHistoryCoordinates, StyledLines, ToolExecutionMode,
+    ToolOutcome, TurnEvent,
 };
 use serde_json::Value;
 use smelt_llm::{CancellationToken, ProviderClient, ToolDefinition};
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Where a turn reports what happens, in order.
-pub type Events<'a> = &'a (dyn Fn(EngineEvent) + Send + Sync);
+pub type Events<'a> = &'a (dyn Fn(TurnEvent) + Send + Sync);
 
 /// Everything a turn talks to.
 pub struct Services<'a> {
@@ -37,6 +37,33 @@ pub struct ToolCall {
     pub called_at_ms: u64,
     /// Fires when the call should stop, before the turn stops awaiting it.
     pub cancel: CancellationToken,
+    /// Where the call streams its output while it runs.
+    pub output: OutputSink,
+}
+
+/// Where a running call streams its output, one line at a time.
+#[derive(Clone)]
+pub struct OutputSink(Arc<dyn Fn(String) + Send + Sync>);
+
+impl OutputSink {
+    pub fn new(sink: impl Fn(String) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(sink))
+    }
+
+    /// A sink that drops every line.
+    pub fn discard() -> Self {
+        Self::new(|_| {})
+    }
+
+    pub fn line(&self, line: String) {
+        (self.0)(line);
+    }
+}
+
+impl std::fmt::Debug for OutputSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OutputSink")
+    }
 }
 
 /// The tools a turn offers the model.
@@ -56,6 +83,66 @@ pub trait Tools: Send + Sync {
 
     /// The turn `turn_id` ended, however it ended.
     fn end_turn(&self, _turn_id: u64) {}
+}
+
+/// Tools from several sources, offered as one. A tool name belongs to the
+/// first source that has it.
+#[derive(Default)]
+pub struct CombinedTools {
+    sources: Vec<Box<dyn Tools>>,
+}
+
+impl CombinedTools {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `tools` after the sources already here.
+    pub fn with(mut self, tools: impl Tools + 'static) -> Self {
+        self.sources.push(Box::new(tools));
+        self
+    }
+
+    fn source(&self, name: &str) -> Option<&dyn Tools> {
+        self.sources
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|source| source.execution(name).is_some())
+    }
+}
+
+impl Tools for CombinedTools {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let mut seen = std::collections::HashSet::new();
+        self.sources
+            .iter()
+            .flat_map(|source| source.definitions())
+            .filter(|definition| seen.insert(definition.function.name.clone()))
+            .collect()
+    }
+
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
+        self.source(name)?.execution(name)
+    }
+
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+        match self.source(&call.name) {
+            Some(source) => source.call(call),
+            None => NoTools.call(call),
+        }
+    }
+
+    fn begin_turn(&self, turn_id: u64) {
+        for source in &self.sources {
+            source.begin_turn(turn_id);
+        }
+    }
+
+    fn end_turn(&self, turn_id: u64) {
+        for source in &self.sources {
+            source.end_turn(turn_id);
+        }
+    }
 }
 
 /// Offers the model no tools.
@@ -219,6 +306,70 @@ impl PreparedRequestMessages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Offers `names`, each answering with `label`.
+    struct Labeled(&'static str, &'static [&'static str]);
+
+    impl Tools for Labeled {
+        fn definitions(&self) -> Vec<ToolDefinition> {
+            self.1
+                .iter()
+                .map(|name| {
+                    ToolDefinition::new(smelt_llm::FunctionSchema {
+                        name: (*name).into(),
+                        description: self.0.into(),
+                        parameters: serde_json::json!({}),
+                    })
+                })
+                .collect()
+        }
+
+        fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
+            self.1
+                .contains(&name)
+                .then_some(ToolExecutionMode::Concurrent)
+        }
+
+        fn call<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+            Box::pin(std::future::ready(ToolOutcome::ok(self.0)))
+        }
+    }
+
+    fn call(name: &str) -> ToolCall {
+        ToolCall {
+            invocation_id: InvocationId::new(1),
+            call_id: "c".into(),
+            name: name.into(),
+            args: HashMap::new(),
+            called_at_ms: 0,
+            cancel: CancellationToken::new(),
+            output: OutputSink::discard(),
+        }
+    }
+
+    #[tokio::test]
+    async fn combined_tools_give_each_name_to_its_first_source() {
+        let tools = CombinedTools::new()
+            .with(Labeled("first", &["shared", "a"]))
+            .with(Labeled("second", &["shared", "b"]));
+
+        let definitions: Vec<_> = tools
+            .definitions()
+            .into_iter()
+            .map(|d| (d.function.name, d.function.description))
+            .collect();
+        assert_eq!(
+            definitions,
+            [
+                ("shared".into(), "first".into()),
+                ("a".into(), "first".into()),
+                ("b".into(), "second".into()),
+            ]
+        );
+        assert_eq!(tools.call(&call("shared")).await.content, "first");
+        assert_eq!(tools.call(&call("b")).await.content, "second");
+        assert!(tools.call(&call("missing")).await.is_error);
+    }
 
     #[test]
     fn prepared_request_exposes_wire_and_model_views() {

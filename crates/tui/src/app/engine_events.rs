@@ -1,6 +1,7 @@
 use crate::app::working::{TurnOutcome, TurnPhase};
 use crate::app::{PendingTool, SessionControl, TuiApp};
 use protocol::EngineEvent;
+use protocol::TurnEvent;
 use smelt_core::ConfirmRequest;
 use smelt_transcript::content::stream_parser::ToolStart;
 use smelt_transcript::transcript_model::{Block, ToolOutput, ToolStatus};
@@ -25,13 +26,13 @@ struct EngineEventResult {
 fn waits_for_pending_transcript_work(event: &EngineEvent) -> bool {
     matches!(
         event,
-        EngineEvent::Steered { .. }
-            | EngineEvent::HistoryAppended { .. }
-            | EngineEvent::HistoryUpdated { .. }
-            | EngineEvent::TurnComplete { .. }
-            | EngineEvent::TurnError { .. }
-            | EngineEvent::ResponseDraftAccepted
-            | EngineEvent::ResponseDraftRejected
+        EngineEvent::Turn(TurnEvent::Steered { .. })
+            | EngineEvent::Turn(TurnEvent::HistoryAppended { .. })
+            | EngineEvent::Turn(TurnEvent::HistoryUpdated { .. })
+            | EngineEvent::Turn(TurnEvent::TurnComplete { .. })
+            | EngineEvent::Turn(TurnEvent::TurnError { .. })
+            | EngineEvent::Turn(TurnEvent::ResponseDraftAccepted)
+            | EngineEvent::Turn(TurnEvent::ResponseDraftRejected)
     )
 }
 
@@ -366,7 +367,7 @@ impl TuiApp {
             }
         }
         let wait_for_work = match &ev {
-            EngineEvent::ToolFinished { invocation_id, .. } => {
+            EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. }) => {
                 self.transcript_work.has_pending_tool_output(*invocation_id)
             }
             _ if waits_for_pending_transcript_work(&ev) => {
@@ -536,7 +537,7 @@ impl TuiApp {
 
     /// A limit error that the turn can resume from goes to the message log; the
     /// pause line already tells the user. Other errors raise a sticky notice.
-    fn report_turn_error(&mut self, message: String, kind: Option<protocol::EngineAskErrorKind>) {
+    fn report_turn_error(&mut self, message: String, kind: Option<protocol::ModelErrorKind>) {
         if crate::app::agent::is_resumable_turn_error(kind) {
             if let Ok(mut messages) = self.lua.core_shared().session.messages.lock() {
                 messages.append(
@@ -596,7 +597,8 @@ impl TuiApp {
             return;
         }
         match event {
-            EngineEvent::HistoryAppended { delta, .. } | EngineEvent::Steered { delta, .. } => {
+            EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
+            | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
                 self.flush_streaming_thinking();
                 self.flush_streaming_text();
                 self.append_engine_history_items(delta.first_index.get(), delta.items);
@@ -604,15 +606,17 @@ impl TuiApp {
             }
             EngineEvent::NativeModeChanged { mode, .. } => self.sync_native_mode(mode),
             // The session's error does not pause a turn that started after it.
-            EngineEvent::TurnError { message, kind, .. } if self.conversation.is_active() => {
+            EngineEvent::Turn(TurnEvent::TurnError { message, kind, .. })
+                if self.conversation.is_active() =>
+            {
                 self.report_turn_error(message, kind)
             }
-            EngineEvent::TurnError {
+            EngineEvent::Turn(TurnEvent::TurnError {
                 message,
                 kind,
                 retry_at_ms,
-            } => self.record_idle_turn_error(message, kind, retry_at_ms),
-            EngineEvent::TurnComplete { .. }
+            }) => self.record_idle_turn_error(message, kind, retry_at_ms),
+            EngineEvent::Turn(TurnEvent::TurnComplete { .. })
             | EngineEvent::NativeSessionState { .. }
             | EngineEvent::NativeSessionEvent { .. } => {}
             event => {
@@ -669,13 +673,13 @@ impl TuiApp {
         let mut assistant_output_started = false;
         let draft_boundary = matches!(
             ev,
-            EngineEvent::Text { .. }
-                | EngineEvent::Reasoning { .. }
-                | EngineEvent::ReasoningPartStarted { .. }
-                | EngineEvent::ReasoningPartFinished { .. }
-                | EngineEvent::ToolCallDraftStarted { .. }
-                | EngineEvent::ToolCallDraftDelta { .. }
-                | EngineEvent::ToolCallDraftFinished { .. }
+            EngineEvent::Turn(TurnEvent::Text { .. })
+                | EngineEvent::Turn(TurnEvent::Reasoning { .. })
+                | EngineEvent::Turn(TurnEvent::ReasoningPartStarted { .. })
+                | EngineEvent::Turn(TurnEvent::ReasoningPartFinished { .. })
+                | EngineEvent::Turn(TurnEvent::ToolCallDraftStarted { .. })
+                | EngineEvent::Turn(TurnEvent::ToolCallDraftDelta { .. })
+                | EngineEvent::Turn(TurnEvent::ToolCallDraftFinished { .. })
         )
         .then(|| self.conversation.response_draft_boundary());
         let control = match ev {
@@ -688,13 +692,13 @@ impl TuiApp {
             | EngineEvent::NativeHeldNotes { .. }
             | EngineEvent::AgentUpdated { .. }
             | EngineEvent::AgentOutput { .. } => SessionControl::Continue,
-            EngineEvent::TokenUsage {
+            EngineEvent::Turn(TurnEvent::TokenUsage {
                 usage,
                 model,
                 tokens_per_sec,
                 cost_usd,
                 background,
-            } => {
+            }) => {
                 let context_updated = smelt_harness::session_host::turn::record_usage(
                     self, model, &usage, cost_usd, background,
                 );
@@ -721,20 +725,20 @@ impl TuiApp {
                 self.show_native_compaction(state);
                 SessionControl::Continue
             }
-            EngineEvent::ToolOutput {
+            EngineEvent::Turn(TurnEvent::ToolOutput {
                 invocation_id,
                 line,
                 ..
-            } => {
+            }) => {
                 assistant_output_started = true;
                 self.append_active_output_line(invocation_id, line);
                 SessionControl::Continue
             }
-            EngineEvent::Steered {
+            EngineEvent::Turn(TurnEvent::Steered {
                 turn_id: id,
                 ids,
                 delta,
-            } => {
+            }) => {
                 if id == turn_id {
                     self.flush_streaming_thinking();
                     self.flush_streaming_text();
@@ -760,7 +764,7 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::Withdrawn { turn_id: id, ids } => {
+            EngineEvent::Turn(TurnEvent::Withdrawn { turn_id: id, ids }) => {
                 if id == turn_id {
                     self.prompt.withdrawn(&ids);
                     self.restore_returned_inputs();
@@ -773,7 +777,7 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::ReasoningPartStarted { id, kind } => {
+            EngineEvent::Turn(TurnEvent::ReasoningPartStarted { id, kind }) => {
                 if kind == protocol::ReasoningKind::Raw {
                     self.flush_streaming_thinking();
                 } else {
@@ -781,12 +785,12 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::ReasoningPartDelta {
+            EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
                 id,
                 kind,
                 title,
                 delta,
-            } => {
+            }) => {
                 assistant_output_started = !delta.is_empty();
                 let bytes = delta.len();
                 match kind {
@@ -817,12 +821,12 @@ impl TuiApp {
                 );
                 SessionControl::Continue
             }
-            EngineEvent::ReasoningPartFinished {
+            EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
                 id,
                 kind,
                 title,
                 content,
-            } => {
+            }) => {
                 if kind == protocol::ReasoningKind::Raw {
                     self.flush_streaming_thinking();
                 } else if self
@@ -835,11 +839,11 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::Reasoning {
+            EngineEvent::Turn(TurnEvent::Reasoning {
                 kind,
                 title,
                 content,
-            } => {
+            }) => {
                 if kind == protocol::ReasoningKind::Summary {
                     assistant_output_started = self.complete_reasoning_summary_part(title, content);
                 } else {
@@ -853,15 +857,15 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::ResponseDraftAccepted => {
+            EngineEvent::Turn(TurnEvent::ResponseDraftAccepted) => {
                 self.conversation.accept_response_draft();
                 SessionControl::Continue
             }
-            EngineEvent::ResponseDraftRejected => {
+            EngineEvent::Turn(TurnEvent::ResponseDraftRejected) => {
                 self.conversation.reject_response_draft();
                 SessionControl::Continue
             }
-            EngineEvent::TextDelta { delta } => {
+            EngineEvent::Turn(TurnEvent::TextDelta { delta }) => {
                 assistant_output_started = !delta.is_empty();
                 let bytes = delta.len();
                 self.conversation
@@ -879,50 +883,50 @@ impl TuiApp {
                 );
                 SessionControl::Continue
             }
-            EngineEvent::ToolCallDraftStarted {
+            EngineEvent::Turn(TurnEvent::ToolCallDraftStarted {
                 stream_id,
                 call_id,
                 tool_name,
                 native,
-            } => {
+            }) => {
                 assistant_output_started = true;
                 self.handle_tool_draft_started(stream_id, call_id, tool_name, native);
                 SessionControl::Continue
             }
-            EngineEvent::ToolCallDraftDelta {
+            EngineEvent::Turn(TurnEvent::ToolCallDraftDelta {
                 stream_id,
                 call_id,
                 tool_name,
                 delta,
-            } => {
+            }) => {
                 assistant_output_started = !delta.is_empty();
                 self.handle_tool_draft_delta(stream_id, call_id, tool_name, delta, arrived_at);
                 SessionControl::Continue
             }
-            EngineEvent::ToolCallDraftFinished {
+            EngineEvent::Turn(TurnEvent::ToolCallDraftFinished {
                 stream_id,
                 call_id,
                 tool_name,
                 arguments,
-            } => {
+            }) => {
                 assistant_output_started = true;
                 self.handle_tool_draft_finished(stream_id, call_id, tool_name, arguments);
                 SessionControl::Continue
             }
-            EngineEvent::Text { content } => {
+            EngineEvent::Turn(TurnEvent::Text { content }) => {
                 self.flush_streaming_text();
                 assistant_output_started = self.try_push_block(Block::Text {
                     content: content.into(),
                 });
                 SessionControl::Continue
             }
-            EngineEvent::ToolStarted {
+            EngineEvent::Turn(TurnEvent::ToolStarted {
                 invocation_id,
                 call_id,
                 tool_name,
                 args,
                 called_at_ms,
-            } => {
+            }) => {
                 assistant_output_started = true;
                 let summary = self.resolve_tool_summary_for_engine_event(
                     &tool_name,
@@ -943,12 +947,12 @@ impl TuiApp {
                 );
                 SessionControl::Continue
             }
-            EngineEvent::ToolFinished {
+            EngineEvent::Turn(TurnEvent::ToolFinished {
                 invocation_id,
                 result,
                 elapsed_ms,
                 ..
-            } => {
+            }) => {
                 assistant_output_started = true;
                 let status = if result.is_error {
                     ToolStatus::Err
@@ -964,7 +968,7 @@ impl TuiApp {
                 );
                 SessionControl::Continue
             }
-            EngineEvent::ToolRejected {
+            EngineEvent::Turn(TurnEvent::ToolRejected {
                 invocation_id,
                 call_id,
                 tool_name,
@@ -973,7 +977,7 @@ impl TuiApp {
                 result,
                 elapsed_ms,
                 called_at_ms,
-            } => {
+            }) => {
                 assistant_output_started = true;
                 let summary =
                     self.resolve_tool_summary_for_engine_event(&tool_name, &args, summary);
@@ -1042,7 +1046,7 @@ impl TuiApp {
                     request_id,
                 }))
             }
-            EngineEvent::Retrying { delay_ms, attempt } => {
+            EngineEvent::Turn(TurnEvent::Retrying { delay_ms, attempt }) => {
                 // The retry restarts the turn from the last committed
                 // message - any partial streaming text/thinking captured
                 // before the failure is obsolete and must not bleed into
@@ -1066,7 +1070,7 @@ impl TuiApp {
                 self.dispatch_engine_ask_event(&event, arrived_at);
                 SessionControl::Continue
             }
-            EngineEvent::HistoryAppended { turn_id: id, delta } => {
+            EngineEvent::Turn(TurnEvent::HistoryAppended { turn_id: id, delta }) => {
                 if id == turn_id {
                     assistant_output_started = delta
                         .items
@@ -1077,10 +1081,10 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::HistoryUpdated {
+            EngineEvent::Turn(TurnEvent::HistoryUpdated {
                 turn_id: id,
                 update,
-            } => {
+            }) => {
                 if id == turn_id {
                     assistant_output_started = update
                         .items
@@ -1091,11 +1095,11 @@ impl TuiApp {
                 }
                 SessionControl::Continue
             }
-            EngineEvent::TurnComplete {
+            EngineEvent::Turn(TurnEvent::TurnComplete {
                 turn_id: id,
                 history,
                 meta,
-            } => {
+            }) => {
                 if id != turn_id {
                     SessionControl::Continue
                 } else {
@@ -1125,11 +1129,11 @@ impl TuiApp {
                     SessionControl::Continue
                 } else {
                     return self.handle_engine_event(
-                        EngineEvent::TurnError {
+                        EngineEvent::Turn(TurnEvent::TurnError {
                             message,
                             kind: None,
                             retry_at_ms: None,
-                        },
+                        }),
                         turn_id,
                         submitted_history_idx,
                         pending,
@@ -1137,11 +1141,11 @@ impl TuiApp {
                     );
                 }
             }
-            EngineEvent::TurnError {
+            EngineEvent::Turn(TurnEvent::TurnError {
                 message,
                 kind,
                 retry_at_ms,
-            } => {
+            }) => {
                 {
                     self.working.finish(TurnOutcome::Errored);
                 };
@@ -1183,11 +1187,11 @@ impl TuiApp {
     ) {
         match ev {
             // Stale history snapshots from cancelled/completed turns would overwrite a freshly cleared history.
-            EngineEvent::HistoryUpdated { .. } => {}
-            EngineEvent::TurnComplete {
+            EngineEvent::Turn(TurnEvent::HistoryUpdated { .. }) => {}
+            EngineEvent::Turn(TurnEvent::TurnComplete {
                 history: Some(history),
                 ..
-            } if !history.items.is_empty() => {
+            }) if !history.items.is_empty() => {
                 // Persist final messages from a cancelled turn without rebuilding the screen.
                 self.set_history_from(history.first_index.get(), history.items);
                 self.save_session();
@@ -1197,11 +1201,11 @@ impl TuiApp {
             | EngineEvent::EngineAskResponse { .. }) => {
                 self.dispatch_engine_ask_event(&event, arrived_at);
             }
-            EngineEvent::TurnError {
+            EngineEvent::Turn(TurnEvent::TurnError {
                 message,
                 kind,
                 retry_at_ms,
-            } => self.record_idle_turn_error(message, kind, retry_at_ms),
+            }) => self.record_idle_turn_error(message, kind, retry_at_ms),
             EngineEvent::RequestAuditError { message } => {
                 self.notify_warn(message);
             }
@@ -1214,7 +1218,7 @@ impl TuiApp {
     fn record_idle_turn_error(
         &mut self,
         message: String,
-        kind: Option<protocol::EngineAskErrorKind>,
+        kind: Option<protocol::ModelErrorKind>,
         retry_at_ms: Option<u64>,
     ) {
         self.working.finish(TurnOutcome::Errored);

@@ -258,7 +258,7 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             if pre.agent_running {
                 assert!(
                     !post.streaming.text && !post.streaming.thinking,
-                    "EngineEvent::Text left streaming active: {:?}",
+                    "protocol::EngineEvent::Turn(protocol::TurnEvent::Text) left streaming active: {:?}",
                     post.streaming
                 );
             }
@@ -267,7 +267,7 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             if pre.agent_running {
                 assert!(
                     !post.streaming.thinking,
-                    "EngineEvent::Reasoning left streaming thinking active: {:?}",
+                    "protocol::EngineEvent::Turn(protocol::TurnEvent::Reasoning) left streaming thinking active: {:?}",
                     post.streaming
                 );
             }

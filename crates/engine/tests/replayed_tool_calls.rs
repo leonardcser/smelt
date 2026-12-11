@@ -1,6 +1,7 @@
 //! End-to-end coverage for provider-replayed tool-call IDs.
 
 use engine::EngineConfig;
+use protocol::TurnEvent;
 use protocol::{
     AgentMode, Content, EngineEvent, HistoryItem, ModelConfig, ModelTarget, ReasoningEffort,
     RequestRuntimeConfig, StartTurnPayload, UiCommand,
@@ -263,14 +264,16 @@ async fn replayed_completed_tool_call_is_not_executed_or_committed_again() {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match handle.recv().await {
-                Some(EngineEvent::HistoryAppended { delta, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {
                     committed_invocations +=
                         count_committed_invocations(&delta.items, |invocation| {
                             invocation.call_id == TOOL_CALL_ID
                         });
                 }
-                Some(EngineEvent::TurnError { message, .. }) => turn_error = Some(message),
-                Some(EngineEvent::TurnComplete { .. }) => break,
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    turn_error = Some(message)
+                }
+                Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => break,
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }
@@ -373,11 +376,13 @@ async fn fresh_tool_call_rounds_continue_past_previous_checkpoint() {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match handle.recv().await {
-                Some(EngineEvent::HistoryAppended { delta, .. }) => {
+                Some(EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })) => {
                     committed_invocations += count_committed_invocations(&delta.items, |_| true);
                 }
-                Some(EngineEvent::TurnError { message, .. }) => turn_error = Some(message),
-                Some(EngineEvent::TurnComplete { .. }) => break,
+                Some(EngineEvent::Turn(TurnEvent::TurnError { message, .. })) => {
+                    turn_error = Some(message)
+                }
+                Some(EngineEvent::Turn(TurnEvent::TurnComplete { .. })) => break,
                 Some(EngineEvent::ToolEvaluationRequest { request_id, .. }) => {
                     allow_evaluation(&handle, request_id)
                 }

@@ -70,7 +70,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["task_id", "path"],
             move |_, (task_id, path): (u64, String)| -> LuaResult<()> {
                 s.resume_sink().spawn_blocking_resolve(task_id, move || {
-                    match smelt_llm::image::display_snapshot(&path) {
+                    match smelt_transcript::image::display_snapshot(&path) {
                         Ok(snapshot) => serde_json::json!({
                             "data": snapshot.data,
                             "width": snapshot.width,

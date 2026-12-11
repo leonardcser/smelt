@@ -1618,14 +1618,16 @@ fn custom_command_starts_after_replaced_synthetic_history() {
 
     fn engine_turn_complete(app: &mut TestApp, msg_count: usize) {
         let turn_id = app.current_turn_id().unwrap_or(0);
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id,
-            history: Some(protocol::CanonicalHistoryDelta::new(
-                0,
-                synth_history(msg_count),
-            )),
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            protocol::TurnEvent::TurnComplete {
+                turn_id,
+                history: Some(protocol::CanonicalHistoryDelta::new(
+                    0,
+                    synth_history(msg_count),
+                )),
+                meta: None,
+            },
+        )));
     }
 
     let mut app = TestApp::builder()

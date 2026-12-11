@@ -17,6 +17,7 @@ fn tool_call(name: &str, value: Value) -> ToolCall {
         args: args(value),
         called_at_ms: 0,
         cancel: CancellationToken::new(),
+        output: smelt_kernel::OutputSink::discard(),
     }
 }
 
@@ -207,6 +208,23 @@ async fn bash_runs_in_the_foreground_or_the_background() {
 
     let backgrounded = call(&tools, "bash", json!({ "command": "sleep 5 &" })).await;
     assert!(backgrounded.is_error && backgrounded.content.contains("run_mode"));
+}
+
+#[tokio::test]
+async fn bash_streams_its_output_to_the_call() {
+    let dir = TempDir::new().unwrap();
+    let tools = toolset(&dir);
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&lines);
+    let call = ToolCall {
+        output: smelt_kernel::OutputSink::new(move |line| sink.lock().unwrap().push(line)),
+        ..tool_call("bash", json!({ "command": "echo one; echo two" }))
+    };
+
+    let outcome = tools.call(&call).await;
+
+    assert!(!outcome.is_error, "{outcome:?}");
+    assert_eq!(*lines.lock().unwrap(), ["one", "two"]);
 }
 
 #[tokio::test]

@@ -2460,18 +2460,18 @@ mod tests {
         app.start_submitted_turn("initial request");
         let release = app.pause_persistence();
         app.feed_one(crate::event_source::SourceEvent::engine(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                 delta: "captured streaming text α".into(),
-            },
+            }),
         ));
         app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
         app.render_silent();
         app.save_session();
         assert!(!app.tui.conversation.document().has_uncaptured_work());
         app.feed_one(crate::event_source::SourceEvent::engine(
-            protocol::EngineEvent::TextDelta {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::TextDelta {
                 delta: " newer text 界".into(),
-            },
+            }),
         ));
         app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
         app.render_silent();

@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 fn next_synthetic_invocation_id() -> protocol::InvocationId {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -490,13 +491,13 @@ impl TestApp {
     ) -> protocol::InvocationId {
         let invocation_id = next_synthetic_invocation_id();
         let called_at_ms = self.tool_called_at_ms();
-        self.engine_event(EngineEvent::ToolStarted {
+        self.engine_event(protocol::EngineEvent::Turn(TurnEvent::ToolStarted {
             invocation_id,
             call_id: call_id.into(),
             tool_name: tool_name.into(),
             args,
             called_at_ms,
-        });
+        }));
         invocation_id
     }
 
@@ -507,12 +508,12 @@ impl TestApp {
         result: protocol::ToolOutcome,
         elapsed_ms: Option<u64>,
     ) {
-        self.engine_event(EngineEvent::ToolFinished {
+        self.engine_event(protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
             invocation_id,
             call_id: call_id.into(),
             result,
             elapsed_ms,
-        });
+        }));
     }
 
     pub fn tool_rejected(
@@ -525,7 +526,7 @@ impl TestApp {
         elapsed_ms: Option<u64>,
     ) {
         let called_at_ms = self.tool_called_at_ms();
-        self.engine_event(EngineEvent::ToolRejected {
+        self.engine_event(protocol::EngineEvent::Turn(TurnEvent::ToolRejected {
             invocation_id: next_synthetic_invocation_id(),
             call_id: call_id.into(),
             tool_name: tool_name.into(),
@@ -534,7 +535,7 @@ impl TestApp {
             result,
             elapsed_ms,
             called_at_ms,
-        });
+        }));
     }
 
     pub fn request_permission(
@@ -631,10 +632,9 @@ impl TestApp {
             })
             .expect("the app withdrew steers");
         let turn_id = self.current_turn_id().expect("an active turn");
-        self.feed_one(SourceEvent::engine(protocol::EngineEvent::Withdrawn {
-            turn_id,
-            ids,
-        }));
+        self.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::Withdrawn { turn_id, ids },
+        )));
     }
 
     /// Commit up to `count` of the oldest request-queued steers, as the

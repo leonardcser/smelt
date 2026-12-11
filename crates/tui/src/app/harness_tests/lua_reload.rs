@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 
 fn prompt_has_command_highlight(app: &mut TestApp) -> bool {
     app.render_silent();
@@ -2106,11 +2107,13 @@ async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
     app.drain_idle_work();
     assert!(app.ui_probe().active_modal().is_some());
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: None,
+        },
+    )));
     assert!(
         app.lua_transition_pending(),
         "open modal keeps reload deferred"
@@ -2282,11 +2285,13 @@ fn manual_reload_waits_for_active_turn() {
             }
         }
 
-        app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-            turn_id: 1,
-            history: None,
-            meta: None,
-        }));
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnComplete {
+                turn_id: 1,
+                history: None,
+                meta: None,
+            },
+        )));
         app.wait_for_workspace();
         assert!(!app.lua_transition_pending());
         assert_eq!(app.lua_int_global("reload_version"), Some(2));
@@ -2307,11 +2312,13 @@ fn scheduled_reload_runs_after_turn_is_idle() {
     assert!(app.lua_transition_pending());
     assert_eq!(app.lua_int_global("reload_count"), Some(1));
 
-    app.feed_one(SourceEvent::engine(EngineEvent::TurnComplete {
-        turn_id: 1,
-        history: None,
-        meta: None,
-    }));
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: None,
+            meta: None,
+        },
+    )));
 
     app.wait_for_workspace();
     assert!(!app.lua_transition_pending());

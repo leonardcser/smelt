@@ -304,17 +304,19 @@ fn goal_creation_while_running_waits_until_its_queued_request_is_consumed() {
                             if input.provider_content().text_content() == command
                     )
                 )));
-                app.feed_one(SourceEvent::engine(EngineEvent::Steered {
-                    turn_id,
-                    ids: vec![app.sent_steer_id(&command)],
-                    delta: protocol::CanonicalHistoryDelta::new(
-                        app.session_message_count(),
-                        vec![
-                            protocol::HistoryItem::user(protocol::Content::text(command.clone()))
-                                .with_sent_at_ms(1_742_567_823_000),
-                        ],
-                    ),
-                }));
+                app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                    protocol::TurnEvent::Steered {
+                        turn_id,
+                        ids: vec![app.sent_steer_id(&command)],
+                        delta: protocol::CanonicalHistoryDelta::new(
+                            app.session_message_count(),
+                            vec![protocol::HistoryItem::user(protocol::Content::text(
+                                command.clone(),
+                            ))
+                            .with_sent_at_ms(1_742_567_823_000)],
+                        ),
+                    },
+                )));
                 assert_eq!(app.current_turn_id(), Some(turn_id));
             } else {
                 assert_only_history_updates(&app);

@@ -1,4 +1,5 @@
 use super::*;
+use protocol::TurnEvent;
 use smelt_transcript::transcript_model::ViewState;
 
 fn finish_tool(app: &mut TestApp, call_id: &str, name: &str, content: &str) {
@@ -336,11 +337,13 @@ fn streaming_thinking_honors_peek_and_enter_toggles() {
     let mut app = TestApp::builder().with_vim(true).build();
     app.set_terminal_size(80, 24);
     app.start_turn(1);
-    app.dispatch_engine_event(protocol::EngineEvent::ReasoningPartStarted {
-        id: "reasoning-1".into(),
-        kind: protocol::ReasoningKind::Raw,
-    });
-    app.dispatch_engine_event(protocol::EngineEvent::ReasoningPartDelta {
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(
+        TurnEvent::ReasoningPartStarted {
+            id: "reasoning-1".into(),
+            kind: protocol::ReasoningKind::Raw,
+        },
+    ));
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
         id: "reasoning-1".into(),
         kind: protocol::ReasoningKind::Raw,
         title: None,
@@ -349,7 +352,7 @@ fn streaming_thinking_honors_peek_and_enter_toggles() {
             "sixth line\nseventh line\neighth line"
         )
         .into(),
-    });
+    }));
     app.feed_one(SourceEvent::Tick(
         crate::app::test_harness::STREAM_REVEAL_LIMIT.as_millis() as u64,
     ));
@@ -376,12 +379,12 @@ fn streaming_thinking_honors_peek_and_enter_toggles() {
     assert_eq!(expanded.view_state, ViewState::Expanded);
     assert!(expanded.rows > initial_peek.rows);
 
-    app.dispatch_engine_event(protocol::EngineEvent::ReasoningPartDelta {
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
         id: "reasoning-1".into(),
         kind: protocol::ReasoningKind::Raw,
         title: None,
         delta: "\nninth line".into(),
-    });
+    }));
     app.render_silent();
     let updated_expanded = app
         .tui
@@ -403,12 +406,12 @@ fn streaming_thinking_honors_peek_and_enter_toggles() {
         restored_peek.rows
     );
 
-    app.dispatch_engine_event(protocol::EngineEvent::ReasoningPartDelta {
+    app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
         id: "reasoning-1".into(),
         kind: protocol::ReasoningKind::Raw,
         title: None,
         delta: "\ntenth line".into(),
-    });
+    }));
     app.render_silent();
     let updated_peek = app
         .tui

@@ -2595,11 +2595,11 @@ mod tests {
         app.press(KeyCode::Enter);
         let _ = app.flush_persist();
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
-            protocol::EngineEvent::TurnError {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::TurnError {
                 message: "connection failed".into(),
-                kind: Some(protocol::EngineAskErrorKind::Network),
+                kind: Some(protocol::ModelErrorKind::Network),
                 retry_at_ms: None,
-            },
+            }),
         ));
         app.wait_for_turn_dispatch();
         assert_eq!(
@@ -2882,13 +2882,13 @@ mod tests {
     fn explicit_queue_acceptance_only_clears_cancelled_pauses() {
         use crate::app::agent::TurnPause;
         use crate::app::{QueueStage, QueuedInput};
-        use protocol::EngineAskErrorKind;
+        use protocol::ModelErrorKind;
 
         for kind in [
-            Some(EngineAskErrorKind::Cancelled),
-            Some(EngineAskErrorKind::Quota),
-            Some(EngineAskErrorKind::RateLimited),
-            Some(EngineAskErrorKind::Network),
+            Some(ModelErrorKind::Cancelled),
+            Some(ModelErrorKind::Quota),
+            Some(ModelErrorKind::RateLimited),
+            Some(ModelErrorKind::Network),
             None,
         ] {
             for target in [QueueStage::Turn, QueueStage::Request] {
@@ -2921,14 +2921,14 @@ mod tests {
                     );
                     assert_eq!(
                         app.tui.conversation.turn_pause(),
-                        if !full && kind == Some(EngineAskErrorKind::Cancelled) {
+                        if !full && kind == Some(ModelErrorKind::Cancelled) {
                             None
                         } else {
                             Some(pause)
                         },
                     );
                     if !full {
-                        let expected = if kind == Some(EngineAskErrorKind::Cancelled) {
+                        let expected = if kind == Some(ModelErrorKind::Cancelled) {
                             QueueStage::Turn
                         } else {
                             target
@@ -2978,13 +2978,13 @@ mod tests {
         assert!(app.agent_running());
         let _ = app.flush_persist();
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
-            protocol::EngineEvent::ToolStarted {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::ToolStarted {
                 invocation_id: protocol::InvocationId::new(1),
                 call_id: "call-1".into(),
                 tool_name: "read_file".into(),
                 args: std::collections::HashMap::new(),
                 called_at_ms: 1,
-            },
+            }),
         ));
 
         app.type_text("run now");
@@ -3237,7 +3237,7 @@ mod tests {
         );
 
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
-            protocol::EngineEvent::Steered {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::Steered {
                 turn_id: 1,
                 ids: vec![app.sent_steer_id("request now")],
                 delta: protocol::CanonicalHistoryDelta::new(
@@ -3247,7 +3247,7 @@ mod tests {
                             .with_sent_at_ms(1_742_567_823_000),
                     ],
                 ),
-            },
+            }),
         ));
 
         assert_eq!(app.state().queued_inputs, vec!["next turn".to_string()]);
@@ -3300,11 +3300,11 @@ mod tests {
         let first_turn_id = app.current_turn_id().expect("first turn starts");
         app.push_assistant_text("done");
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
-            protocol::EngineEvent::TurnComplete {
+            protocol::EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
                 turn_id: first_turn_id,
                 history: None,
                 meta: None,
-            },
+            }),
         ));
         let user_blocks_before = app
             .tui

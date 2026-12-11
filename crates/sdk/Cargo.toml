@@ -1,0 +1,31 @@
+[package]
+name = "smelt-sdk"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "Build coding agents and agent harnesses on smelt's foundations"
+
+[lib]
+name = "smelt_sdk"
+
+[dependencies]
+smelt-kernel.workspace = true
+smelt-llm.workspace = true
+smelt-mcp = { workspace = true, optional = true }
+smelt-protocol.workspace = true
+smelt-tools = { workspace = true, optional = true }
+
+[features]
+default = ["tools"]
+# The built-in file, search and shell tools.
+tools = ["dep:smelt-tools"]
+# Tools from Model Context Protocol servers.
+mcp = ["dep:smelt-mcp"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "signal", "io-std"] }
+
+[[example]]
+name = "mini_agent"
+required-features = ["tools"]

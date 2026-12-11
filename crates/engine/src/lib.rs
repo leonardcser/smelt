@@ -25,6 +25,7 @@ mod turn;
 pub mod usage;
 
 pub use host::HostCall;
+use protocol::TurnEvent;
 use protocol::{EngineEvent, UiCommand};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -357,11 +358,11 @@ impl EventInjector {
         call_id: String,
         line: String,
     ) {
-        let _ = self.event_tx.send(EngineEvent::ToolOutput {
+        let _ = self.event_tx.send(EngineEvent::Turn(TurnEvent::ToolOutput {
             invocation_id,
             call_id,
             line,
-        });
+        }));
     }
 }
 
@@ -391,6 +392,7 @@ pub(crate) fn nested_call(
         args,
         called_at_ms: 0,
         cancel,
+        output: smelt_kernel::OutputSink::discard(),
     }
 }
 
@@ -428,13 +430,13 @@ mod tests {
         let cmd = cmd_rx.recv().await.unwrap();
         assert!(matches!(cmd, UiCommand::Cancel));
 
-        let _ = event_tx.send(EngineEvent::ToolOutput {
+        let _ = event_tx.send(EngineEvent::Turn(TurnEvent::ToolOutput {
             invocation_id: protocol::InvocationId::new(1),
             call_id: "id".into(),
             line: "x".into(),
-        });
+        }));
         match handle.recv().await.unwrap() {
-            EngineEvent::ToolOutput { call_id, line, .. } => {
+            EngineEvent::Turn(TurnEvent::ToolOutput { call_id, line, .. }) => {
                 assert_eq!(call_id, "id");
                 assert_eq!(line, "x");
             }
@@ -508,7 +510,7 @@ mod tests {
         let injector = handle.injector();
         injector.inject_tool_output(protocol::InvocationId::new(1), "c".into(), "out".into());
         match handle.recv().await.unwrap() {
-            EngineEvent::ToolOutput { call_id, line, .. } => {
+            EngineEvent::Turn(TurnEvent::ToolOutput { call_id, line, .. }) => {
                 assert_eq!(call_id, "c");
                 assert_eq!(line, "out");
             }
