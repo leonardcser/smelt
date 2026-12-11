@@ -57,7 +57,7 @@ impl TuiApp {
         if let Some(input) = self.preparing_input_for_rewind() {
             self.cancel_turn_work();
             self.working
-                .finish(smelt_core::working::TurnOutcome::Cancelled);
+                .finish(crate::app::working::TurnOutcome::Cancelled);
             self.cancel_pending_turn_submission();
             self.restore_rewind_input(input, restore_vim_insert);
             return true;
@@ -101,7 +101,7 @@ impl TuiApp {
         } else if self.turn_submission_is_pending() {
             self.cancel_turn_work();
             self.working
-                .finish(smelt_core::working::TurnOutcome::Cancelled);
+                .finish(crate::app::working::TurnOutcome::Cancelled);
             self.cancel_pending_turn_submission();
         }
         // A rewind restarts the native agent, which stops its background work.

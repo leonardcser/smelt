@@ -249,7 +249,7 @@ fn vim_insert_double_esc_rewinds_active_command_by_history_index() {
     assert!(app.start_command_request_turn(
         "/review".into(),
         "expanded review prompt".into(),
-        smelt_core::custom_commands::CommandOverrides::default(),
+        crate::app::custom_commands::CommandOverrides::default(),
         crate::app::CommandTurnStart::Fresh,
     ));
 

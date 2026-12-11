@@ -86,11 +86,11 @@ impl TestApp {
         );
         let _ = self.run_lua(&snippet);
 
-        let cmd = smelt_core::custom_commands::CustomCommand {
+        let cmd = crate::app::custom_commands::CustomCommand {
             name: "fuzz-custom".to_string(),
             display: "fuzz-custom".to_string(),
             body: "fuzz custom body".to_string(),
-            overrides: smelt_core::custom_commands::CommandOverrides::default(),
+            overrides: crate::app::custom_commands::CommandOverrides::default(),
         };
         self.ensure_writer_ready();
         let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());

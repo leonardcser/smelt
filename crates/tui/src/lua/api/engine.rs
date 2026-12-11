@@ -30,7 +30,7 @@ pub struct LuaCommandOverrides {
     pub reasoning_effort: Option<String>,
 }
 
-impl From<LuaCommandOverrides> for smelt_core::custom_commands::CommandOverrides {
+impl From<LuaCommandOverrides> for crate::app::custom_commands::CommandOverrides {
     fn from(o: LuaCommandOverrides) -> Self {
         Self {
             provider: o.provider,
@@ -63,8 +63,8 @@ pub struct LuaCommandSpec {
     pub continuation_token: Option<u64>,
 }
 
-fn custom_command(spec: LuaCommandSpec) -> smelt_core::custom_commands::CustomCommand {
-    smelt_core::custom_commands::CustomCommand {
+fn custom_command(spec: LuaCommandSpec) -> crate::app::custom_commands::CustomCommand {
+    crate::app::custom_commands::CustomCommand {
         display: spec.display.unwrap_or_else(|| spec.name.clone()),
         name: spec.name,
         body: spec.body,

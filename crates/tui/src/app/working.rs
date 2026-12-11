@@ -320,6 +320,7 @@ impl WorkingState {
         }
     }
 
+    #[cfg(test)]
     pub fn turn_meta(&self) -> Option<TurnMeta> {
         if let Some(live) = self.live.as_ref() {
             let avg_tps = avg(&live.tps_samples);

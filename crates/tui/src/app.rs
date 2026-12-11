@@ -7,6 +7,7 @@ pub(crate) mod cmdline_edit;
 pub(crate) mod cmdline_history;
 pub(crate) mod content_keys;
 pub(crate) mod conversation;
+pub(crate) mod custom_commands;
 pub(crate) mod cwd;
 pub(crate) mod dialog;
 pub(crate) mod document;
@@ -52,12 +53,13 @@ pub(crate) mod transcript_search;
 pub(crate) mod transcript_work;
 pub(crate) mod ui_host;
 pub(crate) mod well_known;
+pub(crate) mod working;
 
+use crate::input::History;
 use crate::input::{PromptCut, PromptState};
 use crate::smelt_edit::Owner;
 use engine::EngineHandle;
 use protocol::Content;
-use smelt_core::history::History;
 use smelt_core::ConfirmRequest;
 use smelt_core::FrontendKind;
 use smelt_transcript::transcript_model::Block;
@@ -300,7 +302,7 @@ pub struct TuiApp {
     pub(crate) paint_timeline: crate::lua::paint::PaintTimeline,
     /// Leaf under the pointer while hover events are subscribed.
     pub(crate) hovered_leaf: Option<crate::smelt_edit::WinId>,
-    pub(crate) working: smelt_core::working::WorkingState,
+    pub(crate) working: crate::app::working::WorkingState,
     host_work: host_dispatch::HostWorkState,
     native_ui: engine_events::NativeSessionUi,
     /// Resolved viewport rectangles read by mouse hit-testing and scroll estimation.
@@ -1861,10 +1863,10 @@ impl TuiApp {
         };
         let was_animating = self.working.is_animating();
         if !was_animating
-            && self.working.last_outcome() == Some(smelt_core::working::TurnOutcome::Done)
+            && self.working.last_outcome() == Some(crate::app::working::TurnOutcome::Done)
         {
             self.working
-                .continue_from_last(smelt_core::working::TurnPhase::Working);
+                .continue_from_last(crate::app::working::TurnPhase::Working);
         }
         if let Err(queued) = self.start_queued_input(queued) {
             self.prompt.queue_front(stage, queued);
@@ -1873,7 +1875,7 @@ impl TuiApp {
             && !self.conversation.is_active()
             && !self.turn_submission_is_pending()
         {
-            self.working.finish(smelt_core::working::TurnOutcome::Done);
+            self.working.finish(crate::app::working::TurnOutcome::Done);
         }
         true
     }
@@ -2199,7 +2201,7 @@ impl TuiApp {
             paint_registry: crate::lua::paint::PaintRegistry::default(),
             paint_timeline: crate::lua::paint::PaintTimeline::default(),
             hovered_leaf: None,
-            working: smelt_core::working::WorkingState::new(working_clock),
+            working: crate::app::working::WorkingState::new(working_clock),
             host_work: host_dispatch::HostWorkState::default(),
             native_ui: engine_events::NativeSessionUi::default(),
             layout: crate::content::layout::LayoutState::default(),
@@ -2505,8 +2507,8 @@ impl TuiApp {
     /// Logical activity for the UI, plugins, and public status. Scheduled
     /// continuations keep working between engine turns without owning a busy
     /// token, which would prevent the scheduler from dispatching them.
-    pub(crate) fn resolve_work_state(&self) -> (smelt_core::working::WorkState, String) {
-        use smelt_core::working::{TurnOutcome, WorkState};
+    pub(crate) fn resolve_work_state(&self) -> (crate::app::working::WorkState, String) {
+        use crate::app::working::{TurnOutcome, WorkState};
         let engine = self.working.engine_state();
         let busy_label = self.busy_stack.top_label();
         let outcome = self.working.last_outcome();
@@ -2541,7 +2543,7 @@ impl TuiApp {
     /// Derive and publish the `work_*` signals from `WorkingState` and the
     /// per-app busy stack.
     fn publish_work_signals(&mut self) {
-        use smelt_core::working::{TurnOutcome, WorkState};
+        use crate::app::working::{TurnOutcome, WorkState};
 
         let (state, label) = self.resolve_work_state();
         let outcome_str = match (state, self.working.last_outcome()) {
@@ -2652,8 +2654,8 @@ impl TuiApp {
         smelt_core::public_status::PublicState,
         Option<smelt_core::public_status::PublicReason>,
     ) {
+        use crate::app::working::WorkState;
         use smelt_core::public_status::{PublicReason, PublicState};
-        use smelt_core::working::WorkState;
 
         if let Some(reason) = self.public_attention_reason() {
             return (PublicState::NeedsAttention, Some(reason));
@@ -2686,7 +2688,7 @@ impl TuiApp {
             ),
             WorkState::Done => (PublicState::Idle, Some(PublicReason::TurnComplete)),
             WorkState::Interrupted => match self.working.last_outcome() {
-                Some(smelt_core::working::TurnOutcome::Errored) => {
+                Some(crate::app::working::TurnOutcome::Errored) => {
                     (PublicState::NeedsAttention, Some(PublicReason::Error))
                 }
                 _ => (PublicState::Idle, Some(PublicReason::Interrupted)),

@@ -1,6 +1,6 @@
+use crate::app::working::{TurnOutcome, TurnPhase};
 use crate::app::{PendingTool, SessionControl, TuiApp};
 use protocol::EngineEvent;
-use smelt_core::working::{TurnOutcome, TurnPhase};
 use smelt_core::ConfirmRequest;
 use smelt_transcript::content::stream_parser::ToolStart;
 use smelt_transcript::transcript_model::{Block, ToolOutput, ToolStatus};

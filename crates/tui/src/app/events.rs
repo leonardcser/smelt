@@ -2130,9 +2130,9 @@ impl smelt_core::keymap::ChordOracle for LuaChordOracle<'_> {
 #[cfg(test)]
 mod tests {
     use crate::app::test_harness::{Action, TestApp};
+    use crate::app::working::TurnPhase;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use protocol::AgentMode;
-    use smelt_core::working::TurnPhase;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     #[test]

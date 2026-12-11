@@ -1,5 +1,5 @@
+use crate::input::History;
 use crossterm::event::Event;
-use smelt_core::history::History;
 
 use super::queue::{InputQueues, InterruptedQueue, QueueStage, QueuedInput, QueuedRow};
 use super::{PlaceholderOpts, PlaceholderState, PromptHeightState, PromptResizeDrag};

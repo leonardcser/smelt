@@ -14,14 +14,12 @@ pub mod commands;
 pub mod config;
 pub mod confirms;
 pub mod credentials;
-pub mod custom_commands;
 pub mod engine_client;
 pub mod file_ref;
 pub mod frontmatter;
 pub mod fs_watch;
 pub mod fuzzy;
 pub mod git;
-pub mod history;
 pub mod host;
 pub mod instructions;
 pub mod keymap;
@@ -44,7 +42,6 @@ pub mod state;
 pub mod timers;
 pub mod trust;
 pub mod utils;
-pub mod working;
 pub mod workspace_files;
 
 #[cfg(test)]

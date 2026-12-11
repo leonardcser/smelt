@@ -37,7 +37,7 @@ fn turn_error_ends_the_turn_and_preserves_both_queue_stages() {
     assert!(!has_started_turn(&app.drain_engine_sends()));
     assert_eq!(
         app.working_probe().last_outcome(),
-        Some(smelt_core::working::TurnOutcome::Errored)
+        Some(crate::app::working::TurnOutcome::Errored)
     );
     assert_eq!(
         app.public_status_state_reason(),
@@ -922,7 +922,7 @@ fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
     ));
     assert_eq!(
         app.working_probe().last_outcome(),
-        Some(smelt_core::working::TurnOutcome::Errored)
+        Some(crate::app::working::TurnOutcome::Errored)
     );
     assert!(!has_started_turn(&run_due_timers(&mut app, 300_000)));
     assert_eq!(app.state().queued_inputs, vec!["keep queued"]);

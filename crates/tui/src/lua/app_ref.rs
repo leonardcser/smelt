@@ -493,7 +493,7 @@ impl AgentLuaHost<'_> {
 
     pub(crate) fn submit_custom_command(
         &mut self,
-        command: smelt_core::custom_commands::CustomCommand,
+        command: crate::app::custom_commands::CustomCommand,
     ) {
         let sent_at_ms = smelt_core::lua::current_command_sent_at_ms()
             .unwrap_or_else(|| protocol::clock::unix_time_ms(self.app.core.clock.as_ref()));
@@ -525,7 +525,7 @@ impl AgentLuaHost<'_> {
 
     pub(crate) fn submit_custom_command_continuation(
         &mut self,
-        command: smelt_core::custom_commands::CustomCommand,
+        command: crate::app::custom_commands::CustomCommand,
         continuation_token: u64,
     ) -> bool {
         if self.app.prompt_input_is_busy()

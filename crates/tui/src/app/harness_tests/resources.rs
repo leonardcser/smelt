@@ -1478,7 +1478,7 @@ fn custom_command_override_dispatches_its_complete_target_and_request_config() {
         app.start_command_request_turn(
             "custom".into(),
             "body".into(),
-            smelt_core::custom_commands::CommandOverrides {
+            crate::app::custom_commands::CommandOverrides {
                 model: Some("other/target-model".into()),
                 temperature: Some(0.8),
                 ..Default::default()
@@ -1523,7 +1523,7 @@ fn custom_command_rejects_unsupported_reasoning_before_staging_turn() {
     assert!(!app.start_command_request_turn(
         "custom".into(),
         "body".into(),
-        smelt_core::custom_commands::CommandOverrides {
+        crate::app::custom_commands::CommandOverrides {
             model: Some("codex/restricted-model".into()),
             reasoning_effort: Some("ultra".into()),
             ..Default::default()

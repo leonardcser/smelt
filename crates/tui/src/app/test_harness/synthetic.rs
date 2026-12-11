@@ -72,7 +72,7 @@ impl TestApp {
 
     pub(crate) fn start_custom_command_turn(
         &mut self,
-        command: smelt_core::custom_commands::CustomCommand,
+        command: crate::app::custom_commands::CustomCommand,
     ) -> bool {
         self.ensure_writer_ready();
         let sent_at_ms = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
@@ -86,7 +86,7 @@ impl TestApp {
         &mut self,
         display: String,
         evaluated: String,
-        overrides: smelt_core::custom_commands::CommandOverrides,
+        overrides: crate::app::custom_commands::CommandOverrides,
         start: crate::app::CommandTurnStart,
     ) -> bool {
         self.ensure_writer_ready();

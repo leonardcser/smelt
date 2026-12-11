@@ -2,8 +2,9 @@ mod buffer;
 pub(crate) mod editor;
 mod file_drop;
 
-pub(crate) use smelt_core::history::History;
-use smelt_core::history::Recall;
+mod history;
+pub(crate) use history::History;
+use history::Recall;
 
 use crate::app::QueueStage;
 use crate::keymap::TextAction;

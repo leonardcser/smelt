@@ -5,9 +5,9 @@
 
 use crate::app::cwd::PreparedProjectContext;
 use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
+use crate::app::working::TurnPhase;
 use crate::app::TuiApp;
 use engine::HostCall;
-use smelt_core::working::TurnPhase;
 use smelt_harness::session_host::requests::{self, PendingRequest, RequestDecision};
 
 #[derive(Default)]

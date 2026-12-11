@@ -39,7 +39,7 @@ impl TestApp {
         // side effects so plugins and invariants see the same lifecycle.
         self.tui
             .working
-            .begin(smelt_core::working::TurnPhase::Working);
+            .begin(crate::app::working::TurnPhase::Working);
         self.tui.core.signals.emit_dyn(
             "turn_start",
             std::rc::Rc::new(smelt_core::signals::EventStub),
@@ -1383,7 +1383,7 @@ impl TestApp {
         &self.tui.prompt
     }
 
-    pub(crate) fn working_probe(&self) -> &smelt_core::working::WorkingState {
+    pub(crate) fn working_probe(&self) -> &crate::app::working::WorkingState {
         &self.tui.working
     }
 

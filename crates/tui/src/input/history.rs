@@ -1,5 +1,5 @@
-use crate::fuzzy::history::HistoryIndex;
 use smelt_buffer::attached::AttachedText;
+use smelt_core::fuzzy::history::HistoryIndex;
 
 /// What a history step brings back into the prompt.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,14 +89,6 @@ impl History {
         self.search_index
             .get_or_insert_with(|| HistoryIndex::build(entries.iter().map(String::as_str)))
             .search(query, limit)
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 }
 

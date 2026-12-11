@@ -1666,11 +1666,11 @@ fn stale_prompt_prediction_response_after_custom_command_is_ignored() {
     );
     let prediction_id = ask_ids[0];
 
-    let cmd = smelt_core::custom_commands::CustomCommand {
+    let cmd = crate::app::custom_commands::CustomCommand {
         name: "fuzz-custom".to_string(),
         display: "fuzz-custom".to_string(),
         body: "Run the focused test first".to_string(),
-        overrides: smelt_core::custom_commands::CommandOverrides::default(),
+        overrides: crate::app::custom_commands::CommandOverrides::default(),
     };
     assert!(
         app.start_custom_command_turn(cmd),

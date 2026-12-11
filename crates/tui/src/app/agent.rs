@@ -1,10 +1,10 @@
+use crate::app::working::{TurnOutcome, TurnPhase};
 use crate::app::{
     history::HistoryDeltaKind, CommandTurnStart, NotificationOperation, PendingHistoryAppend,
     PendingHistoryDelivery, PendingHistoryLifecycle, PendingTool, SessionControl, TuiApp,
     TurnState,
 };
 use protocol::{Content, ContentPart, Decision, HistoryItem, UiCommand};
-use smelt_core::working::{TurnOutcome, TurnPhase};
 use smelt_core::*;
 
 /// Owns the state machine data that exists only for an agent turn lifecycle.
@@ -38,7 +38,7 @@ pub(crate) struct TurnLifecycle {
 pub(crate) struct CommandScope {
     /// The custom command's name, or `None` for a plain request.
     pub(crate) name: Option<String>,
-    pub(crate) overrides: smelt_core::custom_commands::CommandOverrides,
+    pub(crate) overrides: crate::app::custom_commands::CommandOverrides,
 }
 
 /// Stops automatic dispatch without treating an interrupted turn as idle work.
@@ -1190,7 +1190,7 @@ impl TuiApp {
 
     fn custom_command_parts(
         &self,
-        cmd: smelt_core::custom_commands::CustomCommand,
+        cmd: crate::app::custom_commands::CustomCommand,
     ) -> (String, String, CommandScope) {
         let scope = CommandScope {
             name: Some(cmd.name),
@@ -1201,7 +1201,7 @@ impl TuiApp {
 
     pub(crate) fn begin_custom_command_turn(
         &mut self,
-        cmd: smelt_core::custom_commands::CustomCommand,
+        cmd: crate::app::custom_commands::CustomCommand,
         sent_at_ms: u64,
     ) -> Option<TurnState> {
         let (display, evaluated, scope) = self.custom_command_parts(cmd);
@@ -1216,7 +1216,7 @@ impl TuiApp {
 
     pub(crate) fn begin_custom_command_continuation(
         &mut self,
-        cmd: smelt_core::custom_commands::CustomCommand,
+        cmd: crate::app::custom_commands::CustomCommand,
         sent_at_ms: u64,
     ) -> Option<TurnState> {
         let (display, evaluated, scope) = self.custom_command_parts(cmd);
@@ -1231,7 +1231,7 @@ impl TuiApp {
 
     fn resolve_command_model_target(
         &mut self,
-        overrides: &smelt_core::custom_commands::CommandOverrides,
+        overrides: &crate::app::custom_commands::CommandOverrides,
     ) -> Option<(protocol::ModelTarget, protocol::ModelCatalogMetadata)> {
         let target_model = overrides.model.as_deref();
         let target_provider = overrides.provider.as_deref();

@@ -677,7 +677,7 @@ fn completion_dispatches_queued_work_while_the_writer_is_busy() {
         if !queued {
             assert_eq!(
                 app.working_probe().last_outcome(),
-                Some(smelt_core::working::TurnOutcome::Done)
+                Some(crate::app::working::TurnOutcome::Done)
             );
         }
         assert_eq!(
