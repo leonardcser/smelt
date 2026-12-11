@@ -690,6 +690,27 @@ impl McpManager {
         unavailable
     }
 
+    /// What to tell the user about enabled servers still without tools
+    /// after `readiness`, or `None` when every one has them.
+    pub fn unavailable_warning(&self, readiness: McpReadiness) -> Option<String> {
+        let unavailable = self
+            .unavailable_servers()
+            .into_iter()
+            .map(|(name, status)| format!("{name} ({})", status.as_str()))
+            .collect::<Vec<_>>();
+        if unavailable.is_empty() {
+            return None;
+        }
+        let reason = match readiness {
+            McpReadiness::TimedOut { .. } => "discovery is still in progress",
+            McpReadiness::Ready { .. } => "discovery failed",
+        };
+        Some(format!(
+            "MCP tool {reason} for {}; continuing without those tools",
+            unavailable.join(", ")
+        ))
+    }
+
     /// Look up one server by registered name. Returns `None` when no
     /// server is registered under that name.
     pub fn server(&self, name: &str) -> Option<Arc<McpServer>> {

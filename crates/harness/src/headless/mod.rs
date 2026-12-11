@@ -227,6 +227,20 @@ impl Client for HeadlessClient {
 }
 
 impl Runner<HeadlessClient> {
+    /// Gives MCP servers the startup limit to list their tools, and warns
+    /// about those that did not.
+    async fn wait_for_mcp_tools(&mut self) {
+        let Some(manager) = self.core.mcp.clone() else {
+            return;
+        };
+        let readiness = manager
+            .wait_until_ready(smelt_core::mcp::STARTUP_DISCOVERY_WAIT)
+            .await;
+        if let Some(warning) = manager.unavailable_warning(readiness) {
+            self.client.warn(&warning);
+        }
+    }
+
     /// Runs `message` - a prompt, or a `!` shell command - then closes the
     /// session and prints the answer.
     pub async fn run_oneshot(&mut self, message: String) -> HeadlessExit {
@@ -266,6 +280,7 @@ impl Runner<HeadlessClient> {
             return HeadlessExit::Error;
         }
 
+        self.wait_for_mcp_tools().await;
         if !self.is_ephemeral() {
             let id = self.session_id().to_owned();
             self.client.sink.report_session(&id);

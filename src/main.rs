@@ -1208,28 +1208,6 @@ async fn async_main(
             }
             None => {}
         }
-        let mcp_readiness = mcp_manager
-            .wait_until_ready(smelt_core::mcp::STARTUP_DISCOVERY_WAIT)
-            .await;
-        let unavailable_mcp = mcp_manager
-            .unavailable_servers()
-            .into_iter()
-            .map(|(name, status)| format!("{name} ({})", status.as_str()))
-            .collect::<Vec<_>>();
-        if !unavailable_mcp.is_empty() {
-            let reason = if matches!(
-                mcp_readiness,
-                smelt_core::mcp::McpReadiness::TimedOut { .. }
-            ) {
-                "discovery is still in progress"
-            } else {
-                "discovery failed"
-            };
-            eprintln!(
-                "warning: MCP tool {reason} for {}; continuing without those tools",
-                unavailable_mcp.join(", ")
-            );
-        }
         let exit = headless.run_oneshot(initial_message.unwrap()).await;
         headless.core.engine.shutdown().await;
         if exit != smelt_harness::headless::HeadlessExit::Success {

@@ -3020,31 +3020,15 @@ impl TuiApp {
                 busy_token,
                 readiness,
             } => {
-                let unavailable = self
+                let warning = self
                     .core
                     .mcp
                     .as_ref()
-                    .map(|manager| {
-                        manager
-                            .unavailable_servers()
-                            .into_iter()
-                            .map(|(name, status)| format!("{name} ({})", status.as_str()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                    .and_then(|manager| manager.unavailable_warning(readiness));
                 self.busy_stack.release(busy_token);
                 self.start_next_queued_input_if_idle();
-                if !unavailable.is_empty() {
-                    let reason =
-                        if matches!(readiness, smelt_core::mcp::McpReadiness::TimedOut { .. }) {
-                            "discovery is still in progress"
-                        } else {
-                            "discovery failed"
-                        };
-                    self.notify_warn(format!(
-                        "MCP tool {reason} for {}; continuing without those tools",
-                        unavailable.join(", ")
-                    ));
+                if let Some(warning) = warning {
+                    self.notify_warn(warning);
                 }
             }
             AppEvent::TranscriptSearchCompleted(result) => {
