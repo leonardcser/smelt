@@ -220,10 +220,10 @@ impl TuiApp {
         };
         let tx = self.platform.app_event_sender();
         runtime.spawn(async move {
-            if !engine::claude_code_models_stale() {
+            if !engine::claude_code::models_stale() {
                 return;
             }
-            let models = engine::claude_code_refresh_models().await;
+            let models = engine::claude_code::refresh_models().await;
             let _ = tx.send(AppEvent::ClaudeCodeModelsListed(models));
         });
     }

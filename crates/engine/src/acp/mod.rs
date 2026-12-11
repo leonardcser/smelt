@@ -21,6 +21,7 @@ mod tests;
 mod tools;
 mod transcript;
 
+pub use agent_client_protocol_schema::v1 as schema;
 pub(crate) use ask::ask;
 pub use models::cached as cached_models;
 

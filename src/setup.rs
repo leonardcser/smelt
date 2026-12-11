@@ -427,7 +427,7 @@ fn run_logout(kind: AuthProvider, label: &str) {
 
 /// Whether a provider is usable without configuration.
 pub fn has_authed_provider() -> bool {
-    engine::claude_code_installed()
+    engine::claude_code::installed()
         || PROVIDERS
             .iter()
             .filter_map(|provider| provider.oauth)

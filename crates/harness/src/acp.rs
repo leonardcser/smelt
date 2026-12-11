@@ -7,7 +7,7 @@
 use protocol::TurnEvent;
 use std::collections::{HashMap, VecDeque};
 
-use engine::acp_schema as acp;
+use engine::acp::schema as acp;
 use engine::jsonrpc::{self, Incoming, RpcError};
 use engine::ndjson::{Frame, FrameReader, FrameWriter};
 use protocol::{Content, EngineEvent};

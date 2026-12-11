@@ -13,13 +13,13 @@ mod interaction;
 mod limit;
 mod models;
 mod plans;
-pub use account::usage_scope;
+pub(crate) use account::usage_scope;
 pub use catalog::{checked_as, knows};
-pub use context::context_window;
+pub(crate) use context::context_window;
 pub use models::{cached as cached_models, refresh as refresh_models, stale as models_stale};
-pub use plans::directory as plan_directory;
+pub(crate) use plans::directory as plan_directory;
 pub use transport::installed;
-pub use usage::{redeem_reset, usage};
+pub(crate) use usage::{redeem_reset, usage};
 
 /// The ID smelt gives the agent or shell Claude Code runs as task `task`,
 /// under provider `provider`.

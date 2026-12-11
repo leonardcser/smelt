@@ -51,7 +51,7 @@ mod tests {
         evaluate(
             lua,
             mode,
-            &engine::claude_code_tool_call("claude-code", tool, args),
+            &engine::claude_code::tool_call("claude-code", tool, args),
         )
     }
     use protocol::Decision::{Allow, Ask};
@@ -125,7 +125,7 @@ mod tests {
         assert!(!names.is_empty());
         let unknown: Vec<_> = names
             .iter()
-            .filter(|name| !engine::claude_code_knows(name))
+            .filter(|name| !engine::claude_code::knows(name))
             .collect();
         assert!(
             unknown.is_empty(),

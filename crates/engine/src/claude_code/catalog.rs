@@ -303,7 +303,7 @@ pub(super) fn edit_matcher() -> String {
         .join("|")
 }
 
-/// Whether smelt knows the native tool `name`; see [`NATIVE`].
+/// Whether smelt knows the native Claude Code tool `name`.
 pub fn knows(name: &str) -> bool {
     native(name).is_some()
 }

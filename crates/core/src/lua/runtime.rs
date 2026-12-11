@@ -934,7 +934,7 @@ impl LuaRuntime {
     }
 
     /// Load only bundled Host modules for a headless process: the tools and
-    /// [`HOST_PLUGINS`]. UI commands, completers, other plugins, dialogs, and
+    /// `HOST_PLUGINS`. UI commands, completers, other plugins, dialogs, and
     /// filesystem-backed slash commands stay unloaded because they need a
     /// terminal UI.
     pub fn load_host_autoload(&mut self) {
@@ -2063,7 +2063,7 @@ impl LuaRuntime {
     /// The styled one-line description of a call to `tool_name`, shown in its
     /// transcript header and permission dialog. In order, it is:
     ///   * for a provider's native tool shown as `provider/Name` that a smelt
-    ///     tool checks ([`engine::claude_code_checked_as`]), that tool's summary;
+    ///     tool checks ([`engine::claude_code::checked_as`]), that tool's summary;
     ///   * the tool's own `summary(args, ctx)` hook;
     ///   * the `summary` of its transcript presentation;
     ///   * for a tool smelt does not register, its arguments as `key value` pairs.
@@ -2089,7 +2089,7 @@ impl LuaRuntime {
             .filter(|(provider, _)| {
                 self.shared.agent_of_provider(provider) == Some(smelt_llm::AgentKind::ClaudeCode)
             })
-            .and_then(|(_, native)| engine::claude_code_checked_as(native, args));
+            .and_then(|(_, native)| engine::claude_code::checked_as(native, args));
         if let Some((tool, args)) = checked {
             let summary = self.summary_hook(tool, &args, final_args);
             if !summary.is_empty() {

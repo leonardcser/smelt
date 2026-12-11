@@ -156,12 +156,12 @@ impl ManagedModels {
                 )
             })
             .collect();
-        let claude_code_installed = engine::claude_code_installed();
+        let claude_code_installed = engine::claude_code::installed();
         Self {
             providers,
             claude_code_installed,
             claude_code_models: if claude_code_installed {
-                engine::claude_code_cached_models()
+                engine::claude_code::cached_models()
             } else {
                 Vec::new()
             },
@@ -502,7 +502,7 @@ impl ManagedModels {
 
     pub fn inject(&self, config: &Config, models: &mut Vec<ResolvedModel>) {
         config.inject_claude_code_models(models, &self.claude_code_models);
-        config.inject_acp_models(models, engine::acp_cached_models);
+        config.inject_acp_models(models, engine::acp::cached_models);
         for provider in Self::provider_kinds() {
             let state = self.provider(provider);
             if !state.desired || !state.authenticated {
