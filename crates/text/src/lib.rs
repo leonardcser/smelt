@@ -91,7 +91,7 @@ pub fn cell_to_byte(line: &str, cell: usize) -> usize {
 /// Slice a string by terminal display columns.
 ///
 /// Endpoints are converted through [`cell_to_byte`] and then passed through
-/// [`slice`], so ranges clamp to the string and always land on UTF-8 boundaries.
+/// [`slice()`], so ranges clamp to the string and always land on UTF-8 boundaries.
 pub fn slice_cells(s: &str, start: usize, end: usize) -> &str {
     let start = cell_to_byte(s, start);
     let end = cell_to_byte(s, end);

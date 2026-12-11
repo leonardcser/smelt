@@ -1869,7 +1869,7 @@ pub struct TranscriptGroupChildMetadata {
     pub called_at_ms: Option<u64>,
     pub args: Option<HashMap<String, serde_json::Value>>,
     pub output: TranscriptGroupChildOutputMetadata,
-    /// What a delivery child delivers, as the flat [`protocol::DeliveryFields`].
+    /// What a delivery child delivers, as the flat [`protocol::history::DeliveryFields`].
     #[serde(
         flatten,
         skip_serializing_if = "Option::is_none",

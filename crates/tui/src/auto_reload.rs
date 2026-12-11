@@ -1,7 +1,7 @@
 //! Filesystem-driven `/reload` trigger. Watches the `.lua` files under
 //! the config folders (user config, project `.smelt/`, runtime
 //! overrides) and pushes a debounced wake-up signal into the TUI run loop,
-//! which then re-enters [`crate::app::TuiApp::reload_lua_config`].
+//! which then schedules a config reload (`TuiApp::schedule_lua_config_reload`).
 //!
 //! Owned by `TuiApp` so the watcher stays alive for the session and the
 //! drop guard tears down the `notify::RecommendedWatcher` on shutdown.

@@ -1500,7 +1500,7 @@ impl Buffer {
 
     /// Map an editable-space byte offset to a display `(row, byte_col)` where
     /// `byte_col` is the byte offset inside `lines[row]`. Companion to
-    /// [`display_cursor_pos`], which converts that byte offset to a cell column.
+    /// [`Self::display_cursor_pos`], which converts that byte offset to a cell column.
     /// Used by callers that then project through `WrappedLayout` (which works in
     /// byte space).
     pub fn display_byte_pos(&self, cpos: usize) -> (usize, usize) {

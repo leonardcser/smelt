@@ -652,7 +652,7 @@ impl LuaRuntime {
     }
 
     /// Build an isolated fixture runtime and register the `smelt` global.
-    /// Does not load `init.lua` - call [`LuaRuntime::load_autoload`] after
+    /// Does not load `init.lua` - load the autoload plugins after
     /// startup snapshots are available so plugins see real data at registration time.
     /// Production startup uses [`LuaRuntime::from_core`] and loads the UI
     /// bootstrap from an actual application scope.
@@ -809,13 +809,13 @@ impl LuaRuntime {
     }
 
     /// Evaluate `~/.config/smelt/early.lua` (if present). Call BEFORE
-    /// [`Self::load_autoload`] so user opt-outs take effect.
+    /// the autoload plugins so user opt-outs take effect.
     pub fn load_early_init(&mut self) {
         self.core.load_early_init();
     }
 
     /// Evaluate `.smelt/early.lua` (if present and the project is trusted).
-    /// Call BEFORE [`Self::load_autoload`].
+    /// Call BEFORE the autoload plugins load.
     pub fn load_project_early_init(&mut self, cwd: &std::path::Path) {
         self.core.load_project_early_init(cwd);
     }

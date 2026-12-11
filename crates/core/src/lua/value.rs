@@ -1,6 +1,6 @@
 //! Bounded conversion between Lua values and JSON.
 //!
-//! Every Lua-to-JSON path goes through [`to_json`] or [`tool_metadata`]. Both
+//! Every Lua-to-JSON path goes through [`to_json`] or `tool_metadata`. Both
 //! walk Lua data without invoking metamethods and fail, rather than truncate,
 //! on cycles, unsupported values, non-finite numbers, invalid UTF-8 and
 //! exhausted depth, node or byte budgets.

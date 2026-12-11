@@ -579,7 +579,7 @@ pub struct StreamDelta {
     pub tool_name: Option<String>,
 }
 
-/// Built-in signals declared by [`build_with_builtins`]. This is the source of
+/// Built-in signals declared by `build_with_builtins`. This is the source of
 /// truth for generated `smelt.signal.Name` and `smelt.events.Name` autocomplete.
 pub struct BuiltinSignal {
     pub name: &'static str,

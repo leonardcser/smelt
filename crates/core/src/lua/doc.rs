@@ -241,7 +241,7 @@ pub fn aliases_snapshot() -> Vec<LuaAliasDecl> {
 }
 
 /// Attach a one-shot description and explicit classification to a Lua module.
-/// Normally fired automatically by [`super::module::LuaMod::under`] / `.sub`;
+/// Normally fired automatically by `LuaMod::under` / `.sub`;
 /// call directly only for bundled-Lua namespaces that do not have a Rust module
 /// builder. Repeated calls for the same module replace the previous entry.
 pub fn record_module_doc(

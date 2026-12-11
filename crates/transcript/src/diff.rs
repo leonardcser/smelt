@@ -920,7 +920,7 @@ impl DiffView {
 
     /// The changes display rows `rows` select. A row of a file header or
     /// the divider above it selects the whole file; any other row selects the
-    /// hunk it is in, as [`Diff::hunks`] defines them with this view's
+    /// hunk it is in, as `Diff::hunks` defines them with this view's
     /// context. Folded and other unchanged rows outside hunks select nothing.
     /// A file with every hunk selected counts as whole. `None` when nothing
     /// is selected.

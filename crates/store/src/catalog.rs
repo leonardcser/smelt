@@ -102,7 +102,7 @@ pub(crate) fn list(conn: &Connection, query: &CatalogQuery) -> Result<CatalogPag
     })
 }
 
-/// The shortest query [`search`] matches: the trigram index needs three characters.
+/// The shortest query `search` matches: the trigram index needs three characters.
 pub const SEARCH_MIN_CHARS: usize = 3;
 
 /// Ids of the sessions whose conversation text contains `query`, ignoring case.

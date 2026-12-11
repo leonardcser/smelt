@@ -14,7 +14,7 @@ use std::{borrow::Cow, ops::Range};
 
 /// Render a markdown table. `alignments` may be empty (defaults to left for all
 /// columns) or shorter than the column count (missing entries default to left).
-/// `width` is the column budget available when no [`BoxContext`] surrounds the
+/// `width` is the column budget available when no [`crate::content::BoxContext`] surrounds the
 /// table; ignored otherwise.
 pub fn render_markdown_table(
     out: &mut LineBuilder,

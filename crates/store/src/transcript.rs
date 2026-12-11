@@ -157,7 +157,7 @@ impl StoredTranscriptBlock {
         )
     }
 
-    /// The start of the search text, at most [`PREVIEW_MAX_BYTES`].
+    /// The start of the search text, at most `PREVIEW_MAX_BYTES`.
     pub fn preview_text(&self) -> &str {
         smelt_text::grapheme_prefix(&self.indexed_text, PREVIEW_MAX_BYTES)
     }

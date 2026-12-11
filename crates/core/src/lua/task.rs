@@ -52,7 +52,7 @@ pub enum TaskCompletion {
         invocation: Option<ToolInvocationContext>,
     },
     /// Slash-command dispatch. `name` carries the cmd name so an error
-    /// surfaces as `cmd `<name>`: …` instead of the opaque `task <id>: …`.
+    /// surfaces as ``cmd `<name>`: …`` instead of the opaque `task <id>: …`.
     Command {
         name: String,
         queue_target: CommandQueueTarget,

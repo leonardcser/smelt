@@ -488,7 +488,7 @@ impl TranscriptPresentationState {
     }
 
     /// Drops the overrides of nodes that are not `live` once there are more
-    /// than [`PRESENTATION_OVERRIDE_CAPACITY`]. Node ids are stable, so below
+    /// than `PRESENTATION_OVERRIDE_CAPACITY`. Node ids are stable, so below
     /// that a node keeps its view state while it is out of the scene.
     pub fn prune(&mut self, live: impl Fn(RenderNodeId) -> bool) {
         if self.overrides.len() <= PRESENTATION_OVERRIDE_CAPACITY {

@@ -43,7 +43,7 @@ impl HookRegistry {
     }
 
     /// Push a Lua function under `name`. Returns the freshly-minted id
-    /// for use with [`reg_for`] or [`remove`].
+    /// for use with [`Self::reg_for`] or [`Self::remove`].
     pub fn register(
         &self,
         lua: &Lua,
@@ -62,7 +62,7 @@ impl HookRegistry {
         Ok(id)
     }
 
-    /// Build a [`LuaReg`] whose `:remove()` drops entry `id` from this
+    /// Build a [`super::reg::LuaReg`] whose `:remove()` drops entry `id` from this
     /// registry. The returned `Reg` captures an `Arc<HookRegistry>` so
     /// it's safe to call from any phase, even after the original
     /// registration site is long gone.
