@@ -17,8 +17,13 @@ pub mod jsonrpc;
 mod native;
 mod native_prompt;
 pub mod ndjson;
+mod prompt;
 pub use native::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
+pub use prompt::{
+    assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
+    HOST_INSTRUCTIONS,
+};
 pub mod opener;
 pub(crate) mod skills;
 mod turn;

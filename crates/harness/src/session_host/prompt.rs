@@ -17,17 +17,13 @@ pub fn native(core: &Core, fragments: &[String]) -> protocol::NativeSystemPrompt
 
 /// The prompt smelt sends. An agent backend keeps its own preset, so this
 /// is only what smelt appends to it.
-pub fn system(
-    core: &Core,
-    fragments: &[String],
-    behavior: smelt_kernel::SystemPromptBehavior,
-) -> String {
+pub fn system(core: &Core, fragments: &[String], behavior: engine::SystemPromptBehavior) -> String {
     let active = core.config.active_model();
     if active.is_some_and(|model| smelt_llm::BackendKind::is_agent(&model.provider_type)) {
         return native(core, fragments).append;
     }
     let inputs = &core.prompt_inputs;
-    let mut prompt = smelt_kernel::assemble_system_prompt(
+    let mut prompt = engine::assemble_system_prompt(
         inputs.system_prompt_override.as_deref(),
         behavior,
         capabilities(core),
@@ -51,10 +47,8 @@ pub fn project_context(
     visibility: smelt_core::lua::ToolVisibility,
 ) -> protocol::AgentProjectContext {
     let behavior = match visibility {
-        smelt_core::lua::ToolVisibility::Interactive => {
-            smelt_kernel::SystemPromptBehavior::Interactive
-        }
-        smelt_core::lua::ToolVisibility::Headless => smelt_kernel::SystemPromptBehavior::Autonomous,
+        smelt_core::lua::ToolVisibility::Interactive => engine::SystemPromptBehavior::Interactive,
+        smelt_core::lua::ToolVisibility::Headless => engine::SystemPromptBehavior::Autonomous,
     };
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
@@ -64,8 +58,8 @@ pub fn project_context(
 }
 
 /// What the active model can do, as the prompt describes it.
-pub fn capabilities(core: &Core) -> smelt_kernel::SystemPromptCapabilities {
-    smelt_kernel::SystemPromptCapabilities::from_tool_calling(
+pub fn capabilities(core: &Core) -> engine::SystemPromptCapabilities {
+    engine::SystemPromptCapabilities::from_tool_calling(
         core.config
             .active_model()
             .is_none_or(|model| model.config.tool_calling()),

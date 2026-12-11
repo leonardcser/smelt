@@ -1,4 +1,4 @@
-//! smelt's own model loop, as a library.
+//! The model loop an agent runs on, as a library.
 //!
 //! [`run`] drives one turn: it sends the conversation to the model, runs the
 //! tool calls the model makes through [`Tools`] once [`Policy`] allows them,
@@ -12,7 +12,6 @@ mod agent;
 mod ask;
 mod control;
 mod errors;
-mod prompt;
 mod request_log;
 mod result_dedup;
 mod services;
@@ -29,10 +28,6 @@ pub use ask::{ask, Ask};
 pub use control::{Control, Controls};
 /// The future type the kernel's traits return.
 pub use futures_util::future::BoxFuture;
-pub use prompt::{
-    assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
-    HOST_INSTRUCTIONS,
-};
 pub use request_log::serialized_json_len;
 pub use result_dedup::dedup_tool_results;
 pub use services::{

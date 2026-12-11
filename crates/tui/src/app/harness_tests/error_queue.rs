@@ -55,6 +55,29 @@ fn turn_error_ends_the_turn_and_preserves_both_queue_stages() {
 }
 
 #[test]
+fn context_limit_error_points_at_compact() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+        TurnEvent::TurnError {
+            message: "Context limit reached.".to_string(),
+            kind: Some(protocol::ModelErrorKind::ContextWindow),
+            retry_at_ms: None,
+        },
+    )));
+
+    let summary = app
+        .overlays_probe()
+        .notification()
+        .map(|notification| notification.summary.clone());
+    assert_eq!(
+        summary.as_deref(),
+        Some("Context limit reached. Run /compact to retry.")
+    );
+}
+
+#[test]
 fn public_status_cancelled_turn_is_idle_interrupted() {
     let mut app = TestApp::builder().build();
     app.set_terminal_focus_for_harness(false);

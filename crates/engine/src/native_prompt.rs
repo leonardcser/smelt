@@ -1,4 +1,4 @@
-use smelt_kernel::HOST_INSTRUCTIONS;
+use crate::prompt::HOST_INSTRUCTIONS;
 
 /// Compose host additions without inserting smelt's model-agent persona or tool
 /// conventions into a native agent's preset. An explicit override replaces only

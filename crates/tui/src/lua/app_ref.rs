@@ -1271,9 +1271,9 @@ impl SessionLuaHost<'_> {
                 add("system", "System prompt override", prompt);
             }
         } else if !native {
-            let base = smelt_kernel::build_system_prompt(
-                smelt_kernel::SystemPromptBehavior::Interactive,
-                smelt_kernel::SystemPromptCapabilities::from_tool_calling(tools_enabled),
+            let base = engine::build_system_prompt(
+                engine::SystemPromptBehavior::Interactive,
+                engine::SystemPromptCapabilities::from_tool_calling(tools_enabled),
                 None,
                 None,
             );

@@ -538,6 +538,11 @@ impl TuiApp {
     /// A limit error that the turn can resume from goes to the message log; the
     /// pause line already tells the user. Other errors raise a sticky notice.
     fn report_turn_error(&mut self, message: String, kind: Option<protocol::ModelErrorKind>) {
+        let message = if kind == Some(protocol::ModelErrorKind::ContextWindow) {
+            format!("{message} Run /compact to retry.")
+        } else {
+            message
+        };
         if crate::app::agent::is_resumable_turn_error(kind) {
             if let Ok(mut messages) = self.lua.core_shared().session.messages.lock() {
                 messages.append(

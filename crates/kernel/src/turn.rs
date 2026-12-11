@@ -1,4 +1,4 @@
-//! One turn of smelt's own model loop: requests to the model, the tool calls
+//! One turn of the model loop: requests to the model, the tool calls
 //! it makes, and the history they leave.
 
 mod calls;
@@ -362,7 +362,7 @@ impl Runner<'_> {
                         }
                     }
                     let message = if context_limit {
-                        "Context limit reached. Run /compact to retry.".to_string()
+                        "Context limit reached.".to_string()
                     } else {
                         message
                     };

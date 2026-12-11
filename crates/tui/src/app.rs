@@ -2243,7 +2243,7 @@ impl TuiApp {
         smelt_harness::session_host::prompt::system(
             &self.core,
             &self.lua.system_prompt_fragments(),
-            smelt_kernel::SystemPromptBehavior::Interactive,
+            engine::SystemPromptBehavior::Interactive,
         )
     }
 
