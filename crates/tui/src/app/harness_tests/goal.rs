@@ -308,7 +308,7 @@ fn goal_creation_while_running_waits_until_its_queued_request_is_consumed() {
                     protocol::TurnEvent::Steered {
                         turn_id,
                         ids: vec![app.sent_steer_id(&command)],
-                        delta: protocol::CanonicalHistoryDelta::new(
+                        delta: protocol::HistoryDelta::new(
                             app.session_message_count(),
                             vec![protocol::HistoryItem::user(protocol::Content::text(
                                 command.clone(),

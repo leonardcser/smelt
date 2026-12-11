@@ -9,9 +9,27 @@
 //! boundaries. Keeping host RPCs outside the protocol surface also avoids a
 //! pending map and paired `*Response` variants on `UiCommand`.
 
-use protocol::Message;
+use protocol::{Message, ModelHistoryCoordinates};
 use smelt_kernel::{PreparedRequestMessages, RequestDecision};
 use tokio::sync::oneshot;
+
+/// The host's answer to a request hook.
+#[derive(Debug)]
+pub struct RequestReply {
+    pub decision: RequestDecision,
+    /// Where a replacement history sits in the session's history.
+    pub coordinates: ModelHistoryCoordinates,
+}
+
+impl From<RequestDecision> for RequestReply {
+    /// A replacement, if any, that is the session's whole history.
+    fn from(decision: RequestDecision) -> Self {
+        Self {
+            decision,
+            coordinates: ModelHistoryCoordinates::canonical(),
+        }
+    }
+}
 
 /// One callback from the engine to the frontend host. Request/reply variants
 /// carry their originating turn, which the host validates before running hooks.
@@ -57,7 +75,7 @@ pub enum HostCall {
     RecoverFromContextLimit {
         turn_id: u64,
         messages: Vec<Message>,
-        reply: oneshot::Sender<RequestDecision>,
+        reply: oneshot::Sender<RequestReply>,
     },
 
     /// Append a provider request audit row through the host's session writer.
@@ -76,6 +94,6 @@ pub enum HostCall {
         turn_id: u64,
         messages: PreparedRequestMessages,
         estimated_tokens: u32,
-        reply: oneshot::Sender<RequestDecision>,
+        reply: oneshot::Sender<RequestReply>,
     },
 }

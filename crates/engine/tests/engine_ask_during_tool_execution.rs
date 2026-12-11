@@ -253,7 +253,9 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
                 reply,
                 ..
             })) => {
-                reply.send(smelt_kernel::RequestDecision::Continue).unwrap();
+                reply
+                    .send(smelt_kernel::RequestDecision::Continue.into())
+                    .unwrap();
             }
             Some(engine::EngineOutput::HostCall(engine::HostCall::ProviderResponse {
                 reply: response,
@@ -300,11 +302,11 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
                 }
                 EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
                 | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
-                    assert_eq!(delta.first_index.get(), history.len(), "{case:?}");
+                    assert_eq!(delta.first_index, history.len(), "{case:?}");
                     history.extend(delta.items);
                 }
                 EngineEvent::Turn(TurnEvent::HistoryUpdated { update, .. }) => {
-                    history.truncate(update.first_index.get());
+                    history.truncate(update.first_index);
                     history.extend(update.items);
                 }
                 EngineEvent::Turn(TurnEvent::Withdrawn { ids, .. }) => withdrawn.extend(ids),
@@ -318,7 +320,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
                     history: update, ..
                 }) => {
                     if let Some(update) = update {
-                        history.truncate(update.first_index.get());
+                        history.truncate(update.first_index);
                         history.extend(update.items);
                     }
                     break;

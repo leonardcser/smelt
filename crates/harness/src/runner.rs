@@ -733,10 +733,10 @@ impl<C: Client> Runner<C> {
     }
 
     /// Applies a history change of the running turn, and saves it.
-    fn apply_history(&mut self, delta: &protocol::CanonicalHistoryDelta) -> Result<(), TurnEnd> {
+    fn apply_history(&mut self, delta: &protocol::HistoryDelta) -> Result<(), TurnEnd> {
         let identity = self.core.config.context_token_identity();
         if let Err(error) = self.session.document_mut().replace_history_from(
-            delta.first_index.get(),
+            delta.first_index,
             delta.items.clone(),
             identity,
         ) {

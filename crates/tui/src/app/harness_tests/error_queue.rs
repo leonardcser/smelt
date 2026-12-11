@@ -1802,7 +1802,7 @@ fn native_compaction_shows_its_phase_and_leaves_a_marker() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id: 1,
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 app.session_snapshot().history.len(),
                 vec![protocol::HistoryItem::note(
                     protocol::HistoryNote::compaction(Some(27_445), Some(1_192)),

@@ -1096,7 +1096,7 @@ mod tests {
             ..Default::default()
         };
         let source = live.model_history_source(Some(&checkpoint)).unwrap();
-        assert_eq!(source.coordinates.canonical_start().get(), 2);
+        assert_eq!(source.coordinates.canonical_start(), 2);
         assert_eq!(source.coordinates.model_prefix_len(), 1);
         assert_eq!(source.items.len(), 2);
         assert_eq!(live.live_start, 2);

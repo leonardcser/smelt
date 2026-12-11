@@ -659,7 +659,7 @@ fn engine_history_replacement_preserves_work_elapsed() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryUpdated {
             turn_id: 1,
-            update: protocol::CanonicalHistoryDelta::new(
+            update: protocol::HistoryDelta::new(
                 0,
                 vec![protocol::HistoryItem::user(protocol::Content::text("new"))],
             ),
@@ -901,7 +901,7 @@ fn queued_request_stays_out_of_transcript_until_all_tools_finish() {
         TurnEvent::Steered {
             turn_id: 1,
             ids: vec![app.sent_steer_id("queued follow-up")],
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 0,
                 vec![
                     protocol::HistoryItem::user(protocol::Content::text("queued follow-up"))
@@ -941,7 +941,7 @@ fn steering_waits_for_transcript_work_before_acknowledging_input() {
         app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id: app.current_turn_id().expect("active turn"),
             ids: vec![app.sent_steer_id("keep this visible")],
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 before,
                 vec![
                     protocol::HistoryItem::user(protocol::Content::text("keep this visible"))
@@ -977,7 +977,7 @@ fn replayed_stale_or_invalid_steering_keeps_the_next_request_queued() {
     app.type_text("first follow-up");
     app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
     let first_id = app.sent_steer_id("first follow-up");
-    let delta = protocol::CanonicalHistoryDelta::new(
+    let delta = protocol::HistoryDelta::new(
         first_index,
         vec![
             protocol::HistoryItem::user(protocol::Content::text("first follow-up"))
@@ -1003,12 +1003,12 @@ fn replayed_stale_or_invalid_steering_keeps_the_next_request_queued() {
         protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id: turn_id + 1,
             ids: vec![first_id],
-            delta: protocol::CanonicalHistoryDelta::new(first_index + 1, delta.items.clone()),
+            delta: protocol::HistoryDelta::new(first_index + 1, delta.items.clone()),
         }),
         protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id,
             ids: vec![first_id],
-            delta: protocol::CanonicalHistoryDelta::new(first_index + 2, delta.items),
+            delta: protocol::HistoryDelta::new(first_index + 2, delta.items),
         }),
     ] {
         app.feed_one(SourceEvent::engine(event));
@@ -1052,7 +1052,7 @@ fn unqueueing_a_steer_the_engine_already_took_leaves_it_in_the_transcript_only()
         TurnEvent::Steered {
             turn_id: 1,
             ids: vec![id],
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 app.session_message_count(),
                 vec![user_item("taken follow-up")],
             ),
@@ -1132,7 +1132,7 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
         app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
             TurnEvent::HistoryAppended {
                 turn_id,
-                delta: protocol::CanonicalHistoryDelta::new(
+                delta: protocol::HistoryDelta::new(
                     assistant_idx,
                     vec![protocol::HistoryItem::Assistant(
                         protocol::AssistantStep::terminal(
@@ -1150,7 +1150,7 @@ fn rewind_steered_message_restores_input_and_preserves_prior_transcript() {
         let appended = protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id,
             ids: vec![app.sent_steer_id("changed my mind")],
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 history_idx,
                 vec![
                     protocol::HistoryItem::user(protocol::Content::text("changed my mind"))
@@ -1213,7 +1213,7 @@ fn engine_append_keeps_staged_user_row_and_links_each_new_user() {
     items.extend([command, follow_up]);
     let appended = protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
         turn_id: app.current_turn_id().expect("active turn"),
-        delta: protocol::CanonicalHistoryDelta::new(0, items),
+        delta: protocol::HistoryDelta::new(0, items),
     });
     app.feed_one(SourceEvent::engine(appended.clone()));
     app.feed_one(SourceEvent::engine(appended));
@@ -1288,7 +1288,7 @@ fn steering_during_streamed_tool_call_leaves_one_completed_transcript_row() {
         TurnEvent::Steered {
             turn_id: 1,
             ids: Vec::new(),
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 0,
                 vec![
                     protocol::HistoryItem::user(protocol::Content::text("queued follow-up"))

@@ -2,9 +2,9 @@
 
 use super::Runner;
 use protocol::{
-    AssistantStep, CanonicalHistoryDelta, Content, HistoryAppend, HistoryAppendPlan,
-    HistoryAppendPolicy, HistoryAppendResult, HistoryItem, HistoryNote, HistoryNoteKind,
-    ModelHistoryCoordinates, ModelHistoryIndex, StartTurnInput, SteerId, TurnEvent,
+    AssistantStep, Content, HistoryAppend, HistoryAppendPlan, HistoryAppendPolicy,
+    HistoryAppendResult, HistoryDelta, HistoryItem, HistoryNote, HistoryNoteKind, StartTurnInput,
+    SteerId, TurnEvent,
 };
 
 impl Runner<'_> {
@@ -151,15 +151,10 @@ impl Runner<'_> {
         }
     }
 
-    fn history_append_delta_from(&mut self, first_index: usize) -> CanonicalHistoryDelta {
+    fn history_append_delta_from(&mut self, first_index: usize) -> HistoryDelta {
         let start = self.raw_history_index(first_index).min(self.history.len());
         self.next_history_changed_from = self.public_history_len();
-        CanonicalHistoryDelta {
-            first_index: self
-                .coordinates
-                .canonical_index(ModelHistoryIndex::new(first_index)),
-            items: self.history[start..].to_vec(),
-        }
+        HistoryDelta::new(first_index, self.history[start..].to_vec())
     }
 
     pub(super) fn emit_history_appended_from(&mut self, first_index: usize) {
@@ -172,19 +167,14 @@ impl Runner<'_> {
         }
     }
 
-    pub(super) fn replace_model_history(
-        &mut self,
-        history: Vec<HistoryItem>,
-        coordinates: ModelHistoryCoordinates,
-    ) {
+    pub(super) fn replace_model_history(&mut self, history: Vec<HistoryItem>) {
         self.mark_history_changed_from(0);
-        self.coordinates = coordinates;
         self.history.truncate(1);
         self.history.extend(history);
         self.emit_messages_snapshot();
     }
 
-    /// Emit the canonical suffix affected by model-visible history changes.
+    /// Reports the suffix of the history that changed.
     pub(super) fn emit_messages_snapshot(&mut self) {
         let _perf = smelt_perf::perf::begin("kernel:history:emit_snapshot");
         let update = self.unreported_history();
@@ -194,27 +184,19 @@ impl Runner<'_> {
         });
     }
 
-    /// The canonical suffix the host has not heard of yet. System items are
-    /// omitted.
-    pub(super) fn unreported_history(&mut self) -> CanonicalHistoryDelta {
+    /// The suffix of the history the host has not heard of yet. System items
+    /// are omitted.
+    pub(super) fn unreported_history(&mut self) -> HistoryDelta {
         let public = || {
             self.history
                 .iter()
                 .filter(|item| !matches!(item, HistoryItem::System { .. }))
         };
         let public_len = public().count();
-        let first_changed_index = self
-            .next_history_changed_from
-            .max(self.coordinates.model_prefix_len())
-            .min(public_len);
+        let first_changed_index = self.next_history_changed_from.min(public_len);
         let items = public().skip(first_changed_index).cloned().collect();
         self.next_history_changed_from = public_len;
-        CanonicalHistoryDelta {
-            first_index: self
-                .coordinates
-                .canonical_index(ModelHistoryIndex::new(first_changed_index)),
-            items,
-        }
+        HistoryDelta::new(first_changed_index, items)
     }
 
     pub(super) fn queue_history_item(&mut self, append: HistoryAppend) {

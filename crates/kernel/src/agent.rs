@@ -215,9 +215,7 @@ impl Hooks for CompactingHooks<'_> {
                 return decision;
             };
             match summarizer.summarize(&messages).await {
-                Ok(Some(compacted)) => {
-                    RequestDecision::replace_canonical_history(compacted.apply(&messages))
-                }
+                Ok(Some(compacted)) => RequestDecision::Replace(compacted.apply(&messages)),
                 Ok(None) | Err(_) => RequestDecision::Continue,
             }
         })

@@ -1621,10 +1621,7 @@ fn custom_command_starts_after_replaced_synthetic_history() {
         app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
             protocol::TurnEvent::TurnComplete {
                 turn_id,
-                history: Some(protocol::CanonicalHistoryDelta::new(
-                    0,
-                    synth_history(msg_count),
-                )),
+                history: Some(protocol::HistoryDelta::new(0, synth_history(msg_count))),
                 meta: None,
             },
         )));

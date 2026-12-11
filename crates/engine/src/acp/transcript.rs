@@ -92,7 +92,7 @@ impl Transcript {
     pub(super) fn append(&mut self, item: HistoryItem) {
         self.emit(EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: self.turn_id,
-            delta: protocol::CanonicalHistoryDelta::new(self.next_index, vec![item.clone()]),
+            delta: protocol::HistoryDelta::new(self.next_index, vec![item.clone()]),
         }));
         self.next_index += 1;
         self.committed.push(item);
@@ -103,7 +103,7 @@ impl Transcript {
         self.emit(EngineEvent::Turn(TurnEvent::Steered {
             turn_id: self.turn_id,
             ids,
-            delta: protocol::CanonicalHistoryDelta::new(self.next_index, items.clone()),
+            delta: protocol::HistoryDelta::new(self.next_index, items.clone()),
         }));
         self.next_index += items.len();
         self.committed.extend(items);

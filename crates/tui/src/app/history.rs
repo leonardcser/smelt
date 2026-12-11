@@ -4413,7 +4413,7 @@ mod checkpoint_tests {
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::TurnComplete {
                 turn_id,
-                history: Some(protocol::CanonicalHistoryDelta::new(
+                history: Some(protocol::HistoryDelta::new(
                     submitted_history_idx,
                     vec![submitted.clone()],
                 )),

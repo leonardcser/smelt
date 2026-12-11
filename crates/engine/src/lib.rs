@@ -30,7 +30,7 @@ pub(crate) mod skills;
 mod turn;
 pub mod usage;
 
-pub use host::HostCall;
+pub use host::{HostCall, RequestReply};
 use protocol::TurnEvent;
 use protocol::{EngineEvent, UiCommand};
 use std::path::PathBuf;

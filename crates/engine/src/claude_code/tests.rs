@@ -166,7 +166,7 @@ async fn finish_steering(
                 delta,
                 ..
             })) => {
-                assert_eq!(delta.first_index.get(), history.len());
+                assert_eq!(delta.first_index, history.len());
                 history.extend(delta.items);
             }
             EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::Steered {
@@ -174,7 +174,7 @@ async fn finish_steering(
                 delta,
                 ..
             })) => {
-                assert_eq!(delta.first_index.get(), history.len());
+                assert_eq!(delta.first_index, history.len());
                 history.extend(delta.items);
                 answers.steered.extend(ids);
             }
@@ -319,7 +319,7 @@ async fn foreground_child_isolated_transcript_and_policy_callbacks() {
                 assert_eq!(agent_id, "claude-code:child-task");
                 match *event {
                     protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. }) => {
-                        assert_eq!(delta.first_index.get(), child_history.len());
+                        assert_eq!(delta.first_index, child_history.len());
                         child_history.extend(delta.items);
                     }
                     protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
@@ -471,7 +471,7 @@ async fn background_child_outlives_parent_result_and_reports_only_its_summary_to
                 delta,
                 ..
             })) => {
-                assert_eq!(delta.first_index.get(), history.len());
+                assert_eq!(delta.first_index, history.len());
                 history.extend(delta.items);
             }
             EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {

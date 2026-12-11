@@ -90,8 +90,8 @@ fn replacement_from_decision(
     context: &str,
 ) -> Vec<protocol::Message> {
     match decision {
-        smelt_kernel::RequestDecision::Replace { messages, .. } => messages,
-        smelt_kernel::RequestDecision::ReplaceModelHistory { history, .. } => {
+        smelt_kernel::RequestDecision::Replace(messages) => messages,
+        smelt_kernel::RequestDecision::ReplaceHistory(history) => {
             protocol::history_to_messages(&history)
         }
         other => panic!("{context}: expected replacement, got {other:?}"),
@@ -545,8 +545,10 @@ async fn compaction_prepare_request_compacts_the_session_and_installs_the_summar
     assert_eq!(messages, &full_history);
 
     respond_pending_ask_with_text(&mut app, "# Goal\nok");
-    let replacement =
-        replacement_from_decision(rx.await.expect("prepare_request reply"), "prepare_request");
+    let replacement = replacement_from_decision(
+        rx.await.expect("prepare_request reply").decision,
+        "prepare_request",
+    );
     let replacement_text = replacement
         .first()
         .and_then(|m| m.content.as_ref())
@@ -583,7 +585,7 @@ async fn compaction_prepare_request_keeps_the_active_turn_guard_alive() {
 
     respond_pending_ask_with_text(&mut app, "# Goal\nok");
     let replacement = replacement_from_decision(
-        rx.await.expect("prepare_request reply"),
+        rx.await.expect("prepare_request reply").decision,
         "active-turn guard",
     );
     let replacement_text = replacement
@@ -640,7 +642,7 @@ async fn compaction_context_limit_stops_without_reducing_history() {
     }
 
     assert!(ask_messages(app.drain_engine_sends()).is_empty());
-    assert!(matches!(rx.await.expect("recovery reply"),
+    assert!(matches!(rx.await.expect("recovery reply").decision,
         smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
     ));
 }
@@ -671,7 +673,7 @@ async fn compaction_context_limit_offers_archive_when_summary_cannot_fit() {
     }
 
     assert!(matches!(
-        rx.await.expect("recovery reply"),
+        rx.await.expect("recovery reply").decision,
         smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
     ));
 }

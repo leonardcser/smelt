@@ -243,7 +243,7 @@ impl Agent {
             EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
             | EngineEvent::Turn(TurnEvent::HistoryUpdated { update: delta, .. })
             | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
-                let index = delta.first_index.get();
+                let index = delta.first_index;
                 if index > self.session.history.len() {
                     protocol::log::entry(
                         protocol::log::Level::Warn,

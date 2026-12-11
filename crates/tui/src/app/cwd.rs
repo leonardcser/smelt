@@ -596,7 +596,7 @@ mod tests {
             estimated_tokens: 0,
             reply,
         });
-        let decision = response.try_recv().unwrap();
+        let decision = response.try_recv().unwrap().decision;
         assert!(
             matches!(decision, RequestDecision::Continue),
             "{decision:?}"
@@ -690,7 +690,7 @@ mod tests {
                     reply,
                 });
                 assert!(matches!(
-                    response.try_recv().unwrap(),
+                    response.try_recv().unwrap().decision,
                     RequestDecision::Continue
                 ));
             } else {
@@ -761,7 +761,7 @@ mod tests {
                     reply,
                 });
                 assert!(
-                    matches!(response.try_recv().unwrap(), RequestDecision::Abort(error)
+                    matches!(response.try_recv().unwrap().decision, RequestDecision::Abort(error)
                     if error.contains("rename config rejected"))
                 );
                 app.discard_turn(crate::app::TurnEnd::Cancelled);

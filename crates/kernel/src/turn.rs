@@ -19,9 +19,8 @@ use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
 use protocol::log;
 use protocol::{
-    AssistantStep, Content, HistoryItem, Message, ModelError, ModelErrorKind,
-    ModelHistoryCoordinates, ModelTarget, ReasoningEffort, ReasoningKind, StartTurnInput,
-    TurnEvent, TurnMeta,
+    AssistantStep, Content, HistoryItem, Message, ModelError, ModelErrorKind, ModelTarget,
+    ReasoningEffort, ReasoningKind, StartTurnInput, TurnEvent, TurnMeta,
 };
 use smelt_llm::{
     quota_exceeded_message, CancellationToken, ChatOptions, ChatRequestOptions, ChatResponse,
@@ -35,10 +34,9 @@ use std::time::Instant;
 pub struct Turn {
     pub turn_id: u64,
     pub settings: TurnSettings,
-    /// The conversation so far, without the system prompt.
+    /// The conversation so far, without the system prompt. History events
+    /// index into it.
     pub history: Vec<HistoryItem>,
-    /// Where `history` sits in the session's canonical history.
-    pub coordinates: ModelHistoryCoordinates,
     /// What the user said, or a note, to start the turn with.
     pub input: StartTurnInput,
 }
@@ -50,7 +48,6 @@ impl Turn {
             turn_id: 1,
             settings,
             history: Vec::new(),
-            coordinates: ModelHistoryCoordinates::canonical(),
             input: input.into(),
         }
     }
@@ -60,7 +57,6 @@ impl Turn {
 pub struct Outcome {
     /// The conversation after the turn, without the system prompt.
     pub history: Vec<HistoryItem>,
-    pub coordinates: ModelHistoryCoordinates,
     pub meta: TurnMeta,
     /// Why the turn failed, as its `TurnError` event said.
     pub error: Option<ModelError>,
@@ -79,7 +75,6 @@ pub async fn run(turn: Turn, services: Services<'_>, controls: &mut Controls) ->
             .into_iter()
             .filter(|item| !matches!(item, HistoryItem::System { .. }))
             .collect(),
-        coordinates: runner.coordinates,
         meta,
         error: runner.error,
     }
@@ -101,7 +96,6 @@ pub(crate) struct Runner<'a> {
     /// tool state lives on the stack of a tool round and is folded into a
     /// single `HistoryItem::Assistant` when the round commits.
     history: Vec<HistoryItem>,
-    coordinates: ModelHistoryCoordinates,
     turn_id: u64,
     /// The turn's settings, as controls changed them.
     settings: TurnSettings,
@@ -170,7 +164,6 @@ impl<'a> Runner<'a> {
             controls,
             cancel: CancellationToken::new(),
             history: Vec::new(),
-            coordinates: turn.coordinates,
             turn_id: turn.turn_id,
             settings: turn.settings,
             model_revision: 0,
@@ -563,7 +556,7 @@ impl Runner<'_> {
         let Some((decision, steers)) = self.wait(decision).await else {
             return Prepared::Stop;
         };
-        let (replacement, coordinates) = match decision {
+        let replacement = match decision {
             RequestDecision::Continue => {
                 self.apply_all(steers);
                 return Prepared::Continue(PreparedRequest {
@@ -573,17 +566,11 @@ impl Runner<'_> {
             }
             RequestDecision::Stop => return Prepared::Stop,
             RequestDecision::Abort(message) => return Prepared::Abort(message),
-            RequestDecision::Replace {
-                messages: replacement,
-                coordinates,
-            } => {
-                warn_if_replacement_has_orphans(&replacement, "prepare_request");
-                (protocol::history_from_messages(replacement), coordinates)
+            RequestDecision::Replace(messages) => {
+                warn_if_replacement_has_orphans(&messages, "prepare_request");
+                protocol::history_from_messages(messages)
             }
-            RequestDecision::ReplaceModelHistory {
-                history,
-                coordinates,
-            } => (history, coordinates),
+            RequestDecision::ReplaceHistory(history) => history,
         };
         if replacement.is_empty() {
             log::entry(
@@ -605,51 +592,38 @@ impl Runner<'_> {
                 "new_message_count": replacement.len() + 1,
             }),
         );
-        self.replace_model_history(replacement, coordinates);
+        self.replace_model_history(replacement);
         self.apply_all(steers);
         Prepared::Replaced
     }
 
     /// Asks the hooks for a shorter conversation after a context-limit error.
-    /// The view they get is the wire shape; a canonical replacement keeps its
-    /// metadata, while message replacements are folded back into history
-    /// items and repaired for orphan tool calls.
+    /// They see the conversation as messages; a history replacement keeps
+    /// what items know beyond their messages, while a message replacement is
+    /// folded back into history items.
     async fn recover_context_limit(&mut self) -> Recovery {
         let messages = protocol::history_to_messages(self.history.get(1..).unwrap_or_default());
         let hooks = self.hooks;
         let decision = hooks.recover_context_limit(self.turn_id, messages);
-        let (history, coordinates, steers) = match self.wait(decision).await {
+        let (history, steers) = match self.wait(decision).await {
             None | Some((RequestDecision::Stop, _)) => return Recovery::Stop,
             Some((RequestDecision::Abort(message), _)) => return Recovery::Abort(message),
             Some((RequestDecision::Continue, _)) => return Recovery::Fail,
-            Some((
-                RequestDecision::Replace {
-                    messages,
-                    coordinates,
-                },
-                steers,
-            )) => {
+            Some((RequestDecision::Replace(messages), steers)) => {
                 warn_if_replacement_has_orphans(&messages, "context_limit_recovery");
-                (
-                    protocol::history_from_messages(messages),
-                    coordinates,
-                    steers,
-                )
+                (protocol::history_from_messages(messages), steers)
             }
-            Some((
-                RequestDecision::ReplaceModelHistory {
-                    history,
-                    coordinates,
-                },
-                steers,
-            )) => (history, coordinates, steers),
+            Some((RequestDecision::ReplaceHistory(history), steers)) => (history, steers),
         };
+        if history.is_empty() {
+            return Recovery::Fail;
+        }
         log::entry(
             log::Level::Info,
             "context_limit_recovered",
             &serde_json::json!({"new_message_count": history.len() + 1}),
         );
-        self.replace_model_history(history, coordinates);
+        self.replace_model_history(history);
         Recovery::Retry(steers)
     }
 

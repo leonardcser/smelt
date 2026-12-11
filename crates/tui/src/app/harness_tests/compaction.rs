@@ -59,9 +59,11 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         });
         app.drive_lua_tasks();
         assert!(ask_messages(app.drain_engine_sends()).is_empty());
-        assert!(matches!(rx.try_recv().expect("compaction finished"),
-            smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
-        ));
+        assert!(
+            matches!(rx.try_recv().expect("compaction finished").decision,
+                smelt_kernel::RequestDecision::Abort(message) if message.contains("/compact")
+            )
+        );
         assert_eq!(protocol::history_to_messages(&app.model_history()).len(), 3);
         assert_ne!(app.working_probe().phase_label(), Some("compacting"));
         assert!(app.finish_turn());
@@ -805,7 +807,7 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     );
     app.wait_for_project_context();
     assert!(matches!(
-        rx.try_recv().expect("prepare request reply"),
+        rx.try_recv().expect("prepare request reply").decision,
         smelt_kernel::RequestDecision::Continue
     ));
 }
@@ -857,8 +859,8 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
         app.drive_lua_tasks();
     }
     assert!(matches!(
-        rx.try_recv().expect("first prepare reply"),
-        smelt_kernel::RequestDecision::ReplaceModelHistory { .. }
+        rx.try_recv().expect("first prepare reply").decision,
+        smelt_kernel::RequestDecision::ReplaceHistory(_)
     ));
     let checkpoint = app
         .conversation_probe()
@@ -891,7 +893,7 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
         "second prepare re-entered compaction: {sends:?}"
     );
     assert!(matches!(
-        rx.try_recv().expect("second prepare reply"),
+        rx.try_recv().expect("second prepare reply").decision,
         smelt_kernel::RequestDecision::Continue
     ));
 }
@@ -1823,7 +1825,7 @@ fn delayed_host_calls_cannot_claim_a_replacement_turn() {
                 assert!(provider_response.try_recv().unwrap().is_none());
             } else {
                 assert!(matches!(
-                    response.try_recv().unwrap(),
+                    response.try_recv().unwrap().decision,
                     smelt_kernel::RequestDecision::Stop
                 ));
             }
@@ -1857,7 +1859,7 @@ fn request_hook_drop_clears_pending_work() {
     });
     assert!(app.run_lua("pending_reply = nil; collectgarbage('collect')"));
     assert!(matches!(
-        response.try_recv(),
+        response.try_recv().map(|reply| reply.decision),
         Ok(smelt_kernel::RequestDecision::Continue)
     ));
     assert_eq!(app.working_probe().phase_label(), Some("working"));

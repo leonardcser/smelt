@@ -150,7 +150,9 @@ async fn run_responses(
                 Some(engine::EngineOutput::HostCall(engine::HostCall::PrepareRequest {
                     reply,
                     ..
-                })) => reply.send(smelt_kernel::RequestDecision::Continue).unwrap(),
+                })) => reply
+                    .send(smelt_kernel::RequestDecision::Continue.into())
+                    .unwrap(),
                 Some(engine::EngineOutput::HostCall(engine::HostCall::ProviderResponse {
                     message,
                     reply,
@@ -166,9 +168,7 @@ async fn run_responses(
                 )) => {
                     recoveries += 1;
                     reply
-                        .send(smelt_kernel::RequestDecision::replace_canonical_history(
-                            messages,
-                        ))
+                        .send(smelt_kernel::RequestDecision::Replace(messages).into())
                         .unwrap();
                 }
                 Some(engine::EngineOutput::Event(EngineEvent::Turn(TurnEvent::TurnComplete {

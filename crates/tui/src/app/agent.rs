@@ -3673,7 +3673,7 @@ mod tests {
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id,
-                update: protocol::CanonicalHistoryDelta::new(
+                update: protocol::HistoryDelta::new(
                     0,
                     vec![
                         HistoryItem::user(Content::text("previous user message")),

@@ -445,7 +445,7 @@ mod tests {
             {
                 Some(EngineEvent::Turn(TurnEvent::HistoryUpdated { update, .. })) => {
                     assert_eq!(update.items, vec![HistoryItem::note(note)]);
-                    assert_eq!(update.first_index.get(), 25);
+                    assert_eq!(update.first_index, 25);
                     break;
                 }
                 Some(_) => continue,

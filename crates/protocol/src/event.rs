@@ -361,63 +361,28 @@ pub enum ReasoningKind {
     Raw,
 }
 
-/// A boundary in canonical session history. This must never be confused with
-/// an index into the model-visible projection, which may contain synthetic
-/// checkpoint items and omit compacted canonical history.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct CanonicalHistoryIndex(usize);
-
-impl CanonicalHistoryIndex {
-    pub const ZERO: Self = Self(0);
-
-    pub const fn new(index: usize) -> Self {
-        Self(index)
-    }
-
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-/// A boundary in the engine's model-visible history projection.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ModelHistoryIndex(usize);
-
-impl ModelHistoryIndex {
-    pub const ZERO: Self = Self(0);
-
-    pub const fn new(index: usize) -> Self {
-        Self(index)
-    }
-
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-/// Mapping from model-visible history boundaries to canonical session history.
-/// `model_prefix_len` synthetic model items stand in for the canonical prefix
-/// ending at `canonical_start`.
+/// Where the history a turn sees sits in its session's full history. The
+/// first `model_prefix_len` items the turn sees, such as a compaction
+/// summary, stand in for the session's items before `canonical_start`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelHistoryCoordinates {
     model_prefix_len: usize,
-    canonical_start: CanonicalHistoryIndex,
+    canonical_start: usize,
 }
 
 impl ModelHistoryCoordinates {
+    /// The turn sees the session's history as it is.
     pub const fn canonical() -> Self {
         Self {
             model_prefix_len: 0,
-            canonical_start: CanonicalHistoryIndex::ZERO,
+            canonical_start: 0,
         }
     }
 
     pub const fn projected(model_prefix_len: usize, canonical_start: usize) -> Self {
         Self {
             model_prefix_len,
-            canonical_start: CanonicalHistoryIndex::new(canonical_start),
+            canonical_start,
         }
     }
 
@@ -425,48 +390,41 @@ impl ModelHistoryCoordinates {
         self.model_prefix_len
     }
 
-    pub const fn canonical_start(self) -> CanonicalHistoryIndex {
+    pub const fn canonical_start(self) -> usize {
         self.canonical_start
     }
 
-    pub fn canonical_index(self, model_index: ModelHistoryIndex) -> CanonicalHistoryIndex {
-        CanonicalHistoryIndex::new(
-            self.canonical_start
-                .get()
-                .saturating_add(model_index.get().saturating_sub(self.model_prefix_len)),
-        )
+    /// The session index of item `model_index` of the turn's history.
+    pub fn canonical_index(self, model_index: usize) -> usize {
+        self.canonical_start
+            .saturating_add(model_index.saturating_sub(self.model_prefix_len))
     }
 
-    pub fn canonical_delta(
-        self,
-        model_first_index: ModelHistoryIndex,
-        items: Vec<crate::history::HistoryItem>,
-    ) -> CanonicalHistoryDelta {
-        let model_first_index = model_first_index
-            .get()
-            .max(self.model_prefix_len)
-            .min(items.len());
-        CanonicalHistoryDelta {
-            first_index: self.canonical_index(ModelHistoryIndex::new(model_first_index)),
-            items: items.into_iter().skip(model_first_index).collect(),
+    /// `delta`, indexed in the turn's history, indexed in the session's
+    /// instead. Items standing in for earlier history are dropped.
+    pub fn canonical_delta(self, delta: HistoryDelta) -> HistoryDelta {
+        let skip = self
+            .model_prefix_len
+            .saturating_sub(delta.first_index)
+            .min(delta.items.len());
+        HistoryDelta {
+            first_index: self.canonical_index(delta.first_index + skip),
+            items: delta.items.into_iter().skip(skip).collect(),
         }
     }
 }
 
-/// Canonical history replacement beginning at `first_index`. Appends are the
-/// common case, while snapshots replace the canonical suffix from this boundary.
+/// History from `first_index` on. Appends are the common case, while other
+/// changes replace the suffix from this boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CanonicalHistoryDelta {
-    pub first_index: CanonicalHistoryIndex,
+pub struct HistoryDelta {
+    pub first_index: usize,
     pub items: Vec<crate::history::HistoryItem>,
 }
 
-impl CanonicalHistoryDelta {
+impl HistoryDelta {
     pub fn new(first_index: usize, items: Vec<crate::history::HistoryItem>) -> Self {
-        Self {
-            first_index: CanonicalHistoryIndex::new(first_index),
-            items,
-        }
+        Self { first_index, items }
     }
 }
 
@@ -714,7 +672,7 @@ pub enum TurnEvent {
     Steered {
         turn_id: u64,
         ids: Vec<SteerId>,
-        delta: CanonicalHistoryDelta,
+        delta: HistoryDelta,
     },
 
     /// The steers `ids` were withdrawn and never join the conversation.
@@ -778,17 +736,11 @@ pub enum TurnEvent {
 
     /// Append-only committed history delta. The boundary is always canonical,
     /// even when the provider is operating on compacted model-visible history.
-    HistoryAppended {
-        turn_id: u64,
-        delta: CanonicalHistoryDelta,
-    },
+    HistoryAppended { turn_id: u64, delta: HistoryDelta },
 
     /// Canonical suffix replacement after a non-append engine history change.
     /// Synthetic checkpoint items are never included in this payload.
-    HistoryUpdated {
-        turn_id: u64,
-        update: CanonicalHistoryDelta,
-    },
+    HistoryUpdated { turn_id: u64, update: HistoryDelta },
 
     /// The agent turn completed (successfully or after cancellation). The
     /// engine commits none of the turn's steers after it: a steer it did not
@@ -799,7 +751,7 @@ pub enum TurnEvent {
         /// persist state that may have missed prior deltas. Normal append-only
         /// turns use `HistoryAppended` and leave this absent.
         #[serde(skip_serializing_if = "Option::is_none", default)]
-        history: Option<CanonicalHistoryDelta>,
+        history: Option<HistoryDelta>,
         meta: Option<TurnMeta>,
     },
 
@@ -1243,18 +1195,22 @@ mod tests {
     fn projected_model_history_boundaries_map_to_canonical_history() {
         let coordinates = ModelHistoryCoordinates::projected(1, 24);
 
-        assert_eq!(
-            coordinates.canonical_index(ModelHistoryIndex::new(0)).get(),
-            24
-        );
-        assert_eq!(
-            coordinates.canonical_index(ModelHistoryIndex::new(1)).get(),
-            24
-        );
-        assert_eq!(
-            coordinates.canonical_index(ModelHistoryIndex::new(2)).get(),
-            25
-        );
+        assert_eq!(coordinates.canonical_index(0), 24);
+        assert_eq!(coordinates.canonical_index(1), 24);
+        assert_eq!(coordinates.canonical_index(2), 25);
+    }
+
+    #[test]
+    fn a_delta_moves_to_canonical_history_without_the_summary_standing_in() {
+        let coordinates = ModelHistoryCoordinates::projected(1, 24);
+        let user = |text: &str| crate::history::HistoryItem::user(crate::Content::text(text));
+
+        let snapshot =
+            coordinates.canonical_delta(HistoryDelta::new(0, vec![user("summary"), user("kept")]));
+        assert_eq!(snapshot, HistoryDelta::new(24, vec![user("kept")]));
+
+        let append = coordinates.canonical_delta(HistoryDelta::new(2, vec![user("next")]));
+        assert_eq!(append, HistoryDelta::new(25, vec![user("next")]));
     }
 
     #[test]

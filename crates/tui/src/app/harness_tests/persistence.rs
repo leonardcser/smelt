@@ -629,7 +629,7 @@ fn large_response_starts_follow_up_while_the_writer_is_paused() {
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id,
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 1,
                 vec![HistoryItem::Assistant(protocol::AssistantStep::terminal(
                     Some(Content::text(body)),
@@ -2190,7 +2190,7 @@ fn store_backed_resume_uses_provider_snapshot_for_pre_request_compaction() {
         "provider snapshot below the threshold should prevent compaction: {sends:?}"
     );
     assert!(matches!(
-        rx.try_recv().expect("prepare request reply"),
+        rx.try_recv().expect("prepare request reply").decision,
         smelt_kernel::RequestDecision::Continue
     ));
     assert_eq!(resumed.session_snapshot().context_tokens, Some(100));
@@ -2482,7 +2482,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
         "restored context below the threshold should prevent compaction: {sends:?}"
     );
     assert!(matches!(
-        rx.try_recv().expect("prepare request reply"),
+        rx.try_recv().expect("prepare request reply").decision,
         smelt_kernel::RequestDecision::Continue
     ));
 }
@@ -2596,7 +2596,7 @@ fn cancel_or_shutdown_preserves_committed_tool_invocations() {
         app.feed_one(SourceEvent::engine(EngineEvent::Turn(
             TurnEvent::HistoryAppended {
                 turn_id: 42,
-                delta: protocol::CanonicalHistoryDelta::new(0, tool_history()),
+                delta: protocol::HistoryDelta::new(0, tool_history()),
             },
         )));
 
@@ -3627,32 +3627,32 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     }
     assert_eq!(compacted_marker_count(&app), 1);
 
-    let (replacement, coordinates) = match rx
+    let reply = rx
         .try_recv()
-        .expect("compaction prepare reply should be ready")
-    {
-        smelt_kernel::RequestDecision::ReplaceModelHistory {
-            history,
-            coordinates,
-        } => (history, coordinates),
-        decision => panic!("expected model-history replacement, got {decision:?}"),
+        .expect("compaction prepare reply should be ready");
+    let coordinates = reply.coordinates;
+    let smelt_kernel::RequestDecision::ReplaceHistory(replacement) = reply.decision else {
+        panic!(
+            "expected model-history replacement, got {:?}",
+            reply.decision
+        );
     };
     assert_eq!(coordinates.model_prefix_len(), 1);
-    assert_eq!(coordinates.canonical_start().get(), compacted_prefix_len);
+    assert_eq!(coordinates.canonical_start(), compacted_prefix_len);
     assert_eq!(replacement.len(), 2);
 
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::HistoryUpdated {
             turn_id: 42,
-            update: coordinates.canonical_delta(protocol::ModelHistoryIndex::ZERO, replacement),
+            update: coordinates.canonical_delta(protocol::HistoryDelta::new(0, replacement)),
         },
     )));
     assert_eq!(compacted_marker_count(&app), 1);
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id: 42,
-            delta: protocol::CanonicalHistoryDelta {
-                first_index: coordinates.canonical_index(protocol::ModelHistoryIndex::new(2)),
+            delta: protocol::HistoryDelta {
+                first_index: coordinates.canonical_index(2),
                 items: vec![HistoryItem::Assistant(AssistantStep::terminal(
                     Some(Content::text("reply after compaction")),
                     None,
@@ -3990,7 +3990,7 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::HistoryUpdated {
             turn_id: 7,
-            update: protocol::CanonicalHistoryDelta::new(0, replacement),
+            update: protocol::HistoryDelta::new(0, replacement),
         },
     )));
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(

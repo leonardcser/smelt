@@ -1812,7 +1812,7 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryUpdated {
             turn_id,
-            update: protocol::CanonicalHistoryDelta::new(0, Vec::new()),
+            update: protocol::HistoryDelta::new(0, Vec::new()),
         },
     )));
 
@@ -1829,7 +1829,7 @@ fn canonical_history_rebuild_waits_for_pending_permission_tool() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryUpdated {
             turn_id,
-            update: protocol::CanonicalHistoryDelta::new(0, Vec::new()),
+            update: protocol::HistoryDelta::new(0, Vec::new()),
         },
     )));
 

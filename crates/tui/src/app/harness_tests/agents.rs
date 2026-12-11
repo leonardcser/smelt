@@ -434,7 +434,7 @@ fn native_session_events_for_another_session_are_ignored() {
         session_id: "other-session".into(),
         event: Box::new(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 1,
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 0,
                 vec![protocol::HistoryItem::Assistant(
                     protocol::AssistantStep::terminal(
@@ -693,7 +693,7 @@ fn rewinding_drops_a_reply_claude_code_is_streaming_on_its_own() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id,
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 app.session_history().len(),
                 vec![protocol::HistoryItem::Assistant(
                     protocol::AssistantStep::terminal(
@@ -871,7 +871,7 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id: 7,
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 app.session_snapshot().history.len(),
                 vec![
                     protocol::HistoryItem::note(process),
@@ -915,7 +915,7 @@ fn agent_says(app: &mut TestApp, parent: &str, id: &str, index: usize, text: &st
         id,
         protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 0,
-            delta: protocol::CanonicalHistoryDelta::new(index, said(text)),
+            delta: protocol::HistoryDelta::new(index, said(text)),
         }),
     );
 }
@@ -1066,7 +1066,7 @@ fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
         protocol::EngineEvent::Turn(TurnEvent::Steered {
             turn_id: 0,
             ids: Vec::new(),
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 1,
                 vec![protocol::HistoryItem::user(protocol::Content::text(
                     "STEERED_TEXT",

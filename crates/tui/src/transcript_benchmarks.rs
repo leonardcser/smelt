@@ -4625,7 +4625,7 @@ fn run_history_appended_hot_path(
     let (sample, snapshot) = capture_hot_path_sample("history_appended", history_len, || {
         app.dispatch_engine_event(protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
             turn_id: 1,
-            delta: protocol::CanonicalHistoryDelta::new(history_len, vec![item]),
+            delta: protocol::HistoryDelta::new(history_len, vec![item]),
         }));
         app.flush_persist();
     });

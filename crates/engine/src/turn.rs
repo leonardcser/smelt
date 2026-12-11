@@ -3,13 +3,14 @@
 //! channel, which this adapter reads while the turn runs.
 
 use crate::agent::{dispatch_background_cmd, next_request_id, provider_client, BackgroundCtx};
-use crate::host::HostCall;
+use crate::host::{HostCall, RequestReply};
 use crate::{EngineConfig, EngineEventSender, HostCallSender};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use protocol::{
-    AgentMode, Decision, EngineEvent, StartTurnPayload, ToolDef, ToolEvaluation, ToolExecutionMode,
-    ToolOutcome, ToolVisibility, TurnHistory, UiCommand,
+    AgentMode, Decision, EngineEvent, ModelHistoryCoordinates, StartTurnPayload, ToolDef,
+    ToolEvaluation, ToolExecutionMode, ToolOutcome, ToolVisibility, TurnEvent, TurnHistory,
+    UiCommand,
 };
 use smelt_kernel::{
     Control, Hooks, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision, Services,
@@ -61,9 +62,10 @@ pub(crate) async fn run(
         return;
     };
     let frontend = Frontend::new(core_tools, event_tx, tool_visibility, tools, mode);
-    let hooks = HostHooks::new(host_tx.clone(), request_config.request_audit);
+    let hooks =
+        HostHooks::new(host_tx.clone(), request_config.request_audit).at(history.coordinates);
     let events = |event: protocol::TurnEvent| {
-        let _ = event_tx.send(event.into());
+        let _ = event_tx.send(hooks.in_session(event).into());
     };
     let clock = std::sync::Arc::clone(&config.clock);
     let (control_tx, mut controls) = mpsc::unbounded_channel();
@@ -71,7 +73,6 @@ pub(crate) async fn run(
         Turn {
             turn_id,
             history: history.items,
-            coordinates: history.coordinates,
             ..Turn::new(
                 TurnSettings {
                     system_prompt,
@@ -480,12 +481,74 @@ fn denial_outcome(message: Option<String>) -> ToolOutcome {
 pub(crate) struct HostHooks {
     host: HostCallSender,
     audit: protocol::RequestAuditMode,
+    /// Where the turn's history sits in the session's history. A host's
+    /// replacement moves it.
+    coordinates: Mutex<ModelHistoryCoordinates>,
 }
 
 impl HostHooks {
     /// Hooks that ask the host, and hand it request audits as `audit` says.
     pub(crate) fn new(host: HostCallSender, audit: protocol::RequestAuditMode) -> Self {
-        Self { host, audit }
+        Self {
+            host,
+            audit,
+            coordinates: Mutex::new(ModelHistoryCoordinates::canonical()),
+        }
+    }
+
+    /// These hooks for a turn whose history sits in the session at `coordinates`.
+    pub(crate) fn at(self, coordinates: ModelHistoryCoordinates) -> Self {
+        *self.coordinates.lock().unwrap() = coordinates;
+        self
+    }
+
+    /// `event` with its history indexed in the session's history rather
+    /// than the turn's.
+    pub(crate) fn in_session(&self, event: TurnEvent) -> TurnEvent {
+        let coordinates = *self.coordinates.lock().unwrap();
+        match event {
+            TurnEvent::HistoryAppended { turn_id, delta } => TurnEvent::HistoryAppended {
+                turn_id,
+                delta: coordinates.canonical_delta(delta),
+            },
+            TurnEvent::HistoryUpdated { turn_id, update } => TurnEvent::HistoryUpdated {
+                turn_id,
+                update: coordinates.canonical_delta(update),
+            },
+            TurnEvent::Steered {
+                turn_id,
+                ids,
+                delta,
+            } => TurnEvent::Steered {
+                turn_id,
+                ids,
+                delta: coordinates.canonical_delta(delta),
+            },
+            TurnEvent::TurnComplete {
+                turn_id,
+                history,
+                meta,
+            } => TurnEvent::TurnComplete {
+                turn_id,
+                history: history.map(|delta| coordinates.canonical_delta(delta)),
+                meta,
+            },
+            event => event,
+        }
+    }
+
+    /// The decision of the host's `reply`. A replacement the turn takes
+    /// moves the turn's history to where the host says it sits.
+    fn decide(&self, reply: RequestReply) -> RequestDecision {
+        let replaced = match &reply.decision {
+            RequestDecision::Replace(messages) => !messages.is_empty(),
+            RequestDecision::ReplaceHistory(history) => !history.is_empty(),
+            _ => false,
+        };
+        if replaced {
+            *self.coordinates.lock().unwrap() = reply.coordinates;
+        }
+        reply.decision
     }
 
     fn call<T: Send + 'static>(
@@ -516,15 +579,16 @@ impl Hooks for HostHooks {
         messages: PreparedRequestMessages,
         estimated_tokens: u32,
     ) -> BoxFuture<'a, RequestDecision> {
-        self.call(
+        let reply = self.call(
             |reply| HostCall::PrepareRequest {
                 turn_id,
                 messages,
                 estimated_tokens,
                 reply,
             },
-            RequestDecision::Continue,
-        )
+            RequestDecision::Continue.into(),
+        );
+        Box::pin(async move { self.decide(reply.await) })
     }
 
     fn on_response<'a>(
@@ -547,14 +611,15 @@ impl Hooks for HostHooks {
         turn_id: u64,
         messages: Vec<protocol::Message>,
     ) -> BoxFuture<'a, RequestDecision> {
-        self.call(
+        let reply = self.call(
             |reply| HostCall::RecoverFromContextLimit {
                 turn_id,
                 messages,
                 reply,
             },
-            RequestDecision::Continue,
-        )
+            RequestDecision::Continue.into(),
+        );
+        Box::pin(async move { self.decide(reply.await) })
     }
 
     fn on_request_attempt(&self, attempt: &RequestAttempt<'_>) {

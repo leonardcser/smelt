@@ -3240,7 +3240,7 @@ mod tests {
             protocol::EngineEvent::Turn(protocol::TurnEvent::Steered {
                 turn_id: 1,
                 ids: vec![app.sent_steer_id("request now")],
-                delta: protocol::CanonicalHistoryDelta::new(
+                delta: protocol::HistoryDelta::new(
                     app.session_message_count(),
                     vec![
                         protocol::HistoryItem::user(protocol::Content::text("request now"))

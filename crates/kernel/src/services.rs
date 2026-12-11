@@ -3,8 +3,8 @@
 
 use futures_util::future::BoxFuture;
 use protocol::{
-    HistoryItem, InvocationId, Message, ModelHistoryCoordinates, ModelTarget, ToolExecutionMode,
-    ToolInvocation, ToolOutcome, TurnEvent,
+    HistoryItem, InvocationId, Message, ModelTarget, ToolExecutionMode, ToolInvocation,
+    ToolOutcome, TurnEvent,
 };
 use serde_json::Value;
 use smelt_llm::{CancellationToken, ProviderClient, RequestAttemptInfo, ToolDefinition};
@@ -233,42 +233,20 @@ pub struct NoHooks;
 
 impl Hooks for NoHooks {}
 
-/// What a hook decides about the next request.
+/// What a hook decides about the next request. An empty replacement
+/// changes nothing.
 #[derive(Debug)]
 pub enum RequestDecision {
     Continue,
     /// End the turn without sending another request or acknowledging pending
     /// steering inputs. The host retains those inputs for a subsequent turn.
     Stop,
-    Replace {
-        messages: Vec<Message>,
-        coordinates: ModelHistoryCoordinates,
-    },
-    /// Replace the model view without discarding canonical message metadata.
-    ReplaceModelHistory {
-        history: Vec<HistoryItem>,
-        coordinates: ModelHistoryCoordinates,
-    },
+    /// Send the request with these messages as the conversation instead, as
+    /// after compacting it.
+    Replace(Vec<Message>),
+    /// Like `Replace`, keeping what history items know beyond their messages.
+    ReplaceHistory(Vec<HistoryItem>),
     Abort(String),
-}
-
-impl RequestDecision {
-    pub fn replace_canonical_history(messages: Vec<Message>) -> Self {
-        Self::Replace {
-            messages,
-            coordinates: ModelHistoryCoordinates::canonical(),
-        }
-    }
-
-    pub fn replace_model_history(
-        history: Vec<HistoryItem>,
-        coordinates: ModelHistoryCoordinates,
-    ) -> Self {
-        Self::ReplaceModelHistory {
-            history,
-            coordinates,
-        }
-    }
 }
 
 /// The messages of a request: the wire view, with the system prompt, and the

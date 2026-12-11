@@ -94,10 +94,7 @@ fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::TurnComplete {
             turn_id: 1,
-            history: Some(protocol::CanonicalHistoryDelta::new(
-                0,
-                completed_history.clone(),
-            )),
+            history: Some(protocol::HistoryDelta::new(0, completed_history.clone())),
             meta: None,
         },
     )));
@@ -110,7 +107,7 @@ fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryUpdated {
             turn_id: 2,
-            update: protocol::CanonicalHistoryDelta::new(0, in_flight_history),
+            update: protocol::HistoryDelta::new(0, in_flight_history),
         },
     )));
 

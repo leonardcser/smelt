@@ -400,7 +400,7 @@ impl TestApp {
                     protocol::TurnEvent::TurnComplete {
                         turn_id,
                         history: (!history.is_empty())
-                            .then(|| protocol::CanonicalHistoryDelta::new(0, history)),
+                            .then(|| protocol::HistoryDelta::new(0, history)),
                         meta: None,
                     },
                 )));
@@ -558,8 +558,9 @@ impl TestApp {
         let replacement = match rx
             .try_recv()
             .expect("compaction prepare reply should be ready")
+            .decision
         {
-            smelt_kernel::RequestDecision::ReplaceModelHistory { history, .. } => history,
+            smelt_kernel::RequestDecision::ReplaceHistory(history) => history,
             decision => panic!("expected compaction replacement, got {decision:?}"),
         };
         assert!(!replacement.is_empty(), "compaction replacement is empty");

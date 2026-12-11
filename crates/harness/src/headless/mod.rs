@@ -754,7 +754,7 @@ mod tests {
         event_tx
             .send(EngineEvent::Turn(TurnEvent::HistoryAppended {
                 turn_id: payload.turn_id,
-                delta: protocol::CanonicalHistoryDelta::new(
+                delta: protocol::HistoryDelta::new(
                     first_index,
                     vec![
                         protocol::HistoryItem::user(Content::text(prompt)),
@@ -819,10 +819,7 @@ mod tests {
             event_tx
                 .send(EngineEvent::Turn(TurnEvent::TurnComplete {
                     turn_id: payload.turn_id,
-                    history: Some(protocol::CanonicalHistoryDelta::new(
-                        first_index,
-                        reported.clone(),
-                    )),
+                    history: Some(protocol::HistoryDelta::new(first_index, reported.clone())),
                     meta: Some(protocol::TurnMeta {
                         elapsed_ms: 0,
                         avg_tps: None,

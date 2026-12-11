@@ -149,7 +149,7 @@ async fn run(
                 delta,
                 ..
             })) => {
-                assert_eq!(delta.first_index.get(), history.len());
+                assert_eq!(delta.first_index, history.len());
                 history.extend(delta.items);
             }
             EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {

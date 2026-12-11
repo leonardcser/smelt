@@ -1115,7 +1115,7 @@ mod tests {
         app.feed_one(crate::event_source::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id: 1,
-                update: protocol::CanonicalHistoryDelta::new(
+                update: protocol::HistoryDelta::new(
                     0,
                     vec![protocol::HistoryItem::note(
                         protocol::HistoryNote::mode_change(note),
@@ -1149,7 +1149,7 @@ mod tests {
         app.feed_one(crate::event_source::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryAppended {
                 turn_id: 1,
-                delta: protocol::CanonicalHistoryDelta::new(1, vec![item]),
+                delta: protocol::HistoryDelta::new(1, vec![item]),
             }),
         ));
 
@@ -1171,7 +1171,7 @@ mod tests {
         app.feed_one(crate::event_source::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::HistoryUpdated {
                 turn_id: 1,
-                update: protocol::CanonicalHistoryDelta::new(
+                update: protocol::HistoryDelta::new(
                     0,
                     vec![protocol::HistoryItem::note(
                         protocol::HistoryNote::mode_change(note),

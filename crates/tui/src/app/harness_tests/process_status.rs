@@ -862,7 +862,7 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id: 7,
-            delta: protocol::CanonicalHistoryDelta::new(
+            delta: protocol::HistoryDelta::new(
                 app.session_snapshot().history.len(),
                 vec![protocol::HistoryItem::note(note)],
             ),
@@ -925,10 +925,7 @@ fn mid_turn_job_completions_wait_dimmed_under_the_transcript() {
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
             turn_id: 7,
-            delta: protocol::CanonicalHistoryDelta::new(
-                app.session_snapshot().history.len(),
-                notes,
-            ),
+            delta: protocol::HistoryDelta::new(app.session_snapshot().history.len(), notes),
         },
     )));
     let frame = app.render_to_frame();

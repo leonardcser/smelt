@@ -606,7 +606,7 @@ impl TuiApp {
             | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
                 self.flush_streaming_thinking();
                 self.flush_streaming_text();
-                self.append_engine_history_items(delta.first_index.get(), delta.items);
+                self.append_engine_history_items(delta.first_index, delta.items);
                 self.save_session();
             }
             EngineEvent::NativeModeChanged { mode, .. } => self.sync_native_mode(mode),
@@ -749,8 +749,7 @@ impl TuiApp {
                     self.flush_streaming_text();
                     // Input leaves the queue only once its history joined the
                     // transcript, so a rejected delta loses nothing.
-                    let appended =
-                        self.append_engine_history_items(delta.first_index.get(), delta.items);
+                    let appended = self.append_engine_history_items(delta.first_index, delta.items);
                     let committed = if appended > 0 {
                         self.prompt.steered(&ids)
                     } else {
@@ -1083,7 +1082,7 @@ impl TuiApp {
                         .items
                         .iter()
                         .any(|item| matches!(item, protocol::HistoryItem::Assistant(_)));
-                    self.append_engine_history_items(delta.first_index.get(), delta.items);
+                    self.append_engine_history_items(delta.first_index, delta.items);
                     self.save_session();
                 }
                 SessionControl::Continue
@@ -1097,7 +1096,7 @@ impl TuiApp {
                         .items
                         .iter()
                         .any(|item| matches!(item, protocol::HistoryItem::Assistant(_)));
-                    self.set_history_from(update.first_index.get(), update.items);
+                    self.set_history_from(update.first_index, update.items);
                     self.save_session();
                 }
                 SessionControl::Continue
@@ -1111,7 +1110,7 @@ impl TuiApp {
                     SessionControl::Continue
                 } else {
                     if let Some(history) = history {
-                        let first_index = history.first_index.get();
+                        let first_index = history.first_index;
                         let items = self.preserve_submitted_item_in_history_update(
                             first_index,
                             history.items,
@@ -1200,7 +1199,7 @@ impl TuiApp {
                 ..
             }) if !history.items.is_empty() => {
                 // Persist final messages from a cancelled turn without rebuilding the screen.
-                self.set_history_from(history.first_index.get(), history.items);
+                self.set_history_from(history.first_index, history.items);
                 self.save_session();
             }
             event @ (EngineEvent::EngineAskDelta { .. }
