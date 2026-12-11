@@ -986,13 +986,13 @@ pub struct StartTurnPayload {
     /// What an agent backend appends to, or puts in place of, its own prompt.
     #[serde(default)]
     pub native_prompt: NativeSystemPrompt,
+    /// Which of `tools` the frontend can run.
     #[serde(default)]
     pub tool_visibility: ToolVisibility,
-    /// Complete tool registry before frontend availability filtering. Ownership
-    /// is resolved first; execution availability is applied using `tool_visibility`.
-    /// Tools registered in Lua. The engine
-    /// includes these in the LLM tool definitions and proxies execution
-    /// back to the TUI via `ToolDispatch`.
+    /// Every tool registered in Lua, before `tool_visibility` filters them:
+    /// an agent backend resolves which native tools they replace first. The
+    /// engine offers the visible ones to the model and sends their calls back
+    /// to the frontend as `ToolDispatch`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub tools: Vec<ToolDef>,
 }
