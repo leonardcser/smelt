@@ -1203,30 +1203,9 @@ impl smelt_core::host::LuaSession for SessionLuaHost<'_> {
     fn ask(
         &mut self,
         system: Option<String>,
-        mut request: smelt_core::lua::ask::AskRequest,
+        request: smelt_core::lua::ask::AskRequest,
     ) -> Result<(), String> {
-        let app = &mut *self.app;
-        let session_id = app.conversation.session().id.clone();
-        let context = match system {
-            Some(system) => smelt_core::lua::ask::AskContext::standalone(system, session_id),
-            None => {
-                request.inherit_history(
-                    app.conversation.model_history_read(),
-                    app.current_artifact_dir(),
-                )?;
-                smelt_core::lua::ask::AskContext {
-                    system: app.assemble_system_prompt(),
-                    tools: app
-                        .lua
-                        .tool_defs(smelt_core::lua::ToolVisibility::Interactive),
-                    mode: app.core.config.mode.clone(),
-                    reasoning_effort: app.core.config.reasoning_effort.clone(),
-                    fast_mode: app.fast_mode(),
-                    session_id,
-                }
-            }
-        };
-        smelt_core::lua::ask::send(&mut app.core, context, request)
+        smelt_harness::session_host::ask::send(&mut *self.app, system, request)
     }
 
     fn begin_context_recalculation(

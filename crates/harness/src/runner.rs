@@ -12,7 +12,7 @@ use protocol::{Content, EngineEvent, UiCommand};
 use crate::session_host::requests::{self, RequestHooks, TurnRun};
 use crate::session_host::SessionFrontend;
 use smelt_core::host::{ContextWork, EngineState, LuaSession, SessionStatus};
-use smelt_core::lua::ask::{AskContext, AskRequest};
+use smelt_core::lua::ask::AskRequest;
 use smelt_core::messages::MessageKind;
 use smelt_core::runtime::Core;
 use smelt_session::writer::ClosePolicy;
@@ -232,31 +232,8 @@ impl<C: Client> LuaSession for Runner<C> {
         format!("{turn}/0")
     }
 
-    fn ask(&mut self, system: Option<String>, mut request: AskRequest) -> Result<(), String> {
-        let session_id = self.session.session().id.clone();
-        let context = match system {
-            Some(system) => AskContext::standalone(system, session_id),
-            None => {
-                request.inherit_history(
-                    self.session.document().model_history_read(),
-                    self.session.artifact_dir(),
-                )?;
-                let project = self.project_context();
-                AskContext {
-                    system: project.system_prompt,
-                    tools: project
-                        .tools
-                        .into_iter()
-                        .filter(|tool| self.tool_visibility().includes(tool.headless))
-                        .collect(),
-                    mode: self.core.config.mode.clone(),
-                    reasoning_effort: self.core.config.reasoning_effort.clone(),
-                    fast_mode: self.fast_mode(),
-                    session_id,
-                }
-            }
-        };
-        smelt_core::lua::ask::send(&mut self.core, context, request)
+    fn ask(&mut self, system: Option<String>, request: AskRequest) -> Result<(), String> {
+        crate::session_host::ask::send(self, system, request)
     }
 
     fn begin_context_recalculation(&mut self, _label: String) -> Box<dyn ContextWork> {
@@ -437,15 +414,7 @@ impl<C: Client> Runner<C> {
     }
 
     pub(crate) fn project_context(&self) -> protocol::AgentProjectContext {
-        let mut context = crate::session_host::prompt::project_context(
-            &self.core,
-            &self.lua,
-            self.tool_visibility(),
-        );
-        if !crate::session_host::prompt::capabilities(&self.core).tool_calling {
-            context.tools.clear();
-        }
-        context
+        crate::session_host::prompt::project_context(&self.core, &self.lua, self.tool_visibility())
     }
 
     fn fast_mode(&self) -> bool {

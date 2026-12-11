@@ -634,11 +634,8 @@ mod tests {
     }
 
     #[test]
-    fn headless_tool_defs_follow_tool_calling_capability() {
-        let enabled = headless_app(true);
-        let disabled = headless_app(false);
-
-        let registry = enabled.project_context().tools;
+    fn headless_tool_defs_hold_the_registry_and_filter_by_visibility() {
+        let registry = headless_app(true).project_context().tools;
         assert!(registry
             .iter()
             .any(|tool| tool.name == "headless_probe" && tool.headless));
@@ -651,7 +648,6 @@ mod tests {
             .collect();
         assert!(available.iter().any(|tool| tool.name == "headless_probe"));
         assert!(!available.iter().any(|tool| tool.name == "ui_only_probe"));
-        assert!(disabled.project_context().tools.is_empty());
     }
 
     #[test]
