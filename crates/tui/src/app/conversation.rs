@@ -1062,20 +1062,6 @@ impl ConversationRuntime {
         self.apply_metadata_mutation(MetadataMutation::SetCwd { cwd });
     }
 
-    pub(crate) fn finish_turn_state(
-        &mut self,
-        history_len: usize,
-        meta: protocol::TurnMeta,
-        update_context_token_history_len: bool,
-    ) -> bool {
-        self.apply_turn_state_mutation(TurnStateMutation::Finish {
-            history_len,
-            meta,
-            update_context_token_history_len,
-        })
-        .applied
-    }
-
     pub(crate) fn set_checkpoint(&mut self, checkpoint: Option<smelt_session::ContextCheckpoint>) {
         self.apply_turn_state_mutation(TurnStateMutation::SetCheckpoint { checkpoint });
     }

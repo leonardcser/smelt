@@ -311,6 +311,7 @@ impl Runner<HeadlessClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_host::SessionFrontend;
     use protocol::UiCommand;
     use smelt_core::runtime::Core;
     use smelt_core::{config, FrontendKind, RuntimeState, StartupOverrides};
@@ -503,7 +504,7 @@ mod tests {
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            app.drive_lua_tasks();
+            app.drive_lua();
             if let Ok(UiCommand::ToolEvaluationResponse { evaluation, .. }) = commands.try_recv() {
                 assert!(
                     evaluation.metadata.preflight_error.is_none(),
@@ -546,7 +547,7 @@ mod tests {
             args.clone(),
         );
         loop {
-            app.drive_lua_tasks();
+            app.drive_lua();
             if let Ok(UiCommand::ToolResult {
                 content, is_error, ..
             }) = commands.try_recv()
@@ -776,6 +777,35 @@ mod tests {
             })
             .unwrap();
         history
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lua_turn_events_fire_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, mut cmd_rx, event_tx) = saving_headless_app(root.path());
+        let lua = app.lua.execution();
+        app.lend(|| {
+            lua.lua
+                .load(
+                    r#"
+                    seen = {}
+                    smelt.events.on({ "turn_start", "turn_complete", "turn_end" }, function(_, name)
+                        table.insert(seen, name)
+                    end)
+                    "#,
+                )
+                .exec()
+        })
+        .unwrap();
+
+        let (end, _) = tokio::join!(
+            app.run_turn(Content::text("hello")),
+            answer_turn(&mut cmd_rx, &event_tx, "hello", "hi"),
+        );
+
+        assert_eq!(end, TurnEnd::Completed);
+        let seen: Vec<String> = lua.lua.globals().get("seen").unwrap();
+        assert_eq!(seen, ["turn_start", "turn_complete", "turn_end"]);
     }
 
     #[tokio::test(flavor = "current_thread")]

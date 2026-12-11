@@ -15,7 +15,6 @@ use smelt_core::host::{ContextWork, EngineState, LuaSession, SessionStatus};
 use smelt_core::lua::ask::{AskContext, AskRequest};
 use smelt_core::messages::MessageKind;
 use smelt_core::runtime::Core;
-use smelt_session::document::TurnStateMutation;
 use smelt_session::writer::ClosePolicy;
 use smelt_session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
 
@@ -88,6 +87,8 @@ pub enum TurnEnd {
 struct TurnRecord {
     meta: Option<protocol::TurnMeta>,
     context_tokens_updated: bool,
+    error_kind: Option<protocol::EngineAskErrorKind>,
+    retry_at_ms: Option<u64>,
 }
 
 pub struct Runner<C> {
@@ -454,7 +455,9 @@ impl<C: Client> Runner<C> {
             .unwrap_or(self.core.config.settings.fast_mode)
     }
 
-    pub(crate) fn drive_lua_tasks(&mut self) {
+    /// Runs the Lua work that is due: task resumes and signal handlers.
+    /// Returns whether signal handlers are left for another pass.
+    pub(crate) fn drive_lua(&mut self) -> bool {
         let lua = self.lua.execution();
         let now = self.core.clock.instant_now();
         let outputs = self.lend(|| {
@@ -462,6 +465,7 @@ impl<C: Client> Runner<C> {
             lua.drive_tasks(now)
         });
         crate::session_host::tools::apply_task_outputs(self, outputs);
+        crate::session_host::signals::drain(self)
     }
 
     /// Runs the callbacks of an auxiliary request event; returns whether it
@@ -714,13 +718,26 @@ impl<C: Client> Runner<C> {
                 .warn(&format!("session completion unavailable: {error}"));
         }
         let session_id = self.session_id().to_owned();
+        crate::session_host::turn::announce_start(&mut self.core);
+        self.drive_lua();
 
         let started = std::time::Instant::now();
+        let mut run = TurnRecord::default();
         let end = match self.start_turn(turn_id, content) {
             Ok(claude_code) => {
-                let mut run = TurnRecord::default();
                 let end = self.drive_turn(&session_id, claude_code, &mut run).await;
-                self.record_finished_turn(run, started.elapsed(), end);
+                let local = protocol::TurnMeta {
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    avg_tps: None,
+                    display_tps: None,
+                    interrupted: end == TurnEnd::Interrupted,
+                };
+                crate::session_host::turn::record_end(
+                    self,
+                    run.meta.take(),
+                    local,
+                    run.context_tokens_updated,
+                );
                 end
             }
             Err(error) => {
@@ -728,6 +745,16 @@ impl<C: Client> Runner<C> {
                 TurnEnd::NotStarted
             }
         };
+        crate::session_host::turn::announce_end(
+            &mut self.core,
+            smelt_core::signals::TurnEnd {
+                cancelled: end != TurnEnd::Completed,
+                continuation_token: None,
+                error_kind: run.error_kind.map(|kind| kind.as_str().to_owned()),
+                retry_at_ms: run.retry_at_ms,
+            },
+        );
+        self.drive_lua();
 
         if let Some(warning) =
             self.core
@@ -747,35 +774,6 @@ impl<C: Client> Runner<C> {
         }
         self.save();
         end
-    }
-
-    /// Records the turn's meta and context at its end, so a rewind restores them.
-    fn record_finished_turn(
-        &mut self,
-        run: TurnRecord,
-        elapsed: std::time::Duration,
-        end: TurnEnd,
-    ) {
-        let avg_tps = run.meta.as_ref().and_then(|meta| meta.avg_tps);
-        let meta = protocol::TurnMeta {
-            elapsed_ms: elapsed.as_millis() as u64,
-            avg_tps,
-            display_tps: run
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.display_tps)
-                .or(avg_tps),
-            interrupted: end == TurnEnd::Interrupted
-                || run.meta.is_some_and(|meta| meta.interrupted),
-        };
-        let history_len = self.session.document().history_len();
-        self.session
-            .document_mut()
-            .apply_turn_state(TurnStateMutation::Finish {
-                history_len,
-                meta,
-                update_context_token_history_len: run.context_tokens_updated,
-            });
     }
 
     /// Sends the turn to the engine; returns whether Claude Code runs it.
@@ -858,8 +856,11 @@ impl<C: Client> Runner<C> {
         let mut cancelled = false;
         let persistence = self.session.persistence_wake();
         loop {
-            self.drive_lua_tasks();
-            let wakeup = self.next_lua_wakeup();
+            let wakeup = if self.drive_lua() {
+                Some(self.core.clock.instant_now())
+            } else {
+                self.next_lua_wakeup()
+            };
             let output = tokio::select! {
                 biased;
                 input = self.client.input(), if !cancelled => {
@@ -966,7 +967,18 @@ impl<C: Client> Runner<C> {
                         return end;
                     }
                 }
-                EngineEvent::TurnPreparationError { .. } | EngineEvent::TurnError { .. } => {
+                EngineEvent::TurnPreparationError { message, .. } => {
+                    crate::session_host::turn::announce_error(&mut self.core, message);
+                    return TurnEnd::Failed;
+                }
+                EngineEvent::TurnError {
+                    message,
+                    kind,
+                    retry_at_ms,
+                } => {
+                    crate::session_host::turn::announce_error(&mut self.core, message);
+                    run.error_kind = *kind;
+                    run.retry_at_ms = *retry_at_ms;
                     return TurnEnd::Failed;
                 }
                 EngineEvent::TurnComplete {
@@ -980,6 +992,7 @@ impl<C: Client> Runner<C> {
                             return end;
                         }
                     }
+                    crate::session_host::turn::announce_complete(&mut self.core, meta.as_ref());
                     run.meta = meta.clone();
                     return if cancelled || meta.as_ref().is_some_and(|meta| meta.interrupted) {
                         TurnEnd::Interrupted

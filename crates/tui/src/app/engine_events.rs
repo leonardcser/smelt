@@ -1126,15 +1126,10 @@ impl TuiApp {
                         );
                         self.set_history_from(first_index, items);
                     }
-                    let payload = meta.clone().unwrap_or(protocol::TurnMeta {
-                        elapsed_ms: 0,
-                        avg_tps: None,
-                        display_tps: None,
-                        interrupted: false,
-                    });
-                    self.core
-                        .signals
-                        .emit_dyn("turn_complete", std::rc::Rc::new(payload));
+                    smelt_harness::session_host::turn::announce_complete(
+                        &mut self.core,
+                        meta.as_ref(),
+                    );
                     self.conversation.set_pending_meta(meta);
                     SessionControl::Done
                 }
@@ -1168,12 +1163,7 @@ impl TuiApp {
                 {
                     self.working.finish(TurnOutcome::Errored);
                 };
-                self.core.signals.emit_dyn(
-                    "turn_error",
-                    std::rc::Rc::new(smelt_core::signals::TurnError {
-                        message: message.clone(),
-                    }),
-                );
+                smelt_harness::session_host::turn::announce_error(&mut self.core, &message);
                 self.report_turn_error(message, kind);
                 SessionControl::Error { kind, retry_at_ms }
             }

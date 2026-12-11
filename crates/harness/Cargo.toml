@@ -17,6 +17,7 @@ smelt-core.workspace = true
 smelt-engine.workspace = true
 smelt-kernel.workspace = true
 smelt-llm.workspace = true
+smelt-perf.workspace = true
 smelt-protocol.workspace = true
 smelt-session.workspace = true
 smelt-text.workspace = true

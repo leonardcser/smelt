@@ -930,10 +930,7 @@ impl TuiApp {
             let submitted = smelt_buffer::text::trim_whitespace(&submitted);
             self.publish_turn_input((!submitted.is_empty()).then(|| submitted.to_owned()));
         }
-        self.core.signals.emit_dyn(
-            "turn_start",
-            std::rc::Rc::new(smelt_core::signals::EventStub),
-        );
+        smelt_harness::session_host::turn::announce_start(&mut self.core);
         self.pump_lua();
         if self
             .conversation
@@ -1392,23 +1389,16 @@ impl TuiApp {
         )
     }
 
-    fn record_finished_turn_state(&mut self, ui_meta: protocol::TurnMeta) {
-        let mut meta = match self.conversation.take_pending_meta() {
-            Some(engine_meta) => protocol::TurnMeta {
-                elapsed_ms: ui_meta.elapsed_ms,
-                avg_tps: engine_meta.avg_tps.or(ui_meta.avg_tps),
-                display_tps: engine_meta.display_tps.or(ui_meta.display_tps),
-                interrupted: engine_meta.interrupted,
-            },
-            None => ui_meta,
-        };
-        if meta.display_tps.is_none() {
-            meta.display_tps = meta.avg_tps.or_else(|| self.working.display_tps());
-        }
-        let history_len = self.session_history_len();
-        let update_context_token_history_len = self.conversation.take_context_tokens_updated();
-        self.conversation
-            .finish_turn_state(history_len, meta, update_context_token_history_len);
+    fn record_finished_turn_state(&mut self, mut ui_meta: protocol::TurnMeta) {
+        ui_meta.display_tps = ui_meta.display_tps.or_else(|| self.working.display_tps());
+        let engine_meta = self.conversation.take_pending_meta();
+        let context_tokens_updated = self.conversation.take_context_tokens_updated();
+        smelt_harness::session_host::turn::record_end(
+            self,
+            engine_meta,
+            ui_meta,
+            context_tokens_updated,
+        );
     }
 
     fn cancel_turn_lua_tasks(&mut self) {
@@ -1540,14 +1530,14 @@ impl TuiApp {
             self.conversation.clear_continuation();
             None
         };
-        self.core.signals.emit_dyn(
-            "turn_end",
-            std::rc::Rc::new(smelt_core::signals::TurnEnd {
+        smelt_harness::session_host::turn::announce_end(
+            &mut self.core,
+            smelt_core::signals::TurnEnd {
                 cancelled: interrupted,
                 continuation_token,
                 error_kind: error_kind.map(|kind| kind.as_str().to_string()),
                 retry_at_ms,
-            }),
+            },
         );
     }
 

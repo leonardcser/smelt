@@ -964,7 +964,7 @@ impl TuiApp {
         fire.callbacks
             .iter()
             .filter_map(|callback| {
-                self.call_signal_callback(&fire, callback)
+                smelt_harness::session_host::signals::call(self, &fire, callback)
                     .err()
                     .map(|error| format!("event `{name}`: {error}"))
             })

@@ -1,7 +1,11 @@
 //! What a turn changes in its session, the same under every frontend.
 
-use protocol::TokenUsage;
-use smelt_session::document::UsageMutation;
+use std::rc::Rc;
+
+use protocol::{TokenUsage, TurnMeta};
+use smelt_core::runtime::Core;
+use smelt_core::signals;
+use smelt_session::document::{TurnStateMutation, UsageMutation};
 
 use super::SessionFrontend;
 
@@ -109,4 +113,65 @@ pub fn start<F: SessionFrontend>(
         tool_visibility,
         tools,
     }
+}
+
+/// Records how the turn ended - how long it ran, how fast, whether it was
+/// interrupted - and its context reading, so a rewind restores them.
+/// `engine` is what the engine measured, `local` what the frontend saw.
+pub fn record_end<F: SessionFrontend>(
+    frontend: &mut F,
+    engine: Option<TurnMeta>,
+    local: TurnMeta,
+    context_tokens_updated: bool,
+) -> TurnMeta {
+    let mut meta = match engine {
+        Some(engine) => TurnMeta {
+            elapsed_ms: local.elapsed_ms,
+            avg_tps: engine.avg_tps.or(local.avg_tps),
+            display_tps: engine.display_tps.or(local.display_tps),
+            interrupted: engine.interrupted || local.interrupted,
+        },
+        None => local,
+    };
+    meta.display_tps = meta.display_tps.or(meta.avg_tps);
+    let document = frontend.open_session_mut().document_mut();
+    let history_len = document.history_len();
+    document.apply_turn_state(TurnStateMutation::Finish {
+        history_len,
+        meta: meta.clone(),
+        update_context_token_history_len: context_tokens_updated,
+    });
+    meta
+}
+
+/// Tells Lua a turn starts, before its request is built.
+pub fn announce_start(core: &mut Core) {
+    core.signals
+        .emit_dyn("turn_start", Rc::new(signals::EventStub));
+}
+
+/// Tells Lua the engine finished the turn.
+pub fn announce_complete(core: &mut Core, meta: Option<&TurnMeta>) {
+    let meta = meta.cloned().unwrap_or(TurnMeta {
+        elapsed_ms: 0,
+        avg_tps: None,
+        display_tps: None,
+        interrupted: false,
+    });
+    core.signals.emit_dyn("turn_complete", Rc::new(meta));
+}
+
+/// Tells Lua the turn failed with `message`.
+pub fn announce_error(core: &mut Core, message: &str) {
+    core.signals.emit_dyn(
+        "turn_error",
+        Rc::new(signals::TurnError {
+            message: message.to_owned(),
+        }),
+    );
+}
+
+/// Tells Lua how the turn ended.
+pub fn announce_end(core: &mut Core, end: signals::TurnEnd) {
+    core.signals.emit_dyn("turn_end", Rc::new(end));
 }

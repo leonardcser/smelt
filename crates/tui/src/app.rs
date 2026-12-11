@@ -2705,55 +2705,9 @@ impl TuiApp {
 
     /// Drain pending signal notifications and invoke subscribers.
     pub(crate) fn drain_signals_pending(&mut self) {
-        if !self.core.signals.has_pending() {
-            return;
-        }
         let work = self.lua.shared().begin_work();
-        for _ in 0..crate::lua::LUA_WORK_BATCH {
-            if !self.core.signals.has_pending() || !self.lua.shared().claim_work() {
-                break;
-            }
-            let Some(fire) = self.core.signals.pop_pending_callback() else {
-                break;
-            };
-            self.lua.shared().request_frame();
-            let callback = fire.callbacks.front().expect("one pending callback");
-            if let Err(error) = self.call_signal_callback(&fire, callback) {
-                let lua = self.lua.execution();
-                crate::lua::scope_app(self, move || {
-                    lua.record_error(format!("cell `{}`: {error}", fire.name));
-                });
-            }
-        }
+        smelt_harness::session_host::signals::drain(self);
         self.finish_lua_work(&work);
-    }
-
-    /// Call one subscriber of `fire` in the committed generation's VM. State
-    /// handlers get `(value, previous, name)`, event handlers
-    /// `(payload, name)`.
-    pub(crate) fn call_signal_callback(
-        &mut self,
-        fire: &smelt_core::signals::PendingFire,
-        callback: &smelt_core::signals::PendingCallback,
-    ) -> mlua::Result<()> {
-        let lua = self.lua.lua();
-        let value = self.core.signals.project_to_lua(&*fire.value, lua);
-        let prev = fire
-            .prev
-            .as_deref()
-            .map(|prev| self.core.signals.project_to_lua(prev, lua));
-        let smelt_core::signals::SubscriberKind::Lua(handle) = &callback.kind;
-        let Ok(func) = lua.registry_value::<mlua::Function>(&handle.key) else {
-            return Ok(());
-        };
-        let name = fire.name.clone();
-        crate::lua::scope_app(self, move || {
-            let _perf = smelt_perf::perf::begin("lua:cell_cb");
-            match prev {
-                Some(prev) => func.call::<()>((value, prev, name)),
-                None => func.call::<()>((value, name)),
-            }
-        })
     }
 
     pub(crate) fn sync_prompt_placeholder_display(&mut self) {

@@ -10,6 +10,7 @@ pub mod model;
 pub mod permissions;
 pub mod prompt;
 pub mod requests;
+pub mod signals;
 pub mod tools;
 pub mod turn;
 
