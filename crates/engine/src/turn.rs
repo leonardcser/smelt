@@ -302,6 +302,8 @@ struct Frontend<'a> {
     evaluations: Replies<ToolEvaluation>,
     decisions: Replies<(bool, Option<String>)>,
     results: Replies<ToolOutcome>,
+    /// What the user said with an approval, by the call it approved.
+    approval_messages: Mutex<HashMap<protocol::InvocationId, String>>,
 }
 
 impl<'a> Frontend<'a> {
@@ -321,6 +323,7 @@ impl<'a> Frontend<'a> {
             evaluations: Replies::new(),
             decisions: Replies::new(),
             results: Replies::new(),
+            approval_messages: Mutex::new(HashMap::new()),
         };
         frontend.set_host_tools(host_tools);
         frontend
@@ -366,8 +369,15 @@ impl Tools for Frontend<'_> {
             .or_else(|| self.core_tools.execution(name))
     }
 
+    /// Runs `call`. A message the user gave with its approval reaches the
+    /// model with the result.
     fn call<'c>(&'c self, call: &'c ToolCall) -> BoxFuture<'c, ToolOutcome> {
-        if self.host_execution(&call.name).is_some() {
+        let message = self
+            .approval_messages
+            .lock()
+            .unwrap()
+            .remove(&call.invocation_id);
+        let run = if self.host_execution(&call.name).is_some() {
             let (request_id, result) = self.results.expect();
             self.emit(EngineEvent::ToolDispatch {
                 request_id,
@@ -376,13 +386,22 @@ impl Tools for Frontend<'_> {
                 tool_name: call.name.clone(),
                 args: call.args.clone(),
             });
-            return Box::pin(async move {
+            Box::pin(async move {
                 result
                     .await
                     .unwrap_or_else(|_| ToolOutcome::new("cancelled".into(), true, None))
-            });
-        }
-        self.core_tools.call(call)
+            })
+        } else {
+            self.core_tools.call(call)
+        };
+        let Some(message) = message else { return run };
+        Box::pin(async move {
+            let mut outcome = run.await;
+            outcome
+                .content
+                .push_str(&format!("\n\nUser message: {message}"));
+            outcome
+        })
     }
 
     fn begin_turn(&self, turn_id: u64) {
@@ -409,7 +428,7 @@ impl Policy for Frontend<'_> {
             let ToolEvaluation { decision, metadata } =
                 evaluation.await.unwrap_or_else(|_| ToolEvaluation::deny());
             match decision {
-                Decision::Allow => Verdict::Allow { message: None },
+                Decision::Allow => Verdict::Allow,
                 Decision::Ask => {
                     let (request_id, decision) = self.decisions.expect();
                     self.emit(EngineEvent::RequestPermission {
@@ -425,26 +444,26 @@ impl Policy for Frontend<'_> {
                         access: metadata.access,
                     });
                     match decision.await.unwrap_or((false, None)) {
-                        (true, message) => Verdict::Allow { message },
-                        (false, message) => Verdict::Decline {
-                            outcome: denial_outcome(message),
-                        },
+                        (true, message) => {
+                            if let Some(message) = message {
+                                self.approval_messages
+                                    .lock()
+                                    .unwrap()
+                                    .insert(call.invocation_id, message);
+                            }
+                            Verdict::Allow
+                        }
+                        (false, message) => Verdict::Deny(denial_outcome(message)),
                     }
                 }
-                Decision::Deny => Verdict::Block {
-                    outcome: ToolOutcome::new(
-                        "The user's permission settings blocked this tool call. \
-                         Try a different approach or ask the user for guidance."
-                            .to_string(),
-                        false,
-                        None,
-                    ),
-                    summary: metadata.summary,
-                },
-                Decision::Error(error) => Verdict::Block {
-                    outcome: ToolOutcome::new(error, true, None),
-                    summary: metadata.summary,
-                },
+                Decision::Deny => Verdict::Deny(ToolOutcome::new(
+                    "The user's permission settings blocked this tool call. \
+                     Try a different approach or ask the user for guidance."
+                        .to_string(),
+                    false,
+                    None,
+                )),
+                Decision::Error(error) => Verdict::Deny(ToolOutcome::new(error, true, None)),
             }
         })
     }
@@ -485,6 +504,14 @@ impl HostHooks {
 }
 
 impl Hooks for HostHooks {
+    fn on_tool_results(
+        &self,
+        invocations: &mut [protocol::ToolInvocation],
+        history: &[protocol::HistoryItem],
+    ) {
+        smelt_kernel::dedup_tool_results(invocations, history);
+    }
+
     fn prepare_request<'a>(
         &'a self,
         turn_id: u64,

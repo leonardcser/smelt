@@ -438,7 +438,6 @@ impl AppStoryCtx {
         args: &[(&str, serde_json::Value)],
         content: &str,
         is_error: bool,
-        summary: protocol::StyledLines,
         elapsed_ms: Option<u64>,
     ) {
         let call_id = self.next_call_id(tool_name);
@@ -449,7 +448,6 @@ impl AppStoryCtx {
             args.iter()
                 .map(|(k, v)| ((*k).to_string(), v.clone()))
                 .collect(),
-            summary,
             ToolOutcome::new(content.into(), is_error, None),
             elapsed_ms,
         );

@@ -8,9 +8,7 @@ use crate::services::{Events, OutputSink, ToolCall, Verdict};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
-use protocol::{
-    InvocationId, StyledLines, ToolExecutionMode, ToolInvocation, ToolOutcome, TurnEvent,
-};
+use protocol::{InvocationId, ToolExecutionMode, ToolInvocation, ToolOutcome, TurnEvent};
 use std::collections::HashSet;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -91,7 +89,6 @@ impl Runner<'_> {
                     ToolOutcome::new(format!("unknown tool: {}", planned.call.name), true, None);
                 events(rejected(
                     &planned.call,
-                    StyledLines::empty(),
                     outcome.clone(),
                     elapsed_ms(planned.start),
                 ));
@@ -107,7 +104,6 @@ impl Runner<'_> {
         }
 
         let mut sequential = Vec::new();
-        let mut approval_messages = Vec::new();
         let mut steers = Vec::new();
         let mut deferred = Vec::new();
         let cancelled = loop {
@@ -131,10 +127,7 @@ impl Runner<'_> {
                 Some((index, step)) = running.next() => {
                     let planned = &planned[index];
                     match step {
-                        Step::Checked(Verdict::Allow { message }) => {
-                            if let Some(message) = message {
-                                approval_messages.push((index, message));
-                            }
+                        Step::Checked(Verdict::Allow) => {
                             if planned.execution == Some(ToolExecutionMode::Sequential) {
                                 sequential.push(index);
                             } else {
@@ -147,12 +140,12 @@ impl Runner<'_> {
                                 );
                             }
                         }
-                        Step::Checked(Verdict::Block { outcome, summary }) => {
+                        Step::Checked(Verdict::Deny(outcome)) => {
                             let elapsed_ms = elapsed_ms(planned.start);
-                            events(rejected(&planned.call, summary, outcome.clone(), elapsed_ms));
+                            events(rejected(&planned.call, outcome.clone(), elapsed_ms));
                             outcomes[index] = Some((outcome, elapsed_ms));
                         }
-                        Step::Checked(Verdict::Decline { outcome }) | Step::Finished(outcome) => {
+                        Step::Finished(outcome) => {
                             forward_output(&mut output, events);
                             let elapsed_ms = elapsed_ms(planned.start);
                             events(finished(&planned.call, outcome.clone(), elapsed_ms));
@@ -196,15 +189,6 @@ impl Runner<'_> {
             outcomes[index] = Some((outcome, elapsed_ms));
         }
 
-        // A message the user gave with an approval reaches the model with the
-        // call's result.
-        for (index, message) in approval_messages {
-            if let Some((outcome, _)) = &mut outcomes[index] {
-                outcome
-                    .content
-                    .push_str(&format!("\n\nUser message: {message}"));
-            }
-        }
         ToolRound {
             cancelled: cancelled || sequential_cancelled,
             steers,
@@ -268,18 +252,12 @@ fn finished(call: &ToolCall, result: ToolOutcome, elapsed_ms: Option<u64>) -> Tu
     }
 }
 
-fn rejected(
-    call: &ToolCall,
-    summary: StyledLines,
-    result: ToolOutcome,
-    elapsed_ms: Option<u64>,
-) -> TurnEvent {
+fn rejected(call: &ToolCall, result: ToolOutcome, elapsed_ms: Option<u64>) -> TurnEvent {
     TurnEvent::ToolRejected {
         invocation_id: call.invocation_id,
         call_id: call.call_id.clone(),
         tool_name: call.name.clone(),
         args: call.args.clone(),
-        summary,
         result,
         elapsed_ms,
         called_at_ms: call.called_at_ms,

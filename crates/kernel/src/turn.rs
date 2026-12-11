@@ -507,7 +507,7 @@ impl Runner<'_> {
                 steers: tool_steers,
                 mut invocations,
             } = self.run_tools(&dispatched_calls).await;
-            crate::result_dedup::apply_in_place(&mut invocations, &self.history);
+            self.hooks.on_tool_results(&mut invocations, &self.history);
             crate::trim::budget_tool_invocations(&mut invocations);
             let first_index = self.public_history_len();
             self.push_assistant_step(AssistantStep::with_invocations(

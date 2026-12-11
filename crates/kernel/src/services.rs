@@ -4,7 +4,7 @@
 use futures_util::future::BoxFuture;
 use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
 use protocol::{
-    HistoryItem, InvocationId, Message, ModelHistoryCoordinates, StyledLines, ToolExecutionMode,
+    HistoryItem, InvocationId, Message, ModelHistoryCoordinates, ToolExecutionMode, ToolInvocation,
     ToolOutcome, TurnEvent,
 };
 use serde_json::Value;
@@ -174,15 +174,9 @@ pub trait Policy: Send + Sync {
 /// A policy's decision about one call.
 #[derive(Debug)]
 pub enum Verdict {
-    /// The call runs. `message` reaches the model with its result.
-    Allow { message: Option<String> },
-    /// The policy refused the call, which answers with `outcome`.
-    Block {
-        outcome: ToolOutcome,
-        summary: StyledLines,
-    },
-    /// A person refused the call, which answers with `outcome`.
-    Decline { outcome: ToolOutcome },
+    Allow,
+    /// The call does not run; `outcome` answers it.
+    Deny(ToolOutcome),
 }
 
 /// Lets every call run.
@@ -190,7 +184,7 @@ pub struct AllowAll;
 
 impl Policy for AllowAll {
     fn check<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, Verdict> {
-        Box::pin(std::future::ready(Verdict::Allow { message: None }))
+        Box::pin(std::future::ready(Verdict::Allow))
     }
 }
 
@@ -224,6 +218,10 @@ pub trait Hooks: Send + Sync {
     ) -> BoxFuture<'a, RequestDecision> {
         Box::pin(std::future::ready(RequestDecision::Continue))
     }
+
+    /// A round of calls finished with `invocations`, which join `history`
+    /// next. Editing their results changes what the model sees.
+    fn on_tool_results(&self, _invocations: &mut [ToolInvocation], _history: &[HistoryItem]) {}
 
     /// A provider request attempt of session `session_id` finished.
     fn audit(&self, _session_id: &str, _entry: RequestLogEntry, _payload: RequestAuditPayloadMode) {

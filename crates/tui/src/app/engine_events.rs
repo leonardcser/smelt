@@ -973,14 +973,16 @@ impl TuiApp {
                 call_id,
                 tool_name,
                 args,
-                summary,
                 result,
                 elapsed_ms,
                 called_at_ms,
             }) => {
                 assistant_output_started = true;
-                let summary =
-                    self.resolve_tool_summary_for_engine_event(&tool_name, &args, summary);
+                let summary = self.resolve_tool_summary_for_engine_event(
+                    &tool_name,
+                    &args,
+                    protocol::StyledLines::empty(),
+                );
                 self.begin_tool_block_for_engine_event(
                     pending,
                     ToolStart {

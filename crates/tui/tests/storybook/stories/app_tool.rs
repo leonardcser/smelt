@@ -340,7 +340,6 @@ app_story!(edit_file_rejected_without_speculative_diff, |ctx| {
         ],
         "read_file must be called before edit_file",
         true,
-        protocol::StyledLines::empty(),
         Some(1),
     );
     ctx.tool_rejected(
@@ -352,7 +351,6 @@ app_story!(edit_file_rejected_without_speculative_diff, |ctx| {
         ],
         "The user's permission settings blocked this tool call.",
         false,
-        protocol::StyledLines::empty(),
         Some(1),
     );
     ctx.assert_snapshot();

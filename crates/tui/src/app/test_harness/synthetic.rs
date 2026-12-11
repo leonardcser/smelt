@@ -521,7 +521,6 @@ impl TestApp {
         call_id: impl Into<String>,
         tool_name: impl Into<String>,
         args: std::collections::HashMap<String, serde_json::Value>,
-        summary: protocol::StyledLines,
         result: protocol::ToolOutcome,
         elapsed_ms: Option<u64>,
     ) {
@@ -531,7 +530,6 @@ impl TestApp {
             call_id: call_id.into(),
             tool_name: tool_name.into(),
             args,
-            summary,
             result,
             elapsed_ms,
             called_at_ms,

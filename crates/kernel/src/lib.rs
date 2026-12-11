@@ -34,6 +34,7 @@ pub use prompt::{
     HOST_INSTRUCTIONS,
 };
 pub use request_log::serialized_json_len;
+pub use result_dedup::dedup_tool_results;
 pub use services::{
     AllowAll, CombinedTools, Events, Hooks, NoHooks, NoTools, OutputSink, Policy,
     PreparedRequestMessages, RequestDecision, Services, ToolCall, Tools, Verdict,

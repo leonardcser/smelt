@@ -725,15 +725,14 @@ pub enum TurnEvent {
         elapsed_ms: Option<u64>,
     },
 
-    /// A tool call failed or was blocked before execution. Carries the full
-    /// call shape so the UI can render one terminal block without first showing
-    /// a pending or preview state.
+    /// A tool call was denied, or could not run, so it never started.
+    /// Carries the full call shape, so a UI that showed nothing of it yet can
+    /// show it whole.
     ToolRejected {
         invocation_id: InvocationId,
         call_id: String,
         tool_name: String,
         args: HashMap<String, serde_json::Value>,
-        summary: StyledLines,
         result: ToolOutcome,
         elapsed_ms: Option<u64>,
         called_at_ms: u64,

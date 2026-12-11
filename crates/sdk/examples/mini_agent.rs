@@ -1,6 +1,6 @@
 //! The smallest useful coding agent: a terminal prompt, one model and a bash
-//! tool. It asks before each command. Ctrl-C stops the running turn; Ctrl-D
-//! quits.
+//! tool. Every command runs without asking. Ctrl-C stops the running turn;
+//! Ctrl-D quits.
 //!
 //! ```sh
 //! OPENAI_API_KEY=... SMELT_MODEL=gpt-5 cargo run -p smelt-sdk --example mini_agent
@@ -13,41 +13,22 @@
 //! points its requests at a proxy. `SMELT_MODEL` names the model.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{Agent, BoxFuture, ModelTarget, Policy, ToolCall, ToolOutcome, TurnEvent, Verdict};
+use smelt_sdk::{Agent, ModelTarget, TurnEvent};
 use std::io::{BufRead, Write};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent in a terminal. Use the bash tool to \
     inspect and change files in the working directory. Read before you edit, verify your \
     changes, and end with a short summary of what you did.";
 
-/// Asks on the terminal before each command runs.
-struct Confirm;
-
-impl Policy for Confirm {
-    fn check<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, Verdict> {
-        let command = call
-            .args
-            .get("command")
-            .and_then(|c| c.as_str())
-            .unwrap_or_default();
-        eprint!("\n$ {command}\nrun? [Y/n] ");
-        Box::pin(async {
-            let answer = tokio::task::spawn_blocking(read_line).await.ok().flatten();
-            match answer.as_deref().map(str::trim) {
-                Some("" | "y" | "Y") => Verdict::Allow { message: None },
-                _ => Verdict::Decline {
-                    outcome: ToolOutcome::error("The user declined this command."),
-                },
-            }
-        })
-    }
-}
-
 fn show(event: TurnEvent) {
     match event {
         TurnEvent::TextDelta { delta } => {
             print!("{delta}");
             let _ = std::io::stdout().flush();
+        }
+        TurnEvent::ToolStarted { args, .. } => {
+            let command = args.get("command").and_then(|c| c.as_str());
+            eprintln!("\n$ {}", command.unwrap_or_default());
         }
         TurnEvent::ToolOutput { line, .. } => eprintln!("  {line}"),
         TurnEvent::TurnError { message, .. } => eprintln!("\nerror: {message}"),
@@ -96,8 +77,7 @@ async fn main() {
     let cwd = std::env::current_dir().expect("current directory");
     let mut agent = Agent::new(model)
         .system_prompt(SYSTEM_PROMPT)
-        .tools(Toolset::new(Env::new(cwd)).with(Bash))
-        .policy(Confirm);
+        .tools(Toolset::new(Env::new(cwd)).with(Bash));
 
     loop {
         print!("\n> ");

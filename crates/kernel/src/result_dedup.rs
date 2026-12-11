@@ -48,7 +48,7 @@ pub(crate) fn dedup_stub(prior_call_id: &str) -> String {
 /// earlier invocations in the *current* turn (e.g. parallel tool_calls
 /// returning identical payloads), then committed `history`. The current
 /// turn is checked first so the stub points at the nearest prior call.
-pub(crate) fn apply_in_place(invocations: &mut [ToolInvocation], history: &[HistoryItem]) {
+pub fn dedup_tool_results(invocations: &mut [ToolInvocation], history: &[HistoryItem]) {
     for i in 0..invocations.len() {
         let (earlier, rest) = invocations.split_at_mut(i);
         let inv = &mut rest[0];
@@ -156,7 +156,7 @@ mod tests {
         let body = big("dup ");
         let history = vec![assistant_with(vec![inv("prior", &body, false)])];
         let mut current = vec![inv("fresh", &body, false), inv("uniq", "small", false)];
-        apply_in_place(&mut current, &history);
+        dedup_tool_results(&mut current, &history);
         assert!(current[0].result.content.contains("prior"));
         assert_eq!(current[1].result.content, "small");
     }
@@ -168,7 +168,7 @@ mod tests {
         // committed history yet.
         let body = big("same ");
         let mut current = vec![inv("first", &body, false), inv("second", &body, false)];
-        apply_in_place(&mut current, &[]);
+        dedup_tool_results(&mut current, &[]);
         assert_eq!(current[0].result.content, body, "first kept verbatim");
         assert!(
             current[1].result.content.contains("first"),

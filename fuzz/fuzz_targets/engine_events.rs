@@ -498,7 +498,6 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                     call_id: format!("rejected-{}", model.sequence),
                     tool_name: name,
                     args: HashMap::new(),
-                    summary: protocol::style::StyledLines::from_plain(message.clone()),
                     result: ToolOutcome::new(message, is_error, None),
                     elapsed_ms: Some(model.sequence),
                     called_at_ms: model.sequence,

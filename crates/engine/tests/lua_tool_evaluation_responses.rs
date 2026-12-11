@@ -1,5 +1,5 @@
-//! Regression test: Lua/plugin tool evaluation responses must stay queued while
-//! the engine is still classifying a parallel tool batch.
+//! Tool evaluation and permission responses must reach the call they answer,
+//! including while the engine is still classifying a parallel tool batch.
 //!
 //! The fake host runs on a separate OS thread, like the TUI, and replies to
 //! `ToolEvaluationRequest` immediately. Those replies share `cmd_rx` with user
@@ -437,4 +437,102 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
         "lost {} ToolEvaluationResponse(s) before ToolDispatch; report={report:?}",
         report.evals.saturating_sub(report.dispatches)
     );
+}
+
+#[tokio::test]
+async fn approval_message_reaches_the_model_with_the_tool_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(run_one_response_server(
+        listener,
+        single_tool_sse(TOOL_NAME),
+    ));
+
+    let config = EngineConfig {
+        host_callbacks: engine::HostCallbacks::Disabled,
+        ..EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock))
+    };
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
+    while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
+
+    handle.send(UiCommand::StartTurn(Box::new(StartTurnPayload {
+        turn_id: 1,
+        input: protocol::StartTurnInput::user(Content::text("go")),
+        mode: AgentMode::read(),
+        model_target: model_target(addr),
+        request_config: RequestRuntimeConfig::default(),
+        reasoning_effort: ReasoningEffort::Off,
+        fast_mode: false,
+        control_env: Default::default(),
+        history: Default::default(),
+        session_id: "sess".into(),
+        artifact_dir: PathBuf::from("/tmp"),
+        ephemeral: false,
+        native_prompt: Default::default(),
+        tool_visibility: protocol::ToolVisibility::Interactive,
+        system_prompt: "test system".into(),
+        tools: vec![ToolDef {
+            name: TOOL_NAME.into(),
+            description: "probe".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
+            modes: None,
+            execution_mode: ToolExecutionMode::Concurrent,
+            override_core: false,
+            headless: true,
+            claude_code: None,
+        }],
+    })));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for ToolFinished"
+        );
+        match tokio::time::timeout(Duration::from_millis(100), handle.recv()).await {
+            Ok(Some(EngineEvent::ToolEvaluationRequest { request_id, .. })) => {
+                handle.send(UiCommand::ToolEvaluationResponse {
+                    request_id,
+                    evaluation: protocol::ToolEvaluation {
+                        decision: protocol::Decision::Ask,
+                        metadata: ToolMetadata::default(),
+                    },
+                });
+            }
+            Ok(Some(EngineEvent::RequestPermission { request_id, .. })) => {
+                handle.send(UiCommand::PermissionDecision {
+                    request_id,
+                    approved: true,
+                    message: Some("keep it short".into()),
+                });
+            }
+            Ok(Some(EngineEvent::ToolDispatch {
+                request_id,
+                invocation_id,
+                call_id,
+                ..
+            })) => {
+                handle.send(UiCommand::ToolResult {
+                    request_id,
+                    invocation_id,
+                    call_id,
+                    content: "ok".into(),
+                    is_error: false,
+                    metadata: None,
+                    display_content: Vec::new(),
+                    attachments: Vec::new(),
+                });
+            }
+            Ok(Some(EngineEvent::Turn(TurnEvent::ToolFinished { result, .. }))) => {
+                assert_eq!(result.content, "ok\n\nUser message: keep it short");
+                break;
+            }
+            Ok(Some(EngineEvent::Turn(TurnEvent::ToolRejected { result, .. }))) => {
+                panic!("approved tool was rejected: {}", result.content)
+            }
+            Ok(Some(_)) | Ok(None) | Err(_) => {}
+        }
+    }
+
+    server.abort();
 }

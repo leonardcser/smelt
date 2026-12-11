@@ -2835,7 +2835,6 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
             call_id,
             tool_name: "edit_file".into(),
             args,
-            summary: protocol::StyledLines::empty(),
             result: protocol::ToolOutcome::new(case.error.into(), true, None),
             elapsed_ms: Some(1),
             called_at_ms: 0,
