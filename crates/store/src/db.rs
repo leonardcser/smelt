@@ -47,9 +47,9 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
             })
         }
     }
+    enable_wal(&conn)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = FULL;
+        "PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;",
     )?;
@@ -106,6 +106,25 @@ fn create(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Switches a new database to WAL. The switch upgrades a read lock to an
+/// exclusive one, so two processes making it at once deadlock and SQLite fails
+/// one of them at once instead of calling the busy handler. That one released
+/// its lock, so it retries until the winner finishes or the busy timeout ends.
+fn enable_wal(conn: &Connection) -> Result<()> {
+    let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())) {
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 
 /// Returns up to `pages` free pages, or all of them, to the file system. The
