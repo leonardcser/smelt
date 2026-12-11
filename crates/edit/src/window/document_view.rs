@@ -599,12 +599,7 @@ impl Window {
         }
         if self.document_view_state_ref().active {
             let range = self.row_selection_anchor_range(buf)?;
-            let last = if range.end.byte_col == 0 && range.end.row > range.start.row {
-                range.end.row - 1
-            } else {
-                range.end.row
-            };
-            return Some((range.start.row, last));
+            return Some((range.start.row, range.last_selected_row()));
         }
         let (start, end) = self.selection_range(buf)?;
         let text = buf.text();

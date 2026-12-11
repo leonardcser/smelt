@@ -22,10 +22,10 @@ use crate::buffer::{Buffer, LineDecoration, Span};
 use crate::{cell_width, text};
 
 /// One display row a selection reaches, and the cells it covers there.
-pub struct CopyRow<'a> {
-    pub text: &'a str,
-    pub highlights: &'a [Span],
-    pub decoration: &'a LineDecoration,
+struct CopyRow<'a> {
+    text: &'a str,
+    highlights: &'a [Span],
+    decoration: &'a LineDecoration,
 }
 
 /// When a copy that covers a markdown block whole yields the block's
@@ -65,8 +65,43 @@ impl CopyRangeAccumulator {
         }
     }
 
-    /// Adds `copy_row`, selected from cell `cell_start` up to `cell_end`.
-    pub fn push_row(&mut self, copy_row: CopyRow<'_>, cell_start: usize, cell_end: usize) {
+    /// Copy an inclusive run of rows. The cell bounds apply to the first
+    /// and last row respectively. Adjacent rows supply only group metadata.
+    pub fn push_rows<'a>(
+        &mut self,
+        lines: &[String],
+        rows: std::ops::RangeInclusive<usize>,
+        first_cell: usize,
+        end_cell: usize,
+        highlights_at: impl Fn(usize) -> Vec<Span>,
+        decoration_at: impl Fn(usize) -> &'a LineDecoration,
+    ) {
+        let (first, last) = rows.clone().into_inner();
+        for index in rows {
+            let row = CopyRow {
+                text: &lines[index],
+                highlights: &highlights_at(index),
+                decoration: decoration_at(index),
+            };
+            self.push_row(
+                row,
+                if index == first { first_cell } else { 0 },
+                if index == last { end_cell } else { usize::MAX },
+            );
+            if let Some(line) = &mut self.line {
+                if index == first && index > 0 {
+                    line.partial_block |= decoration_at(index - 1).external_source_text.is_some();
+                }
+                if index == last && index + 1 < lines.len() {
+                    let next = decoration_at(index + 1);
+                    line.truncated = next.soft_wrapped || next.copy_continuation;
+                    line.partial_block |= next.external_source_text.is_some();
+                }
+            }
+        }
+    }
+
+    fn push_row(&mut self, copy_row: CopyRow<'_>, cell_start: usize, cell_end: usize) {
         let row = CoveredRow::new(copy_row, cell_start, cell_end);
         if row.decorative() {
             self.finish_line();
@@ -79,7 +114,11 @@ impl CopyRangeAccumulator {
             Some(line) if row.continues_line() => line.rows.push(row),
             _ => {
                 self.finish_line();
-                self.line = Some(CopyLine { rows: vec![row] });
+                self.line = Some(CopyLine {
+                    rows: vec![row],
+                    truncated: false,
+                    partial_block: false,
+                });
             }
         }
     }
@@ -132,7 +171,10 @@ impl CopyRangeAccumulator {
         };
         let beside_text = followed || block.preceded;
         let markdown = (beside_text || self.markdown == BlockMarkdown::Always)
-            && block.lines.iter().all(CopyLine::covered);
+            && block
+                .lines
+                .iter()
+                .all(|line| !line.partial_block && line.covered());
         for line in &block.lines {
             let text = match line.external_source() {
                 Some(external) if markdown => external.to_owned(),
@@ -180,6 +222,8 @@ struct CopyBlock {
 /// A row and the rows joined to it.
 struct CopyLine {
     rows: Vec<CoveredRow>,
+    truncated: bool,
+    partial_block: bool,
 }
 
 impl CopyLine {
@@ -193,7 +237,9 @@ impl CopyLine {
 
     /// Whether the selection covers every selectable cell of the line.
     fn covered(&self) -> bool {
-        self.rows.iter().all(CoveredRow::covered)
+        !self.truncated
+            && !self.first().continues_line()
+            && self.rows.iter().all(CoveredRow::covered)
     }
 
     fn text(&self) -> String {
@@ -340,25 +386,25 @@ pub fn copy_byte_range(buf: &Buffer, start: usize, end: usize) -> String {
     let (start_row, start_cell) = byte_to_row_cell(lines, start);
     let (end_row, end_cell) = byte_to_row_cell(lines, end);
     let end_row = end_row.min(lines.len().saturating_sub(1));
+    let last_selected = if end_cell == 0 && end_row > start_row {
+        end_row - 1
+    } else {
+        end_row
+    };
 
     let mut out = CopyRangeAccumulator::new(BlockMarkdown::default());
-    for (row, line) in lines.iter().enumerate().take(end_row + 1).skip(start_row) {
-        let width = text::byte_to_cell(line, line.len());
-        let cell_start = if row == start_row { start_cell } else { 0 };
-        let cell_end = if row == end_row {
-            end_cell.min(width)
-        } else {
-            width
-        };
-        let highlights = buf.highlights_at(row);
-        out.push_row(
-            CopyRow {
-                text: line,
-                highlights: &highlights,
-                decoration: buf.decoration_at(row),
+    if !lines.is_empty() {
+        out.push_rows(
+            lines,
+            start_row..=last_selected,
+            start_cell,
+            if last_selected == end_row {
+                end_cell
+            } else {
+                usize::MAX
             },
-            cell_start,
-            cell_end,
+            |row| buf.highlights_at(row),
+            |row| buf.decoration_at(row),
         );
     }
     out.finish()
@@ -743,6 +789,7 @@ mod tests {
         let whole = "alpha beta \ngamma".len();
         assert_eq!(copy_byte_range(&buf, 0, whole), "alpha **beta** gamma");
         assert_eq!(copy_byte_range(&buf, 0, whole - 2), "alpha beta gam");
+        assert_eq!(copy_byte_range(&buf, 0, "alpha beta ".len()), "alpha beta ");
     }
 
     /// A table: chrome borders and padding, cells delimited by chrome, the
@@ -792,6 +839,8 @@ mod tests {
             copy_byte_range(&buf, 0, text.len()),
             "| a b | c |\n| d | e f |"
         );
+        let second = text.find("┃ d").unwrap();
+        assert_eq!(copy_byte_range(&buf, 0, second), "a b\tc");
         let from = text.find("a b").unwrap();
         let to = text.find("e f").unwrap() + 1;
         assert_eq!(copy_byte_range(&buf, from, to), "a b\tc\nd\te");
@@ -820,6 +869,10 @@ mod tests {
     #[test]
     fn code_keeps_its_fence_only_when_copied_whole() {
         let buf = prose_and_code();
+        assert_eq!(
+            copy_byte_range(&buf, 0, "before\necho hi\n".len()),
+            "before\necho hi"
+        );
         assert_eq!(
             copy_byte_range(&buf, 2, "before\necho hi\necho b".len()),
             "fore\necho hi\necho b"

@@ -50,6 +50,31 @@ pub struct DocRange {
     pub end: DocPosition,
 }
 
+impl DocRange {
+    /// Last included row of a half-open selection, even at end of document.
+    pub fn last_selected_row(self) -> RowIndex {
+        if self.end.byte_col == 0 && self.end.row > self.start.row {
+            self.end.row - 1
+        } else {
+            self.end.row
+        }
+    }
+
+    /// Clamp the end to the last selected row: column zero on the next row
+    /// becomes the end of the previous row.
+    pub fn copy_end(self) -> DocPosition {
+        let row = self.last_selected_row();
+        if row == self.end.row {
+            self.end
+        } else {
+            DocPosition {
+                row,
+                byte_col: usize::MAX,
+            }
+        }
+    }
+}
+
 /// Rows a command copies, and when markdown blocks in them copy as markdown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowsCopy {
@@ -938,18 +963,13 @@ pub(crate) fn copy_buffer_doc_range(buf: &Buffer, range: DocRange) -> Option<Cop
     {
         return None;
     }
-    let start_row = range.start.row.min(range.end.row);
-    let end_row = range.start.row.max(range.end.row);
     let mut out = String::new();
-    for row_idx in start_row..=end_row {
-        if row_idx == end_row && range.end.byte_col == 0 && end_row > start_row {
-            break;
-        }
+    for row_idx in range.start.row..=range.last_selected_row() {
         let row = lines.get(row_to_usize(row_idx))?;
         if !out.is_empty() {
             out.push('\n');
         }
-        if start_row == end_row {
+        if range.start.row == range.end.row {
             let start = range.start.byte_col.min(range.end.byte_col);
             let end = range.start.byte_col.max(range.end.byte_col);
             out.push_str(smelt_buffer::text::slice_snapped_graphemes(row, start..end));

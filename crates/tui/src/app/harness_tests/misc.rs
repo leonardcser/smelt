@@ -5453,6 +5453,19 @@ fn tall_write_file_expands_with_enter_and_scrolls_at_deep_offsets() {
     assert!(app.reveal_transcript_record_block(20, 0, true));
     app.render_silent();
     let collapsed_rows = transcript_total_rows(&app);
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    app.type_text("Vy");
+    let title = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .last_clipboard_write()
+        .unwrap()
+        .to_owned();
+    assert!(
+        title.contains("tall.rs") && !title.contains("generated_"),
+        "{title:?}"
+    );
 
     app.press(KeyCode::Enter);
     app.render_silent();
@@ -5460,6 +5473,24 @@ fn tall_write_file_expands_with_enter_and_scrolls_at_deep_offsets() {
     assert!(
         expanded_rows > collapsed_rows + 500,
         "write_file did not expand retained content: collapsed={collapsed_rows}, expanded={expanded_rows}"
+    );
+    let title_row = transcript_row_cursor_row(&app);
+    app.type_text("5jVy");
+    let body = app
+        .core_probe()
+        .clipboard
+        .kill_ring
+        .last_clipboard_write()
+        .unwrap();
+    assert!(
+        body.contains("generated_") && !body.contains('\n'),
+        "{body:?}"
+    );
+    app.type_text("5kVy");
+    assert_eq!(transcript_row_cursor_row(&app), title_row);
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        Some(title.as_str())
     );
     let tool_top = app.transcript_window().scroll_top;
     let transcript_buf = app.transcript_window().buf;
@@ -9814,6 +9845,42 @@ fn show_image_tool_draws_half_blocks_without_graphics_support() {
     assert!(content.starts_with("displayed "), "{content}");
     let frame = app.render_to_frame().text();
     assert_eq!(half_block_rows(&frame), 8, "{frame}");
+}
+
+#[test]
+fn transcript_visual_yank_crosses_image_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_swatch(dir.path());
+    let (mut app, _) = run_display_tool(
+        TestApp::builder().with_vim(true).build(),
+        "show_image",
+        &[("file_path", serde_json::json!(path.to_string_lossy()))],
+    );
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "after".into(),
+    });
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    let lines = transcript_buffer_lines(&app, 30);
+    let inside = lines.iter().position(|line| line.contains('▀')).unwrap() + 1;
+    let after = lines
+        .iter()
+        .position(|line| line.contains("after"))
+        .unwrap();
+    let source = path.to_str().unwrap();
+    for (from, to, expected) in [
+        (inside, after, format!("{source}\n\nafter")),
+        (inside, inside, source.to_owned()),
+        (after, inside, format!("{source}\n\nafter")),
+    ] {
+        move_transcript_cursor_to_row(&mut app, from as _);
+        app.type_text(&format!("V{}Gy", to + 1));
+        assert_eq!(
+            app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+            Some(expected.as_str())
+        );
+    }
 }
 
 #[test]

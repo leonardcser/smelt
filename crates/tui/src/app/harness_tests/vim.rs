@@ -1235,6 +1235,86 @@ fn viewer_gv_reselects_the_last_visual_selection() {
     );
 }
 
+#[test]
+fn transcript_visual_yank_stops_at_wrap() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(48, 16);
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron"
+            .into(),
+    });
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, VimMode::Normal);
+    let row = transcript_row_of(&app, "alpha");
+    let lines = transcript_buffer_lines(&app, 16);
+    assert!(!lines[row].contains("omicron"));
+    for keys in ["0v$y", "$v0y", "Vy", "yy"] {
+        move_transcript_cursor_to_row(&mut app, row as _);
+        app.type_text("0vy");
+        assert_eq!(
+            app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+            Some("a")
+        );
+        app.type_text(keys);
+        assert_eq!(
+            app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+            Some(lines[row].as_str()),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn transcript_visual_yank_crosses_diagram_and_math_boundaries() {
+    for source in [
+        "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```",
+        "\\[\n\\frac{a}{b}\n\\]",
+    ] {
+        let mut app = TestApp::builder().with_vim(true).build();
+        app.set_terminal_size(80, 30);
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("before\n\n{source}\n\nafter").into(),
+        });
+        app.render_silent();
+        app.focus_transcript();
+        app.configure_transcript_vim(true, VimMode::Normal);
+        let before = transcript_row_of(&app, "before");
+        let after = transcript_row_of(&app, "after");
+        let middle = (before + after) / 2;
+        for (from, to, expected) in [
+            (before, middle, format!("before\n\n{source}")),
+            (middle, middle, source.to_owned()),
+            (after, middle, format!("{source}\n\nafter")),
+            (before, after, format!("before\n\n{source}\n\nafter")),
+        ] {
+            move_transcript_cursor_to_row(&mut app, from as _);
+            app.type_text(&format!("V{}Gy", to + 1));
+            assert_eq!(
+                app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+                Some(expected.as_str()),
+                "{source}: {from} to {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn transcript_linewise_yank_includes_last_row() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "first\n\nlast".into(),
+    });
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, VimMode::Normal);
+    app.type_text("ggVGy");
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.last_clipboard_write(),
+        Some("first\n\nlast")
+    );
+}
+
 fn transcript_with_code_block() -> (TestApp, usize) {
     let mut app = TestApp::builder().with_vim(true).build();
     app.set_terminal_size(80, 24);

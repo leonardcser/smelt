@@ -6057,7 +6057,7 @@ impl TranscriptDocument {
             width,
         );
         let loaded = row_offset..row_offset.saturating_add(loaded_rows);
-        if loaded.contains(&range.start.row) && range.end.row < loaded.end {
+        if loaded.contains(&range.start.row) && range.last_selected_row() < loaded.end {
             return Some(self.copy_loaded_range(lua, width, theme, range, markdown));
         }
         self.copy_across_windows(lua, width, theme, range, markdown)
@@ -6078,7 +6078,7 @@ impl TranscriptDocument {
         let original = self.active_range()?;
         self.content.transcript.history.stored_layout()?;
         let start = self.content_position(lua, width, range.start)?;
-        let end = self.content_position(lua, width, range.end)?;
+        let end = self.content_position(lua, width, range.copy_end())?;
         let copied = self.copy_windows(lua, width, theme, start, end, markdown);
         self.show_records(original);
         copied

@@ -9,7 +9,7 @@ use crate::transcript_scene::{
 #[cfg(test)]
 use smelt_buffer::buffer::{LineDecoration, Span};
 use smelt_buffer::buffer::{RenderedBufferRebuild, RenderedRowMetadata};
-use smelt_buffer::copy::{copy_byte_range, BlockMarkdown, CopyRangeAccumulator, CopyRow};
+use smelt_buffer::copy::{copy_byte_range, BlockMarkdown, CopyRangeAccumulator};
 use smelt_edit::Theme;
 use smelt_edit::{
     add_signed_row, clamp_scroll, row_to_usize, BufCreateOpts, BufId, Buffer, CopyOutput,
@@ -4190,6 +4190,10 @@ impl TranscriptProjection {
         copied: &mut CopyRangeAccumulator,
     ) {
         let _perf = smelt_perf::perf::begin("transcript:copy_range");
+        let range = DocRange {
+            end: range.copy_end(),
+            ..range
+        };
         if (range.start.row, range.start.byte_col) >= (range.end.row, range.end.byte_col) {
             return;
         }
@@ -4238,12 +4242,14 @@ impl TranscriptProjection {
                 .measurements
                 .active
                 .prefix_row(start)
-                .max(range.start.row);
+                // Include adjacent decorations to detect partial copy groups.
+                .max(range.start.row.saturating_sub(1));
             let chunk_end_row = self
                 .measurements
                 .active
                 .prefix_row(end)
-                .min(end_row.saturating_add(1));
+                // Look one row ahead for a continuation of the selected line.
+                .min(end_row.saturating_add(2));
             let materialized = self.collect_nodes_range(
                 renderer_env.clone(),
                 history,
@@ -4297,55 +4303,31 @@ fn append_copy_chunk(
         return;
     }
 
-    let highlights = (0..row_count)
-        .map(|row| materialized.rebuild.metadata.highlights_at(row))
-        .collect::<Vec<_>>();
-    let decorations = (0..row_count)
-        .map(|row| {
-            materialized
-                .rebuild
-                .metadata
-                .decoration_at(row)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>();
-
-    let start_local = row_to_usize(start_row.saturating_sub(row_base));
-    let end_local = row_to_usize(end_row.saturating_sub(row_base));
-    for local in start_local..=end_local {
-        let abs_row = row_base.saturating_add(local as RowIndex);
-        let Some(text) = materialized.rebuild.lines.get(local) else {
-            continue;
-        };
-        let start_col = if abs_row == range.start.row {
-            range.start.byte_col
+    let lines = &materialized.rebuild.lines;
+    let metadata = &materialized.rebuild.metadata;
+    let default = Default::default();
+    let start = row_to_usize(start_row - row_base);
+    let end = row_to_usize(end_row - row_base);
+    let cell = |line: &str, byte: usize| {
+        let byte = smelt_buffer::text::snap_grapheme(line, byte.min(line.len()));
+        smelt_buffer::text::byte_to_cell(line, byte)
+    };
+    copied.push_rows(
+        lines,
+        start..=end,
+        if start_row == range.start.row {
+            cell(&lines[start], range.start.byte_col)
         } else {
             0
-        };
-        let end_col = if abs_row == range.end.row {
-            range.end.byte_col
+        },
+        if end_row == range.end.row {
+            cell(&lines[end], range.end.byte_col)
         } else {
-            text.len()
-        };
-        let start_byte = smelt_buffer::text::snap_grapheme(text, start_col.min(text.len()));
-        let end_byte = smelt_buffer::text::snap_grapheme(text, end_col.min(text.len()));
-        let cell_start = smelt_buffer::text::byte_to_cell(text, start_byte);
-        let cell_end = smelt_buffer::text::byte_to_cell(text, end_byte);
-        let highlight_row = highlights.get(local).map(Vec::as_slice).unwrap_or(&[]);
-        let Some(decoration) = decorations.get(local) else {
-            continue;
-        };
-        copied.push_row(
-            CopyRow {
-                text,
-                highlights: highlight_row,
-                decoration,
-            },
-            cell_start,
-            cell_end,
-        );
-    }
+            usize::MAX
+        },
+        |row| metadata.highlights_at(row),
+        |row| metadata.decoration_at(row).unwrap_or(&default),
+    );
 }
 
 fn debug_assert_materialized_viewport(rows: MaterializedRows, viewport_rows: u16) {
