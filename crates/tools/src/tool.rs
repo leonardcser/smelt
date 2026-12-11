@@ -158,6 +158,65 @@ pub trait Tool: Send + Sync {
     }
 
     fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome>;
+
+    /// This tool, described to the model as `description` instead.
+    fn describe(self, description: impl Into<String>) -> Described<Self>
+    where
+        Self: Sized,
+    {
+        Described {
+            tool: self,
+            description: description.into(),
+        }
+    }
+}
+
+/// A tool under a description of your own; see [`Tool::describe`].
+pub struct Described<T> {
+    tool: T,
+    description: String,
+}
+
+impl<T: Tool> Tool for Described<T> {
+    fn name(&self) -> &str {
+        self.tool.name()
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn parameters(&self) -> Value {
+        self.tool.parameters()
+    }
+
+    fn access(&self, args: &Args) -> Access {
+        self.tool.access(args)
+    }
+
+    fn paths(&self, args: &Args) -> Vec<String> {
+        self.tool.paths(args)
+    }
+
+    fn execution(&self) -> ToolExecutionMode {
+        self.tool.execution()
+    }
+
+    fn prepares(&self) -> bool {
+        self.tool.prepares()
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        args: &'a Args,
+        cx: &'a Context,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        self.tool.prepare(args, cx)
+    }
+
+    fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome> {
+        self.tool.call(args, cx)
+    }
 }
 
 /// Tools offered to a turn, all running in one session.

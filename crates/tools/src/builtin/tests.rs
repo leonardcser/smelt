@@ -265,3 +265,20 @@ async fn foreground_bash_offers_no_background_and_stops_at_its_timeout() {
     assert_eq!(metadata["termination"], "stopped", "{metadata}");
     assert!(metadata.get("background").is_none(), "{metadata}");
 }
+
+#[tokio::test]
+async fn a_described_tool_keeps_its_behavior_under_a_new_description() {
+    use crate::Tool;
+    let dir = TempDir::new().unwrap();
+    let tools =
+        Toolset::new(crate::Env::new(dir.path())).with(super::Bash::default().describe("Run it."));
+
+    let definition = &tools.definitions()[0].function;
+    assert_eq!(definition.name, "bash");
+    assert_eq!(definition.description, "Run it.");
+    assert!(definition.parameters["properties"]
+        .get("run_mode")
+        .is_some());
+    let echoed = call(&tools, "bash", json!({ "command": "echo hi" })).await;
+    assert_eq!(echoed.content.trim(), "hi");
+}
