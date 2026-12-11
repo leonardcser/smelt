@@ -37,7 +37,8 @@ impl Runner<'_> {
         self.provider.reset_turn_state();
         let _perf = smelt_perf::perf::begin("kernel:turn:install_history");
         self.history = Vec::with_capacity(history.len() + 2);
-        self.history.push(HistoryItem::system(&self.system_prompt));
+        self.history
+            .push(HistoryItem::system(&self.settings.system_prompt));
         self.history.extend(history);
         self.next_history_changed_from = self.public_history_len();
         self.push_current_turn_input(input);
@@ -135,8 +136,8 @@ impl Runner<'_> {
     }
 
     pub(super) fn install_system_prompt(&mut self, system_prompt: String) {
-        self.system_prompt = system_prompt;
-        let replacement = HistoryItem::system(&self.system_prompt);
+        self.settings.system_prompt = system_prompt;
+        let replacement = HistoryItem::system(&self.settings.system_prompt);
         let changed = self.history.first_mut().is_some_and(|first| {
             if matches!(first, HistoryItem::System { .. }) && first != &replacement {
                 *first = replacement;

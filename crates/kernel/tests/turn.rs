@@ -4,11 +4,13 @@ use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 use protocol::clock::RealClock;
 use protocol::{
-    Content, HistoryItem, ModelConfig, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
-    StartTurnInput, SteerId, ToolExecutionMode, ToolOutcome, TurnEvent,
+    Content, HistoryItem, ModelConfig, ModelTarget, StartTurnInput, SteerId, ToolExecutionMode,
+    ToolOutcome, TurnEvent,
 };
 use serde_json::{json, Value};
-use smelt_kernel::{AllowAll, Control, NoHooks, Services, ToolCall, ToolOutputBudget, Tools, Turn};
+use smelt_kernel::{
+    AllowAll, Control, NoHooks, Services, ToolCall, ToolOutputBudget, Tools, Turn, TurnSettings,
+};
 use smelt_llm::{CancellationToken, ChatTransport, FunctionSchema, ProviderClient, ToolDefinition};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -117,11 +119,15 @@ fn client(script: &Arc<Script>) -> ProviderClient {
         .with_transport(Some(Arc::new(Transport(Arc::clone(script)))))
 }
 
-fn turn(prompt: &str) -> Turn {
-    Turn {
+fn settings() -> TurnSettings {
+    TurnSettings {
         system_prompt: "You are a test.".into(),
-        ..Turn::new(model(), prompt)
+        ..TurnSettings::new(model())
     }
+}
+
+fn turn(prompt: &str) -> Turn {
+    Turn::new(settings(), prompt)
 }
 
 /// A `read_file` tool that answers with the path it was asked for. When
@@ -268,12 +274,10 @@ async fn the_model_sees_tool_output_within_the_turn_budget() {
         events: &|_| {},
     };
     let (_controls_tx, mut controls) = mpsc::unbounded_channel();
-    let turn = Turn {
-        tool_output: ToolOutputBudget {
-            tokens: 2,
-            ..ToolOutputBudget::default()
-        },
-        ..turn("read a.txt")
+    let mut turn = turn("read a.txt");
+    turn.settings.tool_output = ToolOutputBudget {
+        tokens: 2,
+        ..ToolOutputBudget::default()
     };
 
     let outcome = smelt_kernel::run(turn, services, &mut controls).await;
@@ -382,21 +386,12 @@ async fn cancelling_the_turn_cancels_its_running_call() {
 #[tokio::test]
 async fn ask_offers_no_tools_to_a_model_without_tool_calling() {
     let script = Script::new(vec![text_reply("done")]);
-    let mut target = model();
-    target.config.tool_calling = Some(false);
+    let mut settings = settings();
+    settings.model.config.tool_calling = Some(false);
     let ask = smelt_kernel::Ask {
-        id: 1,
-        system: "You are a test.".into(),
-        messages: vec![protocol::Message::user(Content::text("hi"))],
-        target,
-        request_config: RequestRuntimeConfig::default(),
-        response_format: None,
-        reasoning_effort: ReasoningEffort::default(),
-        fast_mode: false,
         tools: ReadFile::new(ToolExecutionMode::Concurrent).definitions(),
-        session_id: "session".into(),
         stream: true,
-        visible_retries: false,
+        ..smelt_kernel::Ask::new(settings, vec![protocol::Message::user(Content::text("hi"))])
     };
 
     smelt_kernel::ask(

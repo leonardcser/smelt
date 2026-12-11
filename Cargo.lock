@@ -3268,6 +3268,7 @@ dependencies = [
  "smelt-paths",
  "smelt-perf",
  "smelt-protocol",
+ "smelt-store",
  "smelt-test-support",
  "smelt-text",
  "tempfile",
@@ -3311,9 +3312,7 @@ dependencies = [
  "smelt-llm",
  "smelt-perf",
  "smelt-protocol",
- "smelt-store",
  "smelt-text",
- "tempfile",
  "tokio",
 ]
 

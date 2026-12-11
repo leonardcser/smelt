@@ -6,21 +6,22 @@ mod history;
 
 use crate::control::{Control, Controls};
 use crate::errors::{classify_provider_error, is_context_window_error, provider_retry_at_ms};
-use crate::request_log::{serialized_json_len, RequestContext};
+use crate::estimate::estimate_prompt_tokens;
 use crate::services::{
-    Events, Hooks, Policy, PreparedRequestMessages, RequestDecision, Services, Tools,
+    Events, Hooks, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision,
+    RequestPurpose, Services, Tools,
 };
+use crate::settings::TurnSettings;
 use crate::steer::SteerLedger;
 use crate::stream::{normalize_reasoning_part, ProviderStreamState};
-use crate::trim::ToolOutputBudget;
 use crate::usage::usage_event;
 use calls::{ToolReplayGuard, ToolRound};
 use protocol::clock::Clock;
 use protocol::log;
 use protocol::{
     AssistantStep, Content, HistoryItem, Message, ModelError, ModelErrorKind,
-    ModelHistoryCoordinates, ModelTarget, ReasoningEffort, ReasoningKind, RequestRuntimeConfig,
-    StartTurnInput, TurnEvent, TurnMeta,
+    ModelHistoryCoordinates, ModelTarget, ReasoningEffort, ReasoningKind, StartTurnInput,
+    TurnEvent, TurnMeta,
 };
 use smelt_llm::{
     quota_exceeded_message, CancellationToken, ChatOptions, ChatRequestOptions, ChatResponse,
@@ -33,41 +34,24 @@ use std::time::Instant;
 /// What a turn runs on.
 pub struct Turn {
     pub turn_id: u64,
-    /// Keys the provider's prompt cache, so every turn of a session shares it.
-    pub session_id: String,
+    pub settings: TurnSettings,
     /// The conversation so far, without the system prompt.
     pub history: Vec<HistoryItem>,
     /// Where `history` sits in the session's canonical history.
     pub coordinates: ModelHistoryCoordinates,
     /// What the user said, or a note, to start the turn with.
     pub input: StartTurnInput,
-    pub system_prompt: String,
-    pub reasoning_effort: ReasoningEffort,
-    pub fast_mode: bool,
-    pub request_config: RequestRuntimeConfig,
-    /// How much of each tool result the model sees.
-    pub tool_output: ToolOutputBudget,
-    /// The model the turn talks to.
-    pub model: ModelTarget,
 }
 
 impl Turn {
-    /// The first turn of a conversation with `model`, starting with `input`:
-    /// no history, no system prompt, default settings. Set fields to change
-    /// any of them.
-    pub fn new(model: ModelTarget, input: impl Into<StartTurnInput>) -> Self {
+    /// The first turn of a conversation, starting with `input`.
+    pub fn new(settings: TurnSettings, input: impl Into<StartTurnInput>) -> Self {
         Self {
             turn_id: 1,
-            session_id: String::new(),
+            settings,
             history: Vec::new(),
             coordinates: ModelHistoryCoordinates::canonical(),
             input: input.into(),
-            system_prompt: String::new(),
-            reasoning_effort: ReasoningEffort::default(),
-            fast_mode: false,
-            request_config: RequestRuntimeConfig::default(),
-            tool_output: ToolOutputBudget::default(),
-            model,
         }
     }
 }
@@ -118,20 +102,15 @@ pub(crate) struct Runner<'a> {
     /// single `HistoryItem::Assistant` when the round commits.
     history: Vec<HistoryItem>,
     coordinates: ModelHistoryCoordinates,
-    reasoning_effort: ReasoningEffort,
-    fast_mode: bool,
     turn_id: u64,
-    model: ModelTarget,
+    /// The turn's settings, as controls changed them.
+    settings: TurnSettings,
     /// Bumped on every model switch, so a request prepared for the previous
     /// model is prepared again.
     model_revision: u64,
-    request_config: RequestRuntimeConfig,
-    tool_output: ToolOutputBudget,
-    system_prompt: String,
     pending_history_items: Vec<HistoryItem>,
     next_history_changed_from: usize,
     history_revision: u64,
-    session_id: String,
     started_at: Instant,
     tps_samples: Vec<f64>,
     /// The steers the host sent this turn.
@@ -181,7 +160,7 @@ impl<'a> Runner<'a> {
             events,
         } = services;
         let mut runner = Self {
-            provider: Provider::for_model(&turn.model, &client),
+            provider: Provider::for_model(&turn.settings.model, &client),
             client,
             clock,
             tools,
@@ -192,18 +171,12 @@ impl<'a> Runner<'a> {
             cancel: CancellationToken::new(),
             history: Vec::new(),
             coordinates: turn.coordinates,
-            reasoning_effort: turn.reasoning_effort,
-            fast_mode: turn.fast_mode,
             turn_id: turn.turn_id,
-            model: turn.model,
+            settings: turn.settings,
             model_revision: 0,
-            request_config: turn.request_config,
-            tool_output: turn.tool_output,
-            system_prompt: turn.system_prompt,
             pending_history_items: Vec::new(),
             next_history_changed_from: 0,
             history_revision: 0,
-            session_id: turn.session_id,
             started_at: clock.instant_now(),
             tps_samples: Vec::new(),
             steers: SteerLedger::default(),
@@ -372,7 +345,7 @@ impl Runner<'_> {
             }
             if response.usage.has_any() {
                 self.emit(usage_event(
-                    &self.model,
+                    &self.settings.model,
                     response.usage,
                     response.tokens_per_sec,
                     false,
@@ -499,7 +472,7 @@ impl Runner<'_> {
                 mut invocations,
             } = self.run_tools(&dispatched_calls).await;
             self.hooks.on_tool_results(&mut invocations, &self.history);
-            self.tool_output.apply(&mut invocations);
+            self.settings.tool_output.apply(&mut invocations);
             let first_index = self.public_history_len();
             self.push_assistant_step(AssistantStep::with_invocations(
                 hooked.content,
@@ -584,7 +557,7 @@ impl Runner<'_> {
         let messages = self.request_messages();
         let history_revision = self.history_revision;
         let estimated_tokens =
-            estimate_prompt_tokens(&self.system_prompt, messages.model(), tool_defs);
+            estimate_prompt_tokens(&self.settings.system_prompt, messages.model(), tool_defs);
         let hooks = self.hooks;
         let decision = hooks.prepare_request(self.turn_id, messages.clone(), estimated_tokens);
         let Some((decision, steers)) = self.wait(decision).await else {
@@ -735,19 +708,13 @@ impl Runner<'_> {
                 });
             };
             let on_delta = |delta: ProviderStreamEvent<'_>| stream.apply(delta, events);
-            // Resolved once so the audit can price every attempt.
-            let pricing = smelt_llm::resolve_pricing(
-                &self.model.model,
-                &self.model.provider_type,
-                &self.model.api_base,
-                &self.model.config,
-            );
             let hooks = self.hooks;
-            let session_id = self.session_id.as_str();
-            let model = &self.model;
-            let turn_id = self.turn_id;
-            let history_len = self.history.len();
-            let audit_mode = self.request_config.request_audit;
+            let session_id = self.settings.session_id.as_str();
+            let model = &self.settings.model;
+            let purpose = RequestPurpose::Turn {
+                turn_id: self.turn_id,
+                history_len: self.history.len(),
+            };
             // Controls may change history after the prepare hook. Reuse its
             // messages in the common unchanged case.
             let messages = prepared_messages.unwrap_or_else(|| self.request_messages());
@@ -757,27 +724,18 @@ impl Runner<'_> {
                         events(usage_event(model, usage.as_ref().clone(), None, false));
                     }
                 }
-                crate::request_log::report(
-                    hooks,
+                hooks.on_request_attempt(&RequestAttempt {
                     session_id,
-                    RequestContext {
-                        request_id: turn_id,
-                        kind: "turn",
-                        turn_id: Some(turn_id),
-                        ask_id: None,
-                        history_len: Some(history_len),
-                        background: false,
-                    },
-                    &info,
-                    &pricing,
-                    audit_mode,
-                );
+                    model,
+                    purpose,
+                    info: &info,
+                });
             };
             let request_opts = ChatRequestOptions {
                 cache: self
                     .provider
-                    .default_cache_config(self.request_config.cache_ttl_long, Some(session_id)),
-                fast_mode: self.fast_mode,
+                    .default_cache_config(self.settings.cache_ttl_long, Some(session_id)),
+                fast_mode: self.settings.fast_mode,
                 ..ChatRequestOptions::default()
             };
             let opts = ChatOptions {
@@ -789,8 +747,8 @@ impl Runner<'_> {
             let chat = self.provider.chat(
                 messages.wire(),
                 tool_defs,
-                &self.model.model,
-                self.reasoning_effort.clone(),
+                &self.settings.model.model,
+                self.settings.reasoning_effort.clone(),
                 &request_opts,
                 &opts,
             );
@@ -884,7 +842,7 @@ impl Runner<'_> {
             }
             Control::Append(append) => self.queue_history_item(append),
             Control::ReasoningEffort(effort) => self.apply_reasoning_effort(effort),
-            Control::FastMode(enabled) => self.fast_mode = enabled,
+            Control::FastMode(enabled) => self.settings.fast_mode = enabled,
             Control::Model {
                 target,
                 system_prompt,
@@ -899,13 +857,13 @@ impl Runner<'_> {
         // the reasoning_content the backend now expects. The host already
         // records the new choice; keep this turn on its starting effort.
         if self.provider.supports_mid_turn_reasoning_changes() {
-            self.reasoning_effort = effort;
+            self.settings.reasoning_effort = effort;
         }
     }
 
     fn switch_model(&mut self, target: ModelTarget, system_prompt: String) {
         self.provider = Provider::for_model(&target, &self.client);
-        self.model = target;
+        self.settings.model = target;
         self.model_revision = self.model_revision.wrapping_add(1);
         self.install_system_prompt(system_prompt);
     }
@@ -924,20 +882,6 @@ fn withdraw_steers(
     if !ids.is_empty() {
         events(TurnEvent::Withdrawn { turn_id, ids });
     }
-}
-
-fn estimate_prompt_tokens(
-    system_prompt: &str,
-    messages: &[Message],
-    tool_defs: &[ToolDefinition],
-) -> u32 {
-    let _perf = smelt_perf::perf::begin("kernel:request:estimate_prompt_tokens");
-    let bytes = system_prompt
-        .len()
-        .saturating_add(serialized_json_len(&messages))
-        .saturating_add(serialized_json_len(&tool_defs));
-    let tokens = bytes.div_ceil(4);
-    tokens.min(u32::MAX as usize) as u32
 }
 
 /// Log a warning when a hook returns messages with assistant `tool_calls`

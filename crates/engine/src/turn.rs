@@ -12,8 +12,8 @@ use protocol::{
     ToolOutcome, ToolVisibility, TurnHistory, UiCommand,
 };
 use smelt_kernel::{
-    Control, Hooks, Policy, PreparedRequestMessages, RequestDecision, Services, ToolCall, Tools,
-    Turn, Verdict,
+    Control, Hooks, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision, Services,
+    ToolCall, Tools, Turn, TurnSettings, Verdict,
 };
 use smelt_llm::{CancellationToken, FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
@@ -61,7 +61,7 @@ pub(crate) async fn run(
         return;
     };
     let frontend = Frontend::new(core_tools, event_tx, tool_visibility, tools, mode);
-    let hooks = HostHooks::new(host_tx.clone());
+    let hooks = HostHooks::new(host_tx.clone(), request_config.request_audit);
     let events = |event: protocol::TurnEvent| {
         let _ = event_tx.send(event.into());
     };
@@ -70,14 +70,19 @@ pub(crate) async fn run(
     let turn = smelt_kernel::run(
         Turn {
             turn_id,
-            session_id,
             history: history.items,
             coordinates: history.coordinates,
-            system_prompt,
-            reasoning_effort,
-            fast_mode,
-            request_config,
-            ..Turn::new(model_target, input)
+            ..Turn::new(
+                TurnSettings {
+                    system_prompt,
+                    reasoning_effort,
+                    fast_mode,
+                    cache_ttl_long: request_config.cache_ttl_long,
+                    session_id,
+                    ..TurnSettings::new(model_target)
+                },
+                input,
+            )
         },
         Services {
             client: provider_client(client, config),
@@ -474,11 +479,13 @@ fn denial_outcome(message: Option<String>) -> ToolOutcome {
 /// frontend that services no callbacks, or drops one, changes nothing.
 pub(crate) struct HostHooks {
     host: HostCallSender,
+    audit: protocol::RequestAuditMode,
 }
 
 impl HostHooks {
-    pub(crate) fn new(host: HostCallSender) -> Self {
-        Self { host }
+    /// Hooks that ask the host, and hand it request audits as `audit` says.
+    pub(crate) fn new(host: HostCallSender, audit: protocol::RequestAuditMode) -> Self {
+        Self { host, audit }
     }
 
     fn call<T: Send + 'static>(
@@ -550,17 +557,14 @@ impl Hooks for HostHooks {
         )
     }
 
-    fn audit(
-        &self,
-        session_id: &str,
-        entry: protocol::request_log::RequestLogEntry,
-        payload: protocol::request_log::RequestAuditPayloadMode,
-    ) {
-        let _ = self.host.send(HostCall::RequestAudit {
-            session_id: session_id.to_owned(),
-            entry: Box::new(entry),
-            payload_mode: payload,
-        });
+    fn on_request_attempt(&self, attempt: &RequestAttempt<'_>) {
+        if let Some((entry, payload_mode)) = crate::request_log::entry(attempt, self.audit) {
+            let _ = self.host.send(HostCall::RequestAudit {
+                session_id: attempt.session_id.to_owned(),
+                entry: Box::new(entry),
+                payload_mode,
+            });
+        }
     }
 }
 

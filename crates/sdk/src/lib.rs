@@ -38,10 +38,13 @@
 //!   those of MCP servers, and [`CombinedTools`] offers several sources as one.
 //!   [`tools::Tool::describe`] tells the model about a tool in your own words.
 //! - [`Policy`] decides whether a call may run, as by asking the user.
-//! - [`Hooks`] edits requests and responses, as for compaction.
+//! - [`Hooks`] edits requests and responses, as for compaction, and sees
+//!   every request attempt, as for logging.
 //!
-//! To steer or cancel a turn while it runs, use [`run`] with a [`Turn`]
-//! instead of an [`Agent`].
+//! [`TurnSettings`] say how a conversation talks to its model. To steer or
+//! cancel a turn while it runs, use [`run`] with a [`Turn`] instead of an
+//! [`Agent`]. For one request outside the conversation, such as a title,
+//! use [`ask`] with an [`Ask`].
 //!
 //! The layers underneath stay available: [`llm`] talks to model providers,
 //! [`kernel`] runs turns, and [`protocol`] holds the types they share.
@@ -58,10 +61,11 @@ pub use smelt_mcp as mcp;
 pub use smelt_tools as tools;
 
 pub use protocol::{
-    Content, HistoryItem, Message, ModelTarget, ReasoningEffort, StartTurnInput, TokenUsage,
-    ToolOutcome, TurnEvent,
+    Content, HistoryItem, Message, ModelError, ModelErrorKind, ModelTarget, ReasoningEffort,
+    StartTurnInput, TokenUsage, ToolOutcome, TurnEvent,
 };
 pub use smelt_kernel::{
-    run, Agent, AllowAll, BoxFuture, CombinedTools, Control, Controls, Hooks, NoHooks, NoTools,
-    Outcome, OutputSink, Policy, Services, ToolCall, ToolOutputBudget, Tools, Turn, Verdict,
+    ask, run, Agent, AllowAll, Ask, BoxFuture, CombinedTools, Control, Controls, Hooks, NoHooks,
+    NoTools, Outcome, OutputSink, Policy, Services, ToolCall, ToolOutputBudget, Tools, Turn,
+    TurnSettings, Verdict,
 };

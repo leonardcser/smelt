@@ -1,46 +1,56 @@
-//! Audit entries for provider requests, which a host may persist for
+//! Audit entries for provider requests, which the host persists for
 //! session introspection.
 
 use protocol::request_log::{
     RequestAuditPayloadMode, RequestError, RequestLogEntry, RequestResponse,
 };
+use smelt_kernel::{RequestAttempt, RequestPurpose};
 use smelt_llm::{ProviderError, RequestAttemptInfo};
-use std::io::Write;
 
-#[derive(Default)]
-struct ByteCounter(usize);
-
-impl Write for ByteCounter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .ok_or_else(|| std::io::Error::other("serialized request length overflow"))?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Count serialized JSON bytes without allocating a payload buffer.
-/// Returns zero if serialization fails.
-pub fn serialized_json_len(value: &impl serde::Serialize) -> usize {
-    let mut counter = ByteCounter::default();
-    serde_json::to_writer(&mut counter, value)
-        .map(|()| counter.0)
-        .unwrap_or_default()
+/// The audit entry of one request attempt and its storage payload mode,
+/// unless `mode` turns auditing off.
+pub(crate) fn entry(
+    attempt: &RequestAttempt<'_>,
+    mode: protocol::RequestAuditMode,
+) -> Option<(RequestLogEntry, RequestAuditPayloadMode)> {
+    let pricing = smelt_llm::resolve_pricing(
+        attempt.info.model,
+        &attempt.model.provider_type,
+        &attempt.model.api_base,
+        &attempt.model.config,
+    );
+    let ctx = match attempt.purpose {
+        RequestPurpose::Turn {
+            turn_id,
+            history_len,
+        } => RequestContext {
+            request_id: turn_id,
+            kind: "turn",
+            turn_id: Some(turn_id),
+            ask_id: None,
+            history_len: Some(history_len),
+            background: false,
+        },
+        RequestPurpose::Ask { id } => RequestContext {
+            request_id: id,
+            kind: "engine_ask",
+            turn_id: None,
+            ask_id: Some(id),
+            history_len: None,
+            background: true,
+        },
+    };
+    entry_for(ctx, attempt.info, &pricing, mode)
 }
 
 /// Build one request audit entry and choose its storage payload mode.
-pub(crate) fn entry(
+fn entry_for(
     ctx: RequestContext,
     info: &RequestAttemptInfo<'_>,
     pricing: &smelt_llm::ResolvedPricing,
     mode: protocol::RequestAuditMode,
 ) -> Option<(RequestLogEntry, RequestAuditPayloadMode)> {
-    let _perf = smelt_perf::perf::begin("kernel:request_audit:build_entry");
+    let _perf = smelt_perf::perf::begin("engine:request_audit:build_entry");
     let (payload_mode, include_payloads) = match mode {
         protocol::RequestAuditMode::Off => return None,
         protocol::RequestAuditMode::Summary => (
@@ -57,29 +67,14 @@ pub(crate) fn entry(
     ))
 }
 
-/// Hands the audit entry of one request attempt to `hooks`, unless `mode`
-/// turns auditing off.
-pub(crate) fn report(
-    hooks: &dyn crate::Hooks,
-    session_id: &str,
-    ctx: RequestContext,
-    info: &RequestAttemptInfo<'_>,
-    pricing: &smelt_llm::ResolvedPricing,
-    mode: protocol::RequestAuditMode,
-) {
-    if let Some((entry, payload)) = entry(ctx, info, pricing, mode) {
-        hooks.audit(session_id, entry, payload);
-    }
-}
-
 /// Static context for a logical request.
-pub(crate) struct RequestContext {
-    pub(crate) request_id: u64,
-    pub(crate) kind: &'static str,
-    pub(crate) turn_id: Option<u64>,
-    pub(crate) ask_id: Option<u64>,
-    pub(crate) history_len: Option<usize>,
-    pub(crate) background: bool,
+struct RequestContext {
+    request_id: u64,
+    kind: &'static str,
+    turn_id: Option<u64>,
+    ask_id: Option<u64>,
+    history_len: Option<usize>,
+    background: bool,
 }
 
 fn build_entry(
@@ -272,7 +267,7 @@ mod tests {
         pricing: &smelt_llm::ResolvedPricing,
         mode: protocol::RequestAuditMode,
     ) -> Result<Option<i64>, smelt_store::StoreError> {
-        let Some((entry, payload_mode)) = entry(ctx, info, pricing, mode) else {
+        let Some((entry, payload_mode)) = entry_for(ctx, info, pricing, mode) else {
             return Ok(None);
         };
         writer.append_request(&entry, payload_mode).map(Some)
@@ -318,22 +313,6 @@ mod tests {
             cache_write_tokens: None,
             reasoning_tokens: None,
         }
-    }
-
-    #[test]
-    fn counting_serialization_matches_buffered_serialization() {
-        let value = serde_json::json!({
-            "messages": [
-                {"role": "user", "content": "héllo"},
-                {"role": "assistant", "content": [1, 2, 3]},
-            ],
-            "stream": true,
-        });
-
-        assert_eq!(
-            serialized_json_len(&value),
-            serde_json::to_vec(&value).unwrap().len()
-        );
     }
 
     #[test]
@@ -498,7 +477,7 @@ mod tests {
             background: false,
         };
 
-        let (entry, mode) = entry(
+        let (entry, mode) = entry_for(
             ctx,
             &info,
             &zero_pricing(),

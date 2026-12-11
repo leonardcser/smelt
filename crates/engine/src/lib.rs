@@ -18,6 +18,7 @@ mod native;
 mod native_prompt;
 pub mod ndjson;
 mod prompt;
+mod request_log;
 pub use native::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
 pub use prompt::{

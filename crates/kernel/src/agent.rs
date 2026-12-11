@@ -1,10 +1,10 @@
 //! A conversation that keeps its history from one turn to the next.
 
 use crate::services::{AllowAll, Events, Hooks, NoHooks, NoTools, Policy, Services, Tools};
-use crate::trim::ToolOutputBudget;
+use crate::settings::TurnSettings;
 use crate::turn::{Outcome, Turn};
 use protocol::clock::{Clock, RealClock};
-use protocol::{HistoryItem, ModelTarget, ReasoningEffort, StartTurnInput};
+use protocol::{HistoryItem, ModelTarget, StartTurnInput};
 use smelt_llm::ProviderClient;
 
 /// A conversation with one model, the simplest way to use the kernel:
@@ -20,11 +20,8 @@ use smelt_llm::ProviderClient;
 /// the turn added. For steering or cancelling a turn while it runs, use
 /// [`crate::run`] directly.
 pub struct Agent {
-    pub model: ModelTarget,
-    pub system_prompt: String,
-    pub reasoning_effort: ReasoningEffort,
-    /// How much of each tool result the model sees.
-    pub tool_output: ToolOutputBudget,
+    /// How every turn talks to the model.
+    pub settings: TurnSettings,
     /// The conversation so far.
     pub history: Vec<HistoryItem>,
     client: ProviderClient,
@@ -40,10 +37,7 @@ impl Agent {
     /// that lets every tool call run.
     pub fn new(model: ModelTarget) -> Self {
         Self {
-            model,
-            system_prompt: String::new(),
-            reasoning_effort: ReasoningEffort::default(),
-            tool_output: ToolOutputBudget::default(),
+            settings: TurnSettings::new(model),
             history: Vec::new(),
             client: ProviderClient::new(smelt_llm::http_client()),
             clock: Box::new(RealClock),
@@ -55,7 +49,7 @@ impl Agent {
     }
 
     pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
-        self.system_prompt = prompt.into();
+        self.settings.system_prompt = prompt.into();
         self
     }
 
@@ -94,10 +88,7 @@ impl Agent {
             Turn {
                 turn_id: self.turns,
                 history: self.history.clone(),
-                system_prompt: self.system_prompt.clone(),
-                reasoning_effort: self.reasoning_effort.clone(),
-                tool_output: self.tool_output,
-                ..Turn::new(self.model.clone(), input)
+                ..Turn::new(self.settings.clone(), input)
             },
             Services {
                 client: self.client.clone(),

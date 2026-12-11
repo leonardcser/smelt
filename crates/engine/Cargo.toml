@@ -37,6 +37,7 @@ fuzz = []
 
 [dev-dependencies]
 smelt-llm = { workspace = true, features = ["test-support"] }
+smelt-store.workspace = true
 smelt-test-support = { workspace = true }
 serial_test = "4.0.1"
 tempfile.workspace = true

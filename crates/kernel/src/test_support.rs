@@ -39,12 +39,15 @@ pub(crate) fn with_runner(f: impl FnOnce(&mut Runner<'_>)) {
     let clock = protocol::clock::RealClock;
     let target = model_target();
     let mut runner = Runner::new(
-        crate::Turn {
-            session_id: "s".into(),
-            system_prompt: "sys".into(),
-            reasoning_effort: protocol::ReasoningEffort::Off,
-            ..crate::Turn::new(target, "")
-        },
+        crate::Turn::new(
+            crate::TurnSettings {
+                session_id: "s".into(),
+                system_prompt: "sys".into(),
+                reasoning_effort: protocol::ReasoningEffort::Off,
+                ..crate::TurnSettings::new(target)
+            },
+            "",
+        ),
         crate::Services {
             client: smelt_llm::ProviderClient::new(smelt_llm::http_client()),
             clock: &clock,

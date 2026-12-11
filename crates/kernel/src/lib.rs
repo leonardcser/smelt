@@ -12,9 +12,10 @@ mod agent;
 mod ask;
 mod control;
 mod errors;
-mod request_log;
+mod estimate;
 mod result_dedup;
 mod services;
+mod settings;
 mod steer;
 mod stream;
 #[cfg(test)]
@@ -26,14 +27,16 @@ mod usage;
 pub use agent::Agent;
 pub use ask::{ask, Ask};
 pub use control::{Control, Controls};
+pub use estimate::serialized_json_len;
 /// The future type the kernel's traits return.
 pub use futures_util::future::BoxFuture;
-pub use request_log::serialized_json_len;
 pub use result_dedup::dedup_tool_results;
 pub use services::{
     AllowAll, CombinedTools, Events, Hooks, NoHooks, NoTools, OutputSink, Policy,
-    PreparedRequestMessages, RequestDecision, Services, ToolCall, Tools, Verdict,
+    PreparedRequestMessages, RequestAttempt, RequestDecision, RequestPurpose, Services, ToolCall,
+    Tools, Verdict,
 };
+pub use settings::TurnSettings;
 pub use stream::{normalize_reasoning_summary, ReasoningSummaryPhase};
 pub use trim::ToolOutputBudget;
 pub use turn::{run, Outcome, Turn};

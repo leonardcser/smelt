@@ -258,20 +258,22 @@ fn spawn_engine_ask(
     let client = provider_client(client, config);
     let ask = smelt_kernel::Ask {
         id,
-        system,
+        settings: smelt_kernel::TurnSettings {
+            system_prompt: system,
+            reasoning_effort,
+            fast_mode,
+            cache_ttl_long: request_config.cache_ttl_long,
+            session_id,
+            ..smelt_kernel::TurnSettings::new(target)
+        },
         messages,
-        target,
-        request_config,
         response_format,
-        reasoning_effort,
-        fast_mode,
         tools,
-        session_id,
         stream,
         visible_retries,
     };
     let tx = event_tx.clone();
-    let hooks = crate::turn::HostHooks::new(host_tx.clone());
+    let hooks = crate::turn::HostHooks::new(host_tx.clone(), request_config.request_audit);
     tokio::spawn(async move {
         let events = |event| {
             let event = match event {

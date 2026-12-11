@@ -2,13 +2,12 @@
 //! a call run, and the hooks a host may use to shape requests and responses.
 
 use futures_util::future::BoxFuture;
-use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
 use protocol::{
-    HistoryItem, InvocationId, Message, ModelHistoryCoordinates, ToolExecutionMode, ToolInvocation,
-    ToolOutcome, TurnEvent,
+    HistoryItem, InvocationId, Message, ModelHistoryCoordinates, ModelTarget, ToolExecutionMode,
+    ToolInvocation, ToolOutcome, TurnEvent,
 };
 use serde_json::Value;
-use smelt_llm::{CancellationToken, ProviderClient, ToolDefinition};
+use smelt_llm::{CancellationToken, ProviderClient, RequestAttemptInfo, ToolDefinition};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -205,9 +204,28 @@ pub trait Hooks: Send + Sync {
     /// next. Editing their results changes what the model sees.
     fn on_tool_results(&self, _invocations: &mut [ToolInvocation], _history: &[HistoryItem]) {}
 
-    /// A provider request attempt of session `session_id` finished.
-    fn audit(&self, _session_id: &str, _entry: RequestLogEntry, _payload: RequestAuditPayloadMode) {
-    }
+    /// An attempt at a provider request finished, failed ones included, as
+    /// for logging every request.
+    fn on_request_attempt(&self, _attempt: &RequestAttempt<'_>) {}
+}
+
+/// One finished attempt at a provider request.
+pub struct RequestAttempt<'a> {
+    /// The session whose prompt cache the request keyed.
+    pub session_id: &'a str,
+    pub model: &'a ModelTarget,
+    pub purpose: RequestPurpose,
+    /// What was sent and how it went.
+    pub info: &'a RequestAttemptInfo<'a>,
+}
+
+/// What a provider request was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestPurpose {
+    /// A step of turn `turn_id`, sent with `history_len` history items.
+    Turn { turn_id: u64, history_len: usize },
+    /// Ask `id`, outside the conversation.
+    Ask { id: u64 },
 }
 
 /// Hooks that change nothing.

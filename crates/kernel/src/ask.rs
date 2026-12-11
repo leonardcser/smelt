@@ -1,13 +1,10 @@
 //! One request outside the conversation, such as a title or a summary.
 
 use crate::errors::classify_provider_error;
-use crate::request_log::RequestContext;
-use crate::services::{Events, Hooks};
+use crate::services::{Events, Hooks, RequestAttempt, RequestPurpose};
+use crate::settings::TurnSettings;
 use crate::usage::usage_event;
-use protocol::{
-    AskResponseFormat, Message, ModelError, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
-    TurnEvent,
-};
+use protocol::{AskResponseFormat, Message, ModelError, TurnEvent};
 use smelt_llm::{
     CancellationToken, ChatOptions, ChatRequestOptions, Provider, ProviderClient, ProviderError,
     ProviderStreamEvent, RequestAttemptInfo, ResponseFormat, ToolDefinition,
@@ -15,24 +12,36 @@ use smelt_llm::{
 
 /// A request outside the conversation.
 pub struct Ask {
-    /// Names the request in its events and audit.
+    /// Names the request in [`RequestPurpose::Ask`].
     pub id: u64,
-    pub system: String,
+    /// The model and how to talk to it, its system prompt included. With a
+    /// conversation's settings, the ask shares the turns' prompt cache.
+    pub settings: TurnSettings,
     pub messages: Vec<Message>,
-    pub target: ModelTarget,
-    pub request_config: RequestRuntimeConfig,
     pub response_format: Option<AskResponseFormat>,
-    pub reasoning_effort: ReasoningEffort,
-    pub fast_mode: bool,
     /// Tools to describe to the model. A request that carries the session's
     /// exact tools shares its prompt cache.
     pub tools: Vec<ToolDefinition>,
-    /// Keys the provider's prompt cache, as for the session's turns.
-    pub session_id: String,
-    /// Whether to report text as it streams, with `EngineAskDelta`.
+    /// Whether to report text as it streams, with `TextDelta`.
     pub stream: bool,
     /// Whether to report provider retries, with `Retrying`.
     pub visible_retries: bool,
+}
+
+impl Ask {
+    /// Asks the model of `settings` with `messages`, quietly and with no
+    /// tools. Set fields to change any of that.
+    pub fn new(settings: TurnSettings, messages: Vec<Message>) -> Self {
+        Self {
+            id: 0,
+            settings,
+            messages,
+            response_format: None,
+            tools: Vec::new(),
+            stream: false,
+            visible_retries: false,
+        }
+    }
 }
 
 /// Sends `ask` to its model through `client` and returns the model's answer.
@@ -46,20 +55,16 @@ pub async fn ask(
 ) -> Result<Message, ModelError> {
     let Ask {
         id,
-        system,
+        settings,
         mut messages,
-        target,
-        request_config,
         response_format,
-        reasoning_effort,
-        fast_mode,
         mut tools,
-        session_id,
         stream,
         visible_retries,
     } = ask;
-    let provider = Provider::for_model(&target, client);
-    messages.insert(0, Message::system(&system));
+    let target = &settings.model;
+    let provider = Provider::for_model(target, client);
+    messages.insert(0, Message::system(&settings.system_prompt));
     // Offered like the turn's tools, so a request that carries them hits the
     // same prompt cache slot.
     if provider.tool_calling() {
@@ -69,8 +74,8 @@ pub async fn ask(
     }
 
     let mut request_opts = ChatRequestOptions {
-        cache: provider.default_cache_config(request_config.cache_ttl_long, Some(&session_id)),
-        fast_mode,
+        cache: provider.default_cache_config(settings.cache_ttl_long, Some(&settings.session_id)),
+        fast_mode: settings.fast_mode,
         ..ChatRequestOptions::default()
     };
     if let Some(format) = response_format {
@@ -80,8 +85,6 @@ pub async fn ask(
         });
     }
 
-    let target = &target;
-    let session_id = session_id.as_str();
     let on_retry = |delay: std::time::Duration, attempt: u32| {
         events(TurnEvent::Retrying {
             delay_ms: delay.as_millis() as u64,
@@ -101,27 +104,12 @@ pub async fn ask(
                 events(usage_event(target, usage.as_ref().clone(), None, true));
             }
         }
-        let pricing = smelt_llm::resolve_pricing(
-            info.model,
-            &target.provider_type,
-            &target.api_base,
-            &target.config,
-        );
-        crate::request_log::report(
-            hooks,
-            session_id,
-            RequestContext {
-                request_id: id,
-                kind: "engine_ask",
-                turn_id: None,
-                ask_id: Some(id),
-                history_len: None,
-                background: true,
-            },
-            &info,
-            &pricing,
-            request_config.request_audit,
-        );
+        hooks.on_request_attempt(&RequestAttempt {
+            session_id: &settings.session_id,
+            model: target,
+            purpose: RequestPurpose::Ask { id },
+            info: &info,
+        });
     };
     let mut opts = ChatOptions::new(cancel);
     if visible_retries {
@@ -137,7 +125,7 @@ pub async fn ask(
             &messages,
             &tools,
             &target.model,
-            reasoning_effort,
+            settings.reasoning_effort.clone(),
             &request_opts,
             &opts,
         )
