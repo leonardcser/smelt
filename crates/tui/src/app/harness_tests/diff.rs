@@ -4642,9 +4642,12 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
     assert!(worktree.contains("first change"), "{worktree}");
     assert!(worktree.contains("line 28"), "{worktree}");
 
-    // A hunk from a snapshot the index has moved past changes nothing.
+    // A hunk from a snapshot the index has moved past changes nothing. The
+    // reload after the discard finishes first, so the snapshot predates the
+    // index change below.
     wait_for_diff(&mut app, |app| {
-        !app.render_to_frame().text().contains("discarding")
+        let frame = app.render_to_frame().text();
+        !frame.contains("discarding") && !frame.contains("refreshing")
     })
     .await;
     git(&["add", "file.rs"]);
