@@ -927,33 +927,33 @@ async fn async_main(
     }
 
     let clock: Arc<dyn protocol::clock::Clock> = Arc::new(protocol::clock::RealClock);
-    let resolved_startup = if args.without_ui() {
+    let resolved = if args.without_ui() {
         tui::lua::register_host_extensions(&mut lua_runtime);
-        lua_runtime.load_host_bootstrap();
-        lua_runtime.load_host_autoload();
-        lua_runtime.load_config_layers(Some(&cwd));
-        if let Some(err) = lua_runtime.load_error() {
+        if let Err(err) = lua_runtime.load_host(&cwd) {
             eprintln!("error: {err}");
             std::process::exit(1);
         }
-        startup::resolve(
-            &args,
+        smelt_harness::startup::resolve(
+            startup::parse(&args, &env),
             lua_runtime.to_config(),
             &lua_runtime.mode_names(),
-            &env,
         )
     } else {
-        let inputs = startup::parse(&args, &env);
-        startup::resolve_provisional(&inputs, lua_runtime.to_config(), &lua_runtime.mode_names())
+        smelt_harness::startup::resolve_provisional(
+            &startup::parse(&args, &env),
+            lua_runtime.to_config(),
+            &lua_runtime.mode_names(),
+        )
     };
-
-    let startup::ResolvedStartup {
+    let smelt_harness::startup::ResolvedStartup {
         runtime,
-        startup_overrides,
-        startup_selections,
+        overrides: startup_overrides,
+        selections: startup_selections,
         managed_models,
-        startup_auth_error,
-    } = resolved_startup;
+    } = resolved.unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    });
     // Language servers serve the agent's tools; a Lua subcommand has none.
     if agent_session {
         lua_runtime
@@ -977,19 +977,6 @@ async fn async_main(
         std::thread::spawn(tui::warm_up_syntect);
     }
 
-    if args.without_ui() && runtime.active_model().is_none() {
-        eprintln!(
-            "error: no model is available from static configuration or managed-provider cache"
-        );
-        std::process::exit(1);
-    }
-    if args.without_ui() && startup_auth_error.is_some() {
-        eprintln!(
-            "error: {}",
-            startup_auth_error.as_deref().unwrap_or_default()
-        );
-        std::process::exit(1);
-    }
     drop(resolution_startup);
 
     // Share one client across TUI startup tasks (auth refresh and
@@ -1101,29 +1088,11 @@ async fn async_main(
         system_prompt_override,
     );
 
-    // Always create the manager (even with no servers) so `/reload` can
-    // add servers later through `smelt.mcp.register` and the core tools
-    // see them live without the engine having to restart. Desired slots are
-    // published now; process launch and tool discovery continue asynchronously.
-    // Without an agent session no tool runs, so no MCP server starts.
-    let no_servers = std::collections::HashMap::new();
-    let mcp_servers = if agent_session {
-        &runtime.mcp
+    // Without an agent session no tool runs, so no MCP server or engine starts.
+    let services = if agent_session {
+        smelt_harness::startup::Services::start(&runtime.mcp, &cwd, Arc::clone(&clock))
     } else {
-        &no_servers
-    };
-    let mcp_manager = smelt_core::mcp::McpManager::start_detached(mcp_servers, &cwd);
-    // A Lua subcommand runs no agent, so no engine starts behind it.
-    let engine_handle = if agent_session {
-        let core_tools: Box<dyn smelt_kernel::Tools> = Box::new(
-            smelt_core::mcp::tools::McpTools::new(Arc::clone(&mcp_manager)),
-        );
-        engine::start(
-            engine::EngineConfig::new(cwd.clone(), Arc::clone(&clock)),
-            core_tools,
-        )
-    } else {
-        engine::EngineHandle::idle()
+        smelt_harness::startup::Services::idle(&cwd)
     };
     drop(services_startup);
 
@@ -1152,13 +1121,13 @@ async fn async_main(
         );
         let core = smelt_core::Core::new(
             runtime,
-            engine_handle,
+            services.engine,
             Arc::clone(&clock),
             Arc::clone(&env),
             smelt_core::CoreOptions {
                 startup_overrides,
                 skills: Some(Arc::clone(&skill_loader)),
-                mcp: Some(Arc::clone(&mcp_manager)),
+                mcp: Some(services.mcp),
                 ..smelt_core::CoreOptions::new(
                     lua_runtime.shared().frontend(),
                     project,
@@ -1226,7 +1195,7 @@ async fn async_main(
         let mut app = tui::app::TuiApp::new(
             runtime,
             startup_overrides,
-            engine_handle,
+            services.engine,
             shared_session,
             lua_runtime,
             Arc::clone(&clock),
@@ -1235,7 +1204,7 @@ async fn async_main(
                 app_events: Some((app_event_tx, app_event_rx)),
                 managed_models: Some(managed_models),
                 skills: Some(Arc::clone(&skill_loader)),
-                mcp: Some(Arc::clone(&mcp_manager)),
+                mcp: Some(services.mcp),
                 prompt_inputs: Some(prompt_inputs),
                 startup_selections,
                 session_persistence,

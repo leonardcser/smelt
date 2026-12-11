@@ -1,5 +1,6 @@
 use crate::Args;
 use protocol::{AgentMode, ReasoningEffort};
+use smelt_harness::startup::StartupInputs;
 
 /// What startup learns from argv before Lua or clap runs.
 pub struct Launch {
@@ -318,23 +319,6 @@ where
     }
 }
 
-/// Immutable command-line and remembered selections captured before normal Lua
-/// configuration is evaluated.
-#[derive(Clone)]
-pub struct StartupInputs {
-    pub startup_overrides: smelt_core::StartupOverrides,
-    pub selections: smelt_core::RuntimeSelections,
-}
-
-/// Fully resolved startup parameters produced before the engine starts.
-pub struct ResolvedStartup {
-    pub runtime: smelt_core::RuntimeState,
-    pub startup_overrides: smelt_core::StartupOverrides,
-    pub startup_selections: smelt_core::RuntimeSelections,
-    pub managed_models: smelt_core::ManagedModels,
-    pub startup_auth_error: Option<String>,
-}
-
 /// Parse immutable startup policy without depending on declarations from normal
 /// Lua configuration. Interactive startup resolves these inputs again after the
 /// generation-zero load has declared its final model and mode catalogs.
@@ -443,137 +427,19 @@ pub fn parse(args: &Args, env: &engine::env::RuntimeEnv) -> StartupInputs {
     };
 
     StartupInputs {
-        startup_overrides,
+        overrides: startup_overrides,
         selections,
     }
-}
-
-fn resolve_inputs(
-    inputs: StartupInputs,
-    mut cfg: smelt_core::config::Config,
-    registered_modes: &[AgentMode],
-    headless: bool,
-    validate_auth: bool,
-) -> ResolvedStartup {
-    let mut managed_models = smelt_core::ManagedModels::load(&cfg, 0);
-    managed_models.inject_providers(&mut cfg);
-    managed_models.sync_desired(&cfg, 0);
-    let mut available_models = cfg.resolve_models();
-    managed_models.inject(&cfg, &mut available_models);
-
-    let mut runtime = smelt_core::resolve_runtime(smelt_core::RuntimeInputs {
-        config: &cfg,
-        startup: &inputs.startup_overrides,
-        available_models: &available_models,
-        registered_modes,
-        selections: &inputs.selections,
-        previous: None,
-        headless,
-    })
-    .unwrap_or_else(|error| {
-        eprintln!("error: {error}");
-        std::process::exit(1);
-    });
-
-    let startup_auth_error = validate_auth
-        .then(|| smelt_core::credentials::mark_missing_credentials(&mut runtime, &managed_models))
-        .flatten();
-
-    ResolvedStartup {
-        runtime,
-        startup_overrides: inputs.startup_overrides,
-        startup_selections: inputs.selections,
-        managed_models,
-        startup_auth_error,
-    }
-}
-
-/// Resolve fully evaluated configuration for headless startup.
-pub fn resolve(
-    args: &Args,
-    cfg: smelt_core::config::Config,
-    registered_modes: &[AgentMode],
-    env: &engine::env::RuntimeEnv,
-) -> ResolvedStartup {
-    resolve_inputs(
-        parse(args, env),
-        cfg,
-        registered_modes,
-        args.without_ui(),
-        true,
-    )
-}
-
-/// Resolve a safe interactive shell before normal Lua configuration runs. Model
-/// and mode selections are intentionally deferred until the live frontend has
-/// completed the generation-zero load.
-pub fn resolve_provisional(
-    inputs: &StartupInputs,
-    cfg: smelt_core::config::Config,
-    registered_modes: &[AgentMode],
-) -> ResolvedStartup {
-    let mut provisional = inputs.clone();
-    provisional.startup_overrides.model = None;
-    provisional.startup_overrides.mode = None;
-    provisional.startup_overrides.mode_cycle = None;
-    provisional.startup_overrides.reasoning_effort = None;
-    provisional.startup_overrides.reasoning_cycle = None;
-    provisional.selections = smelt_core::RuntimeSelections::default();
-    let mut resolved = resolve_inputs(provisional, cfg, registered_modes, false, false);
-    resolved.startup_overrides = inputs.startup_overrides.clone();
-    resolved.startup_selections = inputs.selections.clone();
-    resolved
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
+    use smelt_harness::startup::resolve_provisional;
 
     fn bootstrap(args: &[&str]) -> BootstrapArgs {
         scan_bootstrap_args(args.iter().copied())
-    }
-
-    #[test]
-    fn provisional_startup_defers_reasoning_until_custom_models_are_loaded() {
-        let inputs = StartupInputs {
-            startup_overrides: smelt_core::StartupOverrides {
-                model: Some("box/custom-model".into()),
-                reasoning_effort: Some(ReasoningEffort::Low),
-                reasoning_cycle: Some(vec![ReasoningEffort::Off, ReasoningEffort::Low]),
-                ..Default::default()
-            },
-            selections: smelt_core::RuntimeSelections::default(),
-        };
-        let mut config = smelt_core::config::Config::default();
-        config.defaults.model = Some("placeholder/model".into());
-        config.providers.push(smelt_core::config::ProviderConfig {
-            name: Some("placeholder".into()),
-            provider_type: Some("openai-compatible".into()),
-            api_base: Some("https://example.invalid/v1".into()),
-            api_key_env: None,
-            models: vec![protocol::ModelConfig {
-                name: Some("model".into()),
-                supports_reasoning: Some(false),
-                ..Default::default()
-            }],
-            agent: None,
-        });
-
-        let resolved = resolve_provisional(&inputs, config, &[]);
-        assert_eq!(resolved.runtime.reasoning_effort, ReasoningEffort::Off);
-        assert_eq!(
-            resolved.startup_overrides.model,
-            inputs.startup_overrides.model
-        );
-        assert_eq!(
-            resolved.startup_overrides.reasoning_effort,
-            Some(ReasoningEffort::Low)
-        );
-        assert_eq!(
-            resolved.startup_overrides.reasoning_cycle,
-            inputs.startup_overrides.reasoning_cycle
-        );
     }
 
     #[test]
@@ -593,11 +459,13 @@ mod tests {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
 
-        let resolved = resolve(&args, smelt_core::config::Config::default(), &[], &env);
+        let inputs = parse(&args, &env);
+        let resolved =
+            resolve_provisional(&inputs, smelt_core::config::Config::default(), &[]).unwrap();
 
         assert!(resolved.runtime.settings.fast_mode);
         assert_eq!(
-            resolved.startup_overrides.settings.get("fast_mode"),
+            resolved.overrides.settings.get("fast_mode"),
             Some(&smelt_core::config::SettingValue::Bool(true))
         );
     }

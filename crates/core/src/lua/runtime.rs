@@ -708,6 +708,16 @@ impl LuaRuntime {
         self.load_cli_lua();
     }
 
+    /// Everything a process without a terminal UI runs, in load order: the
+    /// Host bootstrap and bundled modules, then the config layers.
+    /// Returns the first load error.
+    pub fn load_host(&mut self, cwd: &std::path::Path) -> Result<(), String> {
+        self.load_host_bootstrap();
+        self.load_host_autoload();
+        self.load_config_layers(Some(cwd));
+        self.load_error.clone().map_or(Ok(()), Err)
+    }
+
     fn load_user_config(&mut self) {
         if self.load_error.is_some() {
             return;
