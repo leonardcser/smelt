@@ -1,0 +1,22 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+
+
+     ┌ sessions ─────────────────────────────────────────────────┐
+     │                                                           │
+     │                                                           │
+     │  ┌ delete session ──────────────────────────────────────┐ │
+     │  │                                                      │ │
+     │  │ Delete “drop this session”?                          │ │
+     │  │ This cannot be undone.                               │ │
+     │  │                                                      │ │
+     │  │                  Delete     Cancel                   │ │
+     │  │                                                      │ │
+     ├──└──────────────────────────────────────────────────────┘─┤
+  tip│ filter sessions…              ctrl+x: delete · workspace  │ing…
+─────└───────────────────────────────────────────────────────────┘──────
+
+────────────────────────────────────────────────────────────────────────
+ ○ read                                                         1:1 100%

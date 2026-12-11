@@ -124,7 +124,7 @@ fn keymap_run_invokes_the_focused_scope_action() {
 fn hints_follow_user_bindings() {
     let mut app = TestApp::builder().build();
     let hint = r#"return smelt.keymap.label(smelt.keymap.key_for("resume", "delete", "i"))"#;
-    assert_eq!(app.eval_lua::<String>(hint).unwrap(), "alt+d");
+    assert_eq!(app.eval_lua::<String>(hint).unwrap(), "ctrl+x");
     assert!(app.run_lua(r#"smelt.keymap.set("", "x", "delete", { scope = "resume" })"#));
     assert_eq!(app.eval_lua::<String>(hint).unwrap(), "x");
 }

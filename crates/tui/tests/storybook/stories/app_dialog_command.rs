@@ -319,9 +319,10 @@ app_story!(ps_dialog_navigation, |ctx| {
         crossterm::event::KeyCode::Char('r'),
         crossterm::event::KeyModifiers::CONTROL,
     );
+    assert!(ctx.frame_text().contains("ps · ctrl+x: kill"));
     ctx.press_key(
-        crossterm::event::KeyCode::Char('d'),
-        crossterm::event::KeyModifiers::ALT,
+        crossterm::event::KeyCode::Char('x'),
+        crossterm::event::KeyModifiers::CONTROL,
     );
     ctx.run_lua("assert(killed_process == 'proc_2', tostring(killed_process))");
     assert!(!ctx.frame_text().contains("second command"));
@@ -331,10 +332,9 @@ app_story!(ps_dialog_navigation, |ctx| {
         crossterm::event::KeyCode::Esc,
         crossterm::event::KeyModifiers::NONE,
     );
-    ctx.press_key(
-        crossterm::event::KeyCode::Char('d'),
-        crossterm::event::KeyModifiers::ALT,
-    );
+    ctx.press_char('d');
+    ctx.press_char('d');
+    ctx.run_lua("assert(killed_process == 'proc_1', tostring(killed_process))");
     ctx.press_key(
         crossterm::event::KeyCode::Char('d'),
         crossterm::event::KeyModifiers::ALT,
@@ -770,4 +770,70 @@ app_story!(resume_dialog, |ctx| {
     ctx.type_prompt("parser");
     ctx.settle_tasks();
     ctx.assert_snapshot();
+});
+
+app_story!(resume_delete_confirms, |ctx| {
+    ctx.set_viewport(72, 18);
+    let cwd = ctx.app_cwd().to_string();
+    for (id, title, ts) in [
+        ("a".repeat(64), "keep this session", 1_000),
+        ("b".repeat(64), "drop this session", 2_000),
+    ] {
+        ctx.write_session_meta(&smelt_session::SessionMeta {
+            id,
+            title: Some(title.to_string()),
+            slug: None,
+            first_user_message: Some(title.into()),
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            mode: None,
+            reasoning_effort: None,
+            model: None,
+            fast_mode: None,
+            cwd: Some(cwd.clone()),
+            parent_id: None,
+            authoritative_context_tokens: None,
+            display_context_tokens: None,
+            history_len: None,
+            checkpoint: None,
+            checkpoint_events: Default::default(),
+            text_bytes: Some(100),
+        });
+    }
+    ctx.run_lua(
+        r#"
+        deleted = nil
+        smelt.session.delete = function(id) deleted = id; return true end
+    "#,
+    );
+    ctx.run_command("resume");
+    ctx.settle_tasks();
+    assert!(ctx.frame_text().contains("ctrl+x: delete"));
+
+    let ctrl_x = |ctx: &mut AppStoryCtx| {
+        ctx.press_key(
+            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyModifiers::CONTROL,
+        )
+    };
+    ctrl_x(ctx);
+    ctx.assert_snapshot();
+    ctx.press_key(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    ctx.run_lua("assert(deleted == nil, tostring(deleted))");
+    assert!(ctx.frame_text().contains("drop this session"));
+
+    ctrl_x(ctx);
+    ctx.press_enter();
+    ctx.settle_tasks();
+    ctx.run_lua(&format!(
+        "assert(deleted == '{}', tostring(deleted))",
+        "b".repeat(64)
+    ));
+    assert!(!ctx.frame_text().contains("drop this session"));
+    ctx.type_prompt("keep");
+    ctx.settle_tasks();
+    assert!(ctx.frame_text().contains("keep this session"));
 });

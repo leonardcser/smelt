@@ -10,8 +10,10 @@ smelt.keymap.scope("ps", {
     refresh = "Refresh the job list",
   },
   keys = {
-    { "", "<M-d>", "kill"    },
-    { "", "<C-r>", "refresh" },
+    { "",  "<C-x>", "kill"    },
+    { "",  "<M-d>", "kill"    },
+    { "n", "dd",    "kill"    },
+    { "",  "<C-r>", "refresh" },
   },
 })
 
@@ -180,10 +182,10 @@ local function open_ps()
       list:set_cursor(index)
     end
 
-
+    local kill_key = smelt.keymap.label(smelt.keymap.key_for("ps", "kill", "i"))
     local timer = smelt.timer.every(1000, refresh_list)
     local picked = smelt.dialog.new({
-      title = "ps",
+      title = kill_key and ("ps · " .. kill_key .. ": kill") or "ps",
       height = DIALOG_HEIGHT,
       panels = { { list:win(), height = "fill" } },
       focus = list:win(),

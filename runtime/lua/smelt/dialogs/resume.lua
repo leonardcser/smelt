@@ -1,7 +1,8 @@
 -- Built-in /resume command. Centered Telescope-style overlay: results and
 -- search input on the left, rendered transcript preview on the right. Keys
 -- live in the `resume` keymap scope: by default arrows + Ctrl-J/K navigate,
--- Enter loads, Alt-D deletes the highlighted session and Ctrl-W toggles the
+-- Enter loads, Ctrl-X or Alt-D deletes the highlighted session after a
+-- confirmation, and Ctrl-W toggles the
 -- workspace filter between "this workspace" (default) and "all sessions".
 -- Typing into the input filters.
 --
@@ -30,6 +31,7 @@ smelt.keymap.scope("resume", {
     { "", "<Esc>", "close"            },
     { "", "<C-c>", "close"            },
     { "", "<C-w>", "toggle_workspace" },
+    { "", "<C-x>", "delete"           },
     { "", "<M-d>", "delete"           },
   },
 })
@@ -336,9 +338,8 @@ smelt.cmd.register("resume", function()
     -- Moving the cursor fires `selection_changed`, which renders the preview.
     input_leaf:scope("list.nav", smelt.list.nav(function(delta) list:move_cursor(delta) end))
 
-    local function delete_selected()
-      local e = list:selected()
-      if not e then return end
+    local function delete_session(e)
+      if resolved then return end
       local deleted, err = smelt.session.delete(e.id)
       if not deleted then
         smelt.notify.error(err)
@@ -350,6 +351,26 @@ smelt.cmd.register("resume", function()
       title_hays[e.id] = nil
       if content_matches then content_matches[e.id] = nil end
       refilter()
+    end
+
+    -- Deleting a session cannot be undone, so it asks first.
+    local function delete_selected()
+      local e = list:selected()
+      if not e then return end
+      require("smelt.modal").open({
+        title   = "delete session",
+        lines   = { "Delete “" .. display_title(e) .. "”?", { { text = "This cannot be undone.", style = { dim = true } } } },
+        actions = {
+          { label = "Delete", value = "delete" },
+          { label = "Cancel", value = "cancel" },
+        },
+        on_submit = function(value)
+          if value == "delete" then delete_session(e) end
+        end,
+        on_close = function()
+          if not resolved then input_leaf:focus() end
+        end,
+      })
     end
 
     local function toggle_workspace()

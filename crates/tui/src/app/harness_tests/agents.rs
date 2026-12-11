@@ -210,6 +210,18 @@ fn agent_observation_viewer_lists_active_agents_first_and_dims_finished_ones() {
     assert!(dim_at("Finished root"), "{text}");
     assert!(!dim_at("Live root"), "{text}");
     assert!(!dim_at("Broken"), "{text}");
+    assert!(!text.contains("ctrl+x: stop"), "{text}");
+    app.drain_engine_sends();
+    app.press(KeyCode::Char('j'));
+    drive_lua_tasks(&mut app);
+    let text = app.render_to_frame().text();
+    assert!(text.contains("Live child · ctrl+x: stop"), "{text}");
+    app.type_text("dd");
+    assert!(app
+        .drain_engine_sends()
+        .into_iter()
+        .any(|command| matches!(command,
+        protocol::UiCommand::StopAgent { agent_id, .. } if agent_id == "c")));
     app.press(KeyCode::Char('q'));
     assert!(app.state().focused_overlay.is_none());
 }

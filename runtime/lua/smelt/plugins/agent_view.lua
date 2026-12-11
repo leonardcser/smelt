@@ -16,7 +16,8 @@ smelt.keymap.scope("subagents", {
     { "", "<C-c>", "close"       },
     { "", "<Tab>", "switch_pane" },
     { "", "<CR>",  "open"        },
-    { "", "<M-s>", "stop"        },
+    { "", "<C-x>", "stop"        },
+    { "", "<M-d>", "stop"        },
   },
 })
 
@@ -31,8 +32,10 @@ smelt.keymap.scope("subagents.runs", {
     half_down = "Move the selection down half a page",
     page_up   = "Move the selection up a page",
     page_down = "Move the selection down a page",
+    stop      = "Stop the selected run",
   },
   keys = {
+    { "n", "dd",        "stop"      },
     { "", "j",          "down"      },
     { "", "k",          "up"        },
     { "", "<Down>",     "down"      },
@@ -188,14 +191,19 @@ function M.open()
   local function draw()
     if closed then return end
     local run = list:selected()
+    local compact = narrow()
+    local stop_key = run and ACTIVE[run.status] and smelt.keymap.label(smelt.keymap.key_for("subagents", "stop", "i"))
+    local stop_hint = stop_key and ("· " .. stop_key .. ": stop ") or ""
     local title = run and (" " .. run.title .. " ") or " transcript "
     local sidebar_title = list_title(rows)
+    -- The hint goes on the transcript title, or on the run list when that
+    -- fills a narrow screen alone.
+    if compact and not detail then sidebar_title = sidebar_title .. stop_hint else title = title .. stop_hint end
     local issue = problem_text()
     local issue_line = issue and (issue:gsub("%s+", " ")) or ""
     problem_buf:set_lines({ issue_line })
     problem_buf:clear_ns(PROBLEM_NS)
     if issue then problem_buf:mark(PROBLEM_NS, 1, 0, { end_col = #issue_line, style = "ErrorMsg" }) end
-    local compact = narrow()
     local key = table.concat({ title, sidebar_title, tostring(issue ~= nil), tostring(compact), tostring(detail) }, "\0")
     if key == layout_key then return end
     layout_key = key
@@ -276,13 +284,17 @@ function M.open()
     render_preview()
   end
   local function back() if detail then detail = false; focus("runs") else close() end end
+  local function stop()
+    local run = list:selected()
+    if run then smelt.agent.stop(parent_id, run.id); refresh() end
+  end
   opts.scope = "subagents"
   opts.actions = {
     back = back,
     close = close,
     switch_pane = function() detail = false; focus(preview:focused() and "runs" or "preview") end,
     open = function() detail = true; focus("preview") end,
-    stop = function() local run = list:selected(); if run then smelt.agent.stop(parent_id, run.id); refresh() end end,
+    stop = stop,
   }
   local count
   local function nav(delta) list:move_cursor(delta) end
@@ -305,6 +317,7 @@ function M.open()
     half_down = pages(0.5),
     page_up = pages(-1),
     page_down = pages(1),
+    stop = stop,
   })
   -- The selection moves from keys, clicks and list updates alike.
   sidebar:on("selection_changed", update)

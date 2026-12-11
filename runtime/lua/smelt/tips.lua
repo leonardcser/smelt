@@ -434,8 +434,8 @@ local transcript_tips = {
   },
   {
     id = "list.delete",
-    key = "alt+d",
-    text = "in /resume and /ps, delete or kill the highlighted item",
+    key = "ctrl+x",
+    text = "in /resume, /ps and /subagents, delete, kill or stop the highlighted item",
   },
 }
 

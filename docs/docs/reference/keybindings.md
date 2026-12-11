@@ -316,8 +316,7 @@ Rebind or disable any default from your config. Your bindings win over the
 defaults whatever the load order:
 
 ```lua
--- Delete sessions in /resume with ctrl+x instead of alt+d.
-smelt.keymap.set("", "<C-x>", "delete", { scope = "resume" })
+-- Delete sessions in /resume with ctrl+x only, keeping alt+d for the window manager.
 smelt.keymap.unset("", "<M-d>", { scope = "resume" })
 
 -- Close every read-only dialog with x as well as q.
@@ -651,6 +650,8 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
     | `alt+d` | all | `kill` | Kill the selected job |
+    | `ctrl+x` | all | `kill` | Kill the selected job |
+    | `dd` | normal | `kill` | Kill the selected job |
     | `ctrl+r` | all | `refresh` | Refresh the job list |
 
 ??? note "`ps.logs` - /ps job output"
@@ -668,6 +669,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `ctrl+c` | all | `close` | Close the picker |
     | `esc` | all | `close` | Close the picker |
     | `alt+d` | all | `delete` | Delete the selected session |
+    | `ctrl+x` | all | `delete` | Delete the selected session |
     | `enter` | all | `open` | Resume the selected session |
     | `ctrl+w` | all | `toggle_workspace` | Switch between this workspace and all sessions |
 
@@ -705,7 +707,8 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `q` | all | `back` | Leave the transcript, or close the viewer |
     | `ctrl+c` | all | `close` | Close the viewer |
     | `enter` | all | `open` | Show the selected run's transcript |
-    | `alt+s` | all | `stop` | Stop the selected run |
+    | `alt+d` | all | `stop` | Stop the selected run |
+    | `ctrl+x` | all | `stop` | Stop the selected run |
     | `tab` | all | `switch_pane` | Switch between the run list and the transcript |
 
 ??? note "`subagents.runs` - /subagents run list"
@@ -724,6 +727,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `pgdn` | all | `page_down` | Move the selection down a page |
     | `ctrl+b` | all | `page_up` | Move the selection up a page |
     | `pgup` | all | `page_up` | Move the selection up a page |
+    | `dd` | normal | `stop` | Stop the selected run |
     | `k` | all | `up` | Select the previous run |
     | `up` | all | `up` | Select the previous run |
 

@@ -10,7 +10,7 @@ expression: frame.text()
 
 
 
-─ ps ─────────────────────────────────────────────────────────────────
+─ ps · ctrl+x: kill ──────────────────────────────────────────────────
    proc_123       2m 05s  ls -ld /Users/leo/.dotfiles; realpath /Use…
 
 
