@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[global_allocator]
-static ALLOCATOR: smelt_core::allocator::Allocator = smelt_core::allocator::ALLOCATOR;
+static ALLOCATOR: smelt_core::allocator::Allocator<false> = smelt_core::allocator::CLI_ALLOCATOR;
 
 #[derive(Parser)]
 #[command(name = "smelt", about = "Coding agent TUI", version = tui::DISPLAY)]

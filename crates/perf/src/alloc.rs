@@ -1,5 +1,5 @@
-//! Counting global-allocator shim. Process-wide counters always update so peak / current /
-//! dealloc stats stay consistent across the whole run; per-thread tallies (used by
+//! Counting global-allocator shim. Process counters, when compiled in, run from startup
+//! so peak and current bytes include every allocation. Per-thread tallies (used by
 //! [`crate::perf::Guard`]) only update when [`enable`] has been called. Install via
 //! `#[global_allocator]` in the binary crate, wrapping [`System`] or any other
 //! [`GlobalAlloc`].
@@ -169,7 +169,9 @@ fn finish_peak_measurement(active_state: usize) -> usize {
 }
 
 /// Counting wrapper around the allocator `A` that serves the memory.
-pub struct Counting<A = System>(A);
+/// Set `PROCESS` to false for binaries using only thread-local scope metrics.
+/// Process snapshots and peak measurements require accounting from startup.
+pub struct Counting<A = System, const PROCESS: bool = true>(A);
 
 impl<A> Counting<A> {
     pub const fn new(inner: A) -> Self {
@@ -177,43 +179,66 @@ impl<A> Counting<A> {
     }
 }
 
-unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
+impl<A> Counting<A, false> {
+    /// Count only allocations within enabled thread-local scopes.
+    pub const fn thread_only(inner: A) -> Self {
+        Self(inner)
+    }
+}
+
+impl<A, const PROCESS: bool> Counting<A, PROCESS> {
+    #[inline]
+    fn grow(bytes: usize) {
+        if PROCESS {
+            BYTES_ALLOCATED.fetch_add(bytes as u64, Relaxed);
+            let cur = CURRENT_BYTES.fetch_add(bytes, Relaxed) + bytes;
+            update_peak(cur);
+        }
+        if ENABLED.load(Relaxed) {
+            // The allocator can run during TLS teardown.
+            let _ = T_ALLOCS.try_with(|c| c.set(c.get() + 1));
+            let _ = T_BYTES.try_with(|c| c.set(c.get() + bytes as u64));
+        }
+    }
+
+    #[inline]
+    fn allocated(size: usize) {
+        if PROCESS {
+            ALLOC_COUNT.fetch_add(1, Relaxed);
+        }
+        Self::grow(size);
+    }
+
+    #[inline]
+    fn shrink(bytes: usize) {
+        if PROCESS {
+            BYTES_DEALLOCATED.fetch_add(bytes as u64, Relaxed);
+            CURRENT_BYTES.fetch_sub(bytes, Relaxed);
+        }
+    }
+}
+
+unsafe impl<A: GlobalAlloc, const PROCESS: bool> GlobalAlloc for Counting<A, PROCESS> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = unsafe { self.0.alloc(layout) };
         if !p.is_null() {
-            let size = layout.size();
-            ALLOC_COUNT.fetch_add(1, Relaxed);
-            BYTES_ALLOCATED.fetch_add(size as u64, Relaxed);
-            let cur = CURRENT_BYTES.fetch_add(size, Relaxed) + size;
-            update_peak(cur);
-            if ENABLED.load(Relaxed) {
-                // `try_with` because the allocator can run during TLS teardown.
-                let _ = T_ALLOCS.try_with(|c| c.set(c.get() + 1));
-                let _ = T_BYTES.try_with(|c| c.set(c.get() + size as u64));
-            }
+            Self::allocated(layout.size());
         }
         p
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { self.0.dealloc(ptr, layout) };
-        DEALLOC_COUNT.fetch_add(1, Relaxed);
-        BYTES_DEALLOCATED.fetch_add(layout.size() as u64, Relaxed);
-        CURRENT_BYTES.fetch_sub(layout.size(), Relaxed);
+        if PROCESS {
+            DEALLOC_COUNT.fetch_add(1, Relaxed);
+            Self::shrink(layout.size());
+        }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let p = unsafe { self.0.alloc_zeroed(layout) };
         if !p.is_null() {
-            let size = layout.size();
-            ALLOC_COUNT.fetch_add(1, Relaxed);
-            BYTES_ALLOCATED.fetch_add(size as u64, Relaxed);
-            let cur = CURRENT_BYTES.fetch_add(size, Relaxed) + size;
-            update_peak(cur);
-            if ENABLED.load(Relaxed) {
-                let _ = T_ALLOCS.try_with(|c| c.set(c.get() + 1));
-                let _ = T_BYTES.try_with(|c| c.set(c.get() + size as u64));
-            }
+            Self::allocated(layout.size());
         }
         p
     }
@@ -221,21 +246,13 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let p = unsafe { self.0.realloc(ptr, layout, new_size) };
         if !p.is_null() {
-            REALLOC_COUNT.fetch_add(1, Relaxed);
-            let old = layout.size();
-            if new_size >= old {
-                let grown = new_size - old;
-                BYTES_ALLOCATED.fetch_add(grown as u64, Relaxed);
-                let cur = CURRENT_BYTES.fetch_add(grown, Relaxed) + grown;
-                update_peak(cur);
-                if ENABLED.load(Relaxed) {
-                    let _ = T_ALLOCS.try_with(|c| c.set(c.get() + 1));
-                    let _ = T_BYTES.try_with(|c| c.set(c.get() + grown as u64));
-                }
+            if PROCESS {
+                REALLOC_COUNT.fetch_add(1, Relaxed);
+            }
+            if new_size >= layout.size() {
+                Self::grow(new_size - layout.size());
             } else {
-                let shrunk = old - new_size;
-                BYTES_DEALLOCATED.fetch_add(shrunk as u64, Relaxed);
-                CURRENT_BYTES.fetch_sub(shrunk, Relaxed);
+                Self::shrink(layout.size() - new_size);
                 if ENABLED.load(Relaxed) {
                     let _ = T_ALLOCS.try_with(|c| c.set(c.get() + 1));
                 }

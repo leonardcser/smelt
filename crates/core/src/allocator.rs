@@ -5,8 +5,11 @@
 
 use libmimalloc_sys::{mi_option_set, mi_option_t};
 
-pub type Allocator = smelt_perf::alloc::Counting<mimalloc::MiMalloc>;
-pub const ALLOCATOR: Allocator = smelt_perf::alloc::Counting::new(mimalloc::MiMalloc);
+pub type Allocator<const PROCESS: bool = true> =
+    smelt_perf::alloc::Counting<mimalloc::MiMalloc, PROCESS>;
+pub const ALLOCATOR: Allocator = Allocator::new(mimalloc::MiMalloc);
+/// `smelt --bench` reports per-thread scopes, not process-wide snapshots.
+pub const CLI_ALLOCATOR: Allocator<false> = Allocator::thread_only(mimalloc::MiMalloc);
 
 /// `mi_option_purge_delay` in mimalloc v3's `mimalloc.h`; the bindings do not
 /// export it.
