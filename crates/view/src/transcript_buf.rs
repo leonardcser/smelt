@@ -1870,7 +1870,7 @@ impl TranscriptProjection {
         {
             return None;
         }
-        let node = self.transcript_scene.node(index)?.clone();
+        let node = self.transcript_scene.node(index)?;
         let caller_pins = self.layout_cache.pinned_nodes();
         self.layout_cache
             .set_pinned_nodes(caller_pins.iter().copied().chain([id]));
@@ -1929,7 +1929,7 @@ impl TranscriptProjection {
         self.measurements.active.refresh_prefix_rows();
         let nodes = indices.filter_map(|index| {
             let row = self.measurements.active.nodes.get(index)?;
-            let node = self.transcript_scene.node(index)?.clone();
+            let node = self.transcript_scene.node(index)?;
             Some((index, node, row.key))
         });
         let compiled =

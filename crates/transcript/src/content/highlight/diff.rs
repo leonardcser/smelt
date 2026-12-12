@@ -994,6 +994,17 @@ fn syntax_spans_for_line_with_highlights(
                 Color::Rgb { r, g, b } => (r, g, b),
                 _ => (255, 255, 255),
             };
+            if highlights.is_empty() {
+                push_render_span(
+                    &mut spans,
+                    text.to_owned(),
+                    RenderMeta {
+                        fg,
+                        highlighted: false,
+                    },
+                );
+                return;
+            }
             let mut chunk = String::new();
             let mut chunk_highlighted: Option<bool> = None;
             for ch in text.chars() {
@@ -1182,6 +1193,17 @@ fn visit_render_span_rows(
     let start_row = row_range.start;
     let end_row = row_range.end.max(start_row);
     if start_row == end_row {
+        return;
+    }
+
+    // An ASCII source line that fits is already a complete row. Non-ASCII
+    // runs still need grapheme normalization across syntax boundaries.
+    if spans.iter().all(|span| span.text.is_ascii())
+        && spans.iter().map(|span| span.text.len()).sum::<usize>() <= max_width
+    {
+        if start_row == 0 {
+            visit(0, &spans);
+        }
         return;
     }
 

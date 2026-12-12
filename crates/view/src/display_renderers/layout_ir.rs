@@ -96,6 +96,7 @@ pub struct MeasuredLayout {
 #[derive(Debug, PartialEq, Eq)]
 enum MeasuredLayoutKind {
     Terminal,
+    Cap(MeasuredCap),
     Child(Box<MeasuredLayout>),
     Children(Vec<MeasuredLayout>),
     Hbox {
@@ -154,7 +155,7 @@ impl MeasuredLayout {
     pub fn retained_bytes(&self) -> usize {
         let own = std::mem::size_of::<Self>();
         match &self.kind {
-            MeasuredLayoutKind::Terminal => own,
+            MeasuredLayoutKind::Terminal | MeasuredLayoutKind::Cap(_) => own,
             MeasuredLayoutKind::Child(child) => own.saturating_add(child.retained_bytes()),
             MeasuredLayoutKind::Children(children) => {
                 own.saturating_add(children.iter().map(Self::retained_bytes).sum::<usize>())
@@ -324,9 +325,10 @@ fn refresh_layout_ir_content_measurements_inner(
             }
             refresh
         }
-        (BlockLayout::Cap { child, spec }, MeasuredLayoutKind::Terminal) => {
-            measured.rows = measure_bounded_cap_rows(child, spec, width, inline_options)
+        (BlockLayout::Cap { child, spec }, MeasuredLayoutKind::Cap(cap)) => {
+            *cap = measure_cap(child, spec, width, inline_options, 0)
                 .expect("every cap has a bounded measurement policy");
+            measured.rows = cap.rows();
             ContentMeasurementRefresh::Updated
         }
         _ => ContentMeasurementRefresh::Incompatible,
@@ -435,11 +437,14 @@ fn measure_layout_ir_plan_with_gutter(
                 kind: MeasuredLayoutKind::Child(Box::new(child)),
             }
         }
-        BlockLayout::Cap { child, spec } => MeasuredLayout {
-            rows: measure_bounded_cap_rows(child, spec, width, inline_options)
-                .expect("every cap has a bounded measurement policy"),
-            kind: MeasuredLayoutKind::Terminal,
-        },
+        BlockLayout::Cap { child, spec } => {
+            let cap = measure_cap(child, spec, width, inline_options, 0)
+                .expect("every cap has a bounded measurement policy");
+            MeasuredLayout {
+                rows: cap.rows(),
+                kind: MeasuredLayoutKind::Cap(cap),
+            }
+        }
     }
 }
 
@@ -584,6 +589,7 @@ fn render_layout_ir_range_measured(
             row_count,
             gutter,
             inline_options,
+            measurement,
         ),
         BlockLayout::Refresh { child, .. } => render_layout_ir_range_measured(
             out,
@@ -3067,13 +3073,8 @@ fn measure_bounded_layout_edge_inner(
             )
         }
         BlockLayout::Cap { child, spec } => {
-            let rows = measure_bounded_cap_rows_inner(
-                child,
-                spec,
-                width,
-                inline_options,
-                depth.saturating_add(1),
-            )?;
+            let rows =
+                measure_cap(child, spec, width, inline_options, depth.saturating_add(1))?.rows();
             Some(ContentTextWindow {
                 row_count: rows.min(max_rows),
                 truncated: rows > max_rows,
@@ -3123,37 +3124,60 @@ fn measure_bounded_cap_rows(
     width: u16,
     inline_options: &InlineOptions,
 ) -> Option<usize> {
-    measure_bounded_cap_rows_inner(child, spec, width, inline_options, 0)
+    measure_cap(child, spec, width, inline_options, 0).map(MeasuredCap::rows)
 }
 
-fn measure_bounded_cap_rows_inner(
+/// The cap is a measurement boundary. Painting needs the clipping decision,
+/// not a measurement tree for the (potentially very large) child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MeasuredCap {
+    exact_child_rows: Option<usize>,
+    kept: usize,
+    truncated: bool,
+    marker_visible: bool,
+}
+
+impl MeasuredCap {
+    fn rows(self) -> usize {
+        self.kept + usize::from(self.marker_visible)
+    }
+}
+
+fn measure_cap(
     child: &LayoutIr,
     spec: &smelt_transcript::content::block_layout::CapSpec,
     width: u16,
     inline_options: &InlineOptions,
     depth: usize,
-) -> Option<usize> {
+) -> Option<MeasuredCap> {
     use smelt_transcript::content::block_layout::CapKeep;
 
+    let cap = usize::from(spec.rows);
     if depth <= MAX_BOUNDED_EDGE_DEPTH {
-        if let Some(child_rows) = bounded_exact_layout_rows(child, width, inline_options) {
-            return Some(
-                cap_rows_for_child(child_rows, spec, child, width, None, inline_options, None)
-                    .row_count(),
-            );
+        if let Some(rows) = bounded_exact_layout_rows(child, width, inline_options) {
+            let kept = rows.min(cap);
+            let visible = cap_rows_for_child(rows, spec, child, width, inline_options).row_count();
+            return Some(MeasuredCap {
+                exact_child_rows: Some(rows),
+                kept,
+                truncated: rows > cap,
+                marker_visible: visible > kept,
+            });
         }
     }
-    let probe_rows = usize::from(spec.rows).saturating_add(1);
-    let window =
-        measure_bounded_layout_edge_inner(child, width, probe_rows, inline_options, depth)?;
-    let truncated = window.truncated || window.row_count > usize::from(spec.rows);
-    let kept = window.row_count.min(usize::from(spec.rows));
-    let marker = truncated
+    let window = measure_bounded_layout_edge_inner(child, width, cap + 1, inline_options, depth)?;
+    let truncated = window.truncated || window.row_count > cap;
+    let marker_visible = truncated
         && match spec.keep {
             CapKeep::Head { marker } | CapKeep::Tail { marker } => marker.is_some(),
             CapKeep::HeadTail { marker, .. } => marker,
         };
-    Some(kept.saturating_add(usize::from(marker)))
+    Some(MeasuredCap {
+        exact_child_rows: None,
+        kept: window.row_count.min(cap),
+        truncated,
+        marker_visible,
+    })
 }
 
 mod cap_rows;
@@ -3164,13 +3188,11 @@ fn cap_rows_for_child(
     spec: &smelt_transcript::content::block_layout::CapSpec,
     child: &LayoutIr,
     width: u16,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    theme: Option<&Theme>,
 ) -> CapRows {
     let mut rows = cap_rows(child_rows, spec);
     if rows.omitted_range().is_some_and(|(start, end)| {
-        !omitted_rows_have_visible_text(child, width, start, end, history, inline_options, theme)
+        !omitted_rows_have_visible_text(child, width, start, end, inline_options)
     }) {
         rows.remove_omitted_marker();
     }
@@ -3182,9 +3204,7 @@ fn omitted_rows_have_visible_text(
     width: u16,
     start: usize,
     end: usize,
-    history: Option<&BlockHistory>,
     inline_options: &InlineOptions,
-    theme: Option<&Theme>,
 ) -> bool {
     if start >= end {
         return false;
@@ -3192,17 +3212,10 @@ fn omitted_rows_have_visible_text(
     if let Some(visible) = layout_range_has_visible_text(child, width, start, end, inline_options) {
         return visible;
     }
-    let fallback_theme;
-    let theme = if let Some(theme) = theme {
-        theme
-    } else {
-        fallback_theme = Theme::default();
-        &fallback_theme
-    };
+    let theme = Theme::default();
     let measured = measure_layout_ir_plan(child, width, inline_options);
-    let mut buf =
-        smelt_buffer::buffer::Buffer::new(smelt_buffer::buffer::BufId(0), Default::default());
-    let mut out = LineBuilder::new(&mut buf, theme, width);
+    let mut buf = Buffer::new(BufId(0), Default::default());
+    let mut out = LineBuilder::new(&mut buf, &theme, width);
     let rows = render_layout_ir_range_measured(
         &mut out,
         child,
@@ -3210,7 +3223,7 @@ fn omitted_rows_have_visible_text(
         start,
         end.saturating_sub(start),
         None,
-        history,
+        None,
         inline_options,
         RenderMeasurement::Measured(&measured),
     );
@@ -3898,21 +3911,21 @@ fn render_bounded_layout_edge_inner(
         }
         BlockLayout::Cap { child, spec } => {
             let child_depth = depth.saturating_add(1);
-            let rows =
-                measure_bounded_cap_rows_inner(child, spec, width, inline_options, child_depth)?;
+            let cap = measure_cap(child, spec, width, inline_options, child_depth)?;
             let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
             let outcome = {
                 let mut col = LineBuilder::new(&mut buf, out.theme(), width.max(1));
                 col.push(None, out.current_style());
-                render_bounded_layout_cap_inner(
+                render_bounded_layout_cap(
                     &mut col,
                     child,
                     spec,
                     width,
                     0,
-                    rows,
+                    cap.rows(),
                     None,
                     inline_options,
+                    cap,
                     child_depth,
                 )?;
                 col.finish()
@@ -4006,72 +4019,17 @@ fn render_bounded_layout_cap(
     row_count: usize,
     gutter: Option<&GutterSpec>,
     inline_options: &InlineOptions,
-) -> Option<u16> {
-    render_bounded_layout_cap_inner(
-        out,
-        child,
-        spec,
-        width,
-        row_start,
-        row_count,
-        gutter,
-        inline_options,
-        0,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_bounded_layout_cap_inner(
-    out: &mut LineBuilder,
-    child: &LayoutIr,
-    spec: &smelt_transcript::content::block_layout::CapSpec,
-    width: u16,
-    row_start: usize,
-    row_count: usize,
-    gutter: Option<&GutterSpec>,
-    inline_options: &InlineOptions,
+    cap: MeasuredCap,
     depth: usize,
 ) -> Option<u16> {
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
-    let cap = usize::from(spec.rows);
-    let exact_child_rows = (depth <= MAX_BOUNDED_EDGE_DEPTH)
-        .then(|| bounded_exact_layout_rows(child, width, inline_options))
-        .flatten();
-    let (kept, truncated) = if let Some(rows) = exact_child_rows {
-        (rows.min(cap), rows > cap)
-    } else {
-        let probe = measure_bounded_layout_edge_inner(
-            child,
-            width,
-            cap.saturating_add(1),
-            inline_options,
-            depth,
-        )?;
-        (
-            probe.row_count.min(cap),
-            probe.truncated || probe.row_count > cap,
-        )
-    };
-    let marker_visible = if let Some(child_rows) = exact_child_rows {
-        cap_rows_for_child(
-            child_rows,
-            spec,
-            child,
-            width,
-            None,
-            inline_options,
-            Some(out.theme()),
-        )
-        .row_count()
-            > kept
-    } else {
-        truncated
-            && match spec.keep {
-                CapKeep::Head { marker } | CapKeep::Tail { marker } => marker.is_some(),
-                CapKeep::HeadTail { marker, .. } => marker,
-            }
-    };
+    let MeasuredCap {
+        exact_child_rows,
+        kept,
+        truncated,
+        marker_visible,
+    } = cap;
     if !truncated && gutter.is_none() && row_start == 0 {
         let requested = row_count.min(kept);
         let window = render_bounded_layout_edge_inner(
@@ -4302,6 +4260,7 @@ fn render_ir_cap(
     row_count: usize,
     gutter: Option<&GutterSpec>,
     inline_options: &InlineOptions,
+    measurement: RenderMeasurement<'_>,
 ) -> u16 {
     let _perf = smelt_perf::perf::begin("render:layout:cap");
     if let Some(rows) =
@@ -4309,6 +4268,16 @@ fn render_ir_cap(
     {
         return rows;
     }
+    let cap = match measurement {
+        RenderMeasurement::Measured(measured) => {
+            let MeasuredLayoutKind::Cap(cap) = measured.kind else {
+                unreachable!("measured layout must match its cap")
+            };
+            cap
+        }
+        RenderMeasurement::Complete => measure_cap(child, spec, width, inline_options, 0)
+            .expect("every cap has a bounded measurement policy"),
+    };
     render_bounded_layout_cap(
         out,
         child,
@@ -4318,6 +4287,8 @@ fn render_ir_cap(
         row_count,
         gutter,
         inline_options,
+        cap,
+        0,
     )
     .expect("every cap has a bounded rendering policy")
 }
@@ -4686,7 +4657,7 @@ mod tests {
         let measured = measure_layout_ir_plan(&layout, 40, &options);
 
         assert_eq!(measured.rows(), 3);
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(content.retained_bytes(), retained_bytes);
         let expected = [
             "… showing last 2 of 70001 lines".to_string(),
@@ -4725,7 +4696,7 @@ mod tests {
         let measured = measure_layout_ir_plan(&layout, 10, &options);
 
         assert_eq!(measured.rows(), 2);
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(content.retained_bytes(), retained_bytes);
         assert_eq!(render_lines(&layout, 10).len(), 2);
         let retained_after = content.retained_bytes();
@@ -5221,7 +5192,7 @@ mod tests {
 
         let measured = measure_layout_ir_plan(&layout, 80, &InlineOptions::default());
         assert_eq!(measured.rows(), 4);
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(
             render_lines(&layout, 80),
             [
@@ -5383,7 +5354,7 @@ mod tests {
         let measured = measure_layout_ir_plan(&layout, 40, &InlineOptions::default());
 
         assert_eq!(measured.rows(), 3);
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(content.retained_bytes(), retained_before);
         let expected = [
             "… showing last 2 of 1751 lines",
@@ -5423,7 +5394,7 @@ mod tests {
         let measured = measure_layout_ir_plan(&layout, 80, &InlineOptions::default());
 
         assert_eq!(measured.rows(), 1);
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(render_lines(&layout, 80), [BOUNDED_MARKDOWN_OMITTED]);
         assert_eq!(content.retained_bytes(), retained_before);
     }
@@ -5459,7 +5430,7 @@ mod tests {
         let measured = measure_layout_ir_plan(&layout, 80, &InlineOptions::default());
 
         assert_eq!(measured.rows(), 3);
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(content.retained_bytes(), retained_before);
         let expected = ["… showing last 2 of 10002 lines", "line 09999", "```"];
         assert_eq!(render_lines(&layout, 80), expected);
@@ -5496,7 +5467,7 @@ mod tests {
         smelt_perf::perf::set_enabled(false);
         smelt_perf::perf::clear();
 
-        assert!(matches!(measured.kind, MeasuredLayoutKind::Terminal));
+        assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(lines, vec![BOUNDED_TRANSIENT_OMITTED, "… 1 line omitted …"]);
         for forbidden in ["render:layout:measure_text", "render:layout:render_text"] {
             assert_eq!(
@@ -5718,7 +5689,7 @@ mod tests {
         for (name, layout, expected) in cases {
             let measured = measure_layout_ir_plan(&layout, 40, &InlineOptions::default());
             assert!(
-                matches!(measured.kind, MeasuredLayoutKind::Terminal),
+                matches!(measured.kind, MeasuredLayoutKind::Cap(_)),
                 "{name} used a full child measurement"
             );
             assert_eq!(render_lines(&layout, 40), expected, "{name}");

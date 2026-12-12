@@ -284,7 +284,7 @@ enum CompileJobSource<'a> {
     },
     Group {
         index: usize,
-        group: Box<RenderGroupNode>,
+        group: &'a RenderGroupNode,
         history: &'a BlockHistory,
         policy: &'a TranscriptDefaultViewPolicy,
     },
@@ -347,7 +347,7 @@ impl CompileJob<'_> {
                 history,
                 policy,
             } => {
-                let node = group_render_node(history, index, &group, self.view_state);
+                let node = group_render_node(history, index, group, self.view_state);
                 let mut refresh_after_ms = None;
                 let mut reads_width = false;
                 // Most collapsed groups need only bounded metadata. Resolve full
@@ -357,7 +357,7 @@ impl CompileJob<'_> {
                         return BlockLayout::Vbox(Vec::new());
                     }
                     let mut child_layouts = Vec::new();
-                    for child in group_child_compile_sources(history, policy, &group, part) {
+                    for child in group_child_compile_sources(history, policy, group, part) {
                         let mut cache = CompileLayoutCache {
                             content_sources: &child.content_sources,
                             group_children: None,
@@ -966,21 +966,22 @@ impl LayoutCache {
                             key,
                         )
                     })
-            });
+            })
+            .collect::<Vec<_>>();
         self.ensure_nodes(
             env,
             history,
             &TranscriptDefaultViewPolicy::default(),
-            blocks,
+            blocks.iter().map(|(index, node, key)| (*index, node, *key)),
         )
     }
 
-    pub(crate) fn ensure_nodes(
+    pub(crate) fn ensure_nodes<'a>(
         &mut self,
         env: TranscriptRenderEnv<'_>,
         history: &BlockHistory,
         policy: &TranscriptDefaultViewPolicy,
-        nodes: impl IntoIterator<Item = (usize, RenderNode, NodeLayoutKey)>,
+        nodes: impl IntoIterator<Item = (usize, &'a RenderNode, NodeLayoutKey)>,
     ) -> usize {
         let renderer_generation = env.renderer_generation;
         let render_env_key = env.render_env_key;
@@ -1052,6 +1053,7 @@ impl LayoutCache {
                     id: block_id,
                     block_index,
                 } => {
+                    let (block_id, block_index) = (*block_id, *block_index);
                     let Some(block) = history.block(block_id) else {
                         if let Some(removed) = self.blocks.remove(&id) {
                             self.retained_bytes =
@@ -1061,27 +1063,15 @@ impl LayoutCache {
                         self.lru.borrow_mut().remove(&id);
                         continue;
                     };
-                    if history.status(block_id) == Some(Status::Streaming) {
-                        let live_layout = if key.view_state == ViewState::Expanded {
-                            expanded_live_streaming_layout(block)
-                        } else {
-                            None
-                        };
-                        if let Some(layout) = live_layout {
-                            CompileJobSource::Ready(layout)
-                        } else {
-                            let Some(node) = block_render_node(history, block_id, block_index)
-                            else {
-                                continue;
-                            };
-                            CompileJobSource::Metadata {
-                                node,
-                                content_sources: block_content_sources(
-                                    block,
-                                    history.tool_state(block_id),
-                                ),
-                            }
-                        }
+                    let live_layout = if key.view_state == ViewState::Expanded
+                        && history.status(block_id) == Some(Status::Streaming)
+                    {
+                        expanded_live_streaming_layout(block)
+                    } else {
+                        None
+                    };
+                    if let Some(layout) = live_layout {
+                        CompileJobSource::Ready(layout)
                     } else {
                         let Some(node) = block_render_node(history, block_id, block_index) else {
                             continue;

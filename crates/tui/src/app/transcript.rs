@@ -3433,7 +3433,7 @@ impl TranscriptDocument {
         viewport_rows: u16,
         core: usize,
         above: RowIndex,
-    ) -> Range<smelt_store::TranscriptRecordOffset> {
+    ) -> (Range<smelt_store::TranscriptRecordOffset>, RecordCosts) {
         let total = self.total_count().unwrap_or(0);
         let core = core.min(total.saturating_sub(1));
         let target = Self::record_window_rows(viewport_rows);
@@ -3481,8 +3481,9 @@ impl TranscriptDocument {
                 end = record + 1;
             }
         }
-        smelt_store::TranscriptRecordOffset::new(start)
-            ..smelt_store::TranscriptRecordOffset::new(end)
+        let range = smelt_store::TranscriptRecordOffset::new(start)
+            ..smelt_store::TranscriptRecordOffset::new(end);
+        (range, costs)
     }
 
     /// Rows and text bytes of each record of `range`.
@@ -3494,41 +3495,6 @@ impl TranscriptDocument {
             bytes: self.record_bytes(range).into(),
             rows: rows.into(),
         }
-    }
-
-    /// Whether `range`, a window at the tail, covers what a fresh tail window
-    /// would and stays within an eighth past its rows and byte budget.
-    fn tail_window_within_bounds(
-        &mut self,
-        width: u16,
-        viewport_rows: u16,
-        range: Range<usize>,
-    ) -> bool {
-        let key = (range.clone(), width, viewport_rows, self.kept_record());
-        if self.records.tail_within_bounds.as_ref() == Some(&key) {
-            return true;
-        }
-        let rows = Self::record_window_rows(viewport_rows);
-        let budget = self.memory_budget.record_window;
-        let last = range.end.saturating_sub(1);
-        let Some(fresh) =
-            self.record_window_for(width, viewport_rows, WindowTarget::centered(last))
-        else {
-            return false;
-        };
-        let stretched = self.stretch_to_kept(fresh.clone());
-        let within = if stretched != fresh {
-            (stretched.start.get()..stretched.end.get()) == range
-        } else {
-            range.start <= fresh.start.get()
-                && self.record_range_rows(width, range.clone()) <= rows.saturating_add(rows / 8)
-                && self.record_bytes(range.clone()).iter().sum::<usize>()
-                    <= budget.saturating_add(budget / 8)
-        };
-        if within {
-            self.records.tail_within_bounds = Some(key);
-        }
-        within
     }
 
     /// Transcript rows of the records of `range`.
@@ -3609,7 +3575,10 @@ impl TranscriptDocument {
                 (record, above, active)
             }
         };
-        Some(reused.unwrap_or_else(|| self.grow_record_window(width, viewport_rows, record, above)))
+        Some(reused.unwrap_or_else(|| {
+            self.grow_record_window(width, viewport_rows, record, above)
+                .0
+        }))
     }
 
     /// Moves the window to show `target`. Returns whether it changed.
@@ -3705,23 +3674,52 @@ impl TranscriptDocument {
         width: u16,
         viewport_rows: u16,
     ) -> Option<Range<smelt_store::TranscriptRecordOffset>> {
-        let total = self.total_count()?;
-        if let Some(active) = self.active_range() {
-            if active.end.get() == total
-                && self.tail_window_within_bounds(
-                    width,
-                    viewport_rows,
-                    active.start.get()..active.end.get(),
-                )
-            {
-                return Some(active);
-            }
+        let total = self.total_count().filter(|&total| total > 0)?;
+        let active = self.active_range().filter(|range| range.end.get() == total);
+        let key = active.as_ref().map(|range| {
+            (
+                range.start.get()..total,
+                width,
+                viewport_rows,
+                self.kept_record(),
+            )
+        });
+        if key.is_some() && key == self.records.tail_within_bounds {
+            return active;
         }
-        self.record_window_for(
-            width,
-            viewport_rows,
-            WindowTarget::centered(total.saturating_sub(1)),
-        )
+
+        // Grow once. The byte counts read to find the new start usually cover
+        // the old window too, so only read an uncovered prefix from the store.
+        let (fresh, costs) = self.grow_record_window(width, viewport_rows, total - 1, 2);
+        let Some(active) = active else {
+            return Some(fresh);
+        };
+        let stretched = self.stretch_to_kept(fresh.clone());
+        let within = if stretched != fresh {
+            stretched == active
+        } else {
+            let rows = Self::record_window_rows(viewport_rows);
+            let budget = self.memory_budget.record_window;
+            let start = active.start.get();
+            start <= fresh.start.get()
+                && self.record_range_rows(width, start..total) <= rows.saturating_add(rows / 8)
+                && self.tail_window_bytes(start, &costs) <= budget.saturating_add(budget / 8)
+        };
+        if within {
+            self.records.tail_within_bounds = key;
+            Some(active)
+        } else {
+            Some(fresh)
+        }
+    }
+
+    fn tail_window_bytes(&self, start: usize, costs: &RecordCosts) -> usize {
+        let known: usize = costs.bytes(start.max(costs.start)..costs.end()).sum();
+        if start < costs.start {
+            known.saturating_add(self.record_bytes(start..costs.start).iter().sum())
+        } else {
+            known
+        }
     }
 
     /// Keeps `marks` on their content, and returns where they are now: rows
