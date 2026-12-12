@@ -5,28 +5,18 @@ Rust declarations and bundled Lua annotations generate the reference docs,
 LuaCATS stubs, and completion data. They describe the current API, not a frozen
 compatibility inventory.
 
-## Classifications
+## Visibility
 
-The classifications are provisional documentation and design guidance during
-alpha:
-
-- **Supported** is the preferred plugin and configuration facade. It aims for
-  coherent behavior, typed signatures, and consistent ownership conventions.
-- **Advanced** is a documented low-level capability for plugins that need direct
-  control. It is externally callable but may evolve more freely.
+- **Public** APIs are available to plugins and configuration. High-level helpers
+  and low-level primitives share the same documentation and compatibility policy.
 - **Internal** is bundled-runtime machinery. Rust stores these capabilities in a
   VM-private registry tree, and only trusted bundled Lua chunks receive the
   private `__smelt_internal` reference. User and project configuration, plugins,
   runtime overrides, `require`, and `package.loaded` cannot obtain it.
 
-Supported and Advanced do not freeze the current broad surface before beta.
-Difficulty or a leading underscore does not make a capability Internal. A useful
-low-level extension point remains Advanced; Internal is reserved for machinery
-such as raw facade bridges, renderer and group registries, and state loading.
-
 ## Capability map
 
-| Plugin capability | Supported facade | Bundled use case | Advanced escape hatch |
+| Plugin capability | Public API | Bundled use case | Lower-level options |
 | --- | --- | --- | --- |
 | Commands and input actions | `smelt.cmd`, `smelt.keymap`, `smelt.events` | command modules and `plugins/esc_chord.lua` | direct window key/event methods |
 | State and reload-safe work | `smelt.state`, `smelt.reg`, `smelt.timer`, `smelt.signal` | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers |
@@ -36,7 +26,7 @@ such as raw facade bridges, renderer and group registries, and state loading.
 | Transcript presentation | semantic `smelt.transcript` views, targets, renderer extensions, groups, and tool presentation | default transcript renderer and inspect views | direct buffer/window rendering primitives |
 | Session and user configuration | `smelt.settings`, `smelt.session`, `smelt.model`, `smelt.mode`, `smelt.reasoning` | bundled mode, title, predict, and compact plugins | low-level config/runtime status snapshots |
 
-Bundled plugins use the Supported facade whenever external plugins have the same
+Bundled plugins use the public API whenever external plugins have the same
 need. Private capabilities are limited to runtime commit, rollback, scope, and
 teardown work that user code must not invoke.
 
@@ -68,7 +58,7 @@ rolled back when candidate evaluation fails.
 
 ## Values and failures
 
-Supported APIs aim to follow these conventions:
+Public APIs aim to follow these conventions:
 
 - Collections and cursor positions document whether they are 0-based byte
   offsets or 1-based Lua rows/items. Buffer text mutations snap stale offsets at
@@ -115,8 +105,5 @@ results, and stale callbacks are not invoked.
 ## Alpha version policy
 
 Version 1 is the greenfield alpha API. Breaking alpha cleanup updates the current
-declarations and generated artifacts in place. Supported and Advanced guide API
-review, but neither classification freezes the current surface or requires a
-cross-base compatibility check. Do not increment the API version solely to record
-pre-beta iteration. A future beta policy can define a narrower compatibility
-promise and release-note process.
+declarations and generated artifacts in place. Do not increment the API version
+solely to record pre-beta iteration.

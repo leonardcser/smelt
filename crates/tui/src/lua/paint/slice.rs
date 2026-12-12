@@ -696,10 +696,10 @@ fn field(name: &'static str, ty: &str, optional: bool, doc: &'static str) -> Lua
 /// Register the `smelt.paint.Slice` and `smelt.paint.Snapshot` class docs.
 /// Keep in sync with the `UserData` impls above.
 pub fn register_paint_slice_docs() {
-    let classification = smelt_core::lua::doc::classification_for_type;
+    let visibility = smelt_core::lua::doc::visibility_for_type;
     record_class(LuaClassDecl {
         name: "smelt.paint.Cell",
-        classification: classification("smelt.paint.Cell"),
+        visibility: visibility("smelt.paint.Cell"),
         doc: "One screen cell, as `Slice:get` and `Snapshot:get` read it.",
         fields: vec![
             field(
@@ -725,7 +725,7 @@ pub fn register_paint_slice_docs() {
     });
     record_class(LuaClassDecl {
         name: "smelt.paint.Ctx",
-        classification: classification("smelt.paint.Ctx"),
+        visibility: visibility("smelt.paint.Ctx"),
         doc: "Per-frame values a paint callback receives.",
         fields: vec![
             field("x", "integer", false, "Screen column of the slice's left edge."),
@@ -744,7 +744,7 @@ pub fn register_paint_slice_docs() {
     });
     record_class(LuaClassDecl {
         name: "smelt.paint.Scroll",
-        classification: classification("smelt.paint.Scroll"),
+        visibility: visibility("smelt.paint.Scroll"),
         doc: "How one window's text moved since the previous frame: the screen area of the text and the rows it moved. Screen row `y` inside the area shows what `ctx.prev` had at row `y + dy`, unless a window above covers it.",
         fields: vec![
             field("win", "smelt.win.Win", false, "The window that scrolled. Compare it with `==`, for example to `smelt.transcript.win`."),
@@ -757,7 +757,7 @@ pub fn register_paint_slice_docs() {
     });
     record_class(LuaClassDecl {
         name: "smelt.paint.Slice",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.paint.Slice"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Slice"),
         doc: "The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.",
         fields: smelt_core::class_methods! {
             "width" => fn() -> u16, "Return the slice width in cells.",
@@ -777,7 +777,7 @@ pub fn register_paint_slice_docs() {
     });
     record_class(LuaClassDecl {
         name: "smelt.paint.Snapshot",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.paint.Snapshot"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Snapshot"),
         doc: "A read-only copy of screen cells: `ctx.prev` in a frame paint with `history`, or the result of `slice:snapshot()`. Draw it back with `slice:blit`.",
         fields: smelt_core::class_methods! {
             "width" => fn() -> u16, "Return the snapshot width in cells.",

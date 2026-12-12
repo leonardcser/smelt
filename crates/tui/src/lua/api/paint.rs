@@ -215,7 +215,7 @@ impl mlua::UserData for LuaPaintReg {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "paint",
@@ -226,7 +226,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     record_class(LuaClassDecl {
         name: "smelt.paint.Paint",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.paint.Paint"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Paint"),
         doc: "Opaque handle returned by `smelt.paint.new`. Usable directly in `smelt.ui.leaf(handle, opts)` (it stands in for a Win in layout leaves).",
         fields: smelt_core::class_methods! {
             "remove" => fn() -> bool, "Drop the paint callback. Returns `true` if it was still registered. Subsequent paints of this id no-op.",
@@ -239,7 +239,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     record_class(LuaClassDecl {
         name: "smelt.paint.Effect",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.paint.Effect"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Effect"),
         doc: "Screen-wide effect returned by smelt.paint.frame. Not a layout leaf and has no leaf events or rectangle.",
         fields: smelt_core::class_methods! {
             "remove" => fn() -> bool, "Remove the effect. Returns false if already removed.",

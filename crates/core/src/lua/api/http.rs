@@ -21,7 +21,7 @@ pub(super) fn register(
     shared: &Arc<LuaShared>,
     cache_root: &std::path::Path,
 ) -> LuaResult<()> {
-    let http = LuaMod::supported(
+    let http = LuaMod::public(
         lua,
         smelt,
         "http",

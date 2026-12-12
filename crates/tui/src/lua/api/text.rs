@@ -114,7 +114,7 @@ fn truncate_bytes(bytes: &[u8], max_bytes: usize, opts: &TruncateOptions) -> Str
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "text",

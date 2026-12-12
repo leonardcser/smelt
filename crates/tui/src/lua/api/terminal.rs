@@ -65,7 +65,7 @@ impl LuaType for LuaTerminalSize {
     fn lua_type() -> String {
         record_class(LuaClassDecl {
             name: "smelt.terminal.Size",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.terminal.Size"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.terminal.Size"),
             doc: "Terminal size in cells.",
             fields: vec![
                 LuaClassField {
@@ -131,7 +131,7 @@ pub(crate) fn commit_staged_title(shared: &Arc<LuaShared>) -> LuaResult<()> {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "terminal",

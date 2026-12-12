@@ -693,7 +693,7 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
     for (tool_name, pattern) in [
         (
             "grep",
-            "FunctionTarget::Advanced.*true|Advanced,.*true|advanced_live_only",
+            "FunctionTarget::Private.*true|Private,.*true|private_live_only_fn",
         ),
         ("glob", "crates/**/*.rs"),
     ] {

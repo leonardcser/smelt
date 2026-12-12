@@ -9,7 +9,7 @@ use crate::lua::options::validate_keys;
 use smelt_tools::html;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "html",

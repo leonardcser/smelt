@@ -414,10 +414,10 @@ fn commit_rows(lua: &Lua, commits: Vec<crate::git::review::Commit>) -> LuaResult
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::advanced(lua, smelt, "diff", "Compact unified-patch indexing, metadata and expandable context folds. Rendering cost is proportional to the viewport, not patch length.", Tier::Host)?;
+    let m = LuaMod::public(lua, smelt, "diff", "Compact unified-patch indexing, metadata and expandable context folds. Rendering cost is proportional to the viewport, not patch length.", Tier::Host)?;
     record_class(LuaClassDecl {
         name: "smelt.diff.File",
-        classification: crate::lua::doc::classification_for_type("smelt.diff.File"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.diff.File"),
         doc: "One section's changed file metadata. Paths are repository-relative; partially staged files have a separate entry in each section. Status is ?, A, D, M, R, T, or U (unmerged).",
         fields: vec![
             LuaClassField {
@@ -478,7 +478,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.diff.TreeNode",
-        classification: crate::lua::doc::classification_for_type("smelt.diff.TreeNode"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.diff.TreeNode"),
         doc: "Metadata for one visible file-tree row. File indices and tree rows are 1-based.",
         fields: vec![
             LuaClassField { name: "index", ty: "integer".into(), optional: true, doc: "File index, or nil for a directory or commit." },
@@ -494,7 +494,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.diff.Tree",
-        classification: crate::lua::doc::classification_for_type("smelt.diff.Tree"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.diff.Tree"),
         doc: "Independent virtual file sidebar sharing immutable file metadata and ordering. Each tree owns its collapsed directories; each attached window supplies its own width. Only requested rows are formatted; folder toggles rebuild compact visible-node indices, not offscreen strings or spans.",
         fields: vec![
             LuaClassField { name: "document", ty: "fun(self: smelt.diff.Tree): smelt.document.Document".into(), optional: false, doc: "Row source for a window. Includes neutral filenames, colored status letters, folder triangles, and green/red counts immediately after file and section labels, separated by single spaces." },
@@ -513,7 +513,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.diff.Diff",
-        classification: crate::lua::doc::classification_for_type("smelt.diff.Diff"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.diff.Diff"),
         doc: "Indexed unified patch with a continuous foldable row projection. File indices and display rows are 1-based. No patch line tables cross into Lua.",
         fields: vec![
             LuaClassField { name: "document", ty: "fun(self: smelt.diff.Diff): smelt.document.Document".into(), optional: false, doc: "Row source for `win:document`. Native storage is shared, not copied." },
@@ -539,10 +539,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             view.set_wake(parse_shared.waker().as_wake());
             Ok(LuaDiff(view, None))
         })?;
-    let git = LuaMod::advanced(lua, smelt, "git", "Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, sel, action)` updates the real index entries of the files or hunks `sel` picks within one section, and `git.discard(diff, sel)` throws away their unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
+    let git = LuaMod::public(lua, smelt, "git", "Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, sel, action)` updates the real index entries of the files or hunks `sel` picks within one section, and `git.discard(diff, sel)` throws away their unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
     record_class(LuaClassDecl {
         name: "smelt.git.Repo",
-        classification: crate::lua::doc::classification_for_type("smelt.git.Repo"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.git.Repo"),
         doc: "Facts about the repository that contains a directory, from `git.repo`.",
         fields: vec![
             LuaClassField {
@@ -585,7 +585,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.git.Upstream",
-        classification: crate::lua::doc::classification_for_type("smelt.git.Upstream"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.git.Upstream"),
         doc: "The upstream branch a local branch tracks.",
         fields: vec![
             LuaClassField {
@@ -616,7 +616,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.git.Remote",
-        classification: crate::lua::doc::classification_for_type("smelt.git.Remote"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.git.Remote"),
         doc: "A configured Git remote.",
         fields: vec![
             LuaClassField {
@@ -642,7 +642,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.git.Commit",
-        classification: crate::lua::doc::classification_for_type("smelt.git.Commit"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.git.Commit"),
         doc: "One commit of a history page or a tracking list.",
         fields: vec![
             LuaClassField {
@@ -679,7 +679,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
     record_class(LuaClassDecl {
         name: "smelt.git.Snapshot",
-        classification: crate::lua::doc::classification_for_type("smelt.git.Snapshot"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.git.Snapshot"),
         doc: "A `smelt.git.diff` result. Branch fields are present only for working snapshots.",
         fields: vec![
             LuaClassField {

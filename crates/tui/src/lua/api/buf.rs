@@ -87,7 +87,7 @@ impl LuaType for LuaBufNewOpts {
     fn lua_type() -> String {
         record_class(LuaClassDecl {
             name: "smelt.buf.NewOpts",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.buf.NewOpts"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.buf.NewOpts"),
             doc: "Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.",
             fields: vec![
                 LuaClassField {
@@ -315,7 +315,7 @@ impl mlua::UserData for LuaBuf {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "buf",
@@ -329,7 +329,7 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
 
     record_class(LuaClassDecl {
         name: "smelt.buf.Buf",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.buf.Buf"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.buf.Buf"),
         doc: "Buffer handle returned by `smelt.buf.new(opts?)`. Handles to the same buffer compare equal with `==`. Setter methods return the same handle for chaining.",
         fields: smelt_core::class_methods! {
             "source" => fn() -> Option<String>, "Return the buffer's full source, or `nil` if the buffer is gone.",

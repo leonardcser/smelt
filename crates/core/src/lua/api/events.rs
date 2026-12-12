@@ -23,7 +23,7 @@ impl LuaType for LuaEventName {
         record_alias(LuaAliasDecl {
             name: "smelt.events.Name",
             doc: "Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.",
-            classification: crate::lua::doc::ApiClassification::Supported,
+            visibility: crate::lua::doc::ApiVisibility::Public,
             variants: crate::signals::builtin_event_names(),
             open: true,
         });
@@ -49,7 +49,7 @@ impl FromLua for LuaEventName {
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     use std::rc::Rc;
 
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "events",

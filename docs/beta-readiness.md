@@ -6,13 +6,11 @@ encoded with a `-beta` suffix.
 
 ## Beta blockers
 
-- Refine the capability-oriented Supported facade and keep implementation-only
-  hooks Internal. Supported and Advanced are provisional guidance during alpha,
-  not a compatibility freeze of the broad callable surface.
+- Refine the public Lua API and keep implementation-only hooks internal.
 - Complete the [Lua API boundary](lua-api-boundary.md), generated reference, and
   [plugin guide](docs/extend/index.md) so authors do not need Rust or bundled Lua
   source to understand normal usage, failures, ownership, or runtime tiers.
-- Add external-style coverage for major Supported capabilities across cold start,
+- Add external-style coverage for major public capabilities across cold start,
   successful reload, failed candidate rollback, removal, and repeated cycles.
 - Verify deterministic cleanup and cancellation for generation-owned commands,
   tools, keymaps, hooks, providers, timers, tasks, windows, and overlays.

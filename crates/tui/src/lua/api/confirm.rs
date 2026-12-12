@@ -29,7 +29,7 @@ pub(super) fn register(
     smelt: &mlua::Table,
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "confirm",

@@ -5,11 +5,11 @@ use mlua::prelude::*;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::lua::doc::{record_module_doc, ApiClassification, Tier};
+use crate::lua::doc::{record_module_doc, ApiVisibility, Tier};
 use crate::lua::module::LuaMod;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "transcript",
@@ -19,7 +19,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     record_module_doc(
         "smelt.transcript.groups",
         "Declarative transcript display grouping. Register adjacent-run group rules while the host owns deterministic planning and the composed root renderer presents resulting group nodes.",
-        ApiClassification::Supported,
+        ApiVisibility::Public,
     );
 
     let shared_set = Arc::clone(shared);

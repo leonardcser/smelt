@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let files = LuaMod::supported(
+    let files = LuaMod::public(
         lua,
         smelt,
         "files",
@@ -89,7 +89,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     record_class(LuaClassDecl {
         name: "smelt.files.Grep",
-        classification: crate::lua::doc::classification_for_type("smelt.files.Grep"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.files.Grep"),
         doc: "A running content search from `smelt.files.grep`. Rows are 1-based. The search stops on `cancel` or when collected.",
         fields: vec![
             LuaClassField { name: "document", ty: "fun(self: smelt.files.Grep): smelt.document.Document".into(), optional: false, doc: "Row source for `win:document`: one `path:line:column: text` row per matching line, with syntax colours and highlighted matches. Grows while the search runs." },

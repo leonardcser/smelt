@@ -84,7 +84,7 @@ impl smelt_core::lua::lua_type::LuaType for LuaCurrentTheme {
         use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField};
         smelt_core::lua::doc::record_class(LuaClassDecl {
             name: "smelt.theme.Current",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.theme.Current"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.Current"),
             doc: "The theme that shows.",
             fields: vec![
                 LuaClassField {
@@ -173,7 +173,7 @@ impl smelt_core::lua::lua_type::LuaType for LuaSessionAppearance {
         use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField};
         smelt_core::lua::doc::record_class(LuaClassDecl {
             name: "smelt.theme.Session",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.theme.Session"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.Session"),
             doc: "Session appearance overrides. They last for the session and show over the theme every Lua generation declares.",
             fields: vec![
                 LuaClassField {
@@ -249,7 +249,7 @@ fn session_from_lua(
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     crate::lua::parse::register_style_doc();
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "theme",
@@ -328,7 +328,7 @@ resolve to an empty table.",
         },
     )?;
 
-    let styles = LuaMod::supported(lua, smelt, "style", "Compose shared style values without resolving their theme references, or resolve a current style snapshot.", Tier::UiHost)?;
+    let styles = LuaMod::public(lua, smelt, "style", "Compose shared style values without resolving their theme references, or resolve a current style snapshot.", Tier::UiHost)?;
     styles.fn_("resolve", "Validate a shared style and resolve its theme references. The result is a snapshot; keep references in long-lived views to follow theme changes.", &["style"], |lua, (style,): (crate::lua::parse::LuaStyle,)| {
         crate::lua::parse::style_to_lua(lua, style.resolve()?)
     })?;
@@ -361,7 +361,7 @@ Use it to blend colors, for example in a paint.",
         },
     )?;
 
-    let host = LuaMod::extend_supported(lua, m.tbl.clone(), "smelt.theme", Tier::Host);
+    let host = LuaMod::extend(lua, m.tbl.clone(), "smelt.theme", Tier::Host);
     host.fn_(
         "current",
         "Describe the theme that shows: its colorscheme `name`, whether it is \

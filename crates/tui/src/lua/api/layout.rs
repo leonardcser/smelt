@@ -19,7 +19,7 @@ use std::sync::Arc;
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     // `smelt.ui` composes the screen. It's distinct from `smelt.layout`, which
     // composes block content inside transcript messages for tool renderers.
-    let ui = LuaMod::supported(
+    let ui = LuaMod::public(
         lua,
         smelt,
         "ui",
@@ -31,7 +31,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     {
         let s = shared.clone();
-        ui.advanced_fn(
+        ui.fn_(
             "set_layout",
             "Register the retained main layout composer. The callback receives a state \
 table (`term_w`, `term_h`, `prompt_input_rows`, plus `dialog` while a root dialog is active) and \
@@ -58,7 +58,7 @@ until dimensions change or `smelt.ui.invalidate()` is called.",
 
     {
         let shared = shared.clone();
-        ui.advanced_fn(
+        ui.fn_(
             "invalidate",
             "Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.",
             &[],

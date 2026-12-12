@@ -7,7 +7,7 @@ use mlua::prelude::*;
 use std::sync::Arc;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let auth = LuaMod::supported(
+    let auth = LuaMod::public(
         lua,
         smelt,
         "auth",

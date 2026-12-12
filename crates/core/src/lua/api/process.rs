@@ -78,7 +78,7 @@ fn output_table(lua: &Lua, out: process::JobOutput) -> LuaResult<mlua::Table> {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "process",

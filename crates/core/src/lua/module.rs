@@ -12,7 +12,7 @@
 use mlua::{FromLuaMulti, IntoLua, IntoLuaMulti, Lua, MaybeSend};
 use std::sync::{Mutex, OnceLock};
 
-use super::doc::{record_module, register_fn_inner, ApiClassification, Tier};
+use super::doc::{record_module, register_fn_inner, ApiVisibility, Tier};
 use super::lua_type::{LuaType, LuaTypeTuple};
 
 const INTERNAL_API_REGISTRY: &str = "__smelt_internal_api";
@@ -150,38 +150,17 @@ pub struct LuaMod<'a> {
     lua: &'a Lua,
     path: &'static str,
     tier: Tier,
-    classification: ApiClassification,
+    visibility: ApiVisibility,
 }
 
 #[derive(Clone, Copy)]
 enum FunctionTarget {
     Facade,
-    Advanced,
     Private,
     Metamethod,
 }
 
 impl<'a> LuaMod<'a> {
-    pub fn supported(
-        lua: &'a Lua,
-        smelt: &mlua::Table,
-        name: &'static str,
-        doc: &'static str,
-        tier: Tier,
-    ) -> mlua::Result<Self> {
-        Self::under(lua, smelt, name, doc, tier, ApiClassification::Supported)
-    }
-
-    pub fn advanced(
-        lua: &'a Lua,
-        smelt: &mlua::Table,
-        name: &'static str,
-        doc: &'static str,
-        tier: Tier,
-    ) -> mlua::Result<Self> {
-        Self::under(lua, smelt, name, doc, tier, ApiClassification::Advanced)
-    }
-
     /// A module for bundled code only: its functions live under
     /// `__smelt_internal.<name>` and no public `smelt.<name>` table exists.
     pub fn internal(
@@ -192,99 +171,71 @@ impl<'a> LuaMod<'a> {
     ) -> mlua::Result<Self> {
         let path: &'static str = intern_path(format!("smelt.{name}"));
         let tbl = internal_api_table(lua, path)?;
-        record_module(path, doc, Some(tier), ApiClassification::Internal);
+        record_module(path, doc, Some(tier), ApiVisibility::Internal);
         Ok(Self {
             tbl,
             lua,
             path,
             tier,
-            classification: ApiClassification::Internal,
+            visibility: ApiVisibility::Internal,
         })
     }
 
     /// Attach a fresh module named `name` directly under the `smelt` root.
-    fn under(
+    pub fn public(
         lua: &'a Lua,
         smelt: &mlua::Table,
         name: &'static str,
         doc: &'static str,
         tier: Tier,
-        classification: ApiClassification,
     ) -> mlua::Result<Self> {
-        let path: &'static str = intern_path(format!("smelt.{name}"));
+        let path = intern_path(format!("smelt.{name}"));
         let tbl = lua.create_table()?;
         smelt.set(name, tbl.clone())?;
-        record_module(path, doc, Some(tier), classification);
-        Ok(Self {
-            tbl,
-            lua,
-            path,
-            tier,
-            classification,
-        })
+        Ok(Self::own(lua, tbl, path, doc, tier))
     }
 
-    /// Wrap a public table so a higher tier can extend its Supported facade.
-    pub fn extend_supported(
-        lua: &'a Lua,
-        tbl: mlua::Table,
-        path: &'static str,
-        tier: Tier,
-    ) -> Self {
+    /// Extend an existing public table from another tier.
+    pub fn extend(lua: &'a Lua, tbl: mlua::Table, path: &'static str, tier: Tier) -> Self {
         Self {
             tbl,
             lua,
             path,
             tier,
-            classification: ApiClassification::Supported,
+            visibility: ApiVisibility::Public,
         }
     }
 
-    /// Take ownership of a public table and declare its Supported facade.
-    pub fn own_supported(
+    /// Declare an existing table as a public module.
+    pub fn own(
         lua: &'a Lua,
         tbl: mlua::Table,
         path: &'static str,
         doc: &'static str,
         tier: Tier,
     ) -> Self {
-        record_module(path, doc, Some(tier), ApiClassification::Supported);
-        Self {
-            tbl,
-            lua,
-            path,
-            tier,
-            classification: ApiClassification::Supported,
-        }
+        record_module(path, doc, Some(tier), ApiVisibility::Public);
+        Self::extend(lua, tbl, path, tier)
     }
 
-    /// Add a sub-module under this one. Path becomes `self.path.name`.
-    /// Inherits the parent's tier.
+    /// Add a sub-module inheriting the parent's tier and visibility.
     pub fn sub(&self, name: &'static str, doc: &'static str) -> mlua::Result<LuaMod<'a>> {
-        self.sub_with_classification(name, doc, self.classification)
-    }
-
-    pub fn sub_with_classification(
-        &self,
-        name: &'static str,
-        doc: &'static str,
-        classification: ApiClassification,
-    ) -> mlua::Result<LuaMod<'a>> {
+        let visibility = self.visibility;
         let path: &'static str = intern_path(format!("{}.{name}", self.path));
-        let tbl = if classification == ApiClassification::Internal {
+        let tbl = if visibility == ApiVisibility::Internal {
             internal_api_table(self.lua, path)?
         } else {
             let tbl = self.lua.create_table()?;
             self.tbl.set(name, tbl.clone())?;
             tbl
         };
-        record_module(path, doc, Some(self.tier), classification);
+        record_module(path, doc, Some(self.tier), visibility);
         Ok(LuaMod {
             tbl,
             lua: self.lua,
             path,
             tier: self.tier,
-            classification,
+            visibility,
         })
     }
 
@@ -302,26 +253,16 @@ impl<'a> LuaMod<'a> {
         A: FromLuaMulti + LuaTypeTuple,
         R: IntoLuaMulti + LuaType,
     {
-        let (table, classification) = match target {
-            FunctionTarget::Facade => (self.tbl.clone(), self.classification),
-            FunctionTarget::Advanced => (self.tbl.clone(), ApiClassification::Advanced),
+        let (table, visibility) = match target {
+            FunctionTarget::Facade => (self.tbl.clone(), self.visibility),
             FunctionTarget::Private => (
                 internal_api_table(self.lua, self.path)?,
-                ApiClassification::Internal,
+                ApiVisibility::Internal,
             ),
-            FunctionTarget::Metamethod => (self.tbl.clone(), ApiClassification::Internal),
+            FunctionTarget::Metamethod => (self.tbl.clone(), ApiVisibility::Internal),
         };
         register_fn_inner(
-            &table,
-            self.path,
-            name,
-            doc,
-            params,
-            self.lua,
-            f,
-            self.tier,
-            classification,
-            live_only,
+            &table, self.path, name, doc, params, self.lua, f, self.tier, visibility, live_only,
         )
     }
 
@@ -358,42 +299,10 @@ impl<'a> LuaMod<'a> {
             doc,
             sig: ty.to_string(),
             tier: self.tier,
-            classification: self.classification,
+            visibility: self.visibility,
             live_only: false,
         });
         Ok(())
-    }
-
-    pub fn advanced_fn<F, A, R>(
-        &self,
-        name: &'static str,
-        doc: &'static str,
-        params: &[&'static str],
-        f: F,
-    ) -> mlua::Result<()>
-    where
-        F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
-        A: FromLuaMulti + LuaTypeTuple,
-        R: IntoLuaMulti + LuaType,
-    {
-        self.register(FunctionTarget::Advanced, name, doc, params, false, f)
-    }
-
-    /// Register an Advanced direct effect that is unavailable while a
-    /// replacement Lua generation is being evaluated.
-    pub fn advanced_live_only_fn<F, A, R>(
-        &self,
-        name: &'static str,
-        doc: &'static str,
-        params: &[&'static str],
-        f: F,
-    ) -> mlua::Result<()>
-    where
-        F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
-        A: FromLuaMulti + LuaTypeTuple,
-        R: IntoLuaMulti + LuaType,
-    {
-        self.register(FunctionTarget::Advanced, name, doc, params, true, f)
     }
 
     /// Register a direct effect that is unavailable while a replacement Lua

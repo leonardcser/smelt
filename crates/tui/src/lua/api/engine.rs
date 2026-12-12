@@ -73,7 +73,7 @@ fn custom_command(spec: LuaCommandSpec) -> crate::app::custom_commands::CustomCo
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::extend_supported(lua, smelt.get("engine")?, "smelt.engine", Tier::UiHost);
+    let m = LuaMod::extend(lua, smelt.get("engine")?, "smelt.engine", Tier::UiHost);
     m.live_only_fn(
         "cancel",
         "Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.",

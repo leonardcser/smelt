@@ -189,7 +189,7 @@ pub(super) fn register(
     smelt_keymap: &mlua::Table,
     shared: &Arc<LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::own_supported(
+    let m = LuaMod::own(
         lua,
         smelt_keymap.clone(),
         "smelt.keymap",

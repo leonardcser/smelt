@@ -68,7 +68,7 @@ fn optional_constraint(
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let module = LuaMod::supported(
+    let module = LuaMod::public(
         lua,
         smelt,
         "dialog",

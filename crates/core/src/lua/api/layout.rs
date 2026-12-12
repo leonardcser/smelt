@@ -134,7 +134,7 @@ pub(super) fn register(
     smelt: &mlua::Table,
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "layout",

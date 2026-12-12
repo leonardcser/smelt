@@ -27,7 +27,7 @@ impl LuaType for LuaSignalName {
         record_alias(LuaAliasDecl {
             name: "smelt.signal.Name",
             doc: "Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.",
-            classification: crate::lua::doc::ApiClassification::Supported,
+            visibility: crate::lua::doc::ApiVisibility::Public,
             variants: crate::signals::builtin_state_names(),
             open: true,
         });
@@ -69,7 +69,7 @@ type SignalHandler = LuaCallback<(mlua::Value, mlua::Value, String), ()>;
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     use crate::signals::LuaSignalValue;
 
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "signal",

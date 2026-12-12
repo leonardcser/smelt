@@ -115,36 +115,14 @@ impl Tier {
     }
 }
 
-/// Audience and stability classification for one Lua API surface.
-///
-/// Supported APIs are the primary plugin facade. Advanced APIs deliberately
-/// expose lower-level composition primitives; both remain user-callable,
-/// documented, and typed while the alpha API evolves. Internal APIs are
-/// implementation capabilities supplied only to bundled runtime code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ApiClassification {
-    Supported,
-    Advanced,
+/// Only public APIs appear in plugin documentation and completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiVisibility {
+    Public,
     Internal,
 }
 
-impl ApiClassification {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Supported => "Supported",
-            Self::Advanced => "Advanced",
-            Self::Internal => "Internal",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Supported => "Primary alpha facade for user config and plugins.",
-            Self::Advanced => "Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.",
-            Self::Internal => "Bundled runtime implementation capability. It is not part of the user-facing API and is excluded from documentation and completion.",
-        }
-    }
-
+impl ApiVisibility {
     pub fn is_user_facing(self) -> bool {
         self != Self::Internal
     }
@@ -177,7 +155,7 @@ pub struct LuaFnMeta {
     pub doc: &'static str,
     pub sig: String,
     pub tier: Tier,
-    pub classification: ApiClassification,
+    pub visibility: ApiVisibility,
     /// An effect that raises while a generation loads, such as in a module
     /// body.
     pub live_only: bool,
@@ -193,7 +171,7 @@ pub struct LuaModuleMeta {
     pub module: &'static str,
     pub doc: &'static str,
     pub tier: Option<Tier>,
-    pub classification: ApiClassification,
+    pub visibility: ApiVisibility,
 }
 
 static REGISTRY: Mutex<Vec<LuaFnMeta>> = Mutex::new(Vec::new());
@@ -240,16 +218,12 @@ pub fn aliases_snapshot() -> Vec<LuaAliasDecl> {
     ALIASES.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-/// Attach a one-shot description and explicit classification to a Lua module.
-/// Normally fired automatically by `LuaMod::under` / `.sub`;
+/// Attach a description and visibility to a Lua module.
+/// Normally recorded automatically by `LuaMod`;
 /// call directly only for bundled-Lua namespaces that do not have a Rust module
 /// builder. Repeated calls for the same module replace the previous entry.
-pub fn record_module_doc(
-    module: &'static str,
-    doc: &'static str,
-    classification: ApiClassification,
-) {
-    record_module(module, doc, None, classification);
+pub fn record_module_doc(module: &'static str, doc: &'static str, visibility: ApiVisibility) {
+    record_module(module, doc, None, visibility);
 }
 
 /// Like [`record_module_doc`] but also pins the module's tier so the rendered
@@ -258,7 +232,7 @@ pub fn record_module(
     module: &'static str,
     doc: &'static str,
     tier: Option<Tier>,
-    classification: ApiClassification,
+    visibility: ApiVisibility,
 ) {
     if let Ok(mut v) = MODULES.lock() {
         v.retain(|m| m.module != module);
@@ -266,7 +240,7 @@ pub fn record_module(
             module,
             doc,
             tier,
-            classification,
+            visibility,
         });
     }
 }
@@ -276,9 +250,9 @@ pub fn modules_snapshot() -> Vec<LuaModuleMeta> {
 }
 
 /// Resolve a named class or alias to the most specific declared namespace.
-/// Derived type declarations use this so their classification cannot drift from
+/// Derived type declarations use this so their visibility cannot drift from
 /// the module that owns them.
-pub fn classification_for_type(name: &str) -> ApiClassification {
+pub fn visibility_for_type(name: &str) -> ApiVisibility {
     MODULES
         .lock()
         .expect("Lua module registry poisoned")
@@ -290,8 +264,8 @@ pub fn classification_for_type(name: &str) -> ApiClassification {
                     .is_some_and(|suffix| suffix.starts_with('.'))
         })
         .max_by_key(|module| module.module.len())
-        .unwrap_or_else(|| panic!("Lua type `{name}` has no classified owning module"))
-        .classification
+        .unwrap_or_else(|| panic!("Lua type `{name}` has no owning module"))
+        .visibility
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -304,7 +278,7 @@ pub(crate) fn register_fn_inner<F, A, R>(
     lua: &Lua,
     f: F,
     tier: Tier,
-    classification: ApiClassification,
+    visibility: ApiVisibility,
     live_only: bool,
 ) -> mlua::Result<()>
 where
@@ -339,7 +313,7 @@ where
         doc,
         sig,
         tier,
-        classification,
+        visibility,
         live_only,
     });
     Ok(())
@@ -353,7 +327,7 @@ mod tests {
     #[test]
     fn live_only_functions_are_blocked_until_candidate_commit() {
         let lua = Lua::new();
-        let module = LuaMod::own_supported(
+        let module = LuaMod::own(
             &lua,
             lua.create_table().unwrap(),
             "smelt.effect_test",
@@ -379,7 +353,7 @@ mod tests {
     #[test]
     fn ui_host_and_private_storage_are_enforced() {
         let lua = Lua::new();
-        let module = LuaMod::own_supported(
+        let module = LuaMod::own(
             &lua,
             lua.create_table().unwrap(),
             "smelt.ui_test",

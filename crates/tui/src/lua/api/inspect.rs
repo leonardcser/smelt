@@ -5,7 +5,7 @@ use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let inspect = LuaMod::advanced(
+    let inspect = LuaMod::public(
         lua,
         smelt,
         "inspect",

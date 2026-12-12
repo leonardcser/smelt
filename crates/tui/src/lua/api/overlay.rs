@@ -18,7 +18,7 @@ impl LuaType for LuaOverlayNewOpts {
     fn lua_type() -> String {
         record_class(LuaClassDecl {
             name: "smelt.overlay.NewOpts",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.overlay.NewOpts"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.overlay.NewOpts"),
             doc: "Options for `smelt.overlay.new(opts)`. The overlay body comes from a `smelt.ui.Node` tree.",
             fields: vec![
                 LuaClassField { name: "layout", ty: "smelt.ui.Node".into(), optional: false, doc: "Layout tree to render inside the overlay." },
@@ -119,7 +119,7 @@ impl mlua::UserData for LuaOverlay {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "overlay",
@@ -130,7 +130,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     record_class(LuaClassDecl {
         name: "smelt.overlay.DragConfig",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.overlay.DragConfig"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.overlay.DragConfig"),
         doc: "Overlay drag configuration table. Use `true` for the floating default: title chrome plus inert-body drag.",
         fields: vec![
             LuaClassField {
@@ -150,7 +150,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     record_class(LuaClassDecl {
         name: "smelt.overlay.ResizeConfig",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.overlay.ResizeConfig"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.overlay.ResizeConfig"),
         doc: "Overlay resize configuration table. Use `true` for the floating default: left/right/bottom edges and corners, leaving the top chrome for drag.",
         fields: vec![
             LuaClassField {
@@ -188,7 +188,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     record_class(LuaClassDecl {
         name: "smelt.overlay.Overlay",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.overlay.Overlay"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.overlay.Overlay"),
         doc: "Overlay handle returned by `smelt.overlay.new(opts)`.",
         fields: smelt_core::class_methods! {
             "rect" => fn() -> Option<mlua::Table>, "Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.",

@@ -30,7 +30,7 @@ mod worktree;
 
 use super::{LuaRuntime, LuaShared};
 use mlua::prelude::*;
-use smelt_core::lua::doc::{record_module_doc, ApiClassification, Tier};
+use smelt_core::lua::doc::{record_module_doc, ApiVisibility, Tier};
 use smelt_core::lua::module::LuaMod;
 use std::path::Path;
 use std::sync::Arc;
@@ -94,7 +94,7 @@ pub(super) fn register_host_extensions(
     record_module_doc(
         "smelt",
         "Root smelt namespace. Host-tier bindings are registered first; UiHost-tier bindings are injected when a TUI is active.",
-        ApiClassification::Supported,
+        ApiVisibility::Public,
     );
     register_build_metadata(lua, smelt)?;
     keymap::register(lua, keymap, shared)?;
@@ -103,11 +103,11 @@ pub(super) fn register_host_extensions(
     text::register(lua, smelt)?;
     theme::register(lua, smelt)?;
     smelt.set("keymap", keymap.clone())?;
-    let host_root = LuaMod::extend_supported(lua, smelt.clone(), "smelt", Tier::Host);
+    let host_root = LuaMod::extend(lua, smelt.clone(), "smelt", Tier::Host);
     host_root.private_fn("__ui_host_available", &[], |_, ()| {
         Ok(crate::lua::app_ref::ui_host_available())
     })?;
-    host_root.advanced_fn(
+    host_root.fn_(
         "ns",
         "Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.",
         &["name"],
@@ -135,37 +135,37 @@ impl LuaRuntime {
         record_module_doc(
             "smelt",
             "Root smelt namespace. Host-tier bindings are registered first; UiHost-tier bindings are injected when a TUI is active.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.build",
             "Compile-time build identity and version metadata for plugins. Fields: `version` (CARGO_PKG_VERSION, for semver comparison), `sha` (short git commit or nil), `date` (committer ISO timestamp or nil), `target` (Rust target triple), `tag` (most recent reachable git tag or nil), `commits` (number of commits since that tag), `dirty` (true when the working tree had uncommitted changes at build time), `display` (canonical user-facing identity), and `release` (true for builds from the release pipeline, false for source builds). `display` is `v0.5.0-alpha.2` for a clean tagged build or `v0.5.0-alpha.2-122-97dce0e8-dirty` for a dev build. Shared by the banner, `/version`, `/upgrade`, and `smelt --version`.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.input",
             "First-class single-line input widget. `smelt.input.new(opts)` returns a handle with `:win()`, `:buf()`, `:text()`, `:set_text()`, `:on()`, and `:key()`; editing keys and paste use the shared line-input core. UiHost-only.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.banner",
             "Startup banner extension point. `smelt.banner.source(name, fn, opts?)` adds subtitle lines under the logo, ordered by `opts.order`, and returns a `Reg` that removes them. `smelt.banner.refresh()` rebuilds the banner after a source's lines change. UiHost-only.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.bar",
             "Bars: rows of items from named sources, laid out as a filled strip or a rule. `smelt.bar.new(opts)` returns a `smelt.bar.Bar` that owns its window; place it in a layout with `bar:node()`. `smelt.statusline`, `smelt.headerline`, `smelt.prompt.aux`, `smelt.prompt.top` and `smelt.prompt.bottom` are bars. Items are `smelt.bar.Item`, a bar's look is `smelt.bar.Config`, and the bar itself is `smelt.bar.Bar`; all are documented in Types. UiHost-only.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.tips",
             "Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`; `smelt.settings.show_tips = false` hides all tips. UiHost-only.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.list",
             "Selectable list of arbitrary items. `smelt.list.new(opts)` returns a `smelt.list.List` that owns its buffer and list window and maps the selection to the original items, with optional filtering; place `list:win()` in a dialog or layout. UiHost-only.",
-            ApiClassification::Supported,
+            ApiVisibility::Public,
         );
 
         smelt_core::lua::api::register_host_api(
@@ -204,7 +204,7 @@ impl LuaRuntime {
         // Cross-cutting UiHost-tier additions to host modules.
         let cmd_tbl: mlua::Table = smelt.get("cmd")?;
         let command_shared = Arc::clone(shared);
-        LuaMod::extend_supported(lua, cmd_tbl, "smelt.cmd", Tier::UiHost).live_only_fn(
+        LuaMod::extend(lua, cmd_tbl, "smelt.cmd", Tier::UiHost).live_only_fn(
             "run",
             "Schedule the slash-command line `line` (with or without leading `/`) as if the user had typed it. The app executes it after the current Lua callback returns. Errors are surfaced as in-app notifications.",
             &["line"],
@@ -214,7 +214,7 @@ impl LuaRuntime {
                     .map_err(LuaError::RuntimeError)
             },
         )?;
-        LuaMod::extend_supported(lua, smelt.get("mode")?, "smelt.mode", Tier::UiHost)
+        LuaMod::extend(lua, smelt.get("mode")?, "smelt.mode", Tier::UiHost)
             .live_only_fn(
             "set",
             "Set the active agent mode. The change is applied immediately to the UI and persisted according to the active remember policy.",
@@ -226,7 +226,7 @@ impl LuaRuntime {
                 Ok(())
             },
         )?;
-        LuaMod::extend_supported(
+        LuaMod::extend(
             lua,
             smelt.get("reasoning")?,
             "smelt.reasoning",
@@ -244,7 +244,7 @@ impl LuaRuntime {
                     .map_err(LuaError::RuntimeError)
             },
         )?;
-        let smelt_root = LuaMod::extend_supported(lua, smelt.clone(), "smelt", Tier::UiHost);
+        let smelt_root = LuaMod::extend(lua, smelt.clone(), "smelt", Tier::UiHost);
         smelt_root.fn_(
             "focus",
             "Return which top-level pane currently has focus: `\"transcript\"` or `\"prompt\"`.",

@@ -215,7 +215,7 @@ pub(crate) fn register_style_doc() {
         });
     }
     smelt_core::lua::doc::record_class(LuaClassDecl {
-            name: "smelt.Style", classification: smelt_core::lua::doc::classification_for_type("smelt.Style"),
+            name: "smelt.Style", visibility: smelt_core::lua::doc::visibility_for_type("smelt.Style"),
             doc: "Shared style fields for Paint, spans, marks, bars and window chrome. A string theme-group name is shorthand for { hl_group = name }.", fields,
         });
 }

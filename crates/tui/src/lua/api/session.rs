@@ -311,7 +311,7 @@ pub(super) fn register(
     smelt: &mlua::Table,
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::extend_supported(lua, smelt.get("session")?, "smelt.session", Tier::UiHost);
+    let m = LuaMod::extend(lua, smelt.get("session")?, "smelt.session", Tier::UiHost);
     m.live_only_fn(
         "set_title",
         "Set the session title, update the task label and save the session. Read the title and slug with `info()`. `opts.slug` defaults to one derived from the title. `opts.history_count` ties the title to that history length, the `info().history_count` read when the turn it names was submitted, so a rewind past it restores the earlier title.",
@@ -559,7 +559,7 @@ pub(super) fn register(
             Ok(())
         },
     )?;
-    m.advanced_live_only_fn(
+    m.live_only_fn(
         "retry_persistence",
         "Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.",
         &[],
@@ -583,7 +583,7 @@ pub(super) fn register(
         crate::lua::with_session_host(|host| host.load_session_by_id_now(&id));
         Ok(())
     })?;
-    m.advanced_fn(
+    m.fn_(
         "text",
         "Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.",
         &["id"],
@@ -606,7 +606,7 @@ pub(super) fn register(
             Ok(())
         },
     )?;
-    m.advanced_fn(
+    m.fn_(
         "render_preview_into",
         "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",
         &["id", "opts"],

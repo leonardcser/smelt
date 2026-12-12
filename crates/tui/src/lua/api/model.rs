@@ -25,14 +25,14 @@ fn pdf_tool_results(provider_type: &str, api_base: &str) -> bool {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "model",
         "Model selector. `smelt.signal.get(\"model\")` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.",
         Tier::UiHost,
     )?;
-    let host = LuaMod::extend_supported(lua, m.tbl.clone(), "smelt.model", Tier::Host);
+    let host = LuaMod::extend(lua, m.tbl.clone(), "smelt.model", Tier::Host);
     host.fn_(
         "list",
         "Return picker-visible `{ key, name, display_name?, provider, api_base, provider_type }` records. Hidden catalog models remain selectable by explicit key.",

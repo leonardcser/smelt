@@ -173,9 +173,7 @@ impl LuaType for ColorDecl {
         };
         record_class(LuaClassDecl {
             name: "smelt.theme.ColorBranch",
-            classification: smelt_core::lua::doc::classification_for_type(
-                "smelt.theme.ColorBranch",
-            ),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.ColorBranch"),
             doc: "Color that depends on the terminal background.",
             fields: vec![
                 side("light", "Color on a light background."),
@@ -198,7 +196,7 @@ impl LuaOpts for ColorDecl {
     fn lua_class_decl() -> LuaClassDecl {
         LuaClassDecl {
             name: "smelt.theme.ColorDecl",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.theme.ColorDecl"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.ColorDecl"),
             doc: Self::DOC,
             fields: vec![],
         }
@@ -271,7 +269,7 @@ impl LuaType for ThemeSpec {
         let _ = ColorDecl::lua_type();
         record_class(LuaClassDecl {
             name: "smelt.theme.ThemeSpec",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.theme.ThemeSpec"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.ThemeSpec"),
             doc: Self::DOC,
             fields: vec![
                 LuaClassField {
@@ -316,7 +314,7 @@ impl LuaOpts for ThemeSpec {
     fn lua_class_decl() -> LuaClassDecl {
         LuaClassDecl {
             name: "smelt.theme.ThemeSpec",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.theme.ThemeSpec"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.ThemeSpec"),
             doc: Self::DOC,
             fields: vec![],
         }

@@ -899,7 +899,7 @@ pub(crate) struct SharedHandle(pub(crate) Arc<LuaShared>);
 impl mlua::UserData for SharedHandle {}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "win",
@@ -923,7 +923,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     record_class(LuaClassDecl {
         name: "smelt.win.Win",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.win.Win"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.win.Win"),
         doc: "Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same window compare equal with `==`. Most setters return the same handle for chaining; resize operations report whether a resizable owner exists.",
         fields: smelt_core::class_methods! {
             "close" => fn() -> (), "Close the overlay leaf. No-op if the window is already closed.",
@@ -959,7 +959,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     record_class(LuaClassDecl {
         name: "smelt.win.Decoration",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.win.Decoration"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.win.Decoration"),
         doc: "Handle returned by `Win:decorate(opts)` for a window-owned decoration.",
         fields: smelt_core::class_methods! {
             "close" => fn() -> (), "Remove the decoration and any window leaves it owns.",
@@ -968,7 +968,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     record_class(LuaClassDecl {
         name: "smelt.win.RowHighlight",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.win.RowHighlight"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.win.RowHighlight"),
         doc: "Window-owned row background highlight. A range covers the inclusive 1-based rows `first` to `last`; `{ cursor = true }` follows the window cursor row. `mode` is `always` (default) or `focused`; `width` is `full` (default) or `content`.",
         fields: vec![
             LuaClassField { name: "first", ty: "integer".into(), optional: true, doc: "First 1-based row to highlight. Required unless `cursor = true`." },
@@ -982,7 +982,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     record_class(LuaClassDecl {
         name: "smelt.win.DecorationOpts",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.win.DecorationOpts"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.win.DecorationOpts"),
         doc: "Options accepted by `Win:decorate(opts)`. The required `layout` is a `smelt.ui.Node`. `align` is one of `nw|n|ne|w|center|e|sw|s|se` and defaults to `center`. Width/height constraints use the same vocabulary as overlays but resolve against the owner window rect.",
         fields: vec![
             LuaClassField { name: "layout", ty: "smelt.ui.Node".into(), optional: false, doc: "Decoration layout tree." },

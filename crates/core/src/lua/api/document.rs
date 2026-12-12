@@ -97,7 +97,7 @@ pub(super) fn register(
     smelt: &mlua::Table,
     shared: &Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::advanced(
+    let m = LuaMod::public(
         lua,
         smelt,
         "document",
@@ -106,7 +106,7 @@ pub(super) fn register(
     )?;
     record_class(LuaClassDecl {
         name: "smelt.document.Document",
-        classification: crate::lua::doc::classification_for_type("smelt.document.Document"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.document.Document"),
         doc: "Native random-access row source. Attach with `win:document(source)`; each window owns its viewport, scratch storage and highlighting subscription. Sharing a document shares its row projection, including folds; use `diff:view()` for independent diff folds. Only requested rows are materialized. Copy/search access does not request background highlighting.",
         fields: vec![
             LuaClassField { name: "row_count", ty: "fun(self: smelt.document.Document): integer".into(), optional: false, doc: "Current visible row count, including fold markers." },
@@ -115,13 +115,13 @@ pub(super) fn register(
     });
     record_class(LuaClassDecl {
         name: "smelt.document.Warm",
-        classification: crate::lua::doc::classification_for_type("smelt.document.Warm"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.document.Warm"),
         doc: "Background highlighting demand from `document:warm`. Highlighting already done stays cached after release.",
         fields: vec![LuaClassField { name: "release", ty: "fun(self: smelt.document.Warm)".into(), optional: false, doc: "Stop asking for the rows." }],
     });
     record_class(LuaClassDecl {
         name: "smelt.document.File",
-        classification: crate::lua::doc::classification_for_type("smelt.document.File"),
+        visibility: crate::lua::doc::visibility_for_type("smelt.document.File"),
         doc: "A file read for previewing by `smelt.document.file`. Its document keeps parsed syntax while its marks change.",
         fields: vec![
             LuaClassField { name: "document", ty: "fun(self: smelt.document.File): smelt.document.Document".into(), optional: false, doc: "Row source for `win:document`: numbered source lines. Native storage is shared, not copied." },

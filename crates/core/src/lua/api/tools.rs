@@ -97,7 +97,7 @@ pub struct LuaToolDef {
     /// managed worktree creation, cwd switching).
     #[lua(default)]
     pub headless: Option<bool>,
-    /// Replace a core tool of the same name (advanced).
+    /// Replace a core tool of the same name.
     #[lua(rename = "override", default)]
     pub override_core: bool,
     /// Claude Code backend policy. Bundled file/shell/search tools are hidden by default; use `replaces` to choose one owner for a native capability. Other backends are unaffected.
@@ -153,7 +153,7 @@ fn reorder_schema_properties(value: &mut serde_json::Value) {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "tools",

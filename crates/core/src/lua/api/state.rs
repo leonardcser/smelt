@@ -10,7 +10,7 @@ use mlua::prelude::*;
 use std::path::{Path, PathBuf};
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, state_root: &Path) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "state",

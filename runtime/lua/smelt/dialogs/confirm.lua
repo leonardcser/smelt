@@ -134,9 +134,8 @@ end
 -- Reads the matching request out of the `confirm_requested` signal, builds
 -- the header + preview + option leaves, dispatches the user's choice
 -- through the bundled host bridge. Bails when no matching request is active
--- (e.g. a newer prompt has superseded it). The host calls this Advanced
+-- (e.g. a newer prompt has superseded it). The host calls this
 -- override point; plugins may replace it but should not invoke it directly.
----@advanced
 ---@type fun(handle_id: string): nil
 function smelt.confirm.open(handle_id)
   -- Bail if the signal doesn't match this handle; a newer request may have

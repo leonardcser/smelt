@@ -432,7 +432,7 @@ impl FoldTarget {
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let transcript: mlua::Table = smelt.get("transcript")?;
-    let m = LuaMod::extend_supported(lua, transcript, "smelt.transcript", Tier::UiHost);
+    let m = LuaMod::extend(lua, transcript, "smelt.transcript", Tier::UiHost);
     m.value(
         "win",
         "The transcript window, for key bindings, events and anchoring overlays over the transcript.",
@@ -448,7 +448,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let role_type = LuaTranscriptRole::lua_type();
     record_class(LuaClassDecl {
         name: "smelt.transcript.Stream",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.transcript.Stream"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.Stream"),
         doc: "Transcript-shaped streaming renderer for plugin-owned buffers. Append model text deltas and it renders through the same incremental markdown block pipeline as the main transcript.",
         fields: smelt_core::class_methods! {
             "append" => fn(delta: String) -> (), "Queue one received assistant text delta for grapheme-safe, frame-paced display. Callback delivery is immediate; finish drains pending text and reset discards it.",
@@ -459,7 +459,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     });
     record_class(LuaClassDecl {
         name: "smelt.transcript.Target",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.transcript.Target"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.Target"),
         doc: "Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal record coordinates are intentionally hidden.",
         fields: vec![
             LuaClassField { name: "block_id", ty: "integer".into(), optional: false, doc: "Stable transcript block identity." },
@@ -469,7 +469,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     });
     record_class(LuaClassDecl {
         name: "smelt.transcript.Viewport",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.transcript.Viewport"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.Viewport"),
         doc: "Geometry and tail state from one committed transcript projection.",
         fields: vec![
             LuaClassField {
@@ -518,7 +518,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     });
     record_class(LuaClassDecl {
         name: "smelt.transcript.Cursor",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.transcript.Cursor"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.Cursor"),
         doc: "Visible transcript cursor position relative to the committed viewport.",
         fields: vec![LuaClassField {
             name: "viewport_row",
@@ -529,7 +529,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     });
     record_class(LuaClassDecl {
         name: "smelt.transcript.View",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.transcript.View"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.View"),
         doc: "Immutable committed transcript view delivered to `watch_view`. Navigation methods resolve from this exact semantic viewport anchor.",
         fields: vec![
             LuaClassField { name: "revision", ty: "integer".into(), optional: false, doc: "Monotonic revision of observable committed transcript state." },

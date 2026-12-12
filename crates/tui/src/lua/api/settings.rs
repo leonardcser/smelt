@@ -337,7 +337,7 @@ fn lua_to_setting(key: &str, value: mlua::Value) -> LuaResult<SettingValue> {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &SharedRef) -> LuaResult<()> {
-    let settings_tbl = LuaMod::supported(
+    let settings_tbl = LuaMod::public(
         lua,
         smelt,
         "settings",
@@ -351,7 +351,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &SharedRef) -> Lu
         table_values.raw_set(decl.key, decl.guard(lua, shared, table)?)?;
     }
     let mt_tbl = lua.create_table()?;
-    let mt = LuaMod::extend_supported(lua, mt_tbl.clone(), "smelt.settings", Tier::Host);
+    let mt = LuaMod::extend(lua, mt_tbl.clone(), "smelt.settings", Tier::Host);
 
     {
         let shared = Arc::clone(shared);

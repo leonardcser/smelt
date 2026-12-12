@@ -52,7 +52,7 @@ impl LuaType for LuaSizer {
     fn lua_type() -> String {
         smelt_core::lua::doc::record_class(LuaClassDecl {
             name: "smelt.ui.Sizer",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.ui.Sizer"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.ui.Sizer"),
             doc: "Shareable natural-size handle returned by `smelt.ui.sizer`.",
             fields: vec![
                 LuaClassField {
@@ -310,7 +310,7 @@ impl LuaType for LuaSplit {
     fn lua_type() -> String {
         smelt_core::lua::doc::record_class(LuaClassDecl {
             name: "smelt.ui.Split",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.ui.Split"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.ui.Split"),
             doc: "Retained split handle. Compose new children with layout() without resetting user sizing. Identity, axis, minima, resize policy, and divider styles are immutable. Mount a handle only once at a time; persist size(), not the handle.",
             fields: vec![
                 LuaClassField { name: "layout", ty: "fun(self: smelt.ui.Split, first: smelt.ui.Node, second: smelt.ui.Node): smelt.ui.Node".into(), optional: false, doc: "Compose two children with this handle. Rebuilding the children keeps the retained sizing. Wrap the result in smelt.ui.frame for a border, title or padding." },
@@ -405,7 +405,7 @@ impl LuaType for SplitOpts {
     fn lua_type() -> String {
         smelt_core::lua::doc::record_class(LuaClassDecl {
             name: "smelt.ui.SplitOpts",
-            classification: smelt_core::lua::doc::classification_for_type("smelt.ui.SplitOpts"),
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.ui.SplitOpts"),
             doc: "Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.",
             fields: vec![
                 LuaClassField { name: "size", ty: "integer | string".into(), optional: true, doc: "Initial first-pane size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%. The resize option controls how user sizing is retained across terminal resizes." },

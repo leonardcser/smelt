@@ -88,7 +88,7 @@ impl mlua::UserData for LuaPicker {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "picker",
@@ -98,7 +98,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     record_class(LuaClassDecl {
         name: "smelt.picker.Item",
-        classification: smelt_core::lua::doc::classification_for_type("smelt.picker.Item"),
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.picker.Item"),
         doc: "Row accepted by pickers. A bare string is also accepted and is treated as `{ label = string }`.",
         fields: vec![
             LuaClassField { name: "label", ty: "string".into(), optional: false, doc: "Primary text shown for this row." },

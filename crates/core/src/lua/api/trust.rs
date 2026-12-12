@@ -13,7 +13,7 @@ pub(super) fn register(
     shared: &Arc<LuaShared>,
     state_root: &Path,
 ) -> LuaResult<()> {
-    let m = LuaMod::supported(
+    let m = LuaMod::public(
         lua,
         smelt,
         "trust",
