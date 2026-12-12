@@ -72,13 +72,10 @@ impl HeadlessClient {
         mut events: SessionEvents,
         message: String,
     ) -> HeadlessExit {
-        // Notices raised while the session started, such as from config.
-        while let Some(event) = events.try_next() {
-            self.show(&handle, event);
-        }
         let trimmed = smelt_text::trim_whitespace(&message);
 
         if let Some(cmd) = trimmed.strip_prefix('!') {
+            self.show_started(&handle, &mut events);
             let cmd = smelt_text::trim_whitespace(cmd);
             let exit = if cmd.is_empty() {
                 HeadlessExit::Success
@@ -92,14 +89,18 @@ impl HeadlessClient {
         }
 
         if smelt_core::commands::command_name(trimmed).is_some() {
+            self.show_started(&handle, &mut events);
             eprintln!("\"{}\" requires interactive mode", trimmed);
             return self.close(handle, HeadlessExit::Error).await;
         }
 
+        // The session leads the output of a turn; what the session emitted
+        // while it started follows with the turn's events.
         match handle.info().await {
             Ok(info) if !info.ephemeral => self.sink.report_session(&info.id),
             Ok(_) => {}
             Err(error) => {
+                self.show_started(&handle, &mut events);
                 self.turn_error(&error);
                 return HeadlessExit::Error;
             }
@@ -144,6 +145,14 @@ impl HeadlessClient {
                     };
                 }
             }
+        }
+    }
+
+    /// Shows what the session emitted while it started, such as notices
+    /// from config.
+    fn show_started(&mut self, handle: &SessionHandle, events: &mut SessionEvents) {
+        while let Some(event) = events.try_next() {
+            self.show(handle, event);
         }
     }
 
