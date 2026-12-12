@@ -21,6 +21,7 @@ end
 
 local function child_status_hl(child)
   if defaults.child_failed(child) then return "ErrorMsg" end
+  if child.background_state == "running" then return "SmeltProcess" end
   if child.status == "pending" or child.status == "drafting" then return "SmeltToolPending" end
   return nil
 end
@@ -28,14 +29,16 @@ end
 local function aggregate_status(group)
   local has_pending = false
   local has_confirm = false
+  local background
   for _, child in ipairs(defaults.group_children(group)) do
     if defaults.child_failed(child) then return "err" end
+    if child.background_state == "running" then background = "running" end
     has_pending = has_pending or child.status == "pending" or child.status == "drafting"
     has_confirm = has_confirm or child.status == "confirm"
   end
-  if has_pending then return "pending" end
-  if has_confirm then return "confirm" end
-  return "ok"
+  if has_pending then return "pending", background end
+  if has_confirm then return "confirm", background end
+  return "ok", background
 end
 
 local function latest_group_call_time(group)
@@ -51,9 +54,11 @@ local function tool_group_header(group, ctx)
   local count = group.child_count or #defaults.group_children(group)
   local errors, denied = defaults.group_failure_counts(group)
   local suffix = failure_suffix(errors, denied)
+  local status, background = aggregate_status(group)
   local header = setmetatable({
     name = group.group_kind or group.name or "group",
-    status = aggregate_status(group),
+    status = status,
+    background_state = background,
     called_at_ms = latest_group_call_time(group),
     summary = { {
       { text = "×" .. tostring(count), style = { dim = true }, selectable = false },
@@ -100,22 +105,13 @@ local function glob_label(child)
 end
 
 local function tool_group_label(child)
-  local label
-  if child.name == "read_file" then
-    label = read_file_label(child)
-  elseif child.name == "grep" then
-    label = grep_label(child)
-  elseif child.name == "glob" then
-    label = glob_label(child)
-  else
-    label = child.summary_text or ""
-  end
-  local name = child.name or "tool"
-  if label == "" or label == name then return name end
-  return name .. " " .. label
+  if child.name == "read_file" then return read_file_label(child) end
+  if child.name == "grep" then return grep_label(child) end
+  if child.name == "glob" then return glob_label(child) end
+  return child.summary_text or ""
 end
 
-local function render_compact_group_list(group, label)
+local function render_compact_group_list(group)
   local children = defaults.group_children(group)
   local max = math.min(#children, GROUP_LIST_MAX)
   local lines = {}
@@ -125,8 +121,14 @@ local function render_compact_group_list(group, label)
   end
   for i = start, #children do
     local child = children[i]
-    local span = { text = tostring(label(child)), style = child_status_hl(child) }
-    lines[#lines + 1] = { span }
+    local name = child.name or "tool"
+    local label = tool_group_label(child)
+    local status = child_status_hl(child)
+    local line = { { text = name, style = status or { dim = true } } }
+    if label ~= "" and label ~= name then
+      line[2] = { text = " " .. label, style = status }
+    end
+    lines[#lines + 1] = line
   end
   if #lines == 0 then return layout.empty() end
   return layout.gutter(layout.runs(lines), { text = "  " })
@@ -138,7 +140,7 @@ local function render_terminal_tool_group(group, ctx)
   end
   return layout.vbox({
     tool_group_header(group, ctx),
-    render_compact_group_list(group, tool_group_label),
+    render_compact_group_list(group),
   })
 end
 

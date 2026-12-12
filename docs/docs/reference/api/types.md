@@ -1633,6 +1633,7 @@ complete child payloads are never embedded in group renderer input.
 | `kind` | `string` | yes | Semantic block kind. |
 | `name` | `string` |  | Tool name. |
 | `status` | `"pending"\|"confirm"\|"ok"\|"err"\|"denied"` |  | Tool status. |
+| `background_state` | `"running"\|"completed"\|"failed"\|"stopped"` |  | Current state of work running separately from the call. |
 | `summary_text` | `string` |  | Bounded plain-text summary. |
 | `called_at_ms` | `integer` |  | Invocation start as Unix epoch milliseconds. |
 | `args` | `table` |  | Bounded argument previews used by collapsed labels. |

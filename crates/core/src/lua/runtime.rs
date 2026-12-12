@@ -3550,13 +3550,7 @@ fn transcript_block_render_fields(
                     .map(transcript_tool_output_metadata)
                     .map(Box::new),
                 background,
-                background_state: if running_in_background {
-                    Some("running")
-                } else {
-                    state
-                        .and_then(ToolState::background_state)
-                        .map(|s| s.label())
-                },
+                background_state: state.and_then(ToolState::display_background_state),
             }
         }
         Block::Exec { command, output } => TranscriptRenderFields::Exec {
@@ -5197,6 +5191,7 @@ mod tests {
                     kind: "tool",
                     name: Some("bash".into()),
                     status: Some("ok"),
+                    background_state: None,
                     summary_text: None,
                     called_at_ms: None,
                     args: None,

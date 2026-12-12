@@ -2795,6 +2795,7 @@ mod tests {
             kind: "tool",
             name: Some("probe".into()),
             status: Some("ok"),
+            background_state: None,
             summary_text: Some("probe".into()),
             called_at_ms: None,
             args: None,

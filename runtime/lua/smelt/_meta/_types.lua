@@ -1156,6 +1156,7 @@
 ---@field kind string Semantic block kind.
 ---@field name? string Tool name.
 ---@field status? "pending"|"confirm"|"ok"|"err"|"denied" Tool status.
+---@field background_state? "running"|"completed"|"failed"|"stopped" Current state of work running separately from the call.
 ---@field summary_text? string Bounded plain-text summary.
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field args? table Bounded argument previews used by collapsed labels.

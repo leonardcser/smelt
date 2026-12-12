@@ -285,7 +285,8 @@ function M.render_tool_header_content(block, ctx)
   local status = block.status or "pending"
   local lines, tail, has_summary = tool_header_lines(block, status)
   -- Background work that still runs counts from the call's start.
-  local running = block.background_state == "running" and block.called_at_ms ~= nil and ctx.now_ms ~= nil
+  local running = block.kind ~= "group" and block.background_state == "running"
+    and block.called_at_ms ~= nil and ctx.now_ms ~= nil
   local elapsed_ms = running and math.max(0, ctx.now_ms - block.called_at_ms) or block.elapsed_ms
   local duration = status ~= "confirm" and elapsed_text(elapsed_ms) or nil
   if duration then

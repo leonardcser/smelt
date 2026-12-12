@@ -316,6 +316,15 @@ impl ToolState {
             .filter(|id| !id.is_empty())
     }
 
+    /// Includes a detached call before its launch result arrives.
+    pub fn display_background_state(&self) -> Option<&'static str> {
+        if self.in_background {
+            Some("running")
+        } else {
+            self.background_state().map(|state| state.label())
+        }
+    }
+
     pub fn background_state(&self) -> Option<BackgroundState> {
         let output = self.output.as_deref().filter(|output| !output.is_error)?;
         let metadata = output.metadata.as_ref()?;
@@ -1865,6 +1874,7 @@ pub struct TranscriptGroupChildMetadata {
     pub kind: &'static str,
     pub name: Option<String>,
     pub status: Option<&'static str>,
+    pub background_state: Option<&'static str>,
     pub summary_text: Option<String>,
     pub called_at_ms: Option<u64>,
     pub args: Option<HashMap<String, serde_json::Value>>,
@@ -1928,6 +1938,7 @@ fn materialized_group_child_metadata(
             ),
             _ => None,
         },
+        background_state: tool_state.and_then(ToolState::display_background_state),
         summary_text: group_child_summary(block),
         called_at_ms: tool_state.and_then(|state| state.called_at_ms),
         args: group_child_args(block),
@@ -6479,7 +6490,11 @@ mod tests {
         history.push(note("proc_2", 0));
         assert_eq!(state(&history), Some(BackgroundState::Running));
 
+        let group_state =
+            |history: &BlockHistory| history.group_child_metadata(id).unwrap().background_state;
+        assert_eq!(group_state(&history), Some("running"));
         history.push(note("proc_1", 1));
+        assert_eq!(group_state(&history), Some("failed"));
         assert_eq!(
             state(&history),
             Some(BackgroundState::Ended(protocol::BackgroundOutcome::Failed))
