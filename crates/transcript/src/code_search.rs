@@ -260,6 +260,10 @@ impl Search {
 /// One row per matching line: `path:line:column: text`, with the text in
 /// its file's syntax colours and the matches highlighted.
 impl RowSource for Search {
+    fn independent_rows(&self) -> bool {
+        true
+    }
+
     fn snapshot(&self) -> DocumentSnapshot {
         let view = self.view.lock().unwrap();
         DocumentSnapshot {

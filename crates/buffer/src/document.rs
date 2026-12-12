@@ -41,6 +41,11 @@ pub struct DocumentViewport {
 pub trait RowSource: Send + Sync {
     fn snapshot(&self) -> DocumentSnapshot;
     fn rows(&self, range: Range<u64>, theme: &crate::theme::Theme) -> Vec<DocumentRow>;
+    /// At a fixed generation and theme, `rows` can supply just the exposed
+    /// edge of a scrolled viewport without changing the overlapping rows.
+    fn independent_rows(&self) -> bool {
+        false
+    }
     /// Register this view's current demand. Called before materializing its rows,
     /// including when the cursor moves without changing the visible row range.
     fn prepare(&self, _view: ViewId, _viewport: &DocumentViewport) {}
@@ -168,6 +173,39 @@ impl RowSource for TextDocument {
     }
 }
 
+/// Reuse the intersection with an equally sized, unchanged projection. Only
+/// independent rows can be formatted without the rest of the viewport.
+pub fn scrolled_rows(
+    source: &dyn RowSource,
+    buf: &Buffer,
+    previous_top: u64,
+    rows: Range<u64>,
+    theme: &crate::theme::Theme,
+) -> Option<Vec<DocumentRow>> {
+    let height = rows.end.checked_sub(rows.start)?;
+    if !source.independent_rows()
+        || buf.line_count() as u64 != height
+        || previous_top.abs_diff(rows.start) >= height
+    {
+        return None;
+    }
+    let previous_end = previous_top.saturating_add(height);
+    let exposed = if rows.start < previous_top {
+        rows.start..previous_top
+    } else {
+        previous_end..rows.end
+    };
+    let mut fresh = source.rows(exposed.clone(), theme).into_iter();
+    rows.map(|row| {
+        if exposed.contains(&row) {
+            fresh.next()
+        } else {
+            buf.rendered_row((row - previous_top) as usize)
+        }
+    })
+    .collect()
+}
+
 /// Install already-materialized rows without retaining any offscreen text.
 pub fn install_rows(buf: &mut Buffer, rows: Vec<DocumentRow>, line_bounds: Option<SourceLine>) {
     let mut rebuild = buf.begin_rendered_lines_rebuild();
@@ -187,6 +225,63 @@ pub fn install_rows(buf: &mut Buffer, rows: Vec<DocumentRow>, line_bounds: Optio
 mod tests {
     use super::*;
     use crate::buffer::{BufCreateOpts, BufId};
+
+    #[test]
+    fn scrolling_independent_rows_formats_only_the_exposed_edge() {
+        struct Source;
+        impl RowSource for Source {
+            fn snapshot(&self) -> DocumentSnapshot {
+                DocumentSnapshot {
+                    generation: 0,
+                    total_rows: 100,
+                }
+            }
+            fn independent_rows(&self) -> bool {
+                true
+            }
+            fn rows(&self, range: Range<u64>, _: &crate::theme::Theme) -> Vec<DocumentRow> {
+                assert_eq!(range.end - range.start, 1);
+                vec![row(range.start)]
+            }
+        }
+        fn row(i: u64) -> DocumentRow {
+            DocumentRow {
+                text: format!("line {i}"),
+                spans: vec![Span {
+                    col_start: 1,
+                    col_end: 3,
+                    hl: Default::default(),
+                    meta: Default::default(),
+                    hl_eol: false,
+                    on_cursor_row: false,
+                }],
+                decoration: LineDecoration {
+                    source_line: Some(SourceLine::Linear {
+                        lineno: i as u32 + 1,
+                    }),
+                    ..Default::default()
+                },
+            }
+        }
+        let theme = crate::theme::Theme::default();
+        let mut buf = Buffer::new(BufId(1), BufCreateOpts::default());
+        install_rows(&mut buf, (10..14).map(row).collect(), None);
+        for (old, top) in [(10, 11), (11, 10)] {
+            buf.add_highlight(1, 0, 1, crate::buffer::SpanStyle::new().bold());
+            let rows = scrolled_rows(&Source, &buf, old, top..top + 4, &theme).unwrap();
+            for (i, result) in rows.iter().enumerate() {
+                let expected = row(top + i as u64);
+                assert_eq!(result.text, expected.text);
+                assert_eq!(result.spans, expected.spans);
+                assert_eq!(
+                    result.decoration.source_line,
+                    expected.decoration.source_line
+                );
+            }
+            install_rows(&mut buf, rows, None);
+        }
+        assert!(scrolled_rows(&Source, &buf, 10, 14..18, &theme).is_none());
+    }
 
     #[test]
     fn indexed_text_bounds_utf8_and_projection_metadata_reset() {

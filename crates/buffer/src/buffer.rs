@@ -1729,6 +1729,16 @@ impl Buffer {
         out
     }
 
+    /// Only the projection belongs to the source. Window extmarks must not
+    /// become part of its rows as they move through the scratch buffer.
+    pub(crate) fn rendered_row(&self, row: usize) -> Option<crate::document::DocumentRow> {
+        Some(crate::document::DocumentRow {
+            text: self.lines.get(row)?.clone(),
+            spans: self.rendered_rows.highlights_at(row),
+            decoration: self.rendered_rows.decoration_at(row)?.clone(),
+        })
+    }
+
     /// Append one renderer-owned source row to a contiguous metadata batch.
     pub fn append_rendered_row_metadata(
         &self,

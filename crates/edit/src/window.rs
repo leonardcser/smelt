@@ -847,7 +847,17 @@ struct NativeDocument {
     view: smelt_buffer::document::RowView,
     scratch: BufId,
     backing: BufferView,
-    projection: Option<(u64, u64, RowIndex, u16, u16, u64)>,
+    projection: Option<RowProjection>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowProjection {
+    generation: u64,
+    theme: u64,
+    top: RowIndex,
+    width: u16,
+    height: u16,
+    tick: u64,
 }
 
 #[derive(Clone, Default)]
@@ -1187,28 +1197,37 @@ impl Window {
             cursor: Some(self.cursor_abs_row()),
         };
         native.view.prepare(&viewport);
-        let revealed =
-            native
-                .projection
-                .is_none_or(|(_, _, shown_top, shown_width, shown_height, _)| {
-                    (shown_top, shown_width, shown_height) != (top, width, height)
-                });
+        let revealed = native
+            .projection
+            .is_none_or(|shown| (shown.top, shown.width, shown.height) != (top, width, height));
         if revealed {
             native
                 .view
                 .wait_ready(std::time::Instant::now() + REVEAL_BUDGET);
         }
         let snapshot = source.snapshot();
-        let key = (
-            snapshot.generation,
-            theme.revision(),
+        let key = RowProjection {
+            generation: snapshot.generation,
+            theme: theme.revision(),
             top,
             width,
             height,
-            buf.lines_tick(),
-        );
+            tick: buf.lines_tick(),
+        };
         if native.projection != Some(key) {
-            let rows = source.viewport_rows(&viewport, theme);
+            let rows = native
+                .projection
+                .filter(|old| RowProjection { top, ..*old } == key)
+                .and_then(|old| {
+                    smelt_buffer::document::scrolled_rows(
+                        source.as_ref(),
+                        buf,
+                        old.top,
+                        viewport.rows.clone(),
+                        theme,
+                    )
+                })
+                .unwrap_or_else(|| source.viewport_rows(&viewport, theme));
             let count = rows.len() as u64;
             smelt_buffer::document::install_rows(buf, rows, source.line_number_bounds());
             self.apply_materialized_rows_at_tick(
@@ -1222,14 +1241,10 @@ impl Window {
             );
             self.set_resolved_scroll(top);
             if let DocumentBinding::Native(native) = &mut self.document {
-                native.projection = Some((
-                    snapshot.generation,
-                    theme.revision(),
-                    top,
-                    width,
-                    height,
-                    buf.lines_tick(),
-                ));
+                native.projection = Some(RowProjection {
+                    tick: buf.lines_tick(),
+                    ..key
+                });
             }
         }
     }
