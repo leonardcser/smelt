@@ -3259,7 +3259,10 @@ smelt.tools.register({{
 fn read_chat_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut reader = BufReader::new(&mut *stream);
     let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
+    // Model discovery can be cancelled after connecting but before sending a request.
+    if reader.read_line(&mut line).unwrap() == 0 {
+        return None;
+    }
     let post = line.starts_with("POST ");
     let mut length = 0;
     loop {
