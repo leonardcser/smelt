@@ -1,10 +1,10 @@
+mod process;
 pub mod tools;
 
-use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};
+use process::{spawn_local_process, ProcessCleanup};
 use protocol::log;
 use rmcp::model::{CallToolRequestParams, ServerPeerInfo};
 use rmcp::service::RunningService;
-use rmcp::transport::TokioChildProcess;
 use rmcp::ServiceExt;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -138,184 +138,6 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// Result-bearing completion for rmcp's asynchronous child cleanup.
-#[derive(Clone, Debug)]
-struct ProcessCleanup {
-    state: watch::Sender<ProcessCleanupState>,
-}
-
-#[derive(Clone, Debug)]
-enum ProcessCleanupState {
-    Pending,
-    Finished(Result<(), ProcessCleanupFailure>),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ProcessCleanupFailure {
-    kind: std::io::ErrorKind,
-    message: String,
-}
-
-impl std::fmt::Display for ProcessCleanupFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl ProcessCleanup {
-    fn new() -> Self {
-        let (state, _) = watch::channel(ProcessCleanupState::Pending);
-        Self { state }
-    }
-
-    fn finish<T>(&self, result: &std::io::Result<T>) {
-        let result = result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| ProcessCleanupFailure {
-                kind: error.kind(),
-                message: error.to_string(),
-            });
-        self.state.send_if_modified(|state| {
-            if matches!(state, ProcessCleanupState::Pending) {
-                *state = ProcessCleanupState::Finished(result);
-                true
-            } else {
-                false
-            }
-        });
-    }
-
-    fn fail(&self, error: std::io::Error) {
-        self.finish::<()>(&Err(error));
-    }
-
-    async fn wait(&self) -> Result<(), ProcessCleanupFailure> {
-        let mut state = self.state.subscribe();
-        loop {
-            if let ProcessCleanupState::Finished(result) = state.borrow_and_update().clone() {
-                return result;
-            }
-            if state.changed().await.is_err() {
-                return Err(ProcessCleanupFailure {
-                    kind: std::io::ErrorKind::BrokenPipe,
-                    message: "MCP process cleanup completion channel closed".into(),
-                });
-            }
-        }
-    }
-
-    #[cfg(all(test, unix))]
-    fn is_finished(&self) -> bool {
-        matches!(*self.state.borrow(), ProcessCleanupState::Finished(_))
-    }
-}
-
-#[derive(Debug)]
-struct TrackProcessCleanup(ProcessCleanup);
-
-impl CommandWrapper for TrackProcessCleanup {
-    fn wrap_child(
-        &mut self,
-        child: Box<dyn ChildWrapper>,
-        _command: &CommandWrap,
-    ) -> std::io::Result<Box<dyn ChildWrapper>> {
-        Ok(Box::new(TrackedProcess {
-            child,
-            cleanup: self.0.clone(),
-        }))
-    }
-}
-
-#[derive(Debug)]
-struct TrackedProcess {
-    child: Box<dyn ChildWrapper>,
-    cleanup: ProcessCleanup,
-}
-
-impl ChildWrapper for TrackedProcess {
-    fn inner(&self) -> &dyn ChildWrapper {
-        self.child.inner()
-    }
-
-    fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
-        self.child.inner_mut()
-    }
-
-    fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
-        let Self { child, cleanup } = *self;
-        cleanup.fail(std::io::Error::other(
-            "MCP child ownership escaped before cleanup completed",
-        ));
-        child.into_inner()
-    }
-
-    fn kill(&mut self) -> Box<dyn std::future::Future<Output = std::io::Result<()>> + Send + '_> {
-        let kill_result = self.child.start_kill();
-        let wait = self.child.wait();
-        let cleanup = self.cleanup.clone();
-        Box::new(async move {
-            let result = match (wait.await, kill_result) {
-                (Ok(_), _) => Ok(()),
-                (Err(wait_error), Ok(())) => Err(wait_error),
-                (Err(wait_error), Err(kill_error)) => Err(std::io::Error::new(
-                    wait_error.kind(),
-                    format!(
-                        "failed to kill MCP child ({kill_error}) and wait for it ({wait_error})"
-                    ),
-                )),
-            };
-            cleanup.finish(&result);
-            result
-        })
-    }
-
-    fn start_kill(&mut self) -> std::io::Result<()> {
-        self.child.start_kill()
-    }
-
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        let result = self.child.try_wait();
-        if matches!(result, Ok(Some(_))) {
-            self.cleanup.finish(&result);
-        }
-        result
-    }
-
-    fn wait(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + Send + '_,
-        >,
-    > {
-        let cleanup = self.cleanup.clone();
-        let wait = self.child.wait();
-        Box::pin(async move {
-            let result = wait.await;
-            cleanup.finish(&result);
-            result
-        })
-    }
-
-    #[cfg(unix)]
-    fn signal(&self, signal: i32) -> std::io::Result<()> {
-        self.child.signal(signal)
-    }
-}
-
-fn spawn_local_process(command: Command) -> std::io::Result<(TokioChildProcess, ProcessCleanup)> {
-    let cleanup = ProcessCleanup::new();
-    let mut command: CommandWrap = command.into();
-    #[cfg(unix)]
-    command.wrap(process_wrap::tokio::ProcessGroup::leader());
-    #[cfg(windows)]
-    command.wrap(process_wrap::tokio::JobObject);
-    command.wrap(TrackProcessCleanup(cleanup.clone()));
-    let transport = TokioChildProcess::new(command)?;
-    Ok((transport, cleanup))
 }
 
 /// Per-server state. Splits sync-readable status and tool metadata from
@@ -1067,19 +889,6 @@ mod tests {
 
     fn test_cwd() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    }
-
-    #[tokio::test]
-    async fn process_cleanup_preserves_failure_result() {
-        let cleanup = ProcessCleanup::new();
-        cleanup.fail(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "cannot reap child",
-        ));
-
-        let error = cleanup.wait().await.expect_err("cleanup failure");
-        assert_eq!(error.kind, std::io::ErrorKind::PermissionDenied);
-        assert_eq!(error.message, "cannot reap child");
     }
 
     // ── sanitize_name ────────────────────────────────────────────────
