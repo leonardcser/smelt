@@ -2708,38 +2708,27 @@ fn render_retained_markdown_edge(
     inline_options: &InlineOptions,
     max_rows: usize,
     tail: bool,
-) -> smelt_transcript::transcript_content::ContentTextWindow {
-    let mode = retained_markdown_edge_mode(content, inline);
-    let window = measure_retained_markdown_edge(
-        content,
-        dim,
-        italic,
-        inline,
-        width,
-        inline_options,
-        max_rows,
-    );
-    match mode {
+) {
+    // The caller already clipped this edge to the measured row count.
+    match retained_markdown_edge_mode(content, inline) {
         RetainedMarkdownEdgeMode::Literal => {
             if tail {
-                content.content.visit_text_layout_tail_rows(
-                    width,
-                    false,
-                    window.row_count,
-                    |row| render_retained_plain_markdown_row(out, row, dim, italic, None),
-                );
+                content
+                    .content
+                    .visit_text_layout_tail_rows(width, false, max_rows, |row| {
+                        render_retained_plain_markdown_row(out, row, dim, italic, None)
+                    });
             } else {
-                content.content.visit_text_layout_head_rows(
-                    width,
-                    false,
-                    window.row_count,
-                    |row| render_retained_plain_markdown_row(out, row, dim, italic, None),
-                );
+                content
+                    .content
+                    .visit_text_layout_head_rows(width, false, max_rows, |row| {
+                        render_retained_plain_markdown_row(out, row, dim, italic, None)
+                    });
             }
-            return window;
+            return;
         }
         RetainedMarkdownEdgeMode::Omitted => {
-            if window.row_count > 0 {
+            if max_rows > 0 {
                 out.save_style();
                 if dim {
                     out.set_dim();
@@ -2751,16 +2740,15 @@ fn render_retained_markdown_edge(
                 out.pop_style();
                 out.newline();
             }
-            return window;
+            return;
         }
         RetainedMarkdownEdgeMode::Parsed => {}
     }
 
     if inline {
-        let total =
-            measure_retained_inline_markdown_spec(content, dim, italic, width, inline_options);
         let row_start = if tail {
-            total.saturating_sub(window.row_count)
+            measure_retained_inline_markdown_spec(content, dim, italic, width, inline_options)
+                .saturating_sub(max_rows)
         } else {
             0
         };
@@ -2771,11 +2759,11 @@ fn render_retained_markdown_edge(
             italic,
             width,
             row_start,
-            window.row_count,
+            max_rows,
             None,
             inline_options,
         );
-        return window;
+        return;
     }
 
     if italic {
@@ -2796,7 +2784,6 @@ fn render_retained_markdown_edge(
     if italic {
         out.pop_style();
     }
-    window
 }
 
 const MAX_BOUNDED_EDGE_EXACT_BYTES: usize = 64 * 1024;
@@ -3689,9 +3676,8 @@ fn render_bounded_layout_edge_inner(
                     out.newline();
                 }
             } else {
-                let total = measure_ir_leaf(leaf, width, 0, inline_options);
-                let row_start = if tail {
-                    total.saturating_sub(window.row_count)
+                let row_start = if tail && window.truncated {
+                    measure_ir_leaf(leaf, width, 0, inline_options).saturating_sub(window.row_count)
                 } else {
                     0
                 };
@@ -4052,16 +4038,21 @@ fn render_bounded_layout_cap_inner(
     let exact_child_rows = (depth <= MAX_BOUNDED_EDGE_DEPTH)
         .then(|| bounded_exact_layout_rows(child, width, inline_options))
         .flatten();
-    let probe = measure_bounded_layout_edge_inner(
-        child,
-        width,
-        cap.saturating_add(1),
-        inline_options,
-        depth,
-    )?;
-    let truncated =
-        exact_child_rows.map_or(probe.truncated || probe.row_count > cap, |rows| rows > cap);
-    let kept = exact_child_rows.unwrap_or(probe.row_count).min(cap);
+    let (kept, truncated) = if let Some(rows) = exact_child_rows {
+        (rows.min(cap), rows > cap)
+    } else {
+        let probe = measure_bounded_layout_edge_inner(
+            child,
+            width,
+            cap.saturating_add(1),
+            inline_options,
+            depth,
+        )?;
+        (
+            probe.row_count.min(cap),
+            probe.truncated || probe.row_count > cap,
+        )
+    };
     let marker_visible = if let Some(child_rows) = exact_child_rows {
         cap_rows_for_child(
             child_rows,

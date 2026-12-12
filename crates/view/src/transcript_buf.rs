@@ -62,20 +62,6 @@ impl RowHints {
     }
 }
 
-/// Rows the projection measured for one node (`None` until measured) together
-/// with the blocks the node renders.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TranscriptNodeHeight {
-    pub blocks: Vec<BlockId>,
-    pub rows: Option<RowIndex>,
-}
-
-#[derive(Clone, Debug)]
-pub struct TranscriptNodeHeights {
-    pub width: u16,
-    pub nodes: Vec<TranscriptNodeHeight>,
-}
-
 #[derive(Clone, Copy)]
 struct ProjectedRowIdentity {
     exact: ProjectionAnchor,
@@ -741,24 +727,6 @@ impl TranscriptHeightIndex {
         self.width = key.width;
         self.rebuild_prefix_rows();
         true
-    }
-
-    fn node_heights(&self, plan: &TranscriptScene) -> TranscriptNodeHeights {
-        TranscriptNodeHeights {
-            width: self.width,
-            nodes: self
-                .nodes
-                .iter()
-                .filter_map(|node| {
-                    let mut blocks = Vec::new();
-                    plan.push_block_ids_for_node(plan.index_of(node.id)?, &mut blocks);
-                    Some(TranscriptNodeHeight {
-                        blocks,
-                        rows: node.exact_height,
-                    })
-                })
-                .collect(),
-        }
     }
 
     fn cache_entry(&self) -> Option<DisplayRowIndexEntry> {
@@ -1740,10 +1708,22 @@ impl TranscriptProjection {
         Some(blocks)
     }
 
-    pub fn node_heights(&self) -> TranscriptNodeHeights {
-        self.measurements
-            .active
-            .node_heights(&self.transcript_scene)
+    /// Borrow the scene's blocks rather than copying a list per measured node.
+    /// Keep unmeasured nodes in order so the caller can trim window edges.
+    pub fn node_heights(
+        &self,
+    ) -> (
+        u16,
+        impl DoubleEndedIterator<Item = (&RenderNode, Option<RowIndex>)>,
+    ) {
+        let active = &self.measurements.active;
+        let scene = &self.transcript_scene;
+        (
+            active.width,
+            active.nodes.iter().filter_map(move |node| {
+                Some((scene.node(scene.index_of(node.id)?)?, node.exact_height))
+            }),
+        )
     }
 
     /// Estimate unmeasured persisted blocks at `width` with `rows`, and

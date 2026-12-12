@@ -1253,7 +1253,7 @@ struct BoundedIndexedText {
 
 impl BoundedIndexedText {
     fn new(max_bytes: usize) -> Self {
-        debug_assert!(max_bytes > 0);
+        // A zero budget counts bytes and separators without building search text.
         Self {
             max_bytes,
             total_bytes: 0,
@@ -1284,6 +1284,11 @@ impl BoundedIndexedText {
         }
 
         let previous_total = self.total_bytes;
+        self.total_bytes = previous_total.saturating_add(text.len());
+        self.last_byte = text.as_bytes().last().copied();
+        if self.max_bytes == 0 {
+            return;
+        }
         if previous_total < self.max_bytes {
             let remaining = self.max_bytes - previous_total;
             let end = if text.len() <= remaining {
@@ -1310,9 +1315,6 @@ impl BoundedIndexedText {
                 self.tail_offset = self.tail_offset.saturating_add(start);
             }
         }
-
-        self.total_bytes = previous_total.saturating_add(text.len());
-        self.last_byte = text.as_bytes().last().copied();
     }
 
     fn finish(self) -> TranscriptIndexedText {
@@ -1364,7 +1366,11 @@ pub fn transcript_indexed_text(
     block: &Block,
     tool_state: Option<&ToolState>,
 ) -> TranscriptIndexedText {
-    let mut text = BoundedIndexedText::new(TRANSCRIPT_INDEXED_TEXT_MAX_BYTES);
+    index_block(block, tool_state, TRANSCRIPT_INDEXED_TEXT_MAX_BYTES).finish()
+}
+
+fn index_block(block: &Block, tool_state: Option<&ToolState>, budget: usize) -> BoundedIndexedText {
+    let mut text = BoundedIndexedText::new(budget);
     if block.tool_name().is_some() {
         append_tool_indexed_text(&mut text, block, tool_state);
     } else {
@@ -1373,7 +1379,7 @@ pub fn transcript_indexed_text(
         text.append_line(compacted_label(block));
         text.append_line(compacted_separator(block));
     }
-    text.finish()
+    text
 }
 
 fn append_block_raw_indexed_text(text: &mut BoundedIndexedText, block: &Block) {
@@ -2928,8 +2934,9 @@ impl BlockHistory {
     /// Text bytes of resident block `id` as its saved record counts them,
     /// tool output included.
     pub fn record_text_bytes(&self, id: BlockId) -> usize {
-        self.block(id).map_or(0, |block| {
-            transcript_indexed_text(block, self.tool_state(id)).estimated_text_bytes as usize
+        self.block(id).map_or(0, |block| match block {
+            Block::Text { content } => content.len(),
+            _ => index_block(block, self.tool_state(id), 0).total_bytes,
         })
     }
 
@@ -5106,6 +5113,9 @@ mod tests {
         assert!(indexed.indexed_text.contains("bytes omitted"));
         assert!(!indexed.indexed_text.contains("hidden needle"));
         assert!((indexed.indexed_text.len() as u64) < indexed.estimated_text_bytes);
+        let counted = index_block(&block, Some(&state), 0);
+        assert_eq!(counted.total_bytes as u64, indexed.estimated_text_bytes);
+        assert_eq!(counted.head.capacity() + counted.tail.capacity(), 0);
     }
 
     #[test]

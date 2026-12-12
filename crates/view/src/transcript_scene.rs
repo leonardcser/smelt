@@ -31,6 +31,18 @@ pub enum RenderNode {
     Group(Box<RenderGroupNode>),
 }
 
+impl RenderNode {
+    pub fn block_ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let (single, children) = match self {
+            Self::Block { id, .. } => (Some(*id), &[][..]),
+            Self::Group(group) => (None, group.children.as_slice()),
+        };
+        single
+            .into_iter()
+            .chain(children.iter().map(|child| child.id))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderGroupChild {
     pub id: BlockId,
@@ -910,17 +922,11 @@ impl TranscriptScene {
     }
 
     pub fn push_block_ids_for_node(&self, index: usize, out: &mut Vec<BlockId>) -> bool {
-        match self.nodes.get(index) {
-            Some(RenderNode::Block { id, .. }) => {
-                out.push(*id);
-                true
-            }
-            Some(RenderNode::Group(group)) => {
-                out.extend(group.child_ids());
-                true
-            }
-            None => false,
-        }
+        let Some(node) = self.nodes.get(index) else {
+            return false;
+        };
+        out.extend(node.block_ids());
+        true
     }
 
     pub fn representative_block_id_for_node(&self, index: usize) -> Option<BlockId> {

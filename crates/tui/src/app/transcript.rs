@@ -2291,29 +2291,26 @@ impl TranscriptDocument {
         let (Some(total), Some(active)) = (self.total_count(), self.active_range()) else {
             return;
         };
-        let heights = self.content.projection.node_heights();
+        let (width, mut heights) = self.content.projection.node_heights();
         let (start, end) = (active.start.get(), active.end.get());
-        let last = heights.nodes.len().saturating_sub(1);
-        // Only measured nodes count. Edge nodes are skipped unless they are the
-        // transcript's edges: the window may cut their groups.
+        // A window edge can cut a group unless it is also a transcript edge.
+        if start != 0 {
+            heights.next();
+        }
+        if end != total {
+            heights.next_back();
+        }
         let history = &self.content.transcript.history;
-        let spans: Vec<(Range<usize>, RowIndex)> = heights
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| (*index > 0 || start == 0) && (*index < last || end == total))
-            .filter_map(|(_, node)| {
-                let rows = node.rows?;
-                let mut records = node
-                    .blocks
-                    .iter()
-                    .map(|block_id| history.record_index(*block_id));
+        let spans: Vec<_> = heights
+            .filter_map(|(blocks, rows)| {
+                let rows = rows?;
+                let mut records = blocks.block_ids().map(|id| history.record_index(id));
                 let first = records.next()??;
                 let last = records.try_fold(first, |last, record| Some(last.max(record?)))?;
                 (start <= first && last < end).then_some((first..last + 1, rows))
             })
             .collect();
-        self.observe_spans(heights.width, spans, start);
+        self.observe_spans(width, spans, start);
     }
 
     /// The active window's records and the transcript rows above and below it.
@@ -3550,18 +3547,29 @@ impl TranscriptDocument {
             .saturating_sub(self.rows_before_record(width, range.start))
     }
 
-    /// Text bytes of each record of `range`, the size the store keeps for
-    /// it: read from the store, or from the resident block for a record the
-    /// store does not hold yet or holds an older version of.
+    /// Plain text and user messages have their exact sizes in memory. Use one
+    /// store read for gaps or complex saved records: counting tool labels and
+    /// arguments again for every frame costs more than reading their sizes.
     fn record_bytes(&self, range: Range<usize>) -> Vec<usize> {
+        let history = &self.content.transcript.history;
         let stored = self
             .records
             .store_address
             .as_ref()
+            .filter(|_| {
+                range.clone().any(|record| {
+                    history.block_at_record(record).is_none_or(|id| {
+                        !history.is_unsaved(id)
+                            && !matches!(
+                                history.block(id),
+                                Some(Block::Text { .. } | Block::User { .. })
+                            )
+                    })
+                })
+            })
             .and_then(|address| self.store_cache.cached_store_for_session(address))
             .and_then(|store| store.text_bytes_of_records(range.clone()).ok())
             .unwrap_or_default();
-        let history = &self.content.transcript.history;
         range
             .clone()
             .map(|record| {
