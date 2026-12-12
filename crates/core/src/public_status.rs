@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,18 +20,6 @@ pub enum PublicState {
     Waiting,
     Completed,
     NeedsAttention,
-}
-
-impl PublicState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Busy => "busy",
-            Self::Waiting => "waiting",
-            Self::Completed => "completed",
-            Self::NeedsAttention => "needs_attention",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,56 +34,80 @@ pub enum PublicReason {
     Interrupted,
 }
 
-impl PublicReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Permission => "permission",
-            Self::Question => "question",
-            Self::TurnComplete => "turn_complete",
-            Self::Error => "error",
-            Self::Auth => "auth",
-            Self::Setup => "setup",
-            Self::Interrupted => "interrupted",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FocusState {
-    Focused,
-    Unfocused,
-    Unknown,
-}
-
-impl FocusState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Focused => "focused",
-            Self::Unfocused => "unfocused",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
+/// A status record: which process wrote it and when, around what the process
+/// reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicStatus {
     pub schema: u32,
     pub app: String,
+    pub version: String,
     pub pid: u32,
-    pub state: PublicState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<PublicReason>,
-    pub focus: FocusState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub headless: bool,
     pub updated_at_ms: u64,
+    /// When the process entered its current `state`.
+    pub state_since_ms: u64,
+    #[serde(flatten)]
+    pub report: StatusReport,
+}
+
+/// What a process reports about itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusReport {
+    pub state: PublicState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PublicReason>,
+    /// Whether the terminal showing the process has focus.
+    pub focused: bool,
+    /// Background processes the session runs.
+    pub running_procs: u32,
+    /// Subagents the session runs.
+    pub running_agents: u32,
+    pub workspace: PublicWorkspace,
+    pub session: PublicSession,
+}
+
+/// Where a process works.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicWorkspace {
+    pub cwd: String,
+    /// The Git checkout that contains `cwd`, or `cwd` outside a repository.
+    pub root: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// The worktree smelt manages at `root`, if any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worktree: String,
+}
+
+/// The session a process shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicSession {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub created_at_ms: u64,
+}
+
+impl From<&smelt_session::Session> for PublicSession {
+    fn from(session: &smelt_session::Session) -> Self {
+        Self {
+            id: session.id.clone(),
+            title: session.title.clone(),
+            slug: session.slug.clone(),
+            parent_id: session.parent_id.clone(),
+            mode: session.mode.clone(),
+            model: session.model.clone(),
+            created_at_ms: session.created_at_ms,
+        }
+    }
 }
 
 pub struct StatusPublisher {
@@ -103,7 +115,7 @@ pub struct StatusPublisher {
     path: PathBuf,
     lock_path: PathBuf,
     _lock: fs::File,
-    last: Option<StatusUpdate>,
+    last: Option<PublicStatus>,
 }
 
 impl StatusPublisher {
@@ -124,25 +136,26 @@ impl StatusPublisher {
         })
     }
 
-    pub fn publish(&mut self, update: StatusUpdate) -> io::Result<()> {
-        if self.last.as_ref() == Some(&update) {
+    pub fn publish(&mut self, report: StatusReport) -> io::Result<()> {
+        if self.last.as_ref().is_some_and(|last| last.report == report) {
             return Ok(());
         }
+        let now = unix_ms();
+        let state_since_ms = match &self.last {
+            Some(last) if last.report.state == report.state => last.state_since_ms,
+            _ => now,
+        };
         let status = PublicStatus {
             schema: SCHEMA_VERSION,
             app: "smelt".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
             pid: self.pid,
-            state: update.state,
-            reason: update.reason,
-            focus: update.focus,
-            cwd: update.cwd.clone(),
-            session_id: update.session_id.clone(),
-            mode: update.mode.clone(),
-            headless: update.headless,
-            updated_at_ms: unix_ms(),
+            updated_at_ms: now,
+            state_since_ms,
+            report,
         };
         write_status(&self.path, &status)?;
-        self.last = Some(update);
+        self.last = Some(status);
         Ok(())
     }
 
@@ -157,17 +170,6 @@ impl Drop for StatusPublisher {
         let _ = fs::remove_file(staging_path(&self.path));
         let _ = fs::remove_file(&self.lock_path);
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusUpdate {
-    pub state: PublicState,
-    pub reason: Option<PublicReason>,
-    pub focus: FocusState,
-    pub cwd: Option<String>,
-    pub session_id: Option<String>,
-    pub mode: Option<String>,
-    pub headless: bool,
 }
 
 fn acquire_lifetime_lock(path: &Path) -> io::Result<fs::File> {
@@ -362,15 +364,15 @@ fn unix_ms() -> u64 {
 mod tests {
     use super::*;
 
-    fn idle() -> StatusUpdate {
-        StatusUpdate {
+    fn idle() -> StatusReport {
+        StatusReport {
             state: PublicState::Idle,
             reason: None,
-            focus: FocusState::Unknown,
-            cwd: None,
-            session_id: None,
-            mode: None,
-            headless: false,
+            focused: false,
+            running_procs: 0,
+            running_agents: 0,
+            workspace: PublicWorkspace::default(),
+            session: PublicSession::default(),
         }
     }
 
@@ -380,15 +382,14 @@ mod tests {
             &PublicStatus {
                 schema: SCHEMA_VERSION,
                 app: "smelt".to_string(),
+                version: String::new(),
                 pid,
-                state: PublicState::Busy,
-                reason: None,
-                focus: FocusState::Unknown,
-                cwd: None,
-                session_id: None,
-                mode: None,
-                headless: false,
                 updated_at_ms: 0,
+                state_since_ms: 0,
+                report: StatusReport {
+                    state: PublicState::Busy,
+                    ..idle()
+                },
             },
         )
         .unwrap();
@@ -412,33 +413,76 @@ mod tests {
         environment.set_var("XDG_RUNTIME_DIR", dir.path());
         let mut publisher = StatusPublisher::new().unwrap();
         publisher
-            .publish(StatusUpdate {
+            .publish(StatusReport {
                 state: PublicState::NeedsAttention,
                 reason: Some(PublicReason::TurnComplete),
-                focus: FocusState::Unfocused,
-                cwd: Some("/repo".to_string()),
-                session_id: Some("session".to_string()),
-                mode: Some("write".to_string()),
-                headless: false,
+                focused: false,
+                running_procs: 2,
+                running_agents: 1,
+                workspace: PublicWorkspace {
+                    cwd: "/repo/src".to_string(),
+                    root: "/repo".to_string(),
+                    project: "repo".to_string(),
+                    branch: "main".to_string(),
+                    worktree: String::new(),
+                },
+                session: PublicSession {
+                    id: "session".to_string(),
+                    title: Some("Fix login".to_string()),
+                    slug: Some("fix-login".to_string()),
+                    parent_id: None,
+                    mode: Some("write".to_string()),
+                    model: Some("anthropic/claude".to_string()),
+                    created_at_ms: 5,
+                },
             })
             .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(publisher.path()).unwrap()).unwrap();
+        assert_eq!(json["schema"], SCHEMA_VERSION);
+        assert_eq!(json["state"], "needs_attention");
+        assert_eq!(json["reason"], "turn_complete");
+        assert_eq!(json["focused"], false);
+        assert_eq!(json["running_procs"], 2);
+        assert_eq!(json["running_agents"], 1);
+        assert_eq!(
+            json["workspace"],
+            serde_json::json!({
+                "cwd": "/repo/src",
+                "root": "/repo",
+                "project": "repo",
+                "branch": "main",
+            })
+        );
+        assert_eq!(
+            json["session"],
+            serde_json::json!({
+                "id": "session",
+                "title": "Fix login",
+                "slug": "fix-login",
+                "mode": "write",
+                "model": "anthropic/claude",
+                "created_at_ms": 5,
+            })
+        );
         let status = read_status_for_pid(std::process::id()).unwrap();
-        assert_eq!(status.state, PublicState::NeedsAttention);
-        assert_eq!(status.reason, Some(PublicReason::TurnComplete));
-        assert_eq!(status.focus, FocusState::Unfocused);
-        assert_eq!(status.cwd.as_deref(), Some("/repo"));
+        assert_eq!(status.report.state, PublicState::NeedsAttention);
+        assert_eq!(status.report.session.slug.as_deref(), Some("fix-login"));
 
         publisher
-            .publish(StatusUpdate {
-                focus: FocusState::Focused,
-                cwd: Some("/other".to_string()),
+            .publish(StatusReport {
+                focused: true,
+                workspace: PublicWorkspace {
+                    cwd: "/other".to_string(),
+                    ..PublicWorkspace::default()
+                },
                 ..idle()
             })
             .unwrap();
         let replaced = read_status_for_pid(std::process::id()).unwrap();
-        assert_eq!(replaced.state, PublicState::Idle);
-        assert_eq!(replaced.focus, FocusState::Focused);
-        assert_eq!(replaced.cwd.as_deref(), Some("/other"));
+        assert_eq!(replaced.report.state, PublicState::Idle);
+        assert!(replaced.report.focused);
+        assert_eq!(replaced.report.workspace.cwd, "/other");
         assert_eq!(read_all_statuses().unwrap(), vec![replaced]);
 
         drop(publisher);
@@ -460,15 +504,46 @@ mod tests {
         assert!(!path.exists());
 
         publisher
-            .publish(StatusUpdate {
+            .publish(StatusReport {
                 state: PublicState::Busy,
                 ..idle()
             })
             .unwrap();
         assert_eq!(
-            read_status_for_pid(std::process::id()).unwrap().state,
+            read_status_for_pid(std::process::id())
+                .unwrap()
+                .report
+                .state,
             PublicState::Busy
         );
+    }
+
+    #[test]
+    fn state_since_holds_until_the_state_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut publisher = StatusPublisher::new_in(dir.path(), 7).unwrap();
+        let busy = StatusReport {
+            state: PublicState::Busy,
+            ..idle()
+        };
+        publisher.publish(busy.clone()).unwrap();
+        publisher.last.as_mut().unwrap().state_since_ms = 1;
+        let read = |path: &Path| {
+            serde_json::from_str::<PublicStatus>(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+
+        publisher
+            .publish(StatusReport {
+                running_procs: 1,
+                ..busy
+            })
+            .unwrap();
+        assert_eq!(read(publisher.path()).state_since_ms, 1);
+
+        publisher.publish(idle()).unwrap();
+        let status = read(publisher.path());
+        assert_ne!(status.state_since_ms, 1);
+        assert_eq!(status.state_since_ms, status.updated_at_ms);
     }
 
     #[test]
@@ -480,7 +555,10 @@ mod tests {
         fs::create_dir_all(status_dir()).unwrap();
         write_record(pid);
         let lock = acquire_lifetime_lock(&lock_path_for_pid(pid)).unwrap();
-        assert_eq!(read_status_for_pid(pid).unwrap().state, PublicState::Busy);
+        assert_eq!(
+            read_status_for_pid(pid).unwrap().report.state,
+            PublicState::Busy
+        );
 
         // The OS releases the lock however the process ends, leaving its files.
         drop(lock);

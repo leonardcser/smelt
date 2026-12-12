@@ -2399,23 +2399,18 @@ impl TuiApp {
     }
 
     fn publish_public_status(&mut self) {
-        use smelt_core::public_status::{FocusState, StatusUpdate};
-
-        let focus = if self.platform.terminal_is_focused() {
-            FocusState::Focused
-        } else {
-            FocusState::Unfocused
-        };
         let (state, reason) = self.public_status_state_reason();
-        self.platform.publish_status(StatusUpdate {
+        let session = self.conversation.session();
+        let report = smelt_core::public_status::StatusReport {
             state,
             reason,
-            focus,
-            cwd: Some(self.workspace.cwd().to_owned()),
-            session_id: Some(self.conversation.session().id.clone()),
-            mode: self.conversation.session().mode.clone(),
-            headless: false,
-        });
+            focused: self.platform.terminal_is_focused(),
+            running_procs: self.core.running_process_count() as u32,
+            running_agents: self.core.running_agent_count(&session.id) as u32,
+            workspace: self.workspace.public_status(),
+            session: session.into(),
+        };
+        self.platform.publish_status(report);
     }
 
     /// Drain pending signal notifications and invoke subscribers.

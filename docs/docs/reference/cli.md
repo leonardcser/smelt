@@ -155,20 +155,43 @@ window managers, notifications, and other local automation.
 | `--dir`       | Print the status directory and do not read any status |
 
 Use either `--pid`, `--all`, or `--dir`. `--file` requires `--pid`; incompatible
-combinations are rejected. Human-readable `--pid` output prints the core status
-fields, while `--all` prints a compact table. Prefer `--json` for automation.
+combinations are rejected. Human-readable `--pid` output prints every field as
+`key: value`, nested fields as `session.slug`, while `--all` prints a compact
+table. Prefer `--json` for automation.
 
 JSON records contain:
 
 | Field | Values or meaning |
 | ----- | ----------------- |
-| `schema`, `app`, `pid` | Schema version, application name, and process id |
+| `schema`, `app`, `version`, `pid` | Schema version, application name and version, and process id |
 | `state` | `idle`, `busy`, `waiting`, `completed`, or `needs_attention` |
 | `reason` | Optional `permission`, `question`, `turn_complete`, `error`, `auth`, `setup`, or `interrupted` |
-| `focus` | `focused`, `unfocused`, or `unknown` |
-| `cwd`, `session_id`, `mode` | Optional current session context |
-| `headless` | Whether the process has no TUI |
+| `state_since_ms` | Unix timestamp of when the process entered `state` |
+| `focused` | Whether the terminal showing the process has focus |
+| `running_procs`, `running_agents` | Background processes and subagents the session runs |
+| `workspace` | Where the process works (see below) |
+| `session` | The session the process shows (see below) |
 | `updated_at_ms` | Unix timestamp of the latest status change |
+
+The `workspace` object contains:
+
+| Field | Values or meaning |
+| ----- | ----------------- |
+| `cwd` | Working directory of the process |
+| `root` | The Git checkout that contains `cwd`, or `cwd` outside a repository |
+| `project` | Project name: the main checkout's directory name |
+| `branch` | Optional current Git branch |
+| `worktree` | Optional name of the worktree smelt manages at `root` |
+
+The `session` object contains:
+
+| Field | Values or meaning |
+| ----- | ----------------- |
+| `id` | Session id, as `smelt --resume` takes it |
+| `title`, `slug` | Optional generated title and its short slug |
+| `parent_id` | Optional id of the session this one was forked from |
+| `mode`, `model` | Optional agent mode and model key |
+| `created_at_ms` | Unix timestamp of the session's creation |
 
 Scheduled continuations remain `busy`. Pending background work or result delivery
 reports `waiting`, unless the session is `completed`. Permissions, questions, and

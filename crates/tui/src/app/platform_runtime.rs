@@ -70,7 +70,7 @@ pub(super) struct PlatformRuntime {
     app_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<AppEvent>>,
     public_status: Option<smelt_core::public_status::StatusPublisher>,
     #[cfg(test)]
-    pub(super) status_updates: Option<Vec<smelt_core::public_status::StatusUpdate>>,
+    pub(super) status_updates: Option<Vec<smelt_core::public_status::StatusReport>>,
     http_client: Option<engine::HttpClient>,
     context_window_tx: Option<tokio::sync::mpsc::UnboundedSender<ContextWindowUpdate>>,
     context_window_rx: Option<tokio::sync::mpsc::UnboundedReceiver<ContextWindowUpdate>>,
@@ -350,15 +350,15 @@ impl PlatformRuntime {
             .map(smelt_core::public_status::StatusPublisher::path)
     }
 
-    pub(super) fn publish_status(&mut self, update: smelt_core::public_status::StatusUpdate) {
+    pub(super) fn publish_status(&mut self, report: smelt_core::public_status::StatusReport) {
         #[cfg(test)]
         if let Some(updates) = self.status_updates.as_mut() {
-            updates.push(update.clone());
+            updates.push(report.clone());
         }
         let Some(publisher) = self.public_status.as_mut() else {
             return;
         };
-        if let Err(error) = publisher.publish(update) {
+        if let Err(error) = publisher.publish(report) {
             protocol::log::entry(
                 protocol::log::Level::Warn,
                 "public_status_publish_failed",

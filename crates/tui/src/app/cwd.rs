@@ -213,6 +213,17 @@ impl WorkspaceState {
         self.context.managed_worktree
     }
 
+    /// The workspace as `smelt status` reports it.
+    pub(crate) fn public_status(&self) -> smelt_core::public_status::PublicWorkspace {
+        smelt_core::public_status::PublicWorkspace {
+            cwd: self.cwd.clone(),
+            root: self.root().display().to_string(),
+            project: self.project().to_owned(),
+            branch: self.branch().to_owned(),
+            worktree: self.worktree().to_owned(),
+        }
+    }
+
     pub(crate) fn install_cwd(&mut self, cwd: std::path::PathBuf) {
         self.prepared = None;
         #[cfg(unix)]
