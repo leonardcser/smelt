@@ -3331,11 +3331,13 @@ fn prompt_file_cli_rejects_conflicting_or_missing_inputs() {
         let output = run_prompt_file_cli(home.path(), &args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
     }
-    let output = run_prompt_file_cli(home.path(), &["--headless"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr)
-        .unwrap()
-        .contains("--headless requires a message argument or --prompt-file"));
+    for args in [&["--headless"][..], &["--headless", " \n\t"]] {
+        let output = run_prompt_file_cli(home.path(), args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--headless requires a non-empty message or --prompt-file"));
+    }
 }
 
 #[test]

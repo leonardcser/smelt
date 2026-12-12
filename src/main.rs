@@ -746,8 +746,12 @@ async fn async_main(
             std::process::exit(1);
         })
         .or_else(|| args.message.take());
-    if args.headless && initial_message.is_none() {
-        eprintln!("error: --headless requires a message argument or --prompt-file");
+    if args.headless
+        && initial_message
+            .as_deref()
+            .is_none_or(|message| message.trim().is_empty())
+    {
+        eprintln!("error: --headless requires a non-empty message or --prompt-file");
         std::process::exit(1);
     }
     debug_assert_eq!(
