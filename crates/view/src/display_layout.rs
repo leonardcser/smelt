@@ -1109,7 +1109,23 @@ impl LayoutCache {
         let layouts = {
             let _perf = smelt_perf::perf::begin("transcript:layout_cache:compile_layouts");
             jobs.into_iter()
-                .map(|job| job.compile(env.clone()))
+                .map(|job| {
+                    let mut compiled = job.compile(env.clone());
+                    if let RenderNodeId::Block(id) = compiled.id {
+                        if let (Some(previous), Some(Block::ToolDraft(draft))) =
+                            (self.blocks.get_mut(&compiled.id), history.block(id))
+                        {
+                            for field in draft.string_fields() {
+                                reuse_draft_syntax(
+                                    &mut previous.layout,
+                                    &mut compiled.layout,
+                                    field.content.id(),
+                                );
+                            }
+                        }
+                    }
+                    compiled
+                })
                 .collect()
         };
         self.insert_compiled_blocks(layouts);
@@ -1457,6 +1473,29 @@ fn markdown_content_layout(content: TranscriptContent, dim: bool, italic: bool) 
             inline: false,
         },
     }))
+}
+
+/// A plugin can rebuild a draft's layout on a presentation change (including
+/// completion). A field keeps its id only while its text is append-only. Keep
+/// its parser, not the layout; the parser also checks its language on use.
+fn reuse_draft_syntax(
+    previous: &mut LayoutIr,
+    next: &mut LayoutIr,
+    id: smelt_transcript::transcript_content::ContentId,
+) {
+    let Some(old) = retained_content_spec_mut(previous, id) else {
+        return;
+    };
+    let Some(new) = retained_content_spec_mut(next, id) else {
+        return;
+    };
+    match (&old.render, &mut new.render) {
+        (ContentRenderSpec::File { cache, .. }, ContentRenderSpec::File { cache: target, .. })
+        | (ContentRenderSpec::Code { cache, .. }, ContentRenderSpec::Code { cache: target, .. }) => {
+            target.clone_from(cache);
+        }
+        _ => {}
+    }
 }
 
 fn retained_content_spec_mut(
@@ -2351,6 +2390,31 @@ mod tests {
         .unwrap();
         restore_kitty_detection(state.path());
         assert_eq!(kitty_cell_pixels(), None);
+    }
+
+    #[test]
+    fn draft_recompilation_keeps_syntax_only_for_the_same_field() {
+        let preview = |content: &TranscriptContent| {
+            BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                content: content.clone(),
+                render: ContentRenderSpec::File {
+                    path: "main.rs".into(),
+                    lang: None,
+                    cache: Default::default(),
+                },
+            }))
+        };
+        let content = TranscriptContent::from("let x = 42;");
+        let mut old = preview(&content);
+        let mut next = preview(&content);
+        let other = TranscriptContent::from("// comment");
+        let mut replacement = preview(&other);
+        let empty = replacement.retained_bytes();
+        rendered_buffer(&old, 80);
+        reuse_draft_syntax(&mut old, &mut next, content.id());
+        assert!(next.retained_bytes() > empty);
+        reuse_draft_syntax(&mut old, &mut replacement, other.id());
+        assert_eq!(replacement.retained_bytes(), empty);
     }
 
     #[test]

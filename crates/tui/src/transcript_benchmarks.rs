@@ -3810,6 +3810,7 @@ fn print_stream_perf(workload: StreamWorkload, snapshot: &smelt_perf::perf::Snap
         "render:markdown",
     ];
     const VALUE_LABELS: &[&str] = &[
+        "highlight:parsed_lines",
         "transcript:record_window:decode_rows",
         "transcript:record_window:active_records",
         "transcript:record_window:load_failures",

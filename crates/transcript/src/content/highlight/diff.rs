@@ -126,15 +126,14 @@ impl LineSource for RetainedLines<'_> {
     }
 }
 
-/// Syntax spans for `lines` of retained content, relative to each line.
-fn retained_spans(
+fn retained_syntax<'a>(
     content: &TranscriptContent,
-    highlighter: &SourceHighlighter,
+    highlighter: &'a SourceHighlighter,
     lines: std::ops::Range<usize>,
     theme: &crate::theme::Theme,
-) -> Vec<Vec<InlineSyntaxSpan>> {
+) -> source::PreparedLines<'a> {
     let read = content.read();
-    highlighter.spans(&RetainedLines(&read), lines, theme)
+    highlighter.prepare(&RetainedLines(&read), lines, theme)
 }
 
 #[derive(Debug, Default)]
@@ -946,7 +945,7 @@ pub fn print_inline_diff_ext(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RenderMeta {
-    fg: (u8, u8, u8),
+    fg: Color,
     highlighted: bool,
 }
 
@@ -990,10 +989,7 @@ fn syntax_spans_for_line_with_highlights(
             if text.is_empty() {
                 return;
             }
-            let fg = match color {
-                Color::Rgb { r, g, b } => (r, g, b),
-                _ => (255, 255, 255),
-            };
+            let fg = render_foreground(color);
             if highlights.is_empty() {
                 push_render_span(
                     &mut spans,
@@ -1057,11 +1053,7 @@ fn print_syntax_spans(
         if let Some(bg_color) = bg {
             out.set_bg(bg_color);
         }
-        out.set_fg(Color::Rgb {
-            r: span.meta.fg.0,
-            g: span.meta.fg.1,
-            b: span.meta.fg.2,
-        });
+        out.set_fg(span.meta.fg);
         out.print(&span.text);
     }
     out.reset_style();
@@ -1183,6 +1175,75 @@ fn diff_row_layout(cache: &DiffIr, max_content: usize) -> Rc<DiffRowLayout> {
     layout
 }
 
+/// Paint file and code rows directly from the parse window when byte and
+/// column offsets coincide. Other lines need grapheme-aware wrapping.
+#[allow(clippy::too_many_arguments)]
+fn print_retained_line(
+    out: &mut LineBuilder,
+    line: &str,
+    syntax: impl Iterator<Item = InlineSyntaxSpan>,
+    plain: Color,
+    width: usize,
+    rows: std::ops::Range<usize>,
+    bg: Option<Color>,
+    mut prefix: impl FnMut(&mut LineBuilder, usize),
+) -> u16 {
+    let mut emitted = 0u16;
+    if line.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        let mut spans = syntax.peekable();
+        let end = rows.end.min(line.len().div_ceil(width).max(1));
+        for row in rows.start..end {
+            prefix(out, row);
+            if let Some(bg) = bg {
+                out.set_bg(bg);
+            }
+            let start = row * width;
+            let end = (start + width).min(line.len());
+            let mut cursor = start;
+            while cursor < end {
+                while spans.next_if(|span| span.byte_end <= cursor).is_some() {}
+                let (color, next) = spans.peek().map_or((plain, end), |span| {
+                    (span.foreground, span.byte_end.min(end))
+                });
+                out.set_fg(render_foreground(color));
+                out.print(smelt_buffer::text::slice(line, cursor..next));
+                cursor = next;
+            }
+            out.reset_style();
+            if let Some(bg) = bg.filter(|_| end - start < width) {
+                out.fill_line_bg(bg);
+            }
+            out.newline();
+            emitted = emitted.saturating_add(1);
+        }
+        return emitted;
+    }
+
+    let spans =
+        syntax_spans_for_line_with_highlights(line, &syntax.collect::<Vec<_>>(), plain, &[]);
+    visit_render_span_rows(spans, width, rows, |visual_row, row| {
+        prefix(out, visual_row);
+        let cols = print_syntax_spans(out, row, bg, None);
+        if let Some(bg) = bg.filter(|_| cols < width) {
+            out.fill_line_bg(bg);
+        }
+        out.newline();
+        emitted = emitted.saturating_add(1);
+    });
+    emitted
+}
+
+fn render_foreground(color: Color) -> Color {
+    match color {
+        Color::Rgb { .. } => color,
+        _ => Color::Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        },
+    }
+}
+
 fn visit_render_span_rows(
     spans: Vec<RenderSpan>,
     max_width: usize,
@@ -1193,17 +1254,6 @@ fn visit_render_span_rows(
     let start_row = row_range.start;
     let end_row = row_range.end.max(start_row);
     if start_row == end_row {
-        return;
-    }
-
-    // An ASCII source line that fits is already a complete row. Non-ASCII
-    // runs still need grapheme normalization across syntax boundaries.
-    if spans.iter().all(|span| span.text.is_ascii())
-        && spans.iter().map(|span| span.text.len()).sum::<usize>() <= max_width
-    {
-        if start_row == 0 {
-            visit(0, &spans);
-        }
         return;
     }
 
@@ -1474,7 +1524,7 @@ pub fn print_retained_file_view(
 
     let last_line = ranges.last().map_or(first_line, |range| range.line);
     let highlighter = cache.highlighter(syntax_ext, || Syntax::for_ext(syntax_ext));
-    let syntax = retained_spans(
+    let syntax = retained_syntax(
         content,
         &highlighter,
         first_line..last_line + 1,
@@ -1513,23 +1563,18 @@ pub fn print_retained_file_view(
             continue;
         }
 
-        let spans = {
-            let read = content.read();
-            let line = read.slice(line_range);
-            let expanded = line.contains('\t').then(|| line.replace('\t', "    "));
-            let line = expanded.as_deref().unwrap_or(&line);
-            syntax_spans_for_line_with_highlights(
-                line,
-                &syntax[range.line - first_line],
-                plain,
-                &[],
-            )
-        };
-        visit_render_span_rows(
-            spans,
+        let read = content.read();
+        let line = read.slice(line_range);
+        let line = expanded_code_line(&line);
+        emitted = emitted.saturating_add(print_retained_line(
+            out,
+            &line,
+            syntax.spans(range.line),
+            plain,
             max_content,
             range.row_offset..row_end,
-            |visual_row, row| {
+            None,
+            |out, visual_row| {
                 emit_retained_file_prefix(
                     out,
                     gutter,
@@ -1539,11 +1584,8 @@ pub fn print_retained_file_view(
                     lineno_digits,
                     &blank_prefix,
                 );
-                print_syntax_spans(out, row, None, None);
-                out.newline();
-                emitted = emitted.saturating_add(1);
             },
-        );
+        ));
     }
     emitted
 }
@@ -1691,7 +1733,7 @@ pub fn print_retained_code_block(
 
     let last_line = ranges.last().map_or(first_line, |range| range.line);
     let highlighter = cache.highlighter(lang, || Syntax::for_lang(lang));
-    let syntax = retained_spans(
+    let syntax = retained_syntax(
         content,
         &highlighter,
         first_line..last_line + 1,
@@ -1725,27 +1767,16 @@ pub fn print_retained_code_block(
             continue;
         }
 
-        let syntax_line = copy_line.as_ref();
-        let spans = syntax_spans_for_line_with_highlights(
-            syntax_line,
-            &syntax[range.line - first_line],
+        emitted = emitted.saturating_add(print_retained_line(
+            out,
+            &copy_line,
+            syntax.spans(range.line),
             plain,
-            &[],
-        );
-        visit_render_span_rows(
-            spans,
             usize::from(width),
             range.row_offset..row_end,
-            |visual_row, row| {
-                emit_retained_code_row_start(out, syntax_line, visual_row);
-                let cols = print_syntax_spans(out, row, Some(bg), None);
-                if cols < usize::from(width) {
-                    out.fill_line_bg(bg);
-                }
-                out.newline();
-                emitted = emitted.saturating_add(1);
-            },
-        );
+            Some(bg),
+            |out, visual_row| emit_retained_code_row_start(out, &copy_line, visual_row),
+        ));
     }
     emitted
 }
@@ -2416,11 +2447,11 @@ mod tests {
     #[test]
     fn styled_row_wrapping_keeps_split_graphemes_together() {
         let first = RenderMeta {
-            fg: (1, 2, 3),
+            fg: Color::Red,
             highlighted: false,
         };
         let second = RenderMeta {
-            fg: (4, 5, 6),
+            fg: Color::Blue,
             highlighted: true,
         };
         let spans = vec![
@@ -3143,6 +3174,37 @@ mod tests {
         assert_eq!(block.lines.len(), 2);
         assert!(block.lines[0].text.starts_with("    1   abcdefgh"));
         assert!(block.lines[1].text.starts_with("        ij"));
+    }
+
+    #[test]
+    fn retained_syntax_clips_tokens_across_visible_rows() {
+        let red = Color::Rgb { r: 255, g: 0, b: 0 };
+        let blue = Color::Rgb { r: 0, g: 0, b: 255 };
+        let spans = [(0, 2, blue), (2, 7, red), (7, 12, blue)].into_iter().map(
+            |(byte_start, byte_end, foreground)| InlineSyntaxSpan {
+                byte_start,
+                byte_end,
+                foreground,
+            },
+        );
+        let block = render_test(4, |out| {
+            print_retained_line(
+                out,
+                "abcdefghijkl",
+                spans,
+                Color::Reset,
+                4,
+                1..3,
+                None,
+                |_, _| {},
+            );
+        });
+        assert_eq!(block.lines.len(), 2);
+        assert_eq!(block.lines[0].spans[0].text, "efg");
+        assert_eq!(block.lines[0].spans[0].style.fg, Some(red));
+        assert_eq!(block.lines[0].spans[1].text, "h");
+        assert_eq!(block.lines[1].spans[0].text, "ijkl");
+        assert_eq!(block.lines[1].spans[0].style.fg, Some(blue));
     }
 
     #[test]

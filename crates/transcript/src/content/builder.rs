@@ -679,58 +679,46 @@ impl<'a> LineBuilder<'a> {
         self.append_span_with_hl(text, hl, meta);
     }
 
-    fn append_text(&mut self, text: &str) {
-        let old_len = self.cur_text.len();
+    /// Append a run and return the first column that belongs to its style.
+    fn append_text(&mut self, text: &str) -> u16 {
         let old_cols = self.cur_visible_cols;
-        self.cur_text.push_str(text);
-        self.cur_visible_cols = display_width(&self.cur_text).min(u16::MAX as usize) as u16;
         if text.is_empty() {
-            return;
+            return old_cols;
         }
         self.has_pending_content = true;
-
-        let boundary_cols = cell_width::grapheme_indices(&self.cur_text)
-            .find(|(byte, grapheme)| *byte < old_len && *byte + grapheme.len() > old_len)
-            .map(|(byte, grapheme)| {
-                display_width(&self.cur_text[..byte + grapheme.len()]).min(u16::MAX as usize) as u16
-            });
-        if let Some(boundary_cols) = boundary_cols {
-            self.resize_trailing_highlight(old_cols, boundary_cols);
+        // Printable ASCII after ASCII always starts a new cluster. Don't
+        // rescan the entire row for each syntax token.
+        if self.cur_text.as_bytes().last().is_none_or(u8::is_ascii)
+            && text.bytes().all(|b| matches!(b, b' '..=b'~'))
+        {
+            self.cur_text.push_str(text);
+            self.cur_visible_cols =
+                old_cols.saturating_add(text.len().min(u16::MAX as usize) as u16);
+            return old_cols;
         }
-    }
 
-    fn append_span_with_hl(&mut self, text: &str, hl: HlGroup, meta: SpanMeta) {
         let old_len = self.cur_text.len();
-        let old_cols = self.cur_visible_cols;
         self.cur_text.push_str(text);
-        let cols_after = display_width(&self.cur_text).min(u16::MAX as usize) as u16;
-        self.cur_visible_cols = cols_after;
-        if text.is_empty() {
-            return;
-        }
-        self.has_pending_content = true;
-
-        // A style boundary can land inside a grapheme when streaming or when
-        // independently styled producers emit its scalars. The complete
-        // cluster belongs to the style of its first scalar, so begin this
-        // highlight at the next grapheme boundary.
-        let mut style_byte_start = old_len;
+        self.cur_visible_cols = cell_width::text_width_u16(&self.cur_text);
+        // A grapheme split across runs belongs to its first scalar's style.
+        // Completing it can expand or contract the preceding highlight.
         for (byte, grapheme) in cell_width::grapheme_indices(&self.cur_text) {
-            let end = byte + grapheme.len();
-            if byte < old_len && end > old_len {
-                style_byte_start = end;
-                break;
-            }
             if byte >= old_len {
                 break;
             }
+            let end = byte + grapheme.len();
+            if end > old_len {
+                let cols = cell_width::text_width_u16(text::slice(&self.cur_text, 0..end));
+                self.resize_trailing_highlight(old_cols, cols);
+                return cols;
+            }
         }
-        let cols_before =
-            display_width(&self.cur_text[..style_byte_start]).min(u16::MAX as usize) as u16;
+        old_cols
+    }
 
-        // Completing a boundary grapheme can expand or contract its width.
-        // Keep the preceding style attached to the complete terminal glyph.
-        self.resize_trailing_highlight(old_cols, cols_before);
+    fn append_span_with_hl(&mut self, text: &str, hl: HlGroup, meta: SpanMeta) {
+        let cols_before = self.append_text(text);
+        let cols_after = self.cur_visible_cols;
         if cols_after == cols_before {
             return;
         }

@@ -199,7 +199,7 @@ struct StackColors {
 
 impl StackColors {
     /// Covers every stack in `stacks` in the syntax theme of `theme`.
-    fn sync(&mut self, stacks: &[Vec<Scope>], theme: &crate::theme::Theme) -> &[Color] {
+    fn sync(&mut self, stacks: &[Vec<Scope>], theme: &crate::theme::Theme) {
         let syntax_theme = syntax_theme(theme);
         if !self
             .theme
@@ -212,7 +212,6 @@ impl StackColors {
             let missing = stack_colors(&stacks[self.by_id.len()..], theme);
             self.by_id.extend(missing);
         }
-        &self.by_id
     }
 }
 
@@ -280,20 +279,24 @@ impl SourceHighlighter {
                 .unwrap_or_default()
                 .spans(theme);
         }
-        let mut cache = self.cache.borrow_mut();
-        self.parse(&mut cache, source, range.clone(), &mut || false);
-        let Cache {
-            window,
-            stacks,
-            colors,
-            ..
-        } = &mut *cache;
-        let window = window.as_ref().unwrap();
-        let colors = colors.sync(stacks, theme);
-        window.lines[range.start - window.start..range.end - window.start]
-            .iter()
-            .map(|runs| colored_spans(runs, colors))
-            .collect()
+        let lines = self.prepare(source, range.clone(), theme);
+        range.map(|index| lines.spans(index).collect()).collect()
+    }
+
+    /// Prepare a visible range once, then paint directly from the parsed runs.
+    pub(super) fn prepare(
+        &self,
+        source: &(impl LineSource + ?Sized),
+        range: Range<usize>,
+        theme: &crate::theme::Theme,
+    ) -> PreparedLines<'_> {
+        if !self.syntax.is_plain() && !range.is_empty() {
+            let mut cache = self.cache.borrow_mut();
+            self.parse(&mut cache, source, range, &mut || false);
+            let Cache { stacks, colors, .. } = &mut *cache;
+            colors.sync(stacks, theme);
+        }
+        PreparedLines(self.cache.borrow())
     }
 
     /// Scopes of each line in `range`, or `None` if `cancel` stopped the
@@ -478,19 +481,43 @@ impl ScopedLines {
         let colors = stack_colors(&self.stacks, theme);
         self.lines
             .iter()
-            .map(|runs| colored_spans(runs, &colors))
+            .map(|runs| colored_spans(runs, &colors).collect())
             .collect()
     }
 }
 
-/// The spans of one line's runs, with `colors` indexed by stack id.
-fn colored_spans(runs: &LineRuns, colors: &[Color]) -> Vec<InlineSyntaxSpan> {
+pub(super) struct PreparedLines<'a>(std::cell::Ref<'a, Cache>);
+
+impl PreparedLines<'_> {
+    /// Plain sources have no window. The renderer supplies their foreground.
+    pub(super) fn spans(&self, index: usize) -> impl Iterator<Item = InlineSyntaxSpan> + '_ {
+        let runs = self.0.window.as_ref().map_or(&[][..], |window| {
+            window.lines[index - window.start].as_slice()
+        });
+        colored_spans(runs, &self.0.colors.by_id)
+    }
+}
+
+/// Runs cover the line contiguously. Merge adjacent stacks of the same colour.
+fn colored_spans<'a>(
+    runs: &'a [(usize, usize)],
+    colors: &'a [Color],
+) -> impl Iterator<Item = InlineSyntaxSpan> + 'a {
+    let mut runs = runs.iter().copied().peekable();
     let mut start = 0;
-    span_list(runs.iter().map(|&(end, id)| {
-        let span = (start..end, colors[id]);
-        start = end;
-        span
-    }))
+    std::iter::from_fn(move || {
+        let (mut end, id) = runs.next()?;
+        let foreground = colors[id];
+        while let Some((next, _)) = runs.next_if(|&(_, id)| colors[id] == foreground) {
+            end = next;
+        }
+        let byte_start = std::mem::replace(&mut start, end);
+        Some(InlineSyntaxSpan {
+            byte_start,
+            byte_end: end,
+            foreground,
+        })
+    })
 }
 
 /// Foregrounds of one syntax theme, resolved once per scope stack. Building
@@ -579,27 +606,6 @@ fn plain_scope() -> Scope {
 /// The colour of unhighlighted text in the active syntax theme.
 pub(crate) fn plain_foreground(theme: &crate::theme::Theme) -> Color {
     stack_colors(&[vec![plain_scope()]], theme)[0]
-}
-
-/// Coalesces adjacent spans of one colour and drops empty ones.
-fn span_list(spans: impl Iterator<Item = (Range<usize>, Color)>) -> Vec<InlineSyntaxSpan> {
-    let mut out: Vec<InlineSyntaxSpan> = Vec::new();
-    for (bytes, fg) in spans {
-        if bytes.is_empty() {
-            continue;
-        }
-        match out.last_mut() {
-            Some(last) if last.foreground == fg && last.byte_end == bytes.start => {
-                last.byte_end = bytes.end;
-            }
-            _ => out.push(InlineSyntaxSpan {
-                byte_start: bytes.start,
-                byte_end: bytes.end,
-                foreground: fg,
-            }),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
