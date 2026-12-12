@@ -247,11 +247,11 @@ fn build_body_with_user_shape(
         })
         .collect();
 
-    let mut body =
-        serde_json::json!({ "model": model, "instructions": instructions, "input": input });
+    let mut body = serde_json::json!({ "model": model, "instructions": instructions });
+    body["input"] = serde_json::Value::Array(input);
 
     if !api_tools.is_empty() {
-        body["tools"] = serde_json::json!(api_tools);
+        body["tools"] = serde_json::Value::Array(api_tools);
     }
     if let Some(v) = config.temperature {
         body["temperature"] = serde_json::json!(v);

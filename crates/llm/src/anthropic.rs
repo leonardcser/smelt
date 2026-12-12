@@ -313,11 +313,9 @@ pub fn build_body(
     let base_max = config.max_tokens.unwrap_or(4096);
     let mut max_tokens = base_max;
 
-    let mut body = serde_json::json!({
-        "model": model,
-        "messages": content,
-        "max_tokens": max_tokens,
-    });
+    let mut body = serde_json::json!({ "model": model });
+    body["messages"] = serde_json::Value::Array(content);
+    body["max_tokens"] = max_tokens.into();
 
     if let Some(sys) = system_content {
         let mut sys_block = serde_json::json!({"type": "text", "text": sys});
@@ -333,7 +331,7 @@ pub fn build_body(
                 stamp_cache_control(last, cache);
             }
         }
-        body["tools"] = serde_json::json!(tools_arr);
+        body["tools"] = serde_json::Value::Array(tools_arr);
     }
 
     debug_assert!(

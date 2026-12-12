@@ -122,7 +122,10 @@ fn raw_reasoning_blocks(field: Option<&str>) -> Option<Vec<ReasoningBlock>> {
 fn chat_completions_message(message: &Message, origin: &serde_json::Value) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     obj.insert("role".into(), serde_json::to_value(message.role).unwrap());
-    if let Some(content) = &message.content {
+    // Tool content is supplied by tool_result_media, including omission notes.
+    if message.role == Role::Tool {
+        obj.insert("content".into(), serde_json::Value::Null);
+    } else if let Some(content) = &message.content {
         obj.insert("content".into(), serde_json::to_value(content).unwrap());
     }
     match message.role {
@@ -223,7 +226,8 @@ pub fn build_body(
 ) -> serde_json::Value {
     let api_messages = chat_completions_messages(messages, &target.origin, config);
 
-    let mut body = serde_json::json!({ "model": target.model, "messages": api_messages });
+    let mut body = serde_json::json!({ "model": target.model });
+    body["messages"] = serde_json::Value::Array(api_messages);
 
     if !tools.is_empty() {
         body["tools"] = serde_json::to_value(tools).unwrap();
