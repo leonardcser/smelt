@@ -10,7 +10,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use smelt_fuzz::runtime::with_current_thread_runtime;
+use smelt_fuzz::runtime::with_app_runtime;
 use tui::app::test_harness::{TranscriptScrollProbeCommand, TranscriptScrollProbeEdge};
 
 #[derive(Arbitrary, Debug)]
@@ -50,7 +50,7 @@ enum Op {
 }
 
 fn run(input: Input) {
-    with_current_thread_runtime("transcript_scroll_ops", || run_with_app(input));
+    with_app_runtime("transcript_scroll_ops", || run_with_app(input));
 }
 
 fn run_with_app(input: Input) {

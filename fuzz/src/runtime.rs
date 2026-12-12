@@ -17,14 +17,11 @@ fn isolate_child_processes() {
     ONCE.call_once(|| std::env::set_var("PATH", EMPTY_PATH));
 }
 
-/// Run `body` inside a current-thread Tokio runtime.
-///
-/// Fuzz scenarios sometimes hit production paths that call `tokio::spawn`
-/// (for example Vim shell escapes or Lua task helpers). Entering a runtime
-/// lets those paths construct tasks without driving real background work.
-pub fn with_current_thread_runtime<T>(label: &str, body: impl FnOnce() -> T) -> T {
+/// The app harness blocks its caller while waiting for spawned tasks.
+pub fn with_app_runtime<T>(label: &str, body: impl FnOnce() -> T) -> T {
     isolate_child_processes();
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .unwrap_or_else(|e| panic!("build tokio runtime for {label}: {e}"));

@@ -1017,7 +1017,7 @@ fn split_reload_segments(snippet: &str) -> Vec<(String, Option<ReloadAction>)> {
 /// after every segment and completion so failures stay attached to the op that
 /// caused them.
 pub fn run_lua_scenario(scenario: LuaScenario) {
-    crate::runtime::with_current_thread_runtime("lua_loop", || {
+    crate::runtime::with_app_runtime("lua_loop", || {
         let config_dir = tempfile::tempdir().expect("fuzz Lua config dir");
         let init_path = config_dir.path().join("init.lua");
         std::fs::write(&init_path, "").expect("write fuzz init.lua");

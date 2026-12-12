@@ -7,7 +7,7 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use protocol::{Content, EngineEvent, HistoryDelta, HistoryItem, ReasoningKind};
-use smelt_fuzz::{runtime::with_current_thread_runtime, TestApp};
+use smelt_fuzz::{runtime::with_app_runtime, TestApp};
 use tui::app::test_harness::SourceEvent;
 
 #[derive(Arbitrary, Debug)]
@@ -59,7 +59,7 @@ enum Op {
 }
 
 fn run(input: Input) {
-    with_current_thread_runtime("transcript_render", || run_with_app(input));
+    with_app_runtime("transcript_render", || run_with_app(input));
 }
 
 fn run_with_app(input: Input) {

@@ -10,7 +10,7 @@ use protocol::{
     AgentMode, Content, EngineEvent, HistoryDelta, HistoryItem, ModelError, ModelErrorKind,
     ReasoningKind, TokenUsage, ToolOutcome, UiCommand,
 };
-use smelt_fuzz::{runtime::with_current_thread_runtime, TestApp};
+use smelt_fuzz::{runtime::with_app_runtime, TestApp};
 use std::collections::HashMap;
 use tui::app::test_harness::{Action, SourceEvent};
 
@@ -156,7 +156,7 @@ impl Model {
 }
 
 fuzz_target!(|input: Input| {
-    with_current_thread_runtime("engine_events", || run(input));
+    with_app_runtime("engine_events", || run(input));
 });
 
 fn run(input: Input) {

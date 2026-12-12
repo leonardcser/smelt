@@ -223,7 +223,7 @@ pub fn run_scenario(scenario: Scenario) {
 /// Replay with the same runtime isolation, render scheduling, and invariants as
 /// fuzzing. Observers can inspect each applied operation without a second driver.
 pub fn run_scenario_observed(scenario: Scenario, mut observe: impl FnMut(usize, &TestApp)) {
-    runtime::with_current_thread_runtime("fuzz harness", || {
+    runtime::with_app_runtime("fuzz harness", || {
         let mut app = build_app(&scenario);
         let theme_baseline = smelt_style::theme::registry_len();
         let ns_baseline = smelt_buffer::buffer::namespace_count();
