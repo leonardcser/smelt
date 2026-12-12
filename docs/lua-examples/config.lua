@@ -104,7 +104,10 @@ smelt.settings.compact_threshold = 0.8
 -- Minimum number of trailing message groups kept verbatim after compaction. A group is a user message, a plain assistant message, or an assistant tool-use step together with its tool outputs.
 smelt.settings.compact_keep_recent_groups = 1
 
--- Start auto-compaction in the background this many tokens before `compact_threshold`, so turns rarely wait for it. `0` turns it off.
+-- Learn when to start summarizing in the background. Reduces waiting but may use more tokens.
+smelt.settings.speculative_compaction = false
+
+-- Start summarizing this many tokens before `compact_threshold`. Positive values override `speculative_compaction`.
 smelt.settings.compact_ahead_tokens = 0
 
 -- Request audit storage mode. `summary` keeps timing, token, cost, and size metadata only; `full` stores reconstructable provider payloads; `off` disables request audit writes.
