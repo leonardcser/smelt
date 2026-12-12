@@ -4709,6 +4709,7 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
         index_ranges = {}
         smelt.git.index = function(diff, sel, action)
             index_ranges[#index_ranges + 1] = sel.files[1] .. "-" .. sel.files[2]
+            if #index_ranges == 1 then smelt.sleep(100) end
             return index(diff, sel, action)
         end
     "#,
@@ -4723,6 +4724,9 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("staging · 1 queued"), "{frame}");
+    app.settle_lua();
+    app.feed_one(SourceEvent::Tick(200));
+    app.tick_timers();
     wait_for_diff_section(&mut app, "unstaged (1)").await;
     assert_eq!(
         git(&["diff", "--cached", "--name-only"]),
