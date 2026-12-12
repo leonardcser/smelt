@@ -9,10 +9,8 @@
 -- Matching is two-tier:
 --   * Title + first-user-message: fuzzy match (`smelt.fuzzy`) against cheap
 --     meta loaded up front.
---   * Conversation text: case-insensitive substring match against each
---     session's user and assistant text. Loads off the UI thread as soon as the
---     dialog opens and is cached for the dialog lifetime; until it arrives,
---     only title matches show, and content matches merge in when it lands.
+--   * Conversation text: case-insensitive substring search in the full-text
+--     index off the UI thread. Merge matches for the current query only.
 
 local session_tree = require("smelt.session_tree")
 
@@ -107,16 +105,9 @@ local function make_render(now_ms)
       time_ago(ts, now_ms),
       string.rep(" ", GAP)
     )
-    local marks = { { col = 0, opts = { end_col = #meta, style = { dim = true } } } }
-    if prefix ~= "" then
-      marks[#marks + 1] = {
-        col = #meta,
-        opts = { end_col = #meta + #prefix, style = { dim = true } },
-      }
-    end
     return {
-      text  = meta .. prefix .. display_title(entry),
-      marks = marks,
+      text = meta .. prefix .. entry.display_title,
+      marks = { { col = 0, opts = { end_col = #meta + #prefix, style = { dim = true } } } },
     }
   end
 end
@@ -169,12 +160,6 @@ smelt.cmd.register("resume", function()
     local workspace_only = true
     local query          = ""
 
-    -- Title haystacks by session id, built once and ranked in one call per query.
-    local title_hays = {}
-    for _, e in ipairs(entries) do
-      title_hays[e.id] = display_title(e) .. " " .. (e.subtitle or "")
-    end
-
     -- Sessions whose conversation text contains `content_query`, from the
     -- full-text index; matches for an older query are not shown.
     local content_query = nil
@@ -184,13 +169,17 @@ smelt.cmd.register("resume", function()
       local candidates = {}
       for _, e in ipairs(entries) do
         if not workspace_only or e.cwd == current_cwd then
+          e.display_title = e.display_title or display_title(e)
           table.insert(candidates, e)
         end
       end
       if query == "" then return session_tree(candidates, { order = "asc" }) end
 
       local hays = {}
-      for i, e in ipairs(candidates) do hays[i] = title_hays[e.id] end
+      for i, e in ipairs(candidates) do
+        e.search_text = e.search_text or (e.display_title .. " " .. (e.subtitle or ""))
+        hays[i] = e.search_text
+      end
       local matched = {}
       for _, i in ipairs(smelt.fuzzy.rank(hays, query)) do matched[i] = true end
       local content = content_query == query and content_matches or {}
@@ -225,7 +214,6 @@ smelt.cmd.register("resume", function()
 
     local list = smelt.list.new({
       surface    = "list_inert",
-      items      = visible_tree(),
       render     = make_render(now_ms),
       anchor     = "bottom",
       empty_text = "  (no matching sessions)",
@@ -348,7 +336,6 @@ smelt.cmd.register("resume", function()
       for i, x in ipairs(entries) do
         if x.id == e.id then table.remove(entries, i); break end
       end
-      title_hays[e.id] = nil
       if content_matches then content_matches[e.id] = nil end
       refilter()
     end
@@ -423,9 +410,8 @@ smelt.cmd.register("resume", function()
         delete           = delete_selected,
       },
     })
-    list:refresh()
-    select_bottom()
-    render_preview()
+    -- Populate once the overlay has resolved the list width.
+    refilter()
     input_leaf:focus()
 
     local picked = smelt.task.external(function(id) task_id = id end)

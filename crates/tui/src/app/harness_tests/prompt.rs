@@ -3028,6 +3028,23 @@ fn stash_and_unstash_keep_the_prompt_images() {
 }
 
 #[test]
+fn ctrl_r_recalls_multiline_prompt_beyond_initial_results() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let original = "  résumé  \nrare needle\n";
+    app.push_history_entry(original.into());
+    for i in 0..501 {
+        app.push_history_entry(format!("recent {i}"));
+    }
+    app.type_text("rare");
+    app.press_mod(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    app.settle_lua();
+    assert!(app.render_to_frame().text().contains("résumé"));
+    app.press(KeyCode::Enter);
+    app.settle_lua();
+    assert_eq!(app.state().prompt_text, original);
+}
+
+#[test]
 fn lua_history_entries_and_search_return_sequences() {
     let mut app = TestApp::builder().build();
     app.push_history_entry("first prompt".into());

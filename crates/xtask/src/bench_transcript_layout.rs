@@ -117,6 +117,7 @@ const SUITES: &[(&str, &str)] = &[
     ("keys", "transcript_keys_benchmark_suite"),
     ("ui", "default_ui_frame_benchmark_suite"),
     ("resume-dialog", "resume_dialog_open_benchmark_suite"),
+    ("history-search", "history_search_benchmark_suite"),
     ("sparse-watch", "transcript_sparse_watcher_benchmark_suite"),
     (
         "sparse-idle",

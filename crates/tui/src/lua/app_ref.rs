@@ -440,12 +440,8 @@ impl ConversationLuaHost<'_> {
         self.app.fold_transcript_block_kind(kind, action)
     }
 
-    pub(crate) fn prompt_history(&self) -> Vec<String> {
-        self.app
-            .prompt
-            .history_entries()
-            .map(String::from)
-            .collect()
+    pub(crate) fn prompt_history(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.app.prompt.history_entries()
     }
 
     pub(crate) fn search_prompt_history(&mut self, query: &str, limit: usize) -> Vec<usize> {

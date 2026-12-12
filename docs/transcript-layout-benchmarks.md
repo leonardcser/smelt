@@ -15,7 +15,20 @@ cargo xtask bench-transcript-layout --suite layout --runs 5
 cargo xtask bench-transcript-layout --suite stream --stream-workload bash --runs 5
 cargo xtask bench-transcript-layout --suite ui
 cargo xtask bench-transcript-layout --suite resume-dialog
+cargo xtask bench-transcript-layout --suite history-search --runs 5
 ```
+
+`history-search` measures Ctrl-R to the first visible result and each key in
+`rare`, including a match beyond the initial 500 rows. The first run builds the
+search index; later runs reopen it. `SMELT_HISTORY_BENCH_ENTRIES` sets the
+number of newer prompts (default 10000).
+
+`resume-dialog` measures Enter on `/resume` to the visible list, reopening it,
+and Enter on the selected session to the rendered transcript tail after the
+session switch. `SMELT_RESUME_BENCH_SESSIONS` sets the total session count
+(default 1024), `SMELT_RESUME_BENCH_LOCAL` the number in this workspace
+(default 1), and `SMELT_RESUME_BENCH_PREVIEW_BYTES` the selected conversation's
+size (default 5 MiB). Fixture creation is outside the timings.
 
 The runner builds once per package/profile/feature set, then executes only the
 selected ignored tests. Summary timings use sample standard deviation and

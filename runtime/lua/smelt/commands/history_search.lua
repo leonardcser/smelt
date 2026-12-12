@@ -13,13 +13,18 @@ local function entry_label(entry)
   return ""
 end
 
--- Items in history order, so a 1-based history index is also an item index.
-local function build_items(entries)
-  local items = {}
-  for i, entry in ipairs(entries) do
-    items[i] = { label = entry_label(entry), _entry = entry }
-  end
-  return items
+-- The picker indexes only the ranked rows. Cache their labels for this search.
+local function history_items(count)
+  return setmetatable({}, {
+    __len = function() return count end,
+    __index = function(items, i)
+      local entry = __smelt_internal.history.entry(i)
+      if not entry then return nil end
+      local item = { label = entry_label(entry), _entry = entry }
+      items[i] = item
+      return item
+    end,
+  })
 end
 
 local function rank_history(_, query)
@@ -31,14 +36,14 @@ local is_open = false
 
 local function open()
   if is_open then return end
-  local entries = smelt.history.entries()
-  if #entries == 0 then return end
+  local count = __smelt_internal.history.count()
+  if count == 0 then return end
   is_open = true
   saved_text = smelt.prompt.text()
   smelt.spawn(function()
     local ok, r = pcall(function()
       return smelt.picker.new({
-        items = build_items(entries),
+        items = history_items(count),
         placement = "prompt_docked",
         rank = rank_history,
       }):wait()

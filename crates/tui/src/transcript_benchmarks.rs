@@ -1746,6 +1746,47 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
     }
 }
 
+#[test]
+#[ignore = "run with cargo xtask bench-transcript-layout --suite history-search"]
+fn history_search_benchmark_suite() {
+    let count = env_positive_usize("SMELT_HISTORY_BENCH_ENTRIES", 10_000);
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(120, 32);
+    app.push_history_entry("rare needle\nrestore this whole prompt".into());
+    for i in 0..count {
+        app.push_history_entry(format!(
+            "review change {i} in crates/session/src/lib.rs\ncheck storage and rendering"
+        ));
+    }
+    app.render_silent();
+    for run in 1..=benchmark_runs() {
+        let start = std::time::Instant::now();
+        app.press_mod(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        app.settle_lua();
+        let frame = app.render_to_frame();
+        let open = elapsed_ms(start.elapsed());
+        assert!(frame
+            .text()
+            .contains(&format!("review change {} ", count - 1)));
+        let mut keys = Vec::new();
+        for ch in "rare".chars() {
+            let start = std::time::Instant::now();
+            app.type_char(ch);
+            app.settle_lua();
+            app.render_silent();
+            keys.push(elapsed_ms(start.elapsed()));
+        }
+        assert!(app.presented_frame().text().contains("rare needle"));
+        app.press(KeyCode::Esc);
+        app.settle_lua();
+        app.render_silent();
+        eprintln!(
+            "HISTORY_SEARCH_SAMPLE entries={} run={run} open_ms={open:.3} key_ms={keys:.3?}",
+            count + 1
+        );
+    }
+}
+
 fn resume_bench_session_count() -> usize {
     env_positive_usize("SMELT_RESUME_BENCH_SESSIONS", 1024)
 }
@@ -1754,13 +1795,8 @@ fn resume_bench_preview_bytes() -> usize {
     env_positive_usize("SMELT_RESUME_BENCH_PREVIEW_BYTES", 5 * 1024 * 1024)
 }
 
-fn seed_resume_bench_session(id: String, updated_at_ms: u64, target_text_bytes: usize, cwd: &str) {
-    let mut session = smelt_session::Session::new(4242, std::path::PathBuf::from(cwd));
-    session.id = id.clone();
-    session.title = Some(format!("resume bench {id}"));
-    session.first_user_message = Some(format!("open resume dialog for {id}").into());
-    session.created_at_ms = updated_at_ms;
-    session.updated_at_ms = updated_at_ms;
+fn fill_resume_session(session: &mut smelt_session::Session, target_text_bytes: usize) -> usize {
+    session.first_user_message = Some("resume bench prompt 0".into());
     let mut bytes = 0usize;
     let mut turn = 0usize;
     while bytes < target_text_bytes {
@@ -1785,51 +1821,51 @@ fn seed_resume_bench_session(id: String, updated_at_ms: u64, target_text_bytes: 
         ));
         turn += 1;
     }
-    smelt_session::SessionStorage::in_state_dir()
-        .save(&session)
-        .expect("save resume bench session");
+    bytes
 }
 
-fn seed_resume_bench_sessions(count: usize) {
-    let base_time = 1_700_000_000_000u64;
-    for i in 0..count {
-        let id = format!("{i:064x}");
-        seed_resume_bench_session(id, base_time + i as u64, 128, "/resume-bench-other");
-    }
-}
-
-fn seed_resume_bench_preview_session(
-    guard: &smelt_test_support::ProcessEnvironmentGuard,
+fn seed_resume_bench_sessions(
+    app: &TestApp,
+    count: usize,
+    local: usize,
     preview_bytes: usize,
 ) -> (String, usize) {
-    let mut app = TestApp::builder()
-        .with_vim(true)
-        .build_with_test_home_guard(guard);
-    app.tui.handle_resize(120, 32);
-    let bytes = push_search_bench_transcript(&mut app, preview_bytes);
-    app.render_silent();
-    save_bench_fixture(&mut app, "resume preview");
-    let id = app.session_id();
-    assert!(
-        crate::app::history::load_transcript_tail_from_sqlite_id(
-            &app.tui.core.sessions,
-            &id,
-            80,
-            12,
-        )
-        .is_some(),
-        "resume bench preview session should have sparse transcript records"
-    );
-    (id, bytes)
+    for i in 1..count {
+        let cwd = if i < local {
+            app.cwd_str()
+        } else {
+            "/resume-bench-other"
+        };
+        let mut session = smelt_session::Session::new(4242, cwd.into());
+        session.id = format!("{i:064x}");
+        session.title = Some(format!("resume bench {}", session.id));
+        session.updated_at_ms = 1_700_000_000_000 + i as u64;
+        session.created_at_ms = session.updated_at_ms;
+        fill_resume_session(&mut session, 128);
+        app.tui
+            .core
+            .sessions
+            .save(&session)
+            .expect("save resume bench session");
+    }
+    let mut latest = app.new_session();
+    latest.title = Some("long resume target".into());
+    let bytes = fill_resume_session(&mut latest, preview_bytes);
+    save_session_with_transcript(app, &latest);
+    (latest.id, bytes)
 }
 
 fn run_resume_command_to_dialog(app: &mut TestApp) -> f64 {
+    app.type_text("/resume");
+    app.render_silent();
     let start = std::time::Instant::now();
-    assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
+    app.press(KeyCode::Enter);
     app.wait_for_lua_dialog();
     app.settle_lua();
     app.render_silent();
-    elapsed_ms(start.elapsed())
+    let ms = elapsed_ms(start.elapsed());
+    assert!(app.presented_frame().text().contains("long resume target"));
+    ms
 }
 
 fn run_resume_preview_settle(app: &mut TestApp) -> f64 {
@@ -1879,9 +1915,11 @@ fn resume_dialog_open_benchmark_suite() {
     let guard = test_home_guard();
     let count = resume_bench_session_count();
     let preview_bytes = resume_bench_preview_bytes();
-    let (latest_id, seeded_preview_bytes) =
-        seed_resume_bench_preview_session(&guard, preview_bytes);
-    seed_resume_bench_sessions(count.saturating_sub(1));
+    let local = env_positive_usize("SMELT_RESUME_BENCH_LOCAL", 1).min(count);
+    let (latest_id, seeded_preview_bytes) = {
+        let seed = TestApp::builder().build_with_test_home_guard(&guard);
+        seed_resume_bench_sessions(&seed, count, local, preview_bytes)
+    };
     let mut app = TestApp::builder()
         .with_vim(true)
         .build_without_test_home_reset(&guard);
@@ -1923,8 +1961,21 @@ fn resume_dialog_open_benchmark_suite() {
         "resume dialog did not render the selected session preview"
     );
 
+    app.press(KeyCode::Esc);
+    app.settle_lua();
+    app.render_silent();
+    let reopen_ms = run_resume_command_to_dialog(&mut app);
+    let start = std::time::Instant::now();
+    app.press(KeyCode::Enter);
+    app.settle_lua();
+    app.wait_for_session_lifecycle();
+    let frame = app.render_to_frame();
+    let select_ms = elapsed_ms(start.elapsed());
+    assert_eq!(app.session_id(), latest_id);
+    assert!(frame.text().contains("tail preview row"));
+
     eprintln!(
-        "RESUME_DIALOG_BENCH_SUMMARY sessions={} latest_id={} preview_bytes={} open_ms={:.3} preview_ms={:.3} open_session_list_us={} preview_render_us={}",
+        "RESUME_DIALOG_BENCH_SUMMARY sessions={} local={local} latest_id={} preview_bytes={} open_ms={:.3} reopen_ms={reopen_ms:.3} select_ms={select_ms:.3} preview_ms={:.3} open_session_list_us={} preview_render_us={}",
         count,
         latest_id,
         seeded_preview_bytes,
@@ -4414,39 +4465,40 @@ fn saved_hot_path_app(
     }
 
     let session_id = session.id.clone();
-    // Seed durable history and records before opening the bounded UI projection.
-    {
-        let transcript = crate::app::history::build_transcript_from_session(&app.tui.lua, &session);
-        let records = transcript
-            .history
-            .block_records_with_ids()
-            .iter()
-            .enumerate()
-            .map(|(index, record)| {
-                smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                    index,
-                    record.block_id.get(),
-                    &record.record,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .expect("project hot path fixture records");
-        let mut commit = smelt_session::full_commit(&session).expect("prepare hot path fixture");
-        commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
-            0, records,
-        ));
-        app.tui
-            .core
-            .sessions
-            .store()
-            .writer(&session_id)
-            .expect("open hot path fixture writer")
-            .commit(&smelt_session::store_identity(&session), &commit)
-            .expect("seed hot path fixture");
-    }
+    save_session_with_transcript(&app, &session);
     drop(session);
     assert!(app.resume_session(&session_id), "resume hot path fixture");
     app
+}
+
+fn save_session_with_transcript(app: &TestApp, session: &smelt_session::Session) {
+    let transcript = crate::app::history::build_transcript_from_session(&app.tui.lua, session);
+    let records = transcript
+        .history
+        .block_records_with_ids()
+        .iter()
+        .enumerate()
+        .map(|(index, record)| {
+            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
+                index,
+                record.block_id.get(),
+                &record.record,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .expect("project session fixture records");
+    let mut commit = smelt_session::full_commit(session).expect("prepare session fixture");
+    commit.transcript = Some(smelt_store::TranscriptRecordChanges::replace_from(
+        0, records,
+    ));
+    app.tui
+        .core
+        .sessions
+        .store()
+        .writer(&session.id)
+        .expect("open session fixture writer")
+        .commit(&smelt_session::store_identity(session), &commit)
+        .expect("seed session fixture");
 }
 
 /// Resumes `session_id` from a copy of the sessions root at `fixture`, with
