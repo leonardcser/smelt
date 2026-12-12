@@ -135,6 +135,12 @@ pub fn mode_char(mode: &str) -> Option<&'static str> {
     }
 }
 
+fn extends(chord: &str, sequence: &str) -> bool {
+    chord.len() > sequence.len()
+        && chord.starts_with(sequence)
+        && crate::keymap::chord_sequence_starts_with(chord, sequence)
+}
+
 fn mode_matches(binding: &str, active: &str) -> bool {
     binding.is_empty() || binding == active
 }
@@ -238,89 +244,73 @@ impl Keymaps {
     /// its defaults, then its user bindings, without disabled chords. Sorted
     /// by mode and chord.
     pub fn effective(&self, scope: &str) -> Vec<Effective<'_>> {
-        self.effective_without(scope, &[])
+        self.matching(scope, &[], |_| true).collect()
     }
 
-    /// [`Self::effective`] without the user bindings `skip`, as if they were
-    /// never set.
-    fn effective_without(&self, scope: &str, skip: &[UserKey]) -> Vec<Effective<'_>> {
-        let mut rows = BTreeMap::new();
+    /// Filter before layering, not after enumerating every binding. Keep all
+    /// modes of a matching chord: disabling it can hide an every-mode default.
+    fn matching(
+        &self,
+        scope: &str,
+        skip: &[UserKey],
+        matches: impl Fn(&str) -> bool,
+    ) -> impl Iterator<Item = Effective<'_>> {
+        let mut rows: BTreeMap<(&str, &str), Effective<'_>> = BTreeMap::new();
         let ancestry: Vec<_> = self.ancestry(scope).collect();
         // Outermost first, so inner scopes override.
         for scope in ancestry.into_iter().rev() {
-            self.layer(scope, skip, &mut rows);
-        }
-        rows.into_values().collect()
-    }
-
-    /// Add the defaults of `scope`, then its user bindings but `skip`, to `rows`.
-    fn layer<'a>(
-        &'a self,
-        scope: &str,
-        skip: &[UserKey],
-        rows: &mut BTreeMap<(&'a str, &'a str), Effective<'a>>,
-    ) {
-        let Some((scope, spec)) = self.scopes.get_key_value(scope) else {
-            return self.layer_user(scope, skip, rows);
-        };
-        for key in &spec.keys {
-            rows.insert(
-                (&key.mode, &key.chord),
-                Effective {
-                    scope,
-                    mode: &key.mode,
-                    chord: &key.chord,
-                    handler: None,
-                    action: Some(&key.action),
-                    description: self.describe(scope, &key.action),
-                    source: Source::Default,
-                },
-            );
-        }
-        self.layer_user(scope, skip, rows);
-    }
-
-    /// Add the user bindings of `scope` but `skip` to `rows`.
-    fn layer_user<'a>(
-        &'a self,
-        scope: &str,
-        skip: &[UserKey],
-        rows: &mut BTreeMap<(&'a str, &'a str), Effective<'a>>,
-    ) {
-        for (key, (binding, _)) in &self.user {
-            let (name, mode, chord) = key;
-            if name != scope || skip.contains(key) {
-                continue;
+            if let Some((scope, spec)) = self.scopes.get_key_value(scope) {
+                for key in spec.keys.iter().filter(|key| matches(&key.chord)) {
+                    rows.insert(
+                        (&key.mode, &key.chord),
+                        Effective {
+                            scope,
+                            mode: &key.mode,
+                            chord: &key.chord,
+                            handler: None,
+                            action: Some(&key.action),
+                            description: self.describe(scope, &key.action),
+                            source: Source::Default,
+                        },
+                    );
+                }
             }
-            let (handler, action) = match &binding.target {
-                Target::Disabled => {
-                    rows.remove(&(mode.as_str(), chord.as_str()));
-                    // Disabling a chord in one mode also hides an every-mode default.
-                    if !mode.is_empty() {
-                        rows.remove(&("", chord.as_str()));
-                    }
+            for (key, (binding, _)) in &self.user {
+                let (name, mode, chord) = key;
+                if name != scope || !matches(chord) || skip.contains(key) {
                     continue;
                 }
-                Target::Handler(handle) => (Some(handle), None),
-                Target::Action(action) => (None, Some(action.as_str())),
-            };
-            let description = binding
-                .description
-                .as_deref()
-                .or_else(|| self.describe(scope, action?));
-            rows.insert(
-                (mode, chord),
-                Effective {
-                    scope: name,
-                    mode,
-                    chord,
-                    handler,
-                    action,
-                    description,
-                    source: Source::User,
-                },
-            );
+                let (handler, action) = match &binding.target {
+                    Target::Disabled => {
+                        rows.remove(&(mode.as_str(), chord.as_str()));
+                        // Disabling a chord in one mode also hides an every-mode default.
+                        if !mode.is_empty() {
+                            rows.remove(&("", chord.as_str()));
+                        }
+                        continue;
+                    }
+                    Target::Handler(handle) => (Some(handle), None),
+                    Target::Action(action) => (None, Some(action.as_str())),
+                };
+                let description = binding
+                    .description
+                    .as_deref()
+                    .or_else(|| self.describe(scope, action?));
+                rows.insert(
+                    (mode, chord),
+                    Effective {
+                        scope: name,
+                        mode,
+                        chord,
+                        handler,
+                        action,
+                        description,
+                        source: Source::User,
+                    },
+                );
+            }
         }
+        rows.into_values()
     }
 
     /// The description of `action` in `scope` or the nearest ancestor that
@@ -333,15 +323,14 @@ impl Keymaps {
 
     /// Bindings of `frame` that apply in its mode. A mode-specific binding
     /// shadows an every-mode one for the same chord.
-    fn active<'a>(&'a self, frame: Frame<'_>, skip: &[UserKey]) -> Vec<Effective<'a>> {
+    fn active(&self, frame: Frame<'_>, matches: impl Fn(&str) -> bool) -> Vec<Effective<'_>> {
         let mut rows: Vec<_> = self
-            .effective_without(frame.scope, skip)
-            .into_iter()
+            .matching(frame.scope, &[], matches)
             .filter(|row| mode_matches(row.mode, frame.mode))
             .collect();
         // Every-mode rows sort first; keep the later, mode-specific one.
         rows.sort_by(|a, b| a.chord.cmp(b.chord).then(a.mode.cmp(b.mode)));
-        let mut active: Vec<Effective<'a>> = Vec::with_capacity(rows.len());
+        let mut active: Vec<Effective<'_>> = Vec::with_capacity(rows.len());
         for row in rows {
             match active.last_mut() {
                 Some(last) if last.chord == row.chord => *last = row,
@@ -365,9 +354,10 @@ impl Keymaps {
         skip: &[UserKey],
     ) -> Option<Hit<'_>> {
         frames.iter().enumerate().find_map(|(index, frame)| {
-            self.active(*frame, skip)
-                .into_iter()
-                .find(|row| row.chord == chord)
+            self.matching(frame.scope, skip, |candidate| candidate == chord)
+                .filter(|row| mode_matches(row.mode, frame.mode))
+                // Every-mode rows sort before a mode-specific override.
+                .last()
                 .map(|row| Hit {
                     frame: index,
                     handler: row.handler,
@@ -386,10 +376,8 @@ impl Keymaps {
     /// Whether any binding in `frames` strictly extends `sequence`.
     pub fn has_longer(&self, frames: &[Frame<'_>], sequence: &str) -> bool {
         frames.iter().any(|frame| {
-            self.active(*frame, &[]).iter().any(|row| {
-                row.chord.len() > sequence.len()
-                    && crate::keymap::chord_sequence_starts_with(row.chord, sequence)
-            })
+            self.matching(frame.scope, &[], |chord| extends(chord, sequence))
+                .any(|row| mode_matches(row.mode, frame.mode))
         })
     }
 
@@ -399,11 +387,8 @@ impl Keymaps {
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
         for frame in frames {
-            for row in self.active(*frame, &[]) {
-                if row.chord.len() <= sequence.len()
-                    || !crate::keymap::chord_sequence_starts_with(row.chord, sequence)
-                    || !seen.insert(row.chord.to_string())
-                {
+            for row in self.active(*frame, |chord| extends(chord, sequence)) {
+                if !seen.insert(row.chord.to_string()) {
                     continue;
                 }
                 rows.push(KeymapPrefix {
@@ -532,6 +517,35 @@ mod tests {
             .unwrap();
         keymaps.set("diff", "n", "q", disabled());
         assert!(keymaps.resolve(&frames(&["diff"], "n"), "q").is_none());
+    }
+
+    #[test]
+    fn exact_dispatch_and_prefixes_share_mode_precedence() {
+        let mut keys = Keymaps::default();
+        keys.declare(
+            "editor",
+            spec(&[
+                ("", "gg", "any"),
+                ("n", "gg", "normal"),
+                ("", "<C-j>", "line"),
+            ]),
+        )
+        .unwrap();
+        let chain = frames(&["editor"], "n");
+        keys.set("editor", "n", "gg", action("user"));
+        let hit = keys.resolve(&chain, "gg").unwrap();
+        assert_eq!(hit.action, Some("user"));
+        let skipped = [hit.user.unwrap()];
+        assert_eq!(
+            keys.resolve_without(&chain, "gg", &skipped).unwrap().action,
+            Some("normal")
+        );
+        assert_eq!(keys.prefixes(&chain, "g").len(), 1);
+        assert!(!keys.has_longer(&chain, "<"));
+        assert_eq!(
+            resolved(&keys, &frames(&["editor"], "i"), "gg"),
+            Some((0, "any"))
+        );
     }
 
     #[test]
