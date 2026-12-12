@@ -54,6 +54,9 @@ dim: 96 86
  14   1   4 attrs=dim
  14   6   2 attrs=dim
  14  85  10 attrs=dim
+ 15   2  15 attrs=dim
+ 16   2  15 attrs=dim
+ 17   2  11 attrs=dim
  19   0   1 fg=AnsiValue(77)
  19   1  15 attrs=dim
  19  85  10 attrs=dim

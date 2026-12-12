@@ -20,6 +20,8 @@ dim: 56 20
   5   1   8 attrs=dim
   5  10   2 attrs=dim
   5  45  10 attrs=dim
+  6   2   4 attrs=dim
+  7   2   4 attrs=dim
   9   0   1 fg=AnsiValue(8)
   9   1   5 attrs=dim
   9   7  12 fg=Rgb { r: 255, g: 255, b: 255 }

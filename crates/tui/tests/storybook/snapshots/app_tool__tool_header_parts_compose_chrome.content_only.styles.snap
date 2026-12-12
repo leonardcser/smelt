@@ -18,6 +18,8 @@ dim: 56 20
   5   0   7 attrs=dim
   5   8   2 attrs=dim
   5  45  10 attrs=dim
+  6   2   4 attrs=dim
+  7   2   4 attrs=dim
   9   0   4 attrs=dim
   9   5  12 fg=Rgb { r: 255, g: 255, b: 255 }
   9  17  12 fg=Rgb { r: 253, g: 151, b: 31 }
