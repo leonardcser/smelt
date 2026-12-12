@@ -2332,14 +2332,18 @@ fn optional_goal_and_notebook_plugins_follow_config_reload() {
     std::fs::write(&init, "").unwrap();
     let mut app = TestApp::builder().with_config_dir(config.path()).build();
     let assert_tools = |app: &mut TestApp, enabled: bool| {
-        assert!(app.run_lua(&format!(r#"
+        assert!(app.run_lua(&format!(
+            r#"
             local tools = {{}}
             for _, name in ipairs(smelt.tools.list()) do tools[name] = true end
-            for _, name in ipairs({{ 'create_goal', 'get_goal', 'update_goal', 'clear_goal', 'edit_notebook' }}) do
+            for _, name in ipairs({{
+                'create_goal', 'get_goal', 'update_goal', 'set_goal_state', 'clear_goal', 'edit_notebook'
+            }}) do
                 assert((tools[name] == true) == {enabled}, name)
             end
             assert((package.loaded['smelt.goal.command'] ~= nil) == {enabled})
-        "#)));
+        "#
+        )));
     };
     assert_tools(&mut app, false);
     assert!(app.run_lua("assert(package.loaded['smelt.goal'] == nil)"));

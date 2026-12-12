@@ -172,7 +172,7 @@ fn clear_goal_tool_removes_goal_and_context_without_interrupting_turn() {
     }
 }
 
-fn call_update_goal(app: &mut TestApp, args: serde_json::Value) -> (String, bool) {
+fn call_goal_tool(app: &mut TestApp, name: &str, args: serde_json::Value) -> (String, bool) {
     let args = args
         .as_object()
         .unwrap()
@@ -183,8 +183,8 @@ fn call_update_goal(app: &mut TestApp, args: serde_json::Value) -> (String, bool
         &mut app.tui,
         1,
         protocol::InvocationId::new(1),
-        "update-goal".into(),
-        "update_goal".into(),
+        "goal-tool".into(),
+        name.into(),
         args,
     );
     app.drain_engine_sends()
@@ -195,53 +195,105 @@ fn call_update_goal(app: &mut TestApp, args: serde_json::Value) -> (String, bool
             } => Some((content, is_error)),
             _ => None,
         })
-        .expect("update_goal returns a tool result")
+        .expect("goal tool returns a result")
 }
 
 #[test]
-fn update_goal_tool_records_progress_and_state() {
+fn progress_preserves_auto_continue_until_verified_completion() {
+    use serde_json::json;
     let mut app = goal_builder().build();
+    assert!(app.run_lua(r#"assert(require("smelt.goal").create("verify replays"))"#));
+    for (name, args) in [
+        ("update_goal", json!({})),
+        (
+            "update_goal",
+            json!({"progress":"Pass A", "state":"done", "reason":"placeholder"}),
+        ),
+        (
+            "update_goal",
+            json!({"progress":"Pass B", "state":"blocked", "reason":"placeholder"}),
+        ),
+        (
+            "set_goal_state",
+            json!({"state":"blocked", "reason":" Placeholder "}),
+        ),
+        (
+            "set_goal_state",
+            json!({"state":"done", "reason":"placeholder"}),
+        ),
+        ("set_goal_state", json!({"state":"done"})),
+        (
+            "set_goal_state",
+            json!({"state":"paused", "reason":"waiting"}),
+        ),
+        (
+            "set_goal_state",
+            json!({"state":"blocked", "reason":"Missing replay", "progress":"Pass B"}),
+        ),
+    ] {
+        assert!(call_goal_tool(&mut app, name, args).1, "{name}");
+    }
     assert!(app.run_lua(
-        r#"assert(require("smelt.goal").create("finish the work", { auto_continue = false }))"#,
+        r#"
+        local goal = require("smelt.goal").current()
+        assert(goal.state == "active" and goal.auto_continue and not goal.progress)
+    "#
     ));
-
-    let (_, is_error) = call_update_goal(&mut app, serde_json::json!({}));
-    assert!(is_error, "empty update is rejected");
-    let (_, is_error) = call_update_goal(
-        &mut app,
-        serde_json::json!({ "progress": "Step 1/2", "state": "paused" }),
+    assert!(!call_goal_tool(&mut app, "update_goal", json!({"progress":"Pass B"})).1);
+    assert!(app.run_lua(r#"assert(require("smelt.goal").auto_continue_request())"#));
+    assert!(
+        !call_goal_tool(
+            &mut app,
+            "set_goal_state",
+            json!({"state":"done", "reason":"All replays passed"})
+        )
+        .1
     );
-    assert!(is_error, "invalid state is rejected");
-    let (_, is_error) = call_update_goal(&mut app, serde_json::json!({ "reason": "why" }));
-    assert!(is_error, "reason without state is rejected");
     assert!(app.run_lua(
         r#"
-            local goal = require("smelt.goal").current()
-            assert(goal.state == "active" and goal.progress == nil)
-        "#,
+        local goal = require("smelt.goal").current()
+        assert(goal.state == "done" and not goal.auto_continue and goal.progress.label == "Pass B")
+        assert(goal.reason == "All replays passed")
+    "#
     ));
+}
 
-    let (_, is_error) = call_update_goal(&mut app, serde_json::json!({ "progress": "Step 1/2" }));
-    assert!(!is_error);
-    assert!(app.run_lua(
-        r#"
+#[test]
+fn agent_resume_restores_original_mode_only_for_agent_blocks() {
+    use serde_json::json;
+    let mut app = goal_builder().build();
+    let block = json!({"state":"blocked", "reason":"Missing replay"});
+    let resume = json!({"state":"active", "reason":"Replay restored"});
+    for auto in [true, false] {
+        assert!(app.run_lua(&format!(
+            r#"assert(require("smelt.goal").create("verify", {{ auto_continue = {auto} }}))"#
+        )));
+        assert!(!call_goal_tool(&mut app, "set_goal_state", block.clone()).1);
+        assert!(!call_goal_tool(&mut app, "update_goal", json!({"progress":"Pass B"})).1);
+        app.reload_lua();
+        assert!(app.run_lua(r#"assert(not require("smelt.goal").auto_continue_request())"#));
+        assert!(!call_goal_tool(&mut app, "set_goal_state", resume.clone()).1);
+        assert!(app.run_lua(&format!(
+            r#"
             local goal = require("smelt.goal").current()
-            assert(goal.state == "active" and goal.progress.label == "Step 1/2")
-        "#,
-    ));
-
-    let (_, is_error) = call_update_goal(
-        &mut app,
-        serde_json::json!({ "progress": "Step 2/2", "state": "done", "reason": "tests pass" }),
-    );
-    assert!(!is_error);
-    assert!(app.run_lua(
-        r#"
-            local goal = require("smelt.goal").current()
-            assert(goal.state == "done" and goal.progress.label == "Step 2/2")
-            assert(goal.reason == "tests pass")
-        "#,
-    ));
+            assert(goal.state == "active" and goal.auto_continue == {auto} and not goal.reason)
+        "#
+        )));
+    }
+    for command in ["pause", "block user request"] {
+        assert!(!call_goal_tool(&mut app, "set_goal_state", block.clone()).1);
+        assert!(app.run_lua(&format!(r#"require("smelt.goal").command("{command}")"#)));
+        assert!(call_goal_tool(&mut app, "set_goal_state", block.clone()).1);
+        assert!(call_goal_tool(&mut app, "set_goal_state", resume.clone()).1);
+        assert!(app.run_lua(
+            r#"
+            local goal = require("smelt.goal")
+            assert(not goal.auto_continue_request())
+            goal.command("resume")
+            assert(goal.auto_continue_request())
+        "#
+        ));
+    }
 }
 
 #[test]
@@ -755,7 +807,7 @@ fn lua_goal_module_persists_and_updates_session_goal() {
 }
 
 #[test]
-fn lua_goal_tools_limit_model_state_updates_to_done_or_blocked() {
+fn lua_goal_tools_separate_progress_from_lifecycle_changes() {
     let mut app = TestApp::builder().build();
 
     assert!(app.run_lua(r#"require("smelt.goal").setup()"#));
@@ -779,11 +831,27 @@ fn lua_goal_tools_limit_model_state_updates_to_done_or_blocked() {
     let update = tools
         .iter()
         .find(|tool| tool.name == "update_goal")
-        .expect("update_goal should be registered");
-    assert!(update
-        .description
-        .contains("cannot pause, resume, clear, or rewrite"));
-    assert!(update.description.contains("Use clear_goal only when"));
+        .unwrap();
+    assert_eq!(
+        update.parameters["required"],
+        serde_json::json!(["progress"])
+    );
+    assert_eq!(
+        update.parameters["properties"].as_object().unwrap().len(),
+        1
+    );
+    let state = tools
+        .iter()
+        .find(|tool| tool.name == "set_goal_state")
+        .unwrap();
+    assert_eq!(
+        state.parameters["required"],
+        serde_json::json!(["state", "reason"])
+    );
+    assert_eq!(
+        state.parameters["properties"]["state"]["enum"],
+        serde_json::json!(["done", "blocked", "active"])
+    );
 
     let clear = tools
         .iter()
@@ -795,18 +863,6 @@ fn lua_goal_tools_limit_model_state_updates_to_done_or_blocked() {
     assert!(clear.description.contains("clear, cancel, stop, or remove"));
     assert_eq!(clear.parameters["required"], serde_json::json!([]));
     assert_eq!(clear.parameters["properties"], serde_json::json!({}));
-    assert_eq!(
-        update.parameters["properties"]["state"]["enum"],
-        serde_json::json!(["done", "blocked"])
-    );
-    assert_eq!(
-        update.parameters["properties"]["progress"]["type"],
-        "string"
-    );
-    assert!(update.parameters["properties"].get("activity").is_none());
-    assert!(update.parameters["properties"].get("summary").is_none());
-    assert_eq!(update.parameters["required"], serde_json::json!([]));
-    assert!(tools.iter().all(|tool| tool.name != "update_goal_progress"));
 }
 
 #[test]
@@ -855,8 +911,8 @@ fn lua_goal_auto_continue_scheduled_during_turn_starts_when_idle() {
             assert(_G.__goal_submit.body:find("skip routine substeps and live activity", 1, true))
             assert(_G.__goal_submit.body:find("Preserve the original scope", 1, true))
             assert(_G.__goal_submit.body:find("Treat incomplete, indirect, weak, or missing evidence as not done", 1, true))
-            assert(_G.__goal_submit.body:find("state=\"done\"", 1, true))
-            assert(_G.__goal_submit.body:find("state=\"blocked\"", 1, true))
+            assert(_G.__goal_submit.body:find("call set_goal_state with state=done", 1, true))
+            assert(_G.__goal_submit.body:find("call set_goal_state with state=blocked", 1, true))
         "##,
     ));
 }

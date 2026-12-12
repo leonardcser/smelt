@@ -342,17 +342,21 @@ unfinished goal exists.
 
 ### `update_goal`
 
-Reports on the current goal. `progress` records a durable phase or milestone
-label; use it when starting a meaningful step, not for routine substeps. `state`
-marks the goal `done` with completion evidence, or `blocked` with the exact
-external blocker. At least one of `progress` or `state` is required, and both
-may be sent together. It cannot pause, resume, clear, or rewrite a goal.
+Takes only `progress` (required), a short label for a meaningful phase or
+milestone. Updating progress never changes the goal state or auto-continue.
 
-| Parameter | Description |
-| --------- | ----------- |
-| `progress` | Short durable progress label |
-| `state` | `done` or `blocked` |
-| `reason` | Completion evidence or blocker (with `state`) |
+### `set_goal_state`
+
+Requires both `state` and `reason`. Use `update_goal` for progress instead.
+
+| `state` | Required `reason` |
+| ------- | ----------------- |
+| `done` | Current evidence that the full objective is complete. |
+| `blocked` | Why no meaningful work can proceed without user input or an external change. |
+| `active` | Why an agent-created block no longer applies. |
+
+`done` and `blocked` stop auto-continue. `active` restores the previous setting.
+Only the user can lift a manual pause or a block of unknown origin with `/goal resume`.
 
 ### `clear_goal`
 
