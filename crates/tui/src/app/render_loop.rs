@@ -1123,6 +1123,7 @@ impl TuiApp {
     fn compose_frame(&mut self) -> crate::lua::paint::PaintClock {
         let _perf = smelt_perf::perf::begin("compositor:compose");
         self.apply_pending_transcript_work();
+        self.conversation.sync_pending_transcript();
         // Published after queued work is applied: it can end the turn, and
         // renderers must paint that state rather than the previous one.
         self.publish_diff_signals();

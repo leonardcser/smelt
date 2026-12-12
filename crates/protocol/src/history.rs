@@ -1018,15 +1018,14 @@ impl HistoryItem {
 /// Orders items that join the conversation at the same moment: deliveries
 /// gather into runs of one [`DeliveryEvent::run`], each where its first
 /// delivery arrived, and keep their arrival order within it. Each other item
-/// is a run of its own.
-pub fn in_arrival_runs<T>(items: Vec<T>, item: impl Fn(&T) -> &HistoryItem) -> Vec<T> {
+/// is a run of its own. `note` gives the note of an item, if it is one.
+pub fn in_arrival_runs<T>(items: Vec<T>, note: impl Fn(&T) -> Option<&HistoryNote>) -> Vec<T> {
     let mut first = std::collections::HashMap::new();
     let mut keyed: Vec<(usize, T)> = items
         .into_iter()
         .enumerate()
         .map(|(index, value)| {
-            let run = item(&value)
-                .as_note()
+            let run = note(&value)
                 .and_then(HistoryNote::delivery_event)
                 .map(DeliveryEvent::run);
             let key = run.map_or(index, |run| *first.entry(run).or_insert(index));
@@ -2071,7 +2070,7 @@ mod tests {
             process("2"),
         ];
         assert_eq!(
-            in_arrival_runs(arrived, |item| item),
+            in_arrival_runs(arrived, HistoryItem::as_note),
             vec![message("a"), message("b"), process("1"), process("2"), mode]
         );
     }

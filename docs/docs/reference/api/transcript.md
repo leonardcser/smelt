@@ -140,30 +140,6 @@ fun(row: integer?): table?
 
 Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand.
 
-## `smelt.transcript.pending`
-
-```lua
-smelt.bar.Bar
-```
-
-Types: [`smelt.bar.Bar`](types.md#smeltbarbar)
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-The strip of blocks that wait to join the transcript. It takes no rows
-while nothing is pending. Its built-in `deliveries` source shows one row
-per run of pending deliveries, in the order each run first arrived.
-
-## `smelt.transcript.pending_blocks`
-
-```lua
-fun(): table
-```
-
-**Availability:** Terminal UI only; raises in headless mode.
-
-Return the blocks that wait to join the transcript. A note that arrives during a turn, such as a finished background process or another agent's message, joins the transcript at the next request boundary, or once the native session finishes the steps before it. Notes the app stages come first, then notes the native session holds; in each part, deliveries join in runs of one kind (`run`), each run where its first delivery arrived. Each entry has the shape block renderers get, without `id` and `index`; `kind` is the block kind, such as `delivery`. The `transcript_pending_revision` signal changes whenever this list changes.
-
 ## `smelt.transcript.pills`
 
 ```lua

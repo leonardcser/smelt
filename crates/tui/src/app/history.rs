@@ -760,16 +760,21 @@ pub(crate) fn history_note_to_block(
             Some(crate::lua::mode_block(lua, note.mode(), note.text()))
         }
         protocol::HistoryNoteKind::Context => None,
-        protocol::HistoryNoteKind::Delivery => Some(Block::Delivery {
-            text: note.text().to_string(),
-            event: note.delivery_event().cloned().unwrap_or_default(),
-            body: note.delivery_body().map(Into::into),
-        }),
+        protocol::HistoryNoteKind::Delivery => delivery_block(note),
         protocol::HistoryNoteKind::Compaction => Some(Block::Compacted {
             summary: note.text().to_string(),
             kept: Vec::new(),
         }),
     }
+}
+
+/// The block of `note` when it is a delivery.
+pub(crate) fn delivery_block(note: &protocol::HistoryNote) -> Option<Block> {
+    (note.kind() == protocol::HistoryNoteKind::Delivery).then(|| Block::Delivery {
+        text: note.text().to_string(),
+        event: note.delivery_event().cloned().unwrap_or_default(),
+        body: note.delivery_body().map(Into::into),
+    })
 }
 
 fn push_note_block(

@@ -6495,6 +6495,10 @@ impl TranscriptDocument {
         Some(id)
     }
 
+    pub(crate) fn set_pending(&mut self, blocks: Vec<Block>) {
+        self.content.transcript.set_pending(blocks);
+    }
+
     pub(crate) fn compaction_preview_id(&self) -> Option<BlockId> {
         self.content.compaction_preview_id
     }
@@ -9940,9 +9944,9 @@ impl TuiApp {
         if self.block_read_only_mutation("update read-only session history") {
             return;
         }
-        for append in
-            protocol::in_arrival_runs(self.conversation.runtime.pending.take(), |a| &a.item)
-        {
+        for append in protocol::in_arrival_runs(self.conversation.runtime.pending.take(), |a| {
+            a.item.as_note()
+        }) {
             self.apply_history_note(&append);
         }
     }

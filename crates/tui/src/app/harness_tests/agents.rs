@@ -910,7 +910,8 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
     let (message_col, message_row) = app
         .screen_position("← worker")
         .unwrap_or_else(|| panic!("{}", frame.text()));
-    assert_eq!(message_row, process_row + 1, "{}", frame.text());
+    // Pending blocks keep the gap they will have once they join.
+    assert_eq!(message_row, process_row + 2, "{}", frame.text());
     assert!(frame.styles[process_row as usize][process_col as usize].dim);
     assert!(frame.styles[message_row as usize][message_col as usize].dim);
 
@@ -930,7 +931,7 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
     assert_eq!(
         frame.text().matches("← worker").count(),
         1,
-        "the message left the pending strip: {}",
+        "the message joined once: {}",
         frame.text()
     );
     let (col, row) = app

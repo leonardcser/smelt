@@ -238,6 +238,10 @@ pub(crate) enum TranscriptMutation {
         summary: String,
     },
     ClearCompactionPreview,
+    /// Makes `blocks` the notes shown after the transcript until they join it.
+    SetPending {
+        blocks: Vec<Block>,
+    },
     RewriteBlock {
         id: BlockId,
         block: Block,
@@ -615,6 +619,10 @@ fn apply_to_transcript(
         TranscriptMutation::ClearCompactionPreview => {
             block_id = transcript.clear_compaction_preview();
             block_id.is_some()
+        }
+        TranscriptMutation::SetPending { blocks } => {
+            transcript.set_pending(blocks);
+            true
         }
         TranscriptMutation::RewriteBlock { id, block } => {
             transcript.history_mut().rewrite(id, block);

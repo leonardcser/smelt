@@ -347,7 +347,7 @@ impl CompileJob<'_> {
                 history,
                 policy,
             } => {
-                let node = group_render_node(index, &group, self.view_state);
+                let node = group_render_node(history, index, &group, self.view_state);
                 let mut refresh_after_ms = None;
                 let mut reads_width = false;
                 // Most collapsed groups need only bounded metadata. Resolve full
@@ -1514,10 +1514,12 @@ pub fn compile_block(block: &Block) -> LayoutIr {
 }
 
 fn group_render_node(
+    history: &BlockHistory,
     node_index: usize,
     group: &RenderGroupNode,
     view_state: ViewState,
 ) -> TranscriptRenderNode {
+    let pending = group.child_ids().any(|id| history.is_pending(id));
     TranscriptRenderNode::group(
         group.id,
         node_index,
@@ -1531,6 +1533,7 @@ fn group_render_node(
             .collect(),
         group.child_ids().collect(),
     )
+    .pending(pending)
 }
 
 fn group_child_compile_sources<'a>(
@@ -1586,12 +1589,10 @@ fn block_render_node(
         Block::ToolCall { .. } => history.tool_state(id),
         _ => None,
     };
-    Some(smelt_core::lua::runtime::transcript_block_render_node(
-        id,
-        block_index,
-        block,
-        state,
-    ))
+    Some(
+        smelt_core::lua::runtime::transcript_block_render_node(id, block_index, block, state)
+            .pending(history.is_pending(id)),
+    )
 }
 
 fn view_state_label(view_state: ViewState) -> &'static str {

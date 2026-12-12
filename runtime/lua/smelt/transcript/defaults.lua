@@ -118,11 +118,14 @@ local block_parts = {
   compaction_preview = true, code = true,
 }
 
---- Render a semantic block through its composed renderer part.
+--- Render a semantic block through its composed renderer part. A pending
+--- block renders dimmed until it joins history.
 ---@type fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
 function M.render(block, ctx)
   block = block or {}
-  return smelt.transcript.render_part(block_parts[block.kind] and block.kind or "unknown", block, ctx)
+  local node = smelt.transcript.render_part(block_parts[block.kind] and block.kind or "unknown", block, ctx)
+  if block.pending then return layout.style(node, { dim = true }) end
+  return node
 end
 
 function M.render_group(block, ctx)

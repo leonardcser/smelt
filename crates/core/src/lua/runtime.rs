@@ -121,7 +121,6 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("statusline.lua"),
     BootstrapChunk::ui("headerline.lua"),
     BootstrapChunk::ui("scroll_pills.lua"),
-    BootstrapChunk::ui("transcript_pending.lua"),
     BootstrapChunk::ui("layout.lua"),
     BootstrapChunk::ui("splits.lua"),
     BootstrapChunk::host("permissions.lua"),
@@ -2953,18 +2952,10 @@ fn transcript_render_node_to_lua_table(
     let table = render_fields_to_lua_table(lua, node.kind, &node.fields)?;
     table.set("id", node.id)?;
     table.set("index", node.index)?;
+    if node.pending {
+        table.set("pending", true)?;
+    }
     Ok(table)
-}
-
-/// The renderer table of a block that is not in the transcript, such as a note
-/// that waits to join it: the shape block renderers get, without `id` and
-/// `index`.
-pub fn transcript_block_lua_table(lua: &Lua, block: &Block) -> LuaResult<mlua::Table> {
-    render_fields_to_lua_table(
-        lua,
-        block.kind(),
-        &transcript_block_render_fields(block, None),
-    )
 }
 
 fn render_fields_to_lua_table(
@@ -3272,6 +3263,7 @@ pub struct TranscriptRenderNode {
     index: usize,
     kind: &'static str,
     fields: TranscriptRenderFields,
+    pending: bool,
 }
 
 fn kept_history_to_lua(lua: &Lua, kept: &[KeptHistoryItem]) -> LuaResult<mlua::Table> {
@@ -3407,7 +3399,14 @@ impl TranscriptRenderNode {
                 children,
                 child_ids,
             },
+            pending: false,
         }
+    }
+
+    /// Marks a node whose blocks wait to join history.
+    pub fn pending(mut self, pending: bool) -> Self {
+        self.pending = pending;
+        self
     }
 
     pub fn kind(&self) -> &'static str {
@@ -3431,6 +3430,7 @@ pub fn transcript_block_render_node(
         index,
         kind: block.kind(),
         fields: transcript_block_render_fields(block, state),
+        pending: false,
     }
 }
 

@@ -12,8 +12,9 @@ smelt keeps rendering and handling input.
 ## Deliver a background event
 
 In the TUI, `smelt.session.deliver` sends the model an event at the next
-request boundary. If the agent is idle, it starts a turn. Call it from a
-hook or callback:
+request boundary. If the agent is idle, it starts a turn. Until it joins,
+it waits dimmed at the end of the transcript, with `pending = true` on its
+renderer block. Call it from a hook or callback:
 
 ```lua
 local ok, err = smelt.session.deliver({

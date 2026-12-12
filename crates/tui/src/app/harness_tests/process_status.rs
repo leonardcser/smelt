@@ -876,7 +876,7 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
 }
 
 #[test]
-fn mid_turn_job_completions_wait_dimmed_under_the_transcript() {
+fn mid_turn_job_completions_wait_dimmed_at_the_transcript_end() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(90, 24);
     app.start_turn(7);
@@ -914,13 +914,18 @@ fn mid_turn_job_completions_wait_dimmed_under_the_transcript() {
         assert_eq!(
             frame.text().matches("background process").count(),
             1,
-            "pending notes share one row: {}",
+            "pending notes group: {}",
             frame.text()
         );
     }
-    assert!(transcript_viewport_lines(&app)
-        .iter()
-        .all(|line| !line.contains("background process")));
+    let lines = transcript_viewport_lines(&app);
+    assert!(
+        lines
+            .iter()
+            .rfind(|line| !line.trim().is_empty())
+            .is_some_and(|line| line.contains("background processes finished: 2")),
+        "pending notes end the transcript: {lines:?}"
+    );
 
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::HistoryAppended {
@@ -936,6 +941,50 @@ fn mid_turn_job_completions_wait_dimmed_under_the_transcript() {
     assert!(transcript_viewport_lines(&app)
         .iter()
         .any(|line| line.contains("background processes finished: 2")));
+}
+
+#[test]
+fn pending_job_completions_scroll_with_the_transcript() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(60, 14);
+    app.start_turn(7);
+    for index in 0..12 {
+        app.push_user_block(&format!("message {index}"));
+    }
+    app.render_to_frame();
+    app.pin_transcript_scroll(0);
+    app.render_to_frame();
+    let scrolled = transcript_viewport_lines(&app);
+    assert!(
+        scrolled.iter().any(|line| line.contains("message 0")),
+        "{scrolled:?}"
+    );
+    let top = app.tui.transcript_scroll_top();
+
+    app.tui
+        .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
+            smelt_tools::process::JobCompletion {
+                id: "4242".into(),
+                exit_code: Some(0),
+                termination: protocol::JobTermination::Exited,
+                output: String::new(),
+            },
+        ));
+    let frame = app.render_to_frame();
+    assert!(
+        !frame.text().contains("background process"),
+        "{}",
+        frame.text()
+    );
+    assert_eq!(transcript_viewport_lines(&app), scrolled);
+    assert_eq!(app.tui.transcript_scroll_top(), top);
+
+    app.jump_transcript_to_bottom();
+    let frame = app.render_to_frame();
+    let (col, row) = app
+        .screen_position("background process 4242 finished successfully")
+        .unwrap_or_else(|| panic!("{}", frame.text()));
+    assert!(frame.styles[row as usize][col as usize].dim);
 }
 
 #[test]

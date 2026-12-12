@@ -1135,12 +1135,25 @@ fn can_share_group_run(
     left: usize,
     right: usize,
 ) -> bool {
-    groups.iter().any(|spec| {
-        selector_matches(history, spec, left)
-            && selector_matches(history, spec, right)
-            && group_bucket(history, spec, left).unwrap_or_else(|| spec.name.clone())
-                == group_bucket(history, spec, right).unwrap_or_else(|| spec.name.clone())
-    })
+    same_side_of_pending(history, left, right)
+        && groups.iter().any(|spec| {
+            selector_matches(history, spec, left)
+                && selector_matches(history, spec, right)
+                && group_bucket(history, spec, left).unwrap_or_else(|| spec.name.clone())
+                    == group_bucket(history, spec, right).unwrap_or_else(|| spec.name.clone())
+        })
+}
+
+/// Pending blocks group only with each other: a group renders as pending or
+/// not as a whole.
+fn same_side_of_pending(history: &BlockHistory, left: usize, right: usize) -> bool {
+    let pending = |index: usize| {
+        history
+            .window()
+            .get(index)
+            .is_some_and(|id| history.is_pending(*id))
+    };
+    pending(left) == pending(right)
 }
 
 fn matching_group_run<'a>(
@@ -1155,6 +1168,7 @@ fn matching_group_run<'a>(
         let bucket = group_bucket(history, spec, start).unwrap_or_else(|| spec.name.clone());
         let mut end = start + 1;
         while end < history.window().len()
+            && same_side_of_pending(history, start, end)
             && selector_matches(history, spec, end)
             && group_bucket(history, spec, end).unwrap_or_else(|| spec.name.clone()) == bucket
         {
@@ -1406,6 +1420,50 @@ mod tests {
             }),
             ViewState::Expanded
         );
+    }
+
+    #[test]
+    fn pending_deliveries_group_apart_from_joined_ones() {
+        let process = |id: &str| Block::Delivery {
+            text: format!("Background process {id} finished successfully."),
+            body: None,
+            event: protocol::DeliveryEvent::process_ended(
+                id,
+                Some(0),
+                protocol::JobTermination::Exited,
+            ),
+        };
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        transcript.push(process("1"));
+        transcript.push(process("2"));
+        transcript.set_pending([process("3"), process("4")]);
+        let spec = TranscriptGroupSpec {
+            name: "processes".into(),
+            priority: 0,
+            registration_order: 0,
+            min: 2,
+            default_view: None,
+            selector: smelt_core::lua::TranscriptGroupSelector {
+                kind: Some("delivery".into()),
+                name: None,
+                names: Vec::new(),
+                terminal: None,
+                fields: Vec::new(),
+            },
+            bucket: None,
+        };
+
+        let plan = TranscriptScene::for_history_with_groups(&transcript.history, &[spec], 1);
+
+        let ranges = plan
+            .nodes
+            .iter()
+            .map(|node| match node {
+                RenderNode::Group(group) => group.child_range.clone(),
+                RenderNode::Block { block_index, .. } => *block_index..*block_index + 1,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ranges, vec![0..2, 2..4]);
     }
 
     #[test]

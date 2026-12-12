@@ -1,17 +1,17 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
-assertion_line: 758
+assertion_line: 760
 expression: frame.text()
 ---
-
-
-
-
-
-
 monitor events: 2 from watch log
+
 background process 4210 finished successfully
+
 ← worker
+  Done.
+
+
+
 
 ─ ● … ──────────────────────────────────────────────────────────────────────
 

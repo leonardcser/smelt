@@ -951,6 +951,10 @@ pub enum BlockOrigin {
     /// Visible input whose preparation has not yet entered canonical history.
     #[serde(skip)]
     Accepted,
+    /// A note that waits to join history at the next request boundary. It
+    /// stays after every other block until it joins as a new block.
+    #[serde(skip)]
+    Pending,
     History(usize),
     Checkpoint {
         history_index: usize,
@@ -2136,11 +2140,13 @@ impl BlockEntry {
     }
 
     fn is_persisted_block(&self) -> bool {
-        self.metadata.origin != Some(BlockOrigin::Accepted)
-            && !matches!(
-                self.block,
-                Block::ToolDraft(_) | Block::CompactionPreview { .. }
-            )
+        !matches!(
+            self.metadata.origin,
+            Some(BlockOrigin::Accepted | BlockOrigin::Pending)
+        ) && !matches!(
+            self.block,
+            Block::ToolDraft(_) | Block::CompactionPreview { .. }
+        )
     }
 
     fn navigation_signature(&self) -> (&'static str, String) {
@@ -3279,7 +3285,7 @@ impl BlockHistory {
     }
 
     pub fn is_stable_scroll_anchor(&self, id: BlockId) -> bool {
-        self.block(id).is_some_and(Block::is_stable_scroll_anchor)
+        !self.is_pending(id) && self.block(id).is_some_and(Block::is_stable_scroll_anchor)
     }
 
     pub fn block_kind(&self, id: BlockId) -> Option<&'static str> {
@@ -3509,13 +3515,47 @@ impl BlockHistory {
         }
     }
 
-    /// The last block of the transcript, when it is resident. It stays
-    /// resident until a removal or truncation drops the blocks after it.
+    /// The last block of the transcript before the pending blocks, when it is
+    /// resident. It stays resident until a removal or truncation drops the
+    /// blocks after it.
     pub fn last_transcript_block_id(&self) -> Option<BlockId> {
-        match self.tail.last() {
-            Some(id) => Some(*id),
-            None if self.window_end() == self.record_count => self.window.last().copied(),
-            None => None,
+        let window = (self.window_end() == self.tail_start()).then_some(&self.window);
+        self.tail
+            .iter()
+            .rev()
+            .chain(window.into_iter().flat_map(|window| window.iter().rev()))
+            .copied()
+            .find(|id| !self.is_pending(*id))
+    }
+
+    /// The blocks that wait to join history, in transcript order. They end
+    /// the transcript.
+    pub fn pending_ids(&self) -> &[BlockId] {
+        let run: &[BlockId] = if !self.tail.is_empty() {
+            &self.tail
+        } else if self.window_at_end() {
+            &self.window
+        } else {
+            &[]
+        };
+        let start = run
+            .iter()
+            .rposition(|id| !self.is_pending(*id))
+            .map_or(0, |last| last + 1);
+        &run[start..]
+    }
+
+    pub fn is_pending(&self, id: BlockId) -> bool {
+        self.block_origin(id) == Some(BlockOrigin::Pending)
+    }
+
+    /// Makes `blocks` the blocks that wait to join history.
+    pub(crate) fn set_pending(&mut self, blocks: impl IntoIterator<Item = Block>) {
+        for id in self.pending_ids().to_vec() {
+            self.remove_block(id);
+        }
+        for block in blocks {
+            self.add_block(Insertion::End, block, Some(BlockOrigin::Pending));
         }
     }
 
@@ -3572,10 +3612,11 @@ impl BlockHistory {
         let entry = BlockEntry::new(block, origin, Status::default());
         let ended_job = entry.block.ended_background_job();
         let persisted = entry.is_persisted_block();
+        let pending = origin == Some(BlockOrigin::Pending);
         let id = BlockId(self.next_id);
         self.next_id += 1;
         self.insert_entry(id, entry);
-        let placed = self.place_block(id, at, persisted);
+        let placed = self.place_block(id, at, persisted, pending);
         if persisted {
             self.note_record_insert(placed.record, id);
         }
@@ -3603,15 +3644,17 @@ impl BlockHistory {
 
     /// Puts new block `id` where `at` says, in the window or the tail. A
     /// block for a record outside both is pinned once its record is counted,
-    /// so its placement only names the record.
-    fn place_block(&mut self, id: BlockId, at: Insertion, persisted: bool) -> Placement {
+    /// so its placement only names the record. The end of the transcript is
+    /// before the pending blocks, unless `id` is one of them.
+    fn place_block(
+        &mut self,
+        id: BlockId,
+        at: Insertion,
+        persisted: bool,
+        pending: bool,
+    ) -> Placement {
         let at = match at {
-            Insertion::Before(before) => match self.residence(before) {
-                Some(Residence::Window(index)) => Insertion::WindowIndex(index),
-                Some(Residence::Tail(index)) => Insertion::TailIndex(index),
-                Some(Residence::Pinned(record)) if persisted => Insertion::Record(record),
-                _ => Insertion::End,
-            },
+            Insertion::Before(before) => self.insertion_before(before, persisted),
             Insertion::Record(record) if record >= self.record_count => Insertion::End,
             Insertion::Record(record)
                 if (self.window_start..self.window_end()).contains(&record) =>
@@ -3625,6 +3668,10 @@ impl BlockHistory {
                 )
             }
             at => at,
+        };
+        let at = match (at, self.pending_ids().first()) {
+            (Insertion::End, Some(&first)) if !pending => self.insertion_before(first, persisted),
+            (at, _) => at,
         };
         match at {
             Insertion::End if self.window_at_end() => {
@@ -3656,6 +3703,15 @@ impl BlockHistory {
                 }
             }
             Insertion::Before(_) => unreachable!("resolved above"),
+        }
+    }
+
+    fn insertion_before(&self, before: BlockId, persisted: bool) -> Insertion {
+        match self.residence(before) {
+            Some(Residence::Window(index)) => Insertion::WindowIndex(index),
+            Some(Residence::Tail(index)) => Insertion::TailIndex(index),
+            Some(Residence::Pinned(record)) if persisted => Insertion::Record(record),
+            _ => Insertion::End,
         }
     }
 
@@ -6116,6 +6172,49 @@ mod tests {
                 before
             );
         }
+    }
+
+    #[test]
+    fn pending_blocks_end_the_transcript_until_replaced() {
+        let mut history = BlockHistory::from_record_window(4, 2, text_records(2..4), None);
+        history.set_pending([text("pending a"), text("pending b")]);
+        let pending = history.pending_ids().to_vec();
+        assert_eq!(history.window(), [ids(2..4), pending.clone()].concat());
+
+        let pushed = history.push(text("pushed"));
+        assert_eq!(
+            history.window(),
+            [ids(2..4), vec![pushed], pending.clone()].concat()
+        );
+        assert_eq!(history.pending_ids(), pending);
+        assert_eq!(history.last_transcript_block_id(), Some(pushed));
+        assert_eq!(history.record_count(), 5);
+        assert!(pending.iter().all(|id| !history.is_persisted_block(*id)));
+
+        // Away from the end, the pending blocks wait in the tail and new
+        // blocks still go before them.
+        history.install_window(2..4, Vec::new(), None);
+        let tail_push = history.push(text("tail push"));
+        assert_eq!(history.window(), ids(2..4));
+        assert_eq!(history.pending_ids(), pending);
+        assert_eq!(history.last_transcript_block_id(), Some(tail_push));
+        history.install_window(2..6, Vec::new(), None);
+        assert_eq!(
+            history.window(),
+            [ids(2..4), vec![pushed, tail_push], pending].concat()
+        );
+        assert!(history.residence_is_consistent());
+
+        history.set_pending([text("pending c")]);
+        let replaced = history.pending_ids().to_vec();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(
+            history.window(),
+            [ids(2..4), vec![pushed, tail_push], replaced].concat()
+        );
+        history.set_pending([]);
+        assert!(history.pending_ids().is_empty());
+        assert_eq!(history.last_transcript_block_id(), Some(tail_push));
     }
 
     #[test]

@@ -2053,10 +2053,6 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("prompt_stashed", self.prompt.has_stash());
-        self.core.signals.publish_if_changed(
-            "transcript_pending_revision",
-            self.conversation.pending_history_revision(),
-        );
         let tps = self.working.display_tps().unwrap_or(0.0);
         self.core.signals.publish_if_changed("tps", tps);
 

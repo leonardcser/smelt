@@ -65,6 +65,9 @@ pub(crate) struct ConversationRuntime {
     summary_parts: Vec<SummaryPart>,
     compaction_source: String,
     response_draft_blocks: Vec<smelt_transcript::transcript_model::BlockId>,
+    /// The pending revision and pending block count the transcript showed when
+    /// it last took the pending deliveries.
+    shown_pending: Option<(u64, usize)>,
     /// Earliest canonical suffix whose transcript projection must be rebuilt
     /// after live stream-parser blocks finish.
     pending_transcript_history_rebuild_from: Option<usize>,
@@ -94,6 +97,7 @@ impl ConversationRuntime {
             summary_parts: Default::default(),
             compaction_source: String::new(),
             response_draft_blocks: Vec::new(),
+            shown_pending: None,
             pending_transcript_history_rebuild_from: None,
             resume_preview_cache,
             shared_session,
@@ -2099,6 +2103,31 @@ impl ConversationRuntime {
 
     pub(crate) fn pending_history_revision(&self) -> u64 {
         self.runtime.pending.revision()
+    }
+
+    /// Shows the deliveries that wait to join history after the transcript,
+    /// in the order they will join it: staged notes first, then the notes the
+    /// native session holds, which come in that order already.
+    pub(crate) fn sync_pending_transcript(&mut self) {
+        let revision = self.pending_history_revision();
+        if self.shown_pending == Some((revision, self.shown_pending_count())) {
+            return;
+        }
+        let staged = self
+            .pending_history_appends()
+            .iter()
+            .filter_map(|append| append.item.as_note());
+        let blocks = protocol::in_arrival_runs(staged.collect(), |note| Some(*note))
+            .into_iter()
+            .chain(self.held_native_notes())
+            .filter_map(super::history::delivery_block)
+            .collect();
+        self.apply_transcript_mutation(TranscriptMutation::SetPending { blocks });
+        self.shown_pending = Some((revision, self.shown_pending_count()));
+    }
+
+    fn shown_pending_count(&self) -> usize {
+        self.transcript().history().pending_ids().len()
     }
 
     pub(crate) fn held_native_notes(&self) -> &[protocol::HistoryNote] {

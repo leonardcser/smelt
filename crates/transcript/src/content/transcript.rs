@@ -134,6 +134,13 @@ impl Transcript {
         self.history.remove_block(id);
     }
 
+    /// Makes `blocks` the blocks that wait to join history. They end the
+    /// transcript: blocks pushed later go before them.
+    pub fn set_pending(&mut self, blocks: impl IntoIterator<Item = Block>) {
+        self.history
+            .set_pending(blocks.into_iter().filter_map(Self::normalize_block));
+    }
+
     pub fn push_with_origin(&mut self, block: Block, origin: BlockOrigin) -> Option<BlockId> {
         Some(
             self.history

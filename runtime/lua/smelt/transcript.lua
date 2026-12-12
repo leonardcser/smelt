@@ -63,6 +63,7 @@ smelt.transcript = smelt.transcript or {}
 ---@class smelt.transcript.Block
 ---@field id integer Stable block id within the session.
 ---@field index integer Zero-based block index in transcript order.
+---@field pending? boolean True for a note that waits to join history at the next request boundary, or a group of them. Pending blocks end the transcript and render dimmed; one joins as a new block.
 ---@field kind "user"|"assistant"|"thinking"|"tool"|"group"|"code"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview" Block kind.
 ---@field text? string User, mode, or delivery text.
 ---@field user_lines? table User text as styled span lines, including slash/ref/image accents.
@@ -103,7 +104,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field topic? string Plugin-defined delivery type for `event = "custom"`.
 ---@field label? string Display label of a custom delivery.
 ---@field event? "notice"|"custom"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended"|"agent_waiting" What a delivery reports.
----@field run? "process"|"monitor"|"agent"|"custom" What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group.
+---@field run? "process"|"monitor"|"agent"|"custom" What a delivery is about. Deliveries of one run that arrive together join side by side and group.
 ---@field failed? boolean Whether a delivery reports a failure.
 ---@field source? string Where a delivery comes from: the process, monitor, sender, or agent.
 ---@field source_before? string Delivery text before `source`; `text` is `source_before .. source .. source_after`.

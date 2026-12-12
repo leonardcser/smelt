@@ -201,7 +201,7 @@ impl Transcript {
     /// The notes that wait for the steps before them, in the order they
     /// will join.
     pub(super) fn held_notes(&self) -> Vec<protocol::HistoryNote> {
-        protocol::in_arrival_runs(self.notes.iter().collect(), |item| *item)
+        protocol::in_arrival_runs(self.notes.iter().collect(), |item| item.as_note())
             .into_iter()
             .filter_map(HistoryItem::as_note)
             .cloned()
@@ -209,7 +209,7 @@ impl Transcript {
     }
 
     fn take_notes(&mut self) -> Vec<HistoryItem> {
-        protocol::in_arrival_runs(std::mem::take(&mut self.notes), |item| item)
+        protocol::in_arrival_runs(std::mem::take(&mut self.notes), HistoryItem::as_note)
     }
 
     /// Whether Claude Code compacts the conversation.

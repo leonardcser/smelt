@@ -1,16 +1,17 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
+assertion_line: 760
 expression: frame.text()
 ---
-
-
-
-
-
-
-
-
 event from monitor watch log
+  second
+
+
+
+
+
+
+
 
 ─ ● … ──────────────────────────────────────────────────────────────────────
 

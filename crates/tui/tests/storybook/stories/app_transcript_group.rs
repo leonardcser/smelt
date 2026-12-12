@@ -177,11 +177,11 @@ app_story!(monitor_event_pending, |ctx| {
     ctx.engine(EngineEvent::NativeHeldNotes {
         notes: vec![
             monitor("first"),
+            monitor("second"),
             HistoryNote::delivery(
                 DeliveryEvent::process_ended("4210", Some(0), JobTermination::Exited),
                 "",
             ),
-            monitor("second"),
             HistoryNote::delivery(
                 DeliveryEvent::AgentMessage {
                     from: "worker".into(),
