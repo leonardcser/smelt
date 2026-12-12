@@ -223,7 +223,8 @@ Tools registered with `smelt.tools.register` declare:
 
 - `access`: `"read"`, `"write"` (default) or `"full"`, or
   `access(args, mode)`;
-- `paths(args)`: the paths the call reads (a `read` tool) or changes.
+- `paths(args, prepared)`: the paths the call reads (a `read` tool) or changes.
+  `prepared` is the invocation's `prepare` result, or `nil` if unavailable.
 
 A call needs the most access of its paths (`call.paths[i].access`). `"allow"`
 paths need `read` to read and `write` to write, `"read"` and unruled paths need `full`

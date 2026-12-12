@@ -468,6 +468,7 @@ impl<C: Client> Runner<C> {
     /// decides, else by the client.
     fn request_approval(
         &mut self,
+        invocation_id: protocol::InvocationId,
         prompt: &ApprovalPrompt<'_>,
         native: Option<&protocol::NativeTool>,
     ) {
@@ -476,6 +477,7 @@ impl<C: Client> Runner<C> {
             self,
             mode,
             &crate::session_host::permissions::ApprovalRequest {
+                invocation_id,
                 tool_name: prompt.tool_name,
                 args: prompt.args,
                 access: prompt.access,
@@ -542,6 +544,7 @@ impl<C: Client> Runner<C> {
                 true
             }
             EngineEvent::RequestPermission {
+                invocation_id,
                 request_id,
                 call_id,
                 tool_name,
@@ -552,6 +555,7 @@ impl<C: Client> Runner<C> {
                 ..
             } => {
                 self.request_approval(
+                    *invocation_id,
                     &ApprovalPrompt {
                         request_id: *request_id,
                         call_id,

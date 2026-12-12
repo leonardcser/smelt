@@ -16,6 +16,14 @@ use super::LuaShared;
 use crate::modes::Mode;
 use crate::permissions::{Access, Intent, PathRules, Rule};
 
+/// Extra facts available for a prepared invocation, a native call, or an approval recheck.
+#[derive(Default)]
+pub struct PermissionContext<'a> {
+    pub invocation_id: Option<protocol::InvocationId>,
+    pub access: Option<Access>,
+    pub native: Option<&'a protocol::NativeTool>,
+}
+
 pub struct PermissionCheck {
     pub decision: protocol::Decision,
     pub access: Access,
@@ -63,6 +71,7 @@ fn call(
     shared: &LuaShared,
     tool: &str,
     args: &mlua::Table,
+    prepared: Option<mlua::Table>,
     mode: &protocol::AgentMode,
     access: Option<Access>,
 ) -> LuaResult<Call> {
@@ -100,7 +109,7 @@ fn call(
     let declared_paths = match meta.get::<Option<mlua::Function>>("paths")? {
         Some(paths) => Some(
             paths
-                .call::<Option<Vec<String>>>(args.clone())?
+                .call::<Option<Vec<String>>>((args.clone(), prepared))?
                 .unwrap_or_default(),
         ),
         None => None,
@@ -154,10 +163,11 @@ pub(super) fn check(
     tool: &str,
     args: mlua::Table,
     mode: &protocol::AgentMode,
-    access: Option<Access>,
-    native: Option<&protocol::NativeTool>,
+    context: PermissionContext<'_>,
+    prepared: Option<mlua::Table>,
 ) -> LuaResult<PermissionCheck> {
-    let call = call(lua, shared, tool, &args, mode, access)?;
+    let native = context.native;
+    let call = call(lua, shared, tool, &args, prepared, mode, context.access)?;
     let target = |path: PathBuf, intent: Intent| PermissionTarget {
         protected: matches!(call.rules.rule(&path), Some(Rule::Ask | Rule::Read)),
         scope: call.rules.scope(&path),
@@ -235,9 +245,10 @@ pub(super) fn sandbox(
     shared: &LuaShared,
     tool: &str,
     args: &mlua::Table,
+    prepared: Option<mlua::Table>,
     mode: &protocol::AgentMode,
 ) -> LuaResult<CallSandbox> {
-    let call = call(lua, shared, tool, args, mode, None)?;
+    let call = call(lua, shared, tool, args, prepared, mode, None)?;
     Ok(CallSandbox {
         access: call.access.max(call.mode.access),
         mode: call.mode.name,

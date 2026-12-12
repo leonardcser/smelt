@@ -32,7 +32,7 @@ smelt.tools.register({
 
 `access` tells the [permission policy](../reference/permissions.md) what a call
 may change: `"read"`, `"write"` (the default), `"full"`, or a function
-`access(args, mode)`. A tool should also declare `paths(args)`, the paths a call
+`access(args, mode)`. A tool should also declare `paths(args, prepared)`, the paths a call
 reads (for a `"read"` tool) or changes, so smelt can check them against the
 [path rules](../reference/permissions.md#path-rules). A `"write"` call without
 `paths`, or with a path outside the workspace and `"allow"` paths, counts as
@@ -117,8 +117,9 @@ Each key under `servers` is a label of your choosing.
 The plugin adds `language_server_status`, `outline`, `find_symbol`,
 `inspect_symbol`, `inspect_symbol_at`, `find_definition`, `find_references`,
 `diagnostics`, `preview_rename` and `rename_symbol`. Servers start lazily per
-file and project root. Read-only tools are allowed by default. `rename_symbol` is
-allowed in Read, denied in Plan, asks in Write and is allowed in Yolo.
+file and project root. Read-only tools are allowed by default. `rename_symbol` checks every file in the
+proposed edit before writing. In Write mode, renames within allowed paths run
+without prompting. A single denied path blocks the entire rename.
 
 ## Response hooks
 

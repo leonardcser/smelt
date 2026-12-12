@@ -634,6 +634,12 @@ impl LspManager {
     }
 
     pub async fn call(&self, operation: &str, args: Value) -> Result<Value, String> {
+        // Apply approved edits locally, never through the shared language server.
+        if operation == "rename_apply" {
+            let plan: RenamePlan = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            apply_workspace_edit(plan.files)?;
+            return Ok(Value::Null);
+        }
         let config = self.config_snapshot();
         if config.servers.is_empty() {
             return self.dispatch_local(operation, args).await;
@@ -1051,7 +1057,6 @@ impl LspManager {
         line: u64,
         column: u64,
         new_name: &str,
-        apply: bool,
     ) -> Result<Value, String> {
         let runtime = self.runtime_paths();
         let file_path = absolute_path_string(file_path, &runtime.cwd);
@@ -1061,11 +1066,10 @@ impl LspManager {
         let mut params = text_position_params(&file_path, &text, line, column)?;
         params["newName"] = json!(new_name);
         let edit = client.request("textDocument/rename", params).await?;
-        let summary = workspace_edit_summary(&edit);
-        if apply {
-            apply_workspace_edit(&edit)?;
-        }
-        Ok(json!({ "applied": apply, "summary": summary, "edit": edit }))
+        serde_json::to_value(RenamePlan {
+            files: workspace_edits(&edit)?,
+        })
+        .map_err(|e| e.to_string())
     }
 
     async fn workspace_clients(
@@ -2041,36 +2045,49 @@ fn uri_to_path(uri: &str) -> Result<PathBuf, String> {
         .map_err(|_| format!("not a file URI: {uri}"))
 }
 
-fn workspace_edit_summary(edit: &Value) -> Value {
-    let mut files = Vec::new();
-    if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
-        for (uri, edits) in changes {
-            files.push(json!({ "uri": uri, "edits": edits.as_array().map_or(0, Vec::len) }));
-        }
-    }
-    if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
-        for change in changes {
-            let uri = change
-                .get("textDocument")
-                .and_then(|d| d.get("uri"))
-                .and_then(Value::as_str)
-                .or_else(|| change.get("uri").and_then(Value::as_str));
-            if let Some(uri) = uri {
-                files.push(json!({ "uri": uri, "edits": change.get("edits").and_then(Value::as_array).map_or(0, Vec::len) }));
-            }
-        }
-    }
-    json!({ "files": files, "file_count": files.len() })
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RenameFile {
+    modified: std::time::SystemTime,
+    edits: Vec<Value>,
 }
 
-fn apply_workspace_edit(edit: &Value) -> Result<(), String> {
-    let mut by_uri: HashMap<String, Vec<Value>> = HashMap::new();
+type RenameFiles = std::collections::BTreeMap<String, RenameFile>;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RenamePlan {
+    files: RenameFiles,
+}
+
+fn workspace_edits(edit: &Value) -> Result<RenameFiles, String> {
+    let mut files = RenameFiles::new();
+    let mut add = |uri: &str, edits: &[Value]| -> Result<(), String> {
+        let path = uri_to_path(uri)?
+            .canonicalize()
+            .map_err(|e| format!("resolve {uri}: {e}"))?;
+        let modified = path
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("stat {uri}: {e}"))?;
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "non-UTF-8 rename path")?;
+        files
+            .entry(path)
+            .or_insert_with(|| RenameFile {
+                modified,
+                edits: Vec::new(),
+            })
+            .edits
+            .extend_from_slice(edits);
+        Ok(())
+    };
     if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
         for (uri, edits) in changes {
             let edits = edits
                 .as_array()
                 .ok_or("LSP workspace edit contains non-array text edits")?;
-            by_uri.entry(uri.clone()).or_default().extend(edits.clone());
+            add(uri, edits)?;
         }
     }
     if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
@@ -2084,19 +2101,30 @@ fn apply_workspace_edit(edit: &Value) -> Result<(), String> {
                 .get("edits")
                 .and_then(Value::as_array)
                 .ok_or("LSP workspace edit contains unsupported document change")?;
-            by_uri
-                .entry(uri.to_string())
-                .or_default()
-                .extend(edits.clone());
+            add(uri, edits)?;
         }
     }
-    for (uri, edits) in by_uri {
-        let path = uri_to_path(&uri)?;
-        let path_str = path.to_string_lossy().to_string();
-        let _lock = smelt_tools::fs::try_flock(&path_str)?;
+    Ok(files)
+}
+
+fn apply_workspace_edit(files: RenameFiles) -> Result<(), String> {
+    // Approval can take time. Validate all targets before the first write.
+    let mut pending = Vec::with_capacity(files.len());
+    for (path_str, file) in files {
+        let path = PathBuf::from(&path_str);
+        if path.canonicalize().as_ref().ok() != Some(&path) {
+            return Err(format!("rename target moved: {path_str}"));
+        }
+        let lock = smelt_tools::fs::try_flock(&path_str)?;
+        if path.metadata().and_then(|m| m.modified()).ok() != Some(file.modified) {
+            return Err(format!("rename target changed: {path_str}"));
+        }
         let content = smelt_tools::fs::read_to_string(&path)
             .map_err(|e| format!("read {}: {e}", path.display()))?;
-        let new_content = apply_text_edits(&content, &edits)?;
+        let new_content = apply_text_edits(&content, &file.edits)?;
+        pending.push((path, new_content, lock));
+    }
+    for (path, new_content, _lock) in pending {
         smelt_tools::fs::write(&path, new_content.as_bytes())
             .map_err(|e| format!("write {}: {e}", path.display()))?;
     }
@@ -2612,6 +2640,31 @@ mod tests {
             position_to_byte(content, &json!({ "line": 1, "character": 2 })).unwrap(),
             9
         );
+    }
+
+    #[test]
+    fn rename_snapshot_covers_both_edit_forms_and_checks_all_files_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a.rs");
+        let b = root.path().join("b file.rs");
+        for path in [&a, &b] {
+            std::fs::write(path, "x").unwrap();
+        }
+        let edit = json!({ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "y" });
+        let files = workspace_edits(&json!({
+            "changes": { (url::Url::from_file_path(&a).unwrap().to_string()): [edit] },
+            "documentChanges": [{ "textDocument": { "uri": url::Url::from_file_path(&b).unwrap().to_string() }, "edits": [edit] }]
+        })).unwrap();
+        assert_eq!(files.len(), 2);
+        let snapshot = serde_json::to_value(&files).unwrap();
+        let mut stale = files;
+        stale.last_entry().unwrap().get_mut().modified = std::time::UNIX_EPOCH;
+        assert!(apply_workspace_edit(stale).is_err());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "x");
+        apply_workspace_edit(serde_json::from_value(snapshot).unwrap()).unwrap();
+        for path in [&a, &b] {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "y");
+        }
     }
 
     #[test]

@@ -1874,6 +1874,7 @@ impl TuiApp {
             self,
             mode,
             &smelt_harness::session_host::permissions::ApprovalRequest {
+                invocation_id: req.invocation_id,
                 tool_name: &req.tool_name,
                 args: &req.args,
                 access: req.access,

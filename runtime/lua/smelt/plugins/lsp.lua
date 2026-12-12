@@ -313,15 +313,18 @@ local function format_diagnostics(result, args)
   return table.concat(lines, "\n")
 end
 
-local function format_rename(result)
-  local summary = result.summary or {}
-  local action = result.applied and "applied" or "preview"
-  local lines = { string.format("%s across %s", action, plural(summary.file_count or table_len(summary.files), "file")) }
-  for _, file in ipairs(summary.files or {}) do
-    local path = file.uri or file.file_path or "<unknown>"
-    if type(path) == "string" and path:match("^file://") then path = file_uri_to_path(path) end
-    if type(path) == "string" then path = display_path(path) end
-    table.insert(lines, string.format("- %s (%s)", path, plural(file.edits or 0, "edit")))
+local function rename_paths(_, prepared)
+  local paths = {}
+  for path in pairs(prepared.files) do paths[#paths + 1] = path end
+  table.sort(paths)
+  return paths
+end
+
+local function format_rename(prepared, action)
+  local paths = rename_paths(nil, prepared)
+  local lines = { string.format("%s across %s", action, plural(#paths, "file")) }
+  for _, path in ipairs(paths) do
+    table.insert(lines, string.format("- %s (%s)", display_path(path), plural(#prepared.files[path].edits, "edit")))
   end
   return table.concat(lines, "\n")
 end
@@ -351,7 +354,8 @@ local function format_structured_result(name, args, result)
   if name == "diagnostics" then
     return with_display_count(format_diagnostics(result, args), diagnostic_count(result), "diagnostic")
   end
-  if (name == "preview_rename" or name == "rename_symbol") and type(result) == "table" then return { content = format_rename(result) } end
+  if name == "preview_rename" then return { content = format_rename(result, "preview") } end
+  if name == "rename_symbol" then return { content = format_rename(args, "applied") } end
   return format_json_result(result)
 end
 
@@ -366,19 +370,22 @@ local function backend_operation(tool_name)
     find_references = "references",
     diagnostics = "diagnostics",
     preview_rename = "rename_preview",
-    rename_symbol = "rename",
+    rename_symbol = "rename_apply",
   })[tool_name]
 end
 
-local function call_backend(name, args)
-  args = args or {}
+local function request_backend(name, args)
   local operation = backend_operation(name)
   if not operation or not __smelt_internal.lsp or not __smelt_internal.lsp.__call then
-    return { content = "Language server backend is unavailable.", is_error = true }
+    return { err = "Language server backend is unavailable." }
   end
-  local payload = smelt.task.external(function(id)
-    __smelt_internal.lsp.__call(id, operation, args)
+  return smelt.task.external(function(id)
+    __smelt_internal.lsp.__call(id, operation, args or {})
   end)
+end
+
+local function call_backend(name, args)
+  local payload = request_backend(name, args)
   if payload.err then return { content = payload.err, is_error = true } end
   local result = payload.result
   if type(result) == "string" then return { content = result } end
@@ -476,11 +483,10 @@ local function register_tool(name, description, properties, required)
     properties = properties,
   }
   if required and #required > 0 then parameters.required = required end
-  add_reg(smelt.tools.register(__smelt_internal.tools.with_watchdog({
+  local tool = {
     name = name,
     description = description,
-    -- A rename edits every reference, wherever the server finds one.
-    access = name == "rename_symbol" and "full" or "read",
+    access = "read",
     parameters = parameters,
     summary = function(args, ctx)
       return tool_summary(name, args, ctx)
@@ -488,7 +494,21 @@ local function register_tool(name, description, properties, required)
     execute = function(args)
       return call_backend(name, args)
     end,
-  }, { default_ms = 125000, max_ms = 240000, grace_ms = 10000 })))
+  }
+  if name == "rename_symbol" then
+    tool.access = "write"
+    tool.prepare = function(args)
+      local payload = request_backend("preview_rename", args)
+      if payload.err then error(payload.err, 0) end
+      return payload.result
+    end
+    tool.paths = rename_paths
+    tool.execute = function(_, ctx)
+      return call_backend(name, ctx.prepared)
+    end
+  end
+  add_reg(smelt.tools.register(__smelt_internal.tools.with_watchdog(tool,
+    { default_ms = 125000, max_ms = 240000, grace_ms = 10000 })))
 end
 
 local function patch_existing_tools()

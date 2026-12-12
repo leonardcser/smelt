@@ -296,7 +296,9 @@ fn permission_policy_resolves_tool_access_per_mode() {
     let check = |tool: &str, args: serde_json::Value, mode: &str| {
         let args: HashMap<String, serde_json::Value> = serde_json::from_value(args).unwrap();
         let mode = protocol::AgentMode::parse(mode).unwrap();
-        let check = rt.check_permission(tool, &args, mode, None, None).unwrap();
+        let check = rt
+            .check_permission(tool, &args, mode, Default::default())
+            .unwrap();
         (check.decision, check.access.as_str())
     };
     let inside = serde_json::json!({ "path": format!("{workspace_path}/new/file.txt") });
@@ -370,7 +372,9 @@ fn path_rules_apply_in_every_mode_and_per_mode_layers_override_them() {
             serde_json::json!(format!("{home_path}/{path}")),
         )]);
         let mode = protocol::AgentMode::parse(mode).unwrap();
-        let check = rt.check_permission(tool, &args, mode, None, None).unwrap();
+        let check = rt
+            .check_permission(tool, &args, mode, Default::default())
+            .unwrap();
         (check.decision, check.access.as_str())
     };
     use protocol::Decision::{Allow, Ask, Deny};
@@ -433,7 +437,12 @@ fn wrapped_permission_check_overrides_the_default() {
     let args: HashMap<String, serde_json::Value> =
         serde_json::from_value(serde_json::json!({ "secret": true })).unwrap();
     let check = rt
-        .check_permission("reader", &args, protocol::AgentMode::read(), None, None)
+        .check_permission(
+            "reader",
+            &args,
+            protocol::AgentMode::read(),
+            Default::default(),
+        )
         .unwrap();
     assert_eq!(check.decision, protocol::Decision::Deny);
 }
@@ -866,6 +875,124 @@ fn tool_execute_preserves_result_metadata() {
             assert_eq!(metadata, Some(serde_json::json!({ "syntax": "json" })));
         }
         ToolExecResult::Pending => panic!("metadata_tool should complete immediately"),
+    }
+}
+
+fn evaluate_call(
+    rt: &LuaRuntime,
+    request: &smelt_core::lua::ToolEvaluationRequest,
+) -> protocol::ToolEvaluation {
+    let now = Instant::now();
+    let metadata = rt
+        .evaluate_tool_metadata(request, now)
+        .unwrap()
+        .unwrap_or_else(|| {
+            rt.pump_task_events();
+            let TaskDriveOutput::ToolEvaluated { result, .. } = rt.drive_tasks(now).pop().unwrap()
+            else {
+                panic!("expected evaluation")
+            };
+            rt.finish_tool_evaluation(request, result)
+        });
+    rt.decide_tool(request, metadata)
+}
+
+fn execute_evaluated_call(
+    rt: &LuaRuntime,
+    request: &smelt_core::lua::ToolEvaluationRequest,
+) -> protocol::ToolOutcome {
+    let now = Instant::now();
+    let env = ToolEnv {
+        mode: request.mode.clone(),
+        session_id: "sess",
+        artifact_dir: Path::new("/tmp"),
+    };
+    match execute_tool(
+        rt,
+        &request.tool_name,
+        &request.args,
+        request.request_id,
+        "call",
+        env,
+        now,
+    ) {
+        ToolExecResult::Immediate(outcome) => outcome,
+        ToolExecResult::Pending => {
+            rt.pump_task_events();
+            let TaskDriveOutput::ToolComplete { outcome, .. } = rt.drive_tasks(now).pop().unwrap()
+            else {
+                panic!("expected completion")
+            };
+            outcome
+        }
+    }
+}
+
+#[test]
+fn lsp_rename_checks_all_prepared_targets_before_applying() {
+    use protocol::Decision::{Allow, Ask, Deny};
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+        smelt.permissions.paths({ ["/project"] = "allow", ["/project/blocked"] = "deny" })
+        smelt.lsp = {
+            configure = function(_) end,
+            __call = function(id, operation, args)
+                if operation == "rename_apply" then
+                    assert(args.files["/project/lib.rs"])
+                    smelt.task.resume(id, {})
+                    return
+                end
+                assert(operation == "rename_preview")
+                smelt.task.resume(id, { result = { files = {
+                    ["/project/main.rs"] = { edits = {} }, [args.target] = { edits = {} },
+                } } })
+            end,
+        }
+        for _, name in ipairs({ "glob", "grep", "edit_file" }) do
+            smelt.tools.register({ name = name, execute = function() return "" end })
+        end
+    "#,
+        )
+        .exec()
+        .unwrap();
+    load_lsp_plugin(&rt);
+    for (id, mode, target, expected) in [
+        (1, "write", "/project/lib.rs", Allow),
+        (2, "read", "/project/lib.rs", Ask),
+        (3, "write", "/elsewhere/lib.rs", Ask),
+        (4, "yolo", "/project/blocked/lib.rs", Deny),
+    ] {
+        let mut request = evaluation_request(id);
+        request.tool_name = "rename_symbol".into();
+        request.mode = protocol::AgentMode::parse(mode).unwrap();
+        request.args.insert("target".into(), target.into());
+        let evaluation = evaluate_call(&rt, &request);
+        assert_eq!(evaluation.decision, expected);
+        if expected == Allow {
+            let outcome = execute_evaluated_call(&rt, &request);
+            assert!(!outcome.is_error);
+            assert!(outcome.content.starts_with("applied"));
+        }
+        if expected == Ask {
+            let check = rt
+                .check_permission(
+                    &request.tool_name,
+                    &request.args,
+                    request.mode,
+                    smelt_core::lua::PermissionContext {
+                        access: Some(evaluation.metadata.access),
+                        invocation_id: Some(request.invocation_id),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(check.decision, Ask);
+            if id == 3 {
+                assert_eq!(check.target.unwrap().path, Path::new(target));
+            }
+        }
     }
 }
 

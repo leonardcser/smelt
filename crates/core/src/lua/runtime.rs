@@ -1913,8 +1913,10 @@ impl LuaRuntime {
                 &request.tool_name,
                 &request.args,
                 request.mode.clone(),
-                None,
-                None,
+                super::PermissionContext {
+                    invocation_id: Some(request.invocation_id),
+                    ..Default::default()
+                },
             ) {
                 Ok(check) => {
                     metadata.access = check.access;
@@ -1929,26 +1931,27 @@ impl LuaRuntime {
     /// Run `smelt.permissions.check` for one call in `mode`. Pass `access`
     /// when the caller already knows it: a native tool, or a pending request
     /// checked again. Pass `native`, the agent's own tool, for a call an
-    /// agent runs natively. Call inside a host scope.
+    /// agent runs natively. Pass the invocation ID when available so `paths`
+    /// sees the same preparation on approval rechecks. Call inside a host scope.
     pub fn check_permission(
         &self,
         tool_name: &str,
         args: &HashMap<String, serde_json::Value>,
         mode: protocol::AgentMode,
-        access: Option<protocol::Access>,
-        native: Option<&protocol::NativeTool>,
+        context: super::PermissionContext<'_>,
     ) -> Result<PermissionCheck, String> {
         let _perf = smelt_perf::perf::begin("lua:permissions");
         self.args_to_lua_table(args)
             .and_then(|args| {
+                let prepared = Self::tool_preparation(&self.shared, context.invocation_id);
                 super::permission::check(
                     &self.lua,
                     &self.shared,
                     tool_name,
                     args,
                     &mode,
-                    access,
-                    native,
+                    context,
+                    prepared,
                 )
             })
             .map_err(|error| {
@@ -2621,7 +2624,15 @@ impl LuaRuntime {
             }
         };
 
-        match super::permission::sandbox(&self.lua, &self.shared, tool_name, &args_table, &mode) {
+        let prepared = Self::tool_preparation(&self.shared, Some(invocation.invocation_id));
+        match super::permission::sandbox(
+            &self.lua,
+            &self.shared,
+            tool_name,
+            &args_table,
+            prepared.clone(),
+            &mode,
+        ) {
             Ok(sandbox) => {
                 self.shared
                     .call_sandboxes
@@ -2652,10 +2663,7 @@ impl LuaRuntime {
             }
         };
 
-        if let Err(error) = ctx_table.set(
-            "prepared",
-            Self::tool_preparation(&self.shared, Some(invocation.invocation_id)),
-        ) {
+        if let Err(error) = ctx_table.set("prepared", prepared) {
             return ToolExecResult::Immediate(ToolOutcome::error(format!(
                 "tool preparation context: {error}"
             )));

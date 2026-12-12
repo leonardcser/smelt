@@ -49,8 +49,9 @@ pub struct LuaToolDef {
     /// `smelt.permissions.Path`); a `"write"` call with no `paths` needs
     /// `"full"`.
     pub access: Option<mlua::Value>,
-    /// `paths(args) -> string[]` - the paths a `"read"` call reads, or that
+    /// `paths(args, prepared) -> string[]` - the paths a `"read"` call reads, or that
     /// any other call changes. Relative paths resolve against the project cwd.
+    /// `prepared` is the invocation's preparation snapshot, or nil if unavailable.
     pub paths: Option<mlua::Function>,
     /// Agent modes the tool is available in; nil means all modes.
     pub modes: Option<mlua::Table>,

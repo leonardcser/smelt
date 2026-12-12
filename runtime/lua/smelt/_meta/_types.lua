@@ -951,7 +951,7 @@
 ---@field description? string Human-readable description shown to the model.
 ---@field parameters? table JSON-schema parameters table passed through to the model.
 ---@field access? any What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest access of its `paths` (see `smelt.permissions.Path`); a `"write"` call with no `paths` needs `"full"`.
----@field paths? function `paths(args) -> string[]` - the paths a `"read"` call reads, or that any other call changes. Relative paths resolve against the project cwd.
+---@field paths? function `paths(args, prepared) -> string[]` - the paths a `"read"` call reads, or that any other call changes. Relative paths resolve against the project cwd. `prepared` is the invocation's preparation snapshot, or nil if unavailable.
 ---@field modes? table Agent modes the tool is available in; nil means all modes.
 ---@field execution_mode? string `"concurrent"` (default) or `"sequential"`.
 ---@field summary? function `summary(args) -> string | styled_lines | nil` - styled label rendered in the transcript header AND confirm dialog body header. Plain string is auto-wrapped as one plain span; the styled-lines form is `{ { { text, syntax?, selectable?, title_suffix?, style? }, ... }, ... }` - same span shape as `buf:styled` plus optional `selectable = false` for chrome text and `title_suffix = true` for metadata rendered after the live tool timer.

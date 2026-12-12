@@ -20,6 +20,7 @@ mod task;
 pub mod value;
 pub mod watchers;
 
+pub use permission::PermissionContext;
 pub use reg::LuaReg;
 
 pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, Operand};

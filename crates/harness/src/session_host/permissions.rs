@@ -7,6 +7,7 @@ use smelt_core::lua::PermissionTarget;
 
 /// A call the engine asks approval for.
 pub struct ApprovalRequest<'a> {
+    pub invocation_id: protocol::InvocationId,
     pub tool_name: &'a str,
     pub args: &'a HashMap<String, serde_json::Value>,
     /// The access the engine's policy check resolved.
@@ -28,8 +29,11 @@ pub fn recheck<F: SessionFrontend>(
             request.tool_name,
             request.args,
             mode,
-            Some(request.access),
-            request.native,
+            smelt_core::lua::PermissionContext {
+                access: Some(request.access),
+                native: request.native,
+                invocation_id: Some(request.invocation_id),
+            },
         )
     });
     match check {

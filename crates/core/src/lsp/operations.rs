@@ -87,7 +87,7 @@ impl LspManager {
                 let file_path = args.get("file_path").and_then(Value::as_str);
                 self.diagnostics(file_path).await
             }
-            "rename_preview" | "rename" => {
+            "rename_preview" => {
                 let file_path = required_string(&args, "file_path")?;
                 let new_name = required_string(&args, "new_name")?;
                 self.rename(
@@ -95,7 +95,6 @@ impl LspManager {
                     int_arg(&args, "line")?,
                     int_arg(&args, "column")?,
                     &new_name,
-                    operation == "rename",
                 )
                 .await
             }

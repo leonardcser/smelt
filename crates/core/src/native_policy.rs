@@ -21,11 +21,19 @@ pub fn evaluate(lua: &LuaRuntime, mode: AgentMode, call: &NativeToolCall) -> Too
         origin: call.agent.as_config_str().into(),
         name: call.tool.clone(),
     };
-    let (decision, access) =
-        match lua.check_permission(tool, args, mode, call.access, Some(&native)) {
-            Ok(check) => (check.decision, check.access),
-            Err(error) => (Decision::Error(error), Access::Full),
-        };
+    let (decision, access) = match lua.check_permission(
+        tool,
+        args,
+        mode,
+        crate::lua::PermissionContext {
+            access: call.access,
+            native: Some(&native),
+            ..Default::default()
+        },
+    ) {
+        Ok(check) => (check.decision, check.access),
+        Err(error) => (Decision::Error(error), Access::Full),
+    };
     ToolEvaluation {
         decision,
         metadata: ToolMetadata {
@@ -182,7 +190,7 @@ mod tests {
         let mode = AgentMode::parse("write").unwrap();
         let native = native(&lua, mode.clone(), "Bash", &args);
         assert_eq!(native.decision, Decision::Deny);
-        let own = lua.check_permission("bash", &args, mode, None, None);
+        let own = lua.check_permission("bash", &args, mode, Default::default());
         assert_eq!(own.unwrap().decision, Allow);
     }
 }
