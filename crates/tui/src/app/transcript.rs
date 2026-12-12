@@ -447,6 +447,27 @@ pub(crate) struct TranscriptNodeAnchor {
     row_anchor: TranscriptRowAnchor,
 }
 
+impl TranscriptNodeAnchor {
+    fn node_row(self) -> NodeRowAnchor {
+        NodeRowAnchor {
+            block_id: self.block_id,
+            node_index: self.node_index,
+            row_anchor: self.row_anchor,
+        }
+    }
+}
+
+/// A row of a projected node and the block that represents the node, which
+/// find the row again while the node stays projected. Unlike
+/// [`TranscriptNodeAnchor`] it has no record, which a block that is never
+/// saved, such as the compaction preview, lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NodeRowAnchor {
+    block_id: BlockId,
+    node_index: usize,
+    row_anchor: TranscriptRowAnchor,
+}
+
 /// Where a block motion starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TranscriptNavigationOrigin {
@@ -2668,26 +2689,39 @@ impl TranscriptDocument {
         })
     }
 
-    fn node_anchor_at_row(
+    fn node_row_at_row(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
         row: RowIndex,
-    ) -> Option<TranscriptNodeAnchor> {
+    ) -> Option<NodeRowAnchor> {
         let node = self.node_metadata_at_row(lua, width, row)?;
         let block_id = self
             .content
             .projection
             .representative_block_id_for_node_index(node.index)?;
-        let record_index = self.record_index_for_block_id(block_id)?;
-        Some(TranscriptNodeAnchor {
-            record_index,
+        Some(NodeRowAnchor {
             block_id,
             node_index: node.index,
             row_anchor: TranscriptRowAnchor {
                 id: node.id,
                 row_offset: node.row_offset,
             },
+        })
+    }
+
+    fn node_anchor_at_row(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        row: RowIndex,
+    ) -> Option<TranscriptNodeAnchor> {
+        let node = self.node_row_at_row(lua, width, row)?;
+        Some(TranscriptNodeAnchor {
+            record_index: self.record_index_for_block_id(node.block_id)?,
+            block_id: node.block_id,
+            node_index: node.node_index,
+            row_anchor: node.row_anchor,
         })
     }
 
@@ -2797,7 +2831,7 @@ impl TranscriptDocument {
         &mut self,
         lua: &LuaRuntime,
         width: u16,
-        anchor: TranscriptNodeAnchor,
+        anchor: NodeRowAnchor,
         row_offset: RowIndex,
     ) -> Option<RowIndex> {
         if let Some(row) =
@@ -2840,7 +2874,7 @@ impl TranscriptDocument {
         anchor: TranscriptNodeAnchor,
     ) -> Option<RowIndex> {
         let row_offset = self.semantic_row_offset(width, viewport_rows, anchor.record_index)?;
-        self.row_for_node_anchor_with_offset(lua, width, anchor, row_offset)
+        self.row_for_node_anchor_with_offset(lua, width, anchor.node_row(), row_offset)
     }
 
     fn content_anchor_at_or_after_row_with_offset(
@@ -4932,7 +4966,7 @@ impl TranscriptDocument {
                 start_byte_col,
                 end_byte_col,
             } => (
-                self.row_for_node_anchor_with_offset(lua, width, anchor, row_offset)?,
+                self.row_for_node_anchor_with_offset(lua, width, anchor.node_row(), row_offset)?,
                 start_byte_col,
                 end_byte_col,
             ),
@@ -6164,15 +6198,14 @@ impl TranscriptDocument {
         width: u16,
         position: crate::smelt_edit::DocPosition,
     ) -> Option<ContentPosition> {
-        let anchor = self
-            .exact_loaded_row_for_virtual_content_row(lua, width, position.row)
-            .and_then(|_| self.node_anchor_at_row(lua, width, position.row));
+        let anchor = self.node_row_at_row(lua, width, position.row);
+        let own_record = anchor.and_then(|anchor| self.record_index_for_block_id(anchor.block_id));
         let (record, row_in_record) = match self.record_at_row(width, position.row) {
             Some(at) => at,
-            None => (anchor?.record_index, 0),
+            None => (own_record?, 0),
         };
         Some(ContentPosition {
-            record: anchor.map_or(record, |anchor| anchor.record_index),
+            record: own_record.unwrap_or(record),
             anchor,
             row_in_record,
             byte_col: position.byte_col,
@@ -9029,11 +9062,13 @@ mod document_tests {
                 byte_col: 0,
             },
         );
-        let position_node_anchor = mark
+        let position = mark
             .at
-            .and_then(|at| at.anchor)
+            .expect("position preservation should store its content");
+        let position_node_anchor = position
+            .anchor
             .expect("position preservation should store a node anchor");
-        assert_eq!(position_node_anchor.record_index, record_index);
+        assert_eq!(position.record, record_index);
         assert_eq!(position_node_anchor.block_id, block_id);
 
         let tail = smelt_store::TranscriptRecordOffset::new(80)
@@ -9524,8 +9559,10 @@ fn transcript_history_role(history: &BlockHistory, id: BlockId) -> &'static str 
 /// the row inside it.
 #[derive(Clone, Copy)]
 struct ContentPosition {
+    /// The record of its block. A block that is never saved has none: the
+    /// record whose rows hold it stands in.
     record: usize,
-    anchor: Option<TranscriptNodeAnchor>,
+    anchor: Option<NodeRowAnchor>,
     row_in_record: RowIndex,
     byte_col: usize,
     /// The position in the text of its block, taken when the width changed:

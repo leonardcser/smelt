@@ -375,6 +375,51 @@ fn transcript_double_click_drag_extends_by_whole_words() {
     );
 }
 
+/// The compaction preview is never saved, so no record holds it. Rows
+/// measured above it while it streams must still leave the selection on it.
+#[test]
+fn transcript_double_click_keeps_word_on_streaming_compaction_preview() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 24);
+    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
+    app.push_assistant_text("a1");
+    for index in 0..40 {
+        app.push_user_block(&format!("transcript row {index}: {}", "content ".repeat(8)));
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("assistant row {index}: {}", "response ".repeat(8)).into(),
+        });
+    }
+    app.set_context_token_baseline_for_harness(Some(500));
+    app.follow_transcript_tail();
+    app.render_silent();
+    assert!(app.run_lua(r#"smelt.cmd.run("compact")"#));
+    let id = app
+        .pending_ask_id()
+        .expect("/compact registered ask callback");
+    let stream = |app: &mut TestApp, delta: &str| {
+        app.dispatch_engine_event(EngineEvent::EngineAskDelta {
+            id,
+            delta: delta.into(),
+        });
+        app.render_silent();
+    };
+    stream(&mut app, "summary line 1");
+    let cell = transcript_cell_of(&app, "compacting", 3);
+
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), cell);
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
+    send_pointer(&mut app, MouseEventKind::Down(MouseButton::Left), cell);
+    stream(&mut app, "\nsummary line 2");
+    send_pointer(&mut app, MouseEventKind::Up(MouseButton::Left), cell);
+
+    assert_eq!(
+        app.core_probe().clipboard.kill_ring.current().text(),
+        "compacting"
+    );
+}
+
 #[test]
 fn decorative_copy_owner_does_not_exclude_adjacent_content() {
     let mut app = TestApp::builder().with_vim(false).build();
