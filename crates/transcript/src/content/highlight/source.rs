@@ -560,14 +560,20 @@ thread_local! {
     static PALETTE: RefCell<Option<Palette>> = const { RefCell::new(None) };
 }
 
-/// The foreground of each scope stack in the active syntax theme.
-pub(crate) fn stack_colors(stacks: &[Vec<Scope>], theme: &crate::theme::Theme) -> Vec<Color> {
+fn with_palette<T>(theme: &crate::theme::Theme, paint: impl FnOnce(&mut Palette) -> T) -> T {
     let syntax_theme = syntax_theme(theme);
     PALETTE.with_borrow_mut(|palette| {
         let palette = match palette {
             Some(palette) if std::ptr::eq(palette.theme, syntax_theme) => palette,
             _ => palette.insert(Palette::new(syntax_theme)),
         };
+        paint(palette)
+    })
+}
+
+/// The foreground of each scope stack in the active syntax theme.
+pub(crate) fn stack_colors(stacks: &[Vec<Scope>], theme: &crate::theme::Theme) -> Vec<Color> {
+    with_palette(theme, |palette| {
         stacks.iter().map(|stack| palette.color(stack)).collect()
     })
 }
@@ -593,10 +599,37 @@ pub(crate) fn line_spans(
     line: &str,
     theme: &crate::theme::Theme,
 ) -> Vec<InlineSyntaxSpan> {
-    SourceHighlighter::new(syntax)
-        .spans(&[line][..], 0..1, theme)
-        .pop()
-        .unwrap_or_default()
+    if line.is_empty() {
+        return Vec::new();
+    }
+    if syntax.is_plain() {
+        return vec![InlineSyntaxSpan {
+            byte_start: 0,
+            byte_end: line.len(),
+            foreground: plain_foreground(theme),
+        }];
+    }
+    // Isolated search results never resume parsing. Resolve scopes as they
+    // arrive rather than retaining a source window and interning its stacks.
+    with_palette(theme, |palette| {
+        let mut spans = Vec::<InlineSyntaxSpan>::new();
+        SyntaxParser::new(syntax).line(&format!("{line}\n"), |bytes, stack| {
+            if bytes.start >= line.len() {
+                return;
+            }
+            let end = bytes.end.min(line.len());
+            let foreground = palette.color(stack);
+            match spans.last_mut() {
+                Some(last) if last.foreground == foreground => last.byte_end = end,
+                _ => spans.push(InlineSyntaxSpan {
+                    byte_start: bytes.start,
+                    byte_end: end,
+                    foreground,
+                }),
+            }
+        });
+        spans
+    })
 }
 
 fn plain_scope() -> Scope {
@@ -605,7 +638,7 @@ fn plain_scope() -> Scope {
 
 /// The colour of unhighlighted text in the active syntax theme.
 pub(crate) fn plain_foreground(theme: &crate::theme::Theme) -> Color {
-    stack_colors(&[vec![plain_scope()]], theme)[0]
+    with_palette(theme, |palette| palette.color(&[plain_scope()]))
 }
 
 #[cfg(test)]
@@ -747,6 +780,25 @@ mod tests {
             after,
             full(Syntax::for_ext("rs"), &["let x = \"open\"; let y = 2;"])
         );
+    }
+
+    #[test]
+    fn isolated_lines_have_the_same_spans_as_fresh_sources() {
+        let theme = theme();
+        for (ext, line) in [
+            ("rs", "let café = \"🦀\"; // comment"),
+            ("py", "\tprint(f'{value:03}')"),
+            ("rs", "/* unfinished"),
+            ("txt", "   plain 界"),
+            ("rs", ""),
+        ] {
+            let syntax = Syntax::for_ext(ext);
+            let source = SourceHighlighter::new(syntax);
+            assert_eq!(
+                line_spans(syntax, line, &theme),
+                source.spans(&[line][..], 0..1, &theme)[0]
+            );
+        }
     }
 
     #[test]

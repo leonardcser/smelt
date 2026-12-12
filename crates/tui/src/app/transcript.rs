@@ -5944,21 +5944,6 @@ impl TranscriptDocument {
         })
     }
 
-    pub(super) fn search_range_anchor(
-        &mut self,
-        matched: TranscriptSearchMatch,
-        query: String,
-    ) -> TranscriptSearchRangeAnchor {
-        TranscriptSearchRangeAnchor {
-            anchor: matched.anchor,
-            match_ordinal: matched.match_ordinal,
-            query,
-            start_byte_col: matched.start_byte_col(),
-            end_byte_col: matched.end_byte_col(),
-            fallback_range: matched.range,
-        }
-    }
-
     pub(super) fn resolve_search_range_anchor(
         &mut self,
         lua: &LuaRuntime,
@@ -5966,7 +5951,8 @@ impl TranscriptDocument {
         theme: &Theme,
         anchor: TranscriptSearchRangeAnchor,
     ) -> TranscriptSearchMatch {
-        if let TranscriptSearchAnchor::Content(target) = anchor.anchor {
+        let mut fallback = anchor.matched;
+        if let TranscriptSearchAnchor::Content(target) = fallback.anchor {
             if !self.content.transcript.history.contains(target.block_id) {
                 let _ = self.activate_record_window_for(
                     width,
@@ -5995,27 +5981,25 @@ impl TranscriptDocument {
                     candidate.record_index == target.record_index
                         && candidate.block_id == target.block_id
                         && candidate.node_index == target.node_index
-                        && matched.match_ordinal == anchor.match_ordinal
+                        && matched.match_ordinal == fallback.match_ordinal
                 }) {
                     return matched;
                 }
             }
         }
 
-        let row = self
-            .row_for_search_anchor(lua, width, 20, anchor.anchor, anchor.start_byte_col, None)
-            .unwrap_or(anchor.fallback_range.start.row);
-        let range = crate::smelt_edit::DocRange {
-            start: crate::smelt_edit::DocPosition {
-                row,
-                byte_col: anchor.start_byte_col,
-            },
-            end: crate::smelt_edit::DocPosition {
-                row,
-                byte_col: anchor.end_byte_col,
-            },
-        };
-        TranscriptSearchMatch::new(range, anchor.anchor, anchor.match_ordinal)
+        if let Some(row) = self.row_for_search_anchor(
+            lua,
+            width,
+            20,
+            fallback.anchor,
+            fallback.start_byte_col(),
+            None,
+        ) {
+            fallback.range.start.row = row;
+            fallback.range.end.row = row;
+        }
+        fallback
     }
 
     pub(crate) fn fold_node_at_row(
@@ -9630,22 +9614,8 @@ pub(super) struct PositionMark {
 
 #[derive(Clone)]
 pub(super) struct TranscriptSearchRangeAnchor {
-    anchor: TranscriptSearchAnchor,
-    match_ordinal: usize,
-    query: String,
-    start_byte_col: usize,
-    end_byte_col: usize,
-    fallback_range: crate::smelt_edit::DocRange,
-}
-
-impl TranscriptSearchRangeAnchor {
-    pub(super) fn fallback_range(&self) -> crate::smelt_edit::DocRange {
-        self.fallback_range
-    }
-
-    pub(super) fn query(&self) -> &str {
-        &self.query
-    }
+    pub(super) matched: TranscriptSearchMatch,
+    pub(super) query: String,
 }
 
 struct TranscriptViewAnchors {

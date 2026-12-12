@@ -1423,6 +1423,24 @@ fn transcript_search_repeats_visit_every_sparse_match_in_order_and_wrap() {
 }
 
 #[test]
+fn transcript_search_queues_reverse_after_the_first_unloaded_match() {
+    let mut app = sparse_search_app(1000, |idx| match idx {
+        20 | 21 => format!("needle {idx:03}"),
+        _ => format!("block {idx}"),
+    });
+    app.type_char('G');
+    app.tui.submit_search(
+        crate::app::TRANSCRIPT_WIN,
+        crate::app::search::SearchDirection::Forward,
+        "needle".into(),
+    );
+    assert!(app.tui.conversation.transcript_window_load_is_pending());
+    app.type_unsettled("N");
+    settle_search(&mut app);
+    assert_eq!(current_needle(&mut app), 21);
+}
+
+#[test]
 fn transcript_search_repeats_pressed_during_window_loads_each_move_one_match() {
     const COUNT: u64 = 1000;
     let mut app = every_block_matches_app(COUNT);

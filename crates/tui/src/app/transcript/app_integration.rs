@@ -181,17 +181,7 @@ impl TuiApp {
             .overlays
             .search_session()
             .filter(|session| session.target == self.well_known.transcript)
-            .and_then(|session| match &session.backend {
-                crate::app::search::SearchBackend::Transcript(transcript) => transcript
-                    .current
-                    .and_then(|index| transcript.matches.get(index).copied())
-                    .map(|matched| (matched, session.query.clone())),
-                crate::app::search::SearchBackend::Full { .. } => None,
-            })
-            .map(|(matched, query)| {
-                self.conversation
-                    .transcript_search_range_anchor(matched, query)
-            });
+            .and_then(|session| session.transcript_anchor());
         TranscriptViewAnchors {
             following_tail,
             pinned_to_tail,

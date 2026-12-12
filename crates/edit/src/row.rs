@@ -437,7 +437,13 @@ fn candidate_runs<D: DisplayDocument + ?Sized>(
     let pattern = SearchPattern::parse(query);
     let mut runs: Vec<Range<RowIndex>> = Vec::new();
     let filtered = document.search_text(range.clone(), &mut |row, text| {
-        if text.is_none_or(|text| pattern.find_in(text).next().is_some()) {
+        if text.is_none_or(|text| {
+            if pattern.word_start || pattern.word_end {
+                pattern.find_in(text).next().is_some()
+            } else {
+                text.contains(pattern.needle)
+            }
+        }) {
             match runs.last_mut() {
                 Some(last) if last.end == row => last.end = row.saturating_add(1),
                 _ => runs.push(row..row.saturating_add(1)),

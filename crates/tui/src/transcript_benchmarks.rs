@@ -342,10 +342,24 @@ fn transcript_perf_metric(label: &str) -> bool {
 }
 
 fn search_perf_snapshot(label: &str, snapshot: &smelt_perf::perf::Snapshot) {
+    let search_metric = |name: &str| {
+        transcript_perf_metric(name)
+            || matches!(name, "compositor:compose" | "compositor:project_transcript")
+    };
+    for row in snapshot
+        .allocs
+        .iter()
+        .filter(|row| search_metric(row.label))
+    {
+        eprintln!(
+            "TRANSCRIPT_SEARCH_PERF_ALLOC label={} metric={} count={} allocs={} bytes={}",
+            label, row.label, row.count, row.allocs_total, row.bytes_total
+        );
+    }
     for row in snapshot
         .durations
         .iter()
-        .filter(|row| transcript_perf_metric(row.label))
+        .filter(|row| search_metric(row.label))
     {
         eprintln!(
             "TRANSCRIPT_SEARCH_PERF_DURATION label={} metric={} count={} last_us={} total_us={} p95_us={} max_us={}",
@@ -1496,6 +1510,11 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
     }
     assert_search_refinement_gates(&rare_snapshot, "rare_cold", 80, 1024);
     assert_search_uses_candidate_index(&rare_snapshot, "rare_cold", 1024);
+    assert_eq!(
+        perf_value_total(&rare_snapshot, "search:transcript:sqlite_available"),
+        1,
+        "loading the matching window must resume the original candidate walk"
+    );
 
     app.type_char('g');
     app.type_char('g');
@@ -1552,6 +1571,11 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
     }
     assert_search_refinement_gates(&common_snapshot, "common_hot_next100", 512, 32_000);
     assert_search_uses_candidate_index(&common_snapshot, "common_hot_next100", 512);
+    let projections = perf_duration_count(&common_snapshot, "transcript:plan_viewport_projection");
+    assert!(
+        projections <= 101,
+        "stable search jumps should project once per frame, got {projections} plans"
+    );
     let scanned_entries = perf_value_total(&common_snapshot, "search:transcript:scanned_entries");
     assert!(
         scanned_entries <= 64,

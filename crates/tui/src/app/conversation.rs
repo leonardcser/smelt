@@ -402,18 +402,6 @@ impl ConversationRuntime {
             .projected_search_match_row(lua, width, viewport_rows, matched)
     }
 
-    pub(super) fn transcript_search_range_anchor(
-        &mut self,
-        matched: super::transcript::TranscriptSearchMatch,
-        query: String,
-    ) -> super::transcript::TranscriptSearchRangeAnchor {
-        self.runtime
-            .open
-            .document_mut()
-            .records_mut()
-            .search_range_anchor(matched, query)
-    }
-
     pub(super) fn resolve_transcript_search_range_anchor(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,

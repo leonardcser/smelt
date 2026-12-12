@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use smelt_buffer::buffer::{LineDecoration, Span, SpanMeta};
 use smelt_buffer::document::{DocumentRow, DocumentSnapshot, RowSource};
-use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup, Theme};
+use smelt_buffer::theme::{intern, intern_anonymous_style, Theme};
 
 use crate::content::file_icons::{lookup_path_with_color, FileIconOptions};
 use crate::content::highlight::source::{line_spans, Syntax};
@@ -103,7 +103,7 @@ pub struct Presentation {
 
 /// What the document shows: matches as of the caller's last `sync`, so rows
 /// only move when it can keep its selection in step.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct View {
     rows: usize,
     fill: usize,
@@ -269,17 +269,14 @@ impl RowSource for Search {
     }
 
     fn rows(&self, range: Range<u64>, theme: &Theme) -> Vec<DocumentRow> {
-        let indices: Vec<Option<usize>> = {
-            let view = self.view.lock().unwrap();
-            let total = Self::total(&view, self.presentation.reverse) as u64;
-            (range.start.min(total)..range.end.min(total))
-                .map(|row| self.match_in(&view, row as usize))
-                .collect()
-        };
+        let view = *self.view.lock().unwrap();
+        let total = Self::total(&view, self.presentation.reverse) as u64;
         let matches = self.with_progress(|progress| {
-            indices
-                .iter()
-                .map(|index| index.and_then(|index| progress.matches.get(index).cloned()))
+            (range.start.min(total)..range.end.min(total))
+                .map(|row| {
+                    self.match_in(&view, row as usize)
+                        .and_then(|index| progress.matches.get(index).cloned())
+                })
                 .collect::<Vec<_>>()
         });
         matches
@@ -296,65 +293,78 @@ impl RowSource for Search {
 impl Search {
     fn row(&self, found: &Match, theme: &Theme) -> DocumentRow {
         let path = self.path(found.file).unwrap_or_default();
-        let mut text = String::new();
-        let mut spans = Vec::new();
-        if let Some(options) = &self.presentation.icons {
-            if let Some((icon, color)) = lookup_path_with_color(Path::new(path), options) {
-                text.push_str(icon);
-                let hl = color.map_or(intern("Normal"), |fg| {
-                    intern_anonymous_style(crate::style::Style {
-                        fg: Some(fg),
-                        ..Default::default()
-                    })
-                });
-                spans.push(span(&text, 0, text.len(), hl));
-                text.push(' ');
-            }
+        use std::fmt::Write;
+        let mut text = String::with_capacity(path.len() + found.text.len() + 24);
+        let icon = self
+            .presentation
+            .icons
+            .as_ref()
+            .and_then(|options| lookup_path_with_color(Path::new(path), options));
+        if let Some((icon, _)) = icon {
+            text.push_str(icon);
+            text.push(' ');
         }
         let path_start = text.len();
         text.push_str(&display_text(path));
         let path_end = text.len();
-        text.push_str(&format!(":{}:{}: ", found.line, found.column));
+        write!(text, ":{}:{}: ", found.line, found.column).unwrap();
         let body = text.len();
         text.push_str(&display_text(&found.text));
-        spans.push(span(&text, path_start, path_end, intern("Directory")));
-        spans.push(span(&text, path_end, body, intern("Comment")));
+        // The displayed row contains no controls. ASCII bytes are cells;
+        // otherwise walk graphemes once for each ordered set of spans.
+        let mut cells = (!text.is_ascii()).then(|| smelt_buffer::text::CellCursor::new(&text));
+        let mut cell = |byte| {
+            cells
+                .as_mut()
+                .map_or(byte, |cursor| cursor.cell(byte))
+                .min(u16::MAX as usize) as u16
+        };
+        let mut spans = Vec::new();
+        let mut push = |start, end, hl| {
+            spans.push(Span {
+                col_start: cell(start),
+                col_end: cell(end),
+                hl,
+                meta: SpanMeta::default(),
+                hl_eol: false,
+                on_cursor_row: false,
+            })
+        };
+        if let Some((icon, color)) = icon {
+            let hl = color.map_or_else(
+                || intern("Normal"),
+                |fg| {
+                    intern_anonymous_style(crate::style::Style {
+                        fg: Some(fg),
+                        ..Default::default()
+                    })
+                },
+            );
+            push(0, icon.len(), hl);
+        }
+        push(path_start, path_end, intern("Directory"));
+        push(path_end, body, intern("Comment"));
         let mut offsets = DisplayOffsets::default();
         let mut at = |byte| body + offsets.display(&found.text, byte);
         for syntax in line_spans(Syntax::for_path(path), &found.text, theme) {
             let (start, end) = (at(syntax.byte_start), at(syntax.byte_end));
-            spans.push(span(
-                &text,
+            push(
                 start,
                 end,
                 intern_anonymous_style(crate::style::Style {
                     fg: Some(syntax.foreground),
                     ..Default::default()
                 }),
-            ));
+            );
         }
         for range in &found.ranges {
-            let (start, end) = (at(range.start), at(range.end));
-            spans.push(span(&text, start, end, intern("Search")));
+            push(at(range.start), at(range.end), intern("Search"));
         }
         DocumentRow {
             text,
             spans,
             decoration: LineDecoration::default(),
         }
-    }
-}
-
-/// A span over bytes `start..end` of `text`, in cells.
-fn span(text: &str, start: usize, end: usize, hl: HlGroup) -> Span {
-    let cell = |byte| smelt_buffer::text::byte_to_cell(text, byte).min(u16::MAX as usize) as u16;
-    Span {
-        col_start: cell(start),
-        col_end: cell(end),
-        hl,
-        meta: SpanMeta::default(),
-        hl_eol: false,
-        on_cursor_row: false,
     }
 }
 

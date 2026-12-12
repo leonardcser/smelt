@@ -324,7 +324,7 @@ pub(super) fn prepare_transcript_window(
             .win(request.win)
             .and_then(|win| win.viewport.map(|viewport| viewport.content_width));
         let width_changed = previous_content_width.is_some_and(|previous| previous != width);
-        let search_anchor = search_projection.anchor.clone();
+        let search_anchor = search_projection.anchor.as_ref();
         keep_transcript_marks(transcript, lua, ui, request.win, width);
         let plan = transcript.plan_viewport_projection_measured(
             lua,
@@ -353,12 +353,30 @@ pub(super) fn prepare_transcript_window(
         let search_anchor = (!request.follow_tail).then_some(search_anchor).flatten();
         let search_is_active = search_anchor.is_some();
         let mut search_projection_requested = false;
-        let settled_search_range = if let Some(anchor) = search_anchor {
+        // A search jump already projects the selected node and byte range. Only
+        // recover the ordinal from the whole block if that projection drifted.
+        let projected_match = search_anchor.filter(|anchor| {
+            let range = anchor.matched.range;
+            !width_changed
+                && applied.cursor_range == Some(range)
+                && transcript.search_anchor_at_row(lua, width, range.start.row)
+                    == anchor.matched.anchor
+                && transcript_search_range_matches_buffer(
+                    buf,
+                    applied.materialized_rows,
+                    range,
+                    &anchor.query,
+                )
+        });
+        let settled_search_range = if let Some(anchor) = projected_match {
+            settled_search_match = Some(anchor.matched);
+            Some(anchor.matched.range)
+        } else if let Some(anchor) = search_anchor {
             let matched = transcript.resolve_search_range_anchor(lua, width, theme, anchor.clone());
             let mut resolved_match = matched;
             let search_needs_projection = width_changed
                 || applied.cursor_range.is_some()
-                || matched.range != anchor.fallback_range();
+                || matched.range != anchor.matched.range;
             if search_needs_projection {
                 search_projection_requested = true;
                 let target_screen_row = applied
@@ -421,7 +439,7 @@ pub(super) fn prepare_transcript_window(
                 applied.cursor_range,
                 Some(resolved_match.range),
                 Some(matched.range),
-                Some(anchor.fallback_range()),
+                Some(anchor.matched.range),
             ]
             .into_iter()
             .flatten()
@@ -430,7 +448,7 @@ pub(super) fn prepare_transcript_window(
                     buf,
                     applied.materialized_rows,
                     *range,
-                    anchor.query(),
+                    &anchor.query,
                 )
             })
         } else {
@@ -438,7 +456,8 @@ pub(super) fn prepare_transcript_window(
         };
         let desired_scroll_state = applied.scroll_state;
         suppress_cursor_screen_row_restore = settled_search_range.is_some();
-        allow_cursor_search_range = search_is_active && !search_projection_requested;
+        allow_cursor_search_range =
+            search_is_active && !search_projection_requested && settled_search_range.is_none();
         transcript_cursor_range = if search_is_active {
             settled_search_range
         } else {
@@ -485,7 +504,7 @@ pub(super) fn prepare_transcript_window(
         let cursor_search_range = if allow_cursor_search_range {
             search_projection.anchor.as_ref().and_then(|anchor| {
                 let cursor = win.row_cursor()?;
-                let fallback = anchor.fallback_range();
+                let fallback = anchor.matched.range;
                 let range = crate::smelt_edit::DocRange {
                     start: crate::smelt_edit::DocPosition {
                         row: cursor.row,
@@ -500,7 +519,7 @@ pub(super) fn prepare_transcript_window(
                     buf,
                     win.materialized_rows()?,
                     range,
-                    anchor.query(),
+                    &anchor.query,
                 )
                 .then_some(range)
             })
@@ -532,22 +551,12 @@ impl TuiApp {
             .overlays
             .search_session()
             .filter(|session| session.target == crate::app::TRANSCRIPT_WIN)
-            .and_then(|session| match &session.backend {
-                crate::app::search::SearchBackend::Transcript(transcript) => transcript
-                    .current
-                    .and_then(|index| transcript.matches.get(index).copied())
-                    .map(|matched| (matched, session.query.clone())),
-                crate::app::search::SearchBackend::Full { .. } => None,
-            })
-            .filter(|(_, _)| {
+            .filter(|_| {
                 self.conversation
                     .transcript()
                     .has_pending_search_projection()
             })
-            .map(|(matched, query)| {
-                self.conversation
-                    .transcript_search_range_anchor(matched, query)
-            });
+            .and_then(|session| session.transcript_anchor());
         let mut transcript_search_range_after_projection = None;
         let mut transcript_search_match_after_projection = None;
         let lua = self.lua.execution();
@@ -599,7 +608,7 @@ impl TuiApp {
                                         buf,
                                         materialized,
                                         range,
-                                        anchor.query(),
+                                        &anchor.query,
                                     ) && win.set_row_cursor(buf, range.start)
                                     {
                                         transcript_search_match_after_projection = Some(matched);

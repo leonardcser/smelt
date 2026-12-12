@@ -44,12 +44,12 @@ pub(super) enum PendingTranscriptSearch {
         direction: SearchDirection,
         query: String,
     },
-    /// `count` repeats of `n` (`N` when `reverse`) pressed while the next
-    /// match was loading.
-    Repeat {
+    /// Resume the installed session. Opposite repeats cancel each other,
+    /// but cannot cancel the initial search while its first match loads.
+    Advance {
         target: WinId,
-        reverse: bool,
-        count: usize,
+        first: bool,
+        repeats: isize,
     },
 }
 
@@ -103,6 +103,18 @@ impl SearchRenderSession {
 }
 
 impl SearchSession {
+    pub(super) fn transcript_anchor(
+        &self,
+    ) -> Option<super::transcript::TranscriptSearchRangeAnchor> {
+        let SearchBackend::Transcript(session) = &self.backend else {
+            return None;
+        };
+        Some(super::transcript::TranscriptSearchRangeAnchor {
+            matched: *session.matches.get(session.current?)?,
+            query: self.query.clone(),
+        })
+    }
+
     pub(crate) fn current_range(&self) -> Option<TextRange> {
         match &self.backend {
             SearchBackend::Full {
@@ -653,12 +665,12 @@ impl TuiApp {
         self.request_urgent_render();
     }
 
-    fn defer_transcript_search_repeat(&mut self, target: WinId, reverse: bool) {
+    fn defer_transcript_search_advance(&mut self, target: WinId, repeats: isize) {
         self.conversation.drop_pending_transcript_projection();
-        self.pending_transcript_search = Some(PendingTranscriptSearch::Repeat {
+        self.pending_transcript_search = Some(PendingTranscriptSearch::Advance {
             target,
-            reverse,
-            count: 1,
+            first: repeats == 0,
+            repeats,
         });
         self.request_urgent_render();
     }
@@ -692,18 +704,25 @@ impl TuiApp {
                 direction,
                 query,
             } => self.submit_search(target, direction, query),
-            PendingTranscriptSearch::Repeat {
+            PendingTranscriptSearch::Advance {
                 target,
-                reverse,
-                count,
+                mut first,
+                mut repeats,
             } => {
-                for remaining in (0..count).rev() {
-                    let _ = self.repeat_search(target, reverse);
-                    if let Some(PendingTranscriptSearch::Repeat { count, .. }) =
-                        self.pending_transcript_search.as_mut()
-                    {
-                        *count += remaining;
+                while first || repeats != 0 {
+                    let _ = self.repeat_search(target, !first && repeats < 0);
+                    if self.pending_transcript_search.is_some() {
+                        self.pending_transcript_search = Some(PendingTranscriptSearch::Advance {
+                            target,
+                            first,
+                            repeats,
+                        });
                         break;
+                    }
+                    if first {
+                        first = false;
+                    } else {
+                        repeats -= repeats.signum();
                     }
                 }
             }
@@ -808,9 +827,8 @@ impl TuiApp {
                 direction,
                 None,
             );
-            let deferred_query = (current.is_none()
-                && self.conversation.transcript_window_load_is_pending())
-            .then(|| query.clone());
+            let pending =
+                current.is_none() && self.conversation.transcript_window_load_is_pending();
             self.overlays.install_search_session(SearchSession {
                 target,
                 target_buf,
@@ -820,8 +838,10 @@ impl TuiApp {
             });
             if let Some(matched) = current {
                 self.jump_to_transcript_search_match(matched, None);
-            } else if let Some(query) = deferred_query {
-                self.defer_transcript_search(target, direction, query);
+            } else if pending {
+                // The installed session already has the store page and the
+                // original bound. Resume its walk when the candidate loads.
+                self.defer_transcript_search_advance(target, 0);
             }
             return;
         }
@@ -861,18 +881,16 @@ impl TuiApp {
     fn repeat_search(&mut self, target: WinId, reverse: bool) -> bool {
         // A repeat still waiting on its match counts this press too, so each
         // press moves one match once the transcript loads.
-        if let Some(PendingTranscriptSearch::Repeat {
+        let step = if reverse { -1 } else { 1 };
+        if let Some(PendingTranscriptSearch::Advance {
             target: pending_target,
-            reverse: pending_reverse,
-            count,
+            first,
+            repeats,
         }) = self.pending_transcript_search.as_mut()
         {
             if *pending_target == target {
-                if *pending_reverse == reverse {
-                    *count += 1;
-                } else if *count > 1 {
-                    *count -= 1;
-                } else {
+                *repeats += step;
+                if !*first && *repeats == 0 {
                     self.pending_transcript_search = None;
                 }
                 return true;
@@ -890,7 +908,9 @@ impl TuiApp {
             session.direction
         };
         let transcript_backend = matches!(session.backend, SearchBackend::Transcript(_));
-        self.record_search_jump(target, false);
+        if !transcript_backend || session.current_range().is_some() {
+            self.record_search_jump(target, false);
+        }
 
         if transcript_backend {
             let mut session = self
@@ -926,7 +946,7 @@ impl TuiApp {
                         else {
                             self.overlays.install_search_session(session);
                             if self.conversation.transcript_window_load_is_pending() {
-                                self.defer_transcript_search_repeat(target, reverse);
+                                self.defer_transcript_search_advance(target, step);
                                 return true;
                             }
                             return false;
@@ -947,7 +967,7 @@ impl TuiApp {
             let Some(matched) = matched else {
                 self.overlays.install_search_session(session);
                 if self.conversation.transcript_window_load_is_pending() {
-                    self.defer_transcript_search_repeat(target, reverse);
+                    self.defer_transcript_search_advance(target, step);
                     return true;
                 }
                 return false;
@@ -956,7 +976,7 @@ impl TuiApp {
                 && self.conversation.transcript_window_load_is_pending()
             {
                 self.overlays.install_search_session(session);
-                self.defer_transcript_search_repeat(target, reverse);
+                self.defer_transcript_search_advance(target, step);
                 return true;
             }
             self.overlays.install_search_session(session);
@@ -1222,17 +1242,21 @@ fn visible_buffer_matches(
     if query.is_empty() {
         return Vec::new();
     }
+    let needle = crate::smelt_edit::SearchPattern::parse(query).needle;
     let visible_start = win.scroll_top();
     let visible_end = visible_start.saturating_add(visible_rows.max(1) as RowIndex);
-    let materialized = win.materialized_rows();
+    let base = win
+        .materialized_rows()
+        .map_or(0, |rows| rows.absolute_row(0));
+    let local =
+        |row: RowIndex| row.saturating_sub(base).min(buf.lines().len() as RowIndex) as usize;
     let mut matches = Vec::new();
-    for (local_row, line) in buf.lines().iter().enumerate() {
-        let absolute_row = materialized
-            .map(|rows| rows.absolute_row(local_row as RowIndex))
-            .unwrap_or(local_row as RowIndex);
-        if absolute_row < visible_start || absolute_row >= visible_end {
+    for local_row in local(visible_start)..local(visible_end) {
+        let line = &buf.lines()[local_row];
+        if !line.contains(needle) {
             continue;
         }
+        let absolute_row = base + local_row as RowIndex;
         let row = DisplayRow::new(
             line.clone(),
             crate::smelt_edit::selectable_byte_ranges_for_line(line, &buf.highlights_at(local_row)),
