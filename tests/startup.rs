@@ -4908,12 +4908,6 @@ fn headless_stream_upstream_error() {
             ),
             "API quota exceeded",
         ),
-        (
-            stream_event(
-                serde_json::json!({"error": {"message": "sensitive-fixture", "code": "rate_limit_exceeded"}}),
-            ),
-            "rate limited",
-        ),
     ] {
         assert_stream_failure(
             &run_headless_stream(
@@ -4923,6 +4917,19 @@ fn headless_stream_upstream_error() {
             cause,
         );
     }
+}
+
+#[test]
+fn headless_stream_rate_limit_without_reset_backs_off_and_retries() {
+    let error = stream_event(
+        serde_json::json!({"error": {"message": "sensitive-fixture", "code": "rate_limit_exceeded"}}),
+    );
+    let response = format!("{}{}{error}", stream_content(), stream_finish());
+    assert_stream_failure_attempts(
+        &run_headless_stream(&[response], StreamEnding::Eof),
+        "rate limited",
+        6,
+    );
 }
 
 #[test]

@@ -239,7 +239,8 @@ pub fn retry_delay_for(
         | ProviderError::CyberPolicy { .. }
         | ProviderError::Server { .. }
         | ProviderError::Stream(_)
-        | ProviderError::MalformedResponse { .. } => {
+        | ProviderError::MalformedResponse { .. }
+        | ProviderError::RateLimited { resets_at: None } => {
             Some(retry_after.map_or(backoff, |delay| delay.max(backoff)))
         }
         ProviderError::RateLimited {
@@ -313,10 +314,13 @@ impl ProviderError {
                     .or_else(|| retry_after.map(|d| now_secs + d.as_secs())),
                 body,
             },
-            400 => ProviderError::InvalidResponse(body),
             401 | 403 => ProviderError::Auth(body),
             404 => ProviderError::NotFound(body),
             429 => rate_limit_error(parse_resets_at(&body), retry_after, now_secs),
+            // A timeout or conflict may pass on a retry; any other client
+            // error, such as a request too large, comes back the same.
+            408 | 409 | 425 => ProviderError::Server { status: code, body },
+            400..=499 => ProviderError::InvalidResponse(body),
             _ => ProviderError::Server { status: code, body },
         }
     }

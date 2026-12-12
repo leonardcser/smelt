@@ -838,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn retry_delay_for_rate_limit_requires_short_reset_time() {
+    fn retry_delay_for_rate_limit_waits_for_short_reset_or_backs_off() {
         let now = unix_now();
         let short = ProviderError::RateLimited {
             resets_at: Some(now + 60),
@@ -851,7 +851,22 @@ mod tests {
         assert_eq!(retry_delay_for(&long, 0, None, now), None);
 
         let missing = ProviderError::RateLimited { resets_at: None };
-        assert_eq!(retry_delay_for(&missing, 0, None, now), None);
+        assert_eq!(
+            retry_delay_for(&missing, 0, None, now),
+            Some(backoff_delay(0))
+        );
+    }
+
+    #[test]
+    fn from_http_client_errors_that_repeat_are_not_retried() {
+        for code in [400, 413, 422] {
+            let err = ProviderError::from_http(code, "too large".into(), None);
+            assert_eq!(retry_delay_for(&err, 0, None, 0), None, "{code}");
+        }
+        for code in [408, 409, 425, 500, 503] {
+            let err = ProviderError::from_http(code, "later".into(), None);
+            assert!(retry_delay_for(&err, 0, None, 0).is_some(), "{code}");
+        }
     }
 
     // ---- format_rate_limit ----
