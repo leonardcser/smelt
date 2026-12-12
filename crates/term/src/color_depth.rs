@@ -11,6 +11,18 @@ pub enum ColorDepth {
     Palette256,
 }
 
+impl ColorDepth {
+    /// Colors the terminal can actually display, for both diffing and encoding.
+    #[inline]
+    pub(crate) fn style(self, mut style: crate::Style) -> crate::Style {
+        if self == Self::Palette256 {
+            style.fg = style.fg.map(crate::Color::to_palette);
+            style.bg = style.bg.map(crate::Color::to_palette);
+        }
+        style
+    }
+}
+
 /// Environment variable that overrides detection: `truecolor` (or `24bit`)
 /// or `256`. Anything else falls back to detection.
 pub const COLOR_ENV: &str = "SMELT_COLOR";

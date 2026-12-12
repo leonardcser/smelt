@@ -22,12 +22,15 @@ pub fn flush_diff_at<'a, W: Write>(
     let mut cursor_y: u16 = u16::MAX;
 
     for update in updates {
-        if update.y != cursor_y || update.x != cursor_x {
+        if update.y != cursor_y || update.x < cursor_x {
             w.queue(cursor::MoveTo(update.x, update.y))?;
+        } else if update.x > cursor_x {
+            w.queue(cursor::MoveRight(update.x - cursor_x))?;
         }
-        if update.cell.style != current {
-            emit_style_diff(w, &current, &update.cell.style, depth)?;
-            current = update.cell.style;
+        let style = depth.style(update.cell.style);
+        if style != current {
+            emit_style_diff(w, &current, &style)?;
+            current = style;
         }
         let printable = printable_symbol(&update.cell.symbol);
         let width = update.cell.symbol.width();
@@ -57,11 +60,10 @@ fn printable_symbol(symbol: &CellSymbol) -> &str {
     }
 }
 
-fn emit_style_diff<W: Write>(
+pub(crate) fn emit_style_diff<W: Write>(
     w: &mut W,
     from: &Style,
     to: &Style,
-    depth: ColorDepth,
 ) -> std::io::Result<()> {
     let need_unbold = from.bold && !to.bold;
     let need_undim = from.dim && !to.dim;
@@ -82,10 +84,10 @@ fn emit_style_diff<W: Write>(
         w.queue(SetAttribute(Attribute::Reset))?;
 
         if let Some(fg) = to.fg {
-            w.queue(SetForegroundColor(to_crossterm_color(fg, depth)))?;
+            w.queue(SetForegroundColor(to_crossterm_color(fg)))?;
         }
         if let Some(bg) = to.bg {
-            w.queue(SetBackgroundColor(to_crossterm_color(bg, depth)))?;
+            w.queue(SetBackgroundColor(to_crossterm_color(bg)))?;
         }
         if to.bold {
             w.queue(SetAttribute(Attribute::Bold))?;
@@ -151,14 +153,14 @@ fn emit_style_diff<W: Write>(
 
     if from.fg != to.fg {
         if let Some(fg) = to.fg {
-            w.queue(SetForegroundColor(to_crossterm_color(fg, depth)))?;
+            w.queue(SetForegroundColor(to_crossterm_color(fg)))?;
         } else {
             w.queue(SetForegroundColor(Color::Reset))?;
         }
     }
     if from.bg != to.bg {
         if let Some(bg) = to.bg {
-            w.queue(SetBackgroundColor(to_crossterm_color(bg, depth)))?;
+            w.queue(SetBackgroundColor(to_crossterm_color(bg)))?;
         } else {
             w.queue(SetBackgroundColor(Color::Reset))?;
         }
@@ -191,7 +193,8 @@ mod tests {
     fn flush_to_string_at(curr: &Grid, prev: &Grid, depth: ColorDepth) -> String {
         crossterm::style::force_color_output(true);
         let mut out = Vec::new();
-        flush_diff_at(&mut out, curr.diff(prev), depth).unwrap();
+        let updates = (0..curr.height()).flat_map(|y| curr.row_diff(y, prev.row(y), depth));
+        flush_diff_at(&mut out, updates, depth).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -326,6 +329,31 @@ mod tests {
     }
 
     #[test]
+    fn palette_diff_compares_displayed_colors_without_losing_attribute_changes() {
+        let mut prev = Grid::new(3, 1);
+        let mut curr = Grid::new(3, 1);
+        let red = Style::new()
+            .fg(Color::Rgb { r: 255, g: 0, b: 0 })
+            .bg(Color::AnsiValue(244));
+        let near = Style::new()
+            .fg(Color::Rgb { r: 254, g: 0, b: 0 })
+            .bg(Color::Rgb {
+                r: 128,
+                g: 128,
+                b: 128,
+            });
+        prev.as_mut_slice().put_str(0, 0, "abc", red);
+        curr.as_mut_slice().put_str(0, 0, "abc", near);
+        assert!(flush_to_string_at(&curr, &prev, ColorDepth::Palette256).is_empty());
+        assert!(flush_to_string(&curr, &prev).contains("abc"));
+        curr.as_mut_slice().set(1, 0, 'b', near.bold());
+        curr.as_mut_slice().set(2, 0, 'X', red.bold());
+        let palette = flush_to_string_at(&curr, &prev, ColorDepth::Palette256);
+        assert!(palette.starts_with("\x1b[1;2H"), "{palette:?}");
+        assert!(palette.contains("bX"), "{palette:?}");
+    }
+
+    #[test]
     fn flush_leaves_named_and_palette_colors_alone_on_a_256_color_terminal() {
         let prev = Grid::new(3, 1);
         let mut curr = Grid::new(3, 1);
@@ -418,6 +446,21 @@ mod tests {
         let s = flush_to_string(&curr, &prev);
         // Only one MoveTo at the start; the rest stream after.
         assert!(s.contains("\x1b[1;1HABC"), "got {s:?}");
+    }
+
+    #[test]
+    fn flush_advances_across_unchanged_cells_after_wide_glyphs() {
+        let prev = Grid::new(10, 1);
+        let mut curr = Grid::new(10, 1);
+        curr.as_mut_slice().set(0, 0, '漢', Style::default());
+        curr.as_mut_slice().set(3, 0, 'A', Style::default());
+        curr.as_mut_slice().set(9, 0, 'Z', Style::default());
+        let s = flush_to_string(&curr, &prev);
+        assert!(s.contains("漢\x1b[1CA\x1b[5CZ"), "{s:?}");
+        let size = |n| std::num::NonZeroU16::new(n).unwrap();
+        let mut terminal = vt100::Parser::new(size(1), size(10), 0);
+        terminal.process(s.as_bytes());
+        assert_eq!(terminal.screen().contents(), "漢 A     Z");
     }
 
     #[test]

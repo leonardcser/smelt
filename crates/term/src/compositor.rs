@@ -1,4 +1,5 @@
-use super::flush::flush_diff;
+use super::color_depth::color_depth;
+use super::flush::flush_diff_at;
 use super::grid::{Cell, Grid, RowSet};
 use super::kitty;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
@@ -188,6 +189,7 @@ impl Compositor {
         self.recycle(placeholder);
         let result = (|| {
             w.queue(BeginSynchronizedUpdate)?;
+            let depth = color_depth();
             let mut before = reverted.cells.chunks(usize::from(self.width).max(1));
             let updates = rows.iter().flat_map(|y| {
                 let old = if reverted.rows.contains(y) {
@@ -195,9 +197,9 @@ impl Compositor {
                 } else {
                     base.row(y)
                 };
-                self.previous.row_diff(y, old)
+                self.previous.row_diff(y, old, depth)
             });
-            flush_diff(w, updates)?;
+            flush_diff_at(w, updates, depth)?;
             if let Some((x, y)) = self.previous.terminal_cursor_position() {
                 w.queue(crossterm::cursor::MoveTo(x, y))?;
             }
@@ -257,12 +259,7 @@ impl Compositor {
             if self.force_redraw || !changes.uploads.is_empty() {
                 flush_full(&frame, w)?;
             } else {
-                if let Some(scroll) = find_scroll(&frame, &self.previous) {
-                    scroll.queue(w)?;
-                    self.previous
-                        .scroll_rows(scroll.top, scroll.bottom, scroll.dy);
-                }
-                flush_diff(w, frame.diff(&self.previous))?;
+                flush_changes(&frame, &mut self.previous, w)?;
             }
 
             if let Some((x, y)) = frame.terminal_cursor_position() {
@@ -332,17 +329,11 @@ impl Scroll {
     }
 }
 
-/// The scroll that spares the diff the most changed cells, when that is at
-/// least a row's worth. A candidate is a run of rows that equal the rows `dy`
-/// away in `previous`, as when the transcript moves by whole lines. Rows are
-/// matched by hash: a collision costs cells, not correctness, because the diff
-/// that follows repairs every cell the scroll got wrong.
-fn find_scroll(frame: &Grid, previous: &Grid) -> Option<Scroll> {
-    let (width, height) = (frame.width(), frame.height());
-    if width != previous.width() || height != previous.height() {
-        return None;
+fn flush_changes<W: Write>(frame: &Grid, previous: &mut Grid, w: &mut W) -> std::io::Result<()> {
+    if frame.width() != previous.width() || frame.height() != previous.height() {
+        return flush_full(frame, w);
     }
-    let changed: Vec<usize> = (0..height)
+    let changed: Vec<usize> = (0..frame.height())
         .map(|y| {
             frame
                 .row(y)
@@ -352,6 +343,29 @@ fn find_scroll(frame: &Grid, previous: &Grid) -> Option<Scroll> {
                 .count()
         })
         .collect();
+    let scroll = find_scroll(frame, previous, &changed);
+    if let Some(scroll) = scroll {
+        scroll.queue(w)?;
+        previous.scroll_rows(scroll.top, scroll.bottom, scroll.dy);
+    }
+    // The scroll search already compared every row. Its counts stay valid
+    // outside the scrolled region, where unchanged rows need no second pass.
+    let depth = color_depth();
+    let updates = (0..frame.height())
+        .filter(|&y| {
+            changed[y as usize] != 0 || scroll.is_some_and(|s| (s.top..s.bottom).contains(&y))
+        })
+        .flat_map(|y| frame.row_diff(y, previous.row(y), depth));
+    flush_diff_at(w, updates, depth)
+}
+
+/// The scroll that spares the diff the most changed cells, when that is at
+/// least a row's worth. A candidate is a run of rows that equal the rows `dy`
+/// away in `previous`, as when the transcript moves by whole lines. Rows are
+/// matched by hash: a collision costs cells, not correctness, because the diff
+/// that follows repairs every cell the scroll got wrong.
+fn find_scroll(frame: &Grid, previous: &Grid, changed: &[usize]) -> Option<Scroll> {
+    let (width, height) = (frame.width(), frame.height());
     let mut best_saved = usize::from(width);
     if changed.iter().sum::<usize>() <= best_saved {
         return None;
@@ -400,13 +414,11 @@ fn find_scroll(frame: &Grid, previous: &Grid) -> Option<Scroll> {
 }
 
 fn flush_full<W: Write>(grid: &Grid, w: &mut W) -> std::io::Result<()> {
-    use super::color_depth::color_depth;
     use super::grid::Style;
     use crossterm::cursor::MoveTo;
-    use crossterm::style::{
-        Attribute, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
-    };
+    use crossterm::style::{Attribute, SetAttribute};
 
+    w.queue(SetAttribute(Attribute::Reset))?;
     let depth = color_depth();
     let mut current_style = Style::default();
     for y in 0..grid.height() {
@@ -433,38 +445,10 @@ fn flush_full<W: Write>(grid: &Grid, w: &mut W) -> std::io::Result<()> {
                 (symbol, width)
             };
 
-            if cell.style != current_style {
-                w.queue(SetAttribute(Attribute::Reset))?;
-                w.queue(ResetColor)?;
-                if let Some(fg) = cell.style.fg {
-                    w.queue(SetForegroundColor(super::grid::to_crossterm_color(
-                        fg, depth,
-                    )))?;
-                }
-                if let Some(bg) = cell.style.bg {
-                    w.queue(SetBackgroundColor(super::grid::to_crossterm_color(
-                        bg, depth,
-                    )))?;
-                }
-                if cell.style.bold {
-                    w.queue(SetAttribute(Attribute::Bold))?;
-                }
-                if cell.style.dim {
-                    w.queue(SetAttribute(Attribute::Dim))?;
-                }
-                if cell.style.italic {
-                    w.queue(SetAttribute(Attribute::Italic))?;
-                }
-                if cell.style.underline {
-                    w.queue(SetAttribute(Attribute::Underlined))?;
-                }
-                if cell.style.crossedout {
-                    w.queue(SetAttribute(Attribute::CrossedOut))?;
-                }
-                if cell.style.reverse {
-                    w.queue(SetAttribute(Attribute::Reverse))?;
-                }
-                current_style = cell.style;
+            let style = depth.style(cell.style);
+            if style != current_style {
+                super::flush::emit_style_diff(w, &current_style, &style)?;
+                current_style = style;
             }
             w.write_all(symbol.as_bytes())?;
 
@@ -474,7 +458,6 @@ fn flush_full<W: Write>(grid: &Grid, w: &mut W) -> std::io::Result<()> {
         }
     }
     w.queue(SetAttribute(Attribute::Reset))?;
-    w.queue(ResetColor)?;
     Ok(())
 }
 
@@ -745,7 +728,8 @@ mod tests {
     fn text_moving_by_whole_rows_scrolls_and_draws_only_new_rows() {
         let _lock = registry_test_lock();
         let before = vec!["first", "second", "third", "fourth", "fifth", "> prompt"];
-        let after = vec!["third", "fourth", "fifth", "sixth", "seventh", "> prompt"];
+        // The last "fifth" is unchanged before the scroll, but the scroll clears it.
+        let after = vec!["third", "fourth", "fifth", "sixth", "fifth", "> prompt"];
         let (writes, screen) = present(&[before, after.clone()]);
         assert_eq!(screen, after);
         let scrolled = String::from_utf8_lossy(&writes[1]);

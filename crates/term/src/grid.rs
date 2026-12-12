@@ -5,15 +5,9 @@ pub use smelt_style::style::{Color, Style};
 use smelt_style::{cell_width, image::RasterImage};
 use std::sync::Arc;
 
-/// Convert `Color` to crossterm's `Color` at the SGR-emit boundary, snapping
-/// RGB to the 256-color palette when the terminal is limited to it.
 /// A free function because the orphan rule prevents a `From` impl.
-pub(crate) fn to_crossterm_color(c: Color, depth: ColorDepth) -> crossterm::style::Color {
+pub(crate) fn to_crossterm_color(c: Color) -> crossterm::style::Color {
     use crossterm::style::Color as X;
-    let c = match depth {
-        ColorDepth::TrueColor => c,
-        ColorDepth::Palette256 => c.to_palette(),
-    };
     match c {
         Color::Reset => X::Reset,
         Color::Black => X::Black,
@@ -169,6 +163,18 @@ pub struct Cell {
 }
 
 impl Cell {
+    #[inline]
+    fn differs_at(&self, old: &Self, depth: ColorDepth) -> bool {
+        // Most cells are unchanged. Only snap colors for a style-only change.
+        if self == old {
+            return false;
+        }
+        depth == ColorDepth::TrueColor
+            || self.symbol != old.symbol
+            || self.image != old.image
+            || depth.style(self.style) != depth.style(old.style)
+    }
+
     fn new(symbol: &str, style: Style) -> Self {
         Self {
             symbol: CellSymbol::new(symbol),
@@ -555,13 +561,16 @@ impl Grid {
         &'a self,
         y: u16,
         old: &'a [Cell],
+        depth: ColorDepth,
     ) -> impl Iterator<Item = CellUpdate<'a>> {
         let row_width = self.width;
         self.row(y)
             .iter()
             .zip(old)
             .enumerate()
-            .filter(|(_, (cell, old))| !cell.symbol.is_continuation() && cell != old)
+            .filter(move |(_, (cell, old))| {
+                !cell.symbol.is_continuation() && cell.differs_at(old, depth)
+            })
             .map(move |(x, (cell, _))| CellUpdate {
                 x: x as u16,
                 y,
