@@ -120,6 +120,50 @@ end)
 If the coroutine is cancelled, `process.run` stops the child process, and an
 in-flight `smelt.fs` call finishes and its result is discarded.
 
+## Long-lived processes
+
+`smelt.process.spawn(cmd, args?, opts?)` starts a child that keeps running, such
+as a language or completion server that talks over its stdin and stdout. It
+returns at once, with a handle or `nil, err`. Write with `proc:write(data)`;
+output reaches `opts.on_stdout` and `opts.on_stderr` as raw bytes in the order
+they arrive, and `opts.on_exit` gets `{ code?, signal? }` last. A chunk can end
+mid-message or mid-character, so buffer it and frame it yourself. Slow handlers
+apply backpressure to the child's output pipes. `write` queues the whole message
+or returns `false, err` if stdin is closed or the queue is full.
+
+```lua
+local proc = assert(smelt.process.spawn("my-server", { "--stdio" }, {
+  on_stdout = function(data) buffer = buffer .. data end,
+  on_exit = function(exit) smelt.log.info("server exited", exit) end,
+}))
+proc:write(request)
+-- later: proc:remove()
+```
+
+Switching sessions keeps the child and its output handlers running. Tasks
+started with `smelt.spawn` inside a handler still end when the session changes.
+The handle is a `Reg`: `:remove()` kills the child and stops its handlers.
+`/reload` and shutdown kill the children a generation started, so a plugin
+starts its server again when it loads.
+
+For a server that speaks JSON-RPC 2.0 with `Content-Length` framing, as
+language servers do, `smelt.rpc.start` does the framing and bookkeeping:
+
+```lua
+local client = assert(smelt.rpc.start("my-server", { "--stdio" }, {
+  on_notification = function(method, params) smelt.log.info(method, params) end,
+  on_request = { ["workspace/configuration"] = function(params) return {} end },
+  on_exit = function(exit, stderr) smelt.log.warn("server exited", exit) end,
+}))
+client:notify("initialized", {})
+smelt.spawn(function()
+  local result, err = client:request("shutdown")
+end)
+```
+
+`client:request` waits for the answer, so call it from a task. The client is a
+`Reg` too: `:remove()` kills the server and fails the requests still waiting.
+
 `smelt.fs` and `smelt.process` are the only way to touch files and run
 commands, and they resolve relative paths against the session directory. Lua's own file and process functions (`io.open`,
 `io.lines`, `io.popen`, `os.remove`, `os.rename`, `os.tmpname` and the like)

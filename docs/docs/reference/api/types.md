@@ -88,7 +88,7 @@ window and its renderer; `bar:node()` places it in a layout.
 | `invalidate_after` | `fun(self: smelt.bar.Bar, ms: integer)` | yes | Repaint after `ms` milliseconds. An animated source asks for its next frame on every paint; the earliest pending request wins. |
 | `rows` | `fun(self: smelt.bar.Bar): integer` | yes | Rows the bar wants: 0 while hidden, the view rows when a view replaces it, 1 for a rule, otherwise one per distinct item `row` and at least `min_rows`. |
 | `highlight` | `fun(self: smelt.bar.Bar, style: smelt.Style\|string?)` | yes | Paint the rule and the separators with `style` until called with nil, for example while the bar is dragged. The look stays as configured. |
-| `node` | `fun(self: smelt.bar.Bar): smelt.ui.Node,` | yes | integer The bar's layout node and rows, for layout composers. |
+| `node` | `fun(self: smelt.bar.Bar): smelt.ui.Node, integer` | yes | The bar's layout node and rows, for layout composers. |
 | `set_view` | `fun(self: smelt.bar.Bar, factory: (fun(ctx: smelt.bar.Context): smelt.ui.Node)?)` | yes | Build a measured replacement view with fresh leaves. The bar releases its resources and registrations on replacement or host teardown; failed construction preserves the current view. Names inside a factory are local to that view. Give Paint leaves a size. nil restores source rendering. |
 
 ### `smelt.bar.Config`
@@ -1135,6 +1135,32 @@ providers, and persistent `on_enter` handling.
 | `rank` | `fun(items: (string\|smelt.picker.Item)[], query: string): integer[]` |  | Rank the original items. Return 1-based indices in display order; invalid indices are ignored. |
 | `on_dismiss` | `fun(): nil` |  | Fires on Esc/Ctrl-C. |
 
+### `smelt.process.Process`
+
+A child process started by `smelt.process.spawn`. It is also a `Reg`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `pid` | `fun(self: smelt.process.Process): integer?` | yes | The process id, when the OS reports one. |
+| `write` | `fun(self: smelt.process.Process, data: string): boolean, string?` | yes | Queue `data` for stdin without blocking. Returns `false, err` if stdin is closed or its queue is full. A rejected write queues no bytes. |
+| `close_stdin` | `fun(self: smelt.process.Process)` | yes | Close stdin once the queued data is written. |
+| `kill` | `fun(self: smelt.process.Process)` | yes | SIGTERM its process group, then SIGKILL it after 2 s. `on_exit` follows. |
+| `remove` | `fun(self: smelt.process.Process): boolean` | yes | Kill the process and stop calling its handlers. True the first time. |
+
+### `smelt.process.SpawnOpts`
+
+Options of `smelt.process.spawn`. Handlers run in one task, in the order
+the events happen; a handler that yields delays the next events.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cwd` | `string` |  | Working directory, relative to the runtime cwd. Defaults to it. |
+| `env` | `table<string, string>` |  | Extra environment variables. |
+| `sandbox` | `boolean` |  | Inside a tool call the child runs in the call's sandbox; false runs it unconfined. |
+| `on_stdout` | `fun(data: string)` |  | Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message. |
+| `on_stderr` | `fun(data: string)` |  | Error output, like `on_stdout`. |
+| `on_exit` | `fun(exit: { code?: integer, signal?: integer })` |  | Called once, after the last output. `code` when the child exited, `signal` when a signal ended it. |
+
 ### `smelt.prompt.CompleterSpec`
 
 Completer specification handed to `smelt.prompt.register_completer` for full candidate
@@ -1214,6 +1240,29 @@ One model entry in a provider's `models` list. Plugin authors can pass either a 
 | `default_reasoning_effort` | `string` |  | Fallback when the selected effort is unsupported. Must be in supported_reasoning_efforts when supplied. |
 | `supports_fast_mode` | `boolean` |  | Whether this model supports accelerated inference. |
 | `input_modalities` | `string[]` |  | Input modalities supported by this model, for example { "text", "image", "pdf" }. |
+
+### `smelt.rpc.Client`
+
+A JSON-RPC connection to a server started by `smelt.rpc.start`. It is
+also a `Reg`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `request` | `fun(self: smelt.rpc.Client, method: string, params: any?): any, string?` | yes | Send a request and wait for its answer; call it from a task. Returns the result, or `nil, err` with the error message. A request to a server that is gone fails at once. When the task is cancelled, the answer is dropped. |
+| `notify` | `fun(self: smelt.rpc.Client, method: string, params: any?): boolean, string?` | yes | Send a notification. Returns `false, err` if the server is gone or the write queue is full. |
+| `remove` | `fun(self: smelt.rpc.Client): boolean` | yes | Kill the server without calling `on_exit`; requests still waiting fail. True the first time. |
+
+### `smelt.rpc.StartOpts`
+
+Options of `smelt.rpc.start`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cwd` | `string` |  | Working directory of the server, relative to the runtime cwd. |
+| `env` | `table<string, string>` |  | Extra environment variables. |
+| `on_notification` | `fun(method: string, params: any)` |  | Handle a notification of the server. It runs in the task that reads the server's output, in the order the notifications arrive, so it must not yield: a wait stalls every later message, and `client:request` never gets its answer. Start work that waits with `smelt.spawn`. |
+| `on_request` | `table<string, fun(params: any): any>` |  | Handlers of the server's requests, by method. Each runs in its own task and may yield; what it returns is the result, and an error it raises answers with that error. A method without a handler answers "method not found". |
+| `on_exit` | `fun(exit: { code?: integer, signal?: integer }, stderr: string)` |  | Called once when the server exits on its own, with the end of its error output. Requests still waiting fail first. Like `on_notification`, it runs in the reading task and must not yield. |
 
 ### `smelt.session.SetTitleOpts`
 

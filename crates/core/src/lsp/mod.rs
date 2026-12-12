@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, Command};
 use tokio::sync::{oneshot, watch, Mutex};
 use tokio::time::{timeout, Duration};
@@ -1795,34 +1795,27 @@ fn spawn_reader(
 ) {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
+        let mut decoder = crate::rpc_frame::Decoder::default();
         loop {
-            let mut content_len = None;
-            loop {
-                let mut line = String::new();
-                let Ok(n) = reader.read_line(&mut line).await else {
-                    fail_pending(&pending, "LSP server stdout closed".into()).await;
-                    return;
-                };
-                if n == 0 {
-                    fail_pending(&pending, "LSP server stdout closed".into()).await;
-                    return;
-                }
-                let trimmed = line.trim_end_matches(['\r', '\n']);
-                if trimmed.is_empty() {
-                    break;
-                }
-                if let Some(value) = trimmed.strip_prefix("Content-Length:") {
-                    content_len = value.trim().parse::<usize>().ok();
-                }
-            }
-            let Some(len) = content_len else { continue };
-            let mut body = vec![0u8; len];
-            if reader.read_exact(&mut body).await.is_err() {
+            let Ok(mut input) = reader.fill_buf().await else {
+                fail_pending(&pending, "LSP server stdout closed".into()).await;
+                return;
+            };
+            let available = input.len();
+            if available == 0 {
                 fail_pending(&pending, "LSP server stdout closed".into()).await;
                 return;
             }
-            let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
-                continue;
+            let message = decoder.read(&mut input);
+            let consumed = available - input.len();
+            reader.consume(consumed);
+            let msg = match message {
+                Ok(Some(message)) => message,
+                Ok(None) => continue,
+                Err(error) => {
+                    fail_pending(&pending, error.into()).await;
+                    return;
+                }
             };
             if let Some(id) = msg.get("id").cloned() {
                 if msg.get("method").is_some() {

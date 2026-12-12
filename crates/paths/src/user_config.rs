@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UserConfig {
     /// A config directory: `early.lua`, `init.lua`, the `lua/` modules,
-    /// `commands/`, `skills/` and `AGENTS.md`.
+    /// `packages/`, `commands/`, `skills/` and `AGENTS.md`.
     Dir(PathBuf),
     /// One file that is the whole user config.
     File(PathBuf),
@@ -56,6 +56,23 @@ impl UserConfig {
     /// The directory `require` searches for this config's modules.
     pub fn lua_dir(&self) -> Option<PathBuf> {
         self.dir().map(|dir| dir.join("lua"))
+    }
+
+    /// The `lua/` directory of each package in `packages/`, by package name,
+    /// which `require` searches after `lua_dir`.
+    pub fn package_lua_dirs(&self) -> Vec<PathBuf> {
+        let Some(Ok(entries)) = self
+            .dir()
+            .map(|dir| std::fs::read_dir(dir.join("packages")))
+        else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path().join("lua"))
+            .collect();
+        dirs.sort();
+        dirs
     }
 
     /// Whether a trusted project's `.smelt/` config loads with this config.

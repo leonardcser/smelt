@@ -6,7 +6,8 @@
 
 use super::{
     DirEntry, EntryKind, FileRead, GlobLimits, GlobMatch, GlobSearch, Metadata, Process,
-    ProcessKind, ProcessOutput, ProcessSpec, Terminator, Workspace, WriteCondition, WriteError,
+    ProcessInput, ProcessKind, ProcessOutput, ProcessSpec, Terminator, Workspace, WriteCondition,
+    WriteError,
 };
 use futures_util::future::BoxFuture;
 use std::io::{self, Read, Write};
@@ -102,6 +103,20 @@ impl LocalWorkspace {
             }
             _ => None,
         };
+        let stdin = if spec.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+        self.launch(spec, scope, stdin)
+    }
+
+    fn launch(
+        &self,
+        spec: ProcessSpec,
+        scope: Option<String>,
+        stdin: Stdio,
+    ) -> io::Result<LocalProcess> {
         let (program, mut args): (&str, Vec<std::ffi::OsString>) = match &scope {
             Some(unit) => {
                 let mut args: Vec<std::ffi::OsString> = [
@@ -135,11 +150,7 @@ impl LocalWorkspace {
         command
             .args(args)
             .current_dir(&spec.cwd)
-            .stdin(if spec.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (key, value) in DEFAULT_NONINTERACTIVE_ENV {
@@ -161,7 +172,8 @@ impl LocalWorkspace {
             wrapped.wrap(KillOnDrop).wrap(JobObject);
         }
         let mut child = wrapped.spawn()?;
-        if let (Some(input), Some(mut stdin)) = (spec.stdin, child.stdin().take()) {
+        if let Some(input) = spec.stdin {
+            let mut stdin = child.stdin().take().expect("stdin piped");
             tokio::spawn(async move {
                 use tokio::io::AsyncWriteExt;
                 let _ = stdin.write_all(&input).await;
@@ -196,7 +208,7 @@ impl LocalWorkspace {
             kind: spec.kind,
             stdout,
             stderr,
-            exited: false,
+            status: None,
             terminated: false,
             out_of_memory: false,
         })
@@ -299,6 +311,18 @@ impl Workspace for LocalWorkspace {
 
     fn glob(&self, pattern: &str, dir: &Path, limits: GlobLimits) -> Result<GlobSearch, String> {
         glob(pattern, dir, limits)
+    }
+
+    fn spawn_piped(&self, spec: ProcessSpec) -> io::Result<(Box<dyn Process>, ProcessInput)> {
+        if spec.kind != ProcessKind::Task || spec.stdin.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a piped task cannot be a job or have preset stdin",
+            ));
+        }
+        let mut process = self.launch(spec, None, Stdio::piped())?;
+        let stdin = process.child.stdin().take().expect("stdin piped");
+        Ok((Box::new(process), Box::pin(stdin)))
     }
 
     fn spawn(&self, spec: ProcessSpec) -> BoxFuture<'_, io::Result<Box<dyn Process>>> {
@@ -500,7 +524,7 @@ struct LocalProcess {
     kind: ProcessKind,
     stdout: Option<ProcessOutput>,
     stderr: Option<ProcessOutput>,
-    exited: bool,
+    status: Option<std::process::ExitStatus>,
     terminated: bool,
     out_of_memory: bool,
 }
@@ -521,9 +545,15 @@ impl Process for LocalProcess {
     fn wait(&mut self) -> BoxFuture<'_, io::Result<Option<i32>>> {
         Box::pin(async move {
             let status = self.child.wait().await?;
-            self.exited = true;
+            self.status = Some(status);
             Ok(status.code())
         })
+    }
+
+    #[cfg(unix)]
+    fn exit_signal(&self) -> Option<i32> {
+        use std::os::unix::process::ExitStatusExt;
+        self.status?.signal()
     }
 
     fn terminate(&mut self) -> BoxFuture<'_, ()> {
@@ -581,7 +611,7 @@ impl Process for LocalProcess {
 
 impl Drop for LocalProcess {
     fn drop(&mut self) {
-        if self.kind == ProcessKind::Task && !self.exited {
+        if self.kind == ProcessKind::Task && self.status.is_none() {
             self.containment.terminate_detached();
             let _ = self.child.start_kill();
         }

@@ -641,7 +641,7 @@ impl super::TuiApp {
                     Ok(prepared) => {
                         self.cancel_pending_rewind();
                         self.cancel_live_search(false);
-                        self.lua.cancel_tasks();
+                        self.lua.cancel_session_tasks();
                         self.finish_session_replacement();
                         self.adopt_store_backed_session(prepared.finish(), None);
                         self.finish_loaded_transcript();

@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 76 namespace(s), 370 function(s), 130 class(es), 17 alias(es).
+**Coverage:** 77 namespace(s), 372 function(s), 134 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -90,9 +90,10 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.fs`](fs.md): Filesystem access.
 - [`smelt.git`](git.md): Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes.
 - [`smelt.http`](http.md): Asynchronous HTTP get/post.
-- [`smelt.os`](os.md): Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
+- [`smelt.os`](os.md): Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.
+- [`smelt.rpc`](rpc.md): JSON-RPC 2.0 with a child process over its stdin and stdout, each message framed with a `Content-Length` header as in LSP, for language servers and other stdio servers.
 - [`smelt.shell`](shell.md): POSIX shell command quoting.
 
 ## Utilities

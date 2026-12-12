@@ -791,6 +791,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.os",
             "smelt.path",
             "smelt.process",
+            "smelt.rpc",
             "smelt.shell",
         ],
     ),
@@ -1665,7 +1666,8 @@ fn split_token(s: &str) -> (&str, &str) {
 
 /// Split `<type> <description>` while respecting the LuaCATS depth
 /// rules. Spaces inside `()`/`[]`/`<>`/`{}`, after a function return
-/// colon, or around a union operator belong to the type.
+/// colon or a comma between its returns, or around a union operator
+/// belong to the type.
 fn split_type_and_doc(s: &str) -> (String, String) {
     let bytes = s.as_bytes();
     let mut depth: i32 = 0;
@@ -1682,7 +1684,7 @@ fn split_type_and_doc(s: &str) -> (String, String) {
                 }
                 let previous = s[..i].trim_end().as_bytes().last().copied();
                 let following = bytes.get(next).copied();
-                if matches!(previous, Some(b':' | b'|')) || following == Some(b'|') {
+                if matches!(previous, Some(b':' | b',' | b'|')) || following == Some(b'|') {
                     i = next;
                     continue;
                 }
@@ -1862,6 +1864,13 @@ mod tests {
             (
                 "fun(value: string, opts?: { strict: boolean }): nil".to_string(),
                 "Callback.".to_string()
+            )
+        );
+        assert_eq!(
+            split_type_and_doc("fun(data: string): boolean, string? Queue data."),
+            (
+                "fun(data: string): boolean, string?".to_string(),
+                "Queue data.".to_string()
             )
         );
     }

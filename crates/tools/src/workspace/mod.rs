@@ -61,6 +61,15 @@ pub trait Workspace: Send + Sync {
 
     /// Starts a process.
     fn spawn(&self, spec: ProcessSpec) -> BoxFuture<'_, io::Result<Box<dyn Process>>>;
+
+    /// Start a task with an open stdin pipe. Unlike jobs, stdio servers
+    /// must report startup errors to the caller without yielding.
+    fn spawn_piped(&self, _spec: ProcessSpec) -> io::Result<(Box<dyn Process>, ProcessInput)> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "workspace does not support piped processes",
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +231,9 @@ pub enum ProcessKind {
     Job,
 }
 
+/// Input of a piped process. Dropping the writer closes stdin.
+pub type ProcessInput = Pin<Box<dyn tokio::io::AsyncWrite + Send>>;
+
 /// Output of a process, read as it comes.
 pub type ProcessOutput = Pin<Box<dyn tokio::io::AsyncRead + Send>>;
 
@@ -239,6 +251,11 @@ pub trait Process: Send {
     /// Waits for the process to exit, and returns its exit code: `None`
     /// when a signal ended it.
     fn wait(&mut self) -> BoxFuture<'_, io::Result<Option<i32>>>;
+
+    /// Signal reported by the workspace after `wait`, when available.
+    fn exit_signal(&self) -> Option<i32> {
+        None
+    }
 
     /// Ends the process and all it started.
     fn terminate(&mut self) -> BoxFuture<'_, ()>;

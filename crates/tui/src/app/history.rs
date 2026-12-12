@@ -1836,7 +1836,7 @@ impl TuiApp {
             self.discard_turn(crate::app::TurnEnd::Cancelled);
         }
         self.cancel_native_session();
-        self.lua.cancel_tasks();
+        self.lua.cancel_session_tasks();
     }
 
     fn begin_session_replacement(&mut self, policy: smelt_session::writer::ClosePolicy) -> bool {
@@ -5101,7 +5101,7 @@ mod checkpoint_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fork_session_cancels_all_lua_tasks() {
+    async fn fork_session_cancels_session_bound_lua_tasks() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui
             .conversation

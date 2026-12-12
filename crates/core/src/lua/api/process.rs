@@ -3,13 +3,20 @@
 use mlua::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::child_process::ChildEvent;
+use crate::child_process::ChildProcess;
+use crate::lua::children::ChildEntry;
 use crate::lua::doc::Tier;
+use crate::lua::event_stream::EventStream;
 use crate::lua::module::LuaMod;
+use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use smelt_tools::process;
+use smelt_tools::workspace::{ProcessKind, ProcessSpec};
 
 /// The sandbox for a command: the one of the tool call that starts it (see
 /// `smelt.sandbox`), unless `opts.sandbox` is false.
@@ -216,6 +223,125 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
+    register_children(&m, shared)?;
+    Ok(())
+}
+
+/// The private backend of `smelt.process.spawn`; the Lua wrapper owns the
+/// reader task and the handle.
+fn register_children(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
+    {
+        let s = Arc::clone(shared);
+        m.private_live_only_fn(
+            "__child_spawn",
+            &["cmd", "args", "opts"],
+            move |_,
+                  (cmd, args, opts): (String, Option<Vec<String>>, Option<mlua::Table>)|
+                  -> LuaResult<(Option<u64>, Option<u32>, Option<String>)> {
+                let (cwd, env) = parse_cwd_env(opts.as_ref(), &s.evaluation_cwd())?;
+                let sandbox = sandbox_for(&s, opts.as_ref())?;
+                let events = EventStream::new(s.resume_sink());
+                let producer = events.clone();
+                let spawned = ChildProcess::spawn(
+                    s.workspace().as_ref(),
+                    ProcessSpec {
+                        program: cmd.clone(),
+                        args: args.unwrap_or_default(),
+                        cwd,
+                        env,
+                        sandbox,
+                        stdin: None,
+                        kind: ProcessKind::Task,
+                    },
+                    move |event| {
+                        let producer = producer.clone();
+                        async move {
+                            if matches!(event, ChildEvent::Exit(_)) {
+                                producer.push(event);
+                                producer.end();
+                            } else {
+                                // At most 16 queued chunks of 64 KiB each per child.
+                                producer.push_bounded(event, 16).await;
+                            }
+                        }
+                    },
+                );
+                let process = match spawned {
+                    Ok(process) => process,
+                    Err(error) => return Ok((None, None, Some(format!("{cmd}: {error}")))),
+                };
+                let pid = process.pid();
+                let id = s.next_child_id.fetch_add(1, Ordering::Relaxed);
+                lock(&s.children).insert(id, ChildEntry { process, events });
+                Ok((Some(id), pid, None))
+            },
+        )?;
+    }
+    {
+        let s = Arc::clone(shared);
+        m.private_fn(
+            "__child_arm",
+            &["child_id", "task_id"],
+            move |_, (child_id, task_id): (u64, u64)| -> LuaResult<()> {
+                let events = lock(&s.children)
+                    .get(&child_id)
+                    .map(|entry| entry.events.clone());
+                match events {
+                    Some(events) => events.arm(task_id),
+                    None => s
+                        .resume_sink()
+                        .resolve_json(task_id, serde_json::Value::Null),
+                }
+                Ok(())
+            },
+        )?;
+    }
+    {
+        let s = Arc::clone(shared);
+        m.private_fn(
+            "__child_write",
+            &["child_id", "data"],
+            move |_, (child_id, data): (u64, mlua::LuaString)| {
+                let result = lock(&s.children)
+                    .get(&child_id)
+                    .ok_or("stdin is closed")
+                    .and_then(|entry| entry.process.write(&data.as_bytes()));
+                Ok((result.is_ok(), result.err().map(str::to_owned)))
+            },
+        )?;
+    }
+    {
+        let s = Arc::clone(shared);
+        m.private_fn(
+            "__child_close_stdin",
+            &["child_id"],
+            move |_, child_id: u64| -> LuaResult<()> {
+                if let Some(entry) = lock(&s.children).get_mut(&child_id) {
+                    entry.process.close_stdin();
+                }
+                Ok(())
+            },
+        )?;
+    }
+    {
+        let s = Arc::clone(shared);
+        m.private_fn("__child_kill", &["child_id"], move |_, child_id: u64| {
+            if let Some(entry) = lock(&s.children).get(&child_id) {
+                entry.process.kill();
+            }
+            Ok(())
+        })?;
+    }
+    {
+        let s = Arc::clone(shared);
+        m.private_fn("__child_release", &["child_id"], move |_, child_id: u64| {
+            let entry = lock(&s.children).remove(&child_id);
+            if let Some(entry) = entry {
+                entry.events.close();
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -223,36 +349,17 @@ fn parse_run_options(
     opts: Option<&mlua::Table>,
     runtime_cwd: &Path,
 ) -> LuaResult<process::Options> {
+    let (cwd, env) = parse_cwd_env(opts, runtime_cwd)?;
     let Some(t) = opts else {
         return Ok(process::Options {
-            cwd: runtime_cwd.to_path_buf(),
-            env: HashMap::new(),
+            cwd,
+            env,
             timeout: None,
             stdin: None,
             max_output_bytes: None,
             sandbox: None,
         });
     };
-
-    let mut env = HashMap::new();
-    if let Some(e) = t.get::<Option<mlua::Table>>("env")? {
-        for pair in e.pairs::<String, String>() {
-            let (k, v) = pair?;
-            env.insert(k, v);
-        }
-    }
-
-    let cwd = t
-        .get::<Option<String>>("cwd")?
-        .map(PathBuf::from)
-        .map(|cwd| {
-            if cwd.is_absolute() {
-                cwd
-            } else {
-                runtime_cwd.join(cwd)
-            }
-        })
-        .unwrap_or_else(|| runtime_cwd.to_path_buf());
 
     let max_output_bytes = t.get::<Option<usize>>("max_output_bytes")?;
     if max_output_bytes.is_some_and(|limit| limit == 0 || limit > process::MAX_OUTPUT_BYTES) {
@@ -272,4 +379,34 @@ fn parse_run_options(
         max_output_bytes,
         sandbox: None,
     })
+}
+
+/// `opts.cwd`, relative to the runtime cwd and defaulting to it, and the
+/// extra environment `opts.env`.
+fn parse_cwd_env(
+    opts: Option<&mlua::Table>,
+    runtime_cwd: &Path,
+) -> LuaResult<(PathBuf, HashMap<String, String>)> {
+    let Some(t) = opts else {
+        return Ok((runtime_cwd.to_path_buf(), HashMap::new()));
+    };
+    let mut env = HashMap::new();
+    if let Some(e) = t.get::<Option<mlua::Table>>("env")? {
+        for pair in e.pairs::<String, String>() {
+            let (k, v) = pair?;
+            env.insert(k, v);
+        }
+    }
+    let cwd = t
+        .get::<Option<String>>("cwd")?
+        .map(PathBuf::from)
+        .map(|cwd| {
+            if cwd.is_absolute() {
+                cwd
+            } else {
+                runtime_cwd.join(cwd)
+            }
+        })
+        .unwrap_or_else(|| runtime_cwd.to_path_buf());
+    Ok((cwd, env))
 }

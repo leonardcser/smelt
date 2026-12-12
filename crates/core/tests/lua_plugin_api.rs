@@ -2227,6 +2227,325 @@ async fn process_run_kills_child_on_cancel() {
     );
 }
 
+// -- process.spawn ------------------------------------------------
+
+#[tokio::test(flavor = "current_thread")]
+async fn process_spawn_streams_stdin_bytes_to_stdout_then_exits() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            OUT = ""
+            local proc = assert(smelt.process.spawn("cat", nil, {
+                on_stdout = function(data) OUT = OUT .. data end,
+                on_exit = function(exit) EXIT = exit end,
+            }))
+            PID = proc:pid()
+            assert(proc:write("hello "))
+            assert(proc:write("\255world"))
+            proc:close_stdin()
+            WRITE_AFTER_CLOSE = { proc:write("late") }
+            "#,
+        )
+        .exec()
+        .expect("spawn cat");
+    assert!(
+        pump_until_async(&rt, 3000, |rt| rt
+            .lua
+            .globals()
+            .get::<Option<mlua::Table>>("EXIT")
+            .ok()
+            .flatten()
+            .is_some())
+        .await
+    );
+    let out: mlua::LuaString = get_global(&rt, "OUT");
+    assert_eq!(out.as_bytes().as_ref(), b"hello \xffworld");
+    let exit: mlua::Table = get_global(&rt, "EXIT");
+    assert_eq!(exit.get::<Option<i64>>("code").unwrap(), Some(0));
+    assert!(get_global::<i64>(&rt, "PID") > 0);
+    let late: mlua::Table = get_global(&rt, "WRITE_AFTER_CLOSE");
+    assert!(!late.get::<bool>(1).unwrap());
+    assert_eq!(late.get::<String>(2).unwrap(), "stdin is closed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn process_spawn_drains_more_than_one_output_queue_before_exit() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+        COUNT, EXITED = 0, false
+        local proc = assert(smelt.process.spawn("cat", nil, {
+            on_stdout = function(data) COUNT = COUNT + #data end,
+            on_exit = function() EXITED = true end,
+        }))
+        assert(proc:write(string.rep("x", 2 * 1024 * 1024)))
+        proc:close_stdin()
+    "#,
+        )
+        .exec()
+        .unwrap();
+    assert!(pump_until_async(&rt, 5000, |rt| get_global::<bool>(rt, "EXITED")).await);
+    assert_eq!(get_global::<usize>(&rt, "COUNT"), 2 * 1024 * 1024);
+}
+
+// `cat` echoes each message: a request comes back as a request of the
+// server, and the answer to it comes back as the response.
+#[tokio::test(flavor = "current_thread")]
+async fn rpc_frames_requests_answers_and_notifications() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            local client = assert(smelt.rpc.start("cat", nil, {
+                on_notification = function(method, params) NOTIFIED = method .. ":" .. params.text end,
+                on_request = {
+                    add = function(params) return params.a + params.b end,
+                    empty = function() return nil end,
+                    invalid = function() return function() end end,
+                },
+            }))
+            client:notify("hello", { text = "wörld" })
+            smelt.spawn(function()
+                SUM = client:request("add", { a = 2, b = 3 })
+                local value, err = client:request("empty")
+                assert(value == nil and err == nil)
+                local _, bad = client:request("invalid")
+                assert(bad ~= nil)
+                RESULT, ERR = client:request("unknown")
+                client:remove()
+            end)
+            "#,
+        )
+        .exec()
+        .expect("start rpc");
+    assert!(
+        pump_until_async(&rt, 3000, |rt| rt
+            .lua
+            .globals()
+            .get::<Option<String>>("ERR")
+            .ok()
+            .flatten()
+            .is_some())
+        .await
+    );
+    assert_eq!(get_global::<String>(&rt, "NOTIFIED"), "hello:wörld");
+    assert_eq!(get_global::<i64>(&rt, "SUM"), 5);
+    assert!(get_global::<Option<mlua::Value>>(&rt, "RESULT").is_none());
+    assert_eq!(
+        get_global::<String>(&rt, "ERR"),
+        "method not found: unknown"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rpc_bad_frame_fails_pending_requests_and_stops_the_server() {
+    let rt = fresh();
+    rt.lua.load(r#"
+        EXITED = false
+        local client = assert(smelt.rpc.start("sh", { "-c", [[read line; printf 'Content-Length: 999999999\r\n\r\n'; exec cat]] }, {
+            on_exit = function() EXITED = true end,
+        }))
+        smelt.spawn(function() local _; _, ERR = client:request("broken") end)
+    "#).exec().unwrap();
+    assert!(
+        pump_until_async(&rt, 3000, |rt| get_global::<bool>(rt, "EXITED")
+            && rt.lua.globals().contains_key("ERR").unwrap())
+        .await
+    );
+    assert_eq!(get_global::<String>(&rt, "ERR"), "invalid RPC frame");
+}
+
+#[test]
+fn rpc_decoder_preserves_nested_nulls() {
+    let rt = fresh();
+    let rpc = smelt_core::lua::module::internal_api_table(&rt.lua, "smelt.rpc").unwrap();
+    let decoder = rpc
+        .get::<mlua::Function>("decoder")
+        .unwrap()
+        .call::<mlua::Function>(())
+        .unwrap();
+    let body = r#"{"id":1,"result":[null,{"key":null}]}"#;
+    let frames: mlua::Table = decoder
+        .call(format!("Content-Length: {}\r\n\r\n{body}", body.len()))
+        .unwrap();
+    let message = frames.get::<mlua::Value>(1).unwrap();
+    assert_eq!(
+        smelt_core::lua::value::to_json(&rt.lua, &message).unwrap(),
+        serde_json::json!({"id":1, "result":[null, {"key":null}]})
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rpc_reader_survives_session_switch_but_handler_tasks_do_not() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            CLIENT = assert(smelt.rpc.start("cat", nil, {
+                on_request = {
+                    wait = function()
+                        WAITING = true
+                        local ok, err = pcall(smelt.sleep, 60000)
+                        CANCELLED = not ok and err.kind == "cancelled"
+                    end,
+                    ping = function() return "pong" end,
+                },
+            }))
+            smelt.spawn(function() CLIENT:request("wait") end)
+            "#,
+        )
+        .exec()
+        .unwrap();
+    assert!(pump_until_async(&rt, 3000, |rt| get_global::<bool>(rt, "WAITING")).await);
+    rt.cancel_session_tasks();
+    rt.lua
+        .load(r#"smelt.spawn(function() REPLY = CLIENT:request("ping") end)"#)
+        .exec()
+        .unwrap();
+    assert!(
+        pump_until_async(&rt, 3000, |rt| get_global::<Option<String>>(rt, "REPLY")
+            .is_some())
+        .await,
+        "server stopped answering after session switch"
+    );
+    assert_eq!(get_global::<String>(&rt, "REPLY"), "pong");
+    assert!(get_global::<bool>(&rt, "CANCELLED"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rpc_request_to_removed_server_fails_at_once() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            local client = assert(smelt.rpc.start("cat"))
+            client:remove()
+            NOTIFY = { client:notify("hello") }
+            smelt.spawn(function()
+                RESULT, ERR = client:request("add")
+            end)
+            "#,
+        )
+        .exec()
+        .expect("start rpc");
+    let _ = rt.drive_tasks(Instant::now());
+    assert_eq!(get_global::<String>(&rt, "ERR"), "stdin is closed");
+    assert!(get_global::<Option<mlua::Value>>(&rt, "RESULT").is_none());
+    let notify: mlua::Table = get_global(&rt, "NOTIFY");
+    assert!(!notify.get::<bool>(1).unwrap());
+    assert_eq!(notify.get::<String>(2).unwrap(), "stdin is closed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rpc_request_to_exited_server_fails_at_once() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            EXITED = false
+            CLIENT = assert(smelt.rpc.start("true", nil, {
+                on_exit = function() EXITED = true end,
+            }))
+            "#,
+        )
+        .exec()
+        .expect("start rpc");
+    assert!(
+        pump_until_async(&rt, 3000, |rt| get_global::<bool>(rt, "EXITED")).await,
+        "server never exited"
+    );
+    rt.lua
+        .load(r#"smelt.spawn(function() RESULT, ERR = CLIENT:request("add") end)"#)
+        .exec()
+        .expect("request");
+    let _ = rt.drive_tasks(Instant::now());
+    assert_eq!(get_global::<String>(&rt, "ERR"), "stdin is closed");
+    assert!(get_global::<Option<mlua::Value>>(&rt, "RESULT").is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rpc_cancelled_request_stops_waiting_for_its_answer() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            local client = assert(smelt.rpc.start("sleep", { "30" }))
+            REQUEST = smelt.spawn(function()
+                local _, err = pcall(client.request, client, "never")
+                KIND = err.kind
+                WAITING = next(client.pending) ~= nil
+                client:remove()
+            end)
+            "#,
+        )
+        .exec()
+        .expect("start rpc");
+    let _ = rt.drive_tasks(Instant::now());
+    rt.lua.load("REQUEST:remove()").exec().expect("cancel");
+    let _ = rt.drive_tasks(Instant::now());
+    assert_eq!(get_global::<String>(&rt, "KIND"), "cancelled");
+    assert!(!get_global::<bool>(&rt, "WAITING"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn process_spawn_reports_a_program_that_cannot_start() {
+    let rt = fresh();
+    rt.lua
+        .load(r#"PROC, ERR = smelt.process.spawn("smelt-test-no-such-program")"#)
+        .exec()
+        .expect("spawn missing program");
+    assert!(get_global::<Option<mlua::Table>>(&rt, "PROC").is_none());
+    assert!(get_global::<String>(&rt, "ERR").starts_with("smelt-test-no-such-program: "));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn process_spawn_remove_kills_the_child_without_calling_handlers() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            EXITED = false
+            PROC = assert(smelt.process.spawn("sleep", { "30" }, {
+                on_exit = function() EXITED = true end,
+            }))
+            "#,
+        )
+        .exec()
+        .expect("spawn sleep");
+    let pid: i32 = rt.lua.load("return PROC:pid()").eval().unwrap();
+    let _ = pump_until_async(&rt, 100, |_| false).await;
+    assert!(rt.lua.load("return PROC:remove()").eval::<bool>().unwrap());
+    assert!(!rt.lua.load("return PROC:remove()").eval::<bool>().unwrap());
+    // SAFETY: signal 0 only checks whether the process exists.
+    let gone = || unsafe { libc::kill(pid, 0) } != 0;
+    assert!(
+        pump_until_async(&rt, 4000, |_| gone()).await,
+        "child still runs"
+    );
+    let _ = pump_until_async(&rt, 100, |_| false).await;
+    assert!(!get_global::<bool>(&rt, "EXITED"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn process_spawn_child_dies_with_its_generation() {
+    let rt = fresh();
+    let pid: i32 = rt
+        .lua
+        .load(r#"return assert(smelt.process.spawn("sleep", { "30" })):pid()"#)
+        .eval()
+        .expect("spawn sleep");
+    let _ = pump_until_async(&rt, 100, |_| false).await;
+    rt.retire();
+    // SAFETY: signal 0 only checks whether the process exists.
+    let gone = || unsafe { libc::kill(pid, 0) } != 0;
+    assert!(
+        pump_until_async(&rt, 4000, |_| gone()).await,
+        "child still runs"
+    );
+}
+
 #[test]
 fn turn_cancellation_preserves_top_level_spawned_app_tasks() {
     let rt = fresh();

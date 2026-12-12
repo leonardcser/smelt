@@ -1006,8 +1006,8 @@ impl TuiApp {
     }
 
     /// End the committed generation at process exit: its `unload` event
-    /// fires, then its persistent state is flushed. Returns the handler
-    /// errors and the flush error.
+    /// fires, then its persistent state is flushed and its child processes
+    /// are killed. Returns the handler errors and the flush error.
     pub fn shutdown_lua(&mut self) -> (Vec<String>, Option<String>) {
         let errors = self.emit_generation_event(
             "unload",
@@ -1018,6 +1018,7 @@ impl TuiApp {
         );
         let lua = self.lua.execution();
         let flush_error = crate::lua::scope_app(self, move || lua.flush_persistent_state());
+        self.lua.shared().kill_children();
         (errors, flush_error)
     }
 

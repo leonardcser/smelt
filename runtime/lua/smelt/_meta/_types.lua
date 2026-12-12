@@ -794,6 +794,24 @@
 ---@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Rank the original items. Return 1-based indices in display order; invalid indices are ignored.
 ---@field on_dismiss? fun(): nil Fires on Esc/Ctrl-C.
 
+--- A child process started by `smelt.process.spawn`. It is also a `Reg`.
+---@class smelt.process.Process
+---@field pid fun(self: smelt.process.Process): integer? The process id, when the OS reports one.
+---@field write fun(self: smelt.process.Process, data: string): boolean, string? Queue `data` for stdin without blocking. Returns `false, err` if stdin is closed or its queue is full. A rejected write queues no bytes.
+---@field close_stdin fun(self: smelt.process.Process) Close stdin once the queued data is written.
+---@field kill fun(self: smelt.process.Process) SIGTERM its process group, then SIGKILL it after 2 s. `on_exit` follows.
+---@field remove fun(self: smelt.process.Process): boolean Kill the process and stop calling its handlers. True the first time.
+
+--- Options of `smelt.process.spawn`. Handlers run in one task, in the order
+--- the events happen; a handler that yields delays the next events.
+---@class smelt.process.SpawnOpts
+---@field cwd? string Working directory, relative to the runtime cwd. Defaults to it.
+---@field env? table<string, string> Extra environment variables.
+---@field sandbox? boolean Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
+---@field on_stdout? fun(data: string) Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message.
+---@field on_stderr? fun(data: string) Error output, like `on_stdout`.
+---@field on_exit? fun(exit: { code?: integer, signal?: integer }) Called once, after the last output. `code` when the child exited, `signal` when a signal ended it.
+
 --- Completer specification handed to `smelt.prompt.register_completer` for full candidate
 --- sets ranked in Lua.
 ---@class smelt.prompt.CompleterSpec
@@ -857,6 +875,21 @@
 ---@field default_reasoning_effort? string Fallback when the selected effort is unsupported. Must be in supported_reasoning_efforts when supplied.
 ---@field supports_fast_mode? boolean Whether this model supports accelerated inference.
 ---@field input_modalities? string[] Input modalities supported by this model, for example { "text", "image", "pdf" }.
+
+--- A JSON-RPC connection to a server started by `smelt.rpc.start`. It is
+--- also a `Reg`.
+---@class smelt.rpc.Client
+---@field request fun(self: smelt.rpc.Client, method: string, params: any?): any, string? Send a request and wait for its answer; call it from a task. Returns the result, or `nil, err` with the error message. A request to a server that is gone fails at once. When the task is cancelled, the answer is dropped.
+---@field notify fun(self: smelt.rpc.Client, method: string, params: any?): boolean, string? Send a notification. Returns `false, err` if the server is gone or the write queue is full.
+---@field remove fun(self: smelt.rpc.Client): boolean Kill the server without calling `on_exit`; requests still waiting fail. True the first time.
+
+--- Options of `smelt.rpc.start`.
+---@class smelt.rpc.StartOpts
+---@field cwd? string Working directory of the server, relative to the runtime cwd.
+---@field env? table<string, string> Extra environment variables.
+---@field on_notification? fun(method: string, params: any) Handle a notification of the server. It runs in the task that reads the server's output, in the order the notifications arrive, so it must not yield: a wait stalls every later message, and `client:request` never gets its answer. Start work that waits with `smelt.spawn`.
+---@field on_request? table<string, fun(params: any): any> Handlers of the server's requests, by method. Each runs in its own task and may yield; what it returns is the result, and an error it raises answers with that error. A method without a handler answers "method not found".
+---@field on_exit? fun(exit: { code?: integer, signal?: integer }, stderr: string) Called once when the server exits on its own, with the end of its error output. Requests still waiting fail first. Like `on_notification`, it runs in the reading task and must not yield.
 
 --- Options for `smelt.session.set_title`.
 ---@class smelt.session.SetTitleOpts

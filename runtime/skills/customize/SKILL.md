@@ -75,6 +75,7 @@ Inside each user dir, the layout is:
   early.lua                -- optional: CLI flags and builtins.disable, before argv parses
   init.lua                 -- runs at startup: the only entry point
   lua/                     -- require() modules, incl. smelt/colorschemes/<name>.lua
+  packages/<name>/lua/     -- require() modules of a cloned plugin repo (user dir only)
   commands/<name>.md       -- markdown /commands
   skills/<name>/SKILL.md   -- skills
   AGENTS.md                -- extra system-prompt content
@@ -698,13 +699,14 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.mcp` - Config-time MCP server registration.
 - `smelt.messages` - Persistent message log with full bodies and tracebacks.
 - `smelt.notify` - Notices for the user.
-- `smelt.os` - Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
+- `smelt.os` - Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.
 - `smelt.path` - Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
 - `smelt.process` - Run subprocesses and manage contained shell jobs.
 - `smelt.provider` - Register custom model providers and list the registered ones.
 - `smelt.reg` - Helpers for constructing `Reg` handles.
+- `smelt.rpc` - JSON-RPC 2.0 with a child process over its stdin and stdout, each message framed with a `Content-Length` header as in LSP, for language servers and other stdio servers.
 - `smelt.sandbox` - The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - `smelt.settings` - Metatable-backed proxy table for preferences.
 - `smelt.shell` - POSIX shell command quoting.

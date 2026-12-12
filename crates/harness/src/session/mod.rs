@@ -242,6 +242,7 @@ impl Session {
             }
         }
         self.stop_work();
+        self.lua.retire();
         let closed = self.close().await;
         self.core.engine.shutdown().await;
         if let Some(reply) = close {
@@ -462,7 +463,7 @@ impl Session {
 
     fn cancel_native_work(&mut self) {
         requests::cancel(self);
-        self.lua.cancel_tasks();
+        self.lua.cancel_session_tasks();
         if self.core.native_session.take().is_some() {
             self.core.engine.send(UiCommand::EndNativeSession);
         }

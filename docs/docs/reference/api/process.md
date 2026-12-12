@@ -56,6 +56,21 @@ the child process is killed (SIGTERM to its process group) and
 `smelt.task.external` raises `{ kind = "cancelled" }` - same as every
 other yielding API.
 
+## `smelt.process.spawn`
+
+```lua
+fun(cmd: string, args: string[]?, opts: smelt.process.SpawnOpts?): smelt.process.Process?, string?
+```
+
+Types: [`smelt.process.SpawnOpts`](types.md#smeltprocessspawnopts), [`smelt.process.Process`](types.md#smeltprocessprocess)
+
+Start `cmd` with `args` as a long-lived child with pipes, for servers
+that talk over stdin and stdout. Unlike `smelt.process.run`, it returns
+at once and does not yield. The child runs in its own process group and
+belongs to the Lua generation that started it: `/reload`, shutdown and
+`:remove()` kill it. Returns `(process, nil)`, or `(nil, err)` when it
+cannot start.
+
 ## `smelt.process.spawn_bg`
 
 ```lua

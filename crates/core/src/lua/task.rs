@@ -16,6 +16,8 @@ enum TaskWait {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskScope {
+    /// Internal readers owned by a Lua generation, not by the open session.
+    Generation,
     App,
     Turn,
     NativeSession,
@@ -144,10 +146,10 @@ pub enum TaskEvent {
         external_id: u64,
         value: mlua::RegistryKey,
     },
-    /// Cross-thread resume from a tokio task; JSON is `Send` and converted on the main thread.
-    ExternalResolvedJson {
+    /// Cross-thread resume, built into its Lua value on the main thread.
+    ExternalResolvedRemote {
         external_id: u64,
-        value: serde_json::Value,
+        value: crate::lua::shared::ResumeValue,
     },
 }
 
@@ -282,8 +284,8 @@ impl LuaTaskRuntime {
         self.cancel_matching(lua, |task| task.scope == scope);
     }
 
-    pub fn cancel_all(&mut self, lua: &Lua) {
-        self.cancel_matching(lua, |_| true);
+    pub fn cancel_session_tasks(&mut self, lua: &Lua) {
+        self.cancel_matching(lua, |task| task.scope != TaskScope::Generation);
     }
 
     fn cancel_matching(&mut self, lua: &Lua, mut matches: impl FnMut(&LuaTask) -> bool) {
@@ -478,7 +480,11 @@ pub(crate) fn step_task_owned(
     let queue_target = task.completion.command_queue_target();
     let sent_at_ms = task.completion.command_sent_at_ms();
     let tool_invocation = task.completion.tool_invocation();
-    let scope = task.scope;
+    // Only the reader outlives a session. Work spawned by its callbacks does not.
+    let scope = match task.scope {
+        TaskScope::Generation => TaskScope::App,
+        scope => scope,
+    };
     let previous_owner =
         CURRENT_INVOCATION_OWNER.with(|owner| owner.replace(task.completion.invocation_id()));
     let result: LuaResult<LuaMultiValue> = with_task_context(
@@ -1443,7 +1449,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_all_resolves_sleep_with_cancel_marker() {
+    fn cancel_session_tasks_resolves_sleep_with_cancel_marker() {
         let lua = lua_with_sleep();
         let mut rt = LuaTaskRuntime::new();
         let func: mlua::Function = lua
@@ -1473,7 +1479,7 @@ mod tests {
         ));
 
         // Cancel all tasks.
-        rt.cancel_all(&lua);
+        rt.cancel_session_tasks(&lua);
         assert!(matches!(
             rt.tasks.first_key_value().unwrap().1.task.wait,
             TaskWait::Ready(_)
@@ -1486,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_all_resolves_external_with_cancel_marker() {
+    fn cancel_session_tasks_resolves_external_with_cancel_marker() {
         let lua = lua_with_sleep();
         let mut rt = LuaTaskRuntime::new();
         let func: mlua::Function = lua
@@ -1516,7 +1522,7 @@ mod tests {
         ));
 
         // Cancel all tasks.
-        rt.cancel_all(&lua);
+        rt.cancel_session_tasks(&lua);
         assert!(matches!(
             rt.tasks.first_key_value().unwrap().1.task.wait,
             TaskWait::Ready(_)
@@ -1552,7 +1558,7 @@ mod tests {
         .unwrap();
 
         // Cancel before first drive.
-        rt.cancel_all(&lua);
+        rt.cancel_session_tasks(&lua);
 
         // Drive: task runs, yields sleep (rewritten to Ready(cancel_marker)
         // by step_task_owned), then is picked up again in the same `drive`

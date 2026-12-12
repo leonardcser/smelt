@@ -96,6 +96,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/guard.lua"),
     BootstrapChunk::host("bootstrap/cli.lua"),
     BootstrapChunk::host("bootstrap/async.lua"),
+    BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
@@ -342,6 +343,7 @@ impl LuaLoadPaths {
             }
         }
         roots.extend(self.user_config.lua_dir());
+        roots.extend(self.user_config.package_lua_dirs());
         roots.push(self.data_runtime.clone());
         roots
     }
@@ -1682,14 +1684,14 @@ impl LuaRuntime {
             // Alternate sources so a busy owner-thread producer cannot starve
             // cross-thread completions. Each inbox retains its FIFO order.
             let pop_main = || self.shared.task_inbox.lock().ok()?.pop_front();
-            let pop_json = || {
-                let (external_id, value) = self.shared.json_inbox.lock().ok()?.pop_front()?;
-                Some(TaskEvent::ExternalResolvedJson { external_id, value })
+            let pop_remote = || {
+                let (external_id, value) = self.shared.resume_inbox.lock().ok()?.pop_front()?;
+                Some(TaskEvent::ExternalResolvedRemote { external_id, value })
             };
             let event = if index % 2 == 0 {
-                pop_main().or_else(pop_json)
+                pop_main().or_else(pop_remote)
             } else {
-                pop_json().or_else(pop_main)
+                pop_remote().or_else(pop_main)
             };
             let Some(ev) = event else { break };
             match ev {
@@ -1697,8 +1699,8 @@ impl LuaRuntime {
                     let v = self.lua.registry_value(&value).unwrap_or(mlua::Value::Nil);
                     self.resolve_external(external_id, v);
                 }
-                TaskEvent::ExternalResolvedJson { external_id, value } => {
-                    let v = value::from_json(&self.lua, &value).unwrap_or(mlua::Value::Nil);
+                TaskEvent::ExternalResolvedRemote { external_id, value } => {
+                    let v = value(&self.lua).unwrap_or(mlua::Value::Nil);
                     self.resolve_external(external_id, v);
                 }
             }
@@ -1708,11 +1710,11 @@ impl LuaRuntime {
         }
     }
 
-    pub fn cancel_tasks(&self) {
+    pub fn cancel_session_tasks(&self) {
         let Ok(mut rt) = self.shared.tasks.lock() else {
             return;
         };
-        rt.cancel_all(&self.lua);
+        rt.cancel_session_tasks(&self.lua);
     }
 
     pub fn cancel_tool_tasks(&self, invocation_id: protocol::InvocationId) {
@@ -5374,6 +5376,42 @@ mod tests {
         assert_eq!(module.get::<String>("tag").unwrap(), "user-module");
         let folder: mlua::Table = lua.load("return require('review')").eval().unwrap();
         assert_eq!(folder.get::<String>("tag").unwrap(), "review-ui");
+    }
+
+    #[test]
+    fn packages_put_their_lua_directory_on_the_module_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let package_lua = config_dir.join("packages").join("greeter").join("lua");
+        std::fs::create_dir_all(package_lua.join("greeter")).unwrap();
+        std::fs::write(
+            package_lua.join("greeter").join("init.lua"),
+            "return { word = require('greeter.word') }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            package_lua.join("greeter").join("word.lua"),
+            "return 'hi'\n",
+        )
+        .unwrap();
+
+        let paths = LuaLoadPaths {
+            home: tmp.path().join("home"),
+            user_config: smelt_paths::UserConfig::Dir(config_dir),
+            cli_lua: Arc::new([]),
+            state_root: tmp.path().join("state"),
+            cache_root: tmp.path().join("cache"),
+            runtime_override: None,
+            development_runtime: None,
+            project_cwd: None,
+            data_runtime: tmp.path().join("data-runtime"),
+        };
+        let lua = Lua::new();
+        register_module_searcher_with_roots(&lua, paths.module_overlay_roots(), None, None)
+            .unwrap();
+
+        let word: String = lua.load("return require('greeter').word").eval().unwrap();
+        assert_eq!(word, "hi");
     }
 
     #[test]

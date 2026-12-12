@@ -3,6 +3,7 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::options::validate_keys;
+use crate::lua::shared::lock;
 use crate::lua::watchers::WatcherEntry;
 use crate::lua::LuaShared;
 use crate::permissions::{Access, PathRules};
@@ -163,33 +164,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "__watch_arm",
             &["watcher_id", "task_id"],
             move |_, (watcher_id, task_id): (u64, u64)| -> LuaResult<()> {
-                let sink = s.resume_sink();
-                let Ok(map) = s.watchers.lock() else {
-                    sink.resolve_json(task_id, serde_json::Value::Null);
-                    return Ok(());
-                };
-                let Some(entry) = map.get(&watcher_id) else {
-                    sink.resolve_json(task_id, serde_json::Value::Null);
-                    return Ok(());
-                };
-                let drained = {
-                    let Ok(mut st) = entry.state.lock() else {
-                        sink.resolve_json(task_id, serde_json::Value::Null);
-                        return Ok(());
-                    };
-                    if st.closed {
-                        sink.resolve_json(task_id, serde_json::Value::Null);
-                        return Ok(());
-                    }
-                    if st.pending.is_empty() {
-                        st.armed = Some(task_id);
-                        None
-                    } else {
-                        Some(std::mem::take(&mut st.pending))
-                    }
-                };
-                if let Some(events) = drained {
-                    sink.resolve_json(task_id, serde_json::Value::Array(events));
+                let events = lock(&s.watchers)
+                    .get(&watcher_id)
+                    .map(|entry| entry.events.clone());
+                match events {
+                    Some(events) => events.arm(task_id),
+                    None => s
+                        .resume_sink()
+                        .resolve_json(task_id, serde_json::Value::Null),
                 }
                 Ok(())
             },
@@ -202,20 +184,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "__watch_stop",
             &["watcher_id"],
             move |_, watcher_id: u64| -> LuaResult<()> {
-                let entry = s
-                    .watchers
-                    .lock()
-                    .ok()
-                    .and_then(|mut m| m.remove(&watcher_id));
+                let entry = lock(&s.watchers).remove(&watcher_id);
                 if let Some(entry) = entry {
-                    let armed = entry.state.lock().ok().and_then(|mut st| {
-                        st.closed = true;
-                        st.armed.take()
-                    });
-                    if let Some(task_id) = armed {
-                        s.resume_sink()
-                            .resolve_json(task_id, serde_json::Value::Null);
-                    }
+                    entry.events.close();
                 }
                 Ok(())
             },

@@ -5,7 +5,7 @@ use crate::lua::doc::Tier;
 use crate::lua::lua_type::LuaCallback;
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
-use crate::lua::{LuaShared, TaskCompletion};
+use crate::lua::{LuaShared, TaskCompletion, TaskScope};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -26,29 +26,51 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     invocation: crate::lua::current_tool_invocation(),
                 })
                 .unwrap_or(TaskCompletion::FireAndForget);
-            let id = {
-                let mut rt = s.tasks.lock().map_err(|_| {
-                    LuaError::RuntimeError("smelt.spawn: task runtime unavailable".into())
-                })?;
-                rt.spawn(
-                    lua,
-                    handler.into_inner(),
-                    mlua::MultiValue::new(),
-                    completion,
-                )?
-            };
-            let s2 = s.clone();
-            let lua = lua.weak();
-            Ok(LuaReg::new(move || {
-                let Some(lua) = lua.try_upgrade() else {
-                    return false;
-                };
-                if let Ok(mut rt) = s2.tasks.lock() {
-                    return rt.cancel_task(&lua, id);
-                }
-                false
-            }))
+            let scope = crate::lua::current_task_scope().unwrap_or(TaskScope::App);
+            spawn(lua, &s, handler, completion, scope)
         },
     )?;
+    let s = shared.clone();
+    m.private_fn("spawn_reader", &["handler"], move |lua, handler| {
+        spawn(
+            lua,
+            &s,
+            handler,
+            TaskCompletion::FireAndForget,
+            TaskScope::Generation,
+        )
+    })?;
     Ok(())
+}
+
+fn spawn(
+    lua: &Lua,
+    shared: &Arc<LuaShared>,
+    handler: LuaCallback<(), ()>,
+    completion: TaskCompletion,
+    scope: TaskScope,
+) -> LuaResult<LuaReg> {
+    let id = shared
+        .tasks
+        .lock()
+        .map_err(|_| LuaError::RuntimeError("smelt.spawn: task runtime unavailable".into()))?
+        .spawn_scoped(
+            lua,
+            handler.into_inner(),
+            mlua::MultiValue::new(),
+            completion,
+            scope,
+            None,
+        )?;
+    let shared = shared.clone();
+    let lua = lua.weak();
+    Ok(LuaReg::new(move || {
+        let Some(lua) = lua.try_upgrade() else {
+            return false;
+        };
+        if let Ok(mut rt) = shared.tasks.lock() {
+            return rt.cancel_task(&lua, id);
+        }
+        false
+    }))
 }

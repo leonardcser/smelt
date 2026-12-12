@@ -107,6 +107,22 @@ loads `lua/review/init.lua`, which can require its other files by name:
 A trusted project's `.smelt/init.lua` requires modules from `.smelt/lua/` the
 same way.
 
+### Packages
+
+A plugin can ship as its own repository with a `lua/` directory. Clone it into
+`~/.config/smelt/packages/<name>/` and its modules load with `require`, after
+your own `~/.config/smelt/lua/`. Packages do nothing until you `require` them,
+typically from `init.lua`:
+
+```sh
+git clone https://example.com/greeter.git ~/.config/smelt/packages/greeter
+```
+
+```lua
+-- ~/.config/smelt/init.lua; loads packages/greeter/lua/greeter/init.lua
+require("greeter").setup({ name = "smelt" })
+```
+
 ## Editor setup
 
 smelt mirrors its Lua runtime, including type stubs for every API, to

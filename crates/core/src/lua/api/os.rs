@@ -1,4 +1,4 @@
-//! `smelt.os` - environment and system primitives (getenv, setenv, platform, cwd, pid, etc.).
+//! `smelt.os` - environment and system primitives (environment variables, platform, cwd, executable path, opening URLs).
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
@@ -22,7 +22,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "os",
-        "Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.",
+        "Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.",
         Tier::Host,
     )?;
     let env_context = Arc::clone(shared);

@@ -142,3 +142,24 @@ function smelt.task.all(...)
   if payload.error ~= nil then error(payload.error, 0) end
   return results
 end
+
+-- Read a host event stream in a new task until it ends, and return the task.
+-- `arm(id)` asks the host to resolve `id` with the next batch of events, or
+-- nil at the end. `handle(event)` runs for each event in order; when it fails,
+-- `log_name` is logged with `fields(event)` and the error, and reading goes on.
+function internal.read_stream(arm, handle, log_name, fields)
+  return internal.spawn_reader(function()
+    while true do
+      local events = smelt.task.external(arm)
+      if events == nil then return end
+      for _, event in ipairs(events) do
+        local ok, err = pcall(handle, event)
+        if not ok then
+          local entry = fields(event)
+          entry.error = tostring(err)
+          smelt.log.error(log_name, entry)
+        end
+      end
+    end
+  end)
+end

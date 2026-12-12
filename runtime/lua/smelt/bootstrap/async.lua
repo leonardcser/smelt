@@ -208,6 +208,74 @@ function smelt.process.run(cmd, args, opts)
   return external_or_err(function(id) internal.process.__start_run(id, cmd, args, opts) end)
 end
 
+--- Options of `smelt.process.spawn`. Handlers run in one task, in the order
+--- the events happen; a handler that yields delays the next events.
+---@class smelt.process.SpawnOpts
+---@field cwd? string Working directory, relative to the runtime cwd. Defaults to it.
+---@field env? table<string, string> Extra environment variables.
+---@field sandbox? boolean Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
+---@field on_stdout? fun(data: string) Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message.
+---@field on_stderr? fun(data: string) Error output, like `on_stdout`.
+---@field on_exit? fun(exit: { code?: integer, signal?: integer }) Called once, after the last output. `code` when the child exited, `signal` when a signal ended it.
+
+--- A child process started by `smelt.process.spawn`. It is also a `Reg`.
+---@class smelt.process.Process
+---@field pid fun(self: smelt.process.Process): integer? The process id, when the OS reports one.
+---@field write fun(self: smelt.process.Process, data: string): boolean, string? Queue `data` for stdin without blocking. Returns `false, err` if stdin is closed or its queue is full. A rejected write queues no bytes.
+---@field close_stdin fun(self: smelt.process.Process) Close stdin once the queued data is written.
+---@field kill fun(self: smelt.process.Process) SIGTERM its process group, then SIGKILL it after 2 s. `on_exit` follows.
+---@field remove fun(self: smelt.process.Process): boolean Kill the process and stop calling its handlers. True the first time.
+
+local Process = {}
+Process.__index = Process
+
+function Process:pid() return self._pid end
+
+function Process:write(data)
+  if type(data) ~= "string" then error("smelt.process.Process:write: data must be a string", 2) end
+  return internal.process.__child_write(self._id, data)
+end
+
+function Process:close_stdin() internal.process.__child_close_stdin(self._id) end
+
+function Process:kill() internal.process.__child_kill(self._id) end
+
+function Process:remove() return self._reg:remove() end
+
+--- Start `cmd` with `args` as a long-lived child with pipes, for servers
+--- that talk over stdin and stdout. Unlike `smelt.process.run`, it returns
+--- at once and does not yield. The child runs in its own process group and
+--- belongs to the Lua generation that started it: `/reload`, shutdown and
+--- `:remove()` kill it. Returns `(process, nil)`, or `(nil, err)` when it
+--- cannot start.
+---@type fun(cmd: string, args: string[]?, opts: smelt.process.SpawnOpts?): smelt.process.Process?, string?
+function smelt.process.spawn(cmd, args, opts)
+  if type(cmd) ~= "string" then error("smelt.process.spawn: cmd must be a string", 2) end
+  opts = opts or {}
+  local id, pid, err = internal.process.__child_spawn(cmd, args, opts)
+  if not id then return nil, err end
+  local handlers = { stdout = opts.on_stdout, stderr = opts.on_stderr, exit = opts.on_exit }
+  local reader = internal.read_stream(
+    function(task_id) internal.process.__child_arm(id, task_id) end,
+    function(event)
+      local handler = handlers[event.kind]
+      if event.kind == "exit" then
+        internal.process.__child_release(id)
+        if handler then handler({ code = event.code, signal = event.signal }) end
+      elseif handler then
+        handler(event.data)
+      end
+    end,
+    "process.spawn_handler_failed",
+    function(event) return { cmd = cmd, event = event.kind } end
+  )
+  local reg = smelt.reg.compose(
+    smelt.reg.new(function() internal.process.__child_release(id) end),
+    reader
+  )
+  return setmetatable({ _id = id, _pid = pid, _reg = reg }, Process), nil
+end
+
 --- Load separate unstaged (index to worktree) and staged (HEAD to index) changes
 --- without passing patch bodies through Lua. Yields inside `smelt.spawn`; cancellation terminates Git. `cwd`
 --- defaults to the runtime workspace and `context` to 3. The snapshot is stable

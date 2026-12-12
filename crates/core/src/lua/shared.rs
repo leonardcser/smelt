@@ -257,10 +257,11 @@ pub struct LuaShared {
     work_quota: Mutex<Option<LuaWorkQuota>>,
     /// Resume-events for Lua coroutines; pumped on wakeup/tick.
     pub task_inbox: Mutex<VecDeque<TaskEvent>>,
-    /// Cross-thread inbox: tokio tasks push `(external_id, json)`; main loop drains to `task_inbox`.
-    pub json_inbox: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
+    /// Cross-thread inbox: other threads push `(external_id, value)`; the
+    /// main loop builds each value and resumes its task.
+    pub resume_inbox: Arc<Mutex<VecDeque<(u64, ResumeValue)>>>,
     /// `spawn_blocking_resolve` and `spawn_resolve` jobs whose payload is not
-    /// yet in `json_inbox`.
+    /// yet in `resume_inbox`.
     jobs_in_flight: Arc<AtomicUsize>,
     /// Wakes the main loop when a coroutine resume payload is queued.
     waker: Waker,
@@ -304,6 +305,10 @@ pub struct LuaShared {
     /// the entry tears it down. `next_watcher_id` mints fresh ids.
     pub watchers: Mutex<HashMap<u64, crate::lua::watchers::WatcherEntry>>,
     pub next_watcher_id: AtomicU64,
+    /// Child processes started through `smelt.process.spawn`. Dropping an
+    /// entry kills its process. `next_child_id` mints fresh ids.
+    pub children: Mutex<HashMap<u64, crate::lua::children::ChildEntry>>,
+    pub next_child_id: AtomicU64,
     /// Whether this generation is live: external effects apply and
     /// live-only APIs work. Cleared while it loads as a candidate; its VM
     /// reads the same flag.
@@ -498,7 +503,7 @@ impl LuaShared {
             tasks: Mutex::new(LuaTaskRuntime::new()),
             work_quota: Mutex::new(None),
             task_inbox: Mutex::new(VecDeque::new()),
-            json_inbox: Arc::new(Mutex::new(VecDeque::new())),
+            resume_inbox: Arc::new(Mutex::new(VecDeque::new())),
             jobs_in_flight: Arc::new(AtomicUsize::new(0)),
             waker: Waker::default(),
             providers: Mutex::new(Vec::new()),
@@ -520,6 +525,8 @@ impl LuaShared {
             hooks: Hooks::default(),
             watchers: Mutex::new(HashMap::new()),
             next_watcher_id: AtomicU64::new(1),
+            children: Mutex::new(HashMap::new()),
+            next_child_id: AtomicU64::new(1),
             live: Arc::new(AtomicBool::new(true)),
             candidate_skills: Mutex::new(None),
             staged_logs: Mutex::new(Vec::new()),
@@ -988,17 +995,23 @@ impl LuaShared {
         removed
     }
 
+    /// Kill the child processes this generation started.
+    pub fn kill_children(&self) {
+        lock(&self.children).clear();
+    }
+
     /// End a generation that has been replaced. Its tasks are cancelled
     /// before handles drop, so no parked coroutine resumes with stale
-    /// registry keys; its filesystem watchers stop; and every registry that
-    /// outlives it in other holders is emptied, so they observe a retired
-    /// generation instead of dangling Lua handles. Its plain declarations
-    /// drop with it.
+    /// registry keys; its filesystem watchers stop and its child processes
+    /// are killed; and every registry that outlives it in other holders is
+    /// emptied, so they observe a retired generation instead of dangling Lua
+    /// handles. Its plain declarations drop with it.
     pub fn retire(&self) {
         lock(&self.tasks).cancel_and_clear();
         lock(&self.task_inbox).clear();
-        lock(&self.json_inbox).clear();
+        lock(&self.resume_inbox).clear();
         lock(&self.watchers).clear();
+        self.kill_children();
         lock(&self.commands).clear();
         lock(&self.command_names).clear();
         lock(&self.keymaps).clear();
@@ -1027,7 +1040,7 @@ impl LuaShared {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -1048,7 +1061,7 @@ impl LuaShared {
             .unwrap_or_else(|error| error.into_inner())
             .is_empty()
             || !self
-                .json_inbox
+                .resume_inbox
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .is_empty()
@@ -1065,11 +1078,11 @@ impl LuaShared {
         &self.waker
     }
 
-    /// `Send`-safe handle for pushing JSON resume payloads from tokio tasks.
+    /// `Send`-safe handle for pushing resume payloads from other threads.
     /// `Arc<LuaShared>` is `!Send` (owns `mlua::Thread`s); this is the narrowest cross-thread surface.
     pub fn resume_sink(&self) -> LuaResumeSink {
         LuaResumeSink {
-            inbox: Arc::clone(&self.json_inbox),
+            inbox: Arc::clone(&self.resume_inbox),
             waker: self.waker.clone(),
             jobs_in_flight: Arc::clone(&self.jobs_in_flight),
         }
@@ -1100,10 +1113,14 @@ impl Waker {
     }
 }
 
+/// A resume payload from another thread, built into its Lua value on the
+/// main thread. A build error resumes the task with nil.
+pub type ResumeValue = Box<dyn FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send>;
+
 /// `Send`-safe handle for resuming a parked Lua coroutine from a tokio task.
 #[derive(Clone)]
 pub struct LuaResumeSink {
-    inbox: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
+    inbox: Arc<Mutex<VecDeque<(u64, ResumeValue)>>>,
     waker: Waker,
     jobs_in_flight: Arc<AtomicUsize>,
 }
@@ -1126,8 +1143,19 @@ impl Drop for Job {
 
 impl LuaResumeSink {
     pub fn resolve_json(&self, external_id: u64, value: serde_json::Value) {
+        self.resolve_with(external_id, move |lua| {
+            crate::lua::value::from_json(lua, &value)
+        });
+    }
+
+    /// Resume `external_id` with the value `build` makes on the main thread,
+    /// for payloads JSON cannot carry, such as raw bytes.
+    pub fn resolve_with<F>(&self, external_id: u64, build: F)
+    where
+        F: FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send + 'static,
+    {
         if let Ok(mut inbox) = self.inbox.lock() {
-            inbox.push_back((external_id, value));
+            inbox.push_back((external_id, Box::new(build)));
         }
         self.waker.wake();
     }

@@ -1933,8 +1933,8 @@ fn reload_clears_every_lua_surface() {
         "task_inbox drained"
     );
     assert!(
-        shared.json_inbox.lock().unwrap().is_empty(),
-        "json_inbox drained"
+        shared.resume_inbox.lock().unwrap().is_empty(),
+        "resume_inbox drained"
     );
     assert!(
         app.ui_probe().named_overlay("seed.ov").is_none(),

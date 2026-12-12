@@ -961,14 +961,14 @@ mod tests {
                 .unwrap();
             }
             let main_before = shared.task_inbox.lock().unwrap().len();
-            let json_before = shared.json_inbox.lock().unwrap().len();
+            let json_before = shared.resume_inbox.lock().unwrap().len();
             app.tui.lua.pump_task_events();
             if owner_thread && cross_thread {
                 assert!(shared.task_inbox.lock().unwrap().len() < main_before);
-                assert!(shared.json_inbox.lock().unwrap().len() < json_before);
+                assert!(shared.resume_inbox.lock().unwrap().len() < json_before);
             }
             let pending =
-                shared.task_inbox.lock().unwrap().len() + shared.json_inbox.lock().unwrap().len();
+                shared.task_inbox.lock().unwrap().len() + shared.resume_inbox.lock().unwrap().len();
             assert!(
                 pending >= 300 - smelt_core::lua::LUA_WORK_BATCH,
                 "resume pump drained {pending} pending values"

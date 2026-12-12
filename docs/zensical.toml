@@ -122,6 +122,7 @@ nav = [
       { "`smelt.os`" = "reference/api/os.md" },
       { "`smelt.path`" = "reference/api/path.md" },
       { "`smelt.process`" = "reference/api/process.md" },
+      { "`smelt.rpc`" = "reference/api/rpc.md" },
       { "`smelt.shell`" = "reference/api/shell.md" },
     ]},
     { "Utilities" = [

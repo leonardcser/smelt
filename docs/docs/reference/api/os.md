@@ -1,6 +1,6 @@
 ---
 title: "smelt.os: Lua API reference"
-description: "Environment and system primitives: getenv, setenv, platform, cwd, pid, etc. Lua API reference for smelt.os in smelt, the Lua-scriptable terminal coding agent."
+description: "Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs. Lua API reference for smelt.os in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.os`
@@ -9,7 +9,7 @@ description: "Environment and system primitives: getenv, setenv, platform, cwd, 
 
 **Availability:** Everywhere, including headless mode.
 
-Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
+Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.
 
 ## `smelt.os.cwd`
 

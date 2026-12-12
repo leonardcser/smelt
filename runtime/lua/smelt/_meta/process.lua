@@ -37,6 +37,16 @@ process.output = nil
 ---@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 process.run = nil
 
+--- Start `cmd` with `args` as a long-lived child with pipes, for servers
+--- that talk over stdin and stdout. Unlike `smelt.process.run`, it returns
+--- at once and does not yield. The child runs in its own process group and
+--- belongs to the Lua generation that started it: `/reload`, shutdown and
+--- `:remove()` kill it. Returns `(process, nil)`, or `(nil, err)` when it
+--- cannot start.
+---@see smelt.process.run
+---@type fun(cmd: string, args: string[]?, opts: smelt.process.SpawnOpts?): smelt.process.Process?, string?
+process.spawn = nil
+
 --- Spawn `command` as a contained background shell job. Yields while smelt
 --- selects and verifies the containment backend, then returns an opaque job ID.
 --- `opts.notify_on_completion` defaults to true. Set false for detached services

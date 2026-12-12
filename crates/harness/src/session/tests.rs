@@ -1031,6 +1031,38 @@ async fn losing_the_last_handle_cancels_the_turn_and_discards_queued_prompts() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn rpc_reader_survives_open_and_retires_with_the_session_host() {
+    let Fixture {
+        session, handle, ..
+    } = ephemeral(false);
+    let shared = Arc::clone(session.lua.shared());
+    let lua = session.lua.lua.clone();
+    lua.load(
+        r#"
+        CLIENT = assert(smelt.rpc.start("cat", nil, {
+            on_notification = function() RECEIVED = true end,
+        }))
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let client = async {
+        handle.open(Open::New).await.unwrap();
+        lua.load(r#"assert(CLIENT:notify("ping"))"#).exec().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !lua.globals().get::<bool>("RECEIVED").unwrap() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the same reader must receive the echo in the new conversation");
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+    assert!(shared.children.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_session_ends_once_every_handle_is_gone() {
     let Fixture {
         session,

@@ -44,6 +44,7 @@ mod process;
 mod provider;
 pub mod reasoning;
 mod reg;
+mod rpc;
 pub(crate) mod sandbox;
 mod session;
 mod shell;
@@ -104,6 +105,7 @@ pub fn register_host_api(
     os::register(lua, smelt, shared)?;
     reasoning::register(lua, smelt)?;
     reg::register(lua, smelt)?;
+    rpc::register(lua, smelt)?;
     sandbox::register(lua, smelt)?;
     path::register(lua, smelt, shared)?;
     perf::register(lua, smelt)?;

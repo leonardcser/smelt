@@ -103,24 +103,12 @@ function smelt.fs.watch(path, handler, opts)
   if not watcher_id then
     error("smelt.fs.watch: " .. tostring(err), 2)
   end
-  local task = smelt.spawn(function()
-    while true do
-      local events = smelt.task.external(function(id)
-        internal.fs.__watch_arm(watcher_id, id)
-      end)
-      if events == nil then return end
-      for _, ev in ipairs(events) do
-        local ok, perr = pcall(handler, ev)
-        if not ok then
-          smelt.log.error("fs.watch_handler_failed", {
-            path = path,
-            event = ev,
-            error = tostring(perr),
-          })
-        end
-      end
-    end
-  end)
+  local task = internal.read_stream(
+    function(id) internal.fs.__watch_arm(watcher_id, id) end,
+    handler,
+    "fs.watch_handler_failed",
+    function(ev) return { path = path, event = ev } end
+  )
   return smelt.reg.compose(task, smelt.reg.new(function()
     internal.fs.__watch_stop(watcher_id)
   end))
