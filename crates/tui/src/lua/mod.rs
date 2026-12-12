@@ -1704,7 +1704,7 @@ mod tests {
             clock,
             Arc::clone(&env),
             smelt_core::CoreOptions::new(
-                smelt_core::FrontendKind::Headless,
+                runtime.shared(),
                 smelt_worktree::project_context(&env.cwd(), None),
                 smelt_core::prompt_inputs::PromptInputs::for_runtime(&env),
             ),
@@ -1730,11 +1730,17 @@ mod tests {
 
         // Mirror the end-user flow: read_file records the notebook before the
         // write tool's staleness preflight permits an edit.
-        let observed = std::fs::read_to_string(&notebook_path).expect("observe notebook");
+        let observed = core
+            .workspace
+            .read(&notebook_path, None)
+            .expect("observe notebook");
+        let revision = observed.revision;
+        let observed = observed.into_text().expect("notebook is text");
         core.files.record_read(
             &notebook_path.to_string_lossy(),
             observed.clone(),
             (0, observed.len()),
+            revision,
         );
 
         let args = std::collections::HashMap::from([

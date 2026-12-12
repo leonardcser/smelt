@@ -2,6 +2,7 @@
 
 use crate::fs::FileStateCache;
 use crate::process::{JobSupervisor, ShellSpec};
+use crate::workspace::{LocalWorkspace, Workspace};
 use futures_util::future::BoxFuture;
 use protocol::clock::{Clock, RealClock};
 use protocol::{Access, ToolExecutionMode, ToolOutcome};
@@ -34,6 +35,8 @@ pub trait Confinement: Send + Sync {
 pub struct Env {
     /// Relative paths resolve against it.
     pub cwd: PathBuf,
+    /// Where the files are and the commands run.
+    pub workspace: Arc<dyn Workspace>,
     /// The files the model has read, so an edit can refuse a file it has
     /// not read or that changed since.
     pub files: FileStateCache,
@@ -45,11 +48,18 @@ pub struct Env {
 }
 
 impl Env {
+    /// A session on this machine.
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self::in_workspace(cwd, Arc::new(LocalWorkspace::new()))
+    }
+
+    /// A session on `workspace`.
+    pub fn in_workspace(cwd: impl Into<PathBuf>, workspace: Arc<dyn Workspace>) -> Self {
         Self {
             cwd: cwd.into(),
+            jobs: JobSupervisor::new(Arc::clone(&workspace)),
+            workspace,
             files: FileStateCache::new(),
-            jobs: JobSupervisor::new(),
             shell: ShellSpec::default(),
             clock: Arc::new(RealClock),
         }
@@ -236,9 +246,14 @@ impl Toolset {
 
     /// The built-in tools, running in `cwd`.
     pub fn builtin(cwd: impl Into<PathBuf>) -> Self {
+        Self::builtin_in(Env::new(cwd))
+    }
+
+    /// The built-in tools sharing the caller's workspace, jobs and file observations.
+    pub fn builtin_in(env: Env) -> Self {
         Self {
             tools: crate::builtin::all(),
-            env: Env::new(cwd),
+            env,
         }
     }
 

@@ -979,6 +979,7 @@ async fn interactive_cwd_tool_keeps_typing_responsive_during_git_discovery() {
     interactive_tool_keeps_typing_responsive(ToolProbe::Cwd).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_notebook_preview_keeps_typing_responsive_during_file_read() {
     interactive_tool_keeps_typing_responsive(ToolProbe::Notebook).await;
@@ -997,49 +998,32 @@ enum ToolProbe {
     Project,
 }
 
-/// Swap the notebook at `target` for a FIFO with the same modification time,
-/// so the read cache stays fresh while the next read blocks. The FIFO serves
-/// `content` once `release` exists, after marking `started`.
-fn slow_notebook_read(target: &Path, content: &str, started: &Path, release: &Path) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let modified = std::fs::metadata(target).unwrap().modified().unwrap();
-    std::fs::remove_file(target).unwrap();
-    let path = std::ffi::CString::new(target.as_os_str().as_encoded_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
-    let times = [libc::timespec {
-        tv_sec: since_epoch.as_secs() as libc::time_t,
-        tv_nsec: since_epoch.subsec_nanos() as libc::c_long,
-    }; 2];
+/// Block the preview's open without replacing the file the model read.
+/// A conflicting open downgrades the requested lease, but waits for us to
+/// close the descriptor. Poll the lease instead of delivering SIGIO.
+#[cfg(target_os = "linux")]
+fn slow_notebook_read(target: &Path, started: &Path, release: &Path) {
+    use std::os::fd::AsRawFd;
+    let file = File::options().write(true).open(target).unwrap();
+    let fd = file.as_raw_fd();
     assert_eq!(
-        unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) },
+        unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK) },
         0
     );
-    let (target, content) = (target.to_path_buf(), content.to_string());
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETOWN, 0) }, 0);
     let (started, release) = (started.to_path_buf(), release.to_path_buf());
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(20);
-        let mut writer = loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&target)
-            {
-                Ok(writer) => break writer,
-                Err(_) if Instant::now() < deadline && target.exists() => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                Err(_) => return,
+        while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) } == libc::F_WRLCK {
+            if Instant::now() >= deadline {
+                return;
             }
-        };
-        std::fs::write(started, "ready").unwrap();
-        while !release.exists() && Instant::now() < deadline && target.exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        writer.write_all(content.as_bytes()).unwrap();
-        writer
-            .set_times(std::fs::FileTimes::new().set_modified(modified))
-            .unwrap();
+        std::fs::write(started, "ready").unwrap();
+        while !release.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     });
 }
 
@@ -1152,7 +1136,8 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
     let provider = MockServer::start().await;
     let provider_git = git.clone();
     let provider_cwd = active.clone();
-    let (provider_target, provider_notebook) = (target.clone(), notebook_content.clone());
+    let provider_target = target.clone();
+    #[cfg(target_os = "linux")]
     let (provider_started, provider_release) = (started.clone(), release.clone());
     Mock::given(method("POST"))
         .respond_with(move |request: &Request| {
@@ -1169,8 +1154,9 @@ async fn interactive_tool_keeps_typing_responsive(probe: ToolProbe) {
                 (tool, args.clone(), "call_probe")
             };
             let call_tool = has_tools && results < if notebook { 2 } else { 1 };
+            #[cfg(target_os = "linux")]
             if notebook && call_id == "call_probe" && call_tool {
-                slow_notebook_read(&provider_target, &provider_notebook, &provider_started, &provider_release);
+                slow_notebook_read(&provider_target, &provider_started, &provider_release);
             }
             let mut events = vec![serde_json::json!({
                 "type": "message_start", "message": {
@@ -5473,6 +5459,18 @@ smelt.tools.register({{
     assert_eq!(
         std::fs::read_to_string(cwd.join("tool-executed")).unwrap(),
         "approved"
+    );
+    // A failed load and a list must leave both the conversation and its
+    // approval active. The replay below checks the persisted history too.
+    acp.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 100, "method": "session/load",
+        "params": {"sessionId": "missing", "cwd": cwd, "mcpServers": []},
+    }));
+    let (_, seen) = acp.call("session/list", serde_json::json!({"cwd": cwd}));
+    assert!(
+        seen.iter()
+            .any(|message| message["id"] == 100 && message["error"].is_object()),
+        "{seen:?}"
     );
     let (prompted, seen) = acp.call(
         "session/prompt",

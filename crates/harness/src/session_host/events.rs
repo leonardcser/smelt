@@ -7,10 +7,16 @@ use protocol::{EngineEvent, InvocationId};
 
 use super::SessionFrontend;
 
-/// Applies the bookkeeping `event` needs under every frontend: Lua tool
-/// state, spawned agents, native processes, failed actions, and the calls
-/// the engine asks the host to run. Returns whether nothing else needs it.
-pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool {
+/// Classify the event where it is handled. A client sees reports, never
+/// requests to the host; only turn events need further processing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Internal,
+    Report,
+    Turn,
+}
+
+pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> Route {
     if let EngineEvent::AgentOutput { event, .. } = event {
         if let EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. })
         | EngineEvent::Turn(TurnEvent::ToolRejected { invocation_id, .. }) = event.as_ref()
@@ -19,23 +25,23 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool 
         }
     }
     if frontend.core().observe_agent_event(event) {
-        return true;
+        return Route::Report;
     }
     match event {
         EngineEvent::Turn(TurnEvent::ToolFinished { invocation_id, .. })
         | EngineEvent::Turn(TurnEvent::ToolRejected { invocation_id, .. }) => {
             frontend.lua().release_tool_preparation(*invocation_id);
-            false
+            Route::Turn
         }
         EngineEvent::NativeProcesses { processes } => {
             frontend.core().set_native_processes(processes.clone());
-            true
+            Route::Report
         }
         EngineEvent::ActionFailed { action, error } => {
             if let Some(message) = frontend.core().action_failed(*action, error) {
                 frontend.error(message);
             }
-            true
+            Route::Report
         }
         EngineEvent::ToolDispatch {
             request_id,
@@ -52,7 +58,7 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool 
                 tool_name.clone(),
                 args.clone(),
             );
-            true
+            Route::Internal
         }
         EngineEvent::ToolEvaluationRequest {
             request_id,
@@ -70,7 +76,7 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool 
                 args.clone(),
                 mode.clone(),
             );
-            true
+            Route::Internal
         }
         EngineEvent::CoreToolResult {
             request_id,
@@ -85,9 +91,9 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> bool 
                 *is_error,
                 metadata.clone(),
             );
-            true
+            Route::Internal
         }
-        _ => false,
+        _ => Route::Turn,
     }
 }
 

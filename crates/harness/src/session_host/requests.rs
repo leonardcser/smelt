@@ -46,6 +46,7 @@ pub enum RequestDecision {
 struct PendingHook {
     run: TurnRun,
     reply: RefCell<Option<Reply>>,
+    decision: RefCell<Option<RequestDecision>>,
     /// The request a prepare hook may read. Dropped when the hook resolves,
     /// so Lua GC timing never holds a full history copy.
     messages: RefCell<Option<PreparedRequestMessages>>,
@@ -55,29 +56,39 @@ struct PendingHook {
 #[derive(Default)]
 pub struct RequestHooks {
     pending: Option<Rc<PendingHook>>,
+    /// After compaction, stop before asking the model so queued input can
+    /// start a fresh turn. A cancellation invalidates the entire run.
+    handoff: Option<TurnRun>,
 }
 
 impl RequestHooks {
+    pub fn handoff_pending(&self) -> bool {
+        self.handoff.is_some()
+    }
+
     /// The turn run of the hook waiting on Lua.
     pub fn pending_run(&self) -> Option<TurnRun> {
         self.pending.as_ref().map(|hook| hook.run)
     }
 }
 
-thread_local! {
-    static REPLIES: RefCell<Vec<(Rc<PendingHook>, Reply, RequestDecision)>> =
-        const { RefCell::new(Vec::new()) };
+/// Defer steering during a compaction hook. Once held, later inputs for
+/// this run must wait too, even after the hook releases its busy indicator.
+pub fn defer_for_compaction(host: &mut impl SessionFrontend, compacting: bool) -> bool {
+    let Some(run) = host.active_run() else {
+        return false;
+    };
+    let hooks = host.request_hooks();
+    if compacting && hooks.pending_run() == Some(run) {
+        hooks.handoff = Some(run);
+    }
+    hooks.handoff == Some(run)
 }
 
-fn complete(hook: &Rc<PendingHook>, decision: RequestDecision) {
-    let Some(reply) = hook.reply.borrow_mut().take() else {
-        return;
-    };
-    REPLIES.with(|replies| {
-        replies
-            .borrow_mut()
-            .push((Rc::clone(hook), reply, decision))
-    });
+fn complete(hook: &PendingHook, decision: RequestDecision) {
+    if hook.reply.borrow().is_some() {
+        hook.decision.borrow_mut().get_or_insert(decision);
+    }
 }
 
 /// The Lua reply function, unlike the hook, owns the default decision: one
@@ -113,7 +124,7 @@ fn decision_from_lua(lua: &mlua::Lua, value: mlua::Value) -> mlua::Result<Reques
 fn reply_function(lua: &mlua::Lua, hook: Rc<PendingHook>) -> mlua::Result<mlua::Function> {
     let guard = ReplyGuard(hook);
     lua.create_function(move |lua, value: mlua::Value| {
-        if guard.0.reply.borrow().is_none() {
+        if guard.0.reply.borrow().is_none() || guard.0.decision.borrow().is_some() {
             return Ok(());
         }
         let (decision, result) = match decision_from_lua(lua, value) {
@@ -125,12 +136,16 @@ fn reply_function(lua: &mlua::Lua, hook: Rc<PendingHook>) -> mlua::Result<mlua::
     })
 }
 
-/// Delivers the replies hooks made since the last drain.
+/// Only the session that lent the hook to Lua can consume its decision.
 pub fn drain<F: SessionFrontend>(frontend: &mut F) {
-    let replies = REPLIES.with(|replies| std::mem::take(&mut *replies.borrow_mut()));
-    for (hook, reply, decision) in replies {
-        let decision = resolve(frontend, &hook, decision);
-        let _ = reply.send(decision);
+    let Some(hook) = frontend.request_hooks().pending.clone() else {
+        return;
+    };
+    let Some(decision) = hook.decision.take() else {
+        return;
+    };
+    if let Some(reply) = hook.reply.take() {
+        let _ = reply.send(resolve(frontend, &hook, decision));
     }
 }
 
@@ -140,18 +155,21 @@ fn resolve<F: SessionFrontend>(
     decision: RequestDecision,
 ) -> RequestReply {
     hook.messages.borrow_mut().take();
-    let hooks = frontend.request_hooks();
-    let owned = hooks
-        .pending
-        .as_ref()
-        .is_some_and(|pending| Rc::ptr_eq(pending, hook));
-    if owned {
-        hooks.pending = None;
+    frontend.request_hooks().pending = None;
+    let current = frontend.active_run() == Some(hook.run);
+    frontend.request_hook_resolved();
+    let held = current
+        && frontend.request_hooks().handoff == Some(hook.run)
+        && !matches!(decision, RequestDecision::Abort(_) | RequestDecision::Stop)
+        && frontend.has_queued_request();
+    if !held {
+        frontend.request_hooks().handoff = None;
     }
-    let current = owned && frontend.active_run() == Some(hook.run);
-    let held = frontend.request_hook_resolved(current.then_some(&decision));
-    if !current || held {
+    if !current {
         return smelt_kernel::RequestDecision::Stop.into();
+    }
+    if held {
+        return smelt_kernel::RequestDecision::Finish.into();
     }
     let decision = match decision {
         RequestDecision::Continue => smelt_kernel::RequestDecision::Continue,
@@ -180,6 +198,7 @@ fn resolve<F: SessionFrontend>(
 
 /// Stops the request of the hook waiting on Lua.
 pub fn cancel<F: SessionFrontend>(frontend: &mut F) {
+    frontend.request_hooks().handoff = None;
     if let Some(hook) = frontend.request_hooks().pending.clone() {
         let decision = resolve(frontend, &hook, RequestDecision::Stop);
         if let Some(reply) = hook.reply.borrow_mut().take() {
@@ -396,6 +415,7 @@ fn call_hook<F: SessionFrontend>(
     let hook = Rc::new(PendingHook {
         run,
         reply: RefCell::new(Some(reply)),
+        decision: RefCell::new(None),
         messages: RefCell::new(None),
     });
     frontend.request_hooks().pending = Some(Rc::clone(&hook));
@@ -502,6 +522,33 @@ mod tests {
     use super::*;
     use protocol::Content;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_the_session_that_started_a_hook_drains_its_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::session::tests::saving(dir.path()).session;
+        let mut other = crate::session::tests::saving(dir.path()).session;
+        let (reply, mut response) = oneshot::channel();
+        let hook = Rc::new(PendingHook {
+            run: TurnRun {
+                turn_id: 1,
+                cancel_generation: 0,
+            },
+            reply: RefCell::new(Some(reply)),
+            decision: RefCell::new(None),
+            messages: RefCell::new(None),
+        });
+        owner.request_hooks().pending = Some(Rc::clone(&hook));
+        complete(&hook, RequestDecision::Continue);
+        drain(&mut other);
+        assert!(matches!(
+            response.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        drain(&mut owner);
+        assert!(response.try_recv().is_ok());
+        assert!(owner.request_hooks().pending_run().is_none());
+    }
+
     #[test]
     fn prepare_request_builds_messages_lazily_on_access() {
         let lua = mlua::Lua::new();
@@ -512,6 +559,7 @@ mod tests {
                 cancel_generation: 0,
             },
             reply: RefCell::new(Some(reply)),
+            decision: RefCell::new(None),
             messages: RefCell::new(Some(PreparedRequestMessages::model_only(vec![
                 Message::user(Content::text("hello")),
             ]))),

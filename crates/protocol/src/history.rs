@@ -588,6 +588,42 @@ impl HistoryAppendPolicy {
 }
 
 impl HistoryAppend {
+    pub fn context(name: String, text: String) -> Self {
+        Self::set_context(
+            HistoryItem::note(HistoryNote::named_context(name.clone(), text)),
+            name,
+        )
+    }
+
+    pub fn transition(base: crate::mode::AgentMode, mode: &str, text: String) -> Self {
+        let note = HistoryNote::mode_change_for_transition(base.as_str(), mode, text);
+        Self::mode_change(HistoryItem::note(note), base)
+    }
+
+    pub fn mode(&self) -> Option<&str> {
+        self.item.as_note().and_then(HistoryNote::mode)
+    }
+
+    pub fn context_name(&self) -> Option<&str> {
+        self.item.as_note().and_then(HistoryNote::context_name)
+    }
+
+    pub fn is_delivery(&self) -> bool {
+        self.item.note_kind() == Some(HistoryNoteKind::Delivery)
+    }
+
+    /// A provider may echo a note without the host's transition metadata.
+    pub fn matches_history_item(&self, item: &HistoryItem) -> bool {
+        match (self.item.as_note(), item.as_note()) {
+            (Some(expected), Some(actual)) => {
+                expected.kind() == actual.kind()
+                    && expected.context_name() == actual.context_name()
+                    && expected.text() == actual.text()
+            }
+            _ => &self.item == item,
+        }
+    }
+
     pub fn append(item: HistoryItem) -> Self {
         Self {
             item,

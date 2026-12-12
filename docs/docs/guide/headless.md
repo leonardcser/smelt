@@ -130,7 +130,7 @@ answer suitable for files or downstream commands.
 smelt --headless --format json "summarize this repo"
 ```
 
-Every engine event is emitted as one JSON value per line (JSONL) to stdout.
+Every event of the turn is emitted as one JSON value per line (JSONL) to stdout.
 Nothing else is written to stdout in this mode: no token summary, no final
 message reprint. The stream ends after `TurnComplete` or `TurnError`.
 

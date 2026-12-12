@@ -1,14 +1,15 @@
 //! Running a conversation, the same way under every frontend.
 //!
-//! The TUI, headless runs and the ACP server each own a root holding
-//! [`Core`], a Lua generation and the open session. Session logic is written
-//! once against [`SessionFrontend`], which that root implements. A frontend
-//! supplies only what differs: how it lends itself to Lua, which tools it can
-//! show, and where results go when it intercepts them.
+//! The frame-driven TUI and the channel-driven [`crate::session::Session`]
+//! lend their state to the same synchronous turn driver. The host supplies
+//! the Lua scope, tool visibility and how history reaches its document.
 
 pub mod ask;
+pub mod dispatch;
 pub mod events;
+pub mod input;
 pub mod model;
+pub mod pending;
 pub mod permissions;
 pub mod prompt;
 pub mod requests;
@@ -17,11 +18,85 @@ pub mod tools;
 pub mod turn;
 
 use protocol::ToolOutcome;
-use requests::{RequestDecision, RequestHooks, TurnRun};
+use requests::{RequestHooks, TurnRun};
 use smelt_core::lua::runtime::LuaExecution;
 use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
 use smelt_core::runtime::Core;
 use smelt_session::{OpenSession, RecordLog};
+
+/// A live conversation. Its document, turn state and Lua replies move together,
+/// regardless of whether a frame loop or a command loop drives it.
+pub struct SessionRuntime<R: RecordLog> {
+    pub open: OpenSession<R>,
+    pub turns: turn::SessionTurns,
+    pub request_hooks: RequestHooks,
+    pub pending: pending::PendingHistory,
+}
+
+impl<R: RecordLog> SessionRuntime<R> {
+    pub fn new(open: OpenSession<R>) -> Self {
+        let mut turns = turn::SessionTurns::default();
+        turns.restore(open.session().last_turn_id);
+        Self {
+            open,
+            turns,
+            request_hooks: RequestHooks::default(),
+            pending: pending::PendingHistory::default(),
+        }
+    }
+
+    /// Install a prepared conversation only after its writer is available.
+    pub(crate) fn replace(&mut self, open: OpenSession<R>) {
+        self.open = open;
+        self.document_changed();
+    }
+
+    pub fn reset(&mut self, session: smelt_session::Session) {
+        self.open.reset(session);
+        self.document_changed();
+    }
+
+    pub fn install_loaded(&mut self, session: smelt_session::Session) {
+        self.open.install_loaded(session);
+        self.document_changed();
+    }
+
+    /// Rewinding to the first live prompt leaves its summary in context.
+    pub fn keep_checkpoint_at(&self, index: usize) -> bool {
+        self.open
+            .session()
+            .checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.first_live_index == index)
+    }
+
+    /// Restore the snapshots at a known history boundary. A host with a
+    /// transcript can compute the ordinal off-thread alongside its layout.
+    pub fn rewind(
+        &mut self,
+        index: usize,
+        user_turn_count: usize,
+        keep_checkpoint_at_boundary: bool,
+        identity: smelt_session::ContextTokenIdentity,
+    ) -> Option<protocol::TurnMeta> {
+        self.open
+            .document_mut()
+            .apply_history(smelt_session::document::HistoryMutation::RewindTo {
+                index,
+                user_turn_count: Some(user_turn_count),
+                keep_checkpoint_at_boundary,
+                identity,
+            })
+            .turn_meta
+    }
+
+    fn document_changed(&mut self) {
+        self.turns.invalidate_callbacks();
+        self.turns.restore(self.open.session().last_turn_id);
+        self.request_hooks = RequestHooks::default();
+        self.pending.reset();
+    }
+}
 
 /// The root a frontend runs a conversation from.
 pub trait SessionFrontend {
@@ -30,9 +105,20 @@ pub trait SessionFrontend {
 
     fn core(&mut self) -> &mut Core;
 
-    fn open_session(&self) -> &OpenSession<Self::Records>;
+    fn runtime(&self) -> &SessionRuntime<Self::Records>;
+    fn runtime_mut(&mut self) -> &mut SessionRuntime<Self::Records>;
 
-    fn open_session_mut(&mut self) -> &mut OpenSession<Self::Records>;
+    fn turns(&mut self) -> &mut turn::SessionTurns {
+        &mut self.runtime_mut().turns
+    }
+
+    fn open_session(&self) -> &OpenSession<Self::Records> {
+        &self.runtime().open
+    }
+
+    fn open_session_mut(&mut self) -> &mut OpenSession<Self::Records> {
+        &mut self.runtime_mut().open
+    }
 
     /// A handle to the current Lua generation, taken before lending the root.
     fn lua(&self) -> LuaExecution;
@@ -55,6 +141,11 @@ pub trait SessionFrontend {
     /// Which tools this frontend can run.
     fn tool_visibility(&self) -> ToolVisibility;
 
+    /// Whether the completed turn has no pending follow-up or user decision.
+    fn completion_can_apply(&self) -> bool {
+        true
+    }
+
     fn session_id(&self) -> String {
         self.open_session().session().id.clone()
     }
@@ -64,16 +155,25 @@ pub trait SessionFrontend {
     }
 
     /// The turn running now, if one is.
-    fn active_run(&self) -> Option<TurnRun>;
+    fn active_run(&self) -> Option<TurnRun> {
+        let turns = &self.runtime().turns;
+        Some(TurnRun {
+            turn_id: turns.active_id()?,
+            cancel_generation: turns.cancel_generation(),
+        })
+    }
 
-    fn request_hooks(&mut self) -> &mut RequestHooks;
+    fn request_hooks(&mut self) -> &mut RequestHooks {
+        &mut self.runtime_mut().request_hooks
+    }
 
-    /// A request hook resolved: with its decision while its turn run is
-    /// still current, `None` once it went stale. Returns whether to hold the
-    /// request back instead.
-    fn request_hook_resolved(&mut self, _decision: Option<&RequestDecision>) -> bool {
+    /// Whether input waits for the next model request in this turn.
+    fn has_queued_request(&self) -> bool {
         false
     }
+
+    /// Release any progress indicator owned by the request hook.
+    fn request_hook_resolved(&mut self) {}
 
     /// A Lua tool finished. Frontends that hold some results back, such as
     /// one that changes the working directory, intercept them here.

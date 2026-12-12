@@ -2261,10 +2261,10 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                     let summary_delta = matches!(&output, engine::EngineOutput::Event(
                         protocol::EngineEvent::EngineAskDelta { delta, .. }
                     ) if delta.contains("CHECKPOINT_READY"));
-                    if matches!(
-                        &output,
-                        engine::EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete { .. }))
-                    ) {
+                    if let engine::EngineOutput::Event(protocol::EngineEvent::Turn(
+                        TurnEvent::TurnComplete { meta, .. },
+                    )) = &output {
+                        assert!(!meta.as_ref().unwrap().interrupted, "recovery={recovery}, action={action}");
                         completed += 1;
                     }
                     app.tui.dispatch_selected_engine_output_in_render_loop_to(

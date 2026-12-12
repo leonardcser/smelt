@@ -41,7 +41,7 @@ impl ActiveTool {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ConfirmRequest {
     pub invocation_id: protocol::InvocationId,
     pub call_id: String,

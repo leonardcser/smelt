@@ -9903,38 +9903,34 @@ impl TuiApp {
         if self.block_read_only_mutation("update read-only session history") {
             return;
         }
-        let appends = protocol::in_arrival_runs(
-            self.conversation.take_pending_history_appends(),
-            super::PendingHistoryAppend::item,
-        );
-        for append in appends {
-            let mode_base = match append.mode() {
-                Some(_) => match self.mode_append_base() {
-                    Ok(mode) => Some(mode),
-                    Err(err) => {
-                        smelt_perf::perf::record_value("live_session:mode_scan_error", 1);
-                        self.notify_session_error_sticky(format!(
-                            "failed to read session mode: {err}"
-                        ));
-                        self.conversation
-                            .replace_or_push_history_append(append)
-                            .expect("mode append coalescing does not read context history");
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            let history_append = append.history_append(mode_base);
-            let coalescing_note_kind = history_append.coalescing_note_kind();
-            let result = self.apply_history_append_to_history(&history_append);
-            if let Some(block) = append.transcript_block(&self.lua) {
-                self.commit_history_append_block(block, coalescing_note_kind, result);
-            }
+        for append in
+            protocol::in_arrival_runs(self.conversation.runtime.pending.take(), |a| &a.item)
+        {
+            self.apply_history_note(&append);
+        }
+    }
+
+    pub(super) fn apply_history_note(&mut self, append: &protocol::HistoryAppend) {
+        let result = self.apply_history_append_to_history(append);
+        self.render_history_note(append, result);
+    }
+
+    fn render_history_note(
+        &mut self,
+        append: &protocol::HistoryAppend,
+        result: protocol::HistoryAppendResult,
+    ) {
+        if let Some(block) = append
+            .item
+            .as_note()
+            .and_then(|note| super::history::history_note_to_block(&self.lua, note))
+        {
+            self.commit_history_append_block(block, append.coalescing_note_kind(), result);
         }
     }
 
     pub(crate) fn commit_pending_history_append(&mut self, item: &protocol::HistoryItem) {
-        let Some(append) = self.conversation.take_matching_history_append(item) else {
+        let Some(append) = self.conversation.runtime.pending.acknowledge(item) else {
             return;
         };
         if append.coalescing_note_kind() == Some(protocol::HistoryNoteKind::ModeChange) {
@@ -9947,9 +9943,7 @@ impl TuiApp {
         } else {
             protocol::HistoryAppendResult::Pushed
         };
-        if let Some(block) = append.transcript_block(&self.lua) {
-            self.commit_history_append_block(block, append.coalescing_note_kind(), result);
-        }
+        self.render_history_note(&append, result);
     }
 
     pub(crate) fn commit_history_append_block(

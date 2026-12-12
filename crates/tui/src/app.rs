@@ -60,9 +60,9 @@ use crate::input::{PromptCut, PromptState};
 use crate::smelt_edit::Owner;
 use engine::EngineHandle;
 use protocol::Content;
+use protocol::HistoryAppend;
 use smelt_core::ConfirmRequest;
 use smelt_core::FrontendKind;
-use smelt_transcript::transcript_model::Block;
 use std::sync::Arc;
 
 use crossterm::{event, terminal};
@@ -1086,27 +1086,10 @@ impl DeferredDialogs {
 pub(crate) enum SessionControl {
     Continue,
     NeedsConfirm(Box<ConfirmRequest>),
-    Done,
-    Error {
-        kind: Option<protocol::ModelErrorKind>,
-        retry_at_ms: Option<u64>,
-    },
+    End(TurnEnd),
 }
 
-/// How the active turn is ending. Drives whether queued inputs are preserved
-/// and whether the next queued turn is auto-started.
-#[derive(Clone, Copy)]
-pub(crate) enum TurnEnd {
-    /// Clean completion: queue may chain into the next turn.
-    Complete,
-    /// User cancelled: queue is drained back to the prompt.
-    Cancelled,
-    /// Provider/engine error: queue is preserved so the user can retry.
-    Errored {
-        kind: Option<protocol::ModelErrorKind>,
-        retry_at_ms: Option<u64>,
-    },
-}
+pub(crate) use smelt_harness::session_host::turn::TurnEnd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommandTurnStart {
@@ -1117,182 +1100,6 @@ pub(crate) enum CommandTurnStart {
 pub(crate) struct PendingTool {
     pub(crate) invocation_id: protocol::InvocationId,
     pub(crate) name: String,
-}
-
-#[derive(Clone)]
-pub(crate) struct PendingHistoryAppend {
-    item: protocol::HistoryItem,
-    coalescing_note_kind: Option<protocol::HistoryNoteKind>,
-    context_name: Option<String>,
-    clear_context: bool,
-    delivery: PendingHistoryDelivery,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PendingHistoryLifecycle {
-    TurnScoped,
-    SessionScoped,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PendingHistoryDelivery {
-    HistoryOnly,
-    FollowUpIfUnconsumed,
-}
-
-impl PendingHistoryAppend {
-    pub(crate) fn mode_change(mode: String, text: String) -> Self {
-        Self {
-            item: protocol::HistoryItem::note(protocol::HistoryNote::mode_change_for_mode(
-                mode, text,
-            )),
-            coalescing_note_kind: Some(protocol::HistoryNoteKind::ModeChange),
-            context_name: None,
-            clear_context: false,
-            delivery: PendingHistoryDelivery::HistoryOnly,
-        }
-    }
-
-    pub(crate) fn context(name: String, text: String) -> Self {
-        Self {
-            item: protocol::HistoryItem::note(protocol::HistoryNote::named_context(
-                name.clone(),
-                text,
-            )),
-            coalescing_note_kind: Some(protocol::HistoryNoteKind::Context),
-            context_name: Some(name),
-            clear_context: false,
-            delivery: PendingHistoryDelivery::HistoryOnly,
-        }
-    }
-
-    pub(crate) fn clear_context(name: String) -> Self {
-        Self {
-            item: protocol::HistoryItem::note(protocol::HistoryNote::named_context(
-                name.clone(),
-                String::new(),
-            )),
-            coalescing_note_kind: Some(protocol::HistoryNoteKind::Context),
-            context_name: Some(name),
-            clear_context: true,
-            delivery: PendingHistoryDelivery::HistoryOnly,
-        }
-    }
-
-    pub(crate) fn delivered(note: protocol::HistoryNote) -> Self {
-        Self {
-            item: protocol::HistoryItem::note(note),
-            coalescing_note_kind: None,
-            context_name: None,
-            clear_context: false,
-            delivery: PendingHistoryDelivery::FollowUpIfUnconsumed,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn history_item(&self) -> protocol::HistoryItem {
-        self.item.clone()
-    }
-
-    pub(crate) fn transcript_block(&self, lua: &crate::lua::LuaRuntime) -> Option<Block> {
-        crate::app::history::history_note_to_block(
-            lua,
-            self.item
-                .as_note()
-                .expect("pending history appends are notes"),
-        )
-    }
-
-    pub(crate) fn coalescing_note_kind(&self) -> Option<protocol::HistoryNoteKind> {
-        self.coalescing_note_kind
-    }
-
-    pub(crate) fn item(&self) -> &protocol::HistoryItem {
-        &self.item
-    }
-
-    pub(crate) fn context_name(&self) -> Option<&str> {
-        self.context_name.as_deref()
-    }
-
-    fn same_coalescing_target(&self, other: &Self) -> bool {
-        match (&self.context_name, &other.context_name) {
-            (Some(a), Some(b)) => a == b,
-            (Some(_), None) | (None, Some(_)) => false,
-            (None, None) => {
-                self.coalescing_note_kind.is_some()
-                    && self.coalescing_note_kind == other.coalescing_note_kind
-            }
-        }
-    }
-
-    pub(crate) fn mode(&self) -> Option<&str> {
-        self.item.as_note().and_then(protocol::HistoryNote::mode)
-    }
-
-    pub(crate) fn lifecycle(&self) -> PendingHistoryLifecycle {
-        if self.coalescing_note_kind == Some(protocol::HistoryNoteKind::ModeChange) {
-            PendingHistoryLifecycle::SessionScoped
-        } else {
-            PendingHistoryLifecycle::TurnScoped
-        }
-    }
-
-    pub(crate) fn delivery(&self) -> PendingHistoryDelivery {
-        self.delivery
-    }
-
-    pub(crate) fn history_append(
-        &self,
-        mode_base: Option<protocol::AgentMode>,
-    ) -> protocol::HistoryAppend {
-        match self.coalescing_note_kind {
-            Some(protocol::HistoryNoteKind::ModeChange) => {
-                let note = self.item.as_note().expect("mode history appends are notes");
-                let mode = note.mode().expect("mode history appends require a mode");
-                let base = note
-                    .base_mode()
-                    .and_then(protocol::AgentMode::parse)
-                    .or(mode_base)
-                    .expect("mode history appends require a base mode");
-                let item =
-                    protocol::HistoryItem::note(protocol::HistoryNote::mode_change_for_transition(
-                        base.as_str(),
-                        mode,
-                        note.text(),
-                    ));
-                protocol::HistoryAppend::mode_change(item, base)
-            }
-            Some(protocol::HistoryNoteKind::Context) => {
-                let name = self
-                    .context_name
-                    .clone()
-                    .unwrap_or_else(|| protocol::DEFAULT_CONTEXT_NOTE_NAME.to_string());
-                if self.clear_context {
-                    protocol::HistoryAppend::clear_context(name)
-                } else {
-                    protocol::HistoryAppend::set_context(self.item.clone(), name)
-                }
-            }
-            Some(kind) => protocol::HistoryAppend::replace_note_kind(self.item.clone(), kind),
-            None => protocol::HistoryAppend::append(self.item.clone()),
-        }
-    }
-
-    pub(crate) fn matches_history_item(&self, item: &protocol::HistoryItem) -> bool {
-        if &self.item == item {
-            return true;
-        }
-        let Some(expected) = self.item.as_note() else {
-            return false;
-        };
-        let Some(actual) = item.as_note() else {
-            return false;
-        };
-        expected.kind() == actual.kind()
-            && expected.context_name() == actual.context_name()
-            && expected.text() == actual.text()
-    }
 }
 
 impl TuiApp {
@@ -1485,45 +1292,35 @@ impl TuiApp {
             QueueStage::Request => self.queue_input_for_request(queued),
         };
         if accepted {
-            self.clear_cancelled_pause();
+            self.conversation.runtime.turns.submitted();
         }
         accepted
     }
 
-    fn clear_cancelled_pause(&mut self) {
-        if self
-            .conversation
-            .turn_pause()
-            .is_some_and(|pause| pause.kind == Some(protocol::ModelErrorKind::Cancelled))
-        {
-            self.conversation.set_turn_pause(None);
-        }
-    }
-
     pub(crate) fn queue_input_for_request(&mut self, queued: QueuedInput) -> bool {
-        if self
+        use smelt_harness::queue::RequestRoute;
+        match self
             .conversation
-            .turn_pause()
-            .is_some_and(|pause| pause.kind != Some(protocol::ModelErrorKind::Cancelled))
+            .runtime
+            .turns
+            .request_route(self.turn_input_is_active())
         {
-            return self.prompt.try_queue_request(queued);
+            RequestRoute::WaitForRetry => self.prompt.try_queue_request(queued),
+            RequestRoute::NextTurn => self.prompt.try_queue_turn(queued),
+            RequestRoute::Steer => {
+                let accepted = self.prompt.try_queue_request(queued);
+                if accepted {
+                    self.steer_queued_requests();
+                }
+                accepted
+            }
         }
-        if !self.turn_input_is_active() {
-            return self.prompt.try_queue_turn(queued);
-        }
-        if !self.prompt.try_queue_request(queued) {
-            return false;
-        }
-        self.steer_queued_requests();
-        true
     }
 
     /// Hands the active turn every queued request it does not have yet.
     pub(crate) fn steer_queued_requests(&mut self) {
         for (id, input) in self.prompt.steer_requests() {
-            self.core
-                .engine
-                .send(protocol::UiCommand::Steer { id, input });
+            smelt_harness::session::TurnControl::Steer { id, input }.apply(self);
         }
     }
 
@@ -1536,7 +1333,7 @@ impl TuiApp {
         }
         let ids = self.prompt.return_to_prompt();
         if !ids.is_empty() {
-            self.core.engine.send(protocol::UiCommand::Withdraw { ids });
+            smelt_harness::session::TurnControl::Withdraw { ids }.apply(self);
         }
         self.restore_returned_inputs();
         true
@@ -1627,19 +1424,10 @@ impl TuiApp {
         &self,
         hist_idx: usize,
     ) -> Result<protocol::AgentMode, String> {
-        let fallback = self
-            .conversation
-            .session()
-            .mode
-            .as_deref()
-            .unwrap_or("read");
-        let mode = if let Some(live) = self.conversation.live_session() {
-            live.effective_mode_at(hist_idx, fallback)?
-        } else {
-            protocol::effective_mode_at(&self.conversation.session().history, hist_idx, fallback)
-                .to_string()
-        };
-        Ok(protocol::AgentMode::parse(&mode).unwrap_or_else(protocol::AgentMode::read))
+        self.conversation
+            .open()
+            .document()
+            .mode_at_history_boundary(hist_idx)
     }
 
     pub(crate) fn current_context_note_text(&self) -> String {
@@ -1671,8 +1459,8 @@ impl TuiApp {
 
     pub(crate) fn set_context_note(&mut self, name: String, text: Option<String>) {
         let append = match text {
-            Some(text) => PendingHistoryAppend::context(name, text),
-            None => PendingHistoryAppend::clear_context(name),
+            Some(text) => HistoryAppend::context(name, text),
+            None => HistoryAppend::clear_context(name),
         };
         let has_visible_history = if self.agent_is_running() {
             true
@@ -1690,7 +1478,7 @@ impl TuiApp {
         };
         if has_visible_history {
             self.queue_history_append(append);
-        } else if let Err(err) = self.conversation.replace_or_push_history_append(append) {
+        } else if let Err(err) = self.conversation.queue_history_append(append) {
             smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
             self.notify_session_error_sticky(format!("failed to update session context: {err}"));
         }
@@ -1704,64 +1492,22 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn queue_history_append(&mut self, append: PendingHistoryAppend) {
-        let mode_base = match append.mode() {
-            Some(_) => match self.mode_append_base() {
-                Ok(mode) => Some(mode),
-                Err(err) => {
-                    smelt_perf::perf::record_value("live_session:mode_scan_error", 1);
-                    self.notify_session_error_sticky(format!("failed to read session mode: {err}"));
-                    return;
-                }
-            },
-            None => None,
-        };
-        let history_append = append.history_append(mode_base);
-        let coalescing_note_kind = history_append.coalescing_note_kind();
-
+    pub(crate) fn queue_history_append(&mut self, append: HistoryAppend) {
         if self.agent_is_running() {
-            let pending_append =
-                if coalescing_note_kind == Some(protocol::HistoryNoteKind::ModeChange) {
-                    PendingHistoryAppend {
-                        item: history_append.item.clone(),
-                        coalescing_note_kind: append.coalescing_note_kind,
-                        context_name: None,
-                        clear_context: false,
-                        delivery: append.delivery,
-                    }
-                } else {
-                    append.clone()
-                };
-            if let Err(err) = self.conversation.queue_history_append(
-                pending_append,
-                match &history_append.policy {
-                    protocol::HistoryAppendPolicy::ModeChange { base } => Some(base),
-                    _ => None,
-                },
-            ) {
+            if let Err(err) = self.conversation.queue_history_append(append.clone()) {
                 smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
                 self.notify_session_error_sticky(format!("failed to queue session history: {err}"));
                 return;
             }
             self.core
                 .engine
-                .send(protocol::UiCommand::AppendHistoryItem {
-                    append: history_append,
-                });
+                .send(protocol::UiCommand::AppendHistoryItem { append });
             return;
         }
 
         match self.visible_session_history() {
-            Ok(true) => {
-                let result = self.apply_history_append_to_history(&history_append);
-                if let Some(block) = append.transcript_block(&self.lua) {
-                    self.commit_history_append_block(block, coalescing_note_kind, result);
-                }
-            }
-            Ok(false) if coalescing_note_kind.is_some() => {
-                self.conversation.remove_matching_history_append(&append);
-            }
-            Ok(false) => {}
+            Ok(true) => self.apply_history_note(&append),
+            Ok(false) => self.conversation.runtime.pending.remove(&append),
             Err(err) => {
                 smelt_perf::perf::record_value("live_session:visible_scan_error", 1);
                 self.notify_session_error_sticky(format!("failed to read session history: {err}"));
@@ -2148,7 +1894,11 @@ impl TuiApp {
                 startup_overrides,
                 skills,
                 mcp,
-                ..smelt_core::CoreOptions::new(frontend, workspace.project_context(), prompt_inputs)
+                ..smelt_core::CoreOptions::new(
+                    lua.core_shared(),
+                    workspace.project_context(),
+                    prompt_inputs,
+                )
             },
         );
         let open_session = core.open_session(transcript, session_persistence);
@@ -3883,14 +3633,8 @@ impl TuiApp {
                     let end = self
                         .with_dispatched_turn(|app, turn| app.dispatch_control(ctrl, turn))
                         .expect("deferred dialog requires active turn");
-                    match end {
-                        SessionControl::Continue | SessionControl::NeedsConfirm(_) => {}
-                        SessionControl::Done => {
-                            self.discard_turn(TurnEnd::Complete);
-                        }
-                        SessionControl::Error { kind, retry_at_ms } => {
-                            self.discard_turn(TurnEnd::Errored { kind, retry_at_ms });
-                        }
+                    if let SessionControl::End(end) = end {
+                        self.discard_turn(end);
                     }
                 }
             }

@@ -893,7 +893,15 @@ mod tests {
             sandbox: rules.scanning(&ws).sandbox(Access::Read),
             ..Default::default()
         };
-        let out = run("needle", &ws, &ws, &opts).await.unwrap();
+        let out = run(
+            &smelt_tools::workspace::LocalWorkspace::new(),
+            "needle",
+            &ws,
+            &ws,
+            &opts,
+        )
+        .await
+        .unwrap();
         let mut found: Vec<&str> = out
             .stdout
             .lines()

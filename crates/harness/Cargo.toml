@@ -22,9 +22,9 @@ smelt-perf.workspace = true
 smelt-protocol.workspace = true
 smelt-session.workspace = true
 smelt-text.workspace = true
+smelt-tools.workspace = true
 smelt-worktree.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "io-std"] }
 
 [dev-dependencies]
-smelt-tools.workspace = true
 tempfile.workspace = true

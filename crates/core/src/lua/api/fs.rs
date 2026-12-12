@@ -8,6 +8,7 @@ use crate::lua::LuaShared;
 use crate::permissions::{Access, PathRules};
 use mlua::prelude::*;
 use notify::RecursiveMode;
+use smelt_tools::workspace::{EntryKind, GlobLimits, Workspace, WriteCondition};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -27,7 +28,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["op", "args"],
             move |lua, (op, args): (String, mlua::Table)| -> LuaResult<mlua::Value> {
                 let op = FsOp::parse(lua, &s, &op, &args, false)?;
-                crate::lua::value::from_json(lua, &op.run_payload())
+                crate::lua::value::from_json(lua, &op.run_payload(s.workspace().as_ref()))
             },
         )?;
     }
@@ -38,7 +39,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["op", "args"],
             move |lua, (op, args): (String, mlua::Table)| -> LuaResult<mlua::Value> {
                 let op = FsOp::parse(lua, &s, &op, &args, true)?;
-                crate::lua::value::from_json(lua, &op.run_payload())
+                crate::lua::value::from_json(lua, &op.run_payload(s.workspace().as_ref()))
             },
         )?;
     }
@@ -49,8 +50,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["task_id", "op", "args"],
             move |lua, (task_id, op, args): (u64, String, mlua::Table)| -> LuaResult<()> {
                 let op = FsOp::parse(lua, &s, &op, &args, false)?;
+                let workspace = s.workspace();
                 s.resume_sink()
-                    .spawn_blocking_resolve(task_id, move || op.run_payload());
+                    .spawn_blocking_resolve(task_id, move || op.run_payload(workspace.as_ref()));
                 Ok(())
             },
         )?;
@@ -62,8 +64,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["task_id", "op", "args"],
             move |lua, (task_id, op, args): (u64, String, mlua::Table)| -> LuaResult<()> {
                 let op = FsOp::parse(lua, &s, &op, &args, true)?;
+                let workspace = s.workspace();
                 s.resume_sink()
-                    .spawn_blocking_resolve(task_id, move || op.run_payload());
+                    .spawn_blocking_resolve(task_id, move || op.run_payload(workspace.as_ref()));
                 Ok(())
             },
         )?;
@@ -86,7 +89,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 .and_then(|t| t.get::<Option<String>>("insert_prefix").ok().flatten())
                 .unwrap_or_else(|| default_insert_prefix(&dir));
             let scan_dir = completion_context.resolve_project_path(&dir);
-            match complete_path_rows(&scan_dir.to_string_lossy(), &prefix, &insert_prefix, limit) {
+            let workspace = completion_context.workspace();
+            match complete_path_rows(
+                workspace.as_ref(),
+                &scan_dir,
+                &prefix,
+                &insert_prefix,
+                limit,
+            ) {
                 Ok(rows) => complete_path_to_lua(lua, rows).map(|table| (Some(table), None)),
                 Err(err) => Ok((None, Some(err.to_string()))),
             }
@@ -99,8 +109,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["p", "noun"],
         move |_, (p, noun): (String, String)| -> LuaResult<Option<String>> {
             let p = staleness_context.resolve_project_path(p);
+            let workspace = staleness_context.workspace();
             Ok(crate::host::try_with_core(|core| {
-                smelt_tools::fs::staleness_error(&core.files, &p.to_string_lossy(), &noun)
+                smelt_tools::fs::staleness_error(
+                    workspace.as_ref(),
+                    &core.files,
+                    &p.to_string_lossy(),
+                    &noun,
+                )
             })
             .flatten())
         },
@@ -356,45 +372,42 @@ impl FsOp {
     }
 
     /// Run the operation as `{ value }` on success or `{ err }` on failure.
-    fn run_payload(self) -> serde_json::Value {
-        match self.run() {
+    fn run_payload(self, workspace: &dyn Workspace) -> serde_json::Value {
+        match self.run(workspace) {
             Ok(value) => serde_json::json!({ "value": value }),
             Err(err) => serde_json::json!({ "err": err }),
         }
     }
 
-    fn run(self) -> Result<serde_json::Value, String> {
+    fn run(self, workspace: &dyn Workspace) -> Result<serde_json::Value, String> {
         let io = |err: std::io::Error| err.to_string();
         Ok(match self {
-            FsOp::Read { path, max_bytes } => match max_bytes {
-                Some(max_bytes) => {
-                    smelt_tools::fs::read_to_string_limited(path, max_bytes).map_err(io)?
-                }
-                None => std::fs::read_to_string(path).map_err(io)?,
-            }
-            .into(),
-            FsOp::Stat { path } => {
-                let meta = std::fs::metadata(&path).map_err(io)?;
-                let kind = if meta.is_file() {
-                    "file"
-                } else if meta.is_dir() {
-                    "dir"
-                } else {
-                    "other"
-                };
-                let mtime_ms = meta
-                    .modified()
-                    .map(smelt_tools::fs::system_time_ms)
+            FsOp::Read { path, max_bytes } => {
+                // A few bytes past the limit, so the cut sees whole characters.
+                let read = workspace
+                    .read(&path, max_bytes.map(|max| max.saturating_add(4)))
                     .map_err(io)?;
-                serde_json::json!({ "kind": kind, "size": meta.len(), "mtime_ms": mtime_ms })
-            }
-            FsOp::ReadDir { path } => {
-                let mut entries = Vec::new();
-                for entry in std::fs::read_dir(path).map_err(io)? {
-                    entries.push(entry.map_err(io)?.path().to_string_lossy().into_owned());
+                match max_bytes {
+                    Some(max_bytes) => smelt_tools::fs::decode_limited(&read.bytes, max_bytes),
+                    None => read.into_text().map_err(io)?,
                 }
-                entries.into()
+                .into()
             }
+            FsOp::Stat { path } => {
+                let meta = workspace.metadata(&path).map_err(io)?;
+                serde_json::json!({
+                    "kind": meta.kind.as_str(),
+                    "size": meta.len,
+                    "mtime_ms": meta.mtime_ms,
+                })
+            }
+            FsOp::ReadDir { path } => workspace
+                .read_dir(&path)
+                .map_err(io)?
+                .into_iter()
+                .map(|entry| entry.path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .into(),
             FsOp::Glob {
                 pattern,
                 path,
@@ -403,12 +416,14 @@ impl FsOp {
                 timeout,
                 readable,
             } => {
-                let mut search = smelt_tools::fs::glob_with_limits(
+                let mut search = workspace.glob(
                     &pattern,
-                    &path.to_string_lossy(),
-                    max,
-                    Some(max_scanned),
-                    Some(timeout),
+                    &path,
+                    GlobLimits {
+                        max,
+                        max_scanned: Some(max_scanned),
+                        timeout: Some(timeout),
+                    },
                 )?;
                 search.matches.sort_by_key(|m| std::cmp::Reverse(m.mtime));
                 let paths: Vec<String> = search
@@ -430,31 +445,25 @@ impl FsOp {
                 })
             }
             FsOp::Write { path, contents } => {
-                std::fs::write(path, contents).map_err(io)?;
+                workspace
+                    .write(&path, &contents, WriteCondition::Always)
+                    .map_err(|err| err.to_string())?;
                 true.into()
             }
             FsOp::Mkdir { path } => {
-                std::fs::create_dir_all(path).map_err(io)?;
+                workspace.create_dir_all(&path).map_err(io)?;
                 true.into()
             }
             FsOp::Remove { path, recursive } => {
-                let meta = std::fs::symlink_metadata(&path).map_err(io)?;
-                if !meta.is_dir() {
-                    std::fs::remove_file(path)
-                } else if recursive {
-                    std::fs::remove_dir_all(path)
-                } else {
-                    std::fs::remove_dir(path)
-                }
-                .map_err(io)?;
+                workspace.remove(&path, recursive).map_err(io)?;
                 true.into()
             }
             FsOp::Rename { from, to } => {
-                std::fs::rename(from, to).map_err(io)?;
+                workspace.rename(&from, &to).map_err(io)?;
                 true.into()
             }
             FsOp::Copy { from, to } => {
-                std::fs::copy(from, to).map_err(io)?;
+                workspace.copy(&from, &to).map_err(io)?;
                 true.into()
             }
         })
@@ -470,7 +479,8 @@ struct PathCompletionRow {
 }
 
 fn complete_path_rows(
-    dir: &str,
+    workspace: &dyn Workspace,
+    dir: &std::path::Path,
     prefix: &str,
     insert_prefix: &str,
     limit: usize,
@@ -481,19 +491,21 @@ fn complete_path_rows(
 
     let include_hidden = prefix.starts_with('.');
     let mut rows = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let Ok(entry) = entry else { continue };
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for entry in workspace.read_dir(dir)? {
+        let Some(name) = entry
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
         if name.is_empty()
             || (!include_hidden && name.starts_with('.'))
             || !name.starts_with(prefix)
         {
             continue;
         }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let is_dir = file_type.is_dir();
+        let is_dir = entry.kind == EntryKind::Dir;
         let label = if is_dir {
             format!("{name}/")
         } else {
@@ -502,7 +514,7 @@ fn complete_path_rows(
         rows.push(PathCompletionRow {
             insert_text: format!("{insert_prefix}{label}"),
             label,
-            path: entry.path().to_string_lossy().into_owned(),
+            path: entry.path.to_string_lossy().into_owned(),
             kind: if is_dir { "dir" } else { "file" },
         });
     }

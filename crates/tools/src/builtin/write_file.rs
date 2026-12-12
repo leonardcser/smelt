@@ -47,6 +47,7 @@ impl Tool for WriteFile {
         let content = str_arg(args, "content").to_string();
         let path = cx.resolve(&shown).to_string_lossy().into_owned();
         let files = cx.env.files.clone();
+        let workspace = cx.env.workspace.clone();
         Box::pin(async move {
             if shown.is_empty() {
                 return ToolOutcome::error("missing required parameter: file_path");
@@ -57,7 +58,10 @@ impl Tool for WriteFile {
                 );
             }
             let written = path.clone();
-            match blocking(move || crate::fs::checked_write_file(&written, &content, &files)).await
+            match blocking(move || {
+                crate::fs::checked_write_file(workspace.as_ref(), &written, &content, &files)
+            })
+            .await
             {
                 Ok(bytes) => {
                     ToolOutcome::ok(format!("wrote {bytes} bytes to {}", cx.relative(&path)))

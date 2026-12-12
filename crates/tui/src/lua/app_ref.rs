@@ -326,12 +326,11 @@ impl ConversationLuaHost<'_> {
         let staged = conversation
             .pending_history_appends()
             .iter()
-            .filter_map(|append| append.transcript_block(&self.app.lua));
-        let held = conversation
-            .held_native_notes()
-            .iter()
-            .filter_map(|note| crate::app::history::history_note_to_block(&self.app.lua, note));
-        staged.chain(held).collect()
+            .filter_map(|append| append.item.as_note());
+        staged
+            .chain(conversation.held_native_notes())
+            .filter_map(|note| crate::app::history::history_note_to_block(&self.app.lua, note))
+            .collect()
     }
 
     pub(crate) fn transcript_is_empty(&self) -> bool {
@@ -1181,23 +1180,18 @@ impl smelt_core::host::LuaSession for SessionLuaHost<'_> {
 
     fn engine_state(&self) -> smelt_core::host::EngineState {
         let conversation = &self.app.conversation;
-        smelt_core::host::EngineState {
-            turn_active: self.app.turn_lifecycle_is_active(),
-            continuation_token: conversation.continuation_token(),
-            pause: conversation
-                .turn_pause()
-                .map(|pause| smelt_core::host::EnginePause {
-                    error_kind: pause.kind.map(protocol::ModelErrorKind::as_str),
-                    retry_at_ms: pause.retry_at_ms,
-                }),
-            command: conversation.turn_command().name.clone(),
-        }
+        smelt_harness::session_host::SessionFrontend::runtime(&*self.app)
+            .turns
+            .engine_state(
+                self.app.turn_lifecycle_is_active(),
+                conversation.turn_command().name.clone(),
+            )
     }
 
     fn turn_epoch(&self) -> String {
-        let turn_id = self.app.active_agent_turn_id();
-        let turn_id = turn_id.map_or_else(String::new, |id| id.to_string());
-        format!("{turn_id}/{}", self.app.conversation.cancel_generation())
+        smelt_harness::session_host::SessionFrontend::runtime(&*self.app)
+            .turns
+            .epoch()
     }
 
     fn ask(

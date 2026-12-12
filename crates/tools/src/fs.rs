@@ -1,8 +1,9 @@
-//! Filesystem capability - sync primitives over `std::fs`. Pure I/O, no policy.
+//! What tools know about files: text windows, file kinds, the files the
+//! model has read, and edits checked against them. Files themselves are
+//! reached through a [`Workspace`].
 
-use std::io::{self, Read};
+use crate::workspace::{EntryKind, Workspace, WriteCondition, WriteError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 pub const TEXT_WINDOW_LINE_LIMIT: usize = 2000;
 
@@ -41,16 +42,18 @@ pub enum FileKind {
 }
 
 /// What the regular file at `path` holds.
-pub fn file_kind(path: &Path) -> Result<FileKind, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
+pub fn file_kind(workspace: &dyn Workspace, path: &Path) -> Result<FileKind, String> {
+    let meta = workspace.metadata(path).map_err(|e| e.to_string())?;
+    if meta.kind != EntryKind::File {
         return Err("not a regular file".into());
     }
-    let mut sample = Vec::with_capacity(8192);
-    std::fs::File::open(path)
-        .and_then(|file| file.take(8192).read_to_end(&mut sample))
+    let sample = workspace
+        .read(path, Some(8192))
         .map_err(|e| e.to_string())?;
-    Ok(classify_sample(&sample, meta.len() > sample.len() as u64))
+    Ok(classify_sample(
+        &sample.bytes,
+        sample.len > sample.bytes.len() as u64,
+    ))
 }
 
 /// What a file holds, judged from `sample`, its first bytes. `has_more` when
@@ -70,189 +73,22 @@ fn classify_sample(sample: &[u8], has_more: bool) -> FileKind {
     }
 }
 
-pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
-    std::fs::read_to_string(path)
-}
+pub use smelt_paths::write_atomic;
 
-pub fn read_to_string_limited(path: impl AsRef<Path>, max_bytes: usize) -> io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.by_ref()
-        .take(max_bytes.saturating_add(4) as u64)
-        .read_to_end(&mut bytes)?;
-    let decoded = String::from_utf8_lossy(&bytes);
-    Ok(if bytes.len() > max_bytes {
+/// `bytes` as text, cut to at most `max_bytes` on a grapheme boundary.
+/// Read a few bytes past `max_bytes`, so the cut sees whole characters.
+pub fn decode_limited(bytes: &[u8], max_bytes: usize) -> String {
+    let decoded = String::from_utf8_lossy(bytes);
+    if bytes.len() > max_bytes {
         smelt_text::grapheme_prefix(&decoded, max_bytes).to_string()
     } else {
         decoded.into_owned()
-    })
-}
-
-pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    std::fs::write(path, contents)
-}
-
-pub use smelt_paths::write_atomic;
-
-pub struct GlobMatch {
-    pub mtime: std::time::SystemTime,
-    pub path: String,
-}
-
-pub struct GlobSearch {
-    pub matches: Vec<GlobMatch>,
-    pub scanned: usize,
-    pub match_limit_hit: bool,
-    pub scan_limit_hit: bool,
-    pub timed_out: bool,
-}
-
-/// Walk the narrowest literal subtree implied by `pattern`, honouring
-/// `.gitignore`, and match against paths relative to `search_dir`. Stops after
-/// `max` matches; returns unsorted.
-pub fn glob_with_limits(
-    pattern: &str,
-    search_dir: &str,
-    max: usize,
-    max_scanned: Option<usize>,
-    timeout: Option<Duration>,
-) -> Result<GlobSearch, String> {
-    let matcher = match globset::Glob::new(pattern) {
-        Ok(g) => g.compile_matcher(),
-        Err(e) => return Err(format!("invalid glob pattern: {e}")),
-    };
-    let dir = if search_dir.is_empty() {
-        Path::new(".")
-    } else {
-        Path::new(search_dir)
-    };
-    let deadline = timeout.map(|d| Instant::now() + d);
-    let scan_limit = max_scanned.unwrap_or(usize::MAX);
-
-    if max == 0 {
-        return Ok(GlobSearch {
-            matches: Vec::new(),
-            scanned: 0,
-            match_limit_hit: true,
-            scan_limit_hit: false,
-            timed_out: false,
-        });
     }
-
-    if !has_glob_meta(pattern) {
-        let path = dir.join(pattern);
-        if !path.is_file() || !matcher.is_match(Path::new(pattern)) {
-            return Ok(GlobSearch {
-                matches: Vec::new(),
-                scanned: 1,
-                match_limit_hit: false,
-                scan_limit_hit: false,
-                timed_out: false,
-            });
-        }
-        let meta = path.metadata().map_err(|e| e.to_string())?;
-        let mtime = meta.modified().map_err(|e| e.to_string())?;
-        return Ok(GlobSearch {
-            matches: vec![GlobMatch {
-                mtime,
-                path: path.display().to_string(),
-            }],
-            scanned: 1,
-            match_limit_hit: false,
-            scan_limit_hit: false,
-            timed_out: false,
-        });
-    }
-
-    let walk_root = match literal_prefix_before_meta(pattern) {
-        Some(prefix) => dir.join(prefix),
-        None => dir.to_path_buf(),
-    };
-    if !walk_root.exists() {
-        return Ok(GlobSearch {
-            matches: Vec::new(),
-            scanned: 0,
-            match_limit_hit: false,
-            scan_limit_hit: false,
-            timed_out: false,
-        });
-    }
-
-    let walker = ignore::WalkBuilder::new(&walk_root)
-        .hidden(false)
-        .git_ignore(true)
-        .build();
-
-    let mut out = Vec::new();
-    let mut scanned = 0usize;
-    let mut match_limit_hit = false;
-    let mut scan_limit_hit = false;
-    let mut timed_out = false;
-    for entry in walker {
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            timed_out = true;
-            break;
-        }
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        if scanned >= scan_limit {
-            scan_limit_hit = true;
-            break;
-        }
-        scanned += 1;
-        let path = entry.path();
-        let relative = path.strip_prefix(dir).unwrap_or(path);
-        if !matcher.is_match(relative) {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata() {
-            if let Ok(mtime) = meta.modified() {
-                out.push(GlobMatch {
-                    mtime,
-                    path: path.display().to_string(),
-                });
-            }
-        }
-        if out.len() >= max {
-            match_limit_hit = true;
-            break;
-        }
-    }
-    Ok(GlobSearch {
-        matches: out,
-        scanned,
-        match_limit_hit,
-        scan_limit_hit,
-        timed_out,
-    })
-}
-
-fn has_glob_meta(pattern: &str) -> bool {
-    pattern
-        .chars()
-        .any(|c| matches!(c, '*' | '?' | '[' | ']' | '{' | '}'))
-}
-
-fn literal_prefix_before_meta(pattern: &str) -> Option<PathBuf> {
-    let mut prefix = PathBuf::new();
-    for segment in pattern.split('/') {
-        if segment.is_empty() {
-            continue;
-        }
-        if has_glob_meta(segment) {
-            break;
-        }
-        prefix.push(segment);
-    }
-    (!prefix.as_os_str().is_empty()).then_some(prefix)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
 
     #[test]
     fn file_sample_split_inside_utf8_character_is_text() {
@@ -284,130 +120,32 @@ mod tests {
     }
 
     #[test]
-    fn limited_text_reads_do_not_expose_partial_graphemes() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("unicode.txt");
-        write(&path, "e\u{301}x").unwrap();
-
-        let partial = read_to_string_limited(&path, 1).unwrap();
-        assert_eq!(partial, "");
-
-        let complete = read_to_string_limited(&path, "e\u{301}".len()).unwrap();
-        assert_eq!(complete, "e\u{301}");
+    fn limited_text_does_not_expose_partial_graphemes() {
+        let bytes = "e\u{301}x".as_bytes();
+        assert_eq!(decode_limited(bytes, 1), "");
+        assert_eq!(decode_limited(bytes, "e\u{301}".len()), "e\u{301}");
     }
 
     #[test]
-    fn limited_text_reads_drop_long_partial_graphemes() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("clusters.txt");
-
+    fn limited_text_drops_long_partial_graphemes() {
         for grapheme in ["e\u{301}", "9\u{fe0f}", "👩\u{200d}💻", "🇨🇦"] {
-            write(&path, format!("{grapheme}x")).unwrap();
+            let text = format!("{grapheme}x");
             for budget in 1..grapheme.len() {
-                let read = read_to_string_limited(&path, budget).unwrap();
-                assert_eq!(read, "", "{grapheme:?} at {budget} bytes");
+                assert_eq!(
+                    decode_limited(text.as_bytes(), budget),
+                    "",
+                    "{grapheme:?} at {budget} bytes"
+                );
             }
-
-            let read = read_to_string_limited(&path, grapheme.len()).unwrap();
-            assert_eq!(read, grapheme);
+            assert_eq!(decode_limited(text.as_bytes(), grapheme.len()), grapheme);
         }
     }
 
     #[test]
-    fn limited_text_reads_replace_invalid_utf8_before_grapheme_truncation() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("invalid.txt");
-        std::fs::write(&path, b"a\xffb").unwrap();
-
-        assert_eq!(read_to_string_limited(&path, 1).unwrap(), "a");
-        assert_eq!(read_to_string_limited(&path, 2).unwrap(), "a");
-        assert_eq!(read_to_string_limited(&path, 3).unwrap(), "a\u{fffd}b");
-    }
-
-    #[test]
-    fn literal_prefix_uses_existing_subtree() {
-        assert_eq!(
-            literal_prefix_before_meta("crates/smelt_term/**/*.rs"),
-            Some(PathBuf::from("crates/smelt_term"))
-        );
-        assert_eq!(
-            literal_prefix_before_meta("crates/term/src/*.rs"),
-            Some(PathBuf::from("crates/term/src"))
-        );
-        assert_eq!(literal_prefix_before_meta("**/*.rs"), None);
-        assert_eq!(literal_prefix_before_meta("*.rs"), None);
-    }
-
-    #[test]
-    fn glob_returns_empty_for_missing_literal_prefix() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join("present/src")).unwrap();
-        write(tmp.path().join("present/src/lib.rs"), "fn main() {}").unwrap();
-
-        let matches = glob_with_limits(
-            "missing/**/*.rs",
-            tmp.path().to_str().unwrap(),
-            200,
-            None,
-            None,
-        )
-        .unwrap()
-        .matches;
-        assert!(matches.is_empty());
-    }
-
-    #[test]
-    fn glob_matches_inside_literal_prefix() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join("crates/term/src")).unwrap();
-        write(tmp.path().join("crates/term/src/lib.rs"), "pub mod x;").unwrap();
-        write(tmp.path().join("crates/term/src/lib.txt"), "nope").unwrap();
-
-        let matches = glob_with_limits(
-            "crates/term/**/*.rs",
-            tmp.path().to_str().unwrap(),
-            200,
-            None,
-            None,
-        )
-        .unwrap()
-        .matches;
-        assert_eq!(matches.len(), 1);
-        assert!(Path::new(&matches[0].path).ends_with(Path::new("crates/term/src/lib.rs")));
-    }
-
-    #[test]
-    fn glob_with_limits_stops_after_scan_cap() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
-        write(tmp.path().join("src/a.txt"), "a").unwrap();
-        write(tmp.path().join("src/b.txt"), "b").unwrap();
-
-        let result = glob_with_limits(
-            "**/*.missing",
-            tmp.path().to_str().unwrap(),
-            200,
-            Some(1),
-            None,
-        )
-        .unwrap();
-        assert!(result.matches.is_empty());
-        assert!(result.scan_limit_hit);
-        assert!(!result.match_limit_hit);
-        assert_eq!(result.scanned, 1);
-    }
-
-    #[test]
-    fn glob_matches_exact_literal_file() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
-        write(tmp.path().join("src/lib.rs"), "pub mod x;").unwrap();
-
-        let matches = glob_with_limits("src/lib.rs", tmp.path().to_str().unwrap(), 200, None, None)
-            .unwrap()
-            .matches;
-        assert_eq!(matches.len(), 1);
-        assert!(Path::new(&matches[0].path).ends_with(Path::new("src/lib.rs")));
+    fn limited_text_replaces_invalid_utf8_before_grapheme_truncation() {
+        assert_eq!(decode_limited(b"a\xffb", 1), "a");
+        assert_eq!(decode_limited(b"a\xffb", 2), "a");
+        assert_eq!(decode_limited(b"a\xffb", 3), "a\u{fffd}b");
     }
 }
 
@@ -416,12 +154,11 @@ mod tests {
 use std::collections::HashMap;
 use std::path::Component;
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileState {
     pub content: String,
-    pub mtime_ms: u64,
+    pub revision: u64,
     // `Some` only for read-provenance entries. Writes leave this `None` so a
     // subsequent read_file doesn't dedup against pre-edit content.
     pub read_range: Option<(usize, usize)>,
@@ -450,18 +187,6 @@ fn normalize_path(p: &str) -> String {
         return p.to_string();
     }
     out.to_string_lossy().into_owned()
-}
-
-pub fn file_mtime_ms(path: &str) -> std::io::Result<u64> {
-    let meta = std::fs::metadata(path)?;
-    let mtime = meta.modified()?;
-    Ok(system_time_ms(mtime))
-}
-
-pub fn system_time_ms(time: std::time::SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// Shared cache of recent file observations. Arc-backed, cheap to clone.
@@ -507,58 +232,40 @@ impl FileStateCache {
             .unwrap_or(false)
     }
 
-    /// Cache a just-read file (dedup-eligible against a later read).
-    pub fn record_read(&self, path: &str, content: String, range: (usize, usize)) {
-        let mtime_ms = file_mtime_ms(path).unwrap_or(0);
-        self.set(
-            path,
-            FileState {
-                content,
-                mtime_ms,
-                read_range: Some(range),
-            },
-        );
-    }
-
-    /// Cache a just-read file with an mtime already observed by the caller.
-    pub fn record_read_with_mtime(
+    pub(crate) fn matches_read(
         &self,
         path: &str,
-        content: String,
+        content: &str,
         range: (usize, usize),
-        mtime_ms: u64,
-    ) {
+        revision: u64,
+    ) -> bool {
+        self.with_state(path, |cached| {
+            cached.read_range == Some(range)
+                && cached.revision == revision
+                && cached.content == content
+        })
+        .unwrap_or(false)
+    }
+
+    /// Cache a read so an identical read can be deduplicated.
+    pub fn record_read(&self, path: &str, content: String, range: (usize, usize), revision: u64) {
         self.set(
             path,
             FileState {
                 content,
-                mtime_ms,
+                revision,
                 read_range: Some(range),
             },
         );
     }
 
-    /// Cache a just-written file (dedup-eligible only after a later read) with
-    /// an mtime already observed by the caller.
-    pub fn record_write_with_mtime(&self, path: &str, content: String, mtime_ms: u64) {
+    /// Remember a write without deduplicating the next read.
+    pub fn record_write(&self, path: &str, content: String, revision: u64) {
         self.set(
             path,
             FileState {
                 content,
-                mtime_ms,
-                read_range: None,
-            },
-        );
-    }
-
-    /// Cache a just-written file. Not dedup-eligible - a follow-up read must re-read.
-    pub fn record_write(&self, path: &str, content: String) {
-        let mtime_ms = file_mtime_ms(path).unwrap_or(0);
-        self.set(
-            path,
-            FileState {
-                content,
-                mtime_ms,
+                revision,
                 read_range: None,
             },
         );
@@ -615,31 +322,95 @@ fn cached_state(cache: &FileStateCache, path: &str, noun: &str) -> Result<FileSt
         .ok_or_else(|| format!("read the {noun} with read_file before editing"))
 }
 
+fn stale(noun: &str) -> String {
+    format!(
+        "{noun} has been modified since last read; use read_file to read the current contents before editing"
+    )
+}
+
 fn ensure_cached_state_is_current(
+    workspace: &dyn Workspace,
     path: &str,
     cached: &FileState,
     noun: &str,
 ) -> Result<(), String> {
-    match file_mtime_ms(path) {
-        Ok(current) if current == cached.mtime_ms => Ok(()),
+    match workspace.metadata(Path::new(path)) {
+        Ok(current) if current.revision == cached.revision => Ok(()),
         Err(err) => Err(err.to_string()),
-        Ok(_) => Err(format!(
-            "{noun} has been modified since last read; use read_file to read the current contents before editing"
-        )),
+        Ok(_) => Err(stale(noun)),
     }
 }
 
-fn fresh_cached_state(cache: &FileStateCache, path: &str, noun: &str) -> Result<FileState, String> {
+fn fresh_cached_state(
+    workspace: &dyn Workspace,
+    cache: &FileStateCache,
+    path: &str,
+    noun: &str,
+) -> Result<FileState, String> {
     let cached = cached_state(cache, path, noun)?;
-    ensure_cached_state_is_current(path, &cached, noun)?;
+    ensure_cached_state_is_current(workspace, path, &cached, noun)?;
+    Ok(cached)
+}
+
+/// Verify the actual bytes as well as the revision before computing an edit.
+/// A workspace may have coarse timestamps or reuse a file identity.
+pub fn verified_file_state(
+    workspace: &dyn Workspace,
+    cache: &FileStateCache,
+    path: &str,
+    noun: &str,
+    expected_revision: Option<u64>,
+) -> Result<FileState, String> {
+    let cached = cached_state(cache, path, noun)?;
+    if expected_revision.is_some_and(|expected| expected != cached.revision) {
+        return Err(format!(
+            "{noun} changed since edit preparation; read the {noun} again before editing"
+        ));
+    }
+    ensure_cached_state_is_current(workspace, path, &cached, noun)?;
+    let read = workspace
+        .read(Path::new(path), None)
+        .map_err(|e| e.to_string())?;
+    if read.revision != cached.revision || read.bytes != cached.content.as_bytes() {
+        return Err(stale(noun));
+    }
     Ok(cached)
 }
 
 /// `None` when safe to proceed; error string when the cache has no prior read,
-/// the current file state cannot be inspected, or its mtime has changed. `noun`
+/// the current file state cannot be inspected, or its revision has changed. `noun`
 /// (`"file"` or `"notebook"`) phrases the message for the caller tool.
-pub fn staleness_error(cache: &FileStateCache, path: &str, noun: &str) -> Option<String> {
-    fresh_cached_state(cache, path, noun).err()
+pub fn staleness_error(
+    workspace: &dyn Workspace,
+    cache: &FileStateCache,
+    path: &str,
+    noun: &str,
+) -> Option<String> {
+    fresh_cached_state(workspace, cache, path, noun).err()
+}
+
+/// Writes `contents` over the file at `path` as the model last read it, and
+/// remembers the write. `noun` phrases errors for the caller tool.
+pub fn checked_replace(
+    workspace: &dyn Workspace,
+    cache: &FileStateCache,
+    path: &str,
+    contents: String,
+    read_revision: u64,
+    noun: &str,
+) -> Result<(), String> {
+    let written = workspace.write(
+        Path::new(path),
+        contents.as_bytes(),
+        WriteCondition::Unchanged(read_revision),
+    );
+    let revision = match written {
+        Ok(revision) => revision,
+        Err(WriteError::Changed) => return Err(stale(noun)),
+        Err(error) => return Err(error.to_string()),
+    };
+    cache.record_write(path, contents, revision);
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -651,7 +422,7 @@ pub struct EditFileOutcome {
 #[derive(Debug)]
 pub struct PreparedEditFile {
     pub outcome: EditFileOutcome,
-    pub mtime_ms: u64,
+    pub revision: u64,
 }
 
 fn validate_edit_file_path(path: &str) -> Result<(), String> {
@@ -665,6 +436,7 @@ fn validate_edit_file_path(path: &str) -> Result<(), String> {
 }
 
 pub fn checked_write_file(
+    workspace: &dyn Workspace,
     path: &str,
     content: &str,
     cache: &FileStateCache,
@@ -672,30 +444,36 @@ pub fn checked_write_file(
     if path.is_empty() {
         return Err("missing required parameter: file_path".into());
     }
-
-    let exists = Path::new(path).exists();
-    let _lock = if exists {
-        if !cache.has(path) {
-            return Err("file already exists; use edit_file to modify existing files, or read_file then write_file to replace".into());
-        }
-        if let Some(err) = staleness_error(cache, path, "file") {
-            return Err(err);
-        }
-        Some(try_flock(path)?)
-    } else {
-        None
-    };
-
-    if let Some(parent) = Path::new(path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let file = Path::new(path);
+    if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
+        workspace
+            .create_dir_all(parent)
+            .map_err(|e| e.to_string())?;
     }
-
-    std::fs::write(path, content.as_bytes()).map_err(|e| e.to_string())?;
-    let mtime_ms = file_mtime_ms(path).unwrap_or(0);
-    cache.record_write_with_mtime(path, content.to_string(), mtime_ms);
+    let create = || workspace.write(file, content.as_bytes(), WriteCondition::Create);
+    let written = match cache.get(path) {
+        Some(cached) => {
+            match workspace.write(
+                file,
+                content.as_bytes(),
+                WriteCondition::Unchanged(cached.revision),
+            ) {
+                // The file the model read is gone: write it anew.
+                Err(WriteError::Missing) => create(),
+                written => written,
+            }
+        }
+        None => create(),
+    };
+    let revision = match written {
+        Ok(revision) => revision,
+        Err(WriteError::Exists) => {
+            return Err("file already exists; use edit_file to modify existing files, or read_file then write_file to replace".into())
+        }
+        Err(WriteError::Changed) => return Err(stale("file")),
+        Err(error) => return Err(error.to_string()),
+    };
+    cache.record_write(path, content.to_string(), revision);
     Ok(content.len())
 }
 
@@ -745,6 +523,7 @@ fn plan_edit_file(
 }
 
 pub fn checked_plan_edit_file(
+    workspace: &dyn Workspace,
     path: &str,
     old_string: &str,
     new_string: &str,
@@ -752,122 +531,124 @@ pub fn checked_plan_edit_file(
     cache: &FileStateCache,
 ) -> Result<PreparedEditFile, String> {
     validate_edit_file_path(path)?;
-    let cached = fresh_cached_state(cache, path, "file")?;
+    let cached = fresh_cached_state(workspace, cache, path, "file")?;
     let outcome = plan_edit_file(cached.content, old_string, new_string, replace_all)?;
     Ok(PreparedEditFile {
         outcome,
-        mtime_ms: cached.mtime_ms,
+        revision: cached.revision,
     })
 }
 
 pub fn checked_edit_file(
+    workspace: &dyn Workspace,
     path: &str,
     old_string: &str,
     new_string: &str,
     replace_all: bool,
     cache: &FileStateCache,
-    expected_mtime_ms: Option<u64>,
+    expected_revision: Option<u64>,
 ) -> Result<EditFileOutcome, String> {
     validate_edit_file_path(path)?;
-    let cached = cached_state(cache, path, "file")?;
-    let _lock = try_flock(path)?;
-    ensure_cached_state_is_current(path, &cached, "file")?;
-    if expected_mtime_ms.is_some_and(|expected| expected != cached.mtime_ms) {
-        return Err(
-            "file changed since edit preparation; read the file again before editing".into(),
-        );
-    }
-    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let outcome = plan_edit_file(content, old_string, new_string, replace_all)?;
-
-    std::fs::write(path, outcome.new_content.as_bytes()).map_err(|e| e.to_string())?;
-    let mtime_ms = file_mtime_ms(path).unwrap_or(0);
-    cache.record_write_with_mtime(path, outcome.new_content.clone(), mtime_ms);
-
+    let cached = verified_file_state(workspace, cache, path, "file", expected_revision)?;
+    let outcome = plan_edit_file(cached.content, old_string, new_string, replace_all)?;
+    checked_replace(
+        workspace,
+        cache,
+        path,
+        outcome.new_content.clone(),
+        cached.revision,
+        "file",
+    )?;
     Ok(outcome)
-}
-
-// ── Advisory file locking ─────────────────────────────────────────────────
-
-/// Acquire an exclusive non-blocking advisory lock. Returns `Err` if the file
-/// is locked by another process (EWOULDBLOCK) or on I/O error. Released on drop.
-#[cfg(unix)]
-pub fn try_flock(path: &str) -> Result<FlockGuard, String> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    match file.try_lock() {
-        Ok(()) => Ok(FlockGuard { _file: file }),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            Err("file is currently being edited by another agent, try again later".into())
-        }
-        Err(std::fs::TryLockError::Error(error)) => Err(format!("file lock error: {error}")),
-    }
-}
-
-// Windows locks also deny I/O through our separate editing handles.
-#[cfg(not(unix))]
-pub fn try_flock(_path: &str) -> Result<FlockGuard, String> {
-    Ok(FlockGuard {})
-}
-
-pub struct FlockGuard {
-    #[cfg(unix)]
-    _file: std::fs::File,
 }
 
 #[cfg(test)]
 mod edit_file_tests {
     use super::*;
+    use crate::workspace::MemoryWorkspace;
 
     const CONTENT: &str = "alpha\nbeta\nalpha\n";
 
-    #[cfg(unix)]
-    #[test]
-    fn checked_edit_rejects_existing_owner_and_succeeds_after_release() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("owned.txt");
-        std::fs::write(&path, "old").unwrap();
-        let path = path.to_str().unwrap();
+    const PATH: &str = "/work/a.txt";
+
+    fn workspace_with(content: &str) -> (MemoryWorkspace, FileStateCache, u64) {
+        let workspace = MemoryWorkspace::default().with_file(PATH, content);
+        let revision = workspace.metadata(Path::new(PATH)).unwrap().revision;
         let cache = FileStateCache::new();
-        cache.record_read(path, "old".into(), (0, 1));
-        let owner = try_flock(path).unwrap();
-        let error = checked_edit_file(path, "old", "new", false, &cache, None).unwrap_err();
-        assert!(error.contains("currently being edited"), "{error}");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
-        drop(owner);
-        checked_edit_file(path, "old", "new", false, &cache, None).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+        cache.record_read(PATH, content.into(), (0, 1), revision);
+        (workspace, cache, revision)
     }
 
     #[test]
     fn prepared_edit_rejects_a_newer_read_snapshot() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("prepared.txt");
-        std::fs::write(&path, "old").unwrap();
-        let path = path.to_str().unwrap();
-        let cache = FileStateCache::new();
-        cache.record_read(path, "old".into(), (0, 1));
-        let prepared = checked_plan_edit_file(path, "old", "new", false, &cache).unwrap();
-        std::fs::write(path, "old plus external change").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(
-                std::time::UNIX_EPOCH + std::time::Duration::from_millis(prepared.mtime_ms + 2000),
-            ))
+        let (workspace, cache, _) = workspace_with("old");
+        let prepared =
+            checked_plan_edit_file(&workspace, PATH, "old", "new", false, &cache).unwrap();
+        let changed = workspace
+            .write(
+                Path::new(PATH),
+                b"old plus external change",
+                WriteCondition::Always,
+            )
             .unwrap();
-        cache.record_read(path, "old plus external change".into(), (0, 1));
-        let error = checked_edit_file(path, "old", "new", false, &cache, Some(prepared.mtime_ms))
-            .unwrap_err();
+        cache.record_read(PATH, "old plus external change".into(), (0, 1), changed);
+
+        let error = checked_edit_file(
+            &workspace,
+            PATH,
+            "old",
+            "new",
+            false,
+            &cache,
+            Some(prepared.revision),
+        )
+        .unwrap_err();
         assert!(error.contains("changed since edit preparation"));
         assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
+            workspace.text(Path::new(PATH)).unwrap(),
             "old plus external change"
         );
+    }
+
+    #[test]
+    fn an_edit_refuses_a_file_changed_since_it_was_read() {
+        let (workspace, cache, _) = workspace_with("old");
+        workspace
+            .write(Path::new(PATH), b"old elsewhere", WriteCondition::Always)
+            .unwrap();
+
+        let error =
+            checked_edit_file(&workspace, PATH, "old", "new", false, &cache, None).unwrap_err();
+        assert!(error.contains("modified since last read"), "{error}");
+        assert_eq!(workspace.text(Path::new(PATH)).unwrap(), "old elsewhere");
+    }
+
+    #[test]
+    fn an_edit_writes_the_file_and_remembers_it() {
+        let (workspace, cache, revision) = workspace_with("old");
+
+        checked_edit_file(&workspace, PATH, "old", "new", false, &cache, None).unwrap();
+
+        assert_eq!(workspace.text(Path::new(PATH)).unwrap(), "new");
+        let cached = cache.get(PATH).unwrap();
+        assert_eq!(cached.content, "new");
+        assert_ne!(cached.revision, revision);
+    }
+
+    #[test]
+    fn writing_needs_a_read_of_an_existing_file() {
+        let (workspace, cache, _) = workspace_with("old");
+        let unread = "/work/b.txt";
+        workspace
+            .write(Path::new(unread), b"there", WriteCondition::Always)
+            .unwrap();
+
+        let error = checked_write_file(&workspace, unread, "new", &cache).unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        checked_write_file(&workspace, PATH, "replaced", &cache).unwrap();
+        checked_write_file(&workspace, "/work/c.txt", "created", &cache).unwrap();
+        assert_eq!(workspace.text(Path::new(PATH)).unwrap(), "replaced");
+        assert_eq!(workspace.text(Path::new("/work/c.txt")).unwrap(), "created");
     }
 
     #[test]
@@ -927,10 +708,10 @@ mod file_state_tests {
         s.replace('/', MAIN_SEPARATOR_STR)
     }
 
-    fn state(content: &str, mtime: u64, range: Option<(usize, usize)>) -> FileState {
+    fn state(content: &str, revision: u64, range: Option<(usize, usize)>) -> FileState {
         FileState {
             content: content.to_string(),
-            mtime_ms: mtime,
+            revision,
             read_range: range,
         }
     }
@@ -973,7 +754,7 @@ mod file_state_tests {
         c.set("/tmp/a.txt", state("hello", 100, Some((1, 2000))));
         let got = c.get("/tmp/a.txt").unwrap();
         assert_eq!(got.content, "hello");
-        assert_eq!(got.mtime_ms, 100);
+        assert_eq!(got.revision, 100);
         assert_eq!(got.read_range, Some((1, 2000)));
     }
 
@@ -998,7 +779,7 @@ mod file_state_tests {
         c.set("/tmp/a", state("bb", 2, None));
         let got = c.get("/tmp/a").unwrap();
         assert_eq!(got.content, "bb");
-        assert_eq!(got.mtime_ms, 2);
+        assert_eq!(got.revision, 2);
         assert_eq!(c.len(), 1);
     }
 
@@ -1049,18 +830,5 @@ mod file_state_tests {
         c.set("/tmp/huge", state(&too_big, 1, None));
         assert!(!c.has("/tmp/huge"));
         assert_eq!(c.len(), 0);
-    }
-
-    #[test]
-    fn file_mtime_ms_returns_monotonic_value() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), b"hello").unwrap();
-        let m = file_mtime_ms(&tmp.path().to_string_lossy()).unwrap();
-        assert!(m > 0);
-    }
-
-    #[test]
-    fn file_mtime_ms_errors_on_missing_file() {
-        assert!(file_mtime_ms("/nonexistent/path/xyz").is_err());
     }
 }

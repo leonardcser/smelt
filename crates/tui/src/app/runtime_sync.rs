@@ -74,10 +74,17 @@ impl TuiApp {
             // the cached prompt prefix. A running turn takes it at its next
             // request boundary; otherwise it joins the history now.
             let text = self.mode_note_text(&mode);
-            self.queue_history_append(crate::app::PendingHistoryAppend::mode_change(
-                mode.as_str().to_string(),
-                text,
-            ));
+            match self.mode_append_base() {
+                Ok(base) => self.queue_history_append(protocol::HistoryAppend::transition(
+                    base,
+                    mode.as_str(),
+                    text,
+                )),
+                Err(err) => {
+                    smelt_perf::perf::record_value("live_session:mode_scan_error", 1);
+                    self.notify_session_error_sticky(format!("failed to read session mode: {err}"));
+                }
+            }
         }
         if sync
             .reasoning_effort

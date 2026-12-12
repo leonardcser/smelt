@@ -3,7 +3,7 @@ use smelt_core::{Block, KeptHistoryItem, ToolOutput, ToolState, ToolStatus};
 use smelt_transcript::content::transcript::Transcript;
 use smelt_transcript::transcript_model::BlockHistory;
 
-use protocol::{AgentMode, AssistantStep, Content, HistoryItem, UiCommand};
+use protocol::{AgentMode, AssistantStep, Content, HistoryItem};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
@@ -1868,8 +1868,8 @@ impl TuiApp {
     }
 
     pub(crate) fn fork_session(&mut self) {
-        if self.session_is_empty() {
-            self.notify_error("nothing to fork".into());
+        if let Err(error) = self.conversation.open().check_fork() {
+            self.notify_error(error);
             return;
         }
         let source_is_read_only = self.session_is_read_only();
@@ -1882,29 +1882,14 @@ impl TuiApp {
             return;
         }
 
-        // A read-only source cannot save first, so the fork carries its unsaved changes.
-        let preserve_unsaved = source_is_read_only && self.session_document_has_unflushed_work();
-        let mut forked = self
+        match self
             .conversation
-            .session()
-            .fork_store_backed(self.core.env.pid());
-        let unsaved = if preserve_unsaved {
-            let metadata = self.runtime_session_metadata();
-            match self.conversation.capture_fork_commit(&mut forked, metadata) {
-                Ok(commit) => Some(commit),
-                Err(err) => {
-                    self.notify_session_error_sticky(format!("failed to prepare fork: {err}"));
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        self.request_session_fork(super::session_load::SessionForkRequest {
-            source_id: self.conversation.session().id.clone(),
-            forked,
-            unsaved,
-        });
+            .open()
+            .prepare_fork(self.core.env.pid(), self.runtime_session_metadata())
+        {
+            Ok(fork) => self.request_session_fork(fork),
+            Err(err) => self.notify_session_error_sticky(format!("failed to prepare fork: {err}")),
+        }
     }
 
     pub(crate) fn reset_session(&mut self) {
@@ -1913,12 +1898,12 @@ impl TuiApp {
         // Lua tasks before clearing state so stale events and child processes
         // don't restore old data into the new session.
         if !self.conversation.is_active() {
-            self.core.engine.send(UiCommand::Cancel);
+            smelt_harness::session::TurnControl::Cancel.apply(self);
         }
         if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
             return;
         }
-        self.clear_session_scoped_permissions_for_session_boundary();
+        self.core.reset_session_access();
         self.prompt.clear_queue();
         self.task_label = None;
         self.working.clear();
@@ -2126,7 +2111,7 @@ impl TuiApp {
         // Drop snapshots beyond the restored history length.
         let hist_len = self.conversation.session().history.len();
         self.prune_rewindable_session_state(hist_len);
-        self.clear_session_scoped_permissions_for_session_boundary();
+        self.core.reset_session_access();
         self.prompt.clear_queue();
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         self.prompt.clear(&mut pctx);
@@ -2218,7 +2203,7 @@ impl TuiApp {
             "store-backed TUI sessions must not retain materialized history"
         );
         self.bump_epoch("session_epoch");
-        self.clear_session_scoped_permissions_for_session_boundary();
+        self.core.reset_session_access();
         if !preserve_prompt {
             self.prompt.clear_queue();
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
@@ -2947,12 +2932,7 @@ impl TuiApp {
             transcript,
             mode,
         } = prepared;
-        let keep_checkpoint_at_boundary = self
-            .conversation
-            .session()
-            .checkpoint
-            .as_ref()
-            .is_some_and(|checkpoint| checkpoint.first_live_index == history_idx);
+        let keep_checkpoint_at_boundary = self.conversation.runtime.keep_checkpoint_at(history_idx);
         self.rewind_session_history_to(history_idx, user_turn_count, keep_checkpoint_at_boundary);
         self.stop_rewound_background_jobs(history_idx);
         match transcript {

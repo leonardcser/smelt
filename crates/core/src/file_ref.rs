@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use smelt_tools::fs::FileStateCache;
+use smelt_tools::workspace::{EntryKind, Workspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtFileRef {
@@ -64,7 +65,7 @@ pub fn parse_at_file_refs(text: &str) -> Vec<AtFileRef> {
     refs
 }
 
-pub fn resolve_at_path(cwd: &str, token: &str) -> Option<PathBuf> {
+pub fn resolve_at_path(workspace: &dyn Workspace, cwd: &str, token: &str) -> Option<PathBuf> {
     if token.contains("://") || token.is_empty() {
         return None;
     }
@@ -74,7 +75,10 @@ pub fn resolve_at_path(cwd: &str, token: &str) -> Option<PathBuf> {
     } else {
         Path::new(cwd).join(path)
     };
-    if absolute.is_file() {
+    if workspace
+        .metadata(&absolute)
+        .is_ok_and(|metadata| metadata.kind == EntryKind::File)
+    {
         Some(absolute)
     } else {
         None
@@ -86,8 +90,13 @@ pub struct ExpandedFileRefs {
     pub observations: Vec<(String, smelt_tools::fs::FileState)>,
 }
 
-pub fn expand_at_file_refs(text: &str, cwd: &str, files: &FileStateCache) -> String {
-    let expanded = prepare_at_file_refs(text, cwd);
+pub fn expand_at_file_refs(
+    workspace: &dyn Workspace,
+    text: &str,
+    cwd: &str,
+    files: &FileStateCache,
+) -> String {
+    let expanded = prepare_at_file_refs(workspace, text, cwd);
     for (path, state) in expanded.observations {
         files.set(&path, state);
     }
@@ -95,7 +104,7 @@ pub fn expand_at_file_refs(text: &str, cwd: &str, files: &FileStateCache) -> Str
 }
 
 /// Read and render references without publishing observations to a shared cache.
-pub fn prepare_at_file_refs(text: &str, cwd: &str) -> ExpandedFileRefs {
+pub fn prepare_at_file_refs(workspace: &dyn Workspace, text: &str, cwd: &str) -> ExpandedFileRefs {
     let refs = parse_at_file_refs(text);
     let mut observations = Vec::new();
     if refs.is_empty() {
@@ -111,13 +120,16 @@ pub fn prepare_at_file_refs(text: &str, cwd: &str) -> ExpandedFileRefs {
         out.push_str(&text[last..r.end]);
         last = r.end;
 
-        let Some(path) = resolve_at_path(cwd, &r.token) else {
+        let Some(path) = resolve_at_path(workspace, cwd, &r.token) else {
             out.push_str(&render_attached_file_error(&r.token, "file not found"));
             continue;
         };
         let path_str = path.to_string_lossy().into_owned();
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
+        let read = workspace
+            .read(&path, None)
+            .and_then(|read| Ok((read.revision, read.into_text()?)));
+        let (revision, raw) = match read {
+            Ok(read) => read,
             Err(err) => {
                 out.push_str(&render_attached_file_error(&path_str, &err.to_string()));
                 continue;
@@ -127,7 +139,7 @@ pub fn prepare_at_file_refs(text: &str, cwd: &str) -> ExpandedFileRefs {
             path_str.clone(),
             smelt_tools::fs::FileState {
                 content: raw.clone(),
-                mtime_ms: smelt_tools::fs::file_mtime_ms(&path_str).unwrap_or(0),
+                revision,
                 read_range: Some((1, usize::MAX)),
             },
         ));
@@ -185,6 +197,7 @@ fn xml_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_tools::workspace::LocalWorkspace;
 
     #[test]
     fn parses_plain_and_quoted_tokens() {
@@ -251,8 +264,12 @@ mod tests {
         std::fs::write(&file, "hello\nworld").unwrap();
         let cache = FileStateCache::new();
 
-        let expanded =
-            expand_at_file_refs("summarize @note.txt", &tmp.path().to_string_lossy(), &cache);
+        let expanded = expand_at_file_refs(
+            &LocalWorkspace::new(),
+            "summarize @note.txt",
+            &tmp.path().to_string_lossy(),
+            &cache,
+        );
         let path = file.to_string_lossy();
 
         assert!(expanded.contains("Called the read_file tool with the following input:"));
@@ -272,10 +289,17 @@ mod tests {
         std::fs::write(&file, "hello\nworld").unwrap();
         let cache = FileStateCache::new();
 
-        let _ = expand_at_file_refs("edit @note.txt", &tmp.path().to_string_lossy(), &cache);
+        let workspace = LocalWorkspace::new();
+        let _ = expand_at_file_refs(
+            &workspace,
+            "edit @note.txt",
+            &tmp.path().to_string_lossy(),
+            &cache,
+        );
         let path = file.to_string_lossy();
 
-        smelt_tools::fs::checked_edit_file(&path, "hello", "hi", false, &cache, None).unwrap();
+        smelt_tools::fs::checked_edit_file(&workspace, &path, "hello", "hi", false, &cache, None)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "hi\nworld");
     }
 }

@@ -238,9 +238,11 @@ impl Hooks for NoHooks {}
 #[derive(Debug)]
 pub enum RequestDecision {
     Continue,
-    /// End the turn without sending another request or acknowledging pending
-    /// steering inputs. The host retains those inputs for a subsequent turn.
+    /// Interrupt the turn without sending another request.
     Stop,
+    /// Complete normally at the request boundary. Commit pending notes but
+    /// leave unacknowledged steering inputs with the host for its next turn.
+    Finish,
     /// Send the request with these messages as the conversation instead, as
     /// after compacting it.
     Replace(Vec<Message>),

@@ -1,35 +1,18 @@
 use crate::app::working::{TurnOutcome, TurnPhase};
 use crate::app::{
-    history::HistoryDeltaKind, CommandTurnStart, NotificationOperation, PendingHistoryAppend,
-    PendingHistoryDelivery, PendingHistoryLifecycle, PendingTool, SessionControl, TuiApp,
-    TurnState,
+    history::HistoryDeltaKind, CommandTurnStart, NotificationOperation, PendingTool,
+    SessionControl, TuiApp, TurnState,
 };
-use protocol::{Content, ContentPart, Decision, HistoryItem, UiCommand};
+use protocol::{Content, Decision, HistoryItem};
 use smelt_core::*;
+use smelt_harness::session_host::input::{PreparedRequestInput, RequestInput};
 
-/// Owns the state machine data that exists only for an agent turn lifecycle.
-///
-/// `TuiApp` still orchestrates persistence, rendering, and engine I/O, while this
-/// subsystem owns turn identity, callback invalidation, continuation, request-scoped
-/// history, and the temporary dispatch state needed when an active turn is lent out.
+/// Interactive submission, continuation and work held across frame dispatch.
 pub(crate) struct TurnLifecycle {
     active: Option<TurnState>,
-    next_turn_id: u64,
-    last_terminal_turn_id: Option<u64>,
-    next_continuation_token: u64,
-    pending_continuation_token: Option<u64>,
-    pub(super) pause: Option<TurnPause>,
     pub(super) command: CommandScope,
-    pending_meta: Option<protocol::TurnMeta>,
-    pending_history_appends: Vec<PendingHistoryAppend>,
-    /// Notes the native session holds until the steps before them finish.
-    held_native_notes: Vec<protocol::HistoryNote>,
-    pending_history_revision: u64,
-    context_tokens_updated: bool,
     applied_mode: protocol::AgentMode,
     applied_reasoning_effort: protocol::ReasoningEffort,
-    cancel_generation: u64,
-    dispatching_turn_id: Option<u64>,
 }
 
 /// The command a turn runs for and the request settings it scopes to the turn.
@@ -41,17 +24,7 @@ pub(crate) struct CommandScope {
     pub(crate) overrides: crate::app::custom_commands::CommandOverrides,
 }
 
-/// Stops automatic dispatch without treating an interrupted turn as idle work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TurnPause {
-    pub(crate) kind: Option<protocol::ModelErrorKind>,
-    pub(crate) retry_at_ms: Option<u64>,
-}
-
-pub(crate) struct DispatchingTurn {
-    pub(crate) state: TurnState,
-    previous_turn_id: Option<u64>,
-}
+pub(crate) use smelt_harness::session_host::turn::{is_resumable_turn_error, TurnPause};
 
 impl TurnLifecycle {
     pub(crate) fn new(
@@ -60,21 +33,9 @@ impl TurnLifecycle {
     ) -> Self {
         Self {
             active: None,
-            next_turn_id: 1,
-            last_terminal_turn_id: None,
-            next_continuation_token: 1,
-            pending_continuation_token: None,
-            pause: None,
             command: CommandScope::default(),
-            pending_meta: None,
-            pending_history_appends: Vec::new(),
-            held_native_notes: Vec::new(),
-            pending_history_revision: 0,
-            context_tokens_updated: false,
             applied_mode,
             applied_reasoning_effort,
-            cancel_generation: 0,
-            dispatching_turn_id: None,
         }
     }
 
@@ -98,28 +59,6 @@ impl TurnLifecycle {
         self.active.take()
     }
 
-    pub(crate) fn next_turn_id(&self) -> u64 {
-        self.next_turn_id
-    }
-
-    pub(crate) fn last_terminal_turn_id(&self) -> Option<u64> {
-        self.last_terminal_turn_id
-    }
-
-    pub(crate) fn mark_terminal(&mut self, turn_id: u64) {
-        self.last_terminal_turn_id = Some(
-            self.last_terminal_turn_id
-                .map_or(turn_id, |previous| previous.max(turn_id)),
-        );
-    }
-
-    /// Continues turn numbering after `last_turn_id`, the session's last started
-    /// turn. A loaded session runs no turn, so that turn is finished.
-    pub(crate) fn restore_last_turn(&mut self, last_turn_id: u64) {
-        self.last_terminal_turn_id = (last_turn_id > 0).then_some(last_turn_id);
-        self.next_turn_id = self.next_turn_id.max(last_turn_id.saturating_add(1));
-    }
-
     pub(crate) fn applied_mode(&self) -> &protocol::AgentMode {
         &self.applied_mode
     }
@@ -139,246 +78,8 @@ impl TurnLifecycle {
         self.applied_reasoning_effort = reasoning_effort;
     }
 
-    pub(crate) fn set_pending_meta(&mut self, meta: Option<protocol::TurnMeta>) {
-        self.pending_meta = meta;
-    }
-
-    pub(crate) fn take_pending_meta(&mut self) -> Option<protocol::TurnMeta> {
-        self.pending_meta.take()
-    }
-
-    pub(crate) fn mark_context_tokens_updated(&mut self) {
-        self.context_tokens_updated = true;
-    }
-
-    pub(crate) fn clear_context_tokens_updated(&mut self) {
-        self.context_tokens_updated = false;
-    }
-
-    pub(crate) fn take_context_tokens_updated(&mut self) -> bool {
-        std::mem::take(&mut self.context_tokens_updated)
-    }
-
-    pub(crate) fn pending_history_appends(&self) -> &[PendingHistoryAppend] {
-        &self.pending_history_appends
-    }
-
-    pub(crate) fn held_native_notes(&self) -> &[protocol::HistoryNote] {
-        &self.held_native_notes
-    }
-
-    pub(crate) fn set_held_native_notes(&mut self, notes: Vec<protocol::HistoryNote>) {
-        if self.held_native_notes != notes {
-            self.bump_pending_history_revision();
-            self.held_native_notes = notes;
-        }
-    }
-
-    /// Drops the held note `item` is, now that it joined the history.
-    pub(crate) fn release_held_native_note(&mut self, item: &HistoryItem) {
-        let Some(note) = item.as_note() else {
-            return;
-        };
-        if let Some(index) = self.held_native_notes.iter().position(|held| held == note) {
-            self.bump_pending_history_revision();
-            self.held_native_notes.remove(index);
-        }
-    }
-
-    /// Changes whenever the pending append list or the held native notes change.
-    pub(crate) fn pending_history_revision(&self) -> u64 {
-        self.pending_history_revision
-    }
-
-    fn bump_pending_history_revision(&mut self) {
-        self.pending_history_revision = self.pending_history_revision.wrapping_add(1);
-    }
-
-    fn pending_history_appends_mut(&mut self) -> &mut Vec<PendingHistoryAppend> {
-        self.bump_pending_history_revision();
-        &mut self.pending_history_appends
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn pending_history_append_count(&self) -> usize {
-        self.pending_history_appends.len()
-    }
-
-    pub(crate) fn clear_pending_history_appends(&mut self) {
-        self.pending_history_appends_mut().clear();
-    }
-
-    pub(crate) fn retain_session_history_appends(&mut self) {
-        self.pending_history_appends_mut()
-            .retain(|pending| pending.lifecycle() == PendingHistoryLifecycle::SessionScoped);
-    }
-
-    pub(crate) fn take_pending_history_appends(&mut self) -> Vec<PendingHistoryAppend> {
-        std::mem::take(self.pending_history_appends_mut())
-    }
-
-    pub(crate) fn take_pending_follow_up_note(&mut self) -> Option<protocol::HistoryNote> {
-        // Earlier appends stay in chronological order as context for this trigger.
-        let index = self.pending_history_appends.iter().rposition(|append| {
-            append.delivery() == PendingHistoryDelivery::FollowUpIfUnconsumed
-        })?;
-        let append = self.pending_history_appends_mut().remove(index);
-        match append.item {
-            HistoryItem::Note(note) => Some(note),
-            _ => unreachable!("follow-up append must contain a history note"),
-        }
-    }
-
-    pub(crate) fn pending_context_note(&self, name: &str) -> Option<Option<&str>> {
-        self.pending_history_appends()
-            .iter()
-            .rev()
-            .find(|pending| pending.context_name.as_deref() == Some(name))
-            .map(|pending| {
-                if pending.clear_context {
-                    None
-                } else {
-                    pending.item.as_note().map(protocol::HistoryNote::text)
-                }
-            })
-    }
-
-    pub(crate) fn queue_history_append(
-        &mut self,
-        append: PendingHistoryAppend,
-        mode_base: Option<&protocol::AgentMode>,
-    ) {
-        if append.coalescing_note_kind() == Some(protocol::HistoryNoteKind::ModeChange) {
-            let Some(new_mode) = append.mode() else {
-                self.replace_or_push_history_append(append);
-                return;
-            };
-            let existing = self.pending_history_appends.iter().position(|pending| {
-                pending.coalescing_note_kind() == Some(protocol::HistoryNoteKind::ModeChange)
-            });
-            if let Some(index) = existing {
-                if mode_base.is_some_and(|base| base.as_str() == new_mode) {
-                    self.pending_history_appends_mut().remove(index);
-                } else {
-                    self.pending_history_appends_mut()[index] = append;
-                }
-            } else if mode_base.is_none_or(|base| base.as_str() != new_mode) {
-                self.pending_history_appends_mut().push(append);
-            }
-            return;
-        }
-        self.replace_or_push_history_append(append);
-    }
-
-    pub(crate) fn replace_or_push_history_append(&mut self, append: PendingHistoryAppend) {
-        if append.coalescing_note_kind().is_some() {
-            if let Some(existing) = self
-                .pending_history_appends_mut()
-                .iter_mut()
-                .find(|pending| pending.same_coalescing_target(&append))
-            {
-                *existing = append;
-                return;
-            }
-        }
-        self.pending_history_appends_mut().push(append);
-    }
-
-    pub(crate) fn remove_matching_history_append(&mut self, append: &PendingHistoryAppend) {
-        self.pending_history_appends_mut()
-            .retain(|pending| !pending.same_coalescing_target(append));
-    }
-
-    pub(crate) fn take_matching_history_append(
-        &mut self,
-        item: &protocol::HistoryItem,
-    ) -> Option<PendingHistoryAppend> {
-        let index = self
-            .pending_history_appends()
-            .iter()
-            .position(|append| append.matches_history_item(item))?;
-        Some(self.pending_history_appends_mut().remove(index))
-    }
-
-    pub(crate) fn active_id(&self) -> Option<u64> {
-        self.active
-            .as_ref()
-            .map(|turn| turn.turn_id)
-            .or(self.dispatching_turn_id)
-    }
-
-    pub(crate) fn begin_dispatch(&mut self) -> Option<DispatchingTurn> {
-        let state = self.active.take()?;
-        let previous_turn_id = self.dispatching_turn_id.replace(state.turn_id);
-        Some(DispatchingTurn {
-            state,
-            previous_turn_id,
-        })
-    }
-
-    pub(crate) fn finish_dispatch(&mut self, dispatch: DispatchingTurn) {
-        self.dispatching_turn_id = dispatch.previous_turn_id;
-        self.active = Some(dispatch.state);
-    }
-
-    pub(crate) fn begin_prepared_turn(&mut self, command: CommandScope) {
-        self.pending_continuation_token = None;
-        self.pause = None;
-        self.command = command;
-    }
-
-    pub(crate) fn record_started_turn(
-        &mut self,
-        turn_id: u64,
-        mode: protocol::AgentMode,
-        reasoning_effort: protocol::ReasoningEffort,
-    ) {
-        self.next_turn_id = turn_id.checked_add(1).unwrap_or(turn_id);
-        self.applied_mode = mode;
-        self.applied_reasoning_effort = reasoning_effort;
-    }
-
-    pub(crate) fn issue_continuation_token(&mut self) -> u64 {
-        let token = self.next_continuation_token;
-        self.next_continuation_token = self.next_continuation_token.wrapping_add(1).max(1);
-        self.pending_continuation_token = Some(token);
-        token
-    }
-
-    pub(crate) fn pending_continuation_token(&self) -> Option<u64> {
-        self.pending_continuation_token
-    }
-
-    pub(crate) fn clear_continuation(&mut self) {
-        self.pending_continuation_token = None;
-    }
-
-    pub(crate) fn consume_continuation(&mut self, token: u64) -> bool {
-        if self.pending_continuation_token != Some(token) {
-            return false;
-        }
-        self.pending_continuation_token = None;
-        true
-    }
-
-    pub(crate) fn invalidate_turn_callbacks(&mut self) {
-        self.cancel_generation = self.cancel_generation.wrapping_add(1);
-        self.clear_continuation();
-    }
-
-    pub(crate) fn cancel_generation(&self) -> u64 {
-        self.cancel_generation
-    }
-
     pub(crate) fn reset_session(&mut self) {
-        self.last_terminal_turn_id = None;
-        self.pending_meta = None;
-        self.pending_history_appends_mut().clear();
-        self.held_native_notes.clear();
-        self.context_tokens_updated = false;
-        self.pause = None;
         self.command = CommandScope::default();
-        self.clear_continuation();
     }
 }
 
@@ -420,12 +121,6 @@ impl PendingTurnSubmitState {
             Self::Input { block_id, .. } => block_id,
         }
     }
-}
-
-struct PreparedRequestInput {
-    history: protocol::TurnHistory,
-    content: Content,
-    observations: Vec<(String, smelt_tools::fs::FileState)>,
 }
 
 pub struct TurnInputPrepared {
@@ -473,13 +168,6 @@ struct PreparedTurnDispatch {
     tools: Vec<protocol::ToolDef>,
 }
 
-pub(crate) fn is_resumable_turn_error(kind: Option<protocol::ModelErrorKind>) -> bool {
-    matches!(
-        kind,
-        Some(protocol::ModelErrorKind::Quota | protocol::ModelErrorKind::RateLimited)
-    )
-}
-
 fn annotate_cwd_metadata(
     metadata: &mut Option<serde_json::Value>,
     committed: bool,
@@ -507,11 +195,7 @@ impl TuiApp {
         approved: bool,
         message: Option<String>,
     ) {
-        self.core.engine.send(UiCommand::PermissionDecision {
-            request_id,
-            approved,
-            message,
-        });
+        smelt_harness::session_host::permissions::answer(&self.core, request_id, approved, message);
     }
 
     pub(crate) fn with_dispatched_turn<R>(
@@ -519,9 +203,8 @@ impl TuiApp {
         body: impl FnOnce(&mut Self, &mut TurnState) -> R,
     ) -> Option<R> {
         let mut dispatch = self.conversation.begin_dispatch()?;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            body(self, &mut dispatch.state)
-        }));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self, &mut dispatch)));
         self.conversation.finish_dispatch(dispatch);
         match result {
             Ok(value) => Some(value),
@@ -631,59 +314,24 @@ impl TuiApp {
         block_id: Option<smelt_transcript::transcript_model::BlockId>,
         expand_files: bool,
     ) -> Option<TurnState> {
-        let content = dispatch.turn.input.provider_content();
-        let form = smelt_harness::session_host::model::history_form(
+        let mut input = RequestInput::new(
+            dispatch.turn.input.provider_content(),
+            history,
             &dispatch.turn.model_target.provider_type,
         );
-        if !expand_files && !history.needs_storage(form) {
-            let prepared = history.read_turn(form).map(|history| PreparedRequestInput {
-                history,
-                content,
-                observations: Vec::new(),
-            });
-            return self.finish_request_input(dispatch, block_id, prepared);
+        if expand_files {
+            input.expand_files(self.core.workspace.clone(), self.workspace.cwd().to_owned());
         }
-        let cwd = self.workspace.cwd().to_owned();
+        if !input.needs_io() {
+            return self.finish_request_input(dispatch, block_id, input.prepare(|| false));
+        }
         let events = self.platform.app_event_sender();
         let request = self
             .conversation
             .submissions
             .input_operations
             .request(move |token| {
-                if token.cancelled() {
-                    return;
-                }
-                let mut observations = Vec::new();
-                let mut expand = |text: &str| {
-                    let expanded = smelt_core::file_ref::prepare_at_file_refs(text, &cwd);
-                    observations.extend(expanded.observations);
-                    expanded.text
-                };
-                let content = if !expand_files {
-                    content
-                } else {
-                    match content {
-                        Content::Text(text) => Content::Text(expand(&text)),
-                        Content::Parts(parts) => Content::Parts(
-                            parts
-                                .into_iter()
-                                .map(|part| match part {
-                                    ContentPart::Text { text } if !token.cancelled() => {
-                                        ContentPart::Text {
-                                            text: expand(&text),
-                                        }
-                                    }
-                                    other => other,
-                                })
-                                .collect(),
-                        ),
-                    }
-                };
-                let outcome = history.read_turn(form).map(|history| PreparedRequestInput {
-                    history,
-                    content,
-                    observations,
-                });
+                let outcome = input.prepare(|| token.cancelled());
                 if !token.cancelled() {
                     let _ = events.send(super::AppEvent::TurnInputPrepared(Box::new(
                         TurnInputPrepared {
@@ -815,10 +463,11 @@ impl TuiApp {
             .conversation
             .promote_accepted_block(block_id, history_index));
         dispatch.turn.rewind_history_idx = Some(history_index);
+        let turn = self.send_prepared_turn(dispatch, history)?;
         for (path, state) in observations {
             self.core.files.set(&path, state);
         }
-        self.send_prepared_turn(dispatch, history)
+        Some(turn)
     }
 
     pub(crate) fn begin_agent_turn(
@@ -1005,9 +654,10 @@ impl TuiApp {
             operation_id: _,
             restore_prompt: _,
         } = dispatch;
+        self.conversation.set_applied_mode(mode.clone());
         self.conversation
-            .record_started_turn(turn_id, mode.clone(), turn.reasoning_effort.clone());
-        let payload = smelt_harness::session_host::turn::start(
+            .set_applied_reasoning_effort(turn.reasoning_effort.clone());
+        if smelt_harness::session_host::turn::start(
             self,
             smelt_harness::session_host::turn::TurnRequest {
                 turn_id,
@@ -1021,12 +671,8 @@ impl TuiApp {
                 tools,
                 history,
             },
-        );
-        if self
-            .core
-            .engine
-            .try_send(UiCommand::StartTurn(Box::new(payload)))
-            .is_err()
+        )
+        .is_err()
         {
             self.platform.set_sleep_inhibited(false);
             self.working.finish(TurnOutcome::Errored);
@@ -1391,14 +1037,7 @@ impl TuiApp {
 
     fn record_finished_turn_state(&mut self, mut ui_meta: protocol::TurnMeta) {
         ui_meta.display_tps = ui_meta.display_tps.or_else(|| self.working.display_tps());
-        let engine_meta = self.conversation.take_pending_meta();
-        let context_tokens_updated = self.conversation.take_context_tokens_updated();
-        smelt_harness::session_host::turn::record_end(
-            self,
-            engine_meta,
-            ui_meta,
-            context_tokens_updated,
-        );
+        smelt_harness::session_host::turn::record_end(self, ui_meta);
     }
 
     fn cancel_turn_lua_tasks(&mut self) {
@@ -1411,7 +1050,7 @@ impl TuiApp {
         self.cancel_request_hook();
         self.cancel_pending_rewind();
         self.platform.set_sleep_inhibited(false);
-        self.core.engine.send(UiCommand::Cancel);
+        smelt_harness::session::TurnControl::Cancel.apply(self);
         self.forget_native_work();
         self.cancel_turn_lua_tasks();
         self.conversation.invalidate_turn_callbacks();
@@ -1506,39 +1145,8 @@ impl TuiApp {
         }
     }
 
-    /// Records how a turn ended: the pause that a limit error leaves, the
-    /// continuation token that lets it resume, and the `turn_end` signal.
     pub(crate) fn record_turn_end(&mut self, end: crate::app::TurnEnd) {
-        use crate::app::TurnEnd;
-        let interrupted = !matches!(end, TurnEnd::Complete);
-        let (error_kind, retry_at_ms) = match &end {
-            TurnEnd::Errored { kind, retry_at_ms } => (*kind, *retry_at_ms),
-            _ => (None, None),
-        };
-        self.conversation.set_turn_pause(match end {
-            TurnEnd::Complete => None,
-            TurnEnd::Cancelled => Some(TurnPause {
-                kind: Some(protocol::ModelErrorKind::Cancelled),
-                retry_at_ms: None,
-            }),
-            TurnEnd::Errored { kind, retry_at_ms } => Some(TurnPause { kind, retry_at_ms }),
-        });
-        let resumable = interrupted && is_resumable_turn_error(error_kind);
-        let continuation_token = if !interrupted || resumable {
-            Some(self.conversation.issue_continuation_token())
-        } else {
-            self.conversation.clear_continuation();
-            None
-        };
-        smelt_harness::session_host::turn::announce_end(
-            &mut self.core,
-            smelt_core::signals::TurnEnd {
-                cancelled: interrupted,
-                continuation_token,
-                error_kind: error_kind.map(|kind| kind.as_str().to_string()),
-                retry_at_ms,
-            },
-        );
+        smelt_harness::session_host::turn::announce_end(self, end, true);
     }
 
     pub(crate) fn finish_turn(&mut self, end: crate::app::TurnEnd) -> bool {
@@ -1549,7 +1157,6 @@ impl TuiApp {
         // the end of the turn resolves below.
         self.flush_runtime_sync();
 
-        let turn_id = self.conversation.active().map(|turn| turn.turn_id);
         // The turn's steers end with it: the engine reported each one it
         // committed, so the rest wait for the next turn again.
         self.prompt.settle_turn();
@@ -1557,7 +1164,7 @@ impl TuiApp {
 
         match end {
             TurnEnd::Cancelled => self.cancel_turn_work(),
-            TurnEnd::Complete | TurnEnd::Errored { .. } => {
+            TurnEnd::Complete | TurnEnd::Errored { .. } | TurnEnd::NotStarted => {
                 self.platform.set_sleep_inhibited(false);
             }
         }
@@ -1575,16 +1182,11 @@ impl TuiApp {
             self.finish_transcript_turn();
         }
 
-        if matches!(end, TurnEnd::Complete) {
-            // An append with follow-up delivery still pending at the turn boundary
-            // was not included in an LLM request. Keep one as the follow-up trigger;
-            // any others are committed below as context for that same turn.
-            if let Some(note) = self.conversation.take_pending_follow_up_note() {
-                self.prompt.queue_front(
-                    crate::app::QueueStage::Turn,
-                    crate::app::QueuedInput::Delivery(note),
-                );
-            }
+        if let Some(note) = self.conversation.runtime.pending.finish(end) {
+            self.prompt.queue_front(
+                crate::app::QueueStage::Turn,
+                crate::app::QueuedInput::Delivery(note),
+            );
         }
 
         let (meta, start_queued) = {
@@ -1602,13 +1204,12 @@ impl TuiApp {
                     (meta, start_queued)
                 }
                 TurnEnd::Cancelled => {
-                    self.conversation.retain_session_history_appends();
                     let meta = self.working.finish(TurnOutcome::Cancelled);
                     self.drain_queued_inputs_into_prompt();
                     self.restore_session_metadata_after_rewind(self.session_history_len());
                     (meta, false)
                 }
-                TurnEnd::Errored { .. } => {
+                TurnEnd::Errored { .. } | TurnEnd::NotStarted => {
                     let meta = self.working.finish(TurnOutcome::Errored);
                     (meta, false)
                 }
@@ -1624,22 +1225,11 @@ impl TuiApp {
         }
         self.sync_agent_mode_applied();
         self.sync_reasoning_effort_applied();
-        if let Some(turn_id) = turn_id {
-            self.conversation.mark_terminal(turn_id);
-        }
+        smelt_harness::session_host::turn::finish(self, end);
         if matches!(end, TurnEnd::Complete) {
             self.schedule_session_save();
         } else {
             self.save_session();
-        }
-        if let Some(turn_id) = turn_id {
-            if let Some(warning) = self.core.session_control.finish_turn(
-                &self.conversation.session().id,
-                turn_id,
-                matches!(end, TurnEnd::Complete) && self.completion_can_apply(),
-            ) {
-                self.notify_warn(warning.into());
-            }
         }
         start_queued
     }
@@ -1732,7 +1322,7 @@ impl TuiApp {
         .ended_at(protocol::clock::unix_time_ms(self.core.clock.as_ref()));
         let note = protocol::HistoryNote::delivery(event, completion.output);
         if self.agent_is_running() || self.conversation.turn_pause().is_some() {
-            self.queue_history_append(crate::app::PendingHistoryAppend::delivered(note));
+            self.queue_history_append(protocol::HistoryAppend::append(HistoryItem::note(note)));
         } else if self.prompt_input_is_busy() || !self.prompt.queue_is_empty() {
             self.prompt
                 .try_queue_turn(crate::app::QueuedInput::Delivery(note));
@@ -1778,10 +1368,6 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn clear_session_scoped_permissions_for_session_boundary(&mut self) {
-        self.core.permissions.clear_approvals();
-    }
-
     /// Resolves a confirm dialog choice; returns `true` if the agent should be cancelled.
     pub(crate) fn resolve_confirm(
         &mut self,
@@ -1789,8 +1375,8 @@ impl TuiApp {
         entry: &smelt_core::confirms::ConfirmEntry,
     ) -> bool {
         let req = &entry.req;
-        let (invocation_id, request_id, tool_name) =
-            (req.invocation_id, req.request_id, req.tool_name.as_str());
+        let invocation_id = req.invocation_id;
+        let tool_name = req.tool_name.as_str();
         let label = match choice {
             ConfirmChoice::Yes => "approved",
             ConfirmChoice::Session | ConfirmChoice::SessionPath => "approved for this session",
@@ -1801,17 +1387,13 @@ impl TuiApp {
         }
         match choice {
             ConfirmChoice::Yes | ConfirmChoice::Session | ConfirmChoice::SessionPath => {
-                match (choice, &entry.scope) {
-                    (ConfirmChoice::Session, _) => {
-                        self.core.permissions.allow(tool_name, req.access);
-                    }
-                    (ConfirmChoice::SessionPath, Some(scope)) => {
-                        self.core.permissions.allow_path(scope, req.access);
-                    }
-                    _ => {}
-                }
                 self.set_active_status(invocation_id, ToolStatus::Pending);
-                self.send_permission_decision(request_id, true, message);
+                smelt_harness::session_host::permissions::resolve(
+                    &mut self.core,
+                    entry,
+                    choice,
+                    message,
+                );
                 if matches!(choice, ConfirmChoice::Session | ConfirmChoice::SessionPath) {
                     self.recheck_open_confirms();
                 }
@@ -1820,7 +1402,12 @@ impl TuiApp {
             ConfirmChoice::No => {
                 self.lua.release_tool_preparation(invocation_id);
                 let has_message = message.is_some();
-                self.send_permission_decision(request_id, false, message);
+                smelt_harness::session_host::permissions::resolve(
+                    &mut self.core,
+                    entry,
+                    choice,
+                    message,
+                );
                 self.finish_tool(invocation_id, ToolStatus::Denied, None, None);
                 if has_message {
                     self.conversation.remove_pending_tool(invocation_id);
@@ -1870,17 +1457,7 @@ impl TuiApp {
         req: &ConfirmRequest,
     ) -> (Decision, Option<smelt_core::lua::PermissionTarget>) {
         let mode = self.engine_mode().clone();
-        smelt_harness::session_host::permissions::recheck(
-            self,
-            mode,
-            &smelt_harness::session_host::permissions::ApprovalRequest {
-                invocation_id: req.invocation_id,
-                tool_name: &req.tool_name,
-                args: &req.args,
-                access: req.access,
-                native: req.native.as_ref(),
-            },
-        )
+        smelt_harness::session_host::permissions::recheck(self, mode, req)
     }
 
     fn resolve_confirm_by_policy(
@@ -1971,11 +1548,7 @@ impl TuiApp {
             self.typed_within_confirm_defer() && !self.prompt_buf().source().is_empty();
 
         match ctrl {
-            SessionControl::Continue => SessionControl::Continue,
-            SessionControl::Done => SessionControl::Done,
-            SessionControl::Error { kind, retry_at_ms } => {
-                SessionControl::Error { kind, retry_at_ms }
-            }
+            SessionControl::Continue | SessionControl::End(_) => ctrl,
             SessionControl::NeedsConfirm(mut req) => {
                 if req.tool_name.is_empty() {
                     req.tool_name = pending.last().map(|p| p.name.clone()).unwrap_or_default();
@@ -2102,78 +1675,6 @@ mod tests {
     }
 
     #[test]
-    fn turn_lifecycle_owns_continuation_and_callback_generations() {
-        let mut lifecycle = TurnLifecycle::new(
-            protocol::AgentMode::parse("read").unwrap(),
-            protocol::ReasoningEffort::Off,
-        );
-
-        assert_eq!(lifecycle.cancel_generation(), 0);
-        lifecycle.invalidate_turn_callbacks();
-        assert_eq!(lifecycle.cancel_generation(), 1);
-
-        let token = lifecycle.issue_continuation_token();
-        assert_eq!(token, 1);
-        assert!(!lifecycle.consume_continuation(token + 1));
-        assert_eq!(lifecycle.pending_continuation_token(), Some(token));
-        assert!(lifecycle.consume_continuation(token));
-        assert_eq!(lifecycle.pending_continuation_token(), None);
-    }
-
-    #[test]
-    fn turn_lifecycle_replaces_mode_changes_and_removes_base_mode() {
-        let base = protocol::AgentMode::parse("read").unwrap();
-        let mut lifecycle = TurnLifecycle::new(base.clone(), protocol::ReasoningEffort::Off);
-
-        lifecycle.queue_history_append(
-            PendingHistoryAppend::mode_change("plan".to_string(), "plan mode".to_string()),
-            Some(&base),
-        );
-        lifecycle.queue_history_append(
-            PendingHistoryAppend::mode_change("auto".to_string(), "auto mode".to_string()),
-            Some(&base),
-        );
-
-        assert_eq!(lifecycle.pending_history_append_count(), 1);
-        assert_eq!(lifecycle.pending_history_appends()[0].mode(), Some("auto"));
-
-        lifecycle.queue_history_append(
-            PendingHistoryAppend::mode_change("read".to_string(), "read mode".to_string()),
-            Some(&base),
-        );
-        assert_eq!(lifecycle.pending_history_append_count(), 0);
-    }
-
-    #[test]
-    fn turn_lifecycle_replaces_and_removes_named_context() {
-        let mut lifecycle = TurnLifecycle::new(
-            protocol::AgentMode::parse("read").unwrap(),
-            protocol::ReasoningEffort::Off,
-        );
-
-        lifecycle.replace_or_push_history_append(PendingHistoryAppend::context(
-            "project".to_string(),
-            "first".to_string(),
-        ));
-        lifecycle.replace_or_push_history_append(PendingHistoryAppend::context(
-            "project".to_string(),
-            "second".to_string(),
-        ));
-        assert_eq!(lifecycle.pending_history_append_count(), 1);
-        assert_eq!(
-            lifecycle.pending_context_note("project"),
-            Some(Some("second"))
-        );
-
-        lifecycle.replace_or_push_history_append(PendingHistoryAppend::clear_context(
-            "project".to_string(),
-        ));
-        assert_eq!(lifecycle.pending_history_append_count(), 1);
-        assert_eq!(lifecycle.pending_context_note("project"), Some(None));
-        assert_eq!(lifecycle.pending_context_note("other"), None);
-    }
-
-    #[test]
     fn conversation_cancels_context_updates_that_restore_committed_state() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.conversation.append_history_item(HistoryItem::note(
@@ -2192,42 +1693,6 @@ mod tests {
         app.tui
             .set_context_note("project".into(), Some("committed".into()));
         assert_eq!(app.tui.conversation.pending_history_append_count(), 0);
-    }
-
-    #[test]
-    fn turn_lifecycle_extracts_matching_history_append() {
-        let mut lifecycle = TurnLifecycle::new(
-            protocol::AgentMode::parse("read").unwrap(),
-            protocol::ReasoningEffort::Off,
-        );
-        let append = PendingHistoryAppend::context("project".to_string(), "text".to_string());
-        let item = append.history_item();
-        lifecycle.replace_or_push_history_append(append);
-
-        let extracted = lifecycle
-            .take_matching_history_append(&item)
-            .expect("matching append exists");
-        assert_eq!(extracted.history_item(), item);
-        assert_eq!(lifecycle.pending_history_append_count(), 0);
-    }
-
-    #[test]
-    fn turn_lifecycle_retains_only_session_scoped_history() {
-        let base = protocol::AgentMode::parse("read").unwrap();
-        let mut lifecycle = TurnLifecycle::new(base.clone(), protocol::ReasoningEffort::Off);
-        lifecycle.queue_history_append(
-            PendingHistoryAppend::mode_change("plan".to_string(), "plan mode".to_string()),
-            Some(&base),
-        );
-        lifecycle.replace_or_push_history_append(PendingHistoryAppend::context(
-            "project".to_string(),
-            "text".to_string(),
-        ));
-
-        lifecycle.retain_session_history_appends();
-
-        assert_eq!(lifecycle.pending_history_append_count(), 1);
-        assert_eq!(lifecycle.pending_history_appends()[0].mode(), Some("plan"));
     }
 
     #[test]
@@ -3561,7 +3026,7 @@ mod tests {
             .conversation
             .pending_history_appends()
             .iter()
-            .map(|append| append.history_item())
+            .map(|append| append.item.clone())
             .collect::<Vec<_>>();
 
         app.tui
@@ -3587,7 +3052,7 @@ mod tests {
             .conversation
             .pending_history_appends()
             .iter()
-            .map(|append| append.history_item())
+            .map(|append| append.item.clone())
             .collect::<Vec<_>>();
         assert_eq!(&after[..before.len()], before.as_slice());
         assert_eq!(&after[before.len()..], std::slice::from_ref(&expected));
@@ -3597,12 +3062,10 @@ mod tests {
             .conversation
             .pending_history_appends()
             .iter()
-            .filter(|append| {
-                append.history_item().note_kind() == Some(protocol::HistoryNoteKind::Delivery)
-            })
+            .filter(|append| append.is_delivery())
             .collect();
         assert_eq!(delivery_appends.len(), 1);
-        assert_eq!(delivery_appends[0].history_item(), expected);
+        assert_eq!(delivery_appends[0].item, expected);
     }
 
     #[test]

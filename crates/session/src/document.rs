@@ -378,6 +378,15 @@ impl<R: RecordLog> SessionDocument<R> {
             .map(HistoryRead::loaded)
     }
 
+    pub fn mode_at_history_boundary(&self, index: usize) -> Result<protocol::AgentMode, String> {
+        let fallback = self.session.mode.as_deref().unwrap_or("read");
+        let mode = match &self.live_session {
+            Some(live) => live.effective_mode_at(index, fallback)?,
+            None => protocol::effective_mode_at(&self.session.history, index, fallback).to_owned(),
+        };
+        Ok(protocol::AgentMode::parse(&mode).unwrap_or_else(protocol::AgentMode::read))
+    }
+
     pub fn user_turn_count_before(&self, index: usize) -> Result<usize, String> {
         match &self.live_session {
             Some(live) => live.user_turn_count_before(index),

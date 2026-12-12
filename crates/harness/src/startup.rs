@@ -7,8 +7,9 @@
 //! 2. Resolve its configuration with [`resolve`].
 //! 3. Load prompt inputs with [`smelt_core::prompt_inputs::PromptInputs::load`].
 //! 4. Start the MCP servers and engine with [`Services::start`].
-//! 5. Build a [`smelt_core::Core`] and run it with [`crate::headless::HeadlessApp`]
-//!    or [`crate::acp::serve`].
+//! 5. Build a [`smelt_core::Core`], run a [`crate::session::Session`] on it,
+//!    and serve that with [`crate::headless::HeadlessClient`] or
+//!    [`crate::acp::serve`].
 
 use std::collections::HashMap;
 use std::path::Path;

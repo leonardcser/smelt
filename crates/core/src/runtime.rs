@@ -7,6 +7,7 @@ use super::{
 use crate::skills::SkillLoader;
 use engine::EngineHandle;
 use smelt_tools::process::JobSupervisor;
+use smelt_tools::workspace::Workspace;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,22 +29,26 @@ impl FrontendKind {
 pub struct CoreOptions {
     pub frontend: FrontendKind,
     pub startup_overrides: StartupOverrides,
-    /// The workspace tools may write in.
+    /// The project tools may write in.
     pub project: smelt_worktree::ProjectContext,
     pub prompt_inputs: crate::prompt_inputs::PromptInputs,
     pub skills: Option<Arc<SkillLoader>>,
     pub mcp: Option<Arc<smelt_mcp::McpManager>>,
+    /// The files and processes the session works on; the same one its Lua
+    /// runtime uses.
+    pub workspace: Arc<dyn Workspace>,
 }
 
 impl CoreOptions {
     /// Options without startup overrides, skills or MCP servers.
     pub fn new(
-        frontend: FrontendKind,
+        shared: &crate::lua::LuaShared,
         project: smelt_worktree::ProjectContext,
         prompt_inputs: crate::prompt_inputs::PromptInputs,
     ) -> Self {
         Self {
-            frontend,
+            frontend: shared.frontend(),
+            workspace: shared.workspace(),
             startup_overrides: StartupOverrides::default(),
             project,
             prompt_inputs,
@@ -76,6 +81,9 @@ pub struct Core {
     pub skills: Option<Arc<SkillLoader>>,
     pub files: smelt_tools::fs::FileStateCache,
     pub workspace_files: crate::workspace_files::WorkspaceFiles,
+    /// The files and processes the session works on.
+    pub workspace: Arc<dyn Workspace>,
+    /// Shell jobs, run in `workspace`.
     pub jobs: JobSupervisor,
     pub session_control: crate::session_control::SessionControl,
     /// Workspace roots and session approvals read by the permission policy.
@@ -118,6 +126,7 @@ impl Core {
             prompt_inputs,
             skills,
             mcp,
+            workspace,
         } = options;
         let cwd = env.cwd().to_str().map(String::from).unwrap_or_default();
         let signals = signals::build_with_builtins(signals::SignalSeeds {
@@ -159,7 +168,8 @@ impl Core {
             skills,
             files: smelt_tools::fs::FileStateCache::new(),
             workspace_files,
-            jobs: JobSupervisor::new(),
+            jobs: JobSupervisor::new(Arc::clone(&workspace)),
+            workspace,
             session_control: crate::session_control::SessionControl::default(),
             permissions,
             mcp,
@@ -179,12 +189,26 @@ impl Core {
         records: R,
         persistence: smelt_session::SessionPersistence,
     ) -> smelt_session::OpenSession<R> {
-        let mut session = smelt_session::Session::new(self.env.pid(), self.env.cwd());
-        session.fast_mode = Some(self.config.settings.fast_mode);
-        let open =
-            smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence);
+        let open = self.prepare_session(records, persistence);
         self.permissions.set_artifacts(open.artifacts_root());
         open
+    }
+
+    /// Prepare a candidate without changing the active session's permissions.
+    pub fn prepare_session<R: smelt_session::RecordLog>(
+        &self,
+        records: R,
+        persistence: smelt_session::SessionPersistence,
+    ) -> smelt_session::OpenSession<R> {
+        let mut session = smelt_session::Session::new(self.env.pid(), self.env.cwd());
+        session.fast_mode = Some(self.config.settings.fast_mode);
+        smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence)
+    }
+
+    /// Observations belong to the conversation, even for sessions in the same directory.
+    pub fn reset_session_access(&mut self) {
+        self.permissions.clear_approvals();
+        self.files = smelt_tools::fs::FileStateCache::new();
     }
 
     /// Whether something that started at `at_ms`, in Unix milliseconds, started

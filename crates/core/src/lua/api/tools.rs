@@ -520,7 +520,7 @@ fn builtin_context(
     prepared: Option<serde_json::Value>,
     call_id: Option<String>,
 ) -> LuaResult<smelt_tools::Context> {
-    let mut env = smelt_tools::Env::new(shared.evaluation_cwd());
+    let mut env = smelt_tools::Env::in_workspace(shared.evaluation_cwd(), shared.workspace());
     env.shell = super::process::configured_shell();
     // Outside a session nothing remembers reads, so edits are refused, and
     // background jobs end with the call.

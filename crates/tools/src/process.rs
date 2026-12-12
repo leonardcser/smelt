@@ -1,23 +1,22 @@
-//! Process execution and shell job supervision.
+//! Process execution and shell job supervision, over a [`Workspace`].
 //!
-//! `run_async` serves small internal subprocesses that need separate stdout,
-//! stderr, and stdin. `JobSupervisor` owns every shell job from spawn through
-//! completion, including containment, bounded output, following, detaching,
-//! cancellation, and completion notification.
+//! `run_async` serves small subprocesses that need separate stdout, stderr,
+//! and stdin. `JobSupervisor` owns every shell job from spawn through
+//! completion, including bounded output, following, detaching, cancellation,
+//! and completion notification; the workspace contains the job.
 
 use crate::output_limit::{
     limit_text_tail_with_max_bytes, OutputLimiter, DEFAULT_MAX_BYTES, TRUNCATION_NOTICE,
 };
+use crate::workspace::{Process, ProcessKind, ProcessOutput, ProcessSpec, Terminator, Workspace};
 use protocol::JobTermination;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -50,68 +49,56 @@ pub struct Output {
     pub timed_out: bool,
 }
 
-const DEFAULT_NONINTERACTIVE_ENV: &[(&str, &str)] = &[
-    ("GIT_EDITOR", "true"),
-    ("GIT_SEQUENCE_EDITOR", "true"),
-    ("GIT_PAGER", "cat"),
-    ("PAGER", "cat"),
-    ("EDITOR", "true"),
-    ("VISUAL", "true"),
-];
-
-fn apply_default_noninteractive_env(command: &mut std::process::Command) {
-    for (key, value) in DEFAULT_NONINTERACTIVE_ENV {
-        command.env(key, value);
+/// Drain both pipes concurrently while a foreground task runs. The caller
+/// chooses how to consume each stream. Dropping the future stops the task.
+pub async fn run_task<Out, Err, T, U>(
+    workspace: &dyn Workspace,
+    spec: ProcessSpec,
+    stdout: impl FnOnce(ProcessOutput) -> Out,
+    stderr: impl FnOnce(ProcessOutput) -> Err,
+) -> io::Result<(Option<i32>, T, U)>
+where
+    Out: std::future::Future<Output = io::Result<T>>,
+    Err: std::future::Future<Output = io::Result<U>>,
+{
+    if spec.kind != ProcessKind::Task {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "background jobs need a supervisor",
+        ));
     }
+    let mut process = workspace.spawn(spec).await?;
+    let out = stdout(process.take_stdout().expect("stdout piped"));
+    let err = stderr(process.take_stderr().expect("stderr piped"));
+    tokio::try_join!(process.wait(), out, err)
 }
 
-/// Spawn `cmd` with `args` and wait for completion, honoring a
-/// `CancellationToken`. The caller can short-circuit a long-running
-/// child by cancelling the token - the child starts in its own session, so
-/// it has no controlling terminal and its process group can receive SIGTERM
-/// (then SIGKILL on the standard escalation). The future resolves with
-/// `RunOutcome::Cancelled` once the wait completes. Dropping the future
-/// kills the child.
-/// Stdout/stderr are read concurrently so the child can't deadlock on
-/// a full pipe.
+/// Run `cmd` with `args` in `workspace` and wait for it, honoring `cancel`.
+/// Cancelling, or the timeout, ends the process and all it started; the
+/// future resolves with `RunOutcome::Cancelled` once it is gone. Dropping
+/// the future ends it too. Stdout and stderr are read concurrently so the
+/// child can't deadlock on a full pipe.
 pub async fn run_async(
+    workspace: &dyn Workspace,
     cmd: &str,
     args: &[String],
     opts: &Options,
     cancel: CancellationToken,
 ) -> io::Result<RunOutcome> {
-    use tokio::io::AsyncWriteExt;
+    let mut process = workspace
+        .spawn(ProcessSpec {
+            program: cmd.to_string(),
+            args: args.to_vec(),
+            cwd: opts.cwd.clone(),
+            env: opts.env.clone(),
+            stdin: opts.stdin.clone().map(String::into_bytes),
+            sandbox: opts.sandbox.clone(),
+            kind: ProcessKind::Task,
+        })
+        .await?;
 
-    let mut command = match &opts.sandbox {
-        Some(policy) => tokio::process::Command::from(smelt_sandbox::command(cmd, policy)?),
-        None => tokio::process::Command::new(cmd),
-    };
-    command.args(args).current_dir(&opts.cwd);
-    apply_default_noninteractive_env(command.as_std_mut());
-    for (k, v) in &opts.env {
-        command.env(k, v);
-    }
-    let stdin_kind = if opts.stdin.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    };
-    command
-        .stdin(stdin_kind)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    configure_child_session(&mut command);
-
-    let mut child = command.spawn()?;
-
-    if let (Some(text), Some(mut stdin)) = (opts.stdin.as_ref(), child.stdin.take()) {
-        let _ = stdin.write_all(text.as_bytes()).await;
-        // `stdin` drops here, closing the pipe so the child sees EOF.
-    }
-
-    let mut stdout = child.stdout.take().expect("stdout piped");
-    let mut stderr = child.stderr.take().expect("stderr piped");
+    let mut stdout = process.take_stdout().expect("stdout piped");
+    let mut stderr = process.take_stderr().expect("stderr piped");
     let max_output_bytes = opts
         .max_output_bytes
         .unwrap_or(DEFAULT_MAX_BYTES)
@@ -128,15 +115,15 @@ pub async fn run_async(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => {
-            kill_process_group(&child);
-            let _ = child.wait().await;
+            process.terminate().await;
+            let _ = process.wait().await;
             let _ = stdout_task.await;
             let _ = stderr_task.await;
             Ok(RunOutcome::Cancelled)
         }
         _ = &mut deadline => {
-            kill_process_group(&child);
-            let _ = child.wait().await;
+            process.terminate().await;
+            let _ = process.wait().await;
             let stdout_buf = stdout_task.await.unwrap_or_default();
             let stderr_buf = stderr_task.await.unwrap_or_default();
             let stderr_msg = if stderr_buf.is_empty() {
@@ -151,13 +138,13 @@ pub async fn run_async(
                 timed_out: true,
             }))
         }
-        status = child.wait() => {
+        exit_code = process.wait() => {
             let stdout_buf = stdout_task.await.unwrap_or_default();
             let stderr_buf = stderr_task.await.unwrap_or_default();
             Ok(RunOutcome::Done(Output {
                 stdout: stdout_buf,
                 stderr: stderr_buf,
-                exit_code: status?.code().unwrap_or(-1),
+                exit_code: exit_code?.unwrap_or(-1),
                 timed_out: false,
             }))
         }
@@ -345,93 +332,6 @@ fn configure_without_controlling_terminal(command: &mut std::process::Command) {
 
 #[cfg(not(unix))]
 fn configure_without_controlling_terminal(_command: &mut std::process::Command) {}
-
-fn configure_child_session(command: &mut tokio::process::Command) {
-    without_controlling_terminal(command.as_std_mut());
-}
-
-type ManagedChild = Box<dyn process_wrap::tokio::ChildWrapper>;
-
-struct SpawnedJob {
-    child: ManagedChild,
-    containment: Containment,
-}
-
-fn spawn_shell_job(
-    command: &str,
-    shell: &ShellSpec,
-    cwd: &Path,
-    unit: &str,
-    options: SupervisorOptions,
-    systemd_scope: bool,
-) -> io::Result<SpawnedJob> {
-    let (program, mut args): (&str, Vec<std::ffi::OsString>) = if systemd_scope {
-        let mut args: Vec<std::ffi::OsString> = [
-            "--user",
-            "--scope",
-            "--quiet",
-            "--expand-environment=no",
-            "--unit",
-            unit,
-            "--property=OOMPolicy=kill",
-        ]
-        .map(Into::into)
-        .into();
-        if let Some(max_bytes) = options.memory_max_bytes {
-            // Keep the memory cap independent of the host's available swap.
-            args.push(format!("--property=MemoryMax={max_bytes}").into());
-            args.push("--property=MemorySwapMax=0".into());
-        }
-        args.push("--".into());
-        args.push(shell.program.clone().into());
-        ("systemd-run", args)
-    } else {
-        (&shell.program, Vec::new())
-    };
-    args.extend(shell.args.iter().map(Into::into));
-    args.push(command.into());
-    // The sandbox wraps the outermost program; children inherit it.
-    let mut cmd = match &shell.sandbox {
-        Some(policy) => tokio::process::Command::from(smelt_sandbox::command(program, policy)?),
-        None => tokio::process::Command::new(program),
-    };
-    cmd.args(args);
-    cmd.current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    apply_default_noninteractive_env(cmd.as_std_mut());
-    // Never inherit an outer smelt instance's control identity.
-    for key in protocol::event::CONTROL_ENV_KEYS {
-        cmd.env_remove(key);
-    }
-    cmd.envs(&shell.env);
-    configure_child_session(&mut cmd);
-
-    let mut wrapped = process_wrap::tokio::CommandWrap::from(cmd);
-    #[cfg(windows)]
-    {
-        use process_wrap::tokio::{JobObject, KillOnDrop};
-        wrapped.wrap(KillOnDrop).wrap(JobObject);
-    }
-    let child = wrapped.spawn()?;
-    #[cfg(not(windows))]
-    let process_group = child.id().and_then(|pid| i32::try_from(pid).ok());
-    #[cfg(target_os = "linux")]
-    let containment = if systemd_scope {
-        Containment::SystemdScope {
-            unit: unit.to_string(),
-            process_group,
-        }
-    } else {
-        Containment::ProcessGroup { process_group }
-    };
-    #[cfg(windows)]
-    let containment = Containment::JobObject;
-    #[cfg(all(not(target_os = "linux"), not(windows)))]
-    let containment = Containment::ProcessGroup { process_group };
-    Ok(SpawnedJob { child, containment })
-}
 
 const LINE_TRUNCATION_NOTICE: &str = "[line truncated; remainder discarded]";
 
@@ -753,130 +653,32 @@ fn completed_job_output(output: JobOutput) -> JobRunOutput {
     }
 }
 
+/// Send SIGKILL to the process group whose id is the child's pid.
+///
+/// Children spawned through [`without_controlling_terminal`] are session leaders,
+/// so their pid is also their process group id. No-op on non-Unix platforms.
 #[cfg(unix)]
-fn kill_process_group(child: &tokio::process::Child) {
-    if let Some(pid) = child.id() {
+pub fn kill_child_process_group(child: &tokio::process::Child) {
+    if let Some(process_group) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: the child is a session leader, so this negative pid
+        // targets only its process group.
         unsafe {
-            // Negative pid → process group; SIGTERM.
-            libc::kill(-(pid as i32), libc::SIGTERM);
+            libc::kill(-process_group, libc::SIGKILL);
         }
     }
 }
 
 #[cfg(not(unix))]
-fn kill_process_group(_child: &tokio::process::Child) {}
-
-/// Send SIGKILL to the process group whose id is the child's pid.
-///
-/// Children spawned through [`without_controlling_terminal`] are session leaders,
-/// so their pid is also their process group id. No-op on non-Unix platforms.
-pub fn kill_child_process_group(child: &tokio::process::Child) {
-    let process_group = child.id().and_then(|pid| i32::try_from(pid).ok());
-    kill_optional_process_group(process_group);
-}
+pub fn kill_child_process_group(_child: &tokio::process::Child) {}
 
 // ── Supervised shell jobs ─────────────────────────────────────────────────
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
-static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_FOLLOWER_ID: AtomicU64 = AtomicU64::new(1);
 
 const MAX_RUNNING_JOBS: usize = 64;
 const MAX_COMPLETED_JOBS: usize = 64;
 const MAX_COMPLETED_JOB_BYTES: usize = 8 * 1024 * 1024;
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum IsolationBackend {
-    #[default]
-    Auto,
-    #[cfg(test)]
-    ProcessGroup,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct SupervisorOptions {
-    #[cfg(target_os = "linux")]
-    backend: IsolationBackend,
-    memory_max_bytes: Option<u64>,
-}
-
-#[derive(Clone, Debug)]
-enum Containment {
-    #[cfg(target_os = "linux")]
-    SystemdScope {
-        unit: String,
-        process_group: Option<i32>,
-    },
-    #[cfg(unix)]
-    ProcessGroup { process_group: Option<i32> },
-    #[cfg(windows)]
-    JobObject,
-    #[cfg(not(any(unix, windows)))]
-    ProcessGroup { process_group: Option<i32> },
-}
-
-#[cfg(target_os = "linux")]
-const SYSTEMD_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[cfg(target_os = "linux")]
-async fn run_status_with_timeout(
-    mut command: tokio::process::Command,
-    timeout: Duration,
-) -> io::Result<std::process::ExitStatus> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    tokio::time::timeout(timeout, child.wait())
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "systemd command timed out"))?
-}
-
-#[cfg(target_os = "linux")]
-async fn run_systemd_status(
-    command: tokio::process::Command,
-) -> io::Result<std::process::ExitStatus> {
-    run_status_with_timeout(command, SYSTEMD_COMMAND_TIMEOUT).await
-}
-
-#[cfg(target_os = "linux")]
-async fn run_systemd_output(
-    mut command: tokio::process::Command,
-) -> io::Result<std::process::Output> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let child = command.spawn()?;
-    tokio::time::timeout(SYSTEMD_COMMAND_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "systemd command timed out"))?
-}
-
-#[cfg(target_os = "linux")]
-async fn probe_systemd_scope() -> bool {
-    let sequence = NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
-    let unit = format!("smelt-job-probe-{}-{sequence}.scope", std::process::id());
-    let mut command = tokio::process::Command::new("systemd-run");
-    command.args([
-        "--user",
-        "--scope",
-        "--quiet",
-        "--expand-environment=no",
-        "--unit",
-        &unit,
-        "--property=OOMPolicy=kill",
-        "--",
-        "true",
-    ]);
-    run_systemd_status(command)
-        .await
-        .is_ok_and(|status| status.success())
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetachResult {
@@ -937,7 +739,7 @@ struct Job {
     /// [`JobSupervisor::set_position`].
     position: usize,
     finished_rx: watch::Receiver<Option<JobOutput>>,
-    containment: Containment,
+    terminator: Terminator,
 }
 
 enum StopDisposition {
@@ -948,7 +750,7 @@ enum StopDisposition {
 struct JobStopRequest {
     stop_tx: Option<mpsc::Sender<()>>,
     finished_rx: watch::Receiver<Option<JobOutput>>,
-    containment: Containment,
+    terminator: Terminator,
     restore_notification: bool,
 }
 
@@ -975,9 +777,7 @@ struct JobSupervisorInner {
     pending_completions: Mutex<HashSet<String>>,
     position: AtomicUsize,
     running_slots: Arc<tokio::sync::Semaphore>,
-    options: SupervisorOptions,
-    #[cfg(target_os = "linux")]
-    systemd_scope_available: tokio::sync::OnceCell<bool>,
+    workspace: Arc<dyn Workspace>,
 }
 
 pub struct JobInfo {
@@ -1079,7 +879,7 @@ impl Job {
         JobStopRequest {
             stop_tx,
             finished_rx: self.finished_rx.clone(),
-            containment: self.containment.clone(),
+            terminator: self.terminator.clone(),
             restore_notification,
         }
     }
@@ -1098,12 +898,6 @@ impl Job {
 
 #[derive(Clone)]
 pub struct JobSupervisor(Arc<JobSupervisorInner>);
-
-impl Default for JobSupervisor {
-    fn default() -> Self {
-        Self::with_options(SupervisorOptions::default())
-    }
-}
 
 struct ForegroundRegistration {
     supervisor: Arc<JobSupervisorInner>,
@@ -1257,58 +1051,20 @@ impl LiveOutput {
 }
 
 impl JobSupervisor {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn with_options(options: SupervisorOptions) -> Self {
+    /// A supervisor of the jobs it starts in `workspace`.
+    pub fn new(workspace: Arc<dyn Workspace>) -> Self {
         Self(Arc::new(JobSupervisorInner {
             jobs: Mutex::new(HashMap::new()),
             completion_tx: Mutex::new(None),
             pending_completions: Mutex::new(HashSet::new()),
             position: AtomicUsize::new(0),
             running_slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING_JOBS)),
-            options,
-            #[cfg(target_os = "linux")]
-            systemd_scope_available: tokio::sync::OnceCell::new(),
+            workspace,
         }))
-    }
-
-    #[cfg(test)]
-    fn process_group_only() -> Self {
-        Self::with_options(SupervisorOptions {
-            #[cfg(target_os = "linux")]
-            backend: IsolationBackend::ProcessGroup,
-            memory_max_bytes: None,
-        })
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
-    fn with_memory_limit(memory_max_bytes: u64) -> Self {
-        Self::with_options(SupervisorOptions {
-            backend: IsolationBackend::Auto,
-            memory_max_bytes: Some(memory_max_bytes),
-        })
     }
 
     pub fn set_completion_sender(&self, tx: mpsc::UnboundedSender<JobCompletion>) {
         *self.0.completion_tx.lock().unwrap() = Some(tx);
-    }
-
-    async fn systemd_scope_available(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            if self.0.options.backend != IsolationBackend::Auto {
-                return false;
-            }
-            return *self
-                .0
-                .systemd_scope_available
-                .get_or_init(probe_systemd_scope)
-                .await;
-        }
-        #[cfg(not(target_os = "linux"))]
-        false
     }
 
     pub async fn spawn_background(
@@ -1403,7 +1159,7 @@ impl JobSupervisor {
         let running = requests.len();
         for mut request in requests {
             request.signal();
-            request.containment.terminate_detached();
+            request.terminator.terminate();
         }
         running
     }
@@ -1439,21 +1195,28 @@ impl JobSupervisor {
                 )
             })?;
         let id = self.next_id();
-        let scope_sequence = NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
-        let unit = format!("smelt-job-{}-{scope_sequence}.scope", std::process::id());
-        let systemd_scope = self.systemd_scope_available().await;
-        let SpawnedJob {
-            mut child,
-            containment,
-        } = spawn_shell_job(command, shell, cwd, &unit, self.0.options, systemd_scope)?;
-        let pid = child.id();
-        let stdout = child
-            .stdout()
-            .take()
+        let mut args = shell.args.clone();
+        args.push(command.to_string());
+        let mut process = self
+            .0
+            .workspace
+            .spawn(ProcessSpec {
+                program: shell.program.clone(),
+                args,
+                cwd: cwd.to_path_buf(),
+                env: shell.env.clone(),
+                stdin: None,
+                sandbox: shell.sandbox.clone(),
+                kind: ProcessKind::Job,
+            })
+            .await?;
+        let pid = process.pid();
+        let terminator = process.terminator();
+        let stdout = process
+            .take_stdout()
             .expect("supervised jobs always pipe stdout");
-        let stderr = child
-            .stderr()
-            .take()
+        let stderr = process
+            .take_stderr()
             .expect("supervised jobs always pipe stderr");
         let stdout_reader = LossyLines::new(BufReader::new(stdout));
         let stderr_reader = LossyLines::new(BufReader::new(stderr));
@@ -1518,15 +1281,14 @@ impl JobSupervisor {
             started_at,
             position: self.0.position.load(Ordering::Relaxed),
             finished_rx,
-            containment: containment.clone(),
+            terminator,
         };
         self.0.jobs.lock().unwrap().insert(id.clone(), job);
 
         tokio::spawn(supervise_job(JobTask {
             supervisor: Arc::clone(&self.0),
             id: id.clone(),
-            child,
-            containment,
+            process,
             stdout: stdout_reader,
             stderr: stderr_reader,
             stop_rx,
@@ -1588,7 +1350,7 @@ impl JobSupervisor {
             let stopped =
                 tokio::time::timeout(Duration::from_secs(2), request.finished_rx.changed()).await;
             if !matches!(stopped, Ok(Ok(()))) || request.finished_rx.borrow().is_none() {
-                request.containment.terminate_detached();
+                request.terminator.terminate();
                 let _ = tokio::time::timeout(Duration::from_secs(2), request.finished_rx.changed())
                     .await;
             }
@@ -1684,7 +1446,7 @@ impl JobSupervisor {
         };
         for mut request in jobs {
             request.signal();
-            request.containment.terminate_detached();
+            request.terminator.terminate();
         }
     }
 }
@@ -1692,10 +1454,9 @@ impl JobSupervisor {
 struct JobTask {
     supervisor: Arc<JobSupervisorInner>,
     id: String,
-    child: ManagedChild,
-    containment: Containment,
-    stdout: LossyLines<BufReader<ChildStdout>>,
-    stderr: LossyLines<BufReader<ChildStderr>>,
+    process: Box<dyn Process>,
+    stdout: LossyLines<BufReader<ProcessOutput>>,
+    stderr: LossyLines<BufReader<ProcessOutput>>,
     stop_rx: mpsc::Receiver<()>,
     finished_tx: watch::Sender<Option<JobOutput>>,
     live_output: Option<LiveOutput>,
@@ -1706,8 +1467,7 @@ async fn supervise_job(task: JobTask) {
     let JobTask {
         supervisor,
         id,
-        mut child,
-        containment,
+        mut process,
         mut stdout,
         mut stderr,
         mut stop_rx,
@@ -1718,7 +1478,7 @@ async fn supervise_job(task: JobTask) {
     let mut stdout_done = false;
     let mut stderr_done = false;
     let mut child_done = false;
-    let mut exit_status = None;
+    let mut exit_code = None;
     let mut stopped = false;
 
     while !stdout_done || !stderr_done || !child_done {
@@ -1726,7 +1486,7 @@ async fn supervise_job(task: JobTask) {
             Stop,
             Stdout(io::Result<Option<String>>),
             Stderr(io::Result<Option<String>>),
-            Exit(io::Result<std::process::ExitStatus>),
+            Exit(io::Result<Option<i32>>),
         }
 
         let tick = tokio::select! {
@@ -1734,12 +1494,12 @@ async fn supervise_job(task: JobTask) {
             _ = stop_rx.recv(), if !stopped => JobTick::Stop,
             line = stdout.next_line(), if !stdout_done => JobTick::Stdout(line),
             line = stderr.next_line(), if !stderr_done => JobTick::Stderr(line),
-            status = child.wait(), if !child_done => JobTick::Exit(status),
+            status = process.wait(), if !child_done => JobTick::Exit(status),
         };
         match tick {
             JobTick::Stop => {
                 stopped = true;
-                containment.terminate(child.as_mut()).await;
+                process.terminate().await;
             }
             JobTick::Stdout(Ok(Some(line))) | JobTick::Stderr(Ok(Some(line))) => {
                 if let Some(job) = supervisor.jobs.lock().unwrap().get_mut(&id) {
@@ -1752,16 +1512,22 @@ async fn supervise_job(task: JobTask) {
             JobTick::Stdout(_) => stdout_done = true,
             JobTick::Stderr(_) => stderr_done = true,
             JobTick::Exit(status) => {
-                exit_status = status.ok();
+                exit_code = status.ok().flatten();
                 child_done = true;
             }
         }
     }
 
-    let out_of_memory = containment
-        .wait_until_empty(&mut stop_rx, child.as_mut(), &mut stopped)
-        .await;
-    let exit_code = exit_status.and_then(|status| status.code());
+    let out_of_memory = loop {
+        tokio::select! {
+            biased;
+            _ = stop_rx.recv(), if !stopped => {
+                stopped = true;
+                process.terminate().await;
+            }
+            out_of_memory = process.settle() => break out_of_memory,
+        }
+    };
     let termination = if stopped {
         JobTermination::Stopped
     } else if out_of_memory {
@@ -1901,187 +1667,6 @@ fn acknowledge_job_completion(supervisor: &JobSupervisorInner, id: &str) {
     supervisor.pending_completions.lock().unwrap().remove(id);
 }
 
-impl Containment {
-    async fn terminate(&self, child: &mut dyn process_wrap::tokio::ChildWrapper) {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::SystemdScope {
-                unit,
-                process_group,
-            } => {
-                kill_optional_process_group(*process_group);
-                let _ = child.start_kill();
-                stop_systemd_scope(unit).await;
-            }
-            #[cfg(unix)]
-            Self::ProcessGroup { process_group } => {
-                kill_optional_process_group(*process_group);
-                let _ = child.start_kill();
-            }
-            #[cfg(windows)]
-            Self::JobObject => {
-                let _ = child.start_kill();
-            }
-            #[cfg(not(any(unix, windows)))]
-            Self::ProcessGroup { .. } => {
-                let _ = child.start_kill();
-            }
-        }
-    }
-
-    fn terminate_detached(&self) {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::SystemdScope {
-                unit,
-                process_group,
-            } => {
-                kill_optional_process_group(*process_group);
-                let unit = unit.clone();
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move { stop_systemd_scope(&unit).await });
-                }
-            }
-            #[cfg(unix)]
-            Self::ProcessGroup { process_group } => {
-                kill_optional_process_group(*process_group);
-            }
-            #[cfg(any(windows, not(any(unix, windows))))]
-            _ => {}
-        }
-    }
-
-    async fn wait_until_empty(
-        &self,
-        _stop_rx: &mut mpsc::Receiver<()>,
-        _child: &mut dyn process_wrap::tokio::ChildWrapper,
-        _stopped: &mut bool,
-    ) -> bool {
-        #[cfg(target_os = "linux")]
-        if let Self::SystemdScope { unit, .. } = self {
-            let mut out_of_memory = false;
-            let mut status_failures = 0;
-            loop {
-                match systemd_scope_status(unit).await {
-                    Ok(status) => {
-                        status_failures = 0;
-                        out_of_memory |= status.out_of_memory;
-                        if !status.active {
-                            if out_of_memory {
-                                reset_failed_scope(unit).await;
-                            }
-                            return out_of_memory;
-                        }
-                    }
-                    Err(_) => {
-                        status_failures += 1;
-                        if status_failures >= 20 {
-                            self.terminate(_child).await;
-                            return out_of_memory;
-                        }
-                    }
-                }
-                if *_stopped {
-                    stop_systemd_scope(unit).await;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
-                }
-                tokio::select! {
-                    _ = _stop_rx.recv() => {
-                        *_stopped = true;
-                        self.terminate(_child).await;
-                    }
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-                }
-            }
-        }
-        false
-    }
-}
-
-#[cfg(target_os = "linux")]
-async fn stop_systemd_scope(unit: &str) {
-    let mut kill = tokio::process::Command::new("systemctl");
-    kill.args([
-        "--user",
-        "kill",
-        "--kill-whom=all",
-        "--signal=SIGKILL",
-        unit,
-    ]);
-    let _ = run_systemd_status(kill).await;
-    // A scope registration can outlive a wrapper killed during startup.
-    // Killing members alone does not retire that empty scope.
-    let mut stop = tokio::process::Command::new("systemctl");
-    stop.args(["--user", "stop", "--no-block", unit]);
-    let _ = run_systemd_status(stop).await;
-}
-
-#[cfg(target_os = "linux")]
-struct SystemdScopeStatus {
-    active: bool,
-    out_of_memory: bool,
-}
-
-#[cfg(target_os = "linux")]
-async fn systemd_scope_status(unit: &str) -> io::Result<SystemdScopeStatus> {
-    let mut command = tokio::process::Command::new("systemctl");
-    command.args([
-        "--user",
-        "show",
-        unit,
-        "--property=LoadState",
-        "--property=ActiveState",
-        "--property=Result",
-    ]);
-    let output = run_systemd_output(command).await?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "systemctl failed with status {}",
-            output.status
-        )));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let load_state = text
-        .lines()
-        .find_map(|line| line.strip_prefix("LoadState="))
-        .ok_or_else(|| io::Error::other("systemctl omitted LoadState"))?;
-    let active_state = text
-        .lines()
-        .find_map(|line| line.strip_prefix("ActiveState="))
-        .ok_or_else(|| io::Error::other("systemctl omitted ActiveState"))?;
-    let result = text
-        .lines()
-        .find_map(|line| line.strip_prefix("Result="))
-        .unwrap_or_default();
-    Ok(SystemdScopeStatus {
-        active: load_state != "not-found"
-            && matches!(active_state, "active" | "activating" | "deactivating"),
-        out_of_memory: result == "oom-kill",
-    })
-}
-
-#[cfg(target_os = "linux")]
-async fn reset_failed_scope(unit: &str) {
-    let mut command = tokio::process::Command::new("systemctl");
-    command.args(["--user", "reset-failed", unit]);
-    let _ = run_systemd_status(command).await;
-}
-
-#[cfg(unix)]
-fn kill_optional_process_group(process_group: Option<i32>) {
-    if let Some(process_group) = process_group {
-        // SAFETY: the supervised wrapper starts as a session leader, so this
-        // negative pid targets only its process group.
-        unsafe {
-            libc::kill(-process_group, libc::SIGKILL);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn kill_optional_process_group(_process_group: Option<i32>) {}
-
 /// Where work a tool call left running in the background stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackgroundJobState {
@@ -2095,6 +1680,18 @@ pub enum BackgroundJobState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::workspace::probe_systemd_scope;
+    use crate::workspace::LocalWorkspace;
+    use std::process::Stdio;
+
+    fn supervisor() -> JobSupervisor {
+        JobSupervisor::new(Arc::new(LocalWorkspace::new()))
+    }
+
+    fn process_group_supervisor() -> JobSupervisor {
+        JobSupervisor::new(Arc::new(LocalWorkspace::process_groups_only()))
+    }
 
     fn test_cwd() -> PathBuf {
         std::env::current_dir().expect("test process has a current directory")
@@ -2236,6 +1833,7 @@ mod tests {
             r#"{"url":"https://example.com","timeout_ms":30000,"max_response_bytes":5242880}"#;
 
         let outcome = run_async(
+            &LocalWorkspace::new(),
             path.to_str().unwrap(),
             &[],
             &Options {
@@ -2291,18 +1889,7 @@ mod tests {
             started_at,
             position: 0,
             finished_rx: finished_rx(),
-            containment: {
-                #[cfg(windows)]
-                {
-                    Containment::JobObject
-                }
-                #[cfg(not(windows))]
-                {
-                    Containment::ProcessGroup {
-                        process_group: None,
-                    }
-                }
-            },
+            terminator: Terminator::new(|| {}),
         }
     }
 
@@ -2390,9 +1977,15 @@ mod tests {
 
     async fn run(cmd: &str, args: &[&str], opts: &Options) -> Output {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        match run_async(cmd, &args, opts, CancellationToken::new())
-            .await
-            .unwrap()
+        match run_async(
+            &LocalWorkspace::new(),
+            cmd,
+            &args,
+            opts,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
         {
             RunOutcome::Done(out) => out,
             RunOutcome::Cancelled => panic!("unexpected cancellation"),
@@ -2404,7 +1997,7 @@ mod tests {
         config: JobRunConfig,
         on_line: impl FnMut(String),
     ) -> JobRunOutput {
-        JobSupervisor::process_group_only()
+        process_group_supervisor()
             .run(command, config, on_line)
             .await
     }
@@ -2603,7 +2196,7 @@ mod tests {
 
     #[tokio::test]
     async fn background_job_replaces_invalid_utf8_in_unterminated_stderr() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let id = supervisor
             .spawn_background(
                 "printf '\\376bad\\nlast' >&2",
@@ -2620,7 +2213,7 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_timeout_returns_same_job_as_background() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let mut lines = Vec::new();
         let out = supervisor
             .run(
@@ -2678,7 +2271,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_foreground_job_terminates_and_removes_it() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let cancel = CancellationToken::new();
         let handle = tokio::spawn({
             let supervisor = supervisor.clone();
@@ -2722,7 +2315,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_foreground_job_preserves_final_output_for_follower() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let handle = tokio::spawn({
             let supervisor = supervisor.clone();
             async move {
@@ -2756,7 +2349,7 @@ mod tests {
 
     #[tokio::test]
     async fn clearing_foreground_job_finishes_follower_and_hides_job() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let handle = tokio::spawn({
             let supervisor = supervisor.clone();
             async move {
@@ -2794,7 +2387,7 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_foreground_can_become_background() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let handle = tokio::spawn({
             let supervisor = supervisor.clone();
             async move {
@@ -2842,7 +2435,7 @@ mod tests {
 
     #[tokio::test]
     async fn dismiss_stops_only_awaited_jobs_started_after_position() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let (tx, mut rx) = mpsc::unbounded_channel();
         supervisor.set_completion_sender(tx);
         let spawn = |command: &'static str, notify: bool| {
@@ -2882,7 +2475,7 @@ mod tests {
 
     #[tokio::test]
     async fn foreground_completion_does_not_send_background_notification() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let (tx, mut rx) = mpsc::unbounded_channel();
         supervisor.set_completion_sender(tx);
 
@@ -2908,7 +2501,7 @@ mod tests {
 
     #[tokio::test]
     async fn detach_wins_race_with_completion_and_notifies_once() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let (tx, mut rx) = mpsc::unbounded_channel();
         supervisor.set_completion_sender(tx);
         let mut follower = supervisor
@@ -2944,7 +2537,7 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_uses_opaque_job_ids() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let id = supervisor
             .spawn_background(
                 "sleep 5",
@@ -3058,7 +2651,7 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_reports_natural_completion_and_keeps_snapshot() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let (tx, mut rx) = mpsc::unbounded_channel();
         supervisor.set_completion_sender(tx);
         let id = supervisor
@@ -3090,7 +2683,7 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_snapshot_preserves_background_unicode_output() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let id = supervisor
             .spawn_background(
                 "printf 'Commande 10551 confirme'; printf '\\314'; sleep 0.01; printf '\\201e.pdf 🇨🇦\\n'",
@@ -3110,7 +2703,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn supervisor_detects_external_process_exit() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let (tx, mut rx) = mpsc::unbounded_channel();
         supervisor.set_completion_sender(tx);
         let id = supervisor
@@ -3148,7 +2741,7 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_stop_kills_job_and_returns_buffered_output() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let id = supervisor
             .spawn_background(
                 "echo started; sleep 30",
@@ -3172,30 +2765,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn systemd_control_timeout_kills_and_reaps_the_command() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("systemd-command.pid");
-        let mut command = tokio::process::Command::new("sh");
-        command.arg("-c").arg(format!(
-            "echo $$ > {}; sleep 30",
-            shell_quote_path(&pid_file)
-        ));
-
-        let error = run_status_with_timeout(command, Duration::from_millis(100))
-            .await
-            .unwrap_err();
-        let pid = std::fs::read_to_string(pid_file)
-            .expect("timed command wrote pid")
-            .trim()
-            .parse::<u32>()
-            .unwrap();
-
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        wait_for_process_exit(pid).await;
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
     async fn systemd_scope_reports_cgroup_out_of_memory() {
         if !probe_systemd_scope().await
             || !std::process::Command::new("python3")
@@ -3208,7 +2777,9 @@ mod tests {
             return;
         }
 
-        let supervisor = JobSupervisor::with_memory_limit(32 * 1024 * 1024);
+        let supervisor = JobSupervisor::new(Arc::new(LocalWorkspace::with_memory_limit(
+            32 * 1024 * 1024,
+        )));
         let id = supervisor
             .spawn_background(
                 "python3 -c 'chunks=[]; exec(\"while True:\\n chunks.append(bytearray(4 * 1024 * 1024))\")'",
@@ -3236,47 +2807,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn systemd_scope_clear_during_startup_finishes_jobs() {
-        if !probe_systemd_scope().await {
-            return;
-        }
-        let supervisor = JobSupervisor::new();
-        for _ in 0..4 {
-            let id = supervisor
-                .spawn_background(
-                    "sleep 30",
-                    &ShellSpec::default(),
-                    &test_cwd(),
-                    Instant::now(),
-                )
-                .await
-                .unwrap();
-            let (mut finished, unit) = {
-                let jobs = supervisor.0.jobs.lock().unwrap();
-                let job = &jobs[&id];
-                let Containment::SystemdScope { unit, .. } = &job.containment else {
-                    panic!("expected systemd containment");
-                };
-                (job.finished_rx.clone(), unit.clone())
-            };
-            supervisor.clear();
-            tokio::time::timeout(Duration::from_secs(5), finished.changed())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(!finished.borrow().as_ref().unwrap().running);
-            assert!(!systemd_scope_status(&unit).await.unwrap().active);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
     async fn systemd_scope_preserves_shell_dollar_expansion() {
         if !probe_systemd_scope().await {
             return;
         }
 
-        let supervisor = JobSupervisor::new();
+        let supervisor = supervisor();
         let id = supervisor
             .spawn_background(
                 "value=ok; printf '%s:%s' \"$value\" \"$$\"",
@@ -3300,7 +2836,7 @@ mod tests {
             return;
         }
 
-        let supervisor = JobSupervisor::new();
+        let supervisor = supervisor();
         let id = supervisor
             .spawn_background(
                 "kill -KILL $$",
@@ -3335,7 +2871,7 @@ mod tests {
             "setsid sh -c 'echo $$ > \"$1\"; exec sleep 30' sh {} >/dev/null 2>&1 & wait",
             shell_quote_path(&pid_file)
         );
-        let supervisor = JobSupervisor::new();
+        let supervisor = supervisor();
         let id = supervisor
             .spawn_background(&command, &ShellSpec::default(), &test_cwd(), Instant::now())
             .await
@@ -3365,7 +2901,7 @@ mod tests {
 
     #[test]
     fn job_elapsed_ms_freezes_at_finished_at() {
-        let supervisor = JobSupervisor::new();
+        let supervisor = supervisor();
         let started_at = Instant::now() - Duration::from_secs(10);
         {
             let mut map = supervisor.0.jobs.lock().unwrap();
@@ -3439,6 +2975,7 @@ mod tests {
     async fn run_returns_io_error_for_nonexistent_binary() {
         let args: Vec<String> = Vec::new();
         let result = run_async(
+            &LocalWorkspace::new(),
             "__definitely_no_such_command__",
             &args,
             &test_options(),
@@ -3451,17 +2988,15 @@ mod tests {
     // ── JobSupervisor ───────────────────────────────────────────────
 
     #[test]
-    fn supervisor_new_and_default_start_empty() {
-        let r1 = JobSupervisor::new();
-        let r2 = JobSupervisor::default();
-        assert_eq!(r1.running_count(), 0);
-        assert_eq!(r2.running_count(), 0);
-        assert!(r1.list().is_empty());
+    fn supervisor_starts_empty() {
+        let supervisor = supervisor();
+        assert_eq!(supervisor.running_count(), 0);
+        assert!(supervisor.list().is_empty());
     }
 
     #[test]
     fn supervisor_next_id_is_monotonic_and_unique() {
-        let r = JobSupervisor::new();
+        let r = supervisor();
         let id1 = r.next_id();
         let id2 = r.next_id();
         assert!(id1.starts_with("proc_"));
@@ -3471,7 +3006,7 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_rejects_jobs_above_the_running_limit() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let permits = (0..MAX_RUNNING_JOBS)
             .map(|_| {
                 Arc::clone(&supervisor.0.running_slots)
@@ -3492,7 +3027,7 @@ mod tests {
 
     #[test]
     fn completed_job_cache_is_bounded_by_count_and_memory() {
-        let supervisor = JobSupervisor::new();
+        let supervisor = supervisor();
         let started_at = Instant::now() - Duration::from_secs(1);
         let newest_id = format!("proc_{}", MAX_COMPLETED_JOBS);
         {
@@ -3522,21 +3057,21 @@ mod tests {
 
     #[test]
     fn supervisor_read_unknown_id_returns_error() {
-        let r = JobSupervisor::new();
+        let r = supervisor();
         let err = r.snapshot_output("no_such_proc").unwrap_err();
         assert!(err.contains("no_such_proc"));
     }
 
     #[tokio::test]
     async fn supervisor_stop_unknown_id_returns_error() {
-        let r = JobSupervisor::new();
+        let r = supervisor();
         let err = r.stop("nope").await.unwrap_err();
         assert!(err.contains("nope"));
     }
 
     #[test]
     fn supervisor_clear_empties_running_count_and_list() {
-        let r = JobSupervisor::new();
+        let r = supervisor();
         r.clear();
         assert_eq!(r.running_count(), 0);
         assert!(r.list().is_empty());
@@ -3545,7 +3080,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn supervisor_clear_kills_running_job_immediately() {
-        let supervisor = JobSupervisor::process_group_only();
+        let supervisor = process_group_supervisor();
         let id = supervisor
             .spawn_background(
                 "sleep 30",
@@ -3572,7 +3107,7 @@ mod tests {
     #[test]
     fn job_info_lists_running_jobs_in_id_order() {
         // Insert synthetic entries directly via the lock so we don't spawn real children.
-        let r = JobSupervisor::new();
+        let r = supervisor();
         {
             let mut map = r.0.jobs.lock().unwrap();
             for i in ["proc_b", "proc_a", "proc_c"] {
@@ -3590,7 +3125,7 @@ mod tests {
 
     #[test]
     fn job_list_filters_out_finished_entries() {
-        let r = JobSupervisor::new();
+        let r = supervisor();
         {
             let mut map = r.0.jobs.lock().unwrap();
             map.insert(

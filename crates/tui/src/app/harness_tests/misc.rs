@@ -2541,10 +2541,17 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     let new_string = "println!(\"flicker-new\");";
     std::fs::write(&file, old_content).expect("write edit preview fixture");
 
+    let revision = app
+        .tui
+        .core
+        .workspace
+        .metadata(std::path::Path::new(&path))
+        .unwrap()
+        .revision;
     app.tui
         .core
         .files
-        .record_read(&path, old_content.to_string(), (1, 1000));
+        .record_read(&path, old_content.to_string(), (1, 1000), revision);
     assert!(app
         .eval_lua::<bool>(
             "local p = smelt.transcript.get_tool_presentation('edit_file'); return p ~= nil and type(p.body) == 'function'",
@@ -2631,10 +2638,17 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
     let pending_frame = app.render_to_frame().text();
     assert_edit_file_diff_visible(&pending_frame, "pending-promoted");
 
+    let revision = app
+        .tui
+        .core
+        .workspace
+        .metadata(std::path::Path::new(&path))
+        .unwrap()
+        .revision;
     app.tui
         .core
         .files
-        .record_write(&path, new_content.to_string());
+        .record_write(&path, new_content.to_string(), revision);
     let after_write_frame = app.render_to_frame().text();
     assert_edit_file_diff_visible(&after_write_frame, "pending-after-file-state-write");
 
@@ -2768,13 +2782,8 @@ fn assert_invalid_edit_file_lifecycle(case: &InvalidEditFileCase, request_id: u6
     app.start_turn(7);
     match case.read_state {
         EditFileReadState::Unread => {}
-        EditFileReadState::Fresh => {
-            app.tui
-                .core
-                .files
-                .record_read(&path, case.content.to_string(), (0, case.content.len()))
-        }
-        EditFileReadState::Stale => app.tui.core.files.record_read_with_mtime(
+        EditFileReadState::Fresh => app.record_file_read(&path, case.content),
+        EditFileReadState::Stale => app.tui.core.files.record_read(
             &path,
             case.content.to_string(),
             (0, case.content.len()),
@@ -2968,7 +2977,7 @@ fn stale_edit_notebook_is_rejected_in_preflight() {
     app.tui
         .core
         .files
-        .record_read_with_mtime(&path, content.to_string(), (0, content.len()), 0);
+        .record_read(&path, content.to_string(), (0, content.len()), 0);
 
     let args = std::collections::HashMap::from([(
         "notebook_path".into(),

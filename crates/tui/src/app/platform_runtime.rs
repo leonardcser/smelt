@@ -741,7 +741,9 @@ mod tests {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         let (completion_tx, completion_rx) = tokio::sync::mpsc::unbounded_channel();
-        let supervisor = smelt_tools::process::JobSupervisor::new();
+        let supervisor = smelt_tools::process::JobSupervisor::new(std::sync::Arc::new(
+            smelt_tools::workspace::LocalWorkspace::new(),
+        ));
         supervisor.set_completion_sender(completion_tx);
         let mut platform = PlatformRuntime::new(
             &env,

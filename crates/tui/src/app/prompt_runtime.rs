@@ -1,11 +1,12 @@
 use crate::input::History;
 use crossterm::event::Event;
 
-use super::queue::{InputQueues, InterruptedQueue, QueueStage, QueuedInput, QueuedRow};
+use super::queue::{QueueStage, QueuedInput, QueuedRow};
 use super::{PlaceholderOpts, PlaceholderState, PromptHeightState, PromptResizeDrag};
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
 use crate::text_edit::{EditCtx, EditCtxRef};
+use smelt_harness::queue::{InputQueue, InterruptedQueue};
 
 /// Owns prompt editing sidecars, history, queues, placeholders, and height state.
 ///
@@ -14,7 +15,7 @@ use crate::text_edit::{EditCtx, EditCtxRef};
 pub(crate) struct PromptRuntime {
     history: History,
     input: PromptState,
-    queues: InputQueues,
+    queues: InputQueue<QueuedInput>,
     queue_revision: u64,
     last_published_text: std::sync::Arc<str>,
     last_published_source: Option<(BufId, u64)>,
@@ -62,7 +63,7 @@ impl PromptRuntime {
         Self {
             history,
             input,
-            queues: InputQueues::default(),
+            queues: InputQueue::default(),
             queue_revision: 0,
             last_published_text: std::sync::Arc::from(""),
             last_published_source: None,
@@ -244,16 +245,15 @@ impl PromptRuntime {
     }
 
     pub(crate) fn try_queue_turn(&mut self, queued: QueuedInput) -> bool {
-        let queued = self.queues.try_push_turn(queued);
-        if queued {
-            self.bump_queue_revision();
-        }
-        queued
+        self.try_queue(QueueStage::Turn, queued)
     }
 
-    /// Queues `queued` for the active turn's next request.
     pub(crate) fn try_queue_request(&mut self, queued: QueuedInput) -> bool {
-        let queued = self.queues.try_push_request(queued);
+        self.try_queue(QueueStage::Request, queued)
+    }
+
+    fn try_queue(&mut self, stage: QueueStage, queued: QueuedInput) -> bool {
+        let queued = self.queues.try_push(stage, queued);
         if queued {
             self.bump_queue_revision();
         }
@@ -266,7 +266,7 @@ impl PromptRuntime {
     }
 
     pub(crate) fn pop_next_for_turn(&mut self) -> Option<(QueueStage, QueuedInput)> {
-        let queued = self.queues.pop_next_for_turn_with_stage();
+        let queued = self.queues.pop_next_for_turn();
         if queued.is_some() {
             self.bump_queue_revision();
         }
@@ -287,7 +287,7 @@ impl PromptRuntime {
         self.queues.steer_requests()
     }
 
-    pub(super) fn suspend_for_interrupt(&mut self) -> InterruptedQueue {
+    pub(super) fn suspend_for_interrupt(&mut self) -> InterruptedQueue<QueuedInput> {
         if !self.queues.is_empty() {
             self.bump_queue_revision();
         }
@@ -296,7 +296,7 @@ impl PromptRuntime {
 
     pub(super) fn restore_after_interrupt(
         &mut self,
-        interrupted: InterruptedQueue,
+        interrupted: InterruptedQueue<QueuedInput>,
     ) -> Option<QueuedInput> {
         self.bump_queue_revision();
         self.queues.restore_interrupted(interrupted)
@@ -305,7 +305,7 @@ impl PromptRuntime {
     /// Sends every queued input back toward the prompt. Returns the steers to
     /// withdraw from the engine.
     pub(crate) fn return_to_prompt(&mut self) -> Vec<protocol::SteerId> {
-        let withdraw = self.queues.return_to_prompt();
+        let withdraw = self.queues.withdraw_all();
         self.bump_queue_revision();
         withdraw
     }
@@ -369,30 +369,38 @@ impl PromptRuntime {
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn queued_request_len(&self) -> usize {
-        self.queues.request_len()
+        self.queues.request_ids().len()
     }
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn queued_steer_ids(&self) -> Vec<protocol::SteerId> {
-        self.queues.request_ids()
+        self.queues.request_ids().collect()
     }
 
     pub(crate) fn queued_rows(&self) -> Vec<QueuedRow> {
-        self.queues.display_rows()
+        self.queues
+            .pending()
+            .map(|(stage, input)| QueuedRow {
+                stage,
+                text: input.display(),
+            })
+            .collect()
     }
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) fn queued_texts(&self) -> Vec<String> {
         self.queues
-            .display_rows()
-            .into_iter()
-            .map(|row| row.text)
+            .pending()
+            .map(|(_, input)| input.display())
             .collect()
     }
 
     #[cfg(test)]
     pub(crate) fn queued_kinds(&self) -> Vec<String> {
-        self.queues.display_kinds()
+        self.queues
+            .pending()
+            .map(|(stage, _)| stage.as_str().to_owned())
+            .collect()
     }
 
     pub(crate) fn publish_text_if_changed(&mut self, buf: &Buffer) -> Option<std::sync::Arc<str>> {

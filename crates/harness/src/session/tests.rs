@@ -1,0 +1,1120 @@
+use super::*;
+use crate::session_host::SessionFrontend;
+use protocol::UiCommand;
+use smelt_core::runtime::Core;
+use smelt_core::{config, FrontendKind, RuntimeState, StartupOverrides};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+pub(crate) fn runtime_state(tool_calling: bool) -> RuntimeState {
+    let config = config::Config {
+        providers: vec![config::ProviderConfig {
+            name: Some("test".into()),
+            provider_type: Some("openai".into()),
+            api_base: Some("http://example.invalid".into()),
+            api_key_env: None,
+            models: vec![protocol::ModelConfig {
+                name: Some("test-model".into()),
+                tool_calling: Some(tool_calling),
+                ..Default::default()
+            }],
+            agent: None,
+        }],
+        ..Default::default()
+    };
+    let models = config.resolve_models();
+    smelt_core::resolve_runtime(smelt_core::RuntimeInputs {
+        config: &config,
+        startup: &StartupOverrides::default(),
+        available_models: &models,
+        registered_modes: &[],
+        selections: &smelt_core::RuntimeSelections::default(),
+        previous: None,
+        headless: true,
+    })
+    .unwrap()
+}
+
+/// A runtime without the bundled plugins, so the compact plugin is off.
+pub(crate) fn bare_lua() -> smelt_core::lua::LuaRuntime {
+    let services = smelt_core::lua::SessionServices::for_frontend(FrontendKind::Headless);
+    #[allow(clippy::arc_with_non_send_sync)]
+    let lua = smelt_core::lua::LuaRuntime::with_shared(Arc::new(smelt_core::lua::LuaShared::new(
+        &services,
+    )));
+    lua.shared()
+        .disabled_modules
+        .lock()
+        .unwrap()
+        .insert("smelt.plugins.compact".into());
+    lua
+}
+
+fn lua_with_probe_tools() -> smelt_core::lua::LuaRuntime {
+    let lua = bare_lua();
+    lua.lua
+        .load(
+            r#"
+            smelt.tools.register({
+                name = "headless_probe",
+                description = "test tool",
+                parameters = { type = "object", properties = {} },
+                execute = function(args) return "ok" end,
+            })
+            smelt.tools.register({
+                name = "ui_only_probe",
+                description = "ui only",
+                parameters = { type = "object", properties = {} },
+                headless = false,
+                execute = function(args) return "ok" end,
+            })
+            "#,
+        )
+        .exec()
+        .unwrap();
+    lua
+}
+
+fn test_core(
+    config: RuntimeState,
+    engine: engine::EngineHandle,
+    shared: &smelt_core::lua::LuaShared,
+) -> Core {
+    let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot());
+    Core::new(
+        config,
+        engine,
+        Arc::new(protocol::clock::RealClock),
+        Arc::clone(&env),
+        smelt_core::CoreOptions::new(
+            shared,
+            smelt_worktree::project_context(&env.cwd(), None),
+            smelt_core::prompt_inputs::PromptInputs::for_runtime(&env),
+        ),
+    )
+}
+
+/// A session, its first client, and the engine side of it.
+pub(crate) struct Fixture {
+    pub session: Session,
+    pub handle: SessionHandle,
+    pub events: SessionEvents,
+    pub engine: UnboundedReceiver<UiCommand>,
+    pub engine_out: engine::EngineOutputInjector,
+}
+
+pub(crate) fn fixture(
+    config: RuntimeState,
+    lua: smelt_core::lua::LuaRuntime,
+    persistence: SessionPersistence,
+    store: Option<&std::path::Path>,
+) -> Fixture {
+    let (engine, commands, engine_out) = engine::EngineHandle::for_test();
+    let mut core = test_core(config, engine, lua.shared());
+    if let Some(root) = store {
+        core.sessions = smelt_session::SessionStorage::new(root.to_path_buf());
+    }
+    let (session, handle, events) = Session::new(core, lua, persistence);
+    Fixture {
+        session,
+        handle,
+        events,
+        engine: commands,
+        engine_out,
+    }
+}
+
+fn ephemeral(tool_calling: bool) -> Fixture {
+    let lua = if tool_calling {
+        lua_with_probe_tools()
+    } else {
+        bare_lua()
+    };
+    fixture(
+        runtime_state(tool_calling),
+        lua,
+        SessionPersistence::ephemeral().unwrap(),
+        None,
+    )
+}
+
+/// A session saving to a store under `root`.
+pub(crate) fn saving(root: &std::path::Path) -> Fixture {
+    fixture(
+        runtime_state(false),
+        bare_lua(),
+        SessionPersistence::Persistent,
+        Some(root),
+    )
+}
+
+/// Answers one turn with `reply`, returning the history the turn started from.
+pub(crate) async fn answer_turn(
+    engine: &mut UnboundedReceiver<UiCommand>,
+    engine_out: &engine::EngineOutputInjector,
+    prompt: &str,
+    reply: &str,
+) -> Vec<protocol::HistoryItem> {
+    let payload = loop {
+        match engine.recv().await {
+            Some(UiCommand::StartTurn(payload)) => break payload,
+            Some(_) => {}
+            None => panic!("expected StartTurn"),
+        }
+    };
+    let history = payload
+        .history
+        .items()
+        .expect("history items")
+        .items
+        .clone();
+    let first_index = history.len();
+    engine_out
+        .send(EngineEvent::Turn(TurnEvent::HistoryAppended {
+            turn_id: payload.turn_id,
+            delta: protocol::HistoryDelta::new(
+                first_index,
+                vec![
+                    protocol::HistoryItem::user(Content::text(prompt)),
+                    protocol::HistoryItem::assistant(protocol::AssistantStep::terminal(
+                        Some(Content::text(reply)),
+                        None,
+                        Vec::new(),
+                    )),
+                ],
+            ),
+        }))
+        .unwrap();
+    engine_out
+        .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+            turn_id: payload.turn_id,
+            history: None,
+            meta: None,
+        }))
+        .unwrap();
+    history
+}
+
+/// The events up to the end of the running turn, and how it ended.
+async fn until_turn_end(events: &mut SessionEvents) -> (Vec<SessionEvent>, TurnEnd) {
+    let mut seen = Vec::new();
+    loop {
+        match events.next().await.expect("the session ended mid-turn") {
+            SessionEvent::TurnEnded(end) => return (seen, end),
+            event => seen.push(event),
+        }
+    }
+}
+
+fn permission_request(request_id: u64, access: protocol::Access) -> EngineEvent {
+    EngineEvent::RequestPermission {
+        request_id,
+        invocation_id: protocol::InvocationId::new(request_id),
+        call_id: "call".into(),
+        tool_name: "headless_probe".into(),
+        provider: None,
+        native: None,
+        args: HashMap::new(),
+        called_at_ms: 0,
+        summary: Default::default(),
+        access,
+    }
+}
+
+#[test]
+fn child_output_keeps_json_shape_but_never_forwards_host_calls() {
+    let child = |event| EngineEvent::AgentOutput {
+        session_id: "session".into(),
+        agent_id: "child".into(),
+        generation: 1,
+        event: Box::new(event),
+    };
+    let event = child(EngineEvent::Turn(TurnEvent::TextDelta {
+        delta: "hello".into(),
+    }));
+    let expected = serde_json::to_value(&event).unwrap();
+    let output = SessionOutput::from_event(event).unwrap();
+    assert_eq!(serde_json::to_value(output).unwrap(), expected);
+    assert!(
+        SessionOutput::from_event(child(permission_request(1, protocol::Access::Read))).is_none()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn continuation_tokens_are_single_use_and_scoped_to_the_conversation() {
+    let mut session = ephemeral(false).session;
+    turn::announce_end(&mut session, TurnEnd::Complete, true);
+    let token = session.engine_state().continuation_token.unwrap();
+    assert!(!session.turns().consume_continuation(token + 1));
+    assert!(session.turns().consume_continuation(token));
+    assert!(!session.turns().consume_continuation(token));
+    turn::announce_end(&mut session, TurnEnd::Complete, true);
+    let old = session.engine_state().continuation_token.unwrap();
+    session.open(Open::New).await.unwrap();
+    assert_eq!(session.turns().cancel_generation(), 1);
+    turn::announce_end(&mut session, TurnEnd::Complete, true);
+    assert!(!session.turns().consume_continuation(old));
+    session.turns().invalidate_callbacks();
+    assert_eq!(session.turns().cancel_generation(), 2);
+    assert!(session.engine_state().continuation_token.is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ephemeral_session_artifacts_are_writable_at_read_access() {
+    let fixture = ephemeral(false);
+    let plan = fixture.session.artifact_dir().join("plan.md");
+    let rules = fixture.session.core.permissions.rules(Vec::new());
+    assert_eq!(
+        rules.need(&plan, smelt_core::permissions::Intent::Write),
+        Some(protocol::Access::Read)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_policy_settles_approvals_it_decides_and_asks_the_client_otherwise() {
+    let Fixture {
+        mut session,
+        mut events,
+        mut engine,
+        ..
+    } = ephemeral(true);
+
+    session.handle_control_event(&permission_request(7, protocol::Access::Read));
+    assert!(matches!(
+        engine.try_recv(),
+        Ok(UiCommand::PermissionDecision { approved: true, .. })
+    ));
+
+    session.handle_control_event(&permission_request(8, protocol::Access::Write));
+    assert!(engine.try_recv().is_err(), "the client decides this one");
+    let Some(SessionEvent::Approval(request)) = events.next().await else {
+        panic!("expected an approval request");
+    };
+    assert_eq!(request.request_id, 8);
+    assert_eq!(request.tool_name, "headless_probe");
+
+    for request_id in [99, 8, 8] {
+        session.answer_approval(
+            request_id,
+            Approval {
+                choice: ApprovalChoice::No,
+                message: None,
+            },
+        );
+    }
+    assert!(matches!(
+        engine.try_recv(),
+        Ok(UiCommand::PermissionDecision {
+            request_id: 8,
+            approved: false,
+            ..
+        })
+    ));
+    assert!(
+        engine.try_recv().is_err(),
+        "only pending approvals can be answered"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_approval_for_the_session_lets_later_calls_run_without_asking() {
+    let Fixture {
+        mut session,
+        mut events,
+        mut engine,
+        ..
+    } = ephemeral(true);
+
+    session.handle_control_event(&permission_request(1, protocol::Access::Write));
+    let Some(SessionEvent::Approval(request)) = events.next().await else {
+        panic!("expected an approval request");
+    };
+    session.serve_now(Command::Answer {
+        request_id: request.request_id,
+        approval: Approval {
+            choice: ApprovalChoice::Session,
+            message: None,
+        },
+    });
+    assert!(matches!(
+        engine.try_recv(),
+        Ok(UiCommand::PermissionDecision {
+            request_id: 1,
+            approved: true,
+            ..
+        })
+    ));
+
+    session.handle_control_event(&permission_request(2, protocol::Access::Write));
+    assert!(matches!(
+        engine.try_recv(),
+        Ok(UiCommand::PermissionDecision {
+            request_id: 2,
+            approved: true,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_attaches_is_asked_what_the_previous_one_left_unanswered() {
+    let Fixture {
+        mut session,
+        events,
+        ..
+    } = ephemeral(true);
+    session.handle_control_event(&permission_request(3, protocol::Access::Write));
+
+    drop(events);
+    let (attached, mut events) = tokio::sync::mpsc::unbounded_channel();
+    session.serve_now(Command::Attach(attached));
+
+    let Some(SessionEvent::Approval(request)) = events.recv().await else {
+        panic!("expected the waiting approval request");
+    };
+    assert_eq!(request.request_id, 3);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn headless_notebook_preparation_retains_preview_and_rejects_newer_read() {
+    let Fixture {
+        mut session,
+        engine: mut commands,
+        ..
+    } = ephemeral(true);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("prepared.ipynb");
+    let raw = serde_json::json!({ "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{ "cell_type": "code", "id": "cell", "metadata": {},
+            "source": ["PROBE_OLD\n"], "execution_count": null, "outputs": [] }] })
+    .to_string();
+    std::fs::write(&path, &raw).unwrap();
+    let path = path.to_str().unwrap();
+    let revision = smelt_tools::workspace::Workspace::metadata(
+        session.core.workspace.as_ref(),
+        std::path::Path::new(path),
+    )
+    .unwrap()
+    .revision;
+    session
+        .core
+        .files
+        .record_read(path, raw.clone(), (0, 1), revision);
+    let lua = &session.lua;
+    lua.lua
+        .load(include_str!(
+            "../../../../runtime/lua/smelt/plugins/notebook.lua"
+        ))
+        .set_environment(smelt_core::lua::module::bundled_chunk_environment(&lua.lua).unwrap())
+        .exec()
+        .unwrap();
+    let args = HashMap::from([
+        ("notebook_path".into(), serde_json::json!(path)),
+        ("cell_number".into(), serde_json::json!(0)),
+        ("new_source".into(), serde_json::json!("PROBE_NEW\n")),
+    ]);
+    let invocation = protocol::InvocationId::new(91);
+    crate::session_host::tools::evaluate(
+        &mut session,
+        91,
+        invocation,
+        "edit_notebook".into(),
+        args.clone(),
+        protocol::AgentMode::default(),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        session.drive_lua();
+        if let Ok(UiCommand::ToolEvaluationResponse { evaluation, .. }) = commands.try_recv() {
+            assert!(
+                evaluation.metadata.preflight_error.is_none(),
+                "{:?}",
+                evaluation.metadata
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "notebook preparation stalled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let updated = raw.replace("PROBE_OLD", "EXTERNAL_CHANGE");
+    std::fs::write(path, &updated).unwrap();
+    let updated_revision = session
+        .core
+        .workspace
+        .metadata(std::path::Path::new(path))
+        .unwrap()
+        .revision;
+    session
+        .core
+        .files
+        .record_read(path, updated.clone(), (0, 1), updated_revision);
+    let preview = session
+        .lua
+        .tool_preview_output("edit_notebook", &args, Some(invocation))
+        .unwrap();
+    assert!(preview
+        .content_fields
+        .iter()
+        .any(|field| field.name == "old_source" && field.content.contains("PROBE_OLD")));
+    crate::session_host::tools::dispatch(
+        &mut session,
+        92,
+        invocation,
+        "notebook-call".into(),
+        "edit_notebook".into(),
+        args.clone(),
+    );
+    loop {
+        session.drive_lua();
+        if let Ok(UiCommand::ToolResult {
+            content, is_error, ..
+        }) = commands.try_recv()
+        {
+            assert!(is_error);
+            assert!(
+                content.contains("changed since edit preparation"),
+                "{content}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "notebook execution stalled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), updated);
+    assert!(session
+        .lua
+        .tool_preview_output("edit_notebook", &args, Some(invocation))
+        .is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_starts_with_the_complete_target_and_request_config() {
+    let mut config = runtime_state(false);
+    config.active_model_mut().unwrap().config.max_tokens = Some(3210);
+    config.settings.cache_ttl_long = true;
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = fixture(
+        config,
+        bare_lua(),
+        SessionPersistence::ephemeral().unwrap(),
+        None,
+    );
+
+    let client = async move {
+        handle.send(Content::text("hello"));
+        let Some(UiCommand::StartTurn(payload)) = engine.recv().await else {
+            panic!("expected StartTurn");
+        };
+        assert_eq!(payload.model_target.model, "test-model");
+        assert_eq!(payload.model_target.api_base, "http://example.invalid");
+        assert_eq!(payload.model_target.provider_type, "openai");
+        assert_eq!(payload.model_target.config.max_tokens, Some(3210));
+        assert_eq!(payload.model_target.config.tool_calling, Some(false));
+        assert!(payload.request_config.cache_ttl_long);
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id: payload.turn_id,
+                history: None,
+                meta: None,
+            }))
+            .unwrap();
+        let (_, end) = until_turn_end(&mut events).await;
+        assert_eq!(end, TurnEnd::Complete);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn steering_commits_only_the_active_turn_and_ignores_old_failures() {
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = ephemeral(false);
+    let client = async move {
+        handle.send(Content::text("previous"));
+        answer_turn(&mut engine, &engine_out, "previous", "done").await;
+        assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
+        handle.open(Open::New).await.unwrap();
+        handle.cancel();
+        handle.send(Content::text("start"));
+        let Some(UiCommand::StartTurn(payload)) = engine.recv().await else {
+            panic!("expected start")
+        };
+        let turn_id = payload.turn_id;
+        assert!(turn_id > 1, "the previous session used id 1");
+        let first = payload.history.items().unwrap().items.len();
+        let id = protocol::SteerId::new(1);
+        let input = Content::text("steer");
+        handle.control(TurnControl::Steer {
+            id,
+            input: protocol::StartTurnInput::user(input.clone()),
+        });
+        assert!(
+            matches!(engine.recv().await, Some(UiCommand::Steer { id: actual, .. }) if actual == id)
+        );
+        engine_out
+            .send(EngineEvent::TurnPreparationError {
+                session_id: "previous".into(),
+                turn_id,
+                message: "stale".into(),
+            })
+            .unwrap();
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id: 1,
+                history: None,
+                meta: None,
+            }))
+            .unwrap();
+        let item = protocol::HistoryItem::user(input);
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::Steered {
+                turn_id,
+                ids: vec![id],
+                delta: protocol::HistoryDelta::new(first, vec![item.clone()]),
+            }))
+            .unwrap();
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id,
+                history: None,
+                meta: None,
+            }))
+            .unwrap();
+        let (seen, end) = until_turn_end(&mut events).await;
+        assert_eq!(end, TurnEnd::Complete);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(handle.history().await.unwrap().last(), Some(&item));
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_native_session_failure_does_not_end_the_next_prompt() {
+    let Fixture {
+        session,
+        handle,
+        mut engine,
+        engine_out,
+        mut events,
+    } = ephemeral(false);
+    let client = async move {
+        let id = handle.info().await.unwrap().id;
+        engine_out
+            .send(EngineEvent::NativeSessionState {
+                session_id: id.clone(),
+                active: true,
+                working: false,
+            })
+            .unwrap();
+        engine_out
+            .send(EngineEvent::NativeSessionEvent {
+                session_id: id,
+                event: Box::new(EngineEvent::Turn(TurnEvent::TurnError {
+                    message: "background failed".into(),
+                    kind: None,
+                    retry_at_ms: None,
+                })),
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(event) = events.next().await {
+                if let SessionEvent::Notice {
+                    kind: MessageKind::Error,
+                    body,
+                } = event
+                {
+                    assert_eq!(body, "background failed");
+                    return;
+                }
+            }
+            panic!("session closed before the background report");
+        })
+        .await
+        .expect("the client should not have to send another prompt");
+        handle.send(Content::text("next"));
+        answer_turn(&mut engine, &engine_out, "next", "ok").await;
+        assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancellation_during_file_preparation_never_submits_to_the_engine() {
+    let Fixture {
+        session,
+        handle,
+        mut engine,
+        mut events,
+        engine_out,
+    } = ephemeral(false);
+    let client = async move {
+        handle.send(Prompt::Typed("inspect @missing.txt".into()));
+        handle.cancel();
+        assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Cancelled);
+        assert!(engine.try_recv().is_err());
+        handle.send(Content::text("next"));
+        answer_turn(&mut engine, &engine_out, "next", "ok").await;
+        assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
+        handle.close().await.unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(session.run(), client)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_fails_when_the_engine_disconnects() {
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        ..
+    } = ephemeral(false);
+
+    let client = async move {
+        handle.send(Content::text("hello"));
+        assert!(matches!(engine.recv().await, Some(UiCommand::StartTurn(_))));
+        drop(engine);
+        let (seen, end) = until_turn_end(&mut events).await;
+        assert!(matches!(end, TurnEnd::Errored { .. }));
+        assert!(seen.iter().any(|event| matches!(
+            event,
+            SessionEvent::Output(SessionOutput::Turn(TurnEvent::TurnError { message, .. }))
+                if message.contains("engine disconnected")
+        )));
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(session.run(), client)
+    })
+    .await
+    .expect("the turn should not hang after the engine disconnects");
+}
+
+#[test]
+fn tool_defs_hold_the_registry_and_filter_by_visibility() {
+    let registry = ephemeral(true).session.project_context().tools;
+    assert!(registry
+        .iter()
+        .any(|tool| tool.name == "headless_probe" && tool.headless));
+    assert!(registry
+        .iter()
+        .any(|tool| tool.name == "ui_only_probe" && !tool.headless));
+    let available: Vec<_> = registry
+        .iter()
+        .filter(|tool| protocol::ToolVisibility::Headless.includes(tool.headless))
+        .collect();
+    assert!(available.iter().any(|tool| tool.name == "headless_probe"));
+    assert!(!available.iter().any(|tool| tool.name == "ui_only_probe"));
+}
+
+#[test]
+fn ui_only_tools_are_denied_at_evaluation() {
+    let Fixture {
+        mut session,
+        mut engine,
+        ..
+    } = ephemeral(true);
+    crate::session_host::tools::evaluate(
+        &mut session,
+        7,
+        protocol::InvocationId::new(7),
+        "ui_only_probe".into(),
+        HashMap::new(),
+        protocol::AgentMode::default(),
+    );
+
+    match engine.try_recv().unwrap() {
+        UiCommand::ToolEvaluationResponse {
+            request_id,
+            evaluation,
+        } => {
+            assert_eq!(request_id, 7);
+            assert_eq!(evaluation.decision, protocol::Decision::Deny);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[test]
+fn ui_only_tools_are_rejected_at_dispatch() {
+    let Fixture {
+        mut session,
+        mut engine,
+        ..
+    } = ephemeral(true);
+    crate::session_host::tools::dispatch(
+        &mut session,
+        7,
+        protocol::InvocationId::new(1),
+        "call-1".into(),
+        "ui_only_probe".into(),
+        HashMap::new(),
+    );
+
+    match engine.try_recv().unwrap() {
+        UiCommand::ToolResult {
+            request_id,
+            call_id,
+            content,
+            is_error,
+            ..
+        } => {
+            assert_eq!(request_id, 7);
+            assert_eq!(call_id, "call-1");
+            assert!(is_error);
+            assert!(content.contains("not available without a terminal"));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn lua_turn_events_fire_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        mut session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let lua = session.lua.execution();
+    session
+        .lend(|| {
+            lua.lua
+                .load(
+                    r#"
+                    seen = {}
+                    smelt.events.on({ "turn_start", "turn_complete", "turn_end" }, function(_, name)
+                        table.insert(seen, name)
+                    end)
+                    "#,
+                )
+                .exec()
+        })
+        .unwrap();
+
+    let client = async move {
+        handle.send(Content::text("hello"));
+        answer_turn(&mut engine, &engine_out, "hello", "hi").await;
+        let (_, end) = until_turn_end(&mut events).await;
+        assert_eq!(end, TurnEnd::Complete);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+
+    let seen: Vec<String> = lua.lua.globals().get("seen").unwrap();
+    assert_eq!(seen, ["turn_start", "turn_complete", "turn_end"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_interrupted_turn_keeps_the_history_it_reports_on_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let reported = vec![protocol::HistoryItem::user(Content::text("hello"))];
+
+    let client = async move {
+        handle.send(Content::text("hello"));
+        let Some(UiCommand::StartTurn(payload)) = engine.recv().await else {
+            panic!("expected StartTurn");
+        };
+        let first_index = payload.history.items().expect("history items").items.len();
+        handle.cancel();
+        handle.cancel();
+        handle.control(TurnControl::Withdraw {
+            ids: vec![protocol::SteerId::new(1)],
+        });
+        handle.info().await.unwrap();
+        assert!(matches!(engine.try_recv(), Ok(UiCommand::Cancel)));
+        assert!(engine.try_recv().is_err(), "cancellation ends turn control");
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id: payload.turn_id,
+                history: Some(protocol::HistoryDelta::new(first_index, reported.clone())),
+                meta: Some(protocol::TurnMeta {
+                    elapsed_ms: 0,
+                    avg_tps: None,
+                    display_tps: None,
+                    interrupted: true,
+                }),
+            }))
+            .unwrap();
+        let (_, end) = until_turn_end(&mut events).await;
+        assert_eq!(end, TurnEnd::Cancelled);
+        assert_eq!(handle.history().await.unwrap()[first_index..], reported[..]);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_outlives_a_client_another_takes_over_between_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        session,
+        handle,
+        events: mut first,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+
+    let clients = async move {
+        handle.send(Content::text("one"));
+        answer_turn(&mut engine, &engine_out, "one", "1").await;
+        assert_eq!(until_turn_end(&mut first).await.1, TurnEnd::Complete);
+
+        // A second client takes over; the first hears nothing more.
+        let mut second = handle.attach().await.unwrap();
+        assert!(first.next().await.is_none());
+
+        handle.send(Content::text("two"));
+        let history = answer_turn(&mut engine, &engine_out, "two", "2").await;
+        assert_eq!(until_turn_end(&mut second).await.1, TurnEnd::Complete);
+        assert_eq!(history.len(), 3, "cwd note and the first turn");
+        assert_eq!(handle.history().await.unwrap().len(), 5);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), clients);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_open_keeps_the_active_session_and_its_history() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let client = async move {
+        let id = handle.info().await.unwrap().id;
+        handle.send(Content::text("first"));
+        answer_turn(&mut engine, &engine_out, "first", "one").await;
+        until_turn_end(&mut events).await;
+        let history = handle.history().await.unwrap();
+        assert!(handle.open(Open::Resume("missing".into())).await.is_err());
+        assert_eq!(handle.info().await.unwrap().id, id);
+        assert_eq!(handle.open(Open::Resume(id.clone())).await.unwrap().id, id);
+        handle.send(Content::text("second"));
+        let sent = answer_turn(&mut engine, &engine_out, "second", "two").await;
+        assert_eq!(sent, history);
+        until_turn_end(&mut events).await;
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_access_survives_rewind_but_not_a_conversation_switch() {
+    let mut session = ephemeral(false).session;
+    session
+        .apply_history(&protocol::HistoryDelta::new(
+            0,
+            vec![protocol::HistoryItem::user(Content::text("first"))],
+        ))
+        .unwrap();
+    session
+        .core
+        .permissions
+        .allow("probe", protocol::Access::Write);
+    session
+        .core
+        .files
+        .record_read("/file", "first".into(), (1, 1), 1);
+    session.rewind(0).unwrap();
+    assert!(session.open(Open::Resume("missing".into())).await.is_err());
+    assert!(session
+        .core
+        .permissions
+        .allowed("probe", protocol::Access::Write));
+    assert!(session.core.files.has("/file"));
+    session.open(Open::New).await.unwrap();
+    assert!(!session
+        .core
+        .permissions
+        .allowed("probe", protocol::Access::Write));
+    assert!(!session.core.files.has("/file"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shell_streams_before_exit_and_cancels_when_the_caller_leaves() {
+    use tokio::io::AsyncReadExt;
+    let Fixture {
+        session, handle, ..
+    } = ephemeral(false);
+    let client = async move {
+        let (mut read, write) = tokio::io::duplex(16);
+        {
+            let shell = handle.shell("printf ready; exec sleep 60", write, tokio::io::sink());
+            let mut bytes = [0; 5];
+            tokio::select! {
+                result = shell => panic!("unexpected exit: {result:?}"),
+                result = read.read_exact(&mut bytes) => result.unwrap(),
+            };
+            assert_eq!(&bytes, b"ready");
+        }
+        assert_eq!(
+            handle
+                .shell("exit 3", tokio::io::sink(), tokio::io::sink())
+                .await
+                .unwrap(),
+            Some(3)
+        );
+        handle.close().await.unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(session.run(), client)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn losing_the_last_handle_cancels_the_turn_and_discards_queued_prompts() {
+    let Fixture {
+        session,
+        handle,
+        mut engine,
+        engine_out,
+        ..
+    } = ephemeral(false);
+    let client = async move {
+        handle.send(Content::text("first"));
+        let Some(UiCommand::StartTurn(turn)) = engine.recv().await else {
+            panic!("expected a turn")
+        };
+        handle.send(Content::text("second"));
+        handle.info().await.unwrap();
+        drop(handle);
+        assert!(matches!(engine.recv().await, Some(UiCommand::Cancel)));
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id: turn.turn_id,
+                history: None,
+                meta: None,
+            }))
+            .unwrap();
+        while let Some(command) = engine.recv().await {
+            assert!(!matches!(command, UiCommand::StartTurn(_)));
+        }
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_ends_once_every_handle_is_gone() {
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        ..
+    } = ephemeral(false);
+    drop(handle);
+    tokio::time::timeout(std::time::Duration::from_secs(5), session.run())
+        .await
+        .expect("the session should end without handles");
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rewinding_a_fork_keeps_the_source_and_persists_the_new_branch() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let client = async move {
+        let source = handle.info().await.unwrap().id;
+        assert!(handle.open(Open::Fork).await.is_err());
+        for prompt in ["first", "second"] {
+            handle.send(Content::text(prompt));
+            answer_turn(&mut engine, &engine_out, prompt, "reply").await;
+            assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
+        }
+        let original = handle.history().await.unwrap();
+        let fork = handle.open(Open::Fork).await.unwrap().id;
+        assert_ne!(source, fork);
+        let index = original.len() - 2;
+        assert!(handle.rewind(index + 1).await.is_err());
+        assert_eq!(handle.history().await.unwrap(), original);
+        handle.rewind(index).await.unwrap();
+        assert_eq!(handle.history().await.unwrap(), original[..index]);
+        handle.open(Open::Resume(source)).await.unwrap();
+        assert_eq!(handle.history().await.unwrap(), original);
+        handle.open(Open::Resume(fork)).await.unwrap();
+        assert_eq!(handle.history().await.unwrap(), original[..index]);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_saved_session_continues_in_a_new_session() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let first = async move {
+        handle.send(Content::text("first"));
+        answer_turn(&mut engine, &engine_out, "first", "one").await;
+        until_turn_end(&mut events).await;
+        let id = handle.info().await.unwrap().id;
+        handle.close().await.unwrap();
+        id
+    };
+    let ((), id) = tokio::join!(session.run(), first);
+
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let second = async move {
+        let info = handle.open(Open::Resume(id.clone())).await.unwrap();
+        assert_eq!(info.id, id);
+        handle.send(Content::text("second"));
+        let history = answer_turn(&mut engine, &engine_out, "second", "two").await;
+        assert_eq!(history.len(), 3, "the first turn; the cwd is unchanged");
+        until_turn_end(&mut events).await;
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), second);
+}

@@ -2,7 +2,8 @@
 //! notebooks and the web.
 //!
 //! `Toolset::builtin(cwd)` offers the built-in tools to a `smelt_kernel`
-//! turn; implement `Tool` to add more.
+//! turn. Use [`Toolset::builtin_in`] with [`Env::in_workspace`] to supply
+//! the filesystem and process implementation. Implement [`Tool`] to add more.
 
 pub mod builtin;
 pub mod fs;
@@ -15,5 +16,6 @@ pub mod path_display;
 pub mod process;
 mod shell;
 mod tool;
+pub mod workspace;
 
 pub use tool::{Args, Confinement, Context, Described, Env, Tool, Toolset};

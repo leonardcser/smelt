@@ -255,7 +255,7 @@ pub use document::{
     HistoryView, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata, SessionDocument,
 };
 pub use ephemeral_dir::EphemeralDir;
-pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess};
+pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess, SessionFork};
 pub use snapshots::{CheckpointEvents, HistorySnapshots};
 pub use storage::*;
 

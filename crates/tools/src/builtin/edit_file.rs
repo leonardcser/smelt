@@ -93,15 +93,23 @@ impl Tool for EditFile {
     ) -> BoxFuture<'a, Result<Value, String>> {
         let edit = Edit::new(args, cx);
         let files = cx.env.files.clone();
+        let workspace = cx.env.workspace.clone();
         Box::pin(async move {
             let plan = blocking(move || {
-                checked_plan_edit_file(&edit.path, &edit.old, &edit.new, edit.all, &files)
+                checked_plan_edit_file(
+                    workspace.as_ref(),
+                    &edit.path,
+                    &edit.old,
+                    &edit.new,
+                    edit.all,
+                    &files,
+                )
             })
             .await?;
             Ok(json!({
                 "old_content": plan.outcome.old_content,
                 "new_content": plan.outcome.new_content,
-                "mtime_ms": plan.mtime_ms,
+                "revision": plan.revision,
             }))
         })
     }
@@ -110,20 +118,22 @@ impl Tool for EditFile {
         let edit = Edit::new(args, cx);
         let shown = str_arg(args, "file_path").to_string();
         let files = cx.env.files.clone();
-        let expected_mtime_ms = cx
+        let workspace = cx.env.workspace.clone();
+        let expected_revision = cx
             .prepared
             .as_ref()
-            .and_then(|prepared| prepared.get("mtime_ms"))
+            .and_then(|prepared| prepared.get("revision"))
             .and_then(Value::as_u64);
         Box::pin(async move {
             let edited = blocking(move || {
                 checked_edit_file(
+                    workspace.as_ref(),
                     &edit.path,
                     &edit.old,
                     &edit.new,
                     edit.all,
                     &files,
-                    expected_mtime_ms,
+                    expected_revision,
                 )
             })
             .await;

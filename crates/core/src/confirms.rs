@@ -49,6 +49,14 @@ impl Confirms {
         result
     }
 
+    pub fn take_request(&mut self, request_id: u64) -> Option<ConfirmEntry> {
+        let handle = self
+            .pending
+            .iter()
+            .find_map(|(&handle, entry)| (entry.req.request_id == request_id).then_some(handle))?;
+        self.take(handle)
+    }
+
     pub fn cancel_invocation(&mut self, invocation_id: protocol::InvocationId) -> Vec<u64> {
         let handles: Vec<_> = self
             .pending

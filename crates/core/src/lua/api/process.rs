@@ -193,19 +193,23 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let args = args.unwrap_or_default();
                 let cancel = crate::lua::current_task_cancel().unwrap_or_default();
                 let sink = s.resume_sink();
+                let workspace = s.workspace();
                 tokio::spawn(async move {
-                    let payload = match process::run_async(&cmd, &args, &parsed, cancel).await {
-                        Ok(process::RunOutcome::Done(out)) => serde_json::json!({
-                            "stdout": out.stdout,
-                            "stderr": out.stderr,
-                            "exit_code": out.exit_code,
-                            "timed_out": out.timed_out,
-                        }),
-                        Ok(process::RunOutcome::Cancelled) => {
-                            serde_json::json!({ "__cancelled": true })
-                        }
-                        Err(err) => serde_json::json!({ "err": err.to_string() }),
-                    };
+                    let payload =
+                        match process::run_async(workspace.as_ref(), &cmd, &args, &parsed, cancel)
+                            .await
+                        {
+                            Ok(process::RunOutcome::Done(out)) => serde_json::json!({
+                                "stdout": out.stdout,
+                                "stderr": out.stderr,
+                                "exit_code": out.exit_code,
+                                "timed_out": out.timed_out,
+                            }),
+                            Ok(process::RunOutcome::Cancelled) => {
+                                serde_json::json!({ "__cancelled": true })
+                            }
+                            Err(err) => serde_json::json!({ "err": err.to_string() }),
+                        };
                     sink.resolve_json(task_id, payload);
                 });
                 Ok(())

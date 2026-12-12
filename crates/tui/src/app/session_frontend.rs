@@ -2,9 +2,7 @@
 
 use protocol::ToolOutcome;
 use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
-use smelt_harness::session_host::requests::{RequestDecision, RequestHooks, TurnRun};
-use smelt_harness::session_host::SessionFrontend;
-use smelt_session::OpenSession;
+use smelt_harness::session_host::{SessionFrontend, SessionRuntime};
 
 use super::transcript::TranscriptDocument;
 use super::TuiApp;
@@ -16,12 +14,12 @@ impl SessionFrontend for TuiApp {
         &mut self.core
     }
 
-    fn open_session(&self) -> &OpenSession<TranscriptDocument> {
-        self.conversation.open()
+    fn runtime(&self) -> &SessionRuntime<TranscriptDocument> {
+        &self.conversation.runtime
     }
 
-    fn open_session_mut(&mut self) -> &mut OpenSession<TranscriptDocument> {
-        self.conversation.open_mut()
+    fn runtime_mut(&mut self) -> &mut SessionRuntime<TranscriptDocument> {
+        &mut self.conversation.runtime
     }
 
     fn lua(&self) -> smelt_core::lua::runtime::LuaExecution {
@@ -37,19 +35,16 @@ impl SessionFrontend for TuiApp {
         ToolVisibility::Interactive
     }
 
-    fn active_run(&self) -> Option<TurnRun> {
-        self.active_agent_turn_id().map(|turn_id| TurnRun {
-            turn_id,
-            cancel_generation: self.conversation.cancel_generation(),
-        })
+    fn completion_can_apply(&self) -> bool {
+        TuiApp::completion_can_apply(self)
     }
 
-    fn request_hooks(&mut self) -> &mut RequestHooks {
-        &mut self.host_work.request_hooks
+    fn has_queued_request(&self) -> bool {
+        self.prompt.has_queued_request()
     }
 
-    fn request_hook_resolved(&mut self, decision: Option<&RequestDecision>) -> bool {
-        self.settle_request_hook(decision)
+    fn request_hook_resolved(&mut self) {
+        self.settle_request_hook();
     }
 
     /// A tool that changes the working directory reports once the change

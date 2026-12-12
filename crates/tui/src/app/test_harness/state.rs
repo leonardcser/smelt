@@ -376,7 +376,7 @@ impl TestApp {
             .pending_history_appends()
             .iter()
             .any(|append| {
-                append.delivery() == crate::app::PendingHistoryDelivery::FollowUpIfUnconsumed
+                append.is_delivery()
                     && !submitted
                         .as_ref()
                         .is_some_and(|item| append.matches_history_item(item))
@@ -583,10 +583,13 @@ impl TestApp {
     /// Record `content` as read from `path`, as `read_file` does, so edit
     /// tools treat the file as seen.
     pub fn record_file_read(&self, path: &str, content: &str) {
-        self.tui
-            .core
-            .files
-            .record_read(path, content.to_string(), (0, content.len()));
+        let core = &self.tui.core;
+        let revision = core
+            .workspace
+            .metadata(std::path::Path::new(path))
+            .map_or(0, |metadata| metadata.revision);
+        core.files
+            .record_read(path, content.to_string(), (0, content.len()), revision);
     }
 
     pub fn runtime_home(&self) -> &std::path::Path {

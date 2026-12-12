@@ -856,7 +856,7 @@ mod tests {
             .collect()
     }
 
-    fn pending_mode_appends(app: &crate::app::TuiApp) -> Vec<&crate::app::PendingHistoryAppend> {
+    fn pending_mode_appends(app: &crate::app::TuiApp) -> Vec<&protocol::HistoryAppend> {
         app.conversation
             .pending_history_appends()
             .iter()
@@ -1589,7 +1589,7 @@ mod tests {
             .conversation
             .pending_history_appends()
             .iter()
-            .map(|append| append.history_item())
+            .map(|append| append.item.clone())
             .collect::<Vec<_>>();
 
         app.tui.set_mode(AgentMode::parse("write").unwrap(), false);
@@ -1599,7 +1599,7 @@ mod tests {
             .conversation
             .pending_history_appends()
             .iter()
-            .map(|append| append.history_item())
+            .map(|append| append.item.clone())
             .collect::<Vec<_>>();
         let expected_apply =
             protocol::HistoryItem::note(protocol::HistoryNote::mode_change_for_transition(
@@ -1619,7 +1619,7 @@ mod tests {
             .conversation
             .pending_history_appends()
             .iter()
-            .map(|append| append.history_item())
+            .map(|append| append.item.clone())
             .collect::<Vec<_>>();
         assert_eq!(after_normal, before);
         assert!(pending_mode_appends(&app.tui).is_empty());

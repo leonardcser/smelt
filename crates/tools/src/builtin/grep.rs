@@ -1,6 +1,7 @@
 use crate::grep::{self, Mode};
 use crate::tool::{bool_arg, int_arg, str_arg};
-use crate::{process, Args, Context, Tool};
+use crate::workspace::{ProcessKind, ProcessSpec};
+use crate::{Args, Context, Tool};
 use futures_util::future::BoxFuture;
 use protocol::{Access, ToolOutcome};
 use serde_json::{json, Value};
@@ -67,28 +68,12 @@ impl Tool for Grep {
     }
 }
 
-/// What a search lists, which sets the unit it counts.
-#[derive(Clone, Copy)]
-enum Listing {
-    Files,
-    Lines,
-    Counts,
-}
-
-impl Listing {
-    fn unit(self) -> &'static str {
-        match self {
-            Self::Files => "file",
-            Self::Lines => "line",
-            Self::Counts => "match",
-        }
-    }
-}
-
 async fn search(args: &Args, cx: &Context) -> ToolOutcome {
     let count = |key| int_arg(args, key).and_then(|n| usize::try_from(n).ok());
-    let offset = count("offset").unwrap_or(0);
-    let head_limit = count("head_limit").unwrap_or(DEFAULT_HEAD_LIMIT);
+    let page = grep::Page {
+        offset: count("offset").unwrap_or(0),
+        limit: count("head_limit").unwrap_or(DEFAULT_HEAD_LIMIT),
+    };
     let timeout_ms = int_arg(args, "timeout_ms")
         .and_then(|ms| u64::try_from(ms).ok())
         .filter(|ms| *ms > 0)
@@ -100,18 +85,11 @@ async fn search(args: &Args, cx: &Context) -> ToolOutcome {
     };
 
     let searched = async {
-        match ripgrep(args, cx, mode, timeout_ms).await {
-            Ok(output) => Ok((
-                output,
-                match mode {
-                    Mode::Content => Listing::Lines,
-                    Mode::FilesWithMatches => Listing::Files,
-                    Mode::Count => Listing::Counts,
-                },
-            )),
-            Err(_) => fallback(args, cx, timeout_ms)
+        match ripgrep(args, cx, mode, page, timeout_ms).await {
+            Ok(output) => Ok((output, mode)),
+            Err(_) => fallback(args, cx, page, timeout_ms)
                 .await
-                .map(|output| (output, Listing::Lines)),
+                .map(|output| (output, Mode::Content)),
         }
     };
     // Dropping the search kills it.
@@ -123,20 +101,12 @@ async fn search(args: &Args, cx: &Context) -> ToolOutcome {
         () = cx.cancel.cancelled() => return ToolOutcome::error("cancelled"),
     };
 
-    let relative = |text: &str| -> String {
-        text.split_inclusive('\n')
-            .map(|line| cx.relative(line))
-            .collect()
+    let unit = match listing {
+        Mode::FilesWithMatches => "file",
+        Mode::Content => "line",
+        Mode::Count => "match",
     };
-    let mut combined = output.stdout.clone();
-    if !output.stderr.is_empty() {
-        if !combined.is_empty() {
-            combined.push('\n');
-        }
-        combined.push_str(&output.stderr);
-    }
-    let combined = relative(&combined);
-    let counted = display_count(&relative(&output.stdout), listing);
+    let counted = super::display_count(output.total, unit);
 
     if output.timed_out {
         return ToolOutcome::new(
@@ -145,14 +115,21 @@ async fn search(args: &Args, cx: &Context) -> ToolOutcome {
             Some(counted),
         );
     }
-    if combined.is_empty() {
-        return ToolOutcome::new(
-            "no matches found".to_string(),
-            false,
-            Some(super::display_count(0, listing.unit())),
-        );
+    if output.total == 0 && output.stderr.is_empty() && output.exit_code == 1 {
+        return ToolOutcome::new("no matches found".into(), false, Some(counted));
     }
-    let content = window(&combined, offset, head_limit);
+    let mut content = String::new();
+    for (index, line) in output
+        .stdout
+        .lines()
+        .chain(output.stderr.lines())
+        .enumerate()
+    {
+        if index > 0 {
+            content.push('\n');
+        }
+        content.push_str(&cx.relative(line));
+    }
     if output.exit_code != 0 {
         return ToolOutcome::error(content);
     }
@@ -163,6 +140,7 @@ async fn ripgrep(
     args: &Args,
     cx: &Context,
     mode: Mode,
+    page: grep::Page,
     timeout_ms: u64,
 ) -> Result<grep::Output, String> {
     let path = str_arg(args, "path");
@@ -181,6 +159,7 @@ async fn ripgrep(
     };
     let opts = grep::Options {
         mode,
+        page,
         case_insensitive: bool_arg(args, "-i").unwrap_or(false),
         multiline: bool_arg(args, "multiline").unwrap_or(false),
         line_numbers: bool_arg(args, "-n").unwrap_or(true),
@@ -193,13 +172,24 @@ async fn ripgrep(
         timeout: Some(Duration::from_millis(timeout_ms)),
         sandbox,
     };
-    grep::run(str_arg(args, "pattern"), path, &cx.env.cwd, &opts)
-        .await
-        .map_err(|error| error.to_string())
+    grep::run(
+        cx.env.workspace.as_ref(),
+        str_arg(args, "pattern"),
+        path,
+        &cx.env.cwd,
+        &opts,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Searches with `grep` where ripgrep is missing. Lists matching lines.
-async fn fallback(args: &Args, cx: &Context, timeout_ms: u64) -> Result<grep::Output, String> {
+async fn fallback(
+    args: &Args,
+    cx: &Context,
+    page: grep::Page,
+    timeout_ms: u64,
+) -> Result<grep::Output, String> {
     let mut argv = vec!["-rn".to_string(), "--max-count=200".to_string()];
     if !bool_arg(args, "include_ignored").unwrap_or(false) {
         for dir in grep::VCS_DIRS.iter().chain(&["target", "node_modules"]) {
@@ -219,55 +209,16 @@ async fn fallback(args: &Args, cx: &Context, timeout_ms: u64) -> Result<grep::Ou
         "" => ".".to_string(),
         path => path.to_string(),
     });
-    let opts = process::Options {
-        cwd: cx.env.cwd.clone(),
-        env: Default::default(),
-        timeout: Some(Duration::from_millis(timeout_ms)),
-        stdin: None,
-        max_output_bytes: None,
-        sandbox: cx.sandbox(None)?,
-    };
-    let outcome = process::run_async("grep", &argv, &opts, Default::default())
-        .await
-        .map_err(|error| error.to_string())?;
-    let process::RunOutcome::Done(output) = outcome else {
-        return Err("grep was cancelled".into());
-    };
-    Ok(grep::Output {
-        stdout: output.stdout,
-        stderr: output.stderr,
-        exit_code: output.exit_code,
-        timed_out: output.timed_out,
-    })
-}
-
-/// Lines `offset..offset + limit` of `content`; a `limit` of 0 runs to the
-/// end.
-fn window(content: &str, offset: usize, limit: usize) -> String {
-    if offset == 0 && limit == 0 {
-        return content.to_string();
-    }
-    let lines = content.lines().skip(offset);
-    let lines: Vec<&str> = if limit == 0 {
-        lines.collect()
-    } else {
-        lines.take(limit).collect()
-    };
-    lines.join("\n")
-}
-
-/// The number of results in `stdout`: its lines, or for counts the sum of
-/// the `path:N` or bare `N` lines.
-fn display_count(stdout: &str, listing: Listing) -> Value {
-    let lines = stdout.lines();
-    let value = match listing {
-        Listing::Counts => lines
-            .filter_map(|line| {
-                let n = line.rsplit_once(':').map_or(line, |(_, n)| n);
-                n.parse::<usize>().ok()
-            })
-            .sum(),
-        Listing::Files | Listing::Lines => lines.count(),
-    };
-    super::display_count(value, listing.unit())
+    let mut spec = ProcessSpec::new("grep", &cx.env.cwd, ProcessKind::Task);
+    spec.args = argv;
+    spec.sandbox = cx.sandbox(None)?;
+    grep::search(
+        cx.env.workspace.as_ref(),
+        spec,
+        Mode::Content,
+        page,
+        Duration::from_millis(timeout_ms),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }

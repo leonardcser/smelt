@@ -165,11 +165,11 @@ end
 
 -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
 -- the main thread and persist the new file under the per-path advisory lock.
--- Returns `{ message, metadata }` or `nil, err`. `expected_mtime_ms` rejects
+-- Returns `{ message, metadata }` or `nil, err`. `expected_revision` rejects
 -- the write if the notebook changed after preparation.
-function internal.notebook.apply_edit(args, expected_mtime_ms)
+function internal.notebook.apply_edit(args, expected_revision)
   local result = smelt.task.external(function(id)
-    internal.notebook.__start_apply_edit(id, args or {}, expected_mtime_ms)
+    internal.notebook.__start_apply_edit(id, args or {}, expected_revision)
   end)
   if result.err ~= nil then return nil, result.err end
   return { message = result.message, metadata = result.metadata }, nil

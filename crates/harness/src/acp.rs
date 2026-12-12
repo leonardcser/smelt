@@ -1,23 +1,27 @@
 //! `smelt --acp`: smelt as an Agent Client Protocol agent on stdio, so editors
 //! such as Zed run it as their agent.
 //!
-//! One session is open at a time. A prompt for another saved session closes
-//! the open one and continues that one.
+//! The editor is a client of one [`SessionHandle`]. A prompt for another saved
+//! session closes the open one and continues that one.
 
 use protocol::TurnEvent;
 use std::collections::{HashMap, VecDeque};
 
+use crate::session::SessionOutput;
 use engine::acp::schema as acp;
 use engine::jsonrpc::{self, Incoming, RpcError};
 use engine::ndjson::{Frame, FrameReader, FrameWriter};
-use protocol::{Content, EngineEvent};
+use protocol::Content;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
-use crate::runner::{Approval, ApprovalPrompt, Client, ClientInput, Runner, TurnEnd};
+use crate::session::{
+    Approval, ApprovalChoice, ApprovalRequest, Open, Prompt, SessionEvent, SessionEvents,
+    SessionHandle, SessionInfo, TurnEnd,
+};
 use smelt_core::messages::MessageKind;
-use smelt_session::{SessionListQuery, SessionPersistence};
+use smelt_session::SessionListQuery;
 
 /// The ACP version smelt speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -25,20 +29,16 @@ const ALLOW: &str = "allow";
 const ALLOW_ALWAYS: &str = "allow_always";
 const REJECT: &str = "reject";
 
-/// The client: what smelt writes to it, and its requests.
-pub struct AcpClient<R> {
+/// The editor: what smelt writes to it, and its requests.
+struct AcpClient<R> {
     reader: FrameReader<R>,
     /// To the task that writes to the client; closed once writing failed.
     out: tokio::sync::mpsc::UnboundedSender<Value>,
     session_id: String,
     next_request_id: u64,
     /// Approval requests the client has not answered: JSON-RPC id to the
-    /// engine's request id.
+    /// session's request id.
     approvals: HashMap<u64, u64>,
-    /// Requests that arrived during a prompt, served once it ends.
-    deferred: VecDeque<(Value, String, Value)>,
-    /// Why the running prompt failed.
-    error: Option<String>,
     closed: bool,
 }
 
@@ -50,8 +50,6 @@ impl<R: AsyncBufRead + Unpin> AcpClient<R> {
             session_id: String::new(),
             next_request_id: 0,
             approvals: HashMap::new(),
-            deferred: VecDeque::new(),
-            error: None,
             closed: false,
         }
     }
@@ -103,37 +101,36 @@ impl<R: AsyncBufRead + Unpin> AcpClient<R> {
         }
         None
     }
-}
 
-impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
-    fn event(&mut self, event: &EngineEvent) {
+    /// Shows what the running turn did; keeps why it failed in `error`.
+    fn event(&self, event: &SessionOutput, error: &mut Option<String>) {
         match event {
-            EngineEvent::Turn(TurnEvent::TextDelta { delta }) => {
+            SessionOutput::Turn(TurnEvent::TextDelta { delta }) => {
                 self.chunk("agent_message_chunk", delta)
             }
-            EngineEvent::Turn(TurnEvent::Text { content }) => {
+            SessionOutput::Turn(TurnEvent::Text { content }) => {
                 self.chunk("agent_message_chunk", content)
             }
-            EngineEvent::Turn(TurnEvent::ReasoningPartDelta {
+            SessionOutput::Turn(TurnEvent::ReasoningPartDelta {
                 kind: protocol::ReasoningKind::Raw,
                 delta,
                 ..
             }) => self.chunk("agent_thought_chunk", delta),
-            EngineEvent::Turn(TurnEvent::ReasoningPartFinished {
+            SessionOutput::Turn(TurnEvent::ReasoningPartFinished {
                 kind: protocol::ReasoningKind::Summary,
                 content,
                 ..
             })
-            | EngineEvent::Turn(TurnEvent::Reasoning { content, .. }) => {
+            | SessionOutput::Turn(TurnEvent::Reasoning { content, .. }) => {
                 self.chunk("agent_thought_chunk", content);
             }
-            EngineEvent::Turn(TurnEvent::ToolStarted {
+            SessionOutput::Turn(TurnEvent::ToolStarted {
                 call_id,
                 tool_name,
                 args,
                 ..
             }) => self.update(tool_call(call_id, tool_name, args, "in_progress", None)),
-            EngineEvent::Turn(TurnEvent::ToolFinished {
+            SessionOutput::Turn(TurnEvent::ToolFinished {
                 call_id, result, ..
             }) => self.update(json!({
                 "sessionUpdate": "tool_call_update",
@@ -141,7 +138,7 @@ impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
                 "status": if result.is_error { "failed" } else { "completed" },
                 "content": text_content(&result.content),
             })),
-            EngineEvent::Turn(TurnEvent::ToolRejected {
+            SessionOutput::Turn(TurnEvent::ToolRejected {
                 call_id,
                 tool_name,
                 args,
@@ -154,22 +151,22 @@ impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
                 "failed",
                 Some(&result.content),
             )),
-            EngineEvent::TurnPreparationError { message, .. }
-            | EngineEvent::Turn(TurnEvent::TurnError { message, .. }) => {
-                self.error = Some(message.clone());
+            SessionOutput::TurnPreparationError { message, .. }
+            | SessionOutput::Turn(TurnEvent::TurnError { message, .. }) => {
+                *error = Some(message.clone());
             }
             _ => {}
         }
     }
 
-    fn ask_approval(&mut self, prompt: &ApprovalPrompt<'_>) -> Option<Approval> {
+    fn ask_approval(&mut self, request: &ApprovalRequest) {
         self.next_request_id += 1;
         let id = self.next_request_id;
-        self.approvals.insert(id, prompt.request_id);
+        self.approvals.insert(id, request.request_id);
         let call = tool_call(
-            prompt.call_id,
-            prompt.tool_name,
-            prompt.args,
+            &request.call_id,
+            &request.tool_name,
+            &request.args,
             "pending",
             None,
         );
@@ -186,10 +183,36 @@ impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
                 ],
             }),
         ));
-        None
     }
 
-    fn notice(&mut self, kind: MessageKind, body: &str) {
+    /// The approval the client's answer to request `id` gives, with the
+    /// session's request id it answers.
+    fn approval(&mut self, id: u64, result: Result<Value, RpcError>) -> Option<(u64, Approval)> {
+        let request_id = self.approvals.remove(&id)?;
+        let selected = result
+            .ok()
+            .and_then(|result| {
+                serde_json::from_value::<acp::RequestPermissionResponse>(result).ok()
+            })
+            .and_then(|response| match response.outcome {
+                acp::RequestPermissionOutcome::Selected(selected) => Some(selected.option_id.0),
+                _ => None,
+            });
+        let approval = match selected.as_deref() {
+            Some(ALLOW) => Approval {
+                choice: ApprovalChoice::Yes,
+                message: None,
+            },
+            Some(ALLOW_ALWAYS) => Approval {
+                choice: ApprovalChoice::Session,
+                message: None,
+            },
+            _ => Approval::denied("the user rejected this call"),
+        };
+        Some((request_id, approval))
+    }
+
+    fn notice(&self, kind: MessageKind, body: &str) {
         if self.session_id.is_empty() {
             // Nothing is open to show it in: editors keep an agent's stderr in their logs.
             eprintln!("{}: {body}", kind.as_str());
@@ -198,64 +221,6 @@ impl<R: AsyncBufRead + Unpin> Client for AcpClient<R> {
                 "agent_message_chunk",
                 &format!("\n{}: {body}\n", kind.as_str()),
             );
-        }
-    }
-
-    fn warn(&mut self, message: &str) {
-        self.notice(MessageKind::Warning, message);
-    }
-
-    fn turn_error(&mut self, message: &str) {
-        self.error = Some(message.to_owned());
-    }
-
-    async fn input(&mut self) -> ClientInput {
-        loop {
-            let Some(incoming) = self.next().await else {
-                // The client is gone: stop the prompt.
-                return ClientInput::Cancel;
-            };
-            match incoming {
-                Incoming::Notification { method, .. } if method == "session/cancel" => {
-                    return ClientInput::Cancel;
-                }
-                Incoming::Response { id, result } => {
-                    let Some(request_id) = self.approvals.remove(&id) else {
-                        continue;
-                    };
-                    let selected = result
-                        .ok()
-                        .and_then(|result| {
-                            serde_json::from_value::<acp::RequestPermissionResponse>(result).ok()
-                        })
-                        .and_then(|response| match response.outcome {
-                            acp::RequestPermissionOutcome::Selected(selected) => {
-                                Some(selected.option_id.0)
-                            }
-                            _ => None,
-                        });
-                    let selected = selected.as_deref();
-                    let approved = matches!(selected, Some(ALLOW | ALLOW_ALWAYS));
-                    return ClientInput::Approval {
-                        request_id,
-                        approval: Approval {
-                            approved,
-                            for_session: selected == Some(ALLOW_ALWAYS),
-                            message: (!approved).then(|| "the user rejected this call".into()),
-                        },
-                    };
-                }
-                Incoming::Request { id, method, .. } if method == "session/prompt" => {
-                    self.respond(
-                        &id,
-                        Err(RpcError::invalid_params("a prompt is already running")),
-                    );
-                }
-                Incoming::Request { id, method, params } => {
-                    self.deferred.push_back((id, method, params));
-                }
-                Incoming::Notification { .. } | Incoming::Invalid => {}
-            }
         }
     }
 }
@@ -370,12 +335,11 @@ fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
 type Served = Result<Value, RpcError>;
 
 /// Serves the client on `reader` and `writer` until it closes its output or
-/// `shutdown` is notified, then stops the engine. Returns why the session
+/// `shutdown` is notified, then closes the session. Returns why the session
 /// could not be saved, if it could not.
 pub async fn serve<R, W>(
-    core: smelt_core::Core,
-    lua: smelt_core::lua::LuaRuntime,
-    persistence: SessionPersistence,
+    handle: SessionHandle,
+    events: SessionEvents,
     reader: R,
     writer: W,
     shutdown: std::sync::Arc<tokio::sync::Notify>,
@@ -394,31 +358,51 @@ where
         }
     });
     let mut agent = Agent {
-        runner: Runner::new(core, AcpClient::new(reader, out), lua, persistence),
+        client: AcpClient::new(reader, out),
+        handle,
+        events,
+        deferred: VecDeque::new(),
     };
-    loop {
-        let incoming = tokio::select! {
-            incoming = agent.runner.client.next() => incoming,
-            _ = shutdown.notified() => break,
-        };
-        let Some(incoming) = incoming else { break };
-        agent.serve(incoming).await;
-        while let Some((id, method, params)) = agent.runner.client.deferred.pop_front() {
-            agent.serve(Incoming::Request { id, method, params }).await;
+    let closed = {
+        loop {
+            let incoming = tokio::select! {
+                incoming = agent.client.next() => incoming,
+                Some(event) = agent.events.next() => {
+                    agent.between_turns(event);
+                    continue;
+                }
+                _ = shutdown.notified() => break,
+            };
+            let Some(incoming) = incoming else { break };
+            agent.serve(incoming).await;
+            while let Some((id, method, params)) = agent.deferred.pop_front() {
+                agent.serve(Incoming::Request { id, method, params }).await;
+            }
         }
-    }
-    let closed = agent.runner.close().await;
-    agent.runner.core.engine.shutdown().await;
-    drop(agent);
+        let closed = agent.handle.clone().close().await;
+        drop(agent);
+        closed
+    };
     let _ = writing.await;
     closed
 }
 
 struct Agent<R> {
-    runner: Runner<AcpClient<R>>,
+    client: AcpClient<R>,
+    handle: SessionHandle,
+    events: SessionEvents,
+    /// Requests that arrived during a prompt, served once it ends.
+    deferred: VecDeque<(Value, String, Value)>,
 }
 
 impl<R: AsyncBufRead + Unpin> Agent<R> {
+    /// Shows what the session reports while no prompt runs.
+    fn between_turns(&mut self, event: SessionEvent) {
+        if let SessionEvent::Notice { kind, body } = event {
+            self.client.notice(kind, &body);
+        }
+    }
+
     async fn serve(&mut self, incoming: Incoming) {
         let Incoming::Request { id, method, params } = incoming else {
             return;
@@ -428,14 +412,14 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
             "authenticate" => Ok(json!({})),
             "session/new" => self.new_session(params).await,
             "session/load" => self.load_session(params).await,
-            "session/list" => self.list_sessions(params),
-            "session/set_mode" => self.set_mode(params),
+            "session/list" => self.list_sessions(params).await,
+            "session/set_mode" => self.set_mode(params).await,
             "session/prompt" => self.prompt(params).await,
             _ => Err(RpcError::method_not_found(format!(
                 "smelt does not offer {method}"
             ))),
         };
-        self.runner.client.respond(&id, served);
+        self.client.respond(&id, served);
     }
 
     fn initialize(&self) -> Value {
@@ -451,9 +435,13 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
         })
     }
 
+    async fn info(&self) -> Result<SessionInfo, RpcError> {
+        self.handle.info().await.map_err(RpcError::internal)
+    }
+
     /// Fails unless `cwd` is where smelt runs: one process serves one project.
-    fn check_cwd(&self, cwd: &std::path::Path) -> Result<(), RpcError> {
-        let here = self.runner.core.env.cwd();
+    async fn check_cwd(&self, cwd: &std::path::Path) -> Result<(), RpcError> {
+        let here = self.info().await?.cwd;
         let same = |path: &std::path::Path| std::fs::canonicalize(path).ok();
         if same(cwd) == same(&here) {
             return Ok(());
@@ -465,74 +453,48 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
         )))
     }
 
-    fn modes(&self) -> Value {
-        let modes: Vec<Value> = self
-            .runner
-            .lua
-            .mode_names()
-            .iter()
-            .map(|mode| json!({"id": mode.as_str(), "name": mode.as_str()}))
-            .collect();
-        json!({
-            "currentModeId": self.runner.core.config.mode.as_str(),
-            "availableModes": modes,
-        })
-    }
-
-    async fn open(&mut self, id: Option<&str>) -> Result<(), RpcError> {
-        let internal = RpcError::internal;
-        let persistence = if self.runner.is_ephemeral() {
-            SessionPersistence::ephemeral().map_err(|error| internal(error.to_string()))?
-        } else {
-            SessionPersistence::Persistent
-        };
-        self.runner
-            .replace_session(persistence)
-            .await
-            .map_err(internal)?;
-        if let Some(id) = id {
-            self.runner.resume(id).map_err(internal)?;
-        }
-        self.runner.client.session_id = self.runner.session_id().to_owned();
-        Ok(())
+    async fn open(&mut self, id: Option<&str>) -> Result<SessionInfo, RpcError> {
+        let open = id.map_or(Open::New, |id| Open::Resume(id.to_owned()));
+        let info = self.handle.open(open).await.map_err(RpcError::internal)?;
+        self.client.session_id.clone_from(&info.id);
+        Ok(info)
     }
 
     async fn new_session(&mut self, params: Value) -> Served {
         let request: acp::NewSessionRequest = parse(params)?;
-        self.check_cwd(&request.cwd)?;
-        self.open(None).await?;
-        Ok(json!({"sessionId": self.runner.session_id(), "modes": self.modes()}))
+        self.check_cwd(&request.cwd).await?;
+        let info = self.open(None).await?;
+        Ok(json!({"sessionId": info.id, "modes": modes(&info)}))
     }
 
     async fn load_session(&mut self, params: Value) -> Served {
         let request: acp::LoadSessionRequest = parse(params)?;
-        self.check_cwd(&request.cwd)?;
-        self.open(Some(&*request.session_id.0)).await?;
-        let history = self.runner.history().map_err(RpcError::internal)?;
-        replay(&self.runner.client, &history);
-        Ok(json!({"modes": self.modes()}))
+        self.check_cwd(&request.cwd).await?;
+        let info = self.open(Some(&*request.session_id.0)).await?;
+        let history = self.handle.history().await.map_err(RpcError::internal)?;
+        replay(&self.client, &history);
+        Ok(json!({"modes": modes(&info)}))
     }
 
-    fn list_sessions(&self, params: Value) -> Served {
-        let cwd = params["cwd"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| self.runner.core.env.cwd().to_string_lossy().into_owned());
+    async fn list_sessions(&self, params: Value) -> Served {
+        let cwd = match params["cwd"].as_str() {
+            Some(cwd) => cwd.to_owned(),
+            None => self.info().await?.cwd.to_string_lossy().into_owned(),
+        };
         let cursor = params["cursor"]
             .as_str()
             .map(serde_json::from_str)
             .transpose()
             .map_err(|_| RpcError::invalid_params("unknown cursor"))?;
         let page = self
-            .runner
-            .core
-            .sessions
-            .list_page(SessionListQuery {
+            .handle
+            .list(SessionListQuery {
                 limit: 100,
                 cursor,
                 cwd: Some(cwd.clone()),
             })
-            .map_err(|error| RpcError::internal(error.to_string()))?;
+            .await
+            .map_err(RpcError::internal)?;
         let sessions: Vec<Value> = page
             .sessions
             .iter()
@@ -553,33 +515,78 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
         Ok(json!({"sessions": sessions, "nextCursor": next_cursor}))
     }
 
-    fn set_mode(&mut self, params: Value) -> Served {
+    async fn set_mode(&self, params: Value) -> Served {
         let mode = params["modeId"].as_str().unwrap_or_default();
-        self.runner
+        self.handle
             .set_mode(mode)
+            .await
             .map_err(RpcError::invalid_params)?;
         Ok(json!({}))
     }
 
     async fn prompt(&mut self, params: Value) -> Served {
         let request: acp::PromptRequest = parse(params)?;
-        if request.session_id.0.as_ref() != self.runner.session_id() {
+        if *request.session_id.0 != *self.client.session_id {
             self.open(Some(&*request.session_id.0)).await?;
         }
-        self.runner.client.error = None;
-        let end = self.runner.run_turn(prompt_content(request.prompt)).await;
-        let client = &mut self.runner.client;
+        self.handle
+            .send(Prompt::Content(prompt_content(request.prompt)));
+        let mut error = None;
+        let end = loop {
+            tokio::select! {
+                event = self.events.next() => match event {
+                    Some(SessionEvent::Output(event)) => self.client.event(&event, &mut error),
+                    Some(SessionEvent::Approval(request)) => self.client.ask_approval(&request),
+                    Some(SessionEvent::Notice { kind, body }) => self.client.notice(kind, &body),
+                    Some(SessionEvent::TurnEnded(end)) => break end,
+                    None => return Err(RpcError::internal("the session ended")),
+                },
+                incoming = self.client.next(), if !self.client.closed => match incoming {
+                    // The client is gone: stop the prompt.
+                    None => self.handle.cancel(),
+                    Some(Incoming::Notification { method, .. }) if method == "session/cancel" => {
+                        self.handle.cancel();
+                    }
+                    Some(Incoming::Response { id, result }) => {
+                        if let Some((request_id, approval)) = self.client.approval(id, result) {
+                            self.handle.answer(request_id, approval);
+                        }
+                    }
+                    Some(Incoming::Request { id, method, .. }) if method == "session/prompt" => {
+                        self.client.respond(
+                            &id,
+                            Err(RpcError::invalid_params("a prompt is already running")),
+                        );
+                    }
+                    Some(Incoming::Request { id, method, params }) => {
+                        self.deferred.push_back((id, method, params));
+                    }
+                    Some(Incoming::Notification { .. } | Incoming::Invalid) => {}
+                },
+            }
+        };
         // Answers that arrive after the turn settle nothing.
-        client.approvals.clear();
-        let error = client.error.take();
+        self.client.approvals.clear();
         match end {
-            TurnEnd::Completed => Ok(json!({"stopReason": "end_turn"})),
-            TurnEnd::Interrupted => Ok(json!({"stopReason": "cancelled"})),
-            TurnEnd::NotStarted | TurnEnd::Failed => Err(RpcError::internal(
+            TurnEnd::Complete => Ok(json!({"stopReason": "end_turn"})),
+            TurnEnd::Cancelled => Ok(json!({"stopReason": "cancelled"})),
+            TurnEnd::NotStarted | TurnEnd::Errored { .. } => Err(RpcError::internal(
                 error.unwrap_or_else(|| "the turn failed".into()),
             )),
         }
     }
+}
+
+fn modes(info: &SessionInfo) -> Value {
+    let modes: Vec<Value> = info
+        .modes
+        .iter()
+        .map(|mode| json!({"id": mode, "name": mode}))
+        .collect();
+    json!({
+        "currentModeId": info.mode,
+        "availableModes": modes,
+    })
 }
 
 /// Sends a loaded session's history to the client as updates.

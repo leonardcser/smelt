@@ -3,6 +3,8 @@ use crate::app::{PendingTool, SessionControl, TuiApp};
 use protocol::EngineEvent;
 use protocol::TurnEvent;
 use smelt_core::ConfirmRequest;
+use smelt_harness::session_host::dispatch::{self, HistoryChange, Origin, Progress};
+use smelt_harness::session_host::events::{self, Route};
 use smelt_transcript::content::stream_parser::ToolStart;
 use smelt_transcript::transcript_model::{Block, ToolOutput, ToolStatus};
 use std::time::Duration;
@@ -99,6 +101,7 @@ impl TuiApp {
         }
     }
 
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn record_visible_token_usage(&mut self, usage: protocol::TokenUsage) {
         if smelt_harness::session_host::turn::record_context(self, usage.clone()) {
             self.context_tokens_updated();
@@ -108,7 +111,6 @@ impl TuiApp {
 
     /// The session's context reading changed during the turn.
     fn context_tokens_updated(&mut self) {
-        self.conversation.mark_context_tokens_updated();
         if self.active_provider_supports_mid_turn_reasoning_changes() {
             self.sync_reasoning_effort_applied();
         }
@@ -445,7 +447,7 @@ impl TuiApp {
             }
             event => event,
         };
-        if smelt_harness::session_host::events::apply(self, &ev) {
+        if events::apply(self, &ev) != Route::Turn {
             return true;
         }
         if !self.conversation.is_active() {
@@ -457,7 +459,7 @@ impl TuiApp {
             .with_dispatched_turn(move |app, turn| {
                 let result = app.handle_engine_event(
                     ev,
-                    turn.turn_id,
+                    Origin::Turn,
                     turn.submitted_history_idx,
                     &mut turn.pending,
                     arrived_at,
@@ -468,16 +470,8 @@ impl TuiApp {
             .expect("active turn enters engine event dispatch");
         match end {
             SessionControl::Continue | SessionControl::NeedsConfirm(_) => true,
-            SessionControl::Done => {
-                if self.take_queued_compaction_handoff() {
-                    self.interrupt_with_next_queued();
-                } else {
-                    self.discard_turn(crate::app::TurnEnd::Complete);
-                }
-                false
-            }
-            SessionControl::Error { kind, retry_at_ms } => {
-                self.discard_turn(crate::app::TurnEnd::Errored { kind, retry_at_ms });
+            SessionControl::End(end) => {
+                self.discard_turn(end);
                 false
             }
         }
@@ -589,7 +583,7 @@ impl TuiApp {
         event: EngineEvent,
         arrived_at: std::time::Instant,
     ) {
-        if smelt_harness::session_host::events::apply(self, &event) {
+        if events::apply(self, &event) != Route::Turn {
             return;
         }
         if self.conversation.is_active()
@@ -625,12 +619,14 @@ impl TuiApp {
             | EngineEvent::NativeSessionState { .. }
             | EngineEvent::NativeSessionEvent { .. } => {}
             event => {
-                let turn_id = match &event {
-                    EngineEvent::ToolExecutionCancelled { turn_id, .. } => *turn_id,
-                    _ => 0,
-                };
                 let mut pending = std::mem::take(&mut self.native_ui.pending);
-                let result = self.handle_engine_event(event, turn_id, 0, &mut pending, arrived_at);
+                let result = self.handle_engine_event(
+                    event,
+                    Origin::NativeSession,
+                    0,
+                    &mut pending,
+                    arrived_at,
+                );
                 self.dispatch_scoped_control(result.control, &mut pending);
                 self.native_ui.pending = pending;
             }
@@ -667,15 +663,88 @@ impl TuiApp {
         items
     }
 
+    fn commit_turn_history(
+        &mut self,
+        change: HistoryChange<'_>,
+        delta: &mut protocol::HistoryDelta,
+        submitted: usize,
+    ) {
+        let first = delta.first_index;
+        let items = std::mem::take(&mut delta.items);
+        match change {
+            HistoryChange::Append => {
+                self.append_engine_history_items(first, items);
+            }
+            HistoryChange::Replace => self.set_history_from(first, items),
+            HistoryChange::Final => {
+                let items = self.preserve_submitted_item_in_history_update(first, items, submitted);
+                self.set_history_from(first, items);
+                return;
+            }
+            HistoryChange::Steered(ids) => {
+                self.flush_streaming_thinking();
+                self.flush_streaming_text();
+                // A rejected delta leaves the input in the queue.
+                if self.append_engine_history_items(first, items) > 0 {
+                    for queued in self.prompt.steered(ids) {
+                        if let crate::app::QueuedInput::Command {
+                            line, sent_at_ms, ..
+                        } = queued
+                        {
+                            self.run_queued_command_line(&line, sent_at_ms);
+                        }
+                    }
+                }
+                self.restore_returned_inputs();
+            }
+        }
+        self.save_session();
+    }
+
     fn handle_engine_event(
         &mut self,
-        ev: EngineEvent,
-        turn_id: u64,
+        mut ev: EngineEvent,
+        origin: Origin,
         submitted_history_idx: usize,
         pending: &mut Vec<PendingTool>,
         arrived_at: std::time::Instant,
     ) -> EngineEventResult {
+        let Ok(progress) = dispatch::advance(self, origin, &mut ev, |app, change, delta| {
+            app.commit_turn_history(change, delta, submitted_history_idx);
+            Ok::<_, std::convert::Infallible>(())
+        });
         let mut assistant_output_started = false;
+        match progress {
+            Progress::Consumed => {
+                return EngineEventResult {
+                    control: SessionControl::Continue,
+                    assistant_output_started,
+                }
+            }
+            Progress::ContextUpdated => self.context_tokens_updated(),
+            Progress::History { assistant_output } => {
+                return EngineEventResult {
+                    control: SessionControl::Continue,
+                    assistant_output_started: assistant_output,
+                }
+            }
+            Progress::End(end) => {
+                if let (
+                    crate::app::TurnEnd::Errored { kind, .. },
+                    EngineEvent::Turn(TurnEvent::TurnError { message, .. })
+                    | EngineEvent::TurnPreparationError { message, .. },
+                ) = (end, ev)
+                {
+                    self.working.finish(TurnOutcome::Errored);
+                    self.report_turn_error(message, kind);
+                }
+                return EngineEventResult {
+                    control: SessionControl::End(end),
+                    assistant_output_started,
+                };
+            }
+            Progress::Present => {}
+        }
         let draft_boundary = matches!(
             ev,
             EngineEvent::Turn(TurnEvent::Text { .. })
@@ -699,18 +768,11 @@ impl TuiApp {
             | EngineEvent::AgentOutput { .. } => SessionControl::Continue,
             EngineEvent::Turn(TurnEvent::TokenUsage {
                 usage,
-                model,
                 tokens_per_sec,
-                cost_usd,
                 background,
+                ..
             }) => {
-                let context_updated = smelt_harness::session_host::turn::record_usage(
-                    self, model, &usage, cost_usd, background,
-                );
                 if !background {
-                    if context_updated {
-                        self.context_tokens_updated();
-                    }
                     self.publish_visible_token_usage(usage);
                     if let Some(tps) = tokens_per_sec {
                         self.working.record_tokens_per_sec(tps);
@@ -720,7 +782,7 @@ impl TuiApp {
                 SessionControl::Continue
             }
             EngineEvent::ContextTokens { tokens } => {
-                self.record_visible_token_usage(protocol::TokenUsage {
+                self.publish_visible_token_usage(protocol::TokenUsage {
                     context_tokens: Some(tokens),
                     ..Default::default()
                 });
@@ -739,46 +801,13 @@ impl TuiApp {
                 self.append_active_output_line(invocation_id, line);
                 SessionControl::Continue
             }
-            EngineEvent::Turn(TurnEvent::Steered {
-                turn_id: id,
-                ids,
-                delta,
-            }) => {
-                if id == turn_id {
-                    self.flush_streaming_thinking();
-                    self.flush_streaming_text();
-                    // Input leaves the queue only once its history joined the
-                    // transcript, so a rejected delta loses nothing.
-                    let appended = self.append_engine_history_items(delta.first_index, delta.items);
-                    let committed = if appended > 0 {
-                        self.prompt.steered(&ids)
-                    } else {
-                        Vec::new()
-                    };
-                    for queued in &committed {
-                        if let crate::app::QueuedInput::Command {
-                            line, sent_at_ms, ..
-                        } = queued
-                        {
-                            self.run_queued_command_line(line, *sent_at_ms);
-                        }
-                    }
-                    self.restore_returned_inputs();
-                    self.save_session();
-                }
+            EngineEvent::Turn(TurnEvent::Withdrawn { ids, .. }) => {
+                self.prompt.withdrawn(&ids);
+                self.restore_returned_inputs();
                 SessionControl::Continue
             }
-            EngineEvent::Turn(TurnEvent::Withdrawn { turn_id: id, ids }) => {
-                if id == turn_id {
-                    self.prompt.withdrawn(&ids);
-                    self.restore_returned_inputs();
-                }
-                SessionControl::Continue
-            }
-            EngineEvent::NativeModeChanged { turn_id, mode } => {
-                if self.active_agent_turn_id() == Some(turn_id) {
-                    self.sync_native_mode(mode);
-                }
+            EngineEvent::NativeModeChanged { mode, .. } => {
+                self.sync_native_mode(mode);
                 SessionControl::Continue
             }
             EngineEvent::Turn(TurnEvent::ReasoningPartStarted { id, kind }) => {
@@ -1076,101 +1105,17 @@ impl TuiApp {
                 self.dispatch_engine_ask_event(&event, arrived_at);
                 SessionControl::Continue
             }
-            EngineEvent::Turn(TurnEvent::HistoryAppended { turn_id: id, delta }) => {
-                if id == turn_id {
-                    assistant_output_started = delta
-                        .items
-                        .iter()
-                        .any(|item| matches!(item, protocol::HistoryItem::Assistant(_)));
-                    self.append_engine_history_items(delta.first_index, delta.items);
-                    self.save_session();
-                }
-                SessionControl::Continue
-            }
-            EngineEvent::Turn(TurnEvent::HistoryUpdated {
-                turn_id: id,
-                update,
-            }) => {
-                if id == turn_id {
-                    assistant_output_started = update
-                        .items
-                        .iter()
-                        .any(|item| matches!(item, protocol::HistoryItem::Assistant(_)));
-                    self.set_history_from(update.first_index, update.items);
-                    self.save_session();
-                }
-                SessionControl::Continue
-            }
-            EngineEvent::Turn(TurnEvent::TurnComplete {
-                turn_id: id,
-                history,
-                meta,
-            }) => {
-                if id != turn_id {
-                    SessionControl::Continue
-                } else {
-                    if let Some(history) = history {
-                        let first_index = history.first_index;
-                        let items = self.preserve_submitted_item_in_history_update(
-                            first_index,
-                            history.items,
-                            submitted_history_idx,
-                        );
-                        self.set_history_from(first_index, items);
-                    }
-                    smelt_harness::session_host::turn::announce_complete(
-                        &mut self.core,
-                        meta.as_ref(),
-                    );
-                    self.conversation.set_pending_meta(meta);
-                    SessionControl::Done
-                }
-            }
-            EngineEvent::TurnPreparationError {
-                turn_id: failed_turn,
-                session_id,
-                message,
-            } => {
-                if failed_turn != turn_id || session_id != self.conversation.session().id.as_str() {
-                    SessionControl::Continue
-                } else {
-                    return self.handle_engine_event(
-                        EngineEvent::Turn(TurnEvent::TurnError {
-                            message,
-                            kind: None,
-                            retry_at_ms: None,
-                        }),
-                        turn_id,
-                        submitted_history_idx,
-                        pending,
-                        arrived_at,
-                    );
-                }
-            }
-            EngineEvent::Turn(TurnEvent::TurnError {
-                message,
-                kind,
-                retry_at_ms,
-            }) => {
-                {
-                    self.working.finish(TurnOutcome::Errored);
-                };
-                smelt_harness::session_host::turn::announce_error(&mut self.core, &message);
-                self.report_turn_error(message, kind);
-                SessionControl::Error { kind, retry_at_ms }
-            }
-            EngineEvent::Shutdown { .. } => SessionControl::Error {
-                kind: None,
-                retry_at_ms: None,
-            },
-            EngineEvent::ToolExecutionCancelled {
-                turn_id: cancelled_turn,
-                invocation_id,
-            } => {
-                if cancelled_turn == turn_id {
-                    smelt_harness::session_host::events::cancel_call(self, invocation_id);
-                    self.overlays.cancel_deferred_confirm(invocation_id);
-                }
+            EngineEvent::Turn(
+                TurnEvent::HistoryAppended { .. }
+                | TurnEvent::HistoryUpdated { .. }
+                | TurnEvent::Steered { .. }
+                | TurnEvent::TurnComplete { .. }
+                | TurnEvent::TurnError { .. },
+            )
+            | EngineEvent::TurnPreparationError { .. }
+            | EngineEvent::Shutdown { .. } => unreachable!("handled by the session driver"),
+            EngineEvent::ToolExecutionCancelled { invocation_id, .. } => {
+                self.overlays.cancel_deferred_confirm(invocation_id);
                 SessionControl::Continue
             }
             EngineEvent::ToolDispatch { .. }

@@ -9,6 +9,135 @@ use smelt_session::document::{TurnStateMutation, UsageMutation};
 
 use super::SessionFrontend;
 
+/// Turn identity belongs to the engine connection, not the stored conversation.
+/// Never reuse an id when switching documents: output may still be in flight.
+#[derive(Default)]
+pub struct SessionTurns {
+    active: Option<u64>,
+    last_issued: u64,
+    last_terminal: Option<u64>,
+    meta: Option<TurnMeta>,
+    context_updated: bool,
+    cancelled: bool,
+    last_token: u64,
+    pub continuation: Option<u64>,
+    pub pause: Option<TurnPause>,
+    cancel_generation: u64,
+}
+
+impl SessionTurns {
+    pub fn prepare(&mut self) {
+        self.continuation = None;
+        self.pause = None;
+    }
+
+    /// An explicit submission can unpause after cancellation, but never
+    /// overrides a provider failure or its retry deadline.
+    pub fn submitted(&mut self) {
+        if self
+            .pause
+            .is_some_and(|pause| pause.kind == Some(protocol::ModelErrorKind::Cancelled))
+        {
+            self.pause = None;
+        }
+    }
+
+    /// A request can join the active turn or wait for a paused turn to retry.
+    /// Without either, it must start a new turn instead.
+    pub fn request_route(&self, active: bool) -> crate::queue::RequestRoute {
+        use crate::queue::RequestRoute;
+        if self
+            .pause
+            .is_some_and(|pause| pause.kind != Some(protocol::ModelErrorKind::Cancelled))
+        {
+            RequestRoute::WaitForRetry
+        } else if active {
+            RequestRoute::Steer
+        } else {
+            RequestRoute::NextTurn
+        }
+    }
+
+    pub fn consume_continuation(&mut self, token: u64) -> bool {
+        self.continuation
+            .take_if(|current| *current == token)
+            .is_some()
+    }
+
+    pub fn engine_state(
+        &self,
+        turn_active: bool,
+        command: Option<String>,
+    ) -> smelt_core::host::EngineState {
+        smelt_core::host::EngineState {
+            turn_active,
+            continuation_token: self.continuation,
+            pause: self.pause.map(|pause| smelt_core::host::EnginePause {
+                error_kind: pause.kind.map(protocol::ModelErrorKind::as_str),
+                retry_at_ms: pause.retry_at_ms,
+            }),
+            command,
+        }
+    }
+
+    pub fn epoch(&self) -> String {
+        let id = self.active.map_or_else(String::new, |id| id.to_string());
+        format!("{id}/{}", self.cancel_generation)
+    }
+
+    pub fn cancel_generation(&self) -> u64 {
+        self.cancel_generation
+    }
+
+    pub fn invalidate_callbacks(&mut self) {
+        self.cancel_generation = self.cancel_generation.wrapping_add(1);
+        self.continuation = None;
+    }
+
+    pub(super) fn restore(&mut self, last_turn_id: u64) {
+        *self = Self {
+            last_token: self.last_token,
+            cancel_generation: self.cancel_generation,
+            last_issued: self.last_issued.max(last_turn_id),
+            last_terminal: (last_turn_id > 0).then_some(last_turn_id),
+            ..Self::default()
+        };
+    }
+
+    pub fn active_id(&self) -> Option<u64> {
+        self.active
+    }
+
+    /// The host may temporarily lend out its rendering state without
+    /// changing which turn owns callbacks and engine messages.
+    pub fn set_active(&mut self, id: Option<u64>) {
+        self.active = id;
+        if let Some(id) = id {
+            self.last_issued = self.last_issued.max(id);
+        }
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.last_issued.saturating_add(1)
+    }
+
+    pub fn last_terminal(&self) -> Option<u64> {
+        self.last_terminal
+    }
+
+    pub fn mark_terminal(&mut self, id: u64) {
+        self.last_terminal = Some(self.last_terminal.unwrap_or_default().max(id));
+    }
+
+    pub fn interrupted(&self) -> bool {
+        self.cancelled || self.meta.as_ref().is_some_and(|meta| meta.interrupted)
+    }
+
+    pub(super) fn completed(&mut self, meta: Option<TurnMeta>) {
+        self.meta = meta;
+    }
+}
+
 /// Records the usage of one model call: its cost in the session and in the
 /// usage totals, and, for the conversation's own requests, the context it
 /// read. Returns whether the session's context reading changed.
@@ -46,13 +175,42 @@ pub fn record_context<F: SessionFrontend>(frontend: &mut F, usage: TokenUsage) -
     let identity = frontend.core().config.context_token_identity();
     let document = frontend.open_session_mut().document_mut();
     let history_len = document.history_len();
-    document
+    let updated = document
         .apply_usage(UsageMutation::RecordTokens {
             usage,
             history_len,
             identity,
         })
-        .context_tokens_updated
+        .context_tokens_updated;
+    frontend.turns().context_updated |= updated;
+    updated
+}
+
+/// Commands directed at a running turn, independent of the client's input queue.
+pub enum TurnControl {
+    Cancel,
+    Steer {
+        id: protocol::SteerId,
+        input: protocol::StartTurnInput,
+    },
+    Withdraw {
+        ids: Vec<protocol::SteerId>,
+    },
+}
+
+impl TurnControl {
+    pub fn apply(self, host: &mut impl SessionFrontend) {
+        let turns = host.turns();
+        if turns.cancelled {
+            return;
+        }
+        turns.cancelled = matches!(self, Self::Cancel);
+        host.core().engine.send(match self {
+            Self::Cancel => protocol::UiCommand::Cancel,
+            Self::Steer { id, input } => protocol::UiCommand::Steer { id, input },
+            Self::Withdraw { ids } => protocol::UiCommand::Withdraw { ids },
+        });
+    }
 }
 
 /// A turn a frontend starts: its input and what it runs with.
@@ -69,11 +227,11 @@ pub struct TurnRequest {
     pub history: protocol::TurnHistory,
 }
 
-/// Records that the turn starts, and returns what asks the engine to run it.
+/// Submit the turn with the session's history, tool visibility and control identity.
 pub fn start<F: SessionFrontend>(
     frontend: &mut F,
     request: TurnRequest,
-) -> protocol::StartTurnPayload {
+) -> Result<(), engine::EngineDisconnected> {
     let TurnRequest {
         turn_id,
         input,
@@ -86,6 +244,11 @@ pub fn start<F: SessionFrontend>(
         tools,
         history,
     } = request;
+    let turns = frontend.turns();
+    turns.set_active(Some(turn_id));
+    turns.meta = None;
+    turns.context_updated = false;
+    turns.cancelled = false;
     let open = frontend.open_session_mut();
     open.document_mut().record_started_turn(turn_id);
     let session_id = open.session().id.clone();
@@ -95,7 +258,7 @@ pub fn start<F: SessionFrontend>(
     let fragments = frontend.lua().system_prompt_fragments();
     let core = frontend.core();
     core.session_control.begin_turn(&session_id, turn_id);
-    protocol::StartTurnPayload {
+    let payload = protocol::StartTurnPayload {
         turn_id,
         input,
         mode,
@@ -112,19 +275,36 @@ pub fn start<F: SessionFrontend>(
         native_prompt: super::prompt::native(core, &fragments),
         tool_visibility,
         tools,
+    };
+    core.engine
+        .try_send(protocol::UiCommand::StartTurn(Box::new(payload)))
+}
+
+/// Retire the active identity after the host has applied its final history
+/// and delivered Lua callbacks. A queued continuation defers completion.
+pub fn finish(host: &mut impl SessionFrontend, end: TurnEnd) {
+    let Some(id) = host.turns().active.take() else {
+        return;
+    };
+    host.turns().mark_terminal(id);
+    let session_id = host.session_id();
+    let complete = end == TurnEnd::Complete && host.completion_can_apply();
+    if let Some(warning) = host
+        .core()
+        .session_control
+        .finish_turn(&session_id, id, complete)
+    {
+        host.warn(warning.to_owned());
     }
 }
 
 /// Records how the turn ended - how long it ran, how fast, whether it was
 /// interrupted - and its context reading, so a rewind restores them.
-/// `engine` is what the engine measured, `local` what the frontend saw.
-pub fn record_end<F: SessionFrontend>(
-    frontend: &mut F,
-    engine: Option<TurnMeta>,
-    local: TurnMeta,
-    context_tokens_updated: bool,
-) -> TurnMeta {
-    let mut meta = match engine {
+/// Combine engine measurements with the elapsed time the frontend saw.
+pub fn record_end<F: SessionFrontend>(frontend: &mut F, local: TurnMeta) -> TurnMeta {
+    let turns = frontend.turns();
+    let context_tokens_updated = std::mem::take(&mut turns.context_updated);
+    let mut meta = match turns.meta.take() {
         Some(engine) => TurnMeta {
             elapsed_ms: local.elapsed_ms,
             avg_tps: engine.avg_tps.or(local.avg_tps),
@@ -151,7 +331,7 @@ pub fn announce_start(core: &mut Core) {
 }
 
 /// Tells Lua the engine finished the turn.
-pub fn announce_complete(core: &mut Core, meta: Option<&TurnMeta>) {
+pub(super) fn announce_complete(core: &mut Core, meta: Option<&TurnMeta>) {
     let meta = meta.cloned().unwrap_or(TurnMeta {
         elapsed_ms: 0,
         avg_tps: None,
@@ -162,7 +342,7 @@ pub fn announce_complete(core: &mut Core, meta: Option<&TurnMeta>) {
 }
 
 /// Tells Lua the turn failed with `message`.
-pub fn announce_error(core: &mut Core, message: &str) {
+pub(super) fn announce_error(core: &mut Core, message: &str) {
     core.signals.emit_dyn(
         "turn_error",
         Rc::new(signals::TurnError {
@@ -171,7 +351,64 @@ pub fn announce_error(core: &mut Core, message: &str) {
     );
 }
 
-/// Tells Lua how the turn ended.
-pub fn announce_end(core: &mut Core, end: signals::TurnEnd) {
-    core.signals.emit_dyn("turn_end", Rc::new(end));
+/// The terminal outcome of a submitted turn, including retry information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    Complete,
+    Cancelled,
+    /// The request failed before the engine accepted it.
+    NotStarted,
+    Errored {
+        kind: Option<protocol::ModelErrorKind>,
+        retry_at_ms: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnPause {
+    pub kind: Option<protocol::ModelErrorKind>,
+    pub retry_at_ms: Option<u64>,
+}
+
+pub fn is_resumable_turn_error(kind: Option<protocol::ModelErrorKind>) -> bool {
+    matches!(
+        kind,
+        Some(protocol::ModelErrorKind::Quota | protocol::ModelErrorKind::RateLimited)
+    )
+}
+
+/// Publish the same outcome to Lua whether or not this host can schedule
+/// a continuation. The pause must be visible before the signal is delivered.
+pub fn announce_end(host: &mut impl SessionFrontend, end: TurnEnd, can_continue: bool) {
+    let turns = host.turns();
+    turns.pause = match end {
+        TurnEnd::Complete => None,
+        TurnEnd::NotStarted => Some(TurnPause {
+            kind: None,
+            retry_at_ms: None,
+        }),
+        TurnEnd::Cancelled => Some(TurnPause {
+            kind: Some(protocol::ModelErrorKind::Cancelled),
+            retry_at_ms: None,
+        }),
+        TurnEnd::Errored { kind, retry_at_ms } => Some(TurnPause { kind, retry_at_ms }),
+    };
+    let (kind, retry_at_ms) = match end {
+        TurnEnd::Errored { kind, retry_at_ms } => (kind, retry_at_ms),
+        _ => (None, None),
+    };
+    let cancelled = turns.pause.is_some();
+    turns.continuation = if can_continue && (!cancelled || is_resumable_turn_error(kind)) {
+        turns.last_token = turns.last_token.wrapping_add(1).max(1);
+        Some(turns.last_token)
+    } else {
+        None
+    };
+    let signal = signals::TurnEnd {
+        cancelled,
+        continuation_token: turns.continuation,
+        error_kind: kind.map(|kind| kind.as_str().to_owned()),
+        retry_at_ms,
+    };
+    host.core().signals.emit_dyn("turn_end", Rc::new(signal));
 }

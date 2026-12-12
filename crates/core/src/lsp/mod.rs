@@ -4,6 +4,7 @@ mod semantic;
 
 use semantic::*;
 use serde_json::{json, Value};
+use smelt_tools::workspace::{LocalWorkspace, Workspace};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2047,7 +2048,7 @@ fn uri_to_path(uri: &str) -> Result<PathBuf, String> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RenameFile {
-    modified: std::time::SystemTime,
+    revision: u64,
     edits: Vec<Value>,
 }
 
@@ -2059,15 +2060,16 @@ struct RenamePlan {
 }
 
 fn workspace_edits(edit: &Value) -> Result<RenameFiles, String> {
+    let workspace = LocalWorkspace::new();
     let mut files = RenameFiles::new();
     let mut add = |uri: &str, edits: &[Value]| -> Result<(), String> {
         let path = uri_to_path(uri)?
             .canonicalize()
             .map_err(|e| format!("resolve {uri}: {e}"))?;
-        let modified = path
-            .metadata()
-            .and_then(|m| m.modified())
-            .map_err(|e| format!("stat {uri}: {e}"))?;
+        let revision = workspace
+            .metadata(&path)
+            .map_err(|e| format!("stat {uri}: {e}"))?
+            .revision;
         let path = path
             .into_os_string()
             .into_string()
@@ -2075,7 +2077,7 @@ fn workspace_edits(edit: &Value) -> Result<RenameFiles, String> {
         files
             .entry(path)
             .or_insert_with(|| RenameFile {
-                modified,
+                revision,
                 edits: Vec::new(),
             })
             .edits
@@ -2108,25 +2110,30 @@ fn workspace_edits(edit: &Value) -> Result<RenameFiles, String> {
 }
 
 fn apply_workspace_edit(files: RenameFiles) -> Result<(), String> {
-    // Approval can take time. Validate all targets before the first write.
+    use std::io::{Read, Seek, Write};
+
+    // Approval can take time. Hold all checked targets before the first write.
     let mut pending = Vec::with_capacity(files.len());
     for (path_str, file) in files {
         let path = PathBuf::from(&path_str);
         if path.canonicalize().as_ref().ok() != Some(&path) {
             return Err(format!("rename target moved: {path_str}"));
         }
-        let lock = smelt_tools::fs::try_flock(&path_str)?;
-        if path.metadata().and_then(|m| m.modified()).ok() != Some(file.modified) {
-            return Err(format!("rename target changed: {path_str}"));
-        }
-        let content = smelt_tools::fs::read_to_string(&path)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        let mut target = LocalWorkspace::open_for_edit(&path, file.revision)
+            .map_err(|e| format!("rename target {path_str}: {e}"))?;
+        let mut content = String::new();
+        target
+            .read_to_string(&mut content)
+            .map_err(|e| format!("read {path_str}: {e}"))?;
         let new_content = apply_text_edits(&content, &file.edits)?;
-        pending.push((path, new_content, lock));
+        pending.push((path_str, new_content, target));
     }
-    for (path, new_content, _lock) in pending {
-        smelt_tools::fs::write(&path, new_content.as_bytes())
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
+    for (path, new_content, mut target) in pending {
+        target
+            .rewind()
+            .and_then(|()| target.set_len(0))
+            .and_then(|()| target.write_all(new_content.as_bytes()))
+            .map_err(|e| format!("write {path}: {e}"))?;
     }
     Ok(())
 }
@@ -2656,7 +2663,7 @@ mod tests {
         assert_eq!(files.len(), 2);
         let snapshot = serde_json::to_value(&files).unwrap();
         let mut stale = files;
-        stale.last_entry().unwrap().get_mut().modified = std::time::UNIX_EPOCH;
+        stale.last_entry().unwrap().get_mut().revision ^= 1;
         assert!(apply_workspace_edit(stale).is_err());
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "x");
         apply_workspace_edit(serde_json::from_value(snapshot).unwrap()).unwrap();

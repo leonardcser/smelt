@@ -8,16 +8,14 @@ use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
 use crate::app::working::TurnPhase;
 use crate::app::TuiApp;
 use engine::HostCall;
-use smelt_harness::session_host::requests::{self, PendingRequest, RequestDecision};
+use smelt_harness::session_host::requests::{self, PendingRequest};
 
 #[derive(Default)]
 pub(super) struct HostWorkState {
-    pub(super) request_hooks: requests::RequestHooks,
     project_request: Option<ProjectRequest>,
     /// The compaction the pending request hook runs; it ends with the hook.
     hook_compaction: Option<super::BusyToken>,
     context_recalculation: Option<super::BusyToken>,
-    handoff_turn: Option<u64>,
 }
 
 struct ProjectRequest {
@@ -87,7 +85,8 @@ impl TuiApp {
 
     fn request_hook_is_current(&self) -> bool {
         use smelt_harness::session_host::SessionFrontend;
-        self.host_work
+        self.conversation
+            .runtime
             .request_hooks
             .pending_run()
             .is_some_and(|run| Some(run) == self.active_run())
@@ -127,53 +126,20 @@ impl TuiApp {
                 .send(smelt_kernel::RequestDecision::Stop.into());
         }
         requests::cancel(self);
-        self.host_work.handoff_turn = None;
     }
 
     pub(super) fn defer_queued_compaction_handoff(&mut self) -> bool {
-        let Some(turn_id) = self.active_agent_turn_id() else {
-            return false;
-        };
-        if self.host_work.handoff_turn == Some(turn_id) {
-            return true;
-        }
         let compacting = self
             .host_work
             .hook_compaction
             .as_ref()
             .is_some_and(super::BusyToken::is_active);
-        if compacting && self.request_hook_is_current() {
-            self.host_work.handoff_turn = Some(turn_id);
-            return true;
-        }
-        false
+        requests::defer_for_compaction(self, compacting)
     }
 
-    pub(super) fn take_queued_compaction_handoff(&mut self) -> bool {
-        self.host_work.handoff_turn.take().is_some_and(|turn_id| {
-            Some(turn_id) == self.active_agent_turn_id() && self.prompt.has_queued_request()
-        })
-    }
-
-    /// The pending request hook resolved. Its compaction ends with it, and a
-    /// request queued during the compaction holds the turn's request back.
-    pub(super) fn settle_request_hook(&mut self, decision: Option<&RequestDecision>) -> bool {
+    pub(super) fn settle_request_hook(&mut self) {
         self.finish_hook_compaction();
         self.sync_compaction_phase();
-        match decision {
-            None | Some(RequestDecision::Abort(_) | RequestDecision::Stop) => {
-                self.host_work.handoff_turn = None;
-                false
-            }
-            Some(_) if self.host_work.handoff_turn.is_some() => {
-                if self.prompt.has_queued_request() {
-                    return true;
-                }
-                self.host_work.handoff_turn = None;
-                false
-            }
-            Some(_) => false,
-        }
     }
 
     fn sync_compaction_phase(&mut self) {
@@ -598,11 +564,11 @@ mod tests {
                 app.discard_turn(crate::app::TurnEnd::Cancelled);
             }
             crate::lua::scope_app(&mut app.tui, || callback.call::<()>(mlua::Value::Nil)).unwrap();
-            assert!(matches!(
-                response.try_recv().unwrap().decision,
-                smelt_kernel::RequestDecision::Stop
-            ));
-            if !cancel {
+            let decision = response.try_recv().unwrap().decision;
+            if cancel {
+                assert!(matches!(decision, smelt_kernel::RequestDecision::Stop));
+            } else {
+                assert!(matches!(decision, smelt_kernel::RequestDecision::Finish));
                 app.press(KeyCode::Enter);
                 assert_eq!(app.current_turn_id(), Some(42));
             }
@@ -693,12 +659,17 @@ mod tests {
                     ),
                     "cancel" => assert!(matches!(decision, smelt_kernel::RequestDecision::Stop)),
                     _ if handoff => {
-                        assert!(matches!(decision, smelt_kernel::RequestDecision::Stop))
+                        assert!(matches!(decision, smelt_kernel::RequestDecision::Finish))
                     }
                     _ => assert!(matches!(decision, smelt_kernel::RequestDecision::Continue)),
                 }
                 assert!(
-                    app.tui.host_work.request_hooks.pending_run().is_none(),
+                    app.tui
+                        .conversation
+                        .runtime
+                        .request_hooks
+                        .pending_run()
+                        .is_none(),
                     "{finish}, handoff={handoff}"
                 );
                 assert!(!app.tui.busy_stack.context_recalculating());
@@ -715,7 +686,7 @@ mod tests {
                     ));
                 }
                 if matches!(finish, "abort" | "cancel") {
-                    assert!(app.tui.host_work.handoff_turn.is_none());
+                    assert!(!app.tui.conversation.runtime.request_hooks.handoff_pending());
                     if finish == "abort" {
                         app.dispatch_engine_event(EngineEvent::Turn(
                             protocol::TurnEvent::TurnError {
@@ -777,7 +748,13 @@ mod tests {
             });
             if !error {
                 assert!(app.run_lua("compaction = nil; collectgarbage('collect')"));
-                assert!(app.tui.host_work.request_hooks.pending_run().is_some());
+                assert!(app
+                    .tui
+                    .conversation
+                    .runtime
+                    .request_hooks
+                    .pending_run()
+                    .is_some());
             } else {
                 assert!(app.run_lua("assert(not compaction:alive())"));
             }
@@ -792,7 +769,13 @@ mod tests {
                 response.try_recv().unwrap().decision,
                 smelt_kernel::RequestDecision::Continue
             ));
-            assert!(app.tui.host_work.request_hooks.pending_run().is_none());
+            assert!(app
+                .tui
+                .conversation
+                .runtime
+                .request_hooks
+                .pending_run()
+                .is_none());
         }
     }
 

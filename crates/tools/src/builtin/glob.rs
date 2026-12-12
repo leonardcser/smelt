@@ -1,5 +1,6 @@
 use super::display_count;
 use crate::tool::{blocking, int_arg, str_arg};
+use crate::workspace::GlobLimits;
 use crate::{Args, Context, Tool};
 use futures_util::future::BoxFuture;
 use protocol::{Access, ToolOutcome};
@@ -66,13 +67,16 @@ impl Tool for Glob {
                 .unwrap_or(DEFAULT_TIMEOUT_MS);
             let dir = cx.resolve(str_arg(args, "path"));
             let search_dir = dir.clone();
+            let workspace = cx.env.workspace.clone();
             let search = blocking(move || {
-                crate::fs::glob_with_limits(
+                workspace.glob(
                     &pattern,
-                    &search_dir.to_string_lossy(),
-                    MAX_MATCHES,
-                    Some(MAX_SCANNED),
-                    Some(Duration::from_millis(timeout_ms)),
+                    &search_dir,
+                    GlobLimits {
+                        max: MAX_MATCHES,
+                        max_scanned: Some(MAX_SCANNED),
+                        timeout: Some(Duration::from_millis(timeout_ms)),
+                    },
                 )
             })
             .await;

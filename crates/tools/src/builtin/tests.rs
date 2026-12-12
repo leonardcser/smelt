@@ -125,7 +125,7 @@ async fn edit_file_refuses_a_file_changed_after_preparation() {
     assert_eq!(prepared["new_content"], "hello there");
 
     let stale = Context {
-        prepared: Some(json!({ "mtime_ms": prepared["mtime_ms"].as_u64().unwrap() + 1 })),
+        prepared: Some(json!({ "revision": prepared["revision"].as_u64().unwrap() + 1 })),
         ..cx.clone()
     };
     assert!(tool.call(&edit, &stale).await.is_error);
@@ -158,6 +158,7 @@ async fn grep_lists_matching_files_and_pages_content() {
     .await;
     assert!(lines.content.ends_with(":3:needle two"), "{lines:?}");
     assert!(!lines.content.contains("needle one"), "{lines:?}");
+    assert_eq!(lines.metadata.unwrap()["display_count"]["value"], 2);
 
     let none = call(&tools, "grep", json!({ "pattern": "absent" })).await;
     assert_eq!(none.content, "no matches found");
@@ -281,4 +282,53 @@ async fn a_described_tool_keeps_its_behavior_under_a_new_description() {
         .is_some());
     let echoed = call(&tools, "bash", json!({ "command": "echo hi" })).await;
     assert_eq!(echoed.content.trim(), "hi");
+}
+
+#[tokio::test]
+async fn file_tools_work_on_the_workspace_they_are_given() {
+    let workspace = std::sync::Arc::new(
+        crate::workspace::MemoryWorkspace::default()
+            .with_file("/remote/src/a.rs", "fn a() {}\n")
+            .with_file("/remote/notes.txt", "keep\n"),
+    );
+    let tools = Toolset::builtin_in(crate::Env::in_workspace("/remote", workspace.clone()));
+
+    let found = call(&tools, "glob", json!({ "pattern": "**/*.rs" })).await;
+    assert_eq!(found.content, "src/a.rs");
+
+    let read = call(&tools, "read_file", json!({ "file_path": "src/a.rs" })).await;
+    assert_eq!(read.content, "   1\tfn a() {}");
+
+    let edited = call(
+        &tools,
+        "edit_file",
+        json!({ "file_path": "src/a.rs", "old_string": "a()", "new_string": "b()" }),
+    )
+    .await;
+    assert!(!edited.is_error, "{}", edited.content);
+
+    let written = call(
+        &tools,
+        "write_file",
+        json!({ "file_path": "new.txt", "content": "made\n" }),
+    )
+    .await;
+    assert!(!written.is_error, "{}", written.content);
+
+    let unread = call(
+        &tools,
+        "write_file",
+        json!({ "file_path": "notes.txt", "content": "lost\n" }),
+    )
+    .await;
+    assert!(unread.is_error);
+
+    let path = std::path::Path::new;
+    assert_eq!(
+        workspace.text(path("/remote/src/a.rs")).unwrap(),
+        "fn b() {}\n"
+    );
+    assert_eq!(workspace.text(path("/remote/new.txt")).unwrap(), "made\n");
+    assert_eq!(workspace.text(path("/remote/notes.txt")).unwrap(), "keep\n");
+    assert!(!path("/remote").exists());
 }

@@ -47,6 +47,45 @@ pub enum SaveStatus {
     Submitted,
 }
 
+/// A copy of the durable source plus any local changes it could not save.
+/// Can be passed to a worker without the live document or its writer.
+pub struct SessionFork {
+    source_id: String,
+    forked: Session,
+    unsaved: Option<smelt_store::SessionCommit>,
+}
+
+impl SessionFork {
+    pub fn source_id(&self) -> &str {
+        &self.source_id
+    }
+    pub fn id(&self) -> &str {
+        &self.forked.id
+    }
+
+    pub fn create(self, sessions: &SessionStorage) -> Result<(), String> {
+        let store = sessions.store();
+        let created_at = self.forked.created_at_ms.min(i64::MAX as u64) as i64;
+        store
+            .fork(&self.source_id, &self.forked.id, created_at)
+            .map_err(|error| format!("failed to fork session store: {error}"))?;
+        let Some(unsaved) = self.unsaved else {
+            return Ok(());
+        };
+        let identity = super::store_identity(&self.forked);
+        let saved = store
+            .writer(&self.forked.id)
+            .and_then(|mut writer| writer.commit(&identity, &unsaved));
+        if let Err(error) = saved {
+            return Err(match store.delete(&self.forked.id) {
+                Ok(()) => format!("failed to preserve fork state: {error}"),
+                Err(cleanup) => format!("failed to preserve fork state: {error}; failed to remove incomplete fork: {cleanup}"),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// A session this process has open, and the writer that saves it.
 pub struct OpenSession<R> {
     document: SessionDocument<R>,
@@ -169,6 +208,37 @@ impl<R: RecordLog> OpenSession<R> {
     }
 
     // Session lifecycle.
+
+    /// Check before releasing the source writer or cancelling ongoing work.
+    pub fn check_fork(&self) -> Result<(), String> {
+        if self.is_ephemeral() {
+            return Err("cannot fork an ephemeral session".into());
+        }
+        if self.document.history_is_empty() {
+            return Err("nothing to fork".into());
+        }
+        Ok(())
+    }
+
+    /// Prepare after settling writes. A read-only session can fork changes
+    /// that its writer could not persist, without modifying the source.
+    pub fn prepare_fork(
+        &self,
+        pid: u32,
+        metadata: RuntimeSessionMetadata,
+    ) -> Result<SessionFork, String> {
+        self.check_fork()?;
+        let mut forked = self.session().fork_store_backed(pid);
+        let unsaved = self
+            .has_unflushed_work()
+            .then(|| self.document.capture_fork_commit(&mut forked, metadata))
+            .transpose()?;
+        Ok(SessionFork {
+            source_id: self.session().id.clone(),
+            forked,
+            unsaved,
+        })
+    }
 
     /// Starts a new, unsaved session in place of the current one.
     pub fn reset(&mut self, session: Session) {

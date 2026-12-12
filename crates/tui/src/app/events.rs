@@ -914,7 +914,7 @@ impl TuiApp {
 
     fn handle_empty_submit(&mut self) -> EventOutcome {
         if !self.prompt.queue_is_empty() {
-            self.clear_cancelled_pause();
+            self.conversation.runtime.turns.submitted();
         }
         match self.prompt_work_state() {
             PromptWorkState::TurnActive => {

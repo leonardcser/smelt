@@ -63,21 +63,23 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
     shell
         .env
         .insert("SMELT_TEST_BIN".into(), env!("CARGO_BIN_EXE_smelt").into());
-    let output = smelt_tools::process::JobSupervisor::new()
-        .run(
-            "exec \"$SMELT_TEST_BIN\" session complete",
-            smelt_tools::process::JobRunConfig {
-                timeout: Some(std::time::Duration::from_secs(10)),
-                shell,
-                cwd: std::path::PathBuf::from("/"),
-                started_at: std::time::Instant::now(),
-                cancel: None,
-                background_on_timeout: false,
-                detachable: false,
-            },
-            |_| {},
-        )
-        .await;
+    let output = smelt_tools::process::JobSupervisor::new(std::sync::Arc::new(
+        smelt_tools::workspace::LocalWorkspace::new(),
+    ))
+    .run(
+        "exec \"$SMELT_TEST_BIN\" session complete",
+        smelt_tools::process::JobRunConfig {
+            timeout: Some(std::time::Duration::from_secs(10)),
+            shell,
+            cwd: std::path::PathBuf::from("/"),
+            started_at: std::time::Instant::now(),
+            cancel: None,
+            background_on_timeout: false,
+            detachable: false,
+        },
+        |_| {},
+    )
+    .await;
     assert!(!output.is_error, "{}", output.content);
     assert!(control.finish_turn("session-a", 8, true).is_none());
     assert!(control.is_completed("session-a"));

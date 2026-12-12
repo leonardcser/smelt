@@ -122,6 +122,7 @@ enum Prepared {
     /// The hook replaced the history the request would carry.
     Replaced,
     Stop,
+    Finish,
     Abort(String),
 }
 
@@ -130,6 +131,7 @@ enum Recovery {
     Retry(Vec<Control>),
     Fail,
     Stop,
+    Finish,
     Abort(String),
 }
 
@@ -243,6 +245,7 @@ impl Runner<'_> {
                     None
                 }
                 Prepared::Stop => return self.complete(true),
+                Prepared::Finish => return self.complete(false),
                 Prepared::Abort(message) => {
                     self.fail(message, None, None);
                     return self.complete(false);
@@ -312,6 +315,7 @@ impl Runner<'_> {
                             }
                             Recovery::Fail => {}
                             Recovery::Stop => return self.complete(true),
+                            Recovery::Finish => return self.complete(false),
                             Recovery::Abort(message) => {
                                 self.fail(message, None, None);
                                 return self.complete(false);
@@ -565,6 +569,7 @@ impl Runner<'_> {
                 });
             }
             RequestDecision::Stop => return Prepared::Stop,
+            RequestDecision::Finish => return Prepared::Finish,
             RequestDecision::Abort(message) => return Prepared::Abort(message),
             RequestDecision::Replace(messages) => {
                 warn_if_replacement_has_orphans(&messages, "prepare_request");
@@ -607,6 +612,7 @@ impl Runner<'_> {
         let decision = hooks.recover_context_limit(self.turn_id, messages);
         let (history, steers) = match self.wait(decision).await {
             None | Some((RequestDecision::Stop, _)) => return Recovery::Stop,
+            Some((RequestDecision::Finish, _)) => return Recovery::Finish,
             Some((RequestDecision::Abort(message), _)) => return Recovery::Abort(message),
             Some((RequestDecision::Continue, _)) => return Recovery::Fail,
             Some((RequestDecision::Replace(messages), steers)) => {

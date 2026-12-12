@@ -1,3 +1,4 @@
+use smelt_session::SessionFork;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -189,17 +190,10 @@ impl PreparedSessionLoad {
     }
 }
 
-pub(super) struct SessionForkRequest {
-    pub(super) source_id: String,
-    pub(super) forked: smelt_session::Session,
-    /// Changes the source has not saved, applied on top of the copied session.
-    pub(super) unsaved: Option<smelt_store::SessionCommit>,
-}
-
 enum SessionPreparation {
     Load,
     Refresh(Box<PreparedSessionLoad>),
-    Fork(Box<SessionForkRequest>),
+    Fork(Box<SessionFork>),
     Archive(Box<super::history_archive::HistoryArchiveRequest>),
 }
 
@@ -305,8 +299,8 @@ impl SessionLoadRuntime {
                     SessionPreparation::Load => Ok(None),
                     SessionPreparation::Refresh(prepared) => Ok(Some(prepared)),
                     SessionPreparation::Fork(fork) => {
-                        forked_from = Some(fork.source_id.clone());
-                        create_session_fork(&request.sessions, *fork, &cancelled).map(|()| None)
+                        forked_from = Some(fork.source_id().to_owned());
+                        fork.create(&request.sessions).map(|()| None)
                     }
                     SessionPreparation::Archive(archive) => {
                         archive.run(&request.sessions, &cancelled).map(|seed| {
@@ -374,37 +368,6 @@ impl SessionLoadRuntime {
     }
 }
 
-fn create_session_fork(
-    sessions: &smelt_session::SessionStorage,
-    request: SessionForkRequest,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<(), String> {
-    if cancelled() {
-        return Err("session fork cancelled".into());
-    }
-    let store = sessions.store();
-    let created_at = request.forked.created_at_ms.min(i64::MAX as u64) as i64;
-    store
-        .fork(&request.source_id, &request.forked.id, created_at)
-        .map_err(|error| format!("failed to fork session store: {error}"))?;
-    let Some(unsaved) = request.unsaved else {
-        return Ok(());
-    };
-    let identity = smelt_session::store_identity(&request.forked);
-    let saved = store
-        .writer(&request.forked.id)
-        .and_then(|mut writer| writer.commit(&identity, &unsaved));
-    if let Err(error) = saved {
-        return Err(match store.delete(&request.forked.id) {
-            Ok(()) => format!("failed to preserve fork state: {error}"),
-            Err(cleanup) => format!(
-                "failed to preserve fork state: {error}; failed to remove incomplete fork: {cleanup}"
-            ),
-        });
-    }
-    Ok(())
-}
-
 pub(super) fn prepare_session_load(
     sessions: &smelt_session::SessionStorage,
     id: &str,
@@ -419,29 +382,21 @@ pub(super) fn prepare_session_load(
     if cancelled() {
         return Err("session load cancelled".into());
     }
+    let live_session = resume.live_history();
     let smelt_session::SessionStoreResume {
         session,
         address,
         head,
-        user_turn_count,
         transcript_record_tail,
         ..
     } = resume;
     // Without records the transcript is rebuilt from the history once loaded.
     let transcript = if head.transcript_record_count.get() == 0 {
-        crate::app::transcript::LoadedTranscript::empty_from_store(address.clone())
+        crate::app::transcript::LoadedTranscript::empty_from_store(address)
     } else {
-        crate::app::transcript::LoadedTranscript::from_record_slice(
-            transcript_record_tail,
-            address.clone(),
-        )
-        .ok_or_else(|| format!("session {id:?} has no stored transcript records"))?
+        crate::app::transcript::LoadedTranscript::from_record_slice(transcript_record_tail, address)
+            .ok_or_else(|| format!("session {id:?} has no stored transcript records"))?
     };
-    let live_session = smelt_session::live::LiveSession::from_store(
-        address,
-        head.history_len.as_usize(),
-        user_turn_count,
-    );
     Ok(PreparedSessionLoad {
         session,
         live_session,
@@ -594,10 +549,10 @@ impl super::TuiApp {
         }
     }
 
-    pub(super) fn request_session_fork(&mut self, fork: SessionForkRequest) {
+    pub(super) fn request_session_fork(&mut self, fork: SessionFork) {
         let request = SessionLoadRequest {
             sessions: self.core.sessions.clone(),
-            id: fork.forked.id.clone(),
+            id: fork.id().to_owned(),
             width: self.last_width,
             target_rows: super::transcript::record_tail_target_rows(self.last_height),
             preparation: SessionPreparation::Fork(Box::new(fork)),

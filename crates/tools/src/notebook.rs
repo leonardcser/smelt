@@ -205,8 +205,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::fs::{staleness_error, FileStateCache};
+use crate::fs::FileStateCache;
 use crate::tool::str_arg;
+use crate::workspace::Workspace;
 
 #[derive(Debug, Clone)]
 struct NotebookCellSnapshot {
@@ -253,15 +254,10 @@ impl NotebookRenderData {
     }
 }
 
-/// Build preview data for an `edit_notebook` call. Returns `None` when the
-/// notebook can't be read/parsed or the target cell is out of bounds.
-pub fn preview_render_data(args: &HashMap<String, Value>) -> Option<NotebookRenderData> {
-    let path = args
-        .get("notebook_path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let parsed: Value = serde_json::from_str(&raw).ok()?;
+/// Render the observed notebook, not a later version at the same path.
+pub fn preview_render_data(raw: &str, args: &HashMap<String, Value>) -> Option<NotebookRenderData> {
+    let path = args.get("notebook_path")?.as_str()?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
     let cells = parsed.get("cells").and_then(|c| c.as_array())?;
 
     let edit_mode = args
@@ -393,7 +389,7 @@ impl NbResult {
 }
 
 #[cfg(test)]
-pub fn read_notebook(path: &str, offset: usize, limit: usize) -> NbResult {
+fn read_notebook(path: &str, offset: usize, limit: usize) -> NbResult {
     let raw = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(e) => return NbResult::err(e.to_string()),
@@ -654,22 +650,23 @@ pub struct NotebookEditOutcome {
     pub metadata: Value,
 }
 
-pub fn apply_edit(
-    args: &HashMap<String, Value>,
-    files: &FileStateCache,
-) -> Result<NotebookEditOutcome, String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let home = smelt_paths::home_dir();
-    apply_edit_with_roots(args, files, &cwd, &home)
+/// Where a notebook edit runs.
+pub struct NotebookEdit<'a> {
+    pub workspace: &'a dyn Workspace,
+    /// What the model has read; an edit needs a current read.
+    pub files: &'a FileStateCache,
+    /// Paths show relative to these.
+    pub cwd: &'a Path,
+    pub home: &'a Path,
+    /// The revision the edit was prepared against, when prepared.
+    pub prepared_revision: Option<u64>,
 }
 
-pub fn apply_edit_with_roots(
+pub fn apply_edit(
     args: &HashMap<String, Value>,
-    files: &FileStateCache,
-    cwd: &Path,
-    home: &Path,
+    edit: &NotebookEdit,
 ) -> Result<NotebookEditOutcome, String> {
-    let r = run_edit(args, files, cwd, home);
+    let r = run_edit(args, edit);
     if r.is_error {
         Err(r.content)
     } else {
@@ -680,22 +677,17 @@ pub fn apply_edit_with_roots(
     }
 }
 
-fn run_edit(
-    args: &HashMap<String, Value>,
-    files: &FileStateCache,
-    cwd: &Path,
-    home: &Path,
-) -> NbResult {
+fn run_edit(args: &HashMap<String, Value>, edit: &NotebookEdit) -> NbResult {
     let path = str_arg(args, "notebook_path").to_string();
 
     if path.is_empty() {
         return NbResult::err("notebook_path is required");
     }
 
-    if !Path::new(&path).exists() {
+    if edit.workspace.metadata(Path::new(&path)).is_err() {
         return NbResult::err(format!(
             "file not found: {}",
-            crate::path_display::display_path_from(&path, cwd, home)
+            crate::path_display::display_path_from(&path, edit.cwd, edit.home)
         ));
     }
 
@@ -726,14 +718,18 @@ fn run_edit(
         return NbResult::err("cell_type is required when inserting a new cell");
     }
 
-    if let Some(err) = staleness_error(files, &path, "notebook") {
-        return NbResult::err(err);
-    }
-
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(e) => return NbResult::err(e.to_string()),
+    let cached = match crate::fs::verified_file_state(
+        edit.workspace,
+        edit.files,
+        &path,
+        "notebook",
+        edit.prepared_revision,
+    ) {
+        Ok(cached) => cached,
+        Err(error) => return NbResult::err(error),
     };
+    let read_revision = cached.revision;
+    let raw = cached.content;
 
     let mut nb: Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
@@ -792,12 +788,11 @@ fn run_edit(
             let render =
                 render_data_from_snapshots("replace", &path, Some(&old_cell), Some(&new_cell));
             write_notebook(
+                edit,
                 &path,
                 &nb,
                 &format!("replaced cell {idx}"),
-                files,
-                cwd,
-                home,
+                read_revision,
                 Some(render),
             )
         }
@@ -831,12 +826,11 @@ fn run_edit(
             let render = render_data_from_snapshots("insert", &path, None, Some(&inserted));
 
             write_notebook(
+                edit,
                 &path,
                 &nb,
                 &format!("inserted {cell_type} cell at position {insert_at}"),
-                files,
-                cwd,
-                home,
+                read_revision,
                 Some(render),
             )
         }
@@ -859,12 +853,11 @@ fn run_edit(
             let render = render_data_from_snapshots("delete", &path, Some(&deleted), None);
 
             write_notebook(
+                edit,
                 &path,
                 &nb,
                 &format!("deleted cell {idx}"),
-                files,
-                cwd,
-                home,
+                read_revision,
                 Some(render),
             )
         }
@@ -940,6 +933,7 @@ fn generate_cell_id() -> String {
 #[cfg(test)]
 mod edit_tests {
     use super::*;
+    use crate::workspace::LocalWorkspace;
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -1253,14 +1247,15 @@ mod edit_tests {
 
     #[test]
     fn preview_replace_returns_render_data_for_target_cell() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let r = preview_render_data(&args_for(&[
-            ("notebook_path", json!(path)),
-            ("edit_mode", json!("replace")),
-            ("cell_id", json!("c1")),
-            ("new_source", json!("print('bye')")),
-        ]))
+        let r = preview_render_data(
+            &sample_nb().to_string(),
+            &args_for(&[
+                ("notebook_path", json!("a.ipynb")),
+                ("edit_mode", json!("replace")),
+                ("cell_id", json!("c1")),
+                ("new_source", json!("print('bye')")),
+            ]),
+        )
         .unwrap();
         assert_eq!(r.edit_mode, "replace");
         assert_eq!(r.index, 1);
@@ -1271,14 +1266,15 @@ mod edit_tests {
 
     #[test]
     fn preview_insert_with_no_target_inserts_at_position_zero() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let r = preview_render_data(&args_for(&[
-            ("notebook_path", json!(path)),
-            ("edit_mode", json!("insert")),
-            ("cell_type", json!("code")),
-            ("new_source", json!("x=1")),
-        ]))
+        let r = preview_render_data(
+            &sample_nb().to_string(),
+            &args_for(&[
+                ("notebook_path", json!("a.ipynb")),
+                ("edit_mode", json!("insert")),
+                ("cell_type", json!("code")),
+                ("new_source", json!("x=1")),
+            ]),
+        )
         .unwrap();
         assert_eq!(r.index, 0);
         assert_eq!(r.edit_mode, "insert");
@@ -1286,28 +1282,30 @@ mod edit_tests {
 
     #[test]
     fn preview_insert_after_target_uses_target_plus_one() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let r = preview_render_data(&args_for(&[
-            ("notebook_path", json!(path)),
-            ("edit_mode", json!("insert")),
-            ("cell_id", json!("intro")),
-            ("cell_type", json!("code")),
-            ("new_source", json!("x=1")),
-        ]))
+        let r = preview_render_data(
+            &sample_nb().to_string(),
+            &args_for(&[
+                ("notebook_path", json!("a.ipynb")),
+                ("edit_mode", json!("insert")),
+                ("cell_id", json!("intro")),
+                ("cell_type", json!("code")),
+                ("new_source", json!("x=1")),
+            ]),
+        )
         .unwrap();
         assert_eq!(r.index, 1);
     }
 
     #[test]
     fn preview_delete_returns_old_cell_data() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let r = preview_render_data(&args_for(&[
-            ("notebook_path", json!(path)),
-            ("edit_mode", json!("delete")),
-            ("cell_id", json!("c1")),
-        ]))
+        let r = preview_render_data(
+            &sample_nb().to_string(),
+            &args_for(&[
+                ("notebook_path", json!("a.ipynb")),
+                ("edit_mode", json!("delete")),
+                ("cell_id", json!("c1")),
+            ]),
+        )
         .unwrap();
         assert_eq!(r.edit_mode, "delete");
         assert_eq!(r.old_source, "print('hi')");
@@ -1315,21 +1313,45 @@ mod edit_tests {
     }
 
     #[test]
-    fn preview_missing_file_returns_none() {
-        let r = preview_render_data(&args_for(&[
-            ("notebook_path", json!("/nonexistent.ipynb")),
-            ("edit_mode", json!("replace")),
-            ("cell_id", json!("x")),
-            ("new_source", json!("y")),
-        ]));
+    fn preview_invalid_notebook_returns_none() {
+        let r = preview_render_data(
+            "not a notebook",
+            &args_for(&[
+                ("notebook_path", json!("/nonexistent.ipynb")),
+                ("edit_mode", json!("replace")),
+                ("cell_id", json!("x")),
+                ("new_source", json!("y")),
+            ]),
+        );
         assert!(r.is_none());
     }
 
     // ── apply_edit ──────────────────────────────────────────────────
 
     fn prime_cache(files: &FileStateCache, path: &str) {
-        let content = std::fs::read_to_string(path).unwrap();
-        files.record_read(path, content, (1, 1000));
+        let read = LocalWorkspace::new().read(Path::new(path), None).unwrap();
+        files.record_read(
+            path,
+            String::from_utf8(read.bytes).unwrap(),
+            (1, 1000),
+            read.revision,
+        );
+    }
+
+    fn apply_edit(
+        args: &HashMap<String, Value>,
+        files: &FileStateCache,
+    ) -> Result<NotebookEditOutcome, String> {
+        super::apply_edit(
+            args,
+            &NotebookEdit {
+                workspace: &LocalWorkspace::new(),
+                files,
+                cwd: Path::new("/"),
+                home: Path::new("/nonexistent-home"),
+                prepared_revision: None,
+            },
+        )
     }
 
     fn parse_file(path: &str) -> Value {
@@ -1358,30 +1380,6 @@ mod edit_tests {
         let cells = nb.get("cells").unwrap().as_array().unwrap();
         let source = join_string_or_array(cells[1].get("source"));
         assert_eq!(source, "print('bye')");
-    }
-
-    #[test]
-    fn apply_succeeds_when_caller_holds_flock() {
-        let dir = tempdir().unwrap();
-        let path = write_nb(dir.path(), "a.ipynb", sample_nb());
-        let files = FileStateCache::new();
-        prime_cache(&files, &path);
-        let _lock = crate::fs::try_flock(&path).unwrap();
-
-        apply_edit(
-            &args_for(&[
-                ("notebook_path", json!(path)),
-                ("edit_mode", json!("replace")),
-                ("cell_id", json!("c1")),
-                ("new_source", json!("print('bye')")),
-            ]),
-            &files,
-        )
-        .unwrap();
-
-        let nb = parse_file(&path);
-        let cells = nb.get("cells").unwrap().as_array().unwrap();
-        assert_eq!(join_string_or_array(cells[1].get("source")), "print('bye')");
     }
 
     #[test]
@@ -1594,12 +1592,11 @@ mod edit_tests {
 }
 
 fn write_notebook(
+    edit: &NotebookEdit,
     path: &str,
     nb: &Value,
     action: &str,
-    files: &FileStateCache,
-    cwd: &Path,
-    home: &Path,
+    read_revision: u64,
     render: Option<NotebookRenderData>,
 ) -> NbResult {
     // 1-space indent matches Jupyter/JupyterLab convention
@@ -1618,10 +1615,16 @@ fn write_notebook(
         json.push('\n');
     }
 
-    match std::fs::write(path, &json) {
-        Ok(_) => {
-            files.record_write(path, json);
-            let display = crate::path_display::display_path_from(path, cwd, home);
+    match crate::fs::checked_replace(
+        edit.workspace,
+        edit.files,
+        path,
+        json,
+        read_revision,
+        "notebook",
+    ) {
+        Ok(()) => {
+            let display = crate::path_display::display_path_from(path, edit.cwd, edit.home);
             if let Some(render) = render {
                 NbResult::ok(format!("{action} in {display}"))
                     .with_metadata(render_data_metadata(&render))
@@ -1629,6 +1632,6 @@ fn write_notebook(
                 NbResult::ok(format!("{action} in {display}"))
             }
         }
-        Err(e) => NbResult::err(e.to_string()),
+        Err(e) => NbResult::err(e),
     }
 }

@@ -125,7 +125,7 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
         .pending_history_appends()
         .iter()
         .any(|pending| matches!(
-            pending.history_item(),
+            pending.item,
             protocol::HistoryItem::Note(protocol::HistoryNote::Context { ref text, .. })
                 if text == &format!("Current working directory: {expected}.")
         )));

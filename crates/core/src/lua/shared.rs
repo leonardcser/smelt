@@ -406,6 +406,8 @@ pub struct SessionServices {
     pump_time: Arc<Mutex<Option<std::time::Duration>>>,
     lua_handle_ledger: Arc<LuaHandleLedger>,
     pub(crate) http_client: Arc<smelt_tools::http::Client>,
+    /// The files and processes the session works on.
+    workspace: Arc<dyn smelt_tools::workspace::Workspace>,
     /// Launch declarations, frozen once argv was parsed against them.
     launch: Arc<std::sync::OnceLock<LaunchInputs>>,
     /// Frontend that hosts the session. Fixed when the launcher builds the
@@ -422,6 +424,17 @@ impl Default for SessionServices {
 impl SessionServices {
     /// Fresh services for a session hosted by `frontend`.
     pub fn for_frontend(frontend: crate::FrontendKind) -> Self {
+        Self::in_workspace(
+            frontend,
+            Arc::new(smelt_tools::workspace::LocalWorkspace::new()),
+        )
+    }
+
+    /// Create these before loading project Lua, so even startup calls use the session workspace.
+    pub fn in_workspace(
+        frontend: crate::FrontendKind,
+        workspace: Arc<dyn smelt_tools::workspace::Workspace>,
+    ) -> Self {
         Self {
             lsp: Arc::new(crate::lsp::LspManager::default()),
             messages: Arc::new(Mutex::new(crate::messages::Messages::new())),
@@ -433,6 +446,7 @@ impl SessionServices {
             pump_time: Arc::new(Mutex::new(Some(LUA_PUMP_TIME))),
             lua_handle_ledger: Arc::new(LuaHandleLedger::default()),
             http_client: Arc::new(smelt_tools::http::Client::default()),
+            workspace,
             launch: Arc::new(std::sync::OnceLock::new()),
             frontend,
         }
@@ -870,6 +884,11 @@ impl LuaShared {
 
     pub fn frontend(&self) -> crate::FrontendKind {
         self.session.frontend
+    }
+
+    /// The files and processes the session works on.
+    pub fn workspace(&self) -> Arc<dyn smelt_tools::workspace::Workspace> {
+        Arc::clone(&self.session.workspace)
     }
 
     /// Resolve cwd-sensitive reads against this generation's runtime project.

@@ -54,6 +54,17 @@ pub struct SessionStoreResume {
     pub transcript_record_tail: smelt_store::TranscriptRecordSlice,
 }
 
+impl SessionStoreResume {
+    /// The history view for this exact snapshot, without reading its contents.
+    pub fn live_history(&self) -> super::live::LiveSession {
+        super::live::LiveSession::from_store(
+            self.address.clone(),
+            self.head.history_len.as_usize(),
+            self.user_turn_count,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionStorage {
     inner: Arc<Inner>,

@@ -79,7 +79,8 @@ impl Tool for ReadFile {
 fn read(shown: &str, offset: usize, limit: usize, cx: &Context) -> ToolOutcome {
     let resolved = cx.resolve(shown);
     let path = resolved.to_string_lossy();
-    let kind = match crate::fs::file_kind(&resolved) {
+    let workspace = cx.env.workspace.as_ref();
+    let kind = match crate::fs::file_kind(workspace, &resolved) {
         Ok(kind) => kind,
         Err(error) => return ToolOutcome::error(error),
     };
@@ -93,28 +94,36 @@ fn read(shown: &str, offset: usize, limit: usize, cx: &Context) -> ToolOutcome {
                     "cannot read image file {shown} ({mime}): supported image tool result formats are png, jpg/jpeg, gif, and webp"
                 ));
             }
-            return attach(ToolAttachmentModality::Image, shown, &path, mime);
+            return attach(cx, ToolAttachmentModality::Image, shown, &path, mime);
         }
     }
     if kind == FileKind::Pdf || path.to_lowercase().ends_with(".pdf") {
-        return attach(ToolAttachmentModality::Pdf, shown, &path, "application/pdf");
+        return attach(
+            cx,
+            ToolAttachmentModality::Pdf,
+            shown,
+            &path,
+            "application/pdf",
+        );
     }
     if kind == FileKind::Binary {
         return ToolOutcome::error(format!("cannot read binary file as text: {shown}"));
     }
 
-    let raw = match std::fs::read_to_string(&resolved) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            return ToolOutcome::error(format!("cannot read binary file as text: {shown}"));
-        }
+    let read = match workspace.read(&resolved, None) {
+        Ok(read) => read,
         Err(error) => return ToolOutcome::error(error.to_string()),
     };
-    let mtime_ms = crate::fs::file_mtime_ms(&path).unwrap_or(0);
-    let unchanged = cx.env.files.get(&path).is_some_and(|cached| {
-        cached.read_range == Some((offset, limit)) && cached.mtime_ms == mtime_ms
-    });
-    if unchanged {
+    let revision = read.revision;
+    let raw = match read.into_text() {
+        Ok(raw) => raw,
+        Err(_) => return ToolOutcome::error(format!("cannot read binary file as text: {shown}")),
+    };
+    if cx
+        .env
+        .files
+        .matches_read(&path, &raw, (offset, limit), revision)
+    {
         return ToolOutcome::ok(UNCHANGED);
     }
 
@@ -128,23 +137,34 @@ fn read(shown: &str, offset: usize, limit: usize, cx: &Context) -> ToolOutcome {
     };
     cx.env
         .files
-        .record_read_with_mtime(&path, raw, (offset, limit), mtime_ms);
+        .record_read(&path, raw, (offset, limit), revision);
     ToolOutcome::ok(rendered.unwrap_or_else(|| "offset beyond end of file".to_string()))
 }
 
 /// The file at `path` as an attachment the model sees with the result.
 /// Request building leaves it out, with a note, for a model or API that
 /// cannot take it.
-fn attach(modality: ToolAttachmentModality, shown: &str, path: &str, mime: &str) -> ToolOutcome {
-    let attachment = image::read_file_as_data_url(path, mime).and_then(|data_url| {
-        ToolAttachment::new(
-            modality,
-            mime,
-            data_url,
-            Some(image::image_label_from_path(path)),
-        )
+fn attach(
+    cx: &Context,
+    modality: ToolAttachmentModality,
+    shown: &str,
+    path: &str,
+    mime: &str,
+) -> ToolOutcome {
+    let attachment = cx
+        .env
+        .workspace
+        .read(std::path::Path::new(path), None)
         .map_err(|error| error.to_string())
-    });
+        .and_then(|read| {
+            ToolAttachment::new(
+                modality,
+                mime,
+                image::data_url_from_bytes(&read.bytes, mime),
+                Some(image::image_label_from_path(path)),
+            )
+            .map_err(|error| error.to_string())
+        });
     let attachment = match attachment {
         Ok(attachment) => attachment,
         Err(error) => return ToolOutcome::error(error),

@@ -1,12 +1,22 @@
-//! Grep capability - thin async wrapper over `rg`. Pure subprocess
-//! composition, no policy. Missing/failed `rg` surfaces as `io::Error`;
-//! fallback is the caller's concern.
+//! Grep capability - thin async wrapper over `rg` in a workspace. Pure
+//! subprocess composition, no policy. Missing/failed `rg` surfaces as
+//! `io::Error`; fallback is the caller's concern.
 
+use crate::process::{run_task, LossyLines, MAX_OUTPUT_BYTES};
+use crate::workspace::{ProcessKind, ProcessOutput, ProcessSpec, Workspace};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::BufReader;
+
+/// Page by output lines, independently of the match total.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Page {
+    pub offset: usize,
+    /// Zero means all remaining lines, up to the output byte budget.
+    pub limit: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -19,6 +29,7 @@ pub enum Mode {
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub mode: Mode,
+    pub page: Page,
     pub case_insensitive: bool,
     pub multiline: bool,
     pub line_numbers: bool,
@@ -35,6 +46,8 @@ pub struct Options {
 
 #[derive(Debug, Clone)]
 pub struct Output {
+    /// Results before pagination, in the requested mode's units.
+    pub total: usize,
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
@@ -66,6 +79,7 @@ fn is_noop_glob(glob: &str) -> bool {
 /// against `cwd` and defaults to it when empty. The child is killed on
 /// timeout, and when the future is dropped.
 pub async fn run(
+    workspace: &dyn Workspace,
     pattern: &str,
     path: impl AsRef<Path>,
     cwd: &Path,
@@ -128,70 +142,87 @@ pub async fn run(
     args.push(pattern.to_string());
     args.push(path.to_string_lossy().into_owned());
 
-    let mut command = match &opts.sandbox {
-        Some(policy) => tokio::process::Command::from(smelt_sandbox::command("rg", policy)?),
-        None => tokio::process::Command::new("rg"),
-    };
-    let mut child = command
-        .args(&args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-
-    let mut stdout = child.stdout.take().expect("stdout piped");
-    let mut stderr = child.stderr.take().expect("stderr piped");
-    let stdout_task = tokio::spawn(async move {
-        let mut buf = String::new();
-        let _ = stdout.read_to_string(&mut buf).await;
-        buf
-    });
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = String::new();
-        let _ = stderr.read_to_string(&mut buf).await;
-        buf
-    });
-
+    let mut spec = ProcessSpec::new("rg", cwd, ProcessKind::Task);
+    spec.args = args;
+    spec.sandbox = opts.sandbox.clone();
     let timeout = opts.timeout.unwrap_or(Duration::from_secs(30));
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
+    let mut output = search(workspace, spec, opts.mode, opts.page, timeout).await?;
+    if opts.sandbox.is_some() && !output.timed_out {
+        skip_hidden_errors(&mut output);
+    }
+    Ok(output)
+}
 
-    tokio::select! {
-        biased;
-        _ = &mut deadline => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            let stdout_buf = stdout_task.await.unwrap_or_default();
-            let stderr_buf = stderr_task.await.unwrap_or_default();
-            let stderr_msg = if stderr_buf.is_empty() {
-                format!("rg timed out after {}s", timeout.as_secs())
-            } else {
-                stderr_buf
-            };
+pub(crate) async fn search(
+    workspace: &dyn Workspace,
+    spec: ProcessSpec,
+    mode: Mode,
+    page: Page,
+    timeout: Duration,
+) -> io::Result<Output> {
+    let mut total = 0;
+    let task = run_task(
+        workspace,
+        spec,
+        |pipe| collect(pipe, mode, page, &mut total),
+        |pipe| async move { collect(pipe, Mode::Content, Page::default(), &mut 0).await },
+    );
+    match tokio::time::timeout(timeout, task).await {
+        Ok(result) => {
+            let (code, stdout, stderr) = result?;
             Ok(Output {
-                stdout: stdout_buf,
-                stderr: stderr_msg,
-                exit_code: -1,
-                timed_out: true,
+                stdout,
+                stderr,
+                total,
+                exit_code: code.unwrap_or(-1),
+                timed_out: false,
             })
         }
-        status = child.wait() => {
-            let stdout_buf = stdout_task.await.unwrap_or_default();
-            let stderr_buf = stderr_task.await.unwrap_or_default();
-            let mut output = Output {
-                stdout: stdout_buf,
-                stderr: stderr_buf,
-                exit_code: status?.code().unwrap_or(-1),
-                timed_out: false,
-            };
-            if opts.sandbox.is_some() {
-                skip_hidden_errors(&mut output);
-            }
-            Ok(output)
+        Err(_) => Ok(Output {
+            stdout: String::new(),
+            stderr: format!("search timed out after {}s", timeout.as_secs()),
+            total,
+            exit_code: -1,
+            timed_out: true,
+        }),
+    }
+}
+
+async fn collect(
+    pipe: ProcessOutput,
+    mode: Mode,
+    page: Page,
+    total: &mut usize,
+) -> io::Result<String> {
+    let mut lines = LossyLines::new(BufReader::new(pipe));
+    let mut output = String::new();
+    let mut index = 0;
+    let mut truncated = false;
+    while let Some(line) = lines.next_line().await? {
+        let count = match mode {
+            Mode::Count => line
+                .rsplit(':')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0),
+            _ => 1,
+        };
+        *total = total.saturating_add(count);
+        let selected =
+            index >= page.offset && (page.limit == 0 || index - page.offset < page.limit);
+        index += 1;
+        if !selected || truncated {
+            continue;
+        }
+        if output.len() + line.len() + 1 > MAX_OUTPUT_BYTES {
+            output.push_str("[search output truncated]\n");
+            truncated = true;
+        } else {
+            output.push_str(&line);
+            output.push('\n');
         }
     }
+    Ok(output)
 }
 
 /// Drop the errors `rg` reports for paths the sandbox hides, so a search
@@ -209,7 +240,7 @@ fn skip_hidden_errors(output: &mut Output) {
     let failed = !rest.is_empty();
     output.stderr = rest.join("\n");
     if output.exit_code == 2 && !failed {
-        output.exit_code = if output.stdout.is_empty() { 1 } else { 0 };
+        output.exit_code = if output.total == 0 { 1 } else { 0 };
     }
 }
 
@@ -230,7 +261,34 @@ mod tests {
     use tempfile::TempDir;
 
     async fn search(pattern: &str, path: &Path, opts: &Options) -> Output {
-        run(pattern, path, path, opts).await.unwrap()
+        run(
+            &crate::workspace::LocalWorkspace::new(),
+            pattern,
+            path,
+            path,
+            opts,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn count_pages_keep_the_requested_lines_and_count_all_matches() {
+        let pipe = Box::pin(&b"first:4\nsecond:2\nthird:3\n"[..]);
+        let mut total = 0;
+        let result = collect(
+            pipe,
+            Mode::Count,
+            Page {
+                offset: 1,
+                limit: 1,
+            },
+            &mut total,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "second:2\n");
+        assert_eq!(total, 9);
     }
 
     #[tokio::test]
@@ -381,9 +439,15 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("runtime.txt"), "cwd needle\n").unwrap();
 
-        let output = run("cwd needle", ".", tmp.path(), &Options::default())
-            .await
-            .unwrap();
+        let output = run(
+            &crate::workspace::LocalWorkspace::new(),
+            "cwd needle",
+            ".",
+            tmp.path(),
+            &Options::default(),
+        )
+        .await
+        .unwrap();
         assert!(output.stdout.contains("runtime.txt"), "{}", output.stdout);
     }
 }

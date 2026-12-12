@@ -1128,27 +1128,24 @@ async fn async_main(
                 startup_overrides,
                 skills: Some(Arc::clone(&skill_loader)),
                 mcp: Some(services.mcp),
-                ..smelt_core::CoreOptions::new(
-                    lua_runtime.shared().frontend(),
-                    project,
-                    prompt_inputs,
-                )
+                ..smelt_core::CoreOptions::new(lua_runtime.shared(), project, prompt_inputs)
             },
         );
+        let (session, handle, events) =
+            smelt_harness::session::Session::new(core, lua_runtime, session_persistence);
         if args.acp {
             if resume_flag.is_some() {
                 eprintln!("error: --acp opens sessions through the client; drop --resume");
                 std::process::exit(2);
             }
-            let served = smelt_harness::acp::serve(
-                core,
-                lua_runtime,
-                session_persistence,
+            let serving = smelt_harness::acp::serve(
+                handle,
+                events,
                 tokio::io::BufReader::new(tokio::io::stdin()),
                 tokio::io::stdout(),
                 headless_cancel,
-            )
-            .await;
+            );
+            let ((), served) = tokio::join!(session.run(), serving);
             if let Err(error) = served {
                 eprintln!("error: session not saved: {error}");
                 std::process::exit(1);
@@ -1161,29 +1158,31 @@ async fn async_main(
         };
         let sink =
             smelt_harness::headless::HeadlessSink::new(output_format, color_mode, args.verbose);
-        let mut headless = smelt_harness::headless::HeadlessApp::new(
-            core,
-            smelt_harness::headless::HeadlessClient::new(sink, headless_cancel),
-            lua_runtime,
-            session_persistence,
-        );
-        match resume_flag.as_deref() {
+        let client = smelt_harness::headless::HeadlessClient::new(sink, headless_cancel);
+        let resume = match resume_flag.as_deref() {
             Some("") => {
                 eprintln!("error: --resume needs a session id in headless mode");
                 std::process::exit(2);
             }
-            Some(id) => {
-                if let Err(error) = headless.resume(id) {
-                    eprintln!("error: {error}");
-                    std::process::exit(1);
-                }
+            Some(id) => Some(smelt_harness::session::Open::Resume(id.to_owned())),
+            None => None,
+        };
+        let run = async move {
+            if let Some(resume) = resume {
+                handle.open(resume).await?;
             }
-            None => {}
-        }
-        let exit = headless.run_oneshot(initial_message.unwrap()).await;
-        headless.core.engine.shutdown().await;
-        if exit != smelt_harness::headless::HeadlessExit::Success {
-            std::process::exit(exit.code());
+            Ok::<_, String>(client.run(handle, events, initial_message.unwrap()).await)
+        };
+        let ((), exit) = tokio::join!(session.run(), run);
+        match exit {
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+            Ok(exit) if exit != smelt_harness::headless::HeadlessExit::Success => {
+                std::process::exit(exit.code());
+            }
+            Ok(_) => {}
         }
     } else {
         let startup_http_client = startup_http_client
