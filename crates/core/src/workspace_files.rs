@@ -1121,20 +1121,21 @@ impl WatchedTree {
         }
     }
 
-    /// Watch `start` and the directories below it, returning whether any
-    /// watches were added. Fails without adding any when they would exceed the
-    /// budget, and fails if the OS runs out of watches or cannot watch `root`.
+    /// Watch `start` and its descendants. On error the caller drops the
+    /// watcher, releasing all watches and switching to periodic rescans.
     fn add(&mut self, watcher: &mut RecommendedWatcher, start: &Path) -> Result<bool, String> {
         if self.dirs.contains(start) || !self.covers(start) {
             return Ok(false);
         }
         let previous_count = self.dirs.len();
-        let limit = self.budget.saturating_sub(previous_count);
-        let dirs = tree_dirs(&self.root, self.watch, start, limit)
-            .ok_or_else(|| format!("more than {} directories to watch", self.budget))?;
-        for dir in dirs {
+        // Watch each parent before listing its children. A directory created
+        // during the walk is then either listed or reported by the watcher.
+        for dir in tree_dirs(&self.root, self.watch, start) {
             if self.dirs.contains(&dir) {
                 continue;
+            }
+            if self.dirs.len() >= self.budget {
+                return Err(format!("more than {} directories to watch", self.budget));
             }
             match watcher.watch(&dir, RecursiveMode::NonRecursive) {
                 Ok(()) => {
@@ -1162,22 +1163,15 @@ impl WatchedTree {
     }
 }
 
-/// `start` and the directories below it that a watch covers, or `None` when
-/// there are more than `limit`.
-fn tree_dirs(root: &Path, watch: TreeWatch, start: &Path, limit: usize) -> Option<Vec<PathBuf>> {
+fn tree_dirs(root: &Path, watch: TreeWatch, start: &Path) -> impl Iterator<Item = PathBuf> {
     let watch_root = root.to_path_buf();
     let mut builder = tree_walk(watch, start);
     builder.filter_entry(move |entry| should_watch_descendants(&watch_root, entry.path()));
-    let mut dirs = Vec::new();
-    for entry in builder.build().flatten() {
-        if entry.file_type().is_some_and(|ty| ty.is_dir()) {
-            if dirs.len() == limit {
-                return None;
-            }
-            dirs.push(entry.into_path());
-        }
-    }
-    Some(dirs)
+    builder
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|ty| ty.is_dir()))
+        .map(ignore::DirEntry::into_path)
 }
 
 fn tree_walk(watch: TreeWatch, start: &Path) -> WalkBuilder {
@@ -2398,7 +2392,7 @@ mod tests {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         let git = TreeWatch { git_ignore: true };
-        let mut dirs = tree_dirs(&root, git, &root, usize::MAX).unwrap();
+        let mut dirs: Vec<_> = tree_dirs(&root, git, &root).collect();
         dirs.sort();
         assert_eq!(
             dirs,
@@ -2408,10 +2402,9 @@ mod tests {
         assert!(!git_ignored(git, &root.join("src/nested")));
 
         let filesystem = TreeWatch { git_ignore: false };
-        let all = tree_dirs(&root, filesystem, &root, usize::MAX).unwrap();
+        let all: Vec<_> = tree_dirs(&root, filesystem, &root).collect();
         assert!(all.contains(&root.join("results/run/1")));
         assert!(!all.contains(&root.join("target")));
-        assert!(tree_dirs(&root, filesystem, &root, 2).is_none());
     }
 
     #[test]
