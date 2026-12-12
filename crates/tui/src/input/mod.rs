@@ -234,8 +234,8 @@ impl PromptState {
     /// Wholesale buffer swap from user-supplied plain text (no attachments).
     /// Installs new source without attachments as one undo step, cursor at end.
     ///
-    /// Intended for callers feeding text from outside the prompt: Lua
-    /// `smelt.prompt.set_text`, placeholder accept.
+    /// Intended for callers feeding text from outside the prompt, such as Lua
+    /// `smelt.prompt.set_text`.
     /// Any `ATTACHMENT_MARKER` bytes in `text` are stripped - these
     /// callers can't carry attachments, so the markers would be
     /// orphaned (and trip the marker/attachment invariant in

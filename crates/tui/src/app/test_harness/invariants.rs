@@ -289,35 +289,6 @@ impl TestApp {
                 "notification points at dead window {win:?}",
             );
         }
-
-        // Placeholder dispatch opts point at app-owned placeholder text. Static
-        // placeholders may have text without dispatch opts; entries in
-        // `placeholder_opts` are the interactive subset. Non-prompt placeholders
-        // also carry a rendering extmark.
-        let placeholder_ns =
-            smelt_buffer::buffer::create_namespace(crate::content::prompt_buf::PLACEHOLDER_NS);
-        for win in self.tui.prompt.placeholder_option_windows() {
-            assert!(
-                self.tui.ui.win(win).is_some(),
-                "placeholder options point at dead window {win:?}",
-            );
-            assert!(
-                self.tui.prompt.placeholder_text(win).is_some(),
-                "placeholder options for {win:?} have no placeholder text",
-            );
-            if win == crate::app::PROMPT_WIN {
-                continue;
-            }
-            let buf_id = self.tui.ui.win(win).map(|w| w.buf);
-            let extmark_count = buf_id
-                .and_then(|bid| self.tui.ui.buf(bid))
-                .map(|b| b.extmarks(placeholder_ns).len())
-                .unwrap_or(0);
-            assert_eq!(
-                extmark_count, 1,
-                "placeholder_opts[{win:?}] has {extmark_count} extmarks in PLACEHOLDER_NS (expected 1)",
-            );
-        }
     }
 
     /// Agent / working / streaming coherence plus pending-tool bookkeeping.

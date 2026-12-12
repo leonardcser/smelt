@@ -529,10 +529,7 @@ pub(crate) fn try_dispatch_side_channel(app: &mut TestApp, op: FuzzOp) -> Result
             check_turn_end_invariants(&pre, &post);
         }
         FuzzOp::InsertAttachment { label } => app.insert_attachment(label),
-        FuzzOp::InstallPlaceholder { text, variant } => {
-            let (accept, dismiss) = placeholder_chord_pair(variant);
-            app.install_prompt_placeholder(text, accept, dismiss);
-        }
+        FuzzOp::InstallPlaceholder { text } => app.install_prompt_placeholder(text),
         FuzzOp::ClearPlaceholder => app.clear_prompt_placeholder(),
         FuzzOp::StartTurn(_) => app.start_turn(app.next_turn_id()),
         FuzzOp::TogglePaneFocus => app.toggle_pane_focus(),

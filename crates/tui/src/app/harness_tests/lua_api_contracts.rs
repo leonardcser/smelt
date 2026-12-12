@@ -288,7 +288,7 @@ fn lua_buf_win_overlay_contracts_are_available() {
             assert(win:set_cursor(2) == win)
             assert(type(win:cursor()) == "number")
             assert(win:move_cursor(-1) == win)
-            assert(win:configure({ placeholder = { text = "ghost", accept_keys = { "tab" }, dismiss_keys = { "esc" } } }) == win)
+            assert(win:configure({ placeholder = "ghost" }) == win)
             assert(win:configure({ placeholder = false }) == win)
             assert(type(win:scroll()) == "table")
             assert(win:set_scroll(1) == win)

@@ -3147,6 +3147,7 @@ dependencies = [
  "smelt-protocol",
  "smelt-session",
  "smelt-text",
+ "smelt-tools",
  "smelt-worktree",
  "tokio",
 ]
@@ -3320,6 +3321,7 @@ dependencies = [
 name = "smelt-text"
 version = "0.0.0-dev"
 dependencies = [
+ "similar",
  "smelt-style",
  "unicode-segmentation",
 ]

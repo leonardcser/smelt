@@ -302,7 +302,6 @@ pub(crate) const FUZZOP_BUILDERS: &[FuzzOpBuilder] = &[
     |u| {
         Ok(FuzzOp::InstallPlaceholder {
             text: u.arbitrary()?,
-            variant: u.arbitrary()?,
         })
     },
     |_| Ok(FuzzOp::ClearPlaceholder),

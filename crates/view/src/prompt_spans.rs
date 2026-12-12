@@ -18,6 +18,8 @@ pub enum Span {
     /// A quoted prefix that could not form a complete token. A later closing
     /// quote can change the parse across subsequent line breaks.
     AtQuoteStart(String),
+    /// Text a source mark shows, which is not in the source.
+    Mark(String, smelt_buffer::theme::HlGroup),
 }
 
 pub fn build_display_spans(buf: &str, attachments: &[Attachment]) -> Vec<Span> {
@@ -90,7 +92,8 @@ pub fn spans_to_string(spans: &[Span]) -> String {
             | Span::Attachment(t)
             | Span::AtRef(t)
             | Span::AtToken(t)
-            | Span::AtQuoteStart(t) => s.push_str(t),
+            | Span::AtQuoteStart(t)
+            | Span::Mark(t, _) => s.push_str(t),
             Span::Tab => s.push_str(TAB_DISPLAY),
         }
     }

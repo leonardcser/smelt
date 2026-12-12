@@ -175,7 +175,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let shared = shared.clone();
     m.fn_(
         "new",
-        "Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is `text` or `{ text, accept_keys?, dismiss_keys? }`, shown dim while the input is empty. Inputs default to `surface = \"editable_text\"`, `wrap = false` and `scrollbar = false`.",
+        "Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is text shown dim while the input is empty. Inputs default to `surface = \"editable_text\"`, `wrap = false` and `scrollbar = false`.",
         &["opts"],
         move |lua, opts: Option<mlua::Table>| -> LuaResult<Option<LuaInput>> {
             let mut opts = smelt_core::lua::options::LuaOptions::new(opts.map_or_else(|| lua.create_table(), Ok)?, "input");

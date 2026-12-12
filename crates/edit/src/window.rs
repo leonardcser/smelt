@@ -927,9 +927,10 @@ pub struct Window {
     /// `(scroll_top, tail-follow)` the window's handlers know: the last one
     /// reported via `WinEvent::Scrolled` or written by the window's owner.
     pub(crate) known_scroll: Option<(RowIndex, bool)>,
-    /// Cursor row the window's handlers know: the last one reported via
-    /// `WinEvent::CursorMoved` or written by the window's owner.
-    pub(crate) known_cursor: Option<RowIndex>,
+    /// Cursor the window's handlers know, as `(row, byte offset)`: the last
+    /// one reported via `WinEvent::CursorMoved` or written by the window's
+    /// owner.
+    pub(crate) known_cursor: Option<(RowIndex, usize)>,
     /// `(rect, content_width)` last emitted via `WinEvent::Resized`. Tracked
     /// here so the dispatcher can fire only when the leaf's geometry
     /// actually changed since the last frame.
@@ -2412,6 +2413,11 @@ impl Window {
         self.absolute_cursor_row()
     }
 
+    /// The cursor as `CursorMoved` tracks it: its row and byte offset.
+    pub(crate) fn cursor_position(&self) -> (RowIndex, usize) {
+        (self.cursor_abs_row(), self.cpos())
+    }
+
     /// Screen row (relative to the viewport top) where the cursor should render.
     /// `None` when the buffer cursor lies outside the viewport - the renderer must
     /// suppress the cursor in that case.
@@ -2566,12 +2572,12 @@ impl Window {
         }
     }
 
-    /// Treat the current cursor row and scroll as known, so `CursorMoved` and
+    /// Treat the current cursor and scroll as known, so `CursorMoved` and
     /// `Scrolled` report only later moves. The window's owner calls this after
     /// moving the view itself: it acts on its own moves. The host delivers
     /// the user's earlier moves before the owner runs, so none is lost here.
     pub fn acknowledge_view(&mut self) {
-        self.known_cursor = Some(self.cursor_abs_row());
+        self.known_cursor = Some(self.cursor_position());
         self.known_scroll = Some((self.scroll_top(), self.is_following_tail()));
     }
 
@@ -4089,7 +4095,7 @@ impl Window {
                 let vt_width = text_width_u16(&vt.text);
                 let start_col = match vt.pos {
                     VirtTextPos::Eol => content_end_col,
-                    VirtTextPos::Inline | VirtTextPos::Overlay => (vt.col as u16)
+                    VirtTextPos::Overlay => (vt.col as u16)
                         .saturating_sub(scroll_left)
                         .min(content_width),
                     VirtTextPos::RightAlign => content_width.saturating_sub(vt_width),
@@ -8243,6 +8249,7 @@ mod tests {
                 source_start: 0,
                 restart: true,
                 expansions: (1..6).map(|at| (at, 0)).collect(),
+                ..Default::default()
             },
         ]));
         w.ensure_layout(&buf, 20);

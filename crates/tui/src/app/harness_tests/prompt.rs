@@ -2,28 +2,6 @@ use super::*;
 use protocol::TurnEvent;
 
 #[test]
-fn prompt_prediction_tab_accepts_after_non_path_typing() {
-    let mut app = TestApp::builder().build();
-
-    // This first edit used to leave the manual path-completer Tab binding
-    // installed, which swallowed the later prediction accept.
-    app.type_text("ordinary prompt text");
-    app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    app.install_prompt_placeholder(
-        "predicted follow-up".to_string(),
-        vec![crate::smelt_edit::KeyBind::new(
-            KeyCode::Tab,
-            KeyModifiers::NONE,
-        )],
-        Vec::new(),
-    );
-
-    app.press(KeyCode::Tab);
-
-    assert_eq!(app.state().prompt_text, "predicted follow-up");
-}
-
-#[test]
 fn slash_completion_tab_accepts_command_name() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
@@ -588,7 +566,7 @@ fn question_keymap_after_prompt_attachment_is_not_plain_insertion() {
     app.insert_attachment(String::new());
     app.render_silent();
 
-    assert!(app.prompt_plain_insert_ready());
+    assert!(app.prompt_text_input_ready());
     assert!(app.prompt_plain_char_has_lua_keymap('?'));
     app.feed_one(SourceEvent::Term(Event::Key(KeyEvent {
         code: KeyCode::Char('?'),
@@ -1729,57 +1707,6 @@ fn lua_prompt_text_strips_attachment_markers() {
 }
 
 #[test]
-fn idle_placeholder_dismissal_does_not_swallow_second_escape_rewind() {
-    let mut app = TestApp::builder().build();
-    app.push_user_block("write the parser");
-    app.install_prompt_placeholder(
-        "ghost".to_string(),
-        Vec::new(),
-        vec![crate::smelt_edit::KeyBind::new(
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-        )],
-    );
-
-    app.press(KeyCode::Esc);
-    assert!(
-        app.state().active_modal.is_none(),
-        "first Esc only dismisses the placeholder"
-    );
-
-    app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
-
-    assert!(
-        app.state().active_modal.is_some(),
-        "second Esc should still complete the idle Esc-Esc rewind chord"
-    );
-}
-
-#[test]
-fn placeholder_dismissal_does_not_swallow_second_escape_cancel() {
-    let mut app = TestApp::builder().build();
-    app.install_prompt_placeholder(
-        "ghost".to_string(),
-        Vec::new(),
-        vec![crate::smelt_edit::KeyBind::new(
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-        )],
-    );
-    app.start_turn(1);
-
-    app.press(KeyCode::Esc);
-    assert!(
-        app.agent_running(),
-        "first Esc only dismisses the placeholder"
-    );
-
-    app.press(KeyCode::Esc);
-    assert!(!app.agent_running(), "second Esc still reaches hard cancel");
-}
-
-#[test]
 fn fresh_vim_prompt_starts_in_insert_mode() {
     // Chat input ergonomics: even with vim enabled, the prompt starts
     // in Insert so the first keystroke types instead of navigating.
@@ -2091,6 +2018,35 @@ fn typing_after_turn_complete_keeps_prompt_cursor_coherent() {
 
     assert_eq!(app.state().prompt_text, "Hell!o");
     assert_eq!(app.prompt_cpos(), 5);
+}
+
+#[test]
+fn prompt_offsets_count_only_the_text_plugins_see() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.type_text("see ");
+    app.insert_image_attachment("shot.png".into(), "data:image/png;base64,SHOT".into());
+    app.type_text(" ok");
+    assert!(app.run_lua(
+        r#"
+            local function check(label, got, want)
+                if got ~= want then
+                    error(("%s: got %q, want %q"):format(label, tostring(got), tostring(want)))
+                end
+            end
+            check("text", smelt.prompt.text(), "see  ok")
+            check("cursor", smelt.prompt.cursor(), 7)
+            check("replace", smelt.prompt.replace_range(5, 7, "fine"), 9)
+            check("replaced text", smelt.prompt.text(), "see  fine")
+            check("set_cursor", smelt.prompt.set_cursor(4), 4)
+            check("cursor after set", smelt.prompt.cursor(), 4)
+        "#,
+    ));
+    assert_eq!(app.prompt_attachment_count(), 1);
+    app.type_char('!');
+    assert_eq!(
+        app.state().prompt_text,
+        format!("see {}! fine", smelt_buffer::ATTACHMENT_MARKER)
+    );
 }
 
 #[test]
@@ -3134,4 +3090,323 @@ fn undo_skips_deletes_that_removed_nothing() {
     app.press_mod(KeyCode::Backspace, KeyModifiers::SUPER);
     app.press_mod(KeyCode::Backspace, KeyModifiers::SUPER);
     assert_eq!(undo(&mut app), "hello");
+}
+
+#[test]
+fn prompt_marks_show_text_that_wraps_with_the_prompt_and_stays_out_of_it() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 24);
+    app.type_text("rename getOrder to");
+    assert!(app.run_lua(
+        r#"
+        local ns = smelt.ns("test.ghost")
+        local text = smelt.prompt.text()
+        smelt.prompt.mark(ns, #text, { virt_text = " fetchOrder in order.go and in every caller" })
+        smelt.prompt.mark(ns, 7, { ["end"] = 15, style = { crossedout = true } })
+        _G.ghost_ns = ns
+        "#
+    ));
+    let frame = app.render_to_frame();
+    let rows: Vec<&str> = frame.rows.iter().map(String::as_str).collect();
+    let first = rows
+        .iter()
+        .position(|row| row.contains("rename getOrder to fetchOrder"))
+        .unwrap_or_else(|| panic!("ghost text missing:\n{}", frame.text()));
+    assert!(
+        rows[first + 1].contains("every caller"),
+        "the ghost text wraps onto the next row:\n{}",
+        frame.text()
+    );
+    let struck = rows[first].find("getOrder").unwrap() as u16;
+    assert!(frame.style_at(struck, first as u16).unwrap().crossedout);
+    assert!(!frame.style_at(struck - 2, first as u16).unwrap().crossedout);
+    assert_eq!(app.prompt_source(), "rename getOrder to");
+
+    app.type_text(" f");
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("rename getOrder to f fetchOrder"),
+        "typed text goes before the ghost text:\n{frame}"
+    );
+
+    assert!(app.run_lua("smelt.prompt.clear_ns(_G.ghost_ns)"));
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("fetchOrder"), "{frame}");
+}
+
+#[test]
+fn prompt_suggestion_draws_as_a_diff_and_tab_applies_it() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(60, 24);
+    app.type_text("pleas updaet");
+    assert!(app.run_lua(
+        r#"
+        smelt.prompt.suggest({
+          text = "please update",
+          on_end = function(reason) _G.ended = reason end,
+        })
+        "#
+    ));
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("please updaette"), "{frame}");
+    assert_eq!(app.prompt_source(), "pleas updaet");
+
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "please update");
+    assert_eq!(
+        app.eval_lua::<String>("return _G.ended"),
+        Ok("accept".into())
+    );
+    assert_eq!(app.eval_lua::<i64>("return smelt.prompt.cursor()"), Ok(13));
+    assert!(!app.render_to_frame().text().contains("updaette"));
+}
+
+#[test]
+fn prompt_suggestion_cut_inside_a_word_draws_as_whole_words() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(60, 24);
+    app.type_text("rename to");
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "rename to go" })"#));
+    let (x, y) = app
+        .screen_position("rename to go")
+        .expect("suggestion drawn");
+    let frame = app.render_to_frame();
+    let dim = |col: u16| frame.style_at(x + col, y).unwrap().dim;
+    assert!(!dim(8), "the typed \"to\" keeps its style");
+    assert!(dim(10) && dim(11), "\"go\" is ghost text");
+}
+
+#[test]
+fn typing_into_ghost_text_keeps_the_rest_still_before_the_provider_replies() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(60, 24);
+    app.type_text("run");
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "run café tests" })"#));
+    let position = app.screen_position("tests").expect("ghost suffix");
+    for typed in [" ", "c", "af", "é"] {
+        app.type_text(typed);
+        assert_eq!(app.screen_position("tests"), Some(position));
+        assert!(app.render_to_frame().text().contains("run café tests"));
+    }
+    assert_eq!(app.prompt_source(), "run café");
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.prompt.accept_suggestion()"),
+        Ok(false)
+    );
+    app.press(KeyCode::Backspace);
+    assert_eq!(app.screen_position("tests"), Some(position));
+    app.type_text("x");
+    assert!(app.screen_position("tests").is_none());
+}
+
+#[test]
+fn resetting_the_session_dismisses_a_suggestion_even_when_the_prompt_stays_empty() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"smelt.prompt.suggest({ text = "old", on_end = function(reason) ended = reason end })"#,
+    ));
+    app.reset_session();
+    app.tick_signals();
+    assert_eq!(app.eval_lua::<String>("return ended"), Ok("dismiss".into()));
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.prompt.accept_suggestion()"),
+        Ok(false)
+    );
+}
+
+#[test]
+fn prompt_suggestion_stops_accepting_once_the_prompt_changes() {
+    let mut app = TestApp::builder().build();
+    app.type_text("abc");
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "abcdef" })"#));
+    app.type_text("x");
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.prompt.accept_suggestion()"),
+        Ok(false)
+    );
+    assert_eq!(app.prompt_source(), "abcx");
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.prompt.dismiss_suggestion()"),
+        Ok(true)
+    );
+}
+
+#[test]
+fn prompt_suggestion_stops_accepting_and_gives_tab_back_once_the_cursor_moves() {
+    let mut app = TestApp::builder().build();
+    app.type_text("abc");
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "abcdef" })"#));
+    app.press(KeyCode::Left);
+    app.render_to_frame();
+    app.tick_signals();
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.signal.get('prompt_suggestion')"),
+        Ok(false)
+    );
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.prompt.accept_suggestion()"),
+        Ok(false)
+    );
+    assert_eq!(app.prompt_source(), "abc");
+}
+
+#[test]
+fn accepting_a_prompt_suggestion_keeps_an_attachment_it_draws_unchanged() {
+    let mut app = TestApp::builder().build();
+    app.type_text("foo ");
+    app.insert_attachment("screenshot.png".into());
+    app.type_text(" bar");
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "Foo  Bar" })"#));
+    app.press(KeyCode::Tab);
+    assert_eq!(
+        app.eval_lua::<String>("return smelt.prompt.text()"),
+        Ok("Foo  Bar".into())
+    );
+    let marker = smelt_buffer::ATTACHMENT_MARKER;
+    assert_eq!(app.prompt_source(), format!("Foo {marker} Bar"));
+}
+
+#[test]
+fn prompt_suggestion_keeps_attachments_inside_replaced_text_and_undo_restores_positions() {
+    let mut app = TestApp::builder().build();
+    app.type_text("ab");
+    app.insert_attachment("first.png".into());
+    app.type_text("cd");
+    app.insert_attachment("second.png".into());
+    app.type_text("ef");
+    let before = app.prompt_source();
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "xyz" })"#));
+    app.press(KeyCode::Tab);
+    let marker = smelt_buffer::ATTACHMENT_MARKER;
+    assert_eq!(app.prompt_source(), format!("{marker}{marker}xyz"));
+    undo(&mut app);
+    assert_eq!(app.prompt_source(), before);
+}
+
+#[test]
+fn prompt_suggestion_accepts_only_an_explicit_partial_target() {
+    let mut app = TestApp::builder().build();
+    app.type_text("go");
+    assert!(app.run_lua(
+        r#"
+        smelt.prompt.suggest({ text = "go home" })
+        assert(not smelt.prompt.accept_suggestion(true))
+        smelt.prompt.suggest({
+          text = "go home now",
+          partial = { text = "go home", cursor = 3 },
+          on_end = function(reason) _G.ended = reason end,
+        })
+    "#
+    ));
+    app.press_mod(KeyCode::Right, KeyModifiers::CONTROL);
+    assert_eq!(app.prompt_source(), "go home");
+    assert_eq!(app.eval_lua::<i64>("return smelt.prompt.cursor()"), Ok(3));
+    assert_eq!(
+        app.eval_lua::<String>("return _G.ended"),
+        Ok("partial".into())
+    );
+}
+
+#[test]
+fn invalid_prompt_suggestion_keeps_the_one_shown() {
+    let mut app = TestApp::builder().build();
+    app.type_text("abc");
+    assert!(app.run_lua(
+        r#"
+        smelt.prompt.suggest({
+          text = "abcdef",
+          on_end = function(reason) _G.ended = reason end,
+        })
+        _G.ok = pcall(smelt.prompt.suggest, { text = "other", partial = {} })
+        "#
+    ));
+    assert_eq!(app.eval_lua::<bool>("return _G.ok"), Ok(false));
+    assert_eq!(app.eval_lua::<bool>("return _G.ended == nil"), Ok(true));
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "abcdef");
+}
+
+#[test]
+fn prompt_replace_ranges_applies_every_change_against_the_text_before() {
+    let mut app = TestApp::builder().build();
+    app.type_text("foo bar baz");
+    assert_eq!(
+        app.eval_lua::<i64>(
+            r#"return smelt.prompt.replace_ranges({
+              { start = 8, ["end"] = 11, text = "QUX" },
+              { start = 0, ["end"] = 3, text = "x" },
+            })"#
+        ),
+        Ok(9)
+    );
+    assert_eq!(app.prompt_source(), "x bar QUX");
+}
+
+#[test]
+fn esc_out_of_vim_insert_mode_dismisses_the_prompt_suggestion() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.type_text("abc");
+    assert!(app.run_lua(
+        r#"smelt.prompt.suggest({
+          text = "abcdef",
+          on_end = function(reason) _G.ended = reason end,
+        })"#
+    ));
+    app.press(KeyCode::Esc);
+    app.tick_signals();
+    assert_eq!(app.state().vim_mode, VimMode::Normal);
+    assert_eq!(
+        app.eval_lua::<String>("return _G.ended"),
+        Ok("dismiss".into())
+    );
+}
+
+#[test]
+fn a_replaced_prompt_suggestion_tells_its_suggester() {
+    let mut app = TestApp::builder().build();
+    app.type_text("abc");
+    assert!(app.run_lua(
+        r#"
+        _G.ends = {}
+        local function suggest(name, text)
+          smelt.prompt.suggest({
+            text = smelt.prompt.text() .. text,
+            on_end = function(reason) table.insert(_G.ends, name .. ":" .. reason) end,
+          })
+        end
+        suggest("first", "def")
+        suggest("second", "xyz")
+        "#
+    ));
+    app.press(KeyCode::Esc);
+    assert_eq!(
+        app.eval_lua::<String>("return table.concat(_G.ends, ' ')"),
+        Ok("first:replaced second:dismiss".into())
+    );
+}
+
+#[test]
+fn prompt_suggestion_takes_tab_before_path_completion() {
+    let mut app = TestApp::builder().build();
+    app.type_text("look at src/");
+    assert!(app.run_lua(
+        r#"
+        local text = smelt.prompt.text()
+        smelt.prompt.suggest({ text = text .. "main.rs" })
+        "#
+    ));
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "look at src/main.rs");
+}
+
+#[test]
+fn a_binding_that_passes_falls_back_to_the_default_it_overrides() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"smelt.keymap.set("i", "<CR>", function() _G.seen = true; return false end, { scope = "prompt" })"#
+    ));
+    app.type_text("hi");
+    app.press(KeyCode::Enter);
+    assert_eq!(app.eval_lua::<bool>("return _G.seen"), Ok(true));
+    assert_eq!(app.prompt_source(), "", "the prompt's submit still ran");
 }

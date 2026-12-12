@@ -372,7 +372,8 @@ local function recompute_body()
     open_for(spec, anchor)
     return
   end
-  local manual_spec = detect_any(text, cpos, "manual")
+  -- A shown suggestion takes Tab before a manual completion.
+  local manual_spec = not smelt.signal.get("prompt_suggestion") and detect_any(text, cpos, "manual")
   if manual_spec then
     bind_manual_tab()
   else
@@ -416,6 +417,7 @@ end
 -- is running inside an active terminal UI scope.
 if __smelt_internal.__ui_host_available() then
   smelt.prompt.win:on("text_changed", function() M._recompute() end)
+  smelt.signal.on("prompt_suggestion", function() M._recompute() end)
 end
 
 --- Completer specification handed to `smelt.prompt.register_completer` for full candidate

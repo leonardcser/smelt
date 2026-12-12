@@ -71,22 +71,15 @@ pub enum LuaWinEvent {
     /// `win:document` write is not reported: the caller acts on it. Lua
     /// runs only after the user's earlier moves are reported.
     Scrolled,
-    /// Window's cursor row changed from keys, mouse or layout. Payload:
-    /// `{ row }`, the new 1-based cursor row. Fires at most once per frame.
+    /// Window's cursor moved, to another row or within its row, from keys,
+    /// mouse or layout. Payload: `{ row }`, the 1-based cursor row. Fires at
+    /// most once per frame.
     /// Lua writes are not reported, as with `scrolled`.
     CursorMoved,
     /// Leaf's viewport rect changed. Payload: `{ x, y, width, height,
     /// content_width }` for the new outer rect and inner cell budget.
     /// Fires once after the first paint and on every later resize/reflow.
     Resized,
-    /// User accepted a placeholder via one of its `accept_keys`. Payload:
-    /// `{ text = <accepted text> }`.
-    #[lua(rename = "placeholder_accepted")]
-    PlaceholderAccepted,
-    /// User dismissed a placeholder via one of its `dismiss_keys`. Payload:
-    /// `{ text = <dismissed text> }`.
-    #[lua(rename = "placeholder_dismissed")]
-    PlaceholderDismissed,
 }
 
 impl From<LuaWinEvent> for crate::smelt_edit::WinEvent {
@@ -111,8 +104,6 @@ impl From<LuaWinEvent> for crate::smelt_edit::WinEvent {
             LuaWinEvent::Scrolled => WinEvent::Scrolled,
             LuaWinEvent::CursorMoved => WinEvent::CursorMoved,
             LuaWinEvent::Resized => WinEvent::Resized,
-            LuaWinEvent::PlaceholderAccepted => WinEvent::PlaceholderAccepted,
-            LuaWinEvent::PlaceholderDismissed => WinEvent::PlaceholderDismissed,
         }
     }
 }
@@ -754,40 +745,19 @@ impl FromLua for ScrollTop {
     }
 }
 
-/// A `placeholder` option: text with its key policy, or `None` to clear.
-pub(super) type Placeholder = Option<(String, crate::app::PlaceholderOpts)>;
+/// A `placeholder` option: its text, or `None` to clear.
+type Placeholder = Option<String>;
 
-/// Parse a `placeholder` option: `text`, `{ text, accept_keys?, dismiss_keys? }`
-/// or `false`. Empty text clears, like `false`.
-fn parse_placeholder(lua: &Lua, value: mlua::Value) -> LuaResult<Option<Placeholder>> {
-    let (text, keys) = match value {
+/// Parse a `placeholder` option: `text` or `false`. Empty text clears, like
+/// `false`.
+fn parse_placeholder(value: mlua::Value) -> LuaResult<Option<Placeholder>> {
+    let text = match value {
         mlua::Value::Nil => return Ok(None),
         mlua::Value::Boolean(false) => return Ok(Some(None)),
-        mlua::Value::String(text) => (text.to_str()?.to_string(), None),
-        mlua::Value::Table(spec) => {
-            let mut spec = smelt_core::lua::options::LuaOptions::new(spec, "win.placeholder");
-            let text = spec.string("text")?.ok_or_else(|| {
-                LuaError::external("win.placeholder: `text` is required in the table form")
-            })?;
-            let accept_keys =
-                parse_chords(lua, spec.get::<mlua::Value>("accept_keys")?, "accept_keys")?;
-            let dismiss_keys = parse_chords(
-                lua,
-                spec.get::<mlua::Value>("dismiss_keys")?,
-                "dismiss_keys",
-            )?;
-            spec.finish()?;
-            (
-                text,
-                Some(crate::app::PlaceholderOpts {
-                    accept_keys,
-                    dismiss_keys,
-                }),
-            )
-        }
+        mlua::Value::String(text) => text.to_str()?.to_string(),
         _ => {
             return Err(LuaError::external(
-                "win.placeholder: expected string, placeholder table or false",
+                "win.placeholder: expected string or false",
             ))
         }
     };
@@ -800,31 +770,7 @@ fn parse_placeholder(lua: &Lua, value: mlua::Value) -> LuaResult<Option<Placehol
     if text.is_empty() {
         return Ok(Some(None));
     }
-    Ok(Some(Some((text, keys.unwrap_or_default()))))
-}
-
-/// Parse an optional array of chord strings such as `{ "tab", "right" }`.
-fn parse_chords(
-    lua: &Lua,
-    value: mlua::Value,
-    field: &str,
-) -> LuaResult<Vec<crate::smelt_edit::KeyBind>> {
-    if value.is_nil() {
-        return Ok(Vec::new());
-    }
-    let chords = Vec::<String>::from_lua(value, lua).map_err(|_| {
-        LuaError::external(format!(
-            "win.placeholder.{field}: expected an array of chord strings"
-        ))
-    })?;
-    chords
-        .into_iter()
-        .map(|chord| {
-            parse_keybind(&chord).ok_or_else(|| {
-                LuaError::external(format!("win.placeholder.{field}: unknown chord `{chord}`"))
-            })
-        })
-        .collect()
+    Ok(Some(Some(text)))
 }
 
 fn parse_row_highlights(
@@ -946,7 +892,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "scope" => fn(name: String, actions: Option<mlua::Table>) -> (), "Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope.",
             "key" => fn(chord: String, func: LuaCallback<mlua::Table, ()>) -> LuaReg, "Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords.",
             "on" => fn(event: LuaWinEvent, func: LuaCallback<mlua::Table, ()>) -> LuaReg, "Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription.",
-            "configure" => fn(opts: mlua::Table) -> LuaWin, "Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is a dim single-line suggestion shown while the buffer is empty: `text`, `{ text, accept_keys?, dismiss_keys? }` or false (or `\"\"`) to clear. `accept_keys` (chord strings) accept it into the buffer and fire `placeholder_accepted`; `dismiss_keys` clear it and fire `placeholder_dismissed`; both default to none. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.",
+            "configure" => fn(opts: mlua::Table) -> LuaWin, "Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is dim single-line text shown while the buffer is empty: a string, or false (or `\"\"`) to clear. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.",
             "set_row_highlights" => fn(specs: mlua::Table) -> LuaWin, "Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.",
             "link_scroll" => fn(others: mlua::Variadic<LuaWin>) -> LuaWin, "Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.",
             "scroll" => fn() -> Option<mlua::Table>, "Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom.",
@@ -1185,7 +1131,7 @@ pub(super) fn parse_window_opts(
         _ => return Err(LuaError::external("win.cursor: expected positive integer")),
     };
     out.name = opts.string("name")?;
-    out.placeholder = parse_placeholder(lua, opts.get::<mlua::Value>("placeholder")?)?;
+    out.placeholder = parse_placeholder(opts.get::<mlua::Value>("placeholder")?)?;
     out.surface = match opts.string("surface")?.as_deref() {
         None => None,
         Some("editable_text") => Some(crate::smelt_edit::WindowSurface::editable_text()),

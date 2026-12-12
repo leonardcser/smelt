@@ -436,7 +436,7 @@ impl TestApp {
             // they are quiesced so the typing oracle starts from a known buffer.
             let _ = self.run_lua(r#"smelt.prompt.set_text("")"#);
             assert!(
-                self.prompt_plain_insert_ready(),
+                self.prompt_text_input_ready(),
                 "prompt is not ready for plain insertion in probe variant {variant}"
             );
         }

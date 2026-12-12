@@ -65,6 +65,36 @@ impl Attachment {
     }
 }
 
+/// `source` without its attachment markers: the text plugins see.
+pub fn visible_text(source: &str) -> String {
+    source.replace(ATTACHMENT_MARKER, "")
+}
+
+/// The offset in [`visible_text`] of byte `pos` of `source`.
+pub fn visible_offset(source: &str, pos: usize) -> usize {
+    let pos = smelt_text::snap(source, pos);
+    pos - source[..pos].matches(ATTACHMENT_MARKER).count() * ATTACHMENT_MARKER.len_utf8()
+}
+
+/// The byte of `source` at offset `pos` of [`visible_text`], clamped to its
+/// length. Markers at that offset come before the byte with `after_markers`,
+/// after it otherwise.
+pub fn source_offset(source: &str, pos: usize, after_markers: bool) -> usize {
+    let mut offset = pos;
+    for (index, marker) in source.match_indices(ATTACHMENT_MARKER) {
+        if index > offset || (index == offset && !after_markers) {
+            break;
+        }
+        offset = offset.saturating_add(marker.len());
+    }
+    let limit = if after_markers {
+        source
+    } else {
+        source.trim_end_matches(ATTACHMENT_MARKER)
+    };
+    smelt_text::snap(limit, offset)
+}
+
 impl PartialEq for Attachment {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -92,5 +122,27 @@ mod tests {
     fn display_label_brackets_the_label_and_hides_control_chars() {
         let a = Attachment::image("shot\n1.png".into(), "data:".into());
         assert_eq!(a.display_label(), "[shot\u{FFFD}1.png]");
+    }
+
+    #[test]
+    fn offsets_map_between_source_and_visible_text() {
+        let m = ATTACHMENT_MARKER.len_utf8();
+        // "ab" marker "é" marker marker
+        let source = format!("ab{ATTACHMENT_MARKER}é{ATTACHMENT_MARKER}{ATTACHMENT_MARKER}");
+        assert_eq!(visible_text(&source), "abé");
+
+        assert_eq!(visible_offset(&source, 2), 2);
+        assert_eq!(visible_offset(&source, 2 + m), 2);
+        assert_eq!(visible_offset(&source, 2 + m + 2), 4);
+        assert_eq!(visible_offset(&source, source.len()), 4);
+
+        assert_eq!(source_offset(&source, 1, true), 1);
+        assert_eq!(source_offset(&source, 2, false), 2);
+        assert_eq!(source_offset(&source, 2, true), 2 + m);
+        assert_eq!(source_offset(&source, 3, true), 2 + m); // inside é
+        assert_eq!(source_offset(&source, 4, false), 2 + m + 2);
+        assert_eq!(source_offset(&source, 4, true), source.len());
+        assert_eq!(source_offset(&source, 99, false), 2 + m + 2);
+        assert_eq!(source_offset("", 3, true), 0);
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::app::TuiApp;
 use scoped_tls_hkt::scoped_thread_local;
+use smelt_buffer::attachment;
 
 pub(crate) struct SessionInfoSnapshot {
     pub(crate) id: String,
@@ -160,6 +161,9 @@ impl ConversationLuaHost<'_> {
         self.app.lua.shared().queue_prompt_submit(text, stage)
     }
 
+    // Lua sees the prompt without its attachment markers: offsets are into
+    // that text, and an offset where markers sit names the place after them.
+
     /// The prompt text without attachment markers, as a Lua string. It is
     /// made once per edit, so every caller until the next edit shares it.
     pub(crate) fn prompt_text(&self, lua: &mlua::Lua) -> mlua::Result<mlua::LuaString> {
@@ -173,10 +177,7 @@ impl ConversationLuaHost<'_> {
         let text = if buf.attachments.is_empty() {
             lua.create_string(buf.source())?
         } else {
-            lua.create_string(
-                buf.source()
-                    .replace(smelt_buffer::attachment::ATTACHMENT_MARKER, ""),
-            )?
+            lua.create_string(attachment::visible_text(buf.source()))?
         };
         lua.set_app_data(PromptText {
             edit,
@@ -186,39 +187,80 @@ impl ConversationLuaHost<'_> {
     }
 
     pub(crate) fn prompt_cursor(&self) -> i64 {
-        self.app.prompt_win().cpos() as i64
+        let buf = self.app.prompt_buf();
+        let cursor = self.app.prompt_win().cpos();
+        if buf.attachments.is_empty() {
+            cursor as i64
+        } else {
+            attachment::visible_offset(buf.source(), cursor) as i64
+        }
     }
 
     pub(crate) fn set_prompt_cursor(&mut self, position: i64) -> i64 {
-        let requested = position.max(0) as usize;
         let context = crate::input::prompt_ctx_mut(&mut self.app.ui);
-        let snapped = smelt_buffer::text::snap_grapheme(context.buf.source(), requested);
-        context.win.set_cpos(snapped);
+        let source = context.buf.source();
+        let mut requested = position.max(0) as usize;
+        if !context.buf.attachments.is_empty() {
+            requested = attachment::source_offset(source, requested, true);
+        }
+        context
+            .win
+            .set_cpos(smelt_buffer::text::snap_grapheme(source, requested));
         context.win.clear_selection_anchor();
-        context.win.clamp_anchors_to_source(context.buf.source());
-        snapped as i64
+        context.win.clamp_anchors_to_source(source);
+        self.prompt_cursor()
     }
 
-    pub(crate) fn replace_prompt_range(&mut self, start: i64, end: i64, text: &str) -> i64 {
-        let cursor = {
-            let context = crate::input::prompt_ctx_mut(&mut self.app.ui);
-            let source = context.buf.source();
-            let start = smelt_buffer::text::snap_grapheme(source, start.max(0) as usize);
-            let end = smelt_buffer::text::snap_grapheme(source, end.max(0) as usize).max(start);
-            context.buf.text_mut().replace_range(start..end, text);
-            let cursor = start + text.len();
-            let cursor = if text.is_empty() {
-                smelt_buffer::text::snap_grapheme(context.buf.source(), cursor)
-            } else {
-                smelt_buffer::text::ceil_grapheme(context.buf.source(), cursor)
-            };
-            context.win.set_cpos(cursor);
-            context.win.clear_selection_anchor();
-            context.win.clamp_anchors_to_source(context.buf.source());
-            cursor
-        };
+    /// Replace each `[start, end)` of `changes`, ranges of the prompt as it
+    /// is now, as one undo step, and put the cursor after the text of the
+    /// last. A replacement keeps attachments inside it in order, just
+    /// before the inserted text. Errors when ranges overlap.
+    pub(crate) fn replace_prompt_ranges(
+        &mut self,
+        changes: Vec<(i64, i64, String)>,
+    ) -> Result<i64, String> {
+        if changes.is_empty() {
+            return Ok(self.prompt_cursor());
+        }
+        let context = crate::input::prompt_ctx_mut(&mut self.app.ui);
+        let ranges = changes
+            .into_iter()
+            .map(|(start, end, text)| (start.max(0) as usize, end.max(0) as usize, text))
+            .collect();
+        let cursor = context
+            .buf
+            .text_mut()
+            .replace_visible_ranges(context.win.cpos(), ranges)?;
+        context.win.set_cpos(cursor);
+        context.win.clear_selection_anchor();
+        context.win.clamp_anchors_to_source(context.buf.source());
         let _ = self.app.queue_prompt_text_changed_if_dirty();
-        cursor as i64
+        Ok(self.prompt_cursor())
+    }
+
+    /// Show `mark`, whose offsets are into the text Lua sees, over the prompt.
+    pub(crate) fn add_prompt_mark(
+        &mut self,
+        ns: smelt_buffer::buffer::NsId,
+        mark: smelt_buffer::source_marks::SourceMark,
+    ) {
+        let context = crate::input::prompt_ctx_mut(&mut self.app.ui);
+        let mark = if context.buf.attachments.is_empty() {
+            mark
+        } else {
+            let source = context.buf.source();
+            mark.map_bytes(
+                |offset| attachment::source_offset(source, offset, true),
+                |offset| attachment::source_offset(source, offset, false),
+            )
+        };
+        context.buf.add_source_mark(ns, mark);
+    }
+
+    pub(crate) fn clear_prompt_marks(&mut self, ns: smelt_buffer::buffer::NsId) {
+        crate::input::prompt_ctx_mut(&mut self.app.ui)
+            .buf
+            .clear_source_marks(ns);
     }
 
     pub(crate) fn queued_prompt_rows(&self) -> Vec<(String, &'static str)> {
@@ -904,17 +946,14 @@ impl UiLuaHost<'_> {
         removed
     }
 
-    /// Set `window`'s placeholder text and key policy, or clear it with `None`.
+    /// Set `window`'s placeholder text, or clear it with `None`.
     pub(crate) fn set_placeholder(
         &mut self,
         window: crate::smelt_edit::WinId,
-        placeholder: Option<(String, crate::app::PlaceholderOpts)>,
+        placeholder: Option<String>,
     ) {
         match placeholder {
-            Some((text, options)) => {
-                self.app.set_placeholder(window, text);
-                self.app.set_placeholder_options(window, options);
-            }
+            Some(text) => self.app.set_placeholder(window, text),
             None => self.app.clear_placeholder(window),
         }
     }

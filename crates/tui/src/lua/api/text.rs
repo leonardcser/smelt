@@ -2,8 +2,10 @@
 //! These helpers do not access live UI state.
 
 use mlua::prelude::*;
+use smelt_buffer::text::diff::{inline_diff, RunKind};
 use smelt_buffer::{cell_width, text};
-use smelt_core::lua::doc::Tier;
+use smelt_core::lua::doc::{record_class, Tier};
+use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use smelt_transcript::content::width::{pad_left_to_cells, pad_right_to_cells, truncate_to_cells};
 
@@ -113,6 +115,40 @@ fn truncate_bytes(bytes: &[u8], max_bytes: usize, opts: &TruncateOptions) -> Str
     }
 }
 
+/// One run of `smelt.text.diff`.
+struct LuaDiffRun(mlua::Table);
+
+impl LuaType for LuaDiffRun {
+    fn lua_type() -> String {
+        record_class(LuaClassDecl {
+            name: "smelt.text.DiffRun",
+            visibility: smelt_core::lua::doc::visibility_for_type("smelt.text.DiffRun"),
+            doc: "A stretch of text both texts share, or that the new one deletes or inserts.",
+            fields: vec![
+                LuaClassField {
+                    name: "op",
+                    ty: "\"keep\"|\"delete\"|\"insert\"".into(),
+                    optional: false,
+                    doc: "Whether the text is kept, deleted from the old text or inserted.",
+                },
+                LuaClassField {
+                    name: "text",
+                    ty: "string".into(),
+                    optional: false,
+                    doc: "The text of the run.",
+                },
+            ],
+        });
+        "smelt.text.DiffRun".into()
+    }
+}
+
+impl IntoLua for LuaDiffRun {
+    fn into_lua(self, _: &Lua) -> LuaResult<mlua::Value> {
+        Ok(mlua::Value::Table(self.0))
+    }
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
@@ -132,6 +168,27 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 }
                 None => Ok((mlua::Value::Nil, content)),
             }
+        },
+    )?;
+    m.fn_(
+        "diff",
+        "Return the runs that turn `old` into `new`, in reading order, a deletion before the insertion that replaces it. Compares words, then narrows each replaced stretch to the graphemes that differ, so a fixed typo shows as its changed letters. The kept and deleted runs rebuild `old`; the kept and inserted runs rebuild `new`.",
+        &["old", "new"],
+        |lua, (old, new): (String, String)| -> LuaResult<Vec<LuaDiffRun>> {
+            inline_diff(&old, &new)
+                .into_iter()
+                .map(|run| {
+                    let table = lua.create_table()?;
+                    let op = match run.kind {
+                        RunKind::Keep => "keep",
+                        RunKind::Delete => "delete",
+                        RunKind::Insert => "insert",
+                    };
+                    table.set("op", op)?;
+                    table.set("text", run.text)?;
+                    Ok(LuaDiffRun(table))
+                })
+                .collect()
         },
     )?;
     m.fn_(

@@ -240,33 +240,14 @@ impl TestApp {
         self.tui.toggle_pane_focus();
     }
 
-    /// Side-channel: install a placeholder on the prompt window with given
-    /// accept / dismiss chords. Mirrors what the Lua window option
-    /// `placeholder` does; the dispatch path then runs on the next matching
-    /// key. Without a side channel the placeholder is reachable only through
-    /// Lua, which limits coverage of the accept/dismiss key-routing branches.
-    pub fn install_prompt_placeholder(
-        &mut self,
-        text: String,
-        accept: Vec<crate::smelt_edit::KeyBind>,
-        dismiss: Vec<crate::smelt_edit::KeyBind>,
-    ) {
+    /// Side-channel: show `text` as the prompt placeholder, as the Lua window
+    /// option `placeholder` does. Empty text clears it.
+    pub fn install_prompt_placeholder(&mut self, text: String) {
         let win = self.tui.well_known.prompt;
-        if text.is_empty() {
-            self.tui.clear_placeholder(win);
-            return;
-        }
         self.tui.set_placeholder(win, text);
-        self.tui.set_placeholder_options(
-            win,
-            crate::app::PlaceholderOpts {
-                accept_keys: accept,
-                dismiss_keys: dismiss,
-            },
-        );
     }
 
-    /// Side-channel: clear the prompt placeholder (both extmark and opts).
+    /// Side-channel: clear the prompt placeholder.
     pub fn clear_prompt_placeholder(&mut self) {
         let win = self.tui.well_known.prompt;
         self.tui.clear_placeholder(win);

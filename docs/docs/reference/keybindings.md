@@ -25,10 +25,11 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `Ctrl+T`                        | Cycle reasoning effort                                    |
 | `Shift+Tab`                     | Cycle mode (read → plan → write → yolo)                 |
 | `Ctrl+End`                      | Jump the transcript to the bottom and follow it           |
-| `Esc`                           | Dismiss dialog / unqueue messages                         |
+| `Esc`                           | Dismiss suggestion / dialog / unqueue messages            |
 | `Esc Esc`                       | Cancel agent / compaction / rewind                        |
 | `↑` / `↓` / `Ctrl+P` / `Ctrl+N` | Previous / next line (history at edges)                   |
-| `Tab`                           | Accept ghost text completion                              |
+| `Tab`                           | Accept the suggestion                                     |
+| `Ctrl+→`                        | Accept the next part of the suggestion                    |
 | `F1`                            | Open help                                                 |
 | `F3`                            | Toggle the model/context debug panel                      |
 | `F5`                            | Reload Lua config                                         |
@@ -48,7 +49,7 @@ How queueing and steering work while the agent responds is in
   empty puts the stashed text above it. In vim visual mode, it stashes only the
   selection.
 - After each turn the agent may suggest your next message as dim ghost text.
-  `Tab` accepts it and typing dismisses it. Turn it off with
+  `Tab` accepts it, `Esc` dismisses it and typing hides it. Turn it off with
   `smelt.settings.show_prediction = false`.
 - A long prompt scrolls inside its own box. Use the mouse wheel, `PgUp` and
   `PgDn`, or `Alt+<` and `Alt+>`.
@@ -634,6 +635,9 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
+    | `ctrl+right` | insert | `` | Accept the next part of the suggestion |
+    | `esc` | insert | `` | Dismiss the suggestion |
+    | `tab` | insert | `` | Accept the suggestion |
     | `ctrl+x ctrl+e` | insert | `edit_in_editor` | Edit the prompt in $EDITOR |
     | `ctrl+j` | normal | `history_next` | Recall the next prompt |
     | `ctrl+j` | visual | `history_next` | Recall the next prompt |

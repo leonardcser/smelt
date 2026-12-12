@@ -410,6 +410,41 @@ Event names and `mark` options are type-checked in your editor. Window options
 are validated before any change is applied; unknown keys, invalid types and
 unknown enum values raise at the call site.
 
+## Prompt suggestions
+
+A plugin that proposes an edit of the prompt, such as a completion or a fix,
+hands it to `smelt.prompt.suggest`. smelt draws it as an inline diff over the
+prompt: added text as dim ghost text, or for a change, struck deleted text
+beside the new text. `Tab` accepts it, `Ctrl+→` accepts its `partial` edit, and
+`Esc` or leaving Vim Insert mode dismisses it. One suggestion shows at a time: a new one replaces the
+one shown. A shown suggestion takes `Tab` before path completion.
+
+```lua
+local suggestion = smelt.prompt.suggest({
+  text = "please update the tests",
+  partial = { text = "please update" },
+  -- "accept", "partial", "dismiss", or "replaced" by another suggestion.
+  on_end = function(reason) smelt.notify.info(reason) end,
+})
+-- Later, if it is still the one shown:
+suggestion:remove()
+```
+
+Give the entire resulting prompt for each target. Its optional `cursor` is a
+byte offset in that text and defaults to the end. Attachments in unchanged
+text stay in place; those inside a replacement stay in order before its new
+text. Without `partial`, `Ctrl+→` keeps its usual binding.
+
+Typing into ghost text immediately shortens it. Other text edits hide the
+preview. Once the prompt or cursor changes, the suggestion no longer accepts,
+so suggest again or remove it. Rebind its keys with `smelt.keymap.set` in the `prompt`
+scope, calling `smelt.prompt.accept_suggestion` or
+`smelt.prompt.dismiss_suggestion`.
+
+For other decorations of the prompt text, `smelt.prompt.mark(ns, start, opts)`
+shows text at a byte or styles a range. Marks follow edits and wrap with the
+prompt, and the cursor and copies skip their text.
+
 ## More UI building blocks
 
 - [Bars and prompt layout](bars.md): statusline sources, prompt chrome and jump pills.

@@ -3491,6 +3491,7 @@ dependencies = [
 name = "smelt-text"
 version = "0.0.0-dev"
 dependencies = [
+ "similar 3.2.1",
  "smelt-style",
  "unicode-segmentation",
 ]

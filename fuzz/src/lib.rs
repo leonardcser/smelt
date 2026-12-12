@@ -88,32 +88,6 @@ fn clamp_dim(d: u16) -> u16 {
     d.clamp(RESIZE_MIN, RESIZE_MAX)
 }
 
-/// Curated `(accept, dismiss)` chord pairs for `InstallPlaceholder`.
-/// Each variant exercises a different placeholder dispatch path: bare
-/// keys, modifier chords, multi-chord accept sets, and the empty-set
-/// case where the placeholder is purely cosmetic.
-fn placeholder_chord_pair(
-    variant: u8,
-) -> (Vec<tui::smelt_edit::KeyBind>, Vec<tui::smelt_edit::KeyBind>) {
-    use tui::smelt_edit::KeyBind;
-    let kb = |code, mods| KeyBind { code, mods };
-    let tab = kb(KeyCode::Tab, KeyModifiers::NONE);
-    let enter = kb(KeyCode::Enter, KeyModifiers::NONE);
-    let esc = kb(KeyCode::Esc, KeyModifiers::NONE);
-    let right = kb(KeyCode::Right, KeyModifiers::NONE);
-    let ctrl_n = kb(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    let ctrl_g = kb(KeyCode::Char('g'), KeyModifiers::CONTROL);
-    let ctrl_y = kb(KeyCode::Char('y'), KeyModifiers::CONTROL);
-    match variant % 6 {
-        0 => (vec![tab], vec![esc]),
-        1 => (vec![enter], vec![esc]),
-        2 => (vec![ctrl_n], vec![ctrl_g]),
-        3 => (vec![tab, right, ctrl_y], vec![esc, ctrl_g]),
-        4 => (vec![], vec![esc]),
-        _ => (vec![], vec![]),
-    }
-}
-
 /// Compress the random `u8` call-id space down to `CALL_ID_BUCKETS` so
 /// `ToolStarted` and `ToolFinished` actually pair up under random fuzz
 /// inputs. Without this, collisions happen at 1/256 per pair, which the

@@ -86,6 +86,8 @@ impl Source {
 
 /// An effective binding, after user bindings override defaults.
 pub struct Effective<'a> {
+    /// The scope that declares it, the frame's own or one it extends.
+    pub scope: &'a str,
     pub mode: &'a str,
     pub chord: &'a str,
     pub handler: Option<&'a LuaHandle>,
@@ -99,7 +101,12 @@ pub struct Hit<'a> {
     pub frame: usize,
     pub handler: Option<&'a LuaHandle>,
     pub action: Option<&'a str>,
+    /// The `(scope, mode, chord)` of the user binding it is, if any.
+    pub user: Option<UserKey>,
 }
+
+/// The `(scope, mode, chord)` a user binding is set for.
+pub type UserKey = (String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeymapPrefix {
@@ -231,22 +238,36 @@ impl Keymaps {
     /// its defaults, then its user bindings, without disabled chords. Sorted
     /// by mode and chord.
     pub fn effective(&self, scope: &str) -> Vec<Effective<'_>> {
+        self.effective_without(scope, &[])
+    }
+
+    /// [`Self::effective`] without the user bindings `skip`, as if they were
+    /// never set.
+    fn effective_without(&self, scope: &str, skip: &[UserKey]) -> Vec<Effective<'_>> {
         let mut rows = BTreeMap::new();
         let ancestry: Vec<_> = self.ancestry(scope).collect();
         // Outermost first, so inner scopes override.
         for scope in ancestry.into_iter().rev() {
-            self.layer(scope, &mut rows);
+            self.layer(scope, skip, &mut rows);
         }
         rows.into_values().collect()
     }
 
-    /// Add the defaults of `scope`, then its user bindings, to `rows`.
-    fn layer<'a>(&'a self, scope: &str, rows: &mut BTreeMap<(&'a str, &'a str), Effective<'a>>) {
-        let spec = self.scopes.get(scope);
-        for key in spec.iter().flat_map(|spec| &spec.keys) {
+    /// Add the defaults of `scope`, then its user bindings but `skip`, to `rows`.
+    fn layer<'a>(
+        &'a self,
+        scope: &str,
+        skip: &[UserKey],
+        rows: &mut BTreeMap<(&'a str, &'a str), Effective<'a>>,
+    ) {
+        let Some((scope, spec)) = self.scopes.get_key_value(scope) else {
+            return self.layer_user(scope, skip, rows);
+        };
+        for key in &spec.keys {
             rows.insert(
                 (&key.mode, &key.chord),
                 Effective {
+                    scope,
                     mode: &key.mode,
                     chord: &key.chord,
                     handler: None,
@@ -256,8 +277,19 @@ impl Keymaps {
                 },
             );
         }
-        for ((name, mode, chord), (binding, _)) in &self.user {
-            if name != scope {
+        self.layer_user(scope, skip, rows);
+    }
+
+    /// Add the user bindings of `scope` but `skip` to `rows`.
+    fn layer_user<'a>(
+        &'a self,
+        scope: &str,
+        skip: &[UserKey],
+        rows: &mut BTreeMap<(&'a str, &'a str), Effective<'a>>,
+    ) {
+        for (key, (binding, _)) in &self.user {
+            let (name, mode, chord) = key;
+            if name != scope || skip.contains(key) {
                 continue;
             }
             let (handler, action) = match &binding.target {
@@ -279,6 +311,7 @@ impl Keymaps {
             rows.insert(
                 (mode, chord),
                 Effective {
+                    scope: name,
                     mode,
                     chord,
                     handler,
@@ -300,9 +333,9 @@ impl Keymaps {
 
     /// Bindings of `frame` that apply in its mode. A mode-specific binding
     /// shadows an every-mode one for the same chord.
-    fn active<'a>(&'a self, frame: Frame<'_>) -> Vec<Effective<'a>> {
+    fn active<'a>(&'a self, frame: Frame<'_>, skip: &[UserKey]) -> Vec<Effective<'a>> {
         let mut rows: Vec<_> = self
-            .effective(frame.scope)
+            .effective_without(frame.scope, skip)
             .into_iter()
             .filter(|row| mode_matches(row.mode, frame.mode))
             .collect();
@@ -320,14 +353,32 @@ impl Keymaps {
 
     /// The binding `chord` runs, searching `frames` innermost first.
     pub fn resolve(&self, frames: &[Frame<'_>], chord: &str) -> Option<Hit<'_>> {
+        self.resolve_without(frames, chord, &[])
+    }
+
+    /// [`Self::resolve`] without the user bindings `skip`: what `chord` runs
+    /// once those passed the key on, such as the default they override.
+    pub fn resolve_without(
+        &self,
+        frames: &[Frame<'_>],
+        chord: &str,
+        skip: &[UserKey],
+    ) -> Option<Hit<'_>> {
         frames.iter().enumerate().find_map(|(index, frame)| {
-            self.active(*frame)
+            self.active(*frame, skip)
                 .into_iter()
                 .find(|row| row.chord == chord)
                 .map(|row| Hit {
                     frame: index,
                     handler: row.handler,
                     action: row.action,
+                    user: (row.source == Source::User).then(|| {
+                        (
+                            row.scope.to_string(),
+                            row.mode.to_string(),
+                            chord.to_string(),
+                        )
+                    }),
                 })
         })
     }
@@ -335,7 +386,7 @@ impl Keymaps {
     /// Whether any binding in `frames` strictly extends `sequence`.
     pub fn has_longer(&self, frames: &[Frame<'_>], sequence: &str) -> bool {
         frames.iter().any(|frame| {
-            self.active(*frame).iter().any(|row| {
+            self.active(*frame, &[]).iter().any(|row| {
                 row.chord.len() > sequence.len()
                     && crate::keymap::chord_sequence_starts_with(row.chord, sequence)
             })
@@ -348,7 +399,7 @@ impl Keymaps {
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
         for frame in frames {
-            for row in self.active(*frame) {
+            for row in self.active(*frame, &[]) {
                 if row.chord.len() <= sequence.len()
                     || !crate::keymap::chord_sequence_starts_with(row.chord, sequence)
                     || !seen.insert(row.chord.to_string())

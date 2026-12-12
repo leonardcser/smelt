@@ -9,6 +9,7 @@ pub mod copy;
 pub mod document;
 pub mod inline_line;
 pub mod kill_ring;
+pub mod source_marks;
 pub mod undo;
 pub mod wrap;
 pub mod wrap_layout;

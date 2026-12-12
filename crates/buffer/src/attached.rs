@@ -16,6 +16,7 @@
 
 use crate::attachment::Attachment;
 use crate::attachment::ATTACHMENT_MARKER;
+use crate::source_marks::SourceMarks;
 use crate::text;
 use crate::undo::{Change, UndoGroup, UndoHistory};
 use core::ops::{Deref, Range};
@@ -259,6 +260,8 @@ pub struct AttachedTextMut<'a> {
     source: &'a mut String,
     attachments: &'a mut Vec<Attachment>,
     changes: Option<&'a mut SourceChanges>,
+    /// Marks that follow every edit.
+    marks: Option<&'a mut SourceMarks>,
     /// Records every edit so it can be undone.
     history: Option<&'a mut UndoHistory>,
     /// When false, pasted attachments arrive as plain text.
@@ -272,6 +275,7 @@ impl<'a> AttachedTextMut<'a> {
             source,
             attachments,
             changes: None,
+            marks: None,
             history: None,
             holds_attachments: true,
         };
@@ -304,6 +308,12 @@ impl<'a> AttachedTextMut<'a> {
         out
     }
 
+    /// Move `marks` with every edit.
+    pub(crate) fn with_marks(mut self, marks: &'a mut SourceMarks) -> Self {
+        self.marks = Some(marks);
+        self
+    }
+
     /// Note what `range` holds before an edit replaces it.
     fn before_edit(&self, range: Range<usize>) -> Before {
         let records = self
@@ -322,6 +332,9 @@ impl<'a> AttachedTextMut<'a> {
         let Before { range, old, len } = before;
         if let Some(changes) = self.changes.as_deref_mut() {
             changes.record(range.start, range.len(), len);
+        }
+        if let Some(marks) = self.marks.as_deref_mut() {
+            marks.shift(range.start, range.len(), new_len);
         }
         if let (Some(history), Some(old)) = (self.history.as_deref_mut(), old) {
             history.record(range.start, old, new_len, self.source);
@@ -431,6 +444,48 @@ impl<'a> AttachedTextMut<'a> {
         *self.attachments = attachments;
         self.check();
         self.record_edit(edit, self.source.len());
+    }
+
+    /// Apply disjoint visible-byte edits as one undo step. Keep attachments
+    /// inside each replacement in order, before the new text. Return the
+    /// source cursor after the last edit, or the original cursor for no edits.
+    pub fn replace_visible_ranges(
+        &mut self,
+        cursor: usize,
+        mut changes: Vec<(usize, usize, String)>,
+    ) -> Result<usize, &'static str> {
+        for (start, end, new) in &mut changes {
+            if !self.attachments.is_empty() {
+                *start = crate::attachment::source_offset(self.source, *start, true);
+                *end = crate::attachment::source_offset(self.source, *end, false);
+            }
+            *start = text::snap_grapheme(self.source, *start);
+            *end = text::snap_grapheme(self.source, *end).max(*start);
+            new.retain(|ch| ch != ATTACHMENT_MARKER);
+            let count = self.markers_in(*start..*end);
+            if count > 0 {
+                text::insert_str(new, 0, &ATTACHMENT_MARKER.to_string().repeat(count));
+            }
+        }
+        changes.sort_by_key(|&(start, end, _)| (start, end));
+        if changes.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+            return Err("changes overlap");
+        }
+        let Some((_, end, last)) = changes.last() else {
+            return Ok(cursor);
+        };
+        // The unchanged tail is independent of how much earlier edits shift.
+        let tail = self.len() - end;
+        self.begin_undo(UndoGroup::Own, cursor);
+        for (start, end, new) in changes.iter().rev() {
+            self.replace_range(*start..*end, new);
+        }
+        let after = self.len() - tail;
+        Ok(if last.is_empty() {
+            text::snap_grapheme(self.source, after)
+        } else {
+            text::ceil_grapheme(self.source, after)
+        })
     }
 
     /// Replace `source[range]` with `new`. Attachments whose markers
@@ -683,6 +738,20 @@ mod tests {
                 new_end: 0
             })
         );
+    }
+
+    #[test]
+    fn visible_edits_keep_only_existing_attachments_and_track_the_last_edit() {
+        let m = ATTACHMENT_MARKER;
+        let mut s = format!("a{m}bc{m}de");
+        let mut ids = vec![id(1), id(2)];
+        let mut t = AttachedTextMut::new(&mut s, &mut ids);
+        let cursor = t
+            .replace_visible_ranges(0, vec![(3, 4, "D".into()), (0, 2, format!("{m}ABC"))])
+            .unwrap();
+        assert_eq!(t.as_str(), format!("{m}ABCc{m}De"));
+        assert_eq!(cursor, t.len() - 1);
+        assert_eq!(t.attachments().len(), 2);
     }
 
     #[test]

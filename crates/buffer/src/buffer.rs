@@ -6,6 +6,7 @@
 
 use crate::attached::AttachedText;
 use crate::attachment::{Attachment, ATTACHMENT_MARKER};
+use crate::source_marks::{SourceMark, SourceMarks};
 use crate::undo::UndoHistory;
 use smelt_style::style::{Color, Style};
 use smelt_style::theme::{intern_anonymous_style, HlGroup};
@@ -528,14 +529,12 @@ pub enum HlMode {
     Blend,
 }
 
-/// Placement of inline virtual text relative to the mark's column.
+/// Placement of virtual text on its line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VirtTextPos {
     /// Append at end of line content.
     #[default]
     Eol,
-    /// Insert at `start_col`, shifting real content right.
-    Inline,
     /// Overlay at `start_col`, replacing real content cells.
     Overlay,
     /// Right-align at `width - virt_text_width`.
@@ -914,6 +913,10 @@ pub struct Buffer {
     copier: Option<Arc<dyn BufferCopy>>,
     source: String,
     source_changes: crate::attached::SourceChanges,
+    /// Marks a parser shows over the source; they follow its edits.
+    source_marks: SourceMarks,
+    /// What the last parse saw: source revision, width, dependency key and
+    /// marks revision.
     last_render: Option<(u64, u16, u64)>,
     pub history: UndoHistory,
     /// One per `ATTACHMENT_MARKER` in `source`, in order.
@@ -967,6 +970,7 @@ impl Buffer {
             copier: None,
             source: String::new(),
             source_changes: crate::attached::SourceChanges::default(),
+            source_marks: SourceMarks::default(),
             last_render: None,
             history: UndoHistory::default(),
             attachments: Vec::new(),
@@ -1105,6 +1109,32 @@ impl Buffer {
         &self.source
     }
 
+    /// The marks a parser that projects the source shows over it.
+    pub fn source_marks(&self) -> &SourceMarks {
+        &self.source_marks
+    }
+
+    /// Show `mark` over the source, its bytes snapped to char boundaries.
+    /// Only a parser that projects the source shows it.
+    pub fn add_source_mark(&mut self, ns: NsId, mark: SourceMark) {
+        let snap = |p| crate::text::snap(&self.source, p);
+        let mark = mark.map_bytes(snap, snap);
+        self.source_marks.add(ns, mark);
+        self.last_render = None;
+    }
+
+    pub fn clear_source_marks(&mut self, ns: NsId) {
+        if self.source_marks.clear(ns) {
+            self.last_render = None;
+        }
+    }
+
+    pub fn clear_all_source_marks(&mut self) {
+        if self.source_marks.clear_all() {
+            self.last_render = None;
+        }
+    }
+
     /// The whole text: the source, or for a buffer without a parser whose
     /// lines were written directly, those lines.
     pub fn full_text(&self) -> std::borrow::Cow<'_, str> {
@@ -1149,6 +1179,7 @@ impl Buffer {
             Some(&mut self.history),
             self.holds_attachments,
         )
+        .with_marks(&mut self.source_marks)
     }
 
     /// Without a parser, lines written directly are the text: the source,
@@ -1191,6 +1222,7 @@ impl Buffer {
             None,
             self.holds_attachments,
         )
+        .with_marks(&mut self.source_marks)
         .install(source, attachments);
     }
 
@@ -1381,66 +1413,6 @@ impl Buffer {
     /// Byte length of [`Self::text`], without joining the lines.
     pub fn text_len(&self) -> usize {
         (self.lines.iter().map(String::len).sum::<usize>() + self.lines.len()).saturating_sub(1)
-    }
-
-    /// Extract text in byte range `[start, end)`, applying `SpanMeta` filters:
-    /// cells covered by `selectable: false` spans are dropped; `copy_as` spans
-    /// emit their substitution string once per span. Rows are joined with `\n`.
-    pub fn extract_text(&self, start: usize, end: usize) -> String {
-        if start >= end {
-            return String::new();
-        }
-        let mut out = String::new();
-        let mut line_start = 0usize;
-        let total_lines = self.lines.len();
-        for (row, line) in self.lines.iter().enumerate() {
-            let line_end_byte = line_start + line.len();
-            let row_in_range = end > line_start && start <= line_end_byte;
-            if row_in_range {
-                let bs = start.saturating_sub(line_start).min(line.len());
-                let be = (end - line_start).min(line.len());
-                let row_spans = self.highlights_at(row);
-                let mut emitted_copy_as: std::collections::HashSet<usize> =
-                    std::collections::HashSet::new();
-                let mut col: u16 = 0;
-                for (byte_pos, grapheme) in crate::cell_width::grapheme_indices(line) {
-                    let width = crate::cell_width::text_width_u16(grapheme);
-                    let grapheme_byte_end = byte_pos + grapheme.len();
-                    let in_byte_clip = grapheme_byte_end > bs && byte_pos < be;
-                    if in_byte_clip {
-                        let mut unselectable = false;
-                        let mut copy_as_hit: Option<(usize, &str)> = None;
-                        for (idx, span) in row_spans.iter().enumerate() {
-                            if col < span.col_end && col.saturating_add(width) > span.col_start {
-                                if !span.meta.selectable {
-                                    unselectable = true;
-                                    break;
-                                }
-                                if let Some(ref s) = span.meta.copy_as {
-                                    copy_as_hit = Some((idx, s.as_str()));
-                                }
-                            }
-                        }
-                        if !unselectable {
-                            if let Some((idx, s)) = copy_as_hit {
-                                if emitted_copy_as.insert(idx) {
-                                    out.push_str(s);
-                                }
-                            } else {
-                                out.push_str(grapheme);
-                            }
-                        }
-                    }
-                    col = col.saturating_add(width);
-                }
-            }
-            // +1 accounts for the `\n` joiner between rows.
-            if row + 1 < total_lines && end > line_end_byte + 1 {
-                out.push('\n');
-            }
-            line_start = line_end_byte + 1;
-        }
-        out
     }
 
     pub fn lines(&self) -> &[String] {
@@ -2253,30 +2225,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_text_skips_unselectable_spans() {
-        let mut buf = make_buf();
-        buf.set_all_lines(vec!["abXYcd".into()]);
-        buf.add_highlight_with_meta(0, 2, 4, SpanStyle::new(), SpanMeta::unselectable());
-        assert_eq!(buf.extract_text(0, 6), "abcd");
-    }
-
-    #[test]
-    fn extract_text_substitutes_copy_as_once_per_span() {
-        let mut buf = make_buf();
-        buf.set_all_lines(vec!["abXYcd".into()]);
-        buf.add_highlight_with_meta(0, 2, 4, SpanStyle::new(), SpanMeta::copy_as("[snip]"));
-        assert_eq!(buf.extract_text(0, 6), "ab[snip]cd");
-    }
-
-    #[test]
-    fn extract_text_joins_rows_with_newline() {
-        let mut buf = make_buf();
-        buf.set_all_lines(vec!["abc".into(), "def".into(), "ghi".into()]);
-        assert_eq!(buf.extract_text(0, 11), "abc\ndef\nghi");
-        assert_eq!(buf.extract_text(0, 6), "abc\nde");
-    }
-
-    #[test]
     fn add_highlight_round_trips_via_extmark() {
         let mut buf = make_buf();
         buf.set_all_lines(vec!["hello world".into()]);
@@ -2748,6 +2696,7 @@ mod tests {
                     source_start,
                     restart: true,
                     expansions: Vec::new(),
+                    ..Default::default()
                 })
                 .collect(),
         )

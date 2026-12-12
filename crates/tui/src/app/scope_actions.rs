@@ -4,7 +4,6 @@
 use crate::app::lua_bridge::NativeCall;
 use crate::app::{EventOutcome, TuiApp};
 use crate::keymap::{NativeAction, TextAction};
-use crossterm::event::KeyEvent;
 
 /// A Ctrl+C this soon after the one that cleared the prompt is a repeated
 /// press: it must not also quit or cancel the turn.
@@ -14,27 +13,13 @@ impl TuiApp {
     /// Run native action `call` outside key dispatch, such as for
     /// `smelt.keymap.run`.
     pub(crate) fn run_native_action_now(&mut self, call: NativeCall) {
-        let outcome = self.run_native_action(call, None);
+        let outcome = self.run_native_action(call);
         self.finish_outside_dispatch(outcome);
     }
 
-    /// Run native action `call`, which `key` resolved to.
-    pub(crate) fn run_native_action(
-        &mut self,
-        call: NativeCall,
-        key: Option<KeyEvent>,
-    ) -> EventOutcome {
+    /// Run native action `call`.
+    pub(crate) fn run_native_action(&mut self, call: NativeCall) -> EventOutcome {
         let win = call.win;
-        let prompt_action = matches!(
-            call.action,
-            NativeAction::Prompt(_) | NativeAction::Interrupt | NativeAction::EditInEditor
-        );
-        // Placeholder accept and dismiss keys come before the prompt's keys.
-        if let Some(key) = key.filter(|_| prompt_action) {
-            if let Some(outcome) = self.dispatch_placeholder_key(win, key.code, key.modifiers) {
-                return outcome;
-            }
-        }
         let outcome = match call.action {
             NativeAction::Prompt(action) => self.run_prompt_action(action),
             NativeAction::Editor(action) => {

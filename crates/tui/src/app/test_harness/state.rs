@@ -802,11 +802,9 @@ impl TestApp {
         !self.tui.ui.any_drag_active()
     }
 
-    /// Whether plain text input should edit the prompt. Unlike
-    /// `prompt_plain_insert_ready`, prediction placeholders are allowed: typing
-    /// an ordinary printable key or paste while a placeholder is visible should
-    /// still insert into the empty prompt; only placeholder accept/dismiss
-    /// chords are special.
+    /// Whether plain text input, a printable key or paste, should edit the
+    /// prompt with no overlay/cmdline/selection/key-capture semantics in front
+    /// of it. A visible placeholder does not change this.
     pub fn prompt_text_input_ready(&self) -> bool {
         self.prompt_input_ready_base(false)
     }
@@ -817,16 +815,6 @@ impl TestApp {
         // ordinary text key must decay that prefix and still edit the prompt,
         // so do not pre-filter those cases out of the probe.
         self.prompt_input_ready_base(true)
-    }
-
-    /// Whether a plain printable key should insert at the prompt cursor with
-    /// no overlay/cmdline/selection/key-capture semantics in front of it.
-    pub fn prompt_plain_insert_ready(&self) -> bool {
-        self.prompt_input_ready_base(false)
-            && !self
-                .tui
-                .prompt
-                .has_placeholder_options(crate::app::PROMPT_WIN)
     }
 
     pub fn prompt_plain_char_has_lua_keymap(&self, ch: char) -> bool {

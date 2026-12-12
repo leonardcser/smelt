@@ -664,19 +664,23 @@ impl Ui {
     /// Stage the UI a candidate Lua generation loads against. Every resource
     /// and all view state carry over, but nothing the committed generation
     /// declared stays in effect: host windows return to their own
-    /// configuration, scroll links (only Lua declares them) are gone, and no
-    /// callbacks carry over. Rust callbacks cannot be cloned, and the
-    /// committed generation's must stay live until the candidate commits;
-    /// [`Self::adopt_host_callbacks`] moves the host's over then. Lua
-    /// resources stay until [`Self::finish_lua_generation`] retires those
-    /// the candidate did not declare.
+    /// configuration, scroll links and source marks (only Lua declares them)
+    /// are gone, and no callbacks carry over. Rust callbacks cannot be
+    /// cloned, and the committed generation's must stay live until the
+    /// candidate commits; [`Self::adopt_host_callbacks`] moves the host's
+    /// over then. Lua resources stay until [`Self::finish_lua_generation`]
+    /// retires those the candidate did not declare.
     pub fn begin_lua_generation(&self) -> Self {
+        let mut bufs = self.bufs.clone();
+        for buf in bufs.values_mut() {
+            buf.clear_all_source_marks();
+        }
         let mut wins = self.wins.clone();
         for win in wins.values_mut() {
             win.forget_lua_generation();
         }
         Self {
-            bufs: self.bufs.clone(),
+            bufs,
             wins,
             next_buf_id: self.next_buf_id,
             next_win_id: self.next_win_id,
@@ -2329,11 +2333,11 @@ impl Ui {
     }
 
     /// Register an event callback. Multiple callbacks per (win, event) fire in registration order.
-    /// A `CursorMoved` subscription starts from the current row, so the next move fires.
+    /// A `CursorMoved` subscription starts from the current cursor, so the next move fires.
     pub fn win_on_event(&mut self, win: WinId, ev: WinEvent, cb: Callback) {
         if ev == WinEvent::CursorMoved && !self.has_win_event(win, ev) {
             if let Some(w) = self.wins.get_mut(&win) {
-                w.known_cursor = Some(w.cursor_abs_row());
+                w.known_cursor = Some(w.cursor_position());
             }
         }
         self.callbacks.on_event(win, ev, cb);
@@ -3985,17 +3989,17 @@ impl Ui {
     }
 
     /// Fire `WinEvent::CursorMoved` on every subscribed window whose cursor
-    /// row differs from the one its handlers know.
+    /// differs from the one its handlers know.
     pub fn dispatch_cursor_events(&mut self, lua_invoke: &mut LuaInvoke) {
         for win in self.callbacks.wins_with_event(WinEvent::CursorMoved) {
             let Some(w) = self.wins.get_mut(&win) else {
                 continue;
             };
-            let row = w.cursor_abs_row();
-            let previous = w.known_cursor.replace(row);
-            if previous == Some(row) {
+            let cursor = w.cursor_position();
+            if w.known_cursor.replace(cursor) == Some(cursor) {
                 continue;
             }
+            let row = cursor.0;
             self.fire_win_event(
                 win,
                 WinEvent::CursorMoved,

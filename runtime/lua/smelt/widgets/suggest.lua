@@ -1,0 +1,205 @@
+-- The prompt's suggestion: one edit that a plugin proposes and the user
+-- accepts, partly accepts or dismisses. smelt draws it over the prompt as an
+-- inline diff and owns its keys, so every suggester looks and behaves the
+-- same and none of them fights the others for Tab.
+--
+-- The `prompt_suggestion` signal is true while a suggestion that still
+-- applies is shown; the completer leaves Tab to it then.
+
+if not smelt.prompt then return {} end
+
+local NS = smelt.ns("smelt.suggestion")
+local STYLES = {
+  ghost = "GhostText",
+  delete = { hl_group = "SmeltDiffDeleteInlineBg", crossedout = true },
+  insert = "SmeltDiffAddInlineBg",
+}
+
+smelt.signal.new("prompt_suggestion", false)
+
+--- A suggestion for `smelt.prompt.suggest`.
+---@class smelt.prompt.Suggestion
+---@field text string The entire prompt text after accepting.
+---@field cursor? integer Byte offset in the resulting text. Defaults to its end.
+---@field partial? { text: string, cursor?: integer } The entire prompt and optional cursor after partial acceptance. Omit to leave Ctrl+Right unbound by the suggestion.
+---@field on_end? fun(reason: "accept"|"partial"|"dismiss"|"replaced") Called once the suggestion stops showing, other than through its `Reg`: after an accept or a partial accept applied its edit, when the user dismissed it, or when another suggestion replaced it.
+
+local shown
+
+local function check_target(target, name)
+  assert(type(target) == "table", "smelt.prompt.suggest: " .. name .. " must be a table")
+  assert(type(target.text) == "string", "smelt.prompt.suggest: " .. name .. ".text must be a string")
+  assert(target.cursor == nil or math.type(target.cursor) == "integer",
+    "smelt.prompt.suggest: " .. name .. ".cursor must be an integer")
+end
+
+-- When typing into an insertion, the typed prefix now occupies real cells.
+-- Leave the other runs in place and draw only the suffix at the new cursor.
+local function draw(runs, at, typed)
+  local only_inserts, offset, matched = true, 0, nil
+  for _, run in ipairs(runs) do
+    if run.op == "insert" then
+      if offset == at and run.text:sub(1, #typed) == typed then matched = run end
+    else
+      if run.op == "delete" then only_inserts = false end
+      offset = offset + #run.text
+    end
+  end
+  if typed and not matched then return end
+  offset = 0
+  for _, run in ipairs(runs) do
+    if run.op == "insert" then
+      local text = run.text
+      if run == matched then
+        offset = offset + #typed
+        text = text:sub(#typed + 1)
+      end
+      if text ~= "" then
+        smelt.prompt.mark(NS, offset, {
+          virt_text = text,
+          style = only_inserts and STYLES.ghost or STYLES.insert,
+        })
+      end
+    else
+      if run.op == "delete" then
+        smelt.prompt.mark(NS, offset, { ["end"] = offset + #run.text, style = STYLES.delete })
+      end
+      offset = offset + #run.text
+    end
+  end
+end
+
+-- The changes that turn the prompt into what `runs` draw: one per stretch
+-- of deleted and inserted text, so what is drawn kept, such as an
+-- attachment, stays.
+local function changes_of(runs)
+  local changes, offset, change = {}, 0, nil
+  for _, run in ipairs(runs) do
+    if run.op == "keep" then
+      offset = offset + #run.text
+      change = nil
+    else
+      if not change then
+        change = { start = offset, ["end"] = offset, text = "" }
+        changes[#changes + 1] = change
+      end
+      if run.op == "delete" then
+        offset = offset + #run.text
+        change["end"] = offset
+      else
+        change.text = change.text .. run.text
+      end
+    end
+  end
+  return changes
+end
+
+-- Whether the suggestion shown still applies: the prompt and its cursor
+-- are as it was made for.
+local function current()
+  return shown ~= nil and smelt.prompt.text() == shown.text and smelt.prompt.cursor() == shown.cursor
+end
+
+local function hide()
+  shown = nil
+  smelt.prompt.clear_ns(NS)
+  smelt.signal.set("prompt_suggestion", false)
+end
+
+--- Show the diff from the current prompt to `spec.text`, replacing the
+--- previous suggestion. Typing into ghost text shortens the preview immediately;
+--- other edits hide it. A changed prompt or cursor leaves Tab to the completer
+--- until the provider updates the suggestion.
+--- Returns a `Reg` whose `:remove()` removes only this suggestion.
+---@type fun(spec: smelt.prompt.Suggestion): smelt.Reg
+function smelt.prompt.suggest(spec)
+  check_target(spec, "spec")
+  if spec.partial ~= nil then check_target(spec.partial, "partial") end
+  local text = smelt.prompt.text()
+  local runs = smelt.text.diff(text, spec.text)
+  local this = {
+    text = text, cursor = smelt.prompt.cursor(),
+    runs = runs, target_cursor = spec.cursor or #spec.text,
+    partial = spec.partial and { text = spec.partial.text, cursor = spec.partial.cursor },
+    on_end = spec.on_end,
+  }
+  local replaced = shown
+  smelt.prompt.clear_ns(NS)
+  draw(runs)
+  shown = this
+  smelt.signal.set("prompt_suggestion", true)
+  if replaced and replaced.on_end then replaced.on_end("replaced") end
+  return smelt.reg.new(function()
+    if shown == this then hide() end
+  end)
+end
+
+--- Accept the suggestion or its explicit `partial` target as one undo step,
+--- then call `on_end`. Returns false if the target is unavailable or the
+--- prompt or its cursor changed since the suggestion was shown.
+---@type fun(partial: boolean?): boolean
+function smelt.prompt.accept_suggestion(partial)
+  if not current() then return false end
+  local runs, cursor, on_end = shown.runs, shown.target_cursor, shown.on_end
+  if partial then
+    local target = shown.partial
+    if not target then return false end
+    runs = smelt.text.diff(shown.text, target.text)
+    cursor = target.cursor or #target.text
+  end
+  hide()
+  smelt.prompt.replace_ranges(changes_of(runs))
+  smelt.prompt.set_cursor(cursor)
+  if on_end then on_end(partial and "partial" or "accept") end
+  return true
+end
+
+--- Remove the suggestion shown and call its `on_end`. Returns false
+--- when none is shown.
+---@type fun(): boolean
+function smelt.prompt.dismiss_suggestion()
+  if not shown then return false end
+  local on_end = shown.on_end
+  hide()
+  if on_end then on_end("dismiss") end
+  return true
+end
+
+local function refresh()
+  if shown then smelt.signal.set("prompt_suggestion", current()) end
+end
+
+-- The provider still owns acceptance. Preview typing through the original
+-- insertion synchronously, even across several keys before its next reply.
+smelt.prompt.win:on("text_changed", function()
+  if not shown then return end
+  local old, at, text = shown.text, shown.cursor, smelt.prompt.text()
+  smelt.prompt.clear_ns(NS)
+  local stop = at + #text - #old
+  if text == old then
+    draw(shown.runs)
+  elseif stop > at and text:sub(1, at) == old:sub(1, at) and text:sub(stop + 1) == old:sub(at + 1) then
+    draw(shown.runs, at, text:sub(at + 1, stop))
+  end
+  refresh()
+end)
+smelt.prompt.win:on("cursor_moved", refresh)
+smelt.signal.on("session_epoch", smelt.prompt.dismiss_suggestion)
+
+smelt.keymap.set("i", "<Tab>", function() return smelt.prompt.accept_suggestion() end,
+  { scope = "prompt", desc = "Accept the suggestion" })
+smelt.keymap.set("i", "<C-Right>", function() return smelt.prompt.accept_suggestion(true) end,
+  { scope = "prompt", desc = "Accept the next part of the suggestion" })
+smelt.keymap.set("i", "<Esc>", function()
+  smelt.prompt.dismiss_suggestion()
+  return false
+end, { scope = "prompt", desc = "Dismiss the suggestion" })
+
+-- With Vim, Esc in Insert mode belongs to Vim, and leaving Insert mode
+-- dismisses: a suggestion is for the text being typed.
+smelt.signal.on("vim_mode", function()
+  local mode = smelt.vim.mode()
+  if mode ~= nil and mode ~= "insert" then smelt.prompt.dismiss_suggestion() end
+end)
+
+return {}

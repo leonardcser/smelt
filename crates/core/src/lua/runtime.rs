@@ -107,6 +107,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("dialog.lua"),
     BootstrapChunk::ui("list.lua"),
     BootstrapChunk::ui("widgets/picker.lua"),
+    BootstrapChunk::ui("widgets/suggest.lua"),
     BootstrapChunk::host_with_tier("widgets/completer.lua", crate::lua::doc::Tier::UiHost),
     BootstrapChunk::ui("widgets/prompt_picker.lua"),
     BootstrapChunk::host("cmd.lua"),
@@ -1393,8 +1394,10 @@ impl LuaRuntime {
     /// action of that frame's scope instance. A Lua callback gets a context
     /// table with the binding's `scope` plus `chord_ctx`. A native action is
     /// left to the host, which `action` told about it, and consumes the key.
-    /// When the instance does not implement the action, or the callback
-    /// returns `false`, the key goes on to the outer frames.
+    /// A callback that returns `false` passes the key to what its binding
+    /// overrides, such as the scope's default for the chord, then to the
+    /// outer frames. When the instance does not implement the action, the
+    /// key goes on to the outer frames.
     pub fn run_keymap(
         &self,
         frames: &[super::keymaps::Frame<'_>],
@@ -1408,12 +1411,14 @@ impl LuaRuntime {
         }
         let mut start = 0;
         let mut passed = false;
+        // User bindings that passed the key on, so what they override runs.
+        let mut skip = Vec::new();
         while start < frames.len() {
-            let (frame, bound) = {
+            let (frame, bound, user) = {
                 let Ok(map) = self.shared.keymaps.lock() else {
                     return KeymapResult::NoBinding;
                 };
-                let Some(hit) = map.resolve(&frames[start..], chord) else {
+                let Some(hit) = map.resolve_without(&frames[start..], chord, &skip) else {
                     break;
                 };
                 let bound = match (hit.handler, hit.action) {
@@ -1425,7 +1430,7 @@ impl LuaRuntime {
                     (None, Some(name)) => Some(Bound::Action(name.to_string())),
                     (None, None) => None,
                 };
-                (start + hit.frame, bound)
+                (start + hit.frame, bound, hit.user)
             };
             start = frame + 1;
             // Look the action up after releasing the keymap lock: the host reads UI state.
@@ -1449,7 +1454,13 @@ impl LuaRuntime {
                 func.call::<mlua::Value>(ctx)
             })();
             match result {
-                Ok(mlua::Value::Boolean(false)) => passed = true,
+                Ok(mlua::Value::Boolean(false)) => {
+                    passed = true;
+                    if let Some(user) = user {
+                        skip.push(user);
+                        start = frame;
+                    }
+                }
                 Ok(_) => return KeymapResult::Consumed,
                 Err(e) => {
                     self.record_error(format!("keymap `{chord}`: {e}"));

@@ -11,6 +11,16 @@ description: "Terminal-cell measurement and pure text formatting. Lua API refere
 
 Terminal-cell measurement and pure text formatting.
 
+## `smelt.text.diff`
+
+```lua
+fun(old: string, new: string): smelt.text.DiffRun[]
+```
+
+Types: [`smelt.text.DiffRun`](types.md#smelttextdiffrun)
+
+Return the runs that turn `old` into `new`, in reading order, a deletion before the insertion that replaces it. Compares words, then narrows each replaced stretch to the graphemes that differ, so a fixed typo shows as its changed letters. The kept and deleted runs rebuild `old`; the kept and inserted runs rebuild `new`.
+
 ## `smelt.text.fit`
 
 ```lua

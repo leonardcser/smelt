@@ -11,6 +11,18 @@ description: "The main editable input surface: win handle, text get/set, and cur
 
 The main editable input surface: win handle, text get/set, and cursor control. UiHost-only.
 
+## `smelt.prompt.accept_suggestion`
+
+```lua
+fun(partial: boolean?): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Accept the suggestion or its explicit `partial` target as one undo step,
+then call `on_end`. Returns false if the target is unavailable or the
+prompt or its cursor changed since the suggestion was shown.
+
 ## `smelt.prompt.acquire`
 
 ```lua
@@ -54,6 +66,18 @@ Types: [`smelt.bar.Bar`](types.md#smeltbarbar)
 The bar right below the prompt input, a plain rule with no sources by
 default.
 
+## `smelt.prompt.clear_ns`
+
+```lua
+fun(ns: integer): nil
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Remove the marks of `ns` from the prompt.
+
 ## `smelt.prompt.cursor`
 
 ```lua
@@ -63,6 +87,17 @@ fun(): integer
 **Availability:** Terminal UI only; raises in headless mode.
 
 Return the prompt cursor as a byte offset into `text()`.
+
+## `smelt.prompt.dismiss_suggestion`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Remove the suggestion shown and call its `on_end`. Returns false
+when none is shown.
 
 ## `smelt.prompt.has_stash`
 
@@ -85,6 +120,20 @@ fun(): boolean
 True while at least one `smelt.prompt.acquire()` lock is outstanding.
 Plugins read this to skip non-blocking work that would race the
 modal owner.
+
+## `smelt.prompt.mark`
+
+```lua
+fun(ns: integer, start: integer, opts: smelt.prompt.MarkOpts): nil
+```
+
+Types: [`smelt.prompt.MarkOpts`](types.md#smeltpromptmarkopts)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Show `opts.virt_text` at byte offset `start` of `text()` without adding it to the prompt, or style the range `[start, opts.end)`. The text moves with edits and wraps with the prompt; the cursor and copies skip it. Allocate `ns` via `smelt.ns(name)`.
 
 ## `smelt.prompt.node`
 
@@ -149,7 +198,21 @@ fun(start: integer, end: integer, text: string): integer
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`. Endpoints are snapped to char boundaries and clamped to source length. The cursor lands at `start + #text`. Returns the new cursor offset.
+UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`, as one step that can be undone. Endpoints are snapped to char boundaries and clamped to source length. Attachments inside the range stay in order before the replacement text. The cursor lands at `start + #text`. Returns the new cursor offset.
+
+## `smelt.prompt.replace_ranges`
+
+```lua
+fun(changes: smelt.prompt.Change[]): integer
+```
+
+Types: [`smelt.prompt.Change`](types.md#smeltpromptchange)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Replace each range of `changes`, byte ranges of `text()` as it is now that must not overlap, as one step that can be undone. Attachments inside a range stay in order before the replacement text. The cursor lands after the text of the last range. Returns the new cursor offset.
 
 ## `smelt.prompt.set_cursor`
 
@@ -210,6 +273,22 @@ fun(text: string?): nil
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Submit the prompt as Enter does: send it, queue it while the agent works, or run the command it holds. With `text`, the prompt holds `text` first. The app submits after the current Lua callback returns.
+
+## `smelt.prompt.suggest`
+
+```lua
+fun(spec: smelt.prompt.Suggestion): smelt.Reg
+```
+
+Types: [`smelt.prompt.Suggestion`](types.md#smeltpromptsuggestion), [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Show the diff from the current prompt to `spec.text`, replacing the
+previous suggestion. Typing into ghost text shortens the preview immediately;
+other edits hide it. A changed prompt or cursor leaves Tab to the completer
+until the provider updates the suggestion.
+Returns a `Reg` whose `:remove()` removes only this suggestion.
 
 ## `smelt.prompt.text`
 

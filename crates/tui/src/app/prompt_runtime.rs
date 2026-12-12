@@ -2,7 +2,7 @@ use crate::input::History;
 use crossterm::event::Event;
 
 use super::queue::{QueueStage, QueuedInput, QueuedRow};
-use super::{PlaceholderOpts, PlaceholderState, PromptHeightState, PromptResizeDrag};
+use super::{PlaceholderState, PromptHeightState, PromptResizeDrag};
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
 use crate::text_edit::{EditCtx, EditCtxRef};
@@ -472,26 +472,8 @@ impl PromptRuntime {
         self.placeholders.set_text(win, text);
     }
 
-    pub(crate) fn set_placeholder_options(&mut self, win: WinId, options: PlaceholderOpts) {
-        self.placeholders.set_options(win, options);
-    }
-
-    pub(crate) fn placeholder_options(&self, win: WinId) -> Option<&PlaceholderOpts> {
-        self.placeholders.options(win)
-    }
-
     pub(crate) fn clear_placeholder(&mut self, win: WinId) {
         self.placeholders.clear(win);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn placeholder_option_windows(&self) -> impl Iterator<Item = WinId> + '_ {
-        self.placeholders.option_windows()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn has_placeholder_options(&self, win: WinId) -> bool {
-        self.placeholders.contains_options(win)
     }
 
     pub(crate) fn begin_lua_placeholders(

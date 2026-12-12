@@ -1,17 +1,41 @@
 -- Input prediction plugin. Predicts the user's next message via a background
--- LLM call and renders it as the prompt's placeholder. Tab accepts; Esc and
--- Ctrl-C dismiss; typing hides it without destroying it, so an undo back to
--- an empty buffer brings it back.
+-- LLM call and suggests it in the empty prompt. Tab accepts; Esc dismisses;
+-- typing hides it without destroying it, so an undo back to an empty prompt
+-- brings it back.
 --
 -- The system prompt carries the stable instruction. The recent conversation is
 -- quoted in a single user message: a request ending on an assistant message
 -- would have the model continue the assistant instead of predicting the user.
 
-local prompt = smelt.prompt.win
+-- The predicted message, and the `Reg` of its suggestion while it shows.
+local prediction
+local suggestion
+
+local function hide()
+  if suggestion then suggestion:remove() end
+  suggestion = nil
+end
 
 local function clear_prediction()
-  prompt:configure({ placeholder = false })
+  prediction = nil
+  hide()
 end
+
+-- Suggest the prediction while the prompt is empty.
+local function sync()
+  if not prediction or smelt.prompt.text() ~= "" then return hide() end
+  if suggestion then return end
+  suggestion = smelt.prompt.suggest({
+    text = prediction,
+    on_end = function(reason)
+      suggestion = nil
+      -- Another suggester took the prompt: the prediction may show again.
+      if reason ~= "replaced" then prediction = nil end
+    end,
+  })
+end
+
+smelt.prompt.win:on("text_changed", sync)
 
 local SYSTEM = "You predict the next message a developer will type to their coding assistant. "
   .. "The conversation is quoted below; you are not a participant in it. "
@@ -89,11 +113,11 @@ local function predict()
     on_response = function(response, err)
       if err then return end
       local content = (response and response.content) or ""
-      -- Keep only the first line; placeholders reject newlines and
-      -- the prompt only renders a single line of ghost text anyway.
+      -- Keep only the first line: a prediction is one short message.
       local text = (content:match("[^\n]+") or ""):match("^%s*(.-)%s*$")
       if text ~= "" and not has_queued_messages() then
-        prompt:configure({ placeholder = { text = text, accept_keys = { "tab" }, dismiss_keys = { "esc", "c-c" } } })
+        prediction = text
+        sync()
       end
     end,
   })

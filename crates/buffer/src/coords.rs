@@ -2,10 +2,12 @@
 //!
 //! [`ProjectionMaps`] maps source bytes to display rows for parsers whose
 //! display differs from their source (e.g. the prompt's attachment markers
-//! expanding to `[label]`). Each display row shows one source line, and each
-//! display char stands for one source char except where a source char
-//! expands. Rows hold only what is local to them, so an edit re-projects the
-//! rows it touched and leaves the others as they are. Buffers without maps
+//! expanding to `[label]`). Each display row shows one source line, or the
+//! part of one after shown text breaks it, and each display char stands for
+//! one source char except where a source char expands or text is shown that
+//! is not in the source. Rows hold only what is local to them, so an edit
+//! re-projects the rows it touched and leaves the others as they are.
+//! Buffers without maps
 //! fall through to identity walks of `Buffer::lines()` inside
 //! [`Buffer::display_cursor_pos`] / [`Buffer::byte_at_display_pos`]. Columns
 //! here count display chars; `Buffer` converts them to and from terminal cells.
@@ -16,13 +18,20 @@ use crate::{cell_width, text};
 /// How one display row shows its source line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowProjection {
-    /// Source byte where the line starts.
+    /// Source byte where the row starts.
     pub source_start: usize,
+    /// Whether the row goes on with the line of the row before, after shown
+    /// text broke it, rather than starting a line after a newline.
+    pub continues: bool,
     /// Whether a parse can start over at this row, without the rows before.
     pub restart: bool,
     /// Source chars shown as more or fewer than one display char, in order:
-    /// `(byte offset in the line, display chars)`.
+    /// `(byte offset in the row, display chars)`.
     pub expansions: Vec<(usize, usize)>,
+    /// Display chars shown before the source char at a byte offset in the
+    /// row that are not in the source, in order: `(byte offset in the row,
+    /// display chars)`.
+    pub inserts: Vec<(usize, usize)>,
 }
 
 /// One [`RowProjection`] per display row.
@@ -40,11 +49,50 @@ impl ProjectionMaps {
         &self.rows
     }
 
-    /// The row whose line holds `source_byte`.
+    /// The row that holds `source_byte`. The byte where shown text breaks a
+    /// line stays on the row before that text.
     pub fn row_at(&self, source_byte: usize) -> usize {
-        self.rows
+        let mut index = self
+            .rows
             .partition_point(|row| row.source_start <= source_byte)
-            .saturating_sub(1)
+            .saturating_sub(1);
+        while index > 0
+            && self.rows[index].continues
+            && self.rows[index].source_start == source_byte
+        {
+            index -= 1;
+        }
+        index
+    }
+
+    /// The source bytes row `index` shows.
+    fn row_range(&self, source: &str, index: usize) -> std::ops::Range<usize> {
+        let start = self.rows[index].source_start.min(source.len());
+        let end = match self.rows.get(index + 1) {
+            Some(next) if next.continues => next.source_start,
+            Some(next) => next.source_start.saturating_sub(1),
+            None => source.len(),
+        };
+        start..end.clamp(start, source.len())
+    }
+
+    /// The display column of source byte `byte` on row `index`, before the
+    /// text shown at that byte, or after it with `after_inserts`.
+    fn col_at(&self, source: &str, index: usize, byte: usize, after_inserts: bool) -> usize {
+        let row = &self.rows[index];
+        let start = row.source_start.min(byte);
+        let at = byte - start;
+        let mut col = text::slice(source, start..byte).chars().count();
+        for &(_, display) in row.expansions.iter().take_while(|(o, _)| *o < at) {
+            col = col + display - 1;
+        }
+        col += row
+            .inserts
+            .iter()
+            .take_while(|(o, _)| *o < at || (after_inserts && *o == at))
+            .map(|(_, display)| display)
+            .sum::<usize>();
+        col
     }
 
     /// The last row at or before the one holding `source_byte` where a parse
@@ -78,33 +126,52 @@ impl ProjectionMaps {
         }
         let src_byte = text::snap(source, src_byte);
         let index = self.row_at(src_byte);
-        let row = &self.rows[index];
-        let start = row.source_start.min(src_byte);
-        let mut col = text::slice(source, start..src_byte).chars().count();
-        for &(at, display) in &row.expansions {
-            if start + at >= src_byte {
-                break;
-            }
-            col = col + display - 1;
+        (index, self.col_at(source, index, src_byte, false))
+    }
+
+    /// The display columns the source bytes `range` show at, by row, as
+    /// `(row, cols)`. Text shown at either end is outside them.
+    pub fn display_ranges(
+        &self,
+        source: &str,
+        range: std::ops::Range<usize>,
+    ) -> Vec<(usize, std::ops::Range<usize>)> {
+        let (start, end) = (
+            text::snap(source, range.start),
+            text::snap(source, range.end),
+        );
+        if self.rows.is_empty() || start >= end {
+            return Vec::new();
         }
-        (index, col)
+        (self.row_at(start)..=self.row_at(end))
+            .filter_map(|index| {
+                let row = self.row_range(source, index);
+                let (from, to) = (start.max(row.start), end.min(row.end));
+                let cols =
+                    self.col_at(source, index, from, true)..self.col_at(source, index, to, false);
+                (from < to && !cols.is_empty()).then_some((index, cols))
+            })
+            .collect()
     }
 
     /// Map a display `(row, col)` (display chars within the row) to a source
-    /// byte offset. A column inside an expanded char maps to its start.
+    /// byte offset. A column inside an expanded char maps to its start, and
+    /// one inside shown text to the byte it is shown at.
     pub fn byte_at(&self, source: &str, row: usize, col: usize) -> usize {
         let Some(index) = self.rows.len().checked_sub(1).map(|last| row.min(last)) else {
             return 0;
         };
-        let start = self.rows[index].source_start.min(source.len());
-        let end = self
-            .rows
-            .get(index + 1)
-            .map_or(source.len(), |next| next.source_start.saturating_sub(1))
-            .clamp(start, source.len());
+        let std::ops::Range { start, end } = self.row_range(source, index);
         let mut expansions = self.rows[index].expansions.iter().peekable();
+        let mut inserts = self.rows[index].inserts.iter().peekable();
         let mut display = 0;
         for (offset, _) in text::slice(source, start..end).char_indices() {
+            while let Some(&(_, width)) = inserts.next_if(|(at, _)| *at == offset) {
+                if col < display + width {
+                    return start + offset;
+                }
+                display += width;
+            }
             let width = match expansions.next_if(|(at, _)| *at == offset) {
                 Some(&(_, width)) => width,
                 None => 1,
@@ -398,11 +465,12 @@ mod tests {
                 source_start: 0,
                 restart: true,
                 expansions: vec![(1, 3)],
+                ..Default::default()
             },
             RowProjection {
                 source_start: 2 + marker_len + 1,
                 restart: true,
-                expansions: Vec::new(),
+                ..Default::default()
             },
         ]);
         let b_byte = 1 + marker_len;
@@ -420,5 +488,46 @@ mod tests {
         );
         assert_eq!(maps.cursor_pos(source, source.len()), (1, 1));
         assert_eq!(maps.byte_at(source, 1, 0), source.len() - 1);
+    }
+
+    #[test]
+    fn shown_text_moves_display_columns_and_breaks_rows_without_holding_the_cursor() {
+        // Source "ab\ncd" shows "XY" before "b" and "P\nQ" before "d":
+        // rows "aXYb", "cP" and "Qd".
+        let source = "ab\ncd";
+        let maps = ProjectionMaps::new(vec![
+            RowProjection {
+                source_start: 0,
+                inserts: vec![(1, 2)],
+                ..Default::default()
+            },
+            RowProjection {
+                source_start: 3,
+                inserts: vec![(1, 1)],
+                ..Default::default()
+            },
+            RowProjection {
+                source_start: 4,
+                continues: true,
+                inserts: vec![(0, 1)],
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(maps.cursor_pos(source, 1), (0, 1), "before the shown text");
+        assert_eq!(maps.cursor_pos(source, 2), (0, 4));
+        assert_eq!(maps.cursor_pos(source, 4), (1, 1), "before the shown rows");
+        assert_eq!(maps.cursor_pos(source, 5), (2, 2));
+        assert_eq!(maps.byte_at(source, 0, 2), 1, "shown text maps to its byte");
+        assert_eq!(maps.byte_at(source, 0, 3), 1);
+        assert_eq!(maps.byte_at(source, 1, 9), 4);
+        assert_eq!(maps.byte_at(source, 2, 0), 4);
+        assert_eq!(maps.byte_at(source, 2, 1), 4);
+        assert_eq!(maps.byte_at(source, 2, 2), 5);
+        assert_eq!(
+            maps.display_ranges(source, 0..5),
+            [(0, 0..4), (1, 0..1), (2, 1..2)],
+            "text shown at the ends is left out"
+        );
+        assert_eq!(maps.display_ranges(source, 4..5), [(2, 1..2)]);
     }
 }

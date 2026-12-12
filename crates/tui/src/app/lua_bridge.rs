@@ -257,7 +257,11 @@ impl TuiApp {
             crate::app::PROMPT_WIN,
             crate::smelt_edit::WinEvent::TextChanged,
             crate::smelt_edit::Payload::Text {
-                content: std::sync::Arc::clone(&current_text),
+                content: if current_text.contains(smelt_buffer::attachment::ATTACHMENT_MARKER) {
+                    std::sync::Arc::from(smelt_buffer::attachment::visible_text(&current_text))
+                } else {
+                    std::sync::Arc::clone(&current_text)
+                },
             },
             &mut lua_invoke,
         );

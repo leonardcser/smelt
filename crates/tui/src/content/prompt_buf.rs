@@ -1,4 +1,4 @@
-use crate::smelt_edit::{Buffer, ExtmarkOpts, ExtmarkPayload};
+use crate::smelt_edit::{Buffer, ExtmarkOpts};
 
 /// Extmark namespace for `Win:placeholder` text rendered as a dim
 /// suggestion when the buffer is empty.
@@ -20,10 +20,11 @@ pub(crate) fn set_placeholder_extmark(buf: &mut Buffer, text: Option<String>) {
     }
 }
 
+#[cfg(any(test, feature = "harness"))]
 pub(crate) fn placeholder_text(buf: &mut Buffer) -> Option<String> {
     let ns = buf.create_namespace(PLACEHOLDER_NS);
     buf.extmarks(ns).into_iter().find_map(|(_, mark)| {
-        if let ExtmarkPayload::VirtText { text, .. } = &mark.payload {
+        if let crate::smelt_edit::ExtmarkPayload::VirtText { text, .. } = &mark.payload {
             Some(text.clone())
         } else {
             None

@@ -1212,7 +1212,8 @@ impl TuiApp {
     /// The staged state keeps every resource and the whole view, but nothing
     /// the committed generation declared stays in effect: the theme starts
     /// from the default under the session's appearance, host windows from
-    /// their own configuration, and placeholders and scroll links from none.
+    /// their own configuration, and placeholders, scroll links and source
+    /// marks from none.
     fn begin_lua_tui_candidate(
         &mut self,
         candidate: std::sync::Arc<crate::lua::LuaShared>,

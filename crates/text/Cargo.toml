@@ -9,5 +9,6 @@ license = "MIT"
 repository = "https://github.com/leonardcser/smelt"
 
 [dependencies]
+similar = "3.2.1"
 smelt-style = { workspace = true }
 unicode-segmentation = "1.13.3"

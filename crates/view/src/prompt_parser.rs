@@ -5,7 +5,7 @@
 use crate::prompt_spans::{build_display_spans, Span, TAB_DISPLAY};
 use smelt_buffer::attached::SourceEdit;
 use smelt_buffer::attachment::Attachment;
-use smelt_buffer::buffer::{Buffer, BufferParser, LineCursorPolicy, LineDecoration, SpanMeta};
+use smelt_buffer::buffer::{Buffer, BufferParser, SpanMeta};
 use smelt_buffer::cell_width;
 use smelt_buffer::coords::{ProjectionMaps, RowProjection};
 use smelt_buffer::theme::{intern, HlGroup};
@@ -38,8 +38,9 @@ struct PromptHighlight {
     meta: SpanMeta,
 }
 
-/// One highlight per attachment label and resolved @ref, split at newlines.
-/// An attachment label stands in for the caret while the cursor sits on it.
+/// One highlight per attachment label, resolved @ref and text of a mark,
+/// split at newlines. An attachment label stands in for the caret while the
+/// cursor sits on it; the text of a mark is left out of copies.
 fn span_highlights(spans: &[Span]) -> Vec<PromptHighlight> {
     let accent = intern("SmeltAccent");
     let attachment_cursor = intern("SmeltAttachmentCursor");
@@ -47,8 +48,12 @@ fn span_highlights(spans: &[Span]) -> Vec<PromptHighlight> {
     let (mut row, mut cell) = (0usize, 0u16);
     for span in spans {
         let (text, highlight) = match span {
-            Span::Attachment(t) => (t.as_str(), Some(SpanMeta::cursor_hl(attachment_cursor))),
-            Span::AtRef(t) => (t.as_str(), Some(SpanMeta::default())),
+            Span::Attachment(t) => (
+                t.as_str(),
+                Some((accent, SpanMeta::cursor_hl(attachment_cursor))),
+            ),
+            Span::AtRef(t) => (t.as_str(), Some((accent, SpanMeta::default()))),
+            Span::Mark(t, hl) => (t.as_str(), Some((*hl, SpanMeta::unselectable()))),
             Span::Plain(t) | Span::AtToken(t) | Span::AtQuoteStart(t) => (t.as_str(), None),
             Span::Tab => (TAB_DISPLAY, None),
         };
@@ -58,11 +63,11 @@ fn span_highlights(spans: &[Span]) -> Vec<PromptHighlight> {
                 cell = 0;
             }
             let end = cell.saturating_add(cell_width::text_width_u16(piece));
-            if let Some(meta) = highlight.as_ref().filter(|_| end > cell) {
+            if let Some((group, meta)) = highlight.as_ref().filter(|_| end > cell) {
                 out.push(PromptHighlight {
                     row,
                     cells: cell..end,
-                    group: accent,
+                    group: *group,
                     meta: meta.clone(),
                 });
             }
@@ -81,17 +86,76 @@ struct ProjectedRows {
     closed: bool,
 }
 
+/// The text a mark shows before byte `.0` of the source, with its style.
+type TextMark<'a> = (usize, &'a str, HlGroup);
+
+/// `spans` of `source` with the text of each mark in `marks`, by byte of
+/// `source`, before the char at its byte.
+fn with_text_marks(spans: Vec<Span>, source: &str, marks: &[TextMark]) -> Vec<Span> {
+    fn push_marks<'a>(
+        out: &mut Vec<Span>,
+        marks: &mut std::iter::Peekable<impl Iterator<Item = &'a TextMark<'a>>>,
+        byte: usize,
+    ) {
+        while let Some((_, text, hl)) = marks.next_if(|(at, ..)| *at <= byte) {
+            out.push(Span::Mark(text.to_string(), *hl));
+        }
+    }
+    if marks.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + marks.len() * 2);
+    let mut marks = marks.iter().peekable();
+    let mut source_chars = source.char_indices().map(|(byte, _)| byte);
+    for span in spans {
+        let (text, make): (String, fn(String) -> Span) = match span {
+            Span::Plain(t) => (t, Span::Plain),
+            Span::AtRef(t) => (t, Span::AtRef),
+            Span::AtToken(t) => (t, Span::AtToken),
+            Span::AtQuoteStart(t) => (t, Span::AtQuoteStart),
+            Span::Mark(..) => {
+                out.push(span);
+                continue;
+            }
+            Span::Tab | Span::Attachment(_) => {
+                if let Some(byte) = source_chars.next() {
+                    push_marks(&mut out, &mut marks, byte);
+                }
+                out.push(span);
+                continue;
+            }
+        };
+        let mut piece = String::new();
+        for ch in text.chars() {
+            let byte = source_chars.next().unwrap_or(source.len());
+            if marks.peek().is_some_and(|(at, ..)| *at <= byte) {
+                if !piece.is_empty() {
+                    out.push(make(std::mem::take(&mut piece)));
+                }
+                push_marks(&mut out, &mut marks, byte);
+            }
+            piece.push(ch);
+        }
+        if !piece.is_empty() {
+            out.push(make(piece));
+        }
+    }
+    push_marks(&mut out, &mut marks, source.len());
+    out
+}
+
 impl ProjectedRows {
     /// Project `source`, which starts at byte `base` of the whole prompt and
-    /// holds `attachments`' markers.
-    fn new(source: &str, base: usize, attachments: &[Attachment]) -> Self {
-        let spans = build_display_spans(source, attachments);
+    /// holds `attachments`' markers, with the text of `marks`, whose bytes
+    /// are in `source`.
+    fn new(source: &str, base: usize, attachments: &[Attachment], marks: &[TextMark]) -> Self {
+        let spans = with_text_marks(build_display_spans(source, attachments), source, marks);
         let mut out = Self {
             lines: vec![String::new()],
             rows: vec![RowProjection {
                 source_start: base,
                 restart: true,
-                expansions: Vec::new(),
+                ..Default::default()
             }],
             highlights: span_highlights(&spans),
             closed: true,
@@ -116,10 +180,30 @@ impl ProjectedRows {
                             out.rows.push(RowProjection {
                                 source_start: base + byte,
                                 restart: out.closed && matches!(span, Span::Plain(_)),
-                                expansions: Vec::new(),
+                                ..Default::default()
                             });
                         } else {
                             out.lines.last_mut().expect("a projected line").push(ch);
+                        }
+                    }
+                }
+                Span::Mark(text, _) => {
+                    for ch in text.chars() {
+                        if ch == '\n' {
+                            line_start = byte;
+                            out.lines.push(String::new());
+                            out.rows.push(RowProjection {
+                                source_start: base + byte,
+                                continues: true,
+                                ..Default::default()
+                            });
+                            continue;
+                        }
+                        out.lines.last_mut().expect("a projected line").push(ch);
+                        let inserts = &mut out.rows.last_mut().expect("a projected row").inserts;
+                        match inserts.last_mut() {
+                            Some((at, chars)) if *at == byte - line_start => *chars += 1,
+                            _ => inserts.push((byte - line_start, 1)),
                         }
                     }
                 }
@@ -163,14 +247,17 @@ impl BufferParser for PromptBufferParser {
 
     fn parse(&self, buf: &mut Buffer, source: &str, _width: u16) {
         let placeholder = self.placeholder.lock().unwrap().clone();
-        match placeholder.filter(|text| source.is_empty() && !text.is_empty()) {
-            Some(text) => show_placeholder(buf, text),
-            None => {
-                let rows = ProjectedRows::new(source, 0, &buf.attachments);
-                let row_count = buf.line_count();
-                self.install(buf, source, 0..row_count, rows, 0);
+        let mut marks = buf.source_marks().texts();
+        // An empty prompt without marks of its own shows its placeholder as
+        // ghost text, the way a suggestion shows.
+        if let Some(text) = placeholder.as_deref().filter(|text| !text.is_empty()) {
+            if source.is_empty() && marks.is_empty() {
+                marks.push((0, text, intern("GhostText")));
             }
         }
+        let rows = ProjectedRows::new(source, 0, &buf.attachments, &marks);
+        let row_count = buf.line_count();
+        self.install(buf, source, 0..row_count, rows, 0);
     }
 
     fn parse_incremental(
@@ -204,41 +291,54 @@ impl BufferParser for PromptBufferParser {
         });
         let attachments = &buf.attachments
             [smelt_buffer::attached::markers_in(source, &buf.attachments, 0..from)..];
+        let marks: Vec<TextMark> = buf
+            .source_marks()
+            .texts()
+            .into_iter()
+            .filter_map(|(at, text, hl)| Some((at.checked_sub(from)?, text, hl)))
+            .collect();
+        let rest = || ProjectedRows::new(&source[from..], from, attachments, &marks);
         let (rows, old_end) = match kept {
             Some((end, row)) => {
-                let rows = ProjectedRows::new(&source[from..end], from, attachments);
+                // Marks at the kept line's start show on its kept rows.
+                let before = &marks[..marks.partition_point(|(at, ..)| *at < end - from)];
+                let rows = ProjectedRows::new(&source[from..end], from, attachments, before);
                 if rows.closed {
                     (rows.without_last_row(), row)
                 } else {
-                    (
-                        ProjectedRows::new(&source[from..], from, attachments),
-                        maps.rows().len(),
-                    )
+                    (rest(), maps.rows().len())
                 }
             }
-            None => (
-                ProjectedRows::new(&source[from..], from, attachments),
-                maps.rows().len(),
-            ),
+            None => (rest(), maps.rows().len()),
         };
         self.install(buf, source, first..old_end, rows, shift);
         true
     }
 }
 
-/// Show `text` dimmed in place of an empty prompt.
-fn show_placeholder(buf: &mut Buffer, text: String) {
-    let cells = cell_width::text_width_u16(&text);
-    buf.set_all_lines(vec![text]);
-    buf.add_highlight_group_with_meta(0, 0, cells, intern("GhostText"), SpanMeta::unselectable());
-    buf.set_decoration(
-        0,
-        LineDecoration {
-            cursor_policy: LineCursorPolicy::PreserveRequested,
-            ..Default::default()
-        },
-    );
-    buf.set_projection_maps(ProjectionMaps::new(vec![RowProjection::default()]));
+/// Highlight the source ranges of the style marks of `buf`, whose rows show
+/// `source`, on the display rows `rows`.
+fn style_marks(buf: &mut Buffer, source: &str, rows: std::ops::Range<usize>) {
+    let Some(maps) = buf.projection_maps() else {
+        return;
+    };
+    let mut highlights = Vec::new();
+    for (range, hl) in buf.source_marks().styles() {
+        for (row, cols) in maps.display_ranges(source, range) {
+            if !rows.contains(&row) {
+                continue;
+            }
+            let line = buf.get_line(row).unwrap_or_default();
+            let cell = |col| {
+                let byte = smelt_buffer::text::byte_of_char(line, col);
+                smelt_buffer::text::byte_to_cell(line, byte) as u16
+            };
+            highlights.push((row, cell(cols.start), cell(cols.end), hl));
+        }
+    }
+    for (row, start, end, hl) in highlights {
+        buf.add_highlight_group_with_meta(row, start, end, hl, SpanMeta::default());
+    }
 }
 
 impl PromptBufferParser {
@@ -323,6 +423,7 @@ impl PromptBufferParser {
             None => ProjectionMaps::new(rows),
         };
         buf.set_projection_maps(maps);
+        style_marks(buf, source, first..first + row_count);
     }
 }
 
@@ -546,10 +647,6 @@ mod tests {
             .highlights_at(0)
             .iter()
             .any(|span| !span.meta.selectable));
-        assert_eq!(
-            buf.decoration_at(0).cursor_policy,
-            LineCursorPolicy::PreserveRequested
-        );
     }
 
     #[test]
@@ -638,6 +735,107 @@ mod tests {
         assert_eq!(byte, b_byte);
         // Reference the parser so the borrow-checker doesn't optimize out the keep-alive.
         let _ = &parser;
+    }
+
+    #[test]
+    fn marks_show_text_beside_the_source_and_style_its_ranges() {
+        use smelt_buffer::source_marks::SourceMark;
+        let mut buf = make_buf_with_parser(Arc::new(PromptBufferParser::default()));
+        buf.text_mut().replace_range(0..0, "ab\ncd");
+        let ns = smelt_buffer::buffer::create_namespace("test.marks");
+        let (ghost, strike) = (intern("GhostText"), intern("SmeltDiffDeleteInlineBg"));
+        buf.add_source_mark(
+            ns,
+            SourceMark::Text {
+                at: 1,
+                text: "XY".into(),
+                hl: ghost,
+            },
+        );
+        buf.add_source_mark(
+            ns,
+            SourceMark::Text {
+                at: 4,
+                text: "P\nQ".into(),
+                hl: ghost,
+            },
+        );
+        buf.add_source_mark(
+            ns,
+            SourceMark::Style {
+                range: 3..5,
+                hl: strike,
+            },
+        );
+        buf.ensure_rendered_at(80);
+
+        assert_eq!(buf.lines(), ["aXYb", "cP", "Qd"]);
+        assert_eq!(buf.display_cursor_pos(1), (0, 1));
+        assert_eq!(buf.display_cursor_pos(4), (1, 1));
+        assert_eq!(buf.display_cursor_pos(5), (2, 2));
+        assert_eq!(buf.byte_at_display_pos(0, 2), 1);
+        let row = |r: usize| {
+            buf.highlights_at(r)
+                .into_iter()
+                .map(|h| (h.col_start, h.col_end, h.hl, h.meta.selectable))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(row(0), [(1, 3, ghost, false)]);
+        assert_eq!(row(1), [(1, 2, ghost, false), (0, 1, strike, true)]);
+        assert_eq!(row(2), [(0, 1, ghost, false), (1, 2, strike, true)]);
+        assert_eq!(buf.copy_range(0..buf.source().len()).clipboard, "ab\ncd");
+
+        buf.text_mut().replace_range(0..0, "z");
+        buf.ensure_rendered_at(80);
+        assert_eq!(buf.lines(), ["zaXYb", "cP", "Qd"], "marks move with edits");
+        buf.clear_source_marks(ns);
+        buf.ensure_rendered_at(80);
+        assert_eq!(buf.lines(), ["zab", "cd"]);
+    }
+
+    #[test]
+    fn edits_beside_marks_project_like_a_full_parse() {
+        use smelt_buffer::source_marks::SourceMark;
+        let source = "first\nsecond\nlast";
+        let ns = smelt_buffer::buffer::create_namespace("test.marks.incremental");
+        let mut initial = make_buf_with_parser(Arc::new(PromptBufferParser::default()));
+        initial.text_mut().replace_range(0..0, source);
+        for (at, text) in [
+            (2, "A\nB"),
+            (5, "P\nQ"),
+            (6, "C"),
+            (6, "G\nH"),
+            (12, "S"),
+            (13, "M\nN"),
+            (14, "R\nT"),
+            (source.len(), "D\nE"),
+        ] {
+            initial.add_source_mark(
+                ns,
+                SourceMark::Text {
+                    at,
+                    text: text.into(),
+                    hl: intern("GhostText"),
+                },
+            );
+        }
+        initial.add_source_mark(
+            ns,
+            SourceMark::Style {
+                range: 3..9,
+                hl: intern("SmeltDiffDeleteInlineBg"),
+            },
+        );
+        initial.ensure_rendered_at(20);
+        for byte in 0..=source.len() {
+            for replacement in ["", "x", "\n"] {
+                let mut buf = initial.clone();
+                buf.text_mut()
+                    .replace_range(byte..(byte + 1).min(source.len()), replacement);
+                buf.ensure_rendered_at(20);
+                assert_matches_full_projection(&buf, 20);
+            }
+        }
     }
 
     struct TestParser;

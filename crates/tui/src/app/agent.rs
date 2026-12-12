@@ -632,6 +632,7 @@ impl TuiApp {
         if let Some(recovery) = dispatch.restore_prompt {
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
             self.prompt.restore_failed_submission(&mut pctx, recovery);
+            let _ = self.queue_prompt_text_changed_if_dirty();
         }
         self.platform.set_sleep_inhibited(false);
         self.working.finish(TurnOutcome::Errored);

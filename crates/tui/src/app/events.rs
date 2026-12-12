@@ -565,7 +565,7 @@ impl TuiApp {
         let (result, native) = self.run_lua_keymap(&chain, &token);
         self.flush_lua_callbacks();
         if let Some(call) = native {
-            self.run_native_action(call, Some(key));
+            self.run_native_action(call);
         }
         result == KeymapResult::Consumed
     }
@@ -620,7 +620,7 @@ impl TuiApp {
             self.flush_lua_callbacks();
             if let Some(call) = native {
                 self.timers.pending_chord = None;
-                return Some(self.run_native_action(call, Some(key)));
+                return Some(self.run_native_action(call));
             }
             if result == KeymapResult::Consumed {
                 self.timers.pending_chord = None;
@@ -662,7 +662,7 @@ impl TuiApp {
         self.flush_lua_callbacks();
         match outcome {
             smelt_core::keymap::ChordOutcome::Consumed => Some(match native {
-                Some(call) => self.run_native_action(call, Some(key)),
+                Some(call) => self.run_native_action(call),
                 None => EventOutcome::Noop,
             }),
             smelt_core::keymap::ChordOutcome::Pending { tokens } => {
@@ -777,28 +777,14 @@ impl TuiApp {
         }
 
         if let Event::Key(KeyEvent {
-            code, modifiers, ..
+            code: KeyCode::Esc, ..
         }) = ev
         {
-            if matches!(code, KeyCode::Esc) {
-                return if self.prompt_work_state() == PromptWorkState::Paused {
-                    self.handle_running_prompt_esc(ev)
-                } else {
-                    self.handle_idle_prompt_esc(ev, modifiers)
-                };
-            }
-
-            // Placeholder routing: when the prompt is empty and a placeholder is set,
-            // matching `accept_keys` accept the text into the buffer; matching
-            // `dismiss_keys` clear it. Both fire the corresponding win event.
-            // Typing past those chords leaves the placeholder intact (the buffer
-            // becoming non-empty just hides it visually - undoing back to empty
-            // restores it).
-            if let Some(outcome) =
-                self.dispatch_placeholder_key(self.well_known.prompt, code, modifiers)
-            {
-                return outcome;
-            }
+            return if self.prompt_work_state() == PromptWorkState::Paused {
+                self.handle_running_prompt_esc(ev)
+            } else {
+                self.handle_idle_prompt_esc(ev)
+            };
         }
 
         let now = self.core.clock.instant_now();
@@ -976,15 +962,9 @@ impl TuiApp {
 
     // ── Shared helpers ────────────────────────────────────────────────────
 
-    fn handle_idle_prompt_esc(&mut self, ev: Event, modifiers: KeyModifiers) -> EventOutcome {
+    fn handle_idle_prompt_esc(&mut self, ev: Event) -> EventOutcome {
         if self.prompt_escape_owned_by_vim() {
             return self.dispatch_prompt_event_to_input(ev, false);
-        }
-
-        if let Some(outcome) =
-            self.dispatch_placeholder_key(self.well_known.prompt, KeyCode::Esc, modifiers)
-        {
-            return outcome;
         }
 
         self.drain_queued_inputs_into_prompt();
@@ -997,14 +977,6 @@ impl TuiApp {
         if self.prompt_escape_owned_by_vim() {
             self.apply_prompt_escape_to_input(ev, now);
             return EventOutcome::Noop;
-        }
-
-        if let Some(outcome) = self.dispatch_placeholder_key(
-            self.well_known.prompt,
-            KeyCode::Esc,
-            KeyModifiers::empty(),
-        ) {
-            return outcome;
         }
 
         if self.drain_queued_inputs_into_prompt() {
@@ -3505,29 +3477,6 @@ mod tests {
 
         assert_eq!(app.lua_int_global("esc_esc_hit"), None);
         assert!(app.tui.timers.pending_chord.is_some());
-    }
-
-    #[test]
-    fn global_mode_toggle_wins_before_prompt_placeholder_accept_key() {
-        let mut app = TestApp::builder().build();
-        app.install_prompt_placeholder(
-            "draft".to_string(),
-            vec![crate::smelt_edit::KeyBind {
-                code: KeyCode::BackTab,
-                mods: KeyModifiers::NONE,
-            }],
-            Vec::new(),
-        );
-        assert_eq!(app.tui.core.config.mode, AgentMode::read());
-
-        app.press(KeyCode::BackTab);
-
-        assert_eq!(app.tui.core.config.mode, AgentMode::parse("plan").unwrap());
-        assert_eq!(
-            app.state().prompt_text,
-            "",
-            "prompt placeholder must not accept a globally-handled chord"
-        );
     }
 
     #[test]

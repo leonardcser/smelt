@@ -47,7 +47,7 @@ keymap.scope = nil
 ---@type fun(): table
 keymap.scopes = nil
 
---- Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|""` (or the long form `normal`/`insert`/`visual`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. A function receives a context table with the binding's `scope`; returning `false` passes the key on. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
+--- Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|""` (or the long form `normal`/`insert`/`visual`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
 ---@type fun(mode: string, chord: string, target: any, opts: table?): smelt.Reg
 keymap.set = nil
 

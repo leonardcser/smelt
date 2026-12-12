@@ -7,6 +7,12 @@
 ---@class smelt.prompt
 local prompt = {}
 
+--- Accept the suggestion or its explicit `partial` target as one undo step,
+--- then call `on_end`. Returns false if the target is unavailable or the
+--- prompt or its cursor changed since the suggestion was shown.
+---@type fun(partial: boolean?): boolean
+prompt.accept_suggestion = nil
+
 --- ── Modality lock ───────────────────────────────────────────────────────
 --- Take a modality lock on the prompt area so completers/pickers don't
 --- pop while the caller owns the screen. Returns a `Reg` whose
@@ -26,9 +32,19 @@ prompt.aux = nil
 ---@type smelt.bar.Bar
 prompt.bottom = nil
 
+--- Remove the marks of `ns` from the prompt.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(ns: integer): nil
+prompt.clear_ns = nil
+
 --- Return the prompt cursor as a byte offset into `text()`.
 ---@type fun(): integer
 prompt.cursor = nil
+
+--- Remove the suggestion shown and call its `on_end`. Returns false
+--- when none is shown.
+---@type fun(): boolean
+prompt.dismiss_suggestion = nil
 
 --- Return whether the prompt currently holds a stashed input snapshot (Ctrl+S). The top-bar renderer uses this to surface a `◌ Stashed (ctrl+s to unstash)` row.
 ---@type fun(): boolean
@@ -40,6 +56,11 @@ prompt.has_stash = nil
 ---@see smelt.prompt.acquire
 ---@type fun(): boolean
 prompt.is_modal = nil
+
+--- Show `opts.virt_text` at byte offset `start` of `text()` without adding it to the prompt, or style the range `[start, opts.end)`. The text moves with edits and wraps with the prompt; the cursor and copies skip it. Allocate `ns` via `smelt.ns(name)`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(ns: integer, start: integer, opts: smelt.prompt.MarkOpts): nil
+prompt.mark = nil
 
 --- ── layout ──────────────────────────────────────────────────────────
 --- The prompt block as one layout node: the auxiliary bar, the queue, the top
@@ -67,10 +88,15 @@ prompt.queued = nil
 ---@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec): smelt.Reg
 prompt.register_completer = nil
 
---- UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`. Endpoints are snapped to char boundaries and clamped to source length. The cursor lands at `start + #text`. Returns the new cursor offset.
+--- UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`, as one step that can be undone. Endpoints are snapped to char boundaries and clamped to source length. Attachments inside the range stay in order before the replacement text. The cursor lands at `start + #text`. Returns the new cursor offset.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(start: integer, end: integer, text: string): integer
 prompt.replace_range = nil
+
+--- Replace each range of `changes`, byte ranges of `text()` as it is now that must not overlap, as one step that can be undone. Attachments inside a range stay in order before the replacement text. The cursor lands after the text of the last range. Returns the new cursor offset.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(changes: smelt.prompt.Change[]): integer
+prompt.replace_ranges = nil
 
 --- Move the prompt cursor to byte offset `pos` in `text()`, snapped to a character boundary and clamped to the text length. Returns the resulting offset.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
@@ -95,6 +121,14 @@ prompt.steer = nil
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(text: string?): nil
 prompt.submit = nil
+
+--- Show the diff from the current prompt to `spec.text`, replacing the
+--- previous suggestion. Typing into ghost text shortens the preview immediately;
+--- other edits hide it. A changed prompt or cursor leaves Tab to the completer
+--- until the provider updates the suggestion.
+--- Returns a `Reg` whose `:remove()` removes only this suggestion.
+---@type fun(spec: smelt.prompt.Suggestion): smelt.Reg
+prompt.suggest = nil
 
 --- Return the prompt input buffer's current text. Internal attachment markers are stripped - plugins see only the user-visible characters.
 ---@type fun(): string

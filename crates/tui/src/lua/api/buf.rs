@@ -18,8 +18,6 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.buf.VirtTextPos")]
 pub enum LuaVirtTextPos {
-    /// Inserted inline at `(row, col)`, shifting real text after it.
-    Inline,
     /// Painted on top of existing text at `(row, col)`.
     Overlay,
     /// Right-aligned at the end of the screen line.
@@ -32,7 +30,6 @@ impl From<LuaVirtTextPos> for smelt_core::buffer::VirtTextPos {
     fn from(p: LuaVirtTextPos) -> Self {
         use smelt_core::buffer::VirtTextPos;
         match p {
-            LuaVirtTextPos::Inline => VirtTextPos::Inline,
             LuaVirtTextPos::Overlay => VirtTextPos::Overlay,
             LuaVirtTextPos::RightAlign => VirtTextPos::RightAlign,
             LuaVirtTextPos::Eol => VirtTextPos::Eol,

@@ -7,6 +7,10 @@
 ---@class smelt.text
 local text = {}
 
+--- Return the runs that turn `old` into `new`, in reading order, a deletion before the insertion that replaces it. Compares words, then narrows each replaced stretch to the graphemes that differ, so a fixed typo shows as its changed letters. The kept and deleted runs rebuild `old`; the kept and inserted runs rebuild `new`.
+---@type fun(old: string, new: string): smelt.text.DiffRun[]
+text.diff = nil
+
 --- Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), and pad when too short (with `opts.fill`, default `" "`) so the result is exactly `width` cells. `opts.align` is `"left"` (default), `"right"`, or `"center"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.
 ---@type fun(s: string, width: integer, opts: table?): string
 text.fit = nil

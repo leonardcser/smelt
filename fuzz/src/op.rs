@@ -365,19 +365,13 @@ pub enum FuzzOp {
     OpenOverlay {
         variant: u8,
     },
-    /// Side channel: install a placeholder on the prompt window with the
-    /// given text and accept / dismiss chord set. `variant % N` picks the
-    /// chord pair (Tab/Esc, Enter/Esc, Ctrl-N/Ctrl-G, ...) so the routing
-    /// branches in `dispatch_placeholder_key` are exercised against random
-    /// follow-up keystrokes. The placeholder dispatcher fires on the next
-    /// matching key while the buffer is empty.
+    /// Side channel: show `text` as the prompt placeholder, as the Lua window
+    /// option `placeholder` does. Empty text clears it.
     InstallPlaceholder {
         text: String,
-        variant: u8,
     },
-    /// Side channel: clear the prompt placeholder (extmark + opts). Mirrors
-    /// `placeholder = false` so scenarios can drop a placeholder without
-    /// going through accept / dismiss.
+    /// Side channel: clear the prompt placeholder. Mirrors
+    /// `placeholder = false`.
     ClearPlaceholder,
     /// Side channel: emit `EngineAskResponse` with the smallest pending ask
     /// id, if any. Exercises auxiliary callback dispatch and plugin paths that
@@ -550,7 +544,7 @@ impl FuzzOp {
             ModelError { id, kind_idx, .. } => format!("ask error {id} k={kind_idx}"),
             ReloadLua => "reload lua".into(),
             OpenOverlay { variant } => format!("open overlay v={variant}"),
-            InstallPlaceholder { variant, .. } => format!("install placeholder v={variant}"),
+            InstallPlaceholder { .. } => "install placeholder".into(),
             ClearPlaceholder => "clear placeholder".into(),
             EngineAskResponsePending { .. } => "ask response (pending)".into(),
             EngineAskErrorPending { .. } => "ask error (pending)".into(),

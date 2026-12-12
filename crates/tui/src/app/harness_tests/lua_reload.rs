@@ -1258,6 +1258,31 @@ fn reload_clears_surviving_prompt_keymaps() {
 }
 
 #[test]
+fn reload_clears_prompt_marks_and_failed_candidates_keep_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    std::fs::write(&init, "").unwrap();
+    let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
+    assert!(
+        app.run_lua(r#"smelt.prompt.mark(smelt.ns("test.ghost"), 0, { virt_text = "ZGHOSTZ" })"#)
+    );
+    assert!(app.render_to_frame().text().contains("ZGHOSTZ"));
+
+    std::fs::write(&init, "error('reject candidate')").unwrap();
+    app.reload_lua();
+    assert!(app.tui.lua_reload_failure().is_some());
+    assert!(app.render_to_frame().text().contains("ZGHOSTZ"));
+
+    std::fs::write(&init, "").unwrap();
+    app.reload_lua();
+    assert!(app.tui.lua_reload_failure().is_none());
+    app.type_text("hi");
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("ZGHOSTZ"), "{frame}");
+    assert_eq!(app.prompt_source(), "hi");
+}
+
+#[test]
 fn reload_recompiles_transcript_renderer_extensions_and_rejects_stale_ir() {
     fn write_renderer(path: &std::path::Path, marker: Option<&str>) {
         let source = marker.map_or_else(

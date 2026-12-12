@@ -617,19 +617,10 @@ impl PromptWorkState {
     }
 }
 
-/// Per-window dispatch policy for a placeholder. Set via the Lua window
-/// option `placeholder`; the dispatcher consults it on key events.
-#[derive(Default, Clone)]
-pub struct PlaceholderOpts {
-    pub accept_keys: Vec<crate::smelt_edit::KeyBind>,
-    pub dismiss_keys: Vec<crate::smelt_edit::KeyBind>,
-}
-
 #[derive(Clone)]
 pub(crate) struct PlaceholderState {
     prompt_display: Arc<Mutex<Option<String>>>,
     text: HashMap<crate::smelt_edit::WinId, String>,
-    options: HashMap<crate::smelt_edit::WinId, PlaceholderOpts>,
 }
 
 impl Default for PlaceholderState {
@@ -637,7 +628,6 @@ impl Default for PlaceholderState {
         Self {
             prompt_display: Arc::new(Mutex::new(None)),
             text: HashMap::new(),
-            options: HashMap::new(),
         }
     }
 }
@@ -651,15 +641,6 @@ impl PlaceholderState {
         self.text.get(&win).map(String::as_str)
     }
 
-    pub(crate) fn options(&self, win: crate::smelt_edit::WinId) -> Option<&PlaceholderOpts> {
-        self.options.get(&win)
-    }
-
-    pub(crate) fn set_options(&mut self, win: crate::smelt_edit::WinId, options: PlaceholderOpts) {
-        debug_assert!(self.text.contains_key(&win));
-        self.options.insert(win, options);
-    }
-
     pub(crate) fn set_text(&mut self, win: crate::smelt_edit::WinId, text: String) {
         debug_assert!(!text.is_empty());
         self.text.insert(win, text);
@@ -667,17 +648,6 @@ impl PlaceholderState {
 
     pub(crate) fn clear(&mut self, win: crate::smelt_edit::WinId) {
         self.text.remove(&win);
-        self.options.remove(&win);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn contains_options(&self, win: crate::smelt_edit::WinId) -> bool {
-        self.options.contains_key(&win)
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn option_windows(&self) -> impl Iterator<Item = crate::smelt_edit::WinId> + '_ {
-        self.options.keys().copied()
     }
 
     /// Stage the placeholders of a candidate Lua generation, whose UI is
@@ -692,13 +662,11 @@ impl PlaceholderState {
         Self {
             prompt_display: self.prompt_display(),
             text: HashMap::new(),
-            options: HashMap::new(),
         }
     }
 
     pub(crate) fn retain_windows(&mut self, ui: &crate::smelt_edit::Ui) {
         self.text.retain(|win, _| ui.win(*win).is_some());
-        self.options.retain(|win, _| ui.win(*win).is_some());
     }
 
     pub(crate) fn sync_prompt_display(&self) -> bool {
@@ -1356,6 +1324,7 @@ impl TuiApp {
         }
         let cpos = text.text().len();
         self.prompt.restore_attached(&mut pctx, text, cpos);
+        let _ = self.queue_prompt_text_changed_if_dirty();
     }
 
     pub(crate) fn clear_prompt_prediction(&mut self) {
@@ -2469,6 +2438,7 @@ impl TuiApp {
     }
 
     /// Returns the current placeholder text on `win`, if any.
+    #[cfg(any(test, feature = "harness"))]
     pub(crate) fn placeholder_text(&mut self, win: crate::smelt_edit::WinId) -> Option<String> {
         if let Some(text) = self.prompt.placeholder_text(win) {
             return Some(text.to_string());
@@ -2497,15 +2467,7 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn set_placeholder_options(
-        &mut self,
-        win: crate::smelt_edit::WinId,
-        options: PlaceholderOpts,
-    ) {
-        self.prompt.set_placeholder_options(win, options);
-    }
-
-    /// Clear the placeholder on `win` (text + opts). Idempotent.
+    /// Clear the placeholder on `win`. Idempotent.
     pub fn clear_placeholder(&mut self, win: crate::smelt_edit::WinId) {
         self.prompt.clear_placeholder(win);
         if win == crate::app::PROMPT_WIN {
@@ -2514,80 +2476,6 @@ impl TuiApp {
         if let Some(buf) = self.ui.win_buf_mut(win) {
             crate::content::prompt_buf::set_placeholder_extmark(buf, None);
         }
-    }
-
-    /// Match a key against the placeholder dispatch policy for `win`.
-    /// Returns `Some(Redraw)` if the key was consumed by accept/dismiss,
-    /// `None` otherwise.
-    ///
-    /// Accept replaces the buffer with the first line of the placeholder text
-    /// (multi-line predictions collapse to a single line for safety) and fires
-    /// `WinEvent::PlaceholderAccepted`. Dismiss clears the placeholder and fires
-    /// `WinEvent::PlaceholderDismissed`. Both run only when the buffer is empty
-    /// - the same visibility rule that gates rendering.
-    pub(crate) fn dispatch_placeholder_key(
-        &mut self,
-        win: crate::smelt_edit::WinId,
-        code: crossterm::event::KeyCode,
-        mods: crossterm::event::KeyModifiers,
-    ) -> Option<EventOutcome> {
-        let text = self.placeholder_text(win)?;
-        let opts = self.prompt.placeholder_options(win)?.clone();
-        let buf_empty = self
-            .ui
-            .win_buf_mut(win)
-            .map(|b| b.source().is_empty())
-            .unwrap_or(true);
-        if !buf_empty {
-            return None;
-        }
-        let kb = crate::smelt_edit::KeyBind::new(code, mods);
-        if opts.accept_keys.contains(&kb) {
-            self.clear_placeholder(win);
-            if win == self.well_known.prompt {
-                let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-                self.prompt.replace_text(&mut pctx, text.clone());
-            }
-            self.fire_placeholder_event(
-                win,
-                crate::smelt_edit::WinEvent::PlaceholderAccepted,
-                text,
-            );
-            return Some(EventOutcome::Redraw);
-        }
-        if opts.dismiss_keys.contains(&kb) {
-            self.clear_placeholder(win);
-            self.fire_placeholder_event(
-                win,
-                crate::smelt_edit::WinEvent::PlaceholderDismissed,
-                text,
-            );
-            return Some(EventOutcome::Redraw);
-        }
-        None
-    }
-
-    fn fire_placeholder_event(
-        &mut self,
-        win: crate::smelt_edit::WinId,
-        event: crate::smelt_edit::WinEvent,
-        text: String,
-    ) {
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              w: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, w, payload);
-        };
-        self.ui.fire_win_event(
-            win,
-            event,
-            crate::smelt_edit::Payload::Text {
-                content: text.into(),
-            },
-            &mut lua_invoke,
-        );
-        self.flush_lua_callbacks();
     }
 
     pub(crate) fn transcript_win(&self) -> &crate::smelt_edit::Window {

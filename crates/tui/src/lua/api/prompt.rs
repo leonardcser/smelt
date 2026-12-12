@@ -4,9 +4,68 @@
 //! keys / events via the chainable handle API. `text()` snapshots
 //! the current buffer; `set_text(s)` replaces it.
 
+use crate::lua::parse::LuaStyle;
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
+use smelt_buffer::source_marks::SourceMark;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
+
+/// Options of `smelt.prompt.mark(ns, start, opts)`: give `virt_text` or
+/// `end`.
+#[derive(Default, Debug, LuaOpts)]
+#[lua(name = "smelt.prompt.MarkOpts")]
+pub struct LuaPromptMarkOpts {
+    /// Text shown at `start` that is not part of the prompt. Newlines in it
+    /// start rows of their own.
+    pub virt_text: Option<String>,
+    /// Exclusive end of the range of `text()` that `style` styles.
+    #[lua(rename = "end")]
+    pub end_offset: Option<i64>,
+    /// Style of the text or the range. Text defaults to `GhostText`.
+    pub style: Option<LuaStyle>,
+}
+
+/// A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()`
+/// replaced with `text`.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.prompt.Change")]
+pub struct LuaPromptChange {
+    /// Byte offset of `text()` where the range starts.
+    pub start: i64,
+    /// Exclusive end of the range; `start` for an insertion.
+    #[lua(rename = "end")]
+    pub end_offset: i64,
+    /// The text that replaces the range.
+    pub text: String,
+}
+
+impl LuaPromptMarkOpts {
+    fn into_mark(self, start: usize) -> LuaResult<SourceMark> {
+        match (self.virt_text, self.end_offset) {
+            (Some(text), None) => Ok(SourceMark::Text {
+                at: start,
+                text,
+                hl: match self.style {
+                    Some(style) => style.group()?,
+                    None => smelt_core::theme::intern("GhostText"),
+                },
+            }),
+            (None, Some(end)) => {
+                let style = self
+                    .style
+                    .ok_or_else(|| LuaError::runtime("prompt.mark: a range needs a style"))?;
+                Ok(SourceMark::Style {
+                    range: start..end.max(0) as usize,
+                    hl: style.group()?,
+                })
+            }
+            _ => Err(LuaError::runtime(
+                "prompt.mark: give either virt_text or end",
+            )),
+        }
+    }
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
@@ -97,12 +156,49 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.live_only_fn(
         "replace_range",
-        "UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`. Endpoints are snapped to char boundaries and clamped to source length. The cursor lands at `start + #text`. Returns the new cursor offset.",
+        "UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`, as one step that can be undone. Endpoints are snapped to char boundaries and clamped to source length. Attachments inside the range stay in order before the replacement text. The cursor lands at `start + #text`. Returns the new cursor offset.",
         &["start", "end", "text"],
         |_, (start, end, text): (i64, i64, String)| -> LuaResult<i64> {
-            Ok(crate::lua::with_conversation_host(|host| {
-                host.replace_prompt_range(start, end, &text)
-            }))
+            crate::lua::with_conversation_host(|host| {
+                host.replace_prompt_ranges(vec![(start, end, text)])
+            })
+            .map_err(LuaError::RuntimeError)
+        },
+    )?;
+    m.live_only_fn(
+        "replace_ranges",
+        "Replace each range of `changes`, byte ranges of `text()` as it is now that must not overlap, as one step that can be undone. Attachments inside a range stay in order before the replacement text. The cursor lands after the text of the last range. Returns the new cursor offset.",
+        &["changes"],
+        |_, changes: Vec<LuaPromptChange>| -> LuaResult<i64> {
+            let changes: Vec<_> = changes
+                .into_iter()
+                .map(|change| (change.start, change.end_offset, change.text))
+                .collect();
+            crate::lua::with_conversation_host(|host| host.replace_prompt_ranges(changes))
+                .map_err(LuaError::RuntimeError)
+        },
+    )?;
+    m.live_only_fn(
+        "mark",
+        "Show `opts.virt_text` at byte offset `start` of `text()` without adding it to the prompt, or style the range `[start, opts.end)`. The text moves with edits and wraps with the prompt; the cursor and copies skip it. Allocate `ns` via `smelt.ns(name)`.",
+        &["ns", "start", "opts"],
+        |_, (ns, start, opts): (u32, i64, LuaPromptMarkOpts)| -> LuaResult<()> {
+            let mark = opts.into_mark(start.max(0) as usize)?;
+            crate::lua::with_conversation_host(|host| {
+                host.add_prompt_mark(smelt_buffer::buffer::NsId(ns), mark)
+            });
+            Ok(())
+        },
+    )?;
+    m.live_only_fn(
+        "clear_ns",
+        "Remove the marks of `ns` from the prompt.",
+        &["ns"],
+        |_, ns: u32| -> LuaResult<()> {
+            crate::lua::with_conversation_host(|host| {
+                host.clear_prompt_marks(smelt_buffer::buffer::NsId(ns))
+            });
+            Ok(())
         },
     )?;
     m.private_fn("_unqueue", &[], |_, ()| -> LuaResult<bool> {

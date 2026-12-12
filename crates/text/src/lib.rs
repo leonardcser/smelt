@@ -1,6 +1,8 @@
 //! Pure text helpers: UTF-8 boundary snapping, grapheme navigation, and
 //! byte↔cell mapping.
 
+pub mod diff;
+
 pub use smelt_style::cell_width;
 
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};

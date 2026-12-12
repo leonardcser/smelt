@@ -1161,6 +1161,16 @@ the events happen; a handler that yields delays the next events.
 | `on_stderr` | `fun(data: string)` |  | Error output, like `on_stdout`. |
 | `on_exit` | `fun(exit: { code?: integer, signal?: integer })` |  | Called once, after the last output. `code` when the child exited, `signal` when a signal ended it. |
 
+### `smelt.prompt.Change`
+
+A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()` replaced with `text`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `start` | `integer` | yes | Byte offset of `text()` where the range starts. |
+| `end` | `integer` | yes | Exclusive end of the range; `start` for an insertion. |
+| `text` | `string` | yes | The text that replaces the range. |
+
 ### `smelt.prompt.CompleterSpec`
 
 Completer specification handed to `smelt.prompt.register_completer` for full candidate
@@ -1177,6 +1187,16 @@ sets ranked in Lua.
 | `accept_single` | `boolean` |  | Set false to keep a manual Tab picker open when there is exactly one match. |
 | `on_select` | `fun(item: table): nil` |  | Live selection callback. |
 | `render` | `fun(item: table): string\|smelt.picker.Item` |  | Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows. |
+
+### `smelt.prompt.MarkOpts`
+
+Options of `smelt.prompt.mark(ns, start, opts)`: give `virt_text` or `end`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `virt_text` | `string` |  | Text shown at `start` that is not part of the prompt. Newlines in it start rows of their own. |
+| `end` | `integer` |  | Exclusive end of the range of `text()` that `style` styles. |
+| `style` | `smelt.Style \| string` |  | Style of the text or the range. Text defaults to `GhostText`. |
 
 ### `smelt.prompt.MatchesCompleterSpec`
 
@@ -1198,6 +1218,17 @@ already-ranked providers.
 | `loading_poll_ms` | `integer` |  | Quiet polling interval before the initial loading row appears. |
 | `on_select` | `fun(item: table): nil` |  | Live selection callback. |
 | `render` | `fun(item: table): string\|smelt.picker.Item` |  | Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows. |
+
+### `smelt.prompt.Suggestion`
+
+A suggestion for `smelt.prompt.suggest`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` | yes | The entire prompt text after accepting. |
+| `cursor` | `integer` |  | Byte offset in the resulting text. Defaults to its end. |
+| `partial` | `{ text: string, cursor?: integer }` |  | The entire prompt and optional cursor after partial acceptance. Omit to leave Ctrl+Right unbound by the suggestion. |
+| `on_end` | `fun(reason: "accept"\|"partial"\|"dismiss"\|"replaced")` |  | Called once the suggestion stops showing, other than through its `Reg`: after an accept or a partial accept applied its edit, when the user dismissed it, or when another suggestion replaced it. |
 
 ### `smelt.provider.Config`
 
@@ -1281,6 +1312,15 @@ Terminal size in cells.
 | --- | --- | --- | --- |
 | `width` | `integer` | yes | Terminal width in cells. |
 | `height` | `integer` | yes | Terminal height in cells. |
+
+### `smelt.text.DiffRun`
+
+A stretch of text both texts share, or that the new one deletes or inserts.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `op` | `"keep"\|"delete"\|"insert"` | yes | Whether the text is kept, deleted from the old text or inserted. |
+| `text` | `string` | yes | The text of the run. |
 
 ### `smelt.theme.ColorBranch`
 
@@ -1843,7 +1883,7 @@ Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same windo
 | `scope` | `fun(name: string, actions: table?): nil` | yes | Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope. |
 | `key` | `fun(chord: string, func: fun(value: table)): smelt.Reg` | yes | Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords. |
 | `on` | `fun(event: smelt.win.Event, func: fun(value: table)): smelt.Reg` | yes | Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription. |
-| `configure` | `fun(opts: table): smelt.win.Win` | yes | Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is a dim single-line suggestion shown while the buffer is empty: `text`, `{ text, accept_keys?, dismiss_keys? }` or false (or `""`) to clear. `accept_keys` (chord strings) accept it into the buffer and fire `placeholder_accepted`; `dismiss_keys` clear it and fire `placeholder_dismissed`; both default to none. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options. |
+| `configure` | `fun(opts: table): smelt.win.Win` | yes | Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is dim single-line text shown while the buffer is empty: a string, or false (or `""`) to clear. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options. |
 | `set_row_highlights` | `fun(specs: table): smelt.win.Win` | yes | Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them. |
 | `link_scroll` | `fun(others: smelt.win.Win): smelt.win.Win` | yes | Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining. |
 | `scroll` | `fun(): table?` | yes | Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom. |
@@ -1858,7 +1898,7 @@ Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same windo
 
 Where a virtual-text chunk is rendered relative to the line.
 
-Variants: `"inline"` \| `"overlay"` \| `"right_align"` \| `"eol"`
+Variants: `"overlay"` \| `"right_align"` \| `"eol"`
 
 ### `smelt.cli.FlagKind`
 
@@ -1949,5 +1989,5 @@ Variants: `"insert"` \| `"normal"` \| `"visual"` \| `"visual_line"`
 
 Window-event names accepted by `win:on(event, fn)`. Maps onto the internal `WinEvent` enum.
 
-Variants: `"open"` \| `"close"` \| `"focus"` \| `"blur"` \| `"selection_changed"` \| `"submit"` \| `"text_changed"` \| `"dismiss"` \| `"tick"` \| `"press"` \| `"release"` \| `"drag"` \| `"enter"` \| `"leave"` \| `"move"` \| `"scrolled"` \| `"cursor_moved"` \| `"resized"` \| `"placeholder_accepted"` \| `"placeholder_dismissed"`
+Variants: `"open"` \| `"close"` \| `"focus"` \| `"blur"` \| `"selection_changed"` \| `"submit"` \| `"text_changed"` \| `"dismiss"` \| `"tick"` \| `"press"` \| `"release"` \| `"drag"` \| `"enter"` \| `"leave"` \| `"move"` \| `"scrolled"` \| `"cursor_moved"` \| `"resized"`
 
