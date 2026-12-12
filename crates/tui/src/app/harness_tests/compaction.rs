@@ -929,7 +929,7 @@ fn speculative_compaction_starts_only_when_enabled_and_reuses_the_job() {
     answer_ask(&mut app, id, "adaptive summary");
     drop(prepare_request_at(&mut app, 80));
     assert!(sent_compaction_ids(&mut app).is_empty());
-    assert!(model_texts(&mut app)[0].contains("adaptive summary"));
+    assert!(model_texts(&app)[0].contains("adaptive summary"));
 }
 
 #[test]
