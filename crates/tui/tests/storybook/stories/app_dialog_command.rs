@@ -655,11 +655,11 @@ app_story!(file_finder_dialog, |ctx| {
         "#,
     );
     ctx.run_command("files");
-    ctx.advance_animation(100);
+    ctx.advance_time(100);
     ctx.wait_for_document("smelt.files.preview");
     ctx.assert_snapshot();
     ctx.type_prompt("config");
-    ctx.advance_animation(100);
+    ctx.advance_time(100);
     ctx.wait_for_document("smelt.files.preview");
     ctx.assert_snapshot();
 });

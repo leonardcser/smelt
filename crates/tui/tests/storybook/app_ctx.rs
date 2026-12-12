@@ -90,11 +90,8 @@ impl AppStoryCtx {
         }
     }
 
+    /// Advance the clock and fire due timers, including tool status updates.
     pub fn advance_time(&mut self, ms: u64) {
-        self.app.feed_one(SourceEvent::Tick(ms));
-    }
-
-    pub fn advance_animation(&mut self, ms: u64) {
         self.app.advance_animation(ms);
     }
 
