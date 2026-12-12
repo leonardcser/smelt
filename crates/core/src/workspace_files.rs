@@ -266,7 +266,8 @@ struct ProjectState {
 #[derive(Clone, Debug)]
 struct FileEntry {
     path: String,
-    lower_path: String,
+    /// Only stored when lowercase differs from the original path.
+    lower_path: Option<Box<str>>,
     lower_file_name_start: usize,
     kind: ItemKind,
 }
@@ -1587,42 +1588,18 @@ fn rank_entries_window(
         let mut matcher = neo_frizbee::Matcher::new(query, &config);
         let query_key = QueryKey::new(query, config.casing);
         let _perf = smelt_perf::perf::begin("workspace_files:fuzzy_match");
-        if include_dirs {
-            matcher
-                .match_list(entries)
-                .into_iter()
-                .map(|m| {
-                    let index = m.index as usize;
-                    let entry = &entries[index];
-                    (
-                        index,
-                        adjusted_score(entry, m.score as i32, &query_key, accepted),
-                    )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            let candidates = entries
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| (entry.kind == ItemKind::File).then_some(index))
-                .collect::<Vec<_>>();
-            let haystacks = candidates
-                .iter()
-                .map(|index| entries[*index].path.as_str())
-                .collect::<Vec<_>>();
-            matcher
-                .match_list(&haystacks)
-                .into_iter()
-                .map(|m| {
-                    let index = candidates[m.index as usize];
-                    let entry = &entries[index];
-                    (
-                        index,
-                        adjusted_score(entry, m.score as i32, &query_key, accepted),
-                    )
-                })
-                .collect::<Vec<_>>()
+        let mut matches = matcher.match_list(entries);
+        if !include_dirs {
+            matches.retain(|m| entries[m.index as usize].kind == ItemKind::File);
         }
+        matches
+            .into_iter()
+            .map(|m| {
+                let index = m.index as usize;
+                let score = adjusted_score(&entries[index], m.score as i32, &query_key, accepted);
+                (index, score)
+            })
+            .collect::<Vec<_>>()
     };
     let total = ranked.len();
     {
@@ -1711,7 +1688,7 @@ fn adjusted_score(
     let (path, file_name) = if query.respect_case {
         (entry.path.as_str(), entry.file_name())
     } else {
-        (entry.lower_path.as_str(), entry.lower_file_name())
+        entry.lower_path_and_name()
     };
     let query = query.text.as_str();
 
@@ -1790,8 +1767,16 @@ fn exact_path_item(root: &Path, query: &str, include_dirs: bool) -> Option<Item>
 
 impl FileEntry {
     fn new(path: String, kind: ItemKind) -> Self {
-        let lower_path = path.to_lowercase();
-        let lower_file_name_start = lower_path.rfind('/').map(|idx| idx + 1).unwrap_or(0);
+        let lower_path = path
+            .bytes()
+            .any(|b| b.is_ascii_uppercase() || !b.is_ascii())
+            .then(|| path.to_lowercase().into_boxed_str())
+            .filter(|lower| **lower != path);
+        let lower_file_name_start = lower_path
+            .as_deref()
+            .unwrap_or(&path)
+            .rfind('/')
+            .map_or(0, |idx| idx + 1);
         Self {
             path,
             lower_path,
@@ -1800,8 +1785,12 @@ impl FileEntry {
         }
     }
 
-    fn lower_file_name(&self) -> &str {
-        &self.lower_path[self.lower_file_name_start..]
+    fn lower_path_and_name(&self) -> (&str, &str) {
+        let path = self.lower_path.as_deref().unwrap_or(&self.path);
+        (
+            path,
+            smelt_buffer::text::slice(path, self.lower_file_name_start..path.len()),
+        )
     }
 
     fn file_name(&self) -> &str {
@@ -2227,6 +2216,23 @@ mod tests {
         ];
         let ranked = rank_entries("fs", &entries, true, &HashMap::new());
         assert_eq!(entries[ranked[0].0].path, "crates/core/src/lua/api/fs.rs");
+    }
+
+    #[test]
+    fn file_only_pages_exclude_directories_before_ranking() {
+        let entries = [
+            FileEntry::new("main".into(), ItemKind::Dir),
+            FileEntry::new("src/main.rs".into(), ItemKind::File),
+            FileEntry::new("src/main".into(), ItemKind::Dir),
+            FileEntry::new("İ/Main.rs".into(), ItemKind::File),
+        ];
+        let accepted = HashMap::from([("src/main.rs".into(), 50_000)]);
+        let page = rank_entries_window("main", &entries, false, &accepted, 1, 1);
+        assert_eq!(page.total, 2);
+        assert_eq!(page.entries.len(), 1);
+        let entry = &entries[page.entries[0].0];
+        assert_eq!(entry.path, "İ/Main.rs");
+        assert_eq!(entry.lower_path_and_name().1, "main.rs");
     }
 
     #[test]
