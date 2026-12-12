@@ -15,13 +15,9 @@ pub fn install() {
 }
 
 pub fn logs_dir() -> PathBuf {
-    let dir = dir();
+    let dir = smelt_paths::state_dir().join("logs");
     let _ = fs::create_dir_all(&dir);
     dir
-}
-
-fn dir() -> PathBuf {
-    smelt_paths::state_dir().join("logs")
 }
 
 fn write(record: &protocol::log::Record<'_>) {
@@ -51,8 +47,7 @@ fn write(record: &protocol::log::Record<'_>) {
 fn log_path() -> &'static PathBuf {
     static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
     LOG_PATH.get_or_init(|| {
-        let dir = dir();
-        let _ = fs::create_dir_all(&dir);
+        let dir = logs_dir();
         rotate_logs(&dir);
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
