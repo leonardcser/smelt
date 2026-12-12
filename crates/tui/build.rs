@@ -6,7 +6,7 @@
 //!   - SMELT_TARGET          target triple (e.g. aarch64-apple-darwin)
 //!   - SMELT_BUILD_TAG       most recent reachable app version tag, or "unknown"
 //!   - SMELT_BUILD_COMMITS   commits since that tag, or "0"
-//!   - SMELT_BUILD_DIRTY     "1" when the working tree has uncommitted changes, else "0"
+//!   - SMELT_BUILD_DIRTY     "1" for dirty release-profile source builds, else "0"
 //!   - SMELT_DISPLAY         canonical user-facing identity string. Single
 //!     source of truth for the banner, `/version`, `/upgrade`, and `--version`.
 //!     Shape: `{tag}` for a clean tagged build, `{tag}-{commits}-{sha}[-dirty]`
@@ -33,9 +33,13 @@ fn main() {
     let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".into());
 
     let pkg_version = env!("CARGO_PKG_VERSION");
-    let described = git(&[
-        "describe", "--tags", "--long", "--dirty", "--match", "v[0-9]*",
-    ]);
+    // Dev and test builds identify the commit, not the working tree.
+    let track_dirty = std::env::var("PROFILE").as_deref() != Ok("debug");
+    let mut describe = vec!["describe", "--tags", "--long", "--match", "v[0-9]*"];
+    if track_dirty {
+        describe.push("--dirty");
+    }
+    let described = git(&describe);
     let release_tag = std::env::var("SMELT_RELEASE_TAG").ok();
     let identity = build_support::resolve_identity(
         described.as_deref(),
@@ -57,22 +61,17 @@ fn main() {
     // Rebuild when HEAD moves. `.git/HEAD` only contains the current ref for
     // normal branch checkouts, so also watch the resolved branch ref where the
     // commit actually changes when new commits are added.
-    for pathspec in
-        build_support::git_pathspecs(git(&["rev-parse", "--symbolic-full-name", "HEAD"]).as_deref())
-    {
+    let head_ref = git(&["rev-parse", "--symbolic-full-name", "HEAD"]);
+    for pathspec in build_support::git_pathspecs(head_ref.as_deref()) {
         rerun_if_git_path(pathspec);
     }
-    // The dirty flag depends on tracked working-tree contents, not just git
-    // refs. Watch every tracked file so a cached build reruns when a source tree
-    // becomes dirty or clean without changing HEAD.
-    let repo_root = git(&["rev-parse", "--show-toplevel"]);
-    let tracked_files = repo_root
-        .as_deref()
-        .and_then(|root| git(&["-C", root, "ls-files"]));
-    if let (Some(repo_root), Some(tracked_files)) = (repo_root, tracked_files) {
-        let repo_root = PathBuf::from(repo_root);
-        for path in build_support::tracked_file_paths(&repo_root, &tracked_files) {
-            println!("cargo:rerun-if-changed={}", path.display());
+    if track_dirty {
+        rerun_if_git_path("index");
+        if let Some(root) = git(&["rev-parse", "--show-toplevel"]) {
+            let files = git(&["-C", &root, "ls-files"]).unwrap_or_default();
+            for path in build_support::tracked_file_paths(&PathBuf::from(root), &files) {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
         }
     }
     println!("cargo:rerun-if-changed=build.rs");

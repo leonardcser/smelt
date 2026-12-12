@@ -1902,7 +1902,6 @@ async fn interactive_quota_resume(command_resume: bool) {
             if main && attempt < quota_attempts {
                 return ResponseTemplate::new(429)
                     .set_body_json(serde_json::json!({"error": {"code": "insufficient_quota"}}))
-                    .set_delay(Duration::from_secs(1))
                     .insert_header("retry-after", "2");
             }
             if main && attempt == quota_attempts {
@@ -1932,7 +1931,6 @@ async fn interactive_quota_resume(command_resume: bool) {
                 .set_body_string(format!(
                     "data: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
                 ))
-                .set_delay(Duration::from_secs(1))
         })
         .mount(&provider)
         .await;
@@ -1945,9 +1943,19 @@ smelt.settings.autoupgrade = "off"
 -- Runtime edits must not reset the quota fixture's in-flight callback state.
 smelt.settings.auto_reload = false
 smelt.settings.auto_continue = "always"
+local first_turn
+first_turn = smelt.events.on("turn_start", function()
+  first_turn:remove()
+  smelt.prompt.submit("queued follow-up")
+end)
 local started_background = false
+local completed = 0
 smelt.events.on("turn_end", function(ev)
   if not ev.cancelled then smelt.settings.auto_continue = "off" end
+  if not ev.cancelled and not ev.error_kind then
+    completed = completed + 1
+    if completed == 2 then assert(smelt.fs.write("follow-up-ended", "ready")) end
+  end
   if ev.error_kind == "quota" and ev.retry_at_ms then
     assert(smelt.fs.write("quota-deadline", tostring(ev.retry_at_ms)))
   end
@@ -1992,8 +2000,7 @@ end)
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut captured = Vec::new();
     let mut command_submitted = false;
-    let mut queued = false;
-    let mut follow_up_at = None;
+    let follow_up_ended = home.path().join("follow-up-ended");
     loop {
         drain_pty(&mut master, &mut captured);
         assert!(process.child.try_wait().unwrap().is_none(), "smelt exited");
@@ -2010,12 +2017,6 @@ end)
             posts <= quota_attempts + 2,
             "unexpected automatic turn after quota error"
         );
-        if posts == 1 && !queued {
-            master
-                .write_all(b"queued follow-up\r")
-                .expect("queue a user message");
-            queued = true;
-        }
         if command_resume {
             for body in bodies.iter().take(quota_attempts + 1) {
                 assert_eq!(
@@ -2054,10 +2055,11 @@ end)
                 messages.contains("completed requested work"),
                 "queue ran before resumed work finished"
             );
-            follow_up_at.get_or_insert_with(Instant::now);
         }
-        let settled = follow_up_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
-        if settled && contains(&captured, b"finished successfully") {
+        if posts == quota_attempts + 2
+            && follow_up_ended.exists()
+            && contains(&captured, b"finished successfully")
+        {
             assert!(
                 contains(&captured, b"queued follow-up"),
                 "queued input was not rendered"

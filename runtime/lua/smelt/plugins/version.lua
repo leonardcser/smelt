@@ -2,7 +2,7 @@
 --
 -- The notification body matches `smelt --version` (both read
 -- `smelt.build.display`, the single canonical identity string built by
--- crates/tui/build.rs from `git describe --tags --long --dirty`) and
+-- crates/tui/build.rs from `git describe`) and
 -- adds the build target + commit date so the user gets the same
 -- information they'd see in a bug report.
 

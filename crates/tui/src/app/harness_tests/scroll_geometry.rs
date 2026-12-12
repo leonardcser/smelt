@@ -2,6 +2,7 @@
 //! a lot from the store's estimates (diffs render taller, collapsed exec output
 //! renders shorter).
 
+use super::misc::{first_visible_record_index, parse_record_index, wheel_transcript};
 use super::*;
 use crossterm::event::{MouseButton, MouseEventKind};
 
@@ -12,15 +13,6 @@ fn mouse(kind: MouseEventKind, x: u16, y: u16) -> SourceEvent {
         column: x,
         modifiers: KeyModifiers::empty(),
     }))
-}
-
-fn record_marker(line: &str) -> Option<usize> {
-    let start = line.find("record-")? + "record-".len();
-    let digits: String = line[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
 }
 
 /// Block padding and gaps leave at most a few blank rows at the bottom of a
@@ -37,10 +29,10 @@ struct View {
 fn view(app: &TestApp) -> View {
     let lines = transcript_viewport_lines(app);
     View {
-        first_record: lines.iter().find_map(|line| record_marker(line)),
+        first_record: lines.iter().find_map(|line| parse_record_index(line)),
         last_record: lines
             .iter()
-            .filter_map(|line| record_marker(line))
+            .filter_map(|line| parse_record_index(line))
             .next_back(),
         blank_tail: lines
             .iter()
@@ -199,7 +191,18 @@ fn mixed_records(count: usize) -> Vec<smelt_core::TranscriptBlockRecord> {
 }
 
 fn resumed(records: Vec<smelt_core::TranscriptBlockRecord>) -> (TestApp, tempfile::TempDir) {
-    super::misc::resumed_transcript_app_from_records(records, 120, 40)
+    let count = records.len();
+    let (app, dir) = super::misc::resumed_transcript_app_from_records(records, 120, 20);
+    let loaded = app
+        .conversation_probe()
+        .transcript()
+        .history()
+        .persisted_block_count();
+    assert!(
+        loaded < count,
+        "expected a sparse window, loaded all {count} records"
+    );
+    (app, dir)
 }
 
 /// Drag the thumb from the top of the track to past its bottom, returning the
@@ -285,17 +288,17 @@ fn assert_drag_sweeps_the_transcript(records: Vec<smelt_core::TranscriptBlockRec
 
 #[test]
 fn thumb_drag_sweeps_underestimated_diff_transcripts() {
-    assert_drag_sweeps_the_transcript(diff_records(602));
+    assert_drag_sweeps_the_transcript(diff_records(322));
 }
 
 #[test]
 fn thumb_drag_sweeps_overestimated_exec_transcripts() {
-    assert_drag_sweeps_the_transcript(exec_records(600));
+    assert_drag_sweeps_the_transcript(exec_records(320));
 }
 
 #[test]
 fn track_clicks_near_the_end_fill_the_viewport() {
-    let (mut app, _dir) = resumed(diff_records(602));
+    let (mut app, _dir) = resumed(diff_records(322));
     let height = app
         .transcript_window()
         .viewport
@@ -317,39 +320,46 @@ fn track_clicks_near_the_end_fill_the_viewport() {
     }
 }
 
-/// Wheel `ticks` times and return how often the top record moved against the
-/// wheel direction or jumped further than a few records.
-fn wheel_glitches(app: &mut TestApp, down: bool, ticks: usize) -> Vec<(usize, usize)> {
-    let vp = app.transcript_window().viewport.expect("viewport");
-    let kind = if down {
-        MouseEventKind::ScrollDown
-    } else {
-        MouseEventKind::ScrollUp
+fn wheel_across_window(app: &mut TestApp, kind: MouseEventKind) {
+    let window_start = |app: &TestApp| {
+        app.conversation_probe()
+            .transcript()
+            .history()
+            .window_start()
     };
-    let mut previous = view(app).first_record;
-    let mut glitches = Vec::new();
-    for _ in 0..ticks {
-        app.feed_one(mouse(kind, 5, vp.rect.y + 5));
+    let start = window_start(app);
+    let mut previous = first_visible_record_index(app).expect("initial record");
+    for _ in 0..1024 {
+        wheel_transcript(app, kind);
         app.render_silent();
-        let first = view(app).first_record;
-        if let (Some(before), Some(after)) = (previous, first) {
-            let reversed = if down { after < before } else { after > before };
-            if reversed || after.abs_diff(before) > 6 {
-                glitches.push((before, after));
-            }
+        let Some(first) = first_visible_record_index(app) else {
+            continue;
+        };
+        let reversed = if kind == MouseEventKind::ScrollDown {
+            first < previous
+        } else {
+            first > previous
+        };
+        assert!(
+            !reversed && first.abs_diff(previous) <= 6,
+            "{kind:?}: {previous} -> {first}"
+        );
+        if window_start(app) != start {
+            return;
         }
-        previous = first.or(previous);
+        previous = first;
     }
-    glitches
+    panic!("{kind:?} never crossed the window starting at {start}, last record {previous}");
 }
 
 #[test]
 fn wheel_scrolling_moves_steadily_through_mixed_transcripts() {
-    let (mut app, _dir) = resumed(mixed_records(600));
-    assert_eq!(wheel_glitches(&mut app, false, 400), vec![]);
+    let (mut app, _dir) = resumed(mixed_records(320));
+    wheel_across_window(&mut app, MouseEventKind::ScrollUp);
     click_track(&mut app, 0);
-    assert_eq!(wheel_glitches(&mut app, true, 400), vec![]);
-    click_track(&mut app, 17);
-    assert_eq!(wheel_glitches(&mut app, true, 300), vec![]);
-    assert_eq!(wheel_glitches(&mut app, false, 300), vec![]);
+    wheel_across_window(&mut app, MouseEventKind::ScrollDown);
+    let vp = app.transcript_window().viewport.expect("viewport");
+    click_track(&mut app, vp.rect.height / 2);
+    wheel_across_window(&mut app, MouseEventKind::ScrollDown);
+    wheel_across_window(&mut app, MouseEventKind::ScrollUp);
 }

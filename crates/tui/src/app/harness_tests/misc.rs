@@ -8296,7 +8296,7 @@ fn tail_consecutive_user_records(count: usize) -> Vec<smelt_core::TranscriptBloc
     source.history.block_records()
 }
 
-fn wheel_transcript(app: &mut TestApp, kind: crossterm::event::MouseEventKind) {
+pub(super) fn wheel_transcript(app: &mut TestApp, kind: crossterm::event::MouseEventKind) {
     let vp = app
         .transcript_window()
         .viewport
@@ -8413,7 +8413,7 @@ fn assert_viewport_shifted_down_one_row(step: usize, before: &[String], after: &
     );
 }
 
-fn first_visible_record_index(app: &TestApp) -> Option<usize> {
+pub(super) fn first_visible_record_index(app: &TestApp) -> Option<usize> {
     transcript_viewport_lines(app)
         .into_iter()
         .find_map(|line| parse_record_index(&line))
@@ -8426,7 +8426,7 @@ fn last_visible_record_index(app: &TestApp) -> Option<usize> {
         .next_back()
 }
 
-fn parse_record_index(line: &str) -> Option<usize> {
+pub(super) fn parse_record_index(line: &str) -> Option<usize> {
     let start = line.find("record-")? + "record-".len();
     let digits: String = line[start..]
         .chars()

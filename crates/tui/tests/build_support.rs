@@ -2,16 +2,10 @@
 mod build_support;
 
 #[test]
-fn branch_checkout_watches_head_resolved_branch_and_dirty_inputs() {
+fn branch_checkout_watches_head_resolved_branch_and_tags() {
     assert_eq!(
         build_support::git_pathspecs(Some("refs/heads/main")),
-        vec![
-            "HEAD",
-            "refs/heads/main",
-            "index",
-            "refs/tags",
-            "packed-refs"
-        ]
+        vec!["HEAD", "refs/heads/main", "refs/tags", "packed-refs"]
     );
 }
 
@@ -19,7 +13,7 @@ fn branch_checkout_watches_head_resolved_branch_and_dirty_inputs() {
 fn detached_head_does_not_duplicate_head_watch() {
     assert_eq!(
         build_support::git_pathspecs(Some("HEAD")),
-        vec!["HEAD", "index", "refs/tags", "packed-refs"]
+        vec!["HEAD", "refs/tags", "packed-refs"]
     );
 }
 
@@ -27,7 +21,7 @@ fn detached_head_does_not_duplicate_head_watch() {
 fn missing_head_ref_still_watches_release_tag_paths() {
     assert_eq!(
         build_support::git_pathspecs(None),
-        vec!["HEAD", "index", "refs/tags", "packed-refs"]
+        vec!["HEAD", "refs/tags", "packed-refs"]
     );
 }
 
@@ -64,7 +58,7 @@ fn release_tag_must_match_materialized_package_version() {
 }
 
 #[test]
-fn development_identity_preserves_git_distance_and_dirty_state() {
+fn source_identity_preserves_git_distance_and_reported_dirty_state() {
     let identity = build_support::resolve_identity(
         Some("v0.5.0-alpha.12-12-g3311c2d9-dirty"),
         Some("3311c2d9"),

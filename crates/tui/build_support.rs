@@ -93,7 +93,7 @@ pub(crate) fn git_pathspecs(head_ref: Option<&str>) -> Vec<&str> {
             pathspecs.push(head_ref);
         }
     }
-    pathspecs.extend(["index", "refs/tags", "packed-refs"]);
+    pathspecs.extend(["refs/tags", "packed-refs"]);
     pathspecs
 }
 
