@@ -2077,6 +2077,10 @@ mod tests {
         app.clock.advance(6 * CONTINUATION_FRAME_INTERVAL);
         assert!(app.tui.render_pending_transient_frame_to(&mut sink));
         assert_eq!(streamed_text(&app), "first second third");
+        assert!(
+            !app.tui.frame_scheduler.needs_composition(),
+            "revealing the composed text only needs a presentation"
+        );
         let screen = app.tui.ui.flushed_snapshot().text();
         assert!(
             screen.contains('f') && !screen.contains("first second third"),

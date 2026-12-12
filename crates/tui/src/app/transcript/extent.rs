@@ -66,6 +66,7 @@ impl ExtentSpan {
 /// Where a record's store estimate comes from.
 pub(super) struct ExtentEstimates<'a> {
     pub(super) store: Option<&'a SqliteTranscriptStore>,
+    pub(super) captured_records: usize,
     pub(super) width: u16,
 }
 
@@ -74,23 +75,15 @@ impl ExtentEstimates<'_> {
     /// same profiles the store sums, so they agree with [`Self::rows_before`]
     /// exactly.
     fn records_rows(&self, records: Range<usize>) -> Vec<Option<RowIndex>> {
-        let estimates = self
-            .store
-            .and_then(|store| {
-                store
-                    .estimated_rows_of_records(self.width, records.clone())
-                    .ok()
-            })
-            .unwrap_or_default();
-        (0..records.len())
-            .map(|i| {
-                estimates
-                    .get(i)
-                    .copied()
-                    .flatten()
-                    .map(|rows| rows as RowIndex)
-            })
-            .collect()
+        // Streaming records beyond the latest save can't have a store profile.
+        // Leave them to the same fallback as a missing row in a pending save.
+        let stored = records.start..records.end.min(self.captured_records);
+        if stored.is_empty() {
+            return Vec::new();
+        }
+        self.store
+            .and_then(|store| store.estimated_rows_of_records(self.width, stored).ok())
+            .unwrap_or_default()
     }
 
     fn rows_before(&self, record: usize) -> RowIndex {
@@ -480,6 +473,7 @@ mod tests {
     fn estimates() -> ExtentEstimates<'static> {
         ExtentEstimates {
             store: None,
+            captured_records: 0,
             width: 80,
         }
     }

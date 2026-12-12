@@ -841,7 +841,6 @@ impl TuiApp {
                         );
                     }
                 }
-                self.request_continuation_render();
                 self.core.signals.emit_dyn(
                     "stream_delta",
                     std::rc::Rc::new(smelt_core::signals::StreamDelta {
@@ -903,7 +902,6 @@ impl TuiApp {
                 let bytes = delta.len();
                 self.conversation
                     .append_stream_delta(StreamKind::Text, delta.clone(), arrived_at);
-                self.request_continuation_render();
                 self.core.signals.emit_dyn(
                     "stream_delta",
                     std::rc::Rc::new(smelt_core::signals::StreamDelta {

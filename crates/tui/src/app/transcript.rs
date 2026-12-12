@@ -377,22 +377,6 @@ impl RecordCosts {
     }
 }
 
-impl TranscriptRecordState {
-    fn extent_estimates<'a>(
-        &'a self,
-        store_cache: &'a TranscriptStoreCache,
-        width: u16,
-    ) -> ExtentEstimates<'a> {
-        ExtentEstimates {
-            store: self
-                .store_address
-                .as_ref()
-                .and_then(|address| store_cache.cached_store_for_session(address)),
-            width,
-        }
-    }
-}
-
 #[derive(Default)]
 struct TranscriptViewportRuntime {
     state: TranscriptViewportState,
@@ -2190,7 +2174,15 @@ impl TranscriptDocument {
     /// store estimates at `width`.
     fn extent_at(&mut self, width: u16) -> (&mut TranscriptExtent, ExtentEstimates<'_>) {
         self.sync_extent();
-        let estimates = self.records.extent_estimates(&self.store_cache, width);
+        let estimates = ExtentEstimates {
+            store: self
+                .records
+                .store_address
+                .as_ref()
+                .and_then(|address| self.store_cache.cached_store_for_session(address)),
+            captured_records: self.history().captured_record_count(),
+            width,
+        };
         (&mut self.extent, estimates)
     }
 
@@ -7919,6 +7911,29 @@ mod document_tests {
             records.len(),
             store_address,
         )
+    }
+
+    #[test]
+    fn streaming_tail_reads_estimates_only_for_saved_records() {
+        let records = transcript_records(3);
+        let dir = tempfile::tempdir().unwrap();
+        let address = create_test_session(dir.path());
+        crate::session_fixtures::write_transcript_record_suffix(&address, 0, &records).unwrap();
+        let mut document = TranscriptDocument::from_loaded_transcript(sparse_loaded_transcript(
+            &records,
+            1..3,
+            Some(address),
+        ));
+        document.push(smelt_core::Block::Text {
+            content: "streaming".into(),
+        });
+        let (extent, estimates) = document.extent_at(80);
+        let rows = extent.record_rows(&estimates, 2..4);
+        let reads = document.extent_store_read_count_for_harness();
+        assert!(reads > 0);
+        let (extent, estimates) = document.extent_at(80);
+        assert_eq!(extent.record_rows(&estimates, 3..4), rows[1..]);
+        assert_eq!(document.extent_store_read_count_for_harness(), reads);
     }
 
     #[test]
