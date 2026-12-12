@@ -3213,6 +3213,8 @@ mod checkpoint_tests {
     fn full_session_load_installs_document_transcript() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.show_user_message("stale visible block", Vec::new());
+        // Keep fixture persistence outside the interactive close deadline.
+        app.save_session_and_flush();
 
         let mut session = app.new_session();
         session.history = vec![user("loaded user"), assistant("loaded assistant")];
