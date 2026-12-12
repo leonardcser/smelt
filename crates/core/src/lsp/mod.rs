@@ -2424,13 +2424,11 @@ mod tests {
         tracker.updates.send_modify(|state| {
             state.loading_since = Some(Instant::now() - Duration::from_secs(120));
         });
-        for apply in [false, true] {
-            let err = manager
-                .rename("src/config.rs", 3, 12, "Other", apply)
-                .await
-                .unwrap_err();
-            assert!(err.contains("still loading"));
-        }
+        let err = manager
+            .rename("src/config.rs", 3, 12, "Other")
+            .await
+            .unwrap_err();
+        assert!(err.contains("still loading"));
         manager.shutdown_all().await;
     }
 
