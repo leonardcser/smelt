@@ -1,4 +1,4 @@
-use crate::process::{JobRunConfig, ShellSpec};
+use crate::process::{with_ending, JobRunConfig, ShellSpec};
 use crate::tool::{bool_arg, int_arg, str_arg};
 use crate::{shell, Args, Context, Tool};
 use futures_util::future::BoxFuture;
@@ -195,6 +195,13 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
     }
     let mut content = out.content;
     if out.is_error {
+        // The model sees only the text: a failed command says how it ended.
+        if matches!(
+            out.termination,
+            Some(JobTermination::Exited | JobTermination::Signaled)
+        ) {
+            content = with_ending(content, out.termination, out.exit_code);
+        }
         if let Some(hint) = sandbox_hint(cx.access(), &content) {
             content = format!("{content}\n\n{hint}");
         }

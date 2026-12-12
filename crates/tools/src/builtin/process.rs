@@ -1,8 +1,7 @@
-use crate::process::JobOutput;
 use crate::tool::str_arg;
 use crate::{Args, Context, Tool};
 use futures_util::future::BoxFuture;
-use protocol::{Access, JobTermination, ToolOutcome};
+use protocol::{Access, ToolOutcome};
 use serde_json::{json, Value};
 
 fn id_parameters() -> Value {
@@ -43,32 +42,11 @@ impl Tool for ReadProcessOutput {
         let outcome = match str_arg(args, "id") {
             "" => ToolOutcome::error("missing required parameter: id"),
             id => match cx.env.jobs.snapshot_output(id) {
-                Ok(output) => ToolOutcome::ok(with_status(output)),
+                Ok(output) => ToolOutcome::ok(output.with_ending()),
                 Err(error) => ToolOutcome::error(error),
             },
         };
         Box::pin(std::future::ready(outcome))
-    }
-}
-
-/// The output of a job, followed by how it ended once it has.
-fn with_status(output: JobOutput) -> String {
-    if output.running {
-        return output.text;
-    }
-    let status = match (output.termination, output.exit_code) {
-        (Some(JobTermination::OutOfMemory), _) => {
-            "process was terminated after an out-of-memory event".to_string()
-        }
-        (Some(JobTermination::Stopped), _) => "process was stopped".to_string(),
-        (Some(JobTermination::Signaled), _) => "process was terminated by a signal".to_string(),
-        (_, Some(code)) => format!("process exited with code {code}"),
-        (_, None) => "process exited".to_string(),
-    };
-    if output.text.is_empty() {
-        status
-    } else {
-        format!("{}\n\n{status}", output.text)
     }
 }
 
@@ -128,7 +106,8 @@ fn with_output(head: &str, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::process::JobOutput;
+    use protocol::JobTermination;
 
     fn output(
         running: bool,
@@ -147,13 +126,13 @@ mod tests {
 
     #[test]
     fn status_follows_the_output_once_the_job_ended() {
-        assert_eq!(with_status(output(true, None, None)), "partial");
+        assert_eq!(output(true, None, None).with_ending(), "partial");
         assert_eq!(
-            with_status(output(false, Some(JobTermination::OutOfMemory), None)),
+            output(false, Some(JobTermination::OutOfMemory), None).with_ending(),
             "partial\n\nprocess was terminated after an out-of-memory event"
         );
         assert_eq!(
-            with_status(output(false, Some(JobTermination::Exited), Some(2))),
+            output(false, Some(JobTermination::Exited), Some(2)).with_ending(),
             "partial\n\nprocess exited with code 2"
         );
     }

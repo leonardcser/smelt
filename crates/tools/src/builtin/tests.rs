@@ -177,6 +177,10 @@ async fn bash_runs_in_the_foreground_or_the_background() {
         "{foreground:?}"
     );
 
+    let failed = call(&tools, "bash", json!({ "command": "echo oops; exit 3" })).await;
+    assert!(failed.is_error);
+    assert_eq!(failed.content, "oops\n\nprocess exited with code 3");
+
     let started = call(
         &tools,
         "bash",

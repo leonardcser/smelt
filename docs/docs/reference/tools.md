@@ -157,7 +157,8 @@ the next call.
 - Interactive commands (editors, pagers, interactive rebases) are blocked
 - Shell backgrounding (`&`) in the command string is rejected
 - Stdout and stderr are multiplexed as bounded line output
-- A non-zero exit code is flagged as an error
+- A non-zero exit code is flagged as an error, and the result ends with how
+  the command ended, such as `process exited with code 1`
 - The call can be cancelled from the UI while it is still foreground
 - Each job runs in its own systemd scope on supported Linux systems, with a
   process-group fallback on Unix and a Job Object on Windows

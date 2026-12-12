@@ -797,6 +797,39 @@ pub struct JobOutput {
     pub pid: Option<u32>,
 }
 
+impl JobOutput {
+    /// The output followed by how the job ended, once it has.
+    pub fn with_ending(self) -> String {
+        if self.running {
+            return self.text;
+        }
+        with_ending(self.text, self.termination, self.exit_code)
+    }
+}
+
+/// The output of a finished process followed by how it ended, as the model
+/// reads it.
+pub fn with_ending(
+    text: String,
+    termination: Option<JobTermination>,
+    exit_code: Option<i32>,
+) -> String {
+    let ending = match (termination, exit_code) {
+        (Some(JobTermination::OutOfMemory), _) => {
+            "process was terminated after an out-of-memory event".to_string()
+        }
+        (Some(JobTermination::Stopped), _) => "process was stopped".to_string(),
+        (Some(JobTermination::Signaled), _) => "process was terminated by a signal".to_string(),
+        (_, Some(code)) => format!("process exited with code {code}"),
+        (_, None) => "process exited".to_string(),
+    };
+    if text.is_empty() {
+        ending
+    } else {
+        format!("{text}\n\n{ending}")
+    }
+}
+
 impl Job {
     fn is_finished(&self) -> bool {
         matches!(self.lifecycle, JobLifecycle::Finished { .. })
