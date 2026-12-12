@@ -1908,8 +1908,14 @@ mod tests {
         view_state: smelt_transcript::transcript_model::ViewState,
         now_ms: u64,
     ) -> BlockLayout {
-        rt.render_transcript_layout(node, view_state, now_ms, 80)
-            .layout
+        rt.render_transcript_layout(
+            node,
+            smelt_transcript::content::block_layout::GroupChildPart::Full,
+            view_state,
+            now_ms,
+            80,
+        )
+        .layout
     }
 
     fn assert_text_layout(layout: &BlockLayout, expected: &str) {
@@ -2467,6 +2473,37 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_rows_are_scoped_to_the_registered_tool() {
+        let rt = LuaRuntime::new();
+        rt.lua
+            .load(
+                r#"
+            local t = smelt.transcript
+            local function body(_, ctx)
+              return smelt.layout.text(tostring(ctx.limits.tool_output_rows))
+            end
+            assert(not pcall(t.register_tool, "short", { output_rows = 0 }))
+            t.register_tool("short", { body = body, output_rows = 10 })
+            t.register_tool("normal", { body = body })
+            assert(t.get_tool_presentation("short").output_rows == 10)
+        "#,
+            )
+            .exec()
+            .unwrap();
+        for (name, expected) in [("short", "10"), ("normal", "20")] {
+            let (block, state) = tool_block(name, "ignored");
+            let layout = render_transcript_block(&rt, &block, Some(&state));
+            let BlockLayout::Vbox(items) = &layout else {
+                panic!("{layout:?}")
+            };
+            let BlockLayout::Gutter { child, .. } = &items[1] else {
+                panic!("{layout:?}")
+            };
+            assert_text_layout(child, expected);
+        }
+    }
+
+    #[test]
     fn tool_presentation_registration_and_getter_are_immutable_snapshots() {
         let rt = LuaRuntime::new();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
@@ -2816,7 +2853,9 @@ mod tests {
         assert_text_layout(&items[0], "group:expanded:4242");
         assert!(matches!(
             &items[1],
-            BlockLayout::Leaf(LuaLeaf::GroupChildren)
+            BlockLayout::Leaf(LuaLeaf::GroupChildren(
+                smelt_transcript::content::block_layout::GroupChildPart::Full
+            ))
         ));
     }
 

@@ -1,5 +1,5 @@
 use super::display_layout::{
-    render_block_into, CompileJob, LayoutCache, MeasureCtx, RenderCtx, TranscriptRenderEnv,
+    render_block_into, LayoutCache, MeasureCtx, RenderCtx, TranscriptRenderEnv,
 };
 use crate::estimate_text_rows;
 use crate::transcript_scene::{
@@ -1862,9 +1862,7 @@ impl TranscriptProjection {
         self.counters = TranscriptProjectionCounters::default();
     }
 
-    fn finish_compile_jobs(&mut self, env: TranscriptRenderEnv<'_>, jobs: Vec<CompileJob>) {
-        let compiled = jobs.len();
-        self.layout_cache.compile_and_insert(env, jobs);
+    fn record_compiled(&mut self, compiled: usize) {
         if compiled > 0 {
             self.projection_generation = self.projection_generation.wrapping_add(1);
         }
@@ -1896,14 +1894,13 @@ impl TranscriptProjection {
         let caller_pins = self.layout_cache.pinned_nodes();
         self.layout_cache
             .set_pinned_nodes(caller_pins.iter().copied().chain([id]));
-        let jobs = self.layout_cache.collect_compile_jobs(
+        let compiled = self.layout_cache.ensure_nodes(
+            env,
             history,
             &self.default_view_policy,
-            env.renderer_generation,
-            env.render_env_key,
             [(index, node, key)],
         );
-        self.finish_compile_jobs(env, jobs);
+        self.record_compiled(compiled);
         Some(caller_pins)
     }
 
@@ -1950,27 +1947,15 @@ impl TranscriptProjection {
             self.refresh_measurement_node_key(history, index);
         }
         self.measurements.active.refresh_prefix_rows();
-        let jobs = {
-            let row_nodes = &self.measurements.active.nodes;
-            let nodes = indices
-                .filter_map(|index| {
-                    row_nodes.get(index).and_then(|row| {
-                        self.transcript_scene
-                            .node(index)
-                            .cloned()
-                            .map(|node| (index, node, row.key))
-                    })
-                })
-                .collect::<Vec<_>>();
-            self.layout_cache.collect_compile_jobs(
-                history,
-                &self.default_view_policy,
-                env.renderer_generation,
-                env.render_env_key,
-                nodes,
-            )
-        };
-        self.finish_compile_jobs(env, jobs);
+        let nodes = indices.filter_map(|index| {
+            let row = self.measurements.active.nodes.get(index)?;
+            let node = self.transcript_scene.node(index)?.clone();
+            Some((index, node, row.key))
+        });
+        let compiled =
+            self.layout_cache
+                .ensure_nodes(env, history, &self.default_view_policy, nodes);
+        self.record_compiled(compiled);
     }
 
     fn clear_visible_state(&mut self) {
@@ -5876,6 +5861,65 @@ pub mod tests {
                 "expected {expected_header:?} with an invocation time, got {row:?}"
             );
         }
+    }
+
+    #[test]
+    fn collapsed_group_shows_complete_tool_headers_without_output() {
+        let lua = test_lua();
+        lua.lua
+            .load(
+                r#"
+            smelt.transcript.groups.register({
+              name = "shell", default_view = "collapsed",
+              selector = { kind = "tool", names = { "bash", "read_process_output" } },
+            })
+            smelt.transcript.extend_renderer("header-probe", function(next, node, ctx)
+              if ctx.part == "tool_header" then
+                assert(node.kind == "tool")
+                return smelt.layout.vbox({ smelt.layout.text("grouped " .. node.name), next(node, ctx) })
+              end
+              return next(node, ctx)
+            end)
+            smelt.transcript.extend_renderer("shell", function(next, node, ctx)
+              if node.name == "shell" and ctx.view_state == "collapsed" then
+                return smelt.layout.group_children({ part = "tool_header" })
+              end
+              return next(node, ctx)
+            end, { part = "group" })
+        "#,
+            )
+            .exec()
+            .unwrap();
+        let mut transcript = Transcript::new();
+        let command = format!("printf '{}'\necho last", "a".repeat(5000));
+        push_named_tool(
+            &mut transcript,
+            "1",
+            "bash",
+            &command,
+            ToolStatus::Ok,
+            tool_args(&[("command", &command)]),
+        );
+        push_named_tool(
+            &mut transcript,
+            "2",
+            "read_process_output",
+            "proc_1",
+            ToolStatus::Err,
+            tool_args(&[("id", "proc_1")]),
+        );
+        let mut projection = TranscriptProjection::new();
+        let theme = Theme::default();
+        let rows = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
+        let text = rows.join("\n");
+        assert!(text.contains("grouped bash"));
+        assert!(text.contains("echo last"), "{text}");
+        assert!(text.contains("read_process_output proc_1"));
+        assert!(!text.contains(" output"));
+        let id = projection.transcript_scene.nodes[0].id();
+        assert!(projection.fold_node(&transcript.history, id, FoldAction::Open));
+        let expanded = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
+        assert!(expanded.join("\n").contains("proc_1 output"));
     }
 
     #[test]

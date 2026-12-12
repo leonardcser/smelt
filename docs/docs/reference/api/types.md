@@ -1579,6 +1579,7 @@ Renderer context. Width, theme, and scroll state are intentionally absent.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `view_state` | `"collapsed"\|"peek"\|"expanded"\|"trimmed_head"\|"trimmed_tail"` | yes | Effective view state for the node currently being rendered. |
+| `part` | `"tool_header"` |  | Requested part when a group renders only part of a child. Otherwise nil. |
 | `renderer_generation` | `integer` | yes | Current renderer generation used for cache invalidation. |
 | `surface` | `string` | yes | Rendering surface name, currently `"transcript"`. |
 | `limits` | `table` | yes | Numeric product row budgets such as `tool_output_rows`. |
@@ -1746,6 +1747,7 @@ Registrations are copied and immutable.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `background_hl` | `string` |  | Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`. |
+| `output_rows` | `integer` |  | Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer. |
 | `render` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node` |  | Complete replacement renderer. |
 | `summary` | `fun(args: table<string, any>, ctx: { final: boolean }): string\|smelt.Span[][]\|nil` |  | What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream. |
 | `title` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string\|smelt.Span[][]\|nil` |  | Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary. |

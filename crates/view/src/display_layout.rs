@@ -5,8 +5,8 @@ use smelt_buffer::theme::intern;
 use smelt_core::lua::runtime::{LuaRuntime, TranscriptRenderNode};
 use smelt_edit::{BufCreateOpts, BufId, Buffer, Theme};
 use smelt_transcript::content::block_layout::{
-    BlockLayout, ContentRenderSpec, GutterSpec, HboxItem, IrLeaf, LayoutIr, LineSpec, LuaLeaf,
-    RetainedContentSpec, RetainedInlineSyntax, SourceViewIr, TextSpec,
+    BlockLayout, ContentRenderSpec, GroupChildPart, GutterSpec, HboxItem, IrLeaf, LayoutIr,
+    LineSpec, LuaLeaf, RetainedContentSpec, RetainedInlineSyntax, SourceViewIr, TextSpec,
 };
 use smelt_transcript::content::builder::{LineBuilder, Outcome};
 use smelt_transcript::content::highlight::InlineOptions;
@@ -259,12 +259,12 @@ impl<'a> TranscriptRenderEnv<'a> {
     }
 }
 
-pub struct CompileJob {
+struct CompileJob<'a> {
     id: RenderNodeId,
     key: DisplayCacheKey,
     view_state: ViewState,
     width: u16,
-    source: CompileJobSource,
+    source: CompileJobSource<'a>,
 }
 
 /// A compiled node ready for [`LayoutCache::insert_compiled_blocks`].
@@ -277,14 +277,16 @@ pub struct CompiledBlock {
     pub width: Option<u16>,
 }
 
-enum CompileJobSource {
+enum CompileJobSource<'a> {
     Metadata {
         node: TranscriptRenderNode,
         content_sources: Vec<TranscriptContent>,
     },
     Group {
-        node: TranscriptRenderNode,
-        children: Vec<GroupChildCompileSource>,
+        index: usize,
+        group: Box<RenderGroupNode>,
+        history: &'a BlockHistory,
+        policy: &'a TranscriptDefaultViewPolicy,
     },
     Ready(LayoutIr),
 }
@@ -317,7 +319,7 @@ fn blank_line_layout() -> LayoutIr {
     }))
 }
 
-impl CompileJob {
+impl CompileJob<'_> {
     fn compile(self, env: TranscriptRenderEnv<'_>) -> CompiledBlock {
         let width = self.width;
         let compiled = match self.source {
@@ -330,40 +332,68 @@ impl CompileJob {
                     group_children: None,
                     refresh_after_ms: None,
                 };
-                compile_node_with_lua(env.clone(), &node, self.view_state, width, &mut cache)
+                compile_node_with_lua(
+                    env.clone(),
+                    &node,
+                    GroupChildPart::Full,
+                    self.view_state,
+                    width,
+                    &mut cache,
+                )
             }
-            CompileJobSource::Group { node, children } => {
-                let mut child_layouts = Vec::with_capacity(children.len().saturating_mul(2));
+            CompileJobSource::Group {
+                index,
+                group,
+                history,
+                policy,
+            } => {
+                let node = group_render_node(index, &group, self.view_state);
                 let mut refresh_after_ms = None;
                 let mut reads_width = false;
-                for child in children {
-                    let mut cache = CompileLayoutCache {
-                        content_sources: &child.content_sources,
-                        group_children: None,
-                        refresh_after_ms: None,
-                    };
-                    let compiled = compile_node_with_lua(
-                        env.clone(),
-                        &child.node,
-                        child.view_state,
-                        width,
-                        &mut cache,
-                    );
-                    reads_width |= compiled.reads_width;
-                    if !child_layouts.is_empty() {
-                        child_layouts.push(blank_line_layout());
+                // Most collapsed groups need only bounded metadata. Resolve full
+                // child nodes only when their layout placeholder is visited.
+                let mut children = |part: GroupChildPart| {
+                    if part == GroupChildPart::Full && self.view_state != ViewState::Expanded {
+                        return BlockLayout::Vbox(Vec::new());
                     }
-                    child_layouts.push(compiled.layout);
-                    refresh_after_ms = earliest_delay(refresh_after_ms, compiled.refresh_after_ms);
-                }
-                let children = BlockLayout::Vbox(child_layouts);
+                    let mut child_layouts = Vec::new();
+                    for child in group_child_compile_sources(history, policy, &group, part) {
+                        let mut cache = CompileLayoutCache {
+                            content_sources: &child.content_sources,
+                            group_children: None,
+                            refresh_after_ms: None,
+                        };
+                        let compiled = compile_node_with_lua(
+                            env.clone(),
+                            &child.node,
+                            part,
+                            child.view_state,
+                            width,
+                            &mut cache,
+                        );
+                        reads_width |= compiled.reads_width;
+                        if part == GroupChildPart::Full && !child_layouts.is_empty() {
+                            child_layouts.push(blank_line_layout());
+                        }
+                        child_layouts.push(compiled.layout);
+                        refresh_after_ms =
+                            earliest_delay(refresh_after_ms, compiled.refresh_after_ms);
+                    }
+                    BlockLayout::Vbox(child_layouts)
+                };
                 let mut cache = CompileLayoutCache {
                     content_sources: &[],
-                    group_children: Some(&children),
+                    group_children: Some(&mut children),
                     refresh_after_ms: None,
                 };
-                let mut compiled =
-                    compile_node_with_lua(env.clone(), &node, self.view_state, width, &mut cache);
+                let mut compiled = compile_node_with_lua(
+                    env.clone(),
+                    &node,
+                    GroupChildPart::Full,
+                    self.view_state,
+                    width,
+                    &mut cache,
+                );
                 compiled.refresh_after_ms =
                     earliest_delay(compiled.refresh_after_ms, refresh_after_ms);
                 compiled.reads_width |= reads_width;
@@ -718,7 +748,7 @@ impl InlineSyntaxCache {
 
 struct CompileLayoutCache<'a> {
     content_sources: &'a [TranscriptContent],
-    group_children: Option<&'a LayoutIr>,
+    group_children: Option<&'a mut dyn FnMut(GroupChildPart) -> LayoutIr>,
     refresh_after_ms: Option<u64>,
 }
 
@@ -917,8 +947,6 @@ impl LayoutCache {
         ids: &[BlockId],
         keys: &[NodeLayoutKey],
     ) -> usize {
-        let renderer_generation = env.renderer_generation;
-        let render_env_key = env.render_env_key;
         let blocks = ids
             .iter()
             .copied()
@@ -939,29 +967,23 @@ impl LayoutCache {
                         )
                     })
             });
-        let jobs = self.collect_compile_jobs(
+        self.ensure_nodes(
+            env,
             history,
             &TranscriptDefaultViewPolicy::default(),
-            renderer_generation,
-            render_env_key,
             blocks,
-        );
-        let compiled = jobs.len();
-        self.compile_and_insert(env, jobs);
-        compiled
+        )
     }
 
-    /// Returns compile jobs for cache misses. The caller can run these jobs on
-    /// the current thread or schedule them onto a worker pool, then insert the
-    /// results with `insert_compiled_blocks`.
-    pub fn collect_compile_jobs(
+    pub(crate) fn ensure_nodes(
         &mut self,
+        env: TranscriptRenderEnv<'_>,
         history: &BlockHistory,
         policy: &TranscriptDefaultViewPolicy,
-        renderer_generation: u64,
-        render_env_key: u64,
         nodes: impl IntoIterator<Item = (usize, RenderNode, NodeLayoutKey)>,
-    ) -> Vec<CompileJob> {
+    ) -> usize {
+        let renderer_generation = env.renderer_generation;
+        let render_env_key = env.render_env_key;
         let _perf = smelt_perf::perf::begin("transcript:layout_cache:ensure_many");
 
         let mut jobs = Vec::new();
@@ -1074,12 +1096,10 @@ impl LayoutCache {
                     }
                 }
                 RenderNode::Group(group) => CompileJobSource::Group {
-                    node: group_render_node(index, &group, key.view_state),
-                    children: if key.view_state == ViewState::Expanded {
-                        group_child_compile_sources(history, policy, &group)
-                    } else {
-                        Vec::new()
-                    },
+                    index,
+                    group,
+                    history,
+                    policy,
                 },
             };
             jobs.push(CompileJob {
@@ -1095,19 +1115,15 @@ impl LayoutCache {
         }
         smelt_perf::perf::record_value("transcript:layout_cache:requested", requested);
         smelt_perf::perf::record_value("transcript:layout_cache:compiled", jobs.len() as u64);
-        jobs
-    }
-
-    pub fn compile_and_insert(&mut self, env: TranscriptRenderEnv<'_>, jobs: Vec<CompileJob>) {
-        let _perf = smelt_perf::perf::begin("transcript:layout_cache:compile_and_insert");
-        let mut layouts = Vec::with_capacity(jobs.len());
-        {
+        let count = jobs.len();
+        let layouts = {
             let _perf = smelt_perf::perf::begin("transcript:layout_cache:compile_layouts");
-            for job in jobs {
-                layouts.push(job.compile(env.clone()));
-            }
-        }
+            jobs.into_iter()
+                .map(|job| job.compile(env.clone()))
+                .collect()
+        };
         self.insert_compiled_blocks(layouts);
+        count
     }
 
     pub fn insert_compiled_blocks(&mut self, layouts: Vec<CompiledBlock>) {
@@ -1489,6 +1505,7 @@ pub fn compile_block(block: &Block) -> LayoutIr {
     compile_node_with_lua(
         TranscriptRenderEnv::new(&lua),
         &node,
+        GroupChildPart::Full,
         ViewState::Expanded,
         80,
         &mut cache,
@@ -1516,18 +1533,22 @@ fn group_render_node(
     )
 }
 
-fn group_child_compile_sources(
-    history: &BlockHistory,
-    policy: &TranscriptDefaultViewPolicy,
-    group: &RenderGroupNode,
-) -> Vec<GroupChildCompileSource> {
+fn group_child_compile_sources<'a>(
+    history: &'a BlockHistory,
+    policy: &'a TranscriptDefaultViewPolicy,
+    group: &'a RenderGroupNode,
+    part: GroupChildPart,
+) -> impl Iterator<Item = GroupChildCompileSource> + 'a {
     group
         .children
         .iter()
         .enumerate()
-        .filter_map(|(offset, child)| {
+        .filter_map(move |(offset, child)| {
             let block_index = group.child_range.start.saturating_add(offset);
             let block = history.block(child.id)?;
+            if part == GroupChildPart::ToolHeader && block.kind() != "tool" {
+                return None;
+            }
             let view_state = if matches!(
                 block,
                 Block::Delivery {
@@ -1552,7 +1573,6 @@ fn group_child_compile_sources(
                 content_sources: block_content_sources(block, history.tool_state(child.id)),
             })
         })
-        .collect()
 }
 
 fn block_render_node(
@@ -1587,6 +1607,7 @@ fn view_state_label(view_state: ViewState) -> &'static str {
 fn compile_node_with_lua(
     env: TranscriptRenderEnv<'_>,
     node: &TranscriptRenderNode,
+    part: GroupChildPart,
     view_state: ViewState,
     width: u16,
     cache: &mut CompileLayoutCache<'_>,
@@ -1595,7 +1616,7 @@ fn compile_node_with_lua(
     let index = node.index();
     let rendered = env
         .lua
-        .render_transcript_layout(node, view_state, env.now_ms, width);
+        .render_transcript_layout(node, part, view_state, env.now_ms, width);
     match compile_layout_ir_with_cache(&rendered.layout, cache) {
         Ok(layout) => CompiledLayout {
             layout,
@@ -1672,9 +1693,10 @@ fn compile_layout_ir_with_cache(
                 ir,
             ))))
         }
-        BlockLayout::Leaf(LuaLeaf::GroupChildren) => cache
+        BlockLayout::Leaf(LuaLeaf::GroupChildren(part)) => cache
             .group_children
-            .cloned()
+            .as_mut()
+            .map(|render| render(*part))
             .ok_or_else(|| "group child layouts are only available in group renderers".to_string()),
         BlockLayout::Leaf(LuaLeaf::Runs(spec)) => Ok(BlockLayout::Leaf(IrLeaf::Runs(spec.clone()))),
         BlockLayout::Leaf(LuaLeaf::Line(spec)) => Ok(BlockLayout::Leaf(IrLeaf::Line(spec.clone()))),

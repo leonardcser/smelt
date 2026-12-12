@@ -14,7 +14,7 @@ use crate::lua::{
 };
 use protocol::ToolOutcome;
 use smelt_transcript::content::block_layout::{
-    BlockLayout, ContentRenderSpec, ContentSpec, LuaLeaf, TextSpec,
+    BlockLayout, ContentRenderSpec, ContentSpec, GroupChildPart, LuaLeaf, TextSpec,
 };
 use smelt_transcript::content::display_safe_text;
 #[cfg(test)]
@@ -2398,6 +2398,7 @@ impl LuaRuntime {
     pub fn render_transcript_layout(
         &self,
         node: &TranscriptRenderNode,
+        part: GroupChildPart,
         view_state: smelt_transcript::transcript_model::ViewState,
         now_ms: u64,
         width: u16,
@@ -2436,6 +2437,7 @@ impl LuaRuntime {
             view_state,
             self.transcript_renderer_generation(),
             now_ms,
+            part,
         ) {
             Ok(table) => table,
             Err(error) => {
@@ -2790,8 +2792,12 @@ fn transcript_render_ctx_to_lua_table(
     view_state: smelt_transcript::transcript_model::ViewState,
     renderer_generation: u64,
     now_ms: u64,
+    part: GroupChildPart,
 ) -> LuaResult<mlua::Table> {
     let ctx = lua.create_table()?;
+    if part == GroupChildPart::ToolHeader {
+        ctx.set("part", "tool_header")?;
+    }
     ctx.set("view_state", view_state_label(view_state))?;
     ctx.set("renderer_generation", renderer_generation)?;
     ctx.set("surface", "transcript")?;
@@ -3181,6 +3187,7 @@ return function(root, base_ctx, width)
     end
     local ctx = setmetatable({}, ctx_meta)
     for key, value in pairs(base_ctx) do ctx[key] = value end
+    if depth > 1 then ctx.part = nil end
     if overrides then
       for key, value in pairs(overrides) do
         if key ~= "view_state" then
@@ -5207,6 +5214,7 @@ mod tests {
         );
         let rendered = rt.render_transcript_layout(
             &node,
+            GroupChildPart::Full,
             smelt_transcript::transcript_model::ViewState::Expanded,
             1_742_573_823_000,
             80,

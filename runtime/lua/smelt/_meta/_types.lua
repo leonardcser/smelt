@@ -1118,6 +1118,7 @@
 --- Renderer context. Width, theme, and scroll state are intentionally absent.
 ---@class smelt.transcript.Context
 ---@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state for the node currently being rendered.
+---@field part? "tool_header" Requested part when a group renders only part of a child. Otherwise nil.
 ---@field renderer_generation integer Current renderer generation used for cache invalidation.
 ---@field surface string Rendering surface name, currently `"transcript"`.
 ---@field limits table Numeric product row budgets such as `tool_output_rows`.
@@ -1225,6 +1226,7 @@
 --- Registrations are copied and immutable.
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
+---@field output_rows? integer Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
 ---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
 ---@field title? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.Span[][]|nil Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary.

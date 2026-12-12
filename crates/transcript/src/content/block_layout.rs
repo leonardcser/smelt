@@ -250,6 +250,12 @@ pub enum LayoutLeaf {
     Image(RetainedImageSpec),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupChildPart {
+    Full,
+    ToolHeader,
+}
+
 /// Width-independent leaf returned by Lua before transient source directives are
 /// compiled into serializable display IR.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -257,7 +263,7 @@ pub enum LuaLeaf {
     Text(TextSpec),
     Content(ContentSpec),
     ContentDiff(ContentDiffSpec),
-    GroupChildren,
+    GroupChildren(GroupChildPart),
 
     Runs(RunsSpec),
     Line(LineSpec),

@@ -84,12 +84,12 @@ Syntax-highlighted file-view render directive. Uses a single line-number column 
 ## `smelt.layout.group_children`
 
 ```lua
-fun(): smelt.layout.Node
+fun(opts: table?): smelt.layout.Node
 ```
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Opaque retained child-layout placeholder for transcript group renderers. Rust resolves each child independently, so updating one child does not serialize or recompile its siblings.
+Child layouts for expanded transcript groups. Pass `{ part = "tool_header" }` in any group view to show only the original tool headers, without output or gaps. Non-tool children are skipped.
 
 ## `smelt.layout.gutter`
 

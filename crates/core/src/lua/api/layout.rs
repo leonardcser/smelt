@@ -6,8 +6,8 @@ use mlua::prelude::*;
 use protocol::SpanStyle;
 use smelt_transcript::content::block_layout::{
     BlockLayout, CapKeep, CapMarker, CapSpec, CodeSpec, Constraint, ContentDiffSpec,
-    ContentRenderSpec, ContentSpec, DiffSpec, FileViewSpec, GutterSpec, HboxItem, ImageSpec,
-    LineSpec, LuaLeaf, MarkdownSpec, PanelSpec, RefreshSpec, RowPrefixSpec, RunsSpec,
+    ContentRenderSpec, ContentSpec, DiffSpec, FileViewSpec, GroupChildPart, GutterSpec, HboxItem,
+    ImageSpec, LineSpec, LuaLeaf, MarkdownSpec, PanelSpec, RefreshSpec, RowPrefixSpec, RunsSpec,
     SeparatorSpec, TextSpec,
 };
 
@@ -242,10 +242,18 @@ pub(super) fn register(
     )?;
     m.fn_(
         "group_children",
-        "Opaque retained child-layout placeholder for transcript group renderers. Rust resolves each child independently, so updating one child does not serialize or recompile its siblings.",
-        &[],
-        |_, ()| -> LuaResult<LuaBlockLayout> {
-            Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::GroupChildren)))
+        "Child layouts for expanded transcript groups. Pass `{ part = \"tool_header\" }` in any group view to show only the original tool headers, without output or gaps. Non-tool children are skipped.",
+        &["opts"],
+        |_, opts: Option<mlua::Table>| -> LuaResult<LuaBlockLayout> {
+            if let Some(opts) = &opts {
+                crate::lua::options::validate_keys(opts, &["part"], "smelt.layout.group_children")?;
+            }
+            let part = match opt::<String>(opts.as_ref(), "part")?.as_deref() {
+                None => GroupChildPart::Full,
+                Some("tool_header") => GroupChildPart::ToolHeader,
+                Some(part) => return Err(mlua::Error::external(format!("smelt.layout.group_children: unknown part `{part}`"))),
+            };
+            Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::GroupChildren(part))))
         },
     )?;
     m.fn_(

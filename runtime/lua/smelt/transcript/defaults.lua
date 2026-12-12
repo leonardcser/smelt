@@ -133,6 +133,7 @@ end
 ---@type fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
 function M.render_tool(block, ctx)
   local presentation = tool_presentation(block)
+  if ctx and ctx.part == "tool_header" then return render_tool_header(block, ctx, presentation) end
   if presentation.render then
     local rendered = presentation.render(block, ctx, presentation)
     return require_layout_result(block, "render", rendered, false)
@@ -517,6 +518,10 @@ end
 function M.render_tool_body(block, ctx, opts, presentation)
   opts = body_options(ctx, opts)
   presentation = tool_presentation(block, presentation)
+  if presentation.output_rows then
+    local limits = setmetatable({ tool_output_rows = presentation.output_rows }, { __index = ctx.limits })
+    ctx = setmetatable({ limits = limits }, { __index = ctx })
+  end
   local renderer = presentation.body
   local draft_renderer = presentation.draft
   if block.draft and draft_renderer then

@@ -37,6 +37,7 @@ smelt.transcript = smelt.transcript or {}
 --- Renderer context. Width, theme, and scroll state are intentionally absent.
 ---@class smelt.transcript.Context
 ---@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state for the node currently being rendered.
+---@field part? "tool_header" Requested part when a group renders only part of a child. Otherwise nil.
 ---@field renderer_generation integer Current renderer generation used for cache invalidation.
 ---@field surface string Rendering surface name, currently `"transcript"`.
 ---@field limits table Numeric product row budgets such as `tool_output_rows`.
@@ -154,6 +155,7 @@ smelt.transcript = smelt.transcript or {}
 --- Registrations are copied and immutable.
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
+---@field output_rows? integer Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
 ---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
 ---@field title? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.Span[][]|nil Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary.
@@ -176,6 +178,7 @@ local tool_presentation_callbacks = { "render", "summary", "title", "body", "dra
 local function copy_tool_presentation(presentation)
   local copy = {}
   copy.background_hl = presentation.background_hl
+  copy.output_rows = presentation.output_rows
   for _, field in ipairs(tool_presentation_callbacks) do
     copy[field] = presentation[field]
   end
@@ -304,6 +307,11 @@ function smelt.transcript.register_tool(name, presentation)
   end
   if presentation.background_hl ~= nil and type(presentation.background_hl) ~= "string" then
     error("smelt.transcript.register_tool: presentation.background_hl must be a string", 2)
+  end
+
+  local rows = presentation.output_rows
+  if rows ~= nil and (type(rows) ~= "number" or rows < 1 or not math.tointeger(rows)) then
+    error("smelt.transcript.register_tool: presentation.output_rows must be a positive integer", 2)
   end
 
   local retained = copy_tool_presentation(presentation)

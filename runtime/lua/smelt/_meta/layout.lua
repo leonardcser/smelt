@@ -35,8 +35,8 @@ layout.empty = nil
 ---@type fun(opts: table): smelt.layout.Node
 layout.file_view = nil
 
---- Opaque retained child-layout placeholder for transcript group renderers. Rust resolves each child independently, so updating one child does not serialize or recompile its siblings.
----@type fun(): smelt.layout.Node
+--- Child layouts for expanded transcript groups. Pass `{ part = "tool_header" }` in any group view to show only the original tool headers, without output or gaps. Non-tool children are skipped.
+---@type fun(opts: table?): smelt.layout.Node
 layout.group_children = nil
 
 --- Render `child` with an explicit non-selectable gutter prefix on each emitted row. `opts.text` defaults to two spaces. The prefix consumes display width before wrapping/measuring the child; `opts.styled = true` lets row-level styles include the prefix.
