@@ -240,7 +240,7 @@ impl TuiApp {
     /// current Lua entry returns, when re-entering the runtime is safe.
     pub(crate) fn queue_prompt_text_changed_if_dirty(
         &mut self,
-    ) -> Option<(std::sync::Arc<str>, usize)> {
+    ) -> Option<(std::sync::Arc<String>, usize)> {
         let buf = self
             .ui
             .buf(crate::app::PROMPT_EDIT_BUF)

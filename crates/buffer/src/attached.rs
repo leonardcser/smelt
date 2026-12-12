@@ -196,6 +196,9 @@ pub struct SourceEdit {
 pub(crate) struct SourceChanges {
     pub revision: u64,
     pending: Option<PendingEdit>,
+    // Unchanged prefix and suffix since the preceding revision. Unlike the
+    // renderer's pending span, these survive a render between notifications.
+    pub last_unchanged: (usize, usize),
 }
 
 /// Edits since the last render, coalesced into one changed span.
@@ -215,6 +218,7 @@ impl SourceChanges {
     pub fn record(&mut self, start: usize, removed: usize, len: usize) {
         self.revision = self.revision.wrapping_add(1);
         let tail = len - start - removed;
+        self.last_unchanged = (start, tail);
         self.pending = Some(match self.pending {
             None => PendingEdit {
                 start,
@@ -232,6 +236,7 @@ impl SourceChanges {
     /// Note a source change that leaves its rendering as it is.
     pub fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.last_unchanged = (0, 0);
     }
 
     /// What changed since the last render, for a source now `len` bytes long.

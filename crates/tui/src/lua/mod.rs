@@ -1251,7 +1251,7 @@ mod tests {
             crate::smelt_edit::LuaHandle(id),
             crate::smelt_edit::WinId(0),
             &crate::smelt_edit::Payload::Text {
-                content: "hi".into(),
+                content: std::sync::Arc::new("hi".into()),
             },
         );
         let t: String = rt.lua.load("return _G.t").eval().unwrap();
@@ -1261,7 +1261,7 @@ mod tests {
     #[test]
     fn text_events_release_rust_snapshots_before_lua_collection() {
         let rt = LuaRuntime::new();
-        let content: std::sync::Arc<str> = "saved".into();
+        let content = std::sync::Arc::new(String::from("saved"));
         for source in [
             "function() called = true end",
             "function(...) saved_event = ... end",

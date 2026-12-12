@@ -2717,6 +2717,21 @@ fn lua_steer_while_idle_starts_turn() {
 }
 
 #[test]
+fn queued_prompt_notifications_keep_their_own_text() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let edit = |app: &mut TestApp, c| {
+        let buf = app.tui.ui.buf_mut(crate::app::PROMPT_EDIT_BUF).unwrap();
+        let end = buf.source().len();
+        buf.text_mut().insert(end, c);
+        app.tui.queue_prompt_text_changed_if_dirty().unwrap().0
+    };
+    let first = edit(&mut app, '世');
+    let second = edit(&mut app, '界');
+    assert_eq!(first.as_str(), "世");
+    assert_eq!(second.as_str(), "世界");
+}
+
+#[test]
 fn unchanged_prompt_notifications_do_not_copy_source() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.feed_one(SourceEvent::Term(Event::Paste("x".repeat(1_048_576))));

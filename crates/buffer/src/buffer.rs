@@ -1150,6 +1150,19 @@ impl Buffer {
         self.source_changes.revision
     }
 
+    /// Update a copy of this buffer's source at `tick`. Multiple intervening
+    /// edits (or a wholesale replacement) require copying the entire source.
+    pub fn update_source_copy(&self, tick: u64, copy: &mut String) {
+        let (start, tail) = self.source_changes.last_unchanged;
+        if tick.wrapping_add(1) == self.source_tick() && start + tail <= copy.len() {
+            let changed = crate::text::slice(self.source(), start..self.source.len() - tail);
+            let old_end = copy.len() - tail;
+            crate::text::replace_range(copy, start..old_end, changed);
+        } else {
+            self.source().clone_into(copy);
+        }
+    }
+
     /// Mutable access to source + attachment ids as a single
     /// invariant-preserving wrapper. Use this instead of raw `&mut String`
     /// for any mutation that might add/remove attachment markers - the
@@ -2602,6 +2615,23 @@ mod tests {
             ]
         );
         assert_eq!(buf.get_line(0), Some("y@20"));
+    }
+
+    #[test]
+    fn source_copy_follows_edits_across_renders_and_skipped_notifications() {
+        let mut buf = make_buf().attach(StubParser::new());
+        buf.set_source("a🦀b".into());
+        let mut copy = buf.source().to_owned();
+        let tick = buf.source_tick();
+        buf.text_mut().replace_range(1..5, "界");
+        buf.ensure_rendered_at(20);
+        buf.update_source_copy(tick, &mut copy);
+        assert_eq!(copy, "a界b");
+        let tick = buf.source_tick();
+        buf.text_mut().insert(0, 'é');
+        buf.text_mut().insert(3, 'λ');
+        buf.update_source_copy(tick, &mut copy);
+        assert_eq!(copy, "éaλ界b");
     }
 
     #[test]

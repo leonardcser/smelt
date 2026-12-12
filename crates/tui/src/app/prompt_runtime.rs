@@ -17,7 +17,7 @@ pub(crate) struct PromptRuntime {
     input: PromptState,
     queues: InputQueue<QueuedInput>,
     queue_revision: u64,
-    last_published_text: std::sync::Arc<str>,
+    last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
     height: PromptHeightState,
     placeholders: PlaceholderState,
@@ -65,7 +65,7 @@ impl PromptRuntime {
             input,
             queues: InputQueue::default(),
             queue_revision: 0,
-            last_published_text: std::sync::Arc::from(""),
+            last_published_text: std::sync::Arc::default(),
             last_published_source: None,
             height: PromptHeightState::default(),
             placeholders,
@@ -403,16 +403,31 @@ impl PromptRuntime {
             .collect()
     }
 
-    pub(crate) fn publish_text_if_changed(&mut self, buf: &Buffer) -> Option<std::sync::Arc<str>> {
+    pub(crate) fn publish_text_if_changed(
+        &mut self,
+        buf: &Buffer,
+    ) -> Option<std::sync::Arc<String>> {
         let source = (buf.id(), buf.source_tick());
         if self.last_published_source == Some(source) {
             return None;
         }
-        self.last_published_source = Some(source);
+        let previous = self.last_published_source.replace(source);
         if self.last_published_text.as_ref() == buf.source() {
             return None;
         }
-        self.last_published_text = std::sync::Arc::from(buf.source());
+        // Once callbacks drain we own the snapshot again. Reuse its storage,
+        // but never mutate a queued event or keep a large paste after clearing.
+        match (
+            previous,
+            std::sync::Arc::get_mut(&mut self.last_published_text),
+        ) {
+            (Some((id, tick)), Some(text))
+                if id == buf.id() && text.capacity() / 4 <= buf.source().len() =>
+            {
+                buf.update_source_copy(tick, text);
+            }
+            _ => self.last_published_text = std::sync::Arc::new(buf.source().to_owned()),
+        }
         Some(std::sync::Arc::clone(&self.last_published_text))
     }
 

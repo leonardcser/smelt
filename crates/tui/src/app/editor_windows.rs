@@ -129,7 +129,7 @@ impl TuiApp {
             .ui
             .win(win)
             .and_then(|w| self.ui.buf(w.buf))
-            .map(|b| std::sync::Arc::<str>::from(b.full_text().as_ref()))
+            .map(|b| std::sync::Arc::new(b.full_text().into_owned()))
         else {
             return;
         };
