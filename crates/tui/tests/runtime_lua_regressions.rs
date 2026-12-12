@@ -1645,7 +1645,16 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
     let bar_src = BAR_LUA.to_string();
     let bar_loader = lua
         .create_function(move |lua, ()| {
-            lua.load("smelt.style = __smelt_style_stub(); __smelt_internal = { signal = { on_shared = smelt.signal.on } }").exec()?;
+            lua.load(
+                r#"
+                smelt.style = __smelt_style_stub()
+                __smelt_internal = {
+                  signal = { on_shared = smelt.signal.on },
+                  prompt = { __empty = function() return smelt.prompt.text() == "" end },
+                }
+                "#,
+            )
+            .exec()?;
             lua.load(&bar_src).eval::<mlua::Value>()
         })
         .expect("bar loader");
