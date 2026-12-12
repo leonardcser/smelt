@@ -193,7 +193,6 @@ impl TuiApp {
                 window_scroll_before,
                 crate::app::transcript::TranscriptProjectionRestore::default(),
                 Some(target_scroll),
-                None,
             );
         }
 

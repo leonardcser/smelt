@@ -1133,6 +1133,11 @@ fn measure_sparse_search_navigation(app: &mut TestApp, report_perf: bool) -> (f6
         search_perf_snapshot("sparse_common_hot_next100", &common_snapshot);
     }
     assert_no_full_session_reads(&common_snapshot, "sparse_common_hot_next100");
+    // Loading sparse history can add frames, but no frame needs a second plan.
+    assert_eq!(
+        perf_duration_count(&common_snapshot, "transcript:plan_viewport_projection"),
+        perf_duration_count(&common_snapshot, "compositor:project_transcript"),
+    );
     (rare_ms, common_submit_ms, next100_ms)
 }
 

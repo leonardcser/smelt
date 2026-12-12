@@ -1,4 +1,4 @@
-use crate::app::transcript::{TranscriptProjectionHint, TranscriptProjectionRestore};
+use crate::app::transcript::TranscriptProjectionRestore;
 use crate::app::transcript_scroll_trace::{
     TranscriptScrollIntent, TranscriptScrollTraceRenderInput,
 };
@@ -132,42 +132,6 @@ impl TuiApp {
             window_scroll_before,
             TranscriptProjectionRestore::default(),
             None,
-            None,
-        );
-    }
-
-    pub(crate) fn record_transcript_scroll_intent_with_hint(
-        &mut self,
-        label: impl Into<String>,
-        intent: TranscriptScrollIntent,
-        window_scroll_before: RowIndex,
-        hint: TranscriptProjectionHint,
-    ) {
-        self.record_transcript_scroll_intent_for_projection(
-            label,
-            intent,
-            window_scroll_before,
-            TranscriptProjectionRestore::default(),
-            None,
-            Some(hint),
-        );
-    }
-
-    pub(crate) fn record_transcript_scroll_intent_from_document_command(
-        &mut self,
-        label: impl Into<String>,
-        intent: TranscriptScrollIntent,
-        window_scroll_before: RowIndex,
-        restore: TranscriptProjectionRestore,
-        local_scroll_top: Option<RowIndex>,
-    ) {
-        self.record_transcript_scroll_intent_for_projection(
-            label,
-            intent,
-            window_scroll_before,
-            restore,
-            local_scroll_top,
-            None,
         );
     }
 
@@ -178,7 +142,6 @@ impl TuiApp {
         window_scroll_before: RowIndex,
         mut restore: TranscriptProjectionRestore,
         local_scroll_top: Option<RowIndex>,
-        hint: Option<TranscriptProjectionHint>,
     ) {
         let label = label.into();
         if matches!(&intent, TranscriptScrollIntent::UserDelta { .. })
@@ -222,12 +185,9 @@ impl TuiApp {
                 win.pin_current_scroll();
             }
         }
-        let projected_intent = self.conversation.set_pending_transcript_projection(
-            intent,
-            restore,
-            local_scroll_top,
-            hint,
-        );
+        let projected_intent =
+            self.conversation
+                .set_pending_transcript_projection(intent, restore, local_scroll_top);
         if !self.conversation.transcript().scroll_trace_enabled() {
             return;
         }

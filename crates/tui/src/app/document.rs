@@ -598,7 +598,7 @@ impl TuiApp {
                 cursor_screen_row: Some(viewport_rows.saturating_sub(1)),
                 cursor_document_position: None,
             };
-            self.record_transcript_scroll_intent_from_document_command(
+            self.record_transcript_scroll_intent_for_projection(
                 "document_command",
                 TranscriptScrollIntent::Tail,
                 window_scroll_before,
@@ -648,7 +648,7 @@ impl TuiApp {
                     cursor_screen_row: Some(local_scroll.cursor_screen_row),
                     cursor_document_position: None,
                 };
-                self.record_transcript_scroll_intent_from_document_command(
+                self.record_transcript_scroll_intent_for_projection(
                     "document_command",
                     TranscriptScrollIntent::UserDelta {
                         rows: local_scroll.rows,
@@ -778,7 +778,7 @@ impl TuiApp {
                 );
             }
             if let Some((label, intent, before, restore)) = transcript_scroll_intent.as_ref() {
-                self.record_transcript_scroll_intent_from_document_command(
+                self.record_transcript_scroll_intent_for_projection(
                     *label,
                     intent.clone(),
                     *before,
@@ -816,7 +816,7 @@ impl TuiApp {
         if !defer_transcript_window_scroll {
             if let Some((label, intent, before, restore)) = transcript_scroll_intent.as_ref() {
                 self.conversation.clear_pending_transcript_local_scroll();
-                self.record_transcript_scroll_intent_from_document_command(
+                self.record_transcript_scroll_intent_for_projection(
                     *label,
                     intent.clone(),
                     *before,

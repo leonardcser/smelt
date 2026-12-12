@@ -413,7 +413,7 @@ impl ConversationRuntime {
             .open
             .document_mut()
             .records_mut()
-            .resolve_search_range_anchor(lua, width, theme, anchor)
+            .resolve_search_range_anchor(lua, width, theme, &anchor)
     }
 
     pub(crate) fn transcript_node_metadata_at_row(
@@ -600,16 +600,16 @@ impl ConversationRuntime {
         theme: &std::sync::Arc<crate::smelt_edit::Theme>,
         ui: &mut crate::smelt_edit::Ui,
         request: crate::smelt_edit::MaterializeRequest,
-        search_projection: super::render_loop::TranscriptSearchProjection<'_>,
-    ) {
+        search: Option<super::transcript::TranscriptSearchRangeAnchor>,
+    ) -> Option<super::transcript::TranscriptSearchMatch> {
         super::render_loop::prepare_transcript_window(
             self.runtime.open.document_mut().records_mut(),
             lua,
             theme,
             ui,
             request,
-            search_projection,
-        );
+            search,
+        )
     }
 
     pub(super) fn transcript_load_context_id(&self) -> u64 {
@@ -727,13 +727,12 @@ impl ConversationRuntime {
         intent: super::transcript_scroll_trace::TranscriptScrollIntent,
         restore: super::transcript::TranscriptProjectionRestore,
         local_scroll_top: Option<crate::smelt_edit::RowIndex>,
-        hint: Option<super::transcript::TranscriptProjectionHint>,
     ) -> super::transcript_scroll_trace::TranscriptScrollIntent {
         self.runtime
             .open
             .document_mut()
             .records_mut()
-            .set_pending_projection_with_hint(intent, restore, local_scroll_top, hint)
+            .set_pending_projection(intent, restore, local_scroll_top)
     }
 
     pub(crate) fn drop_pending_transcript_projection(&mut self) {

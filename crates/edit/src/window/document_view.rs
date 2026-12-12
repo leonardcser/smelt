@@ -474,9 +474,16 @@ impl Window {
             .then_some(self.document_view_state_ref().cursor)
     }
 
-    pub fn set_row_cursor(&mut self, buf: &Buffer, position: DocPosition) -> bool {
+    /// Place the cursor without changing the scroll chosen by the projection.
+    pub fn set_viewer_doc_cursor(&mut self, buf: &Buffer, position: DocPosition) -> bool {
         if !self.document_view_state_ref().active {
-            return false;
+            let row = row_to_usize(position.row);
+            if row >= buf.line_count() {
+                return false;
+            }
+            self.set_cpos(buf.byte_at_display_byte_pos(row, position.byte_col));
+            self.resync_display_coords(buf);
+            return true;
         }
         let mut state = *self.document_view_state_ref();
         if !state.materialized.contains_abs_row(position.row) {

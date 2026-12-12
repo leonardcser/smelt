@@ -551,23 +551,11 @@ impl TranscriptProjectionRestore {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TranscriptProjectionHint {
-    SearchProjectedRow {
-        width: u16,
-        anchor: TranscriptSearchAnchor,
-        start_byte_col: usize,
-        row: RowIndex,
-        prefer_projected_row: bool,
-    },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingTranscriptProjection {
     intent: TranscriptScrollIntent,
     restore: TranscriptProjectionRestore,
     local_scroll_top: Option<RowIndex>,
-    hint: Option<TranscriptProjectionHint>,
     active_record_range_before: Option<TranscriptRecordTraceRange>,
 }
 
@@ -632,11 +620,6 @@ impl Default for TranscriptViewportState {
             needs_tail_repin: false,
         }
     }
-}
-
-struct TranscriptViewportIntent {
-    intent: TranscriptScrollIntent,
-    hint: Option<TranscriptProjectionHint>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1424,30 +1407,23 @@ impl TranscriptDocument {
     }
 
     pub(crate) fn set_pending_scroll_intent(&mut self, intent: TranscriptScrollIntent) {
-        self.set_pending_projection_with_hint(
-            intent,
-            TranscriptProjectionRestore::default(),
-            None,
-            None,
-        );
+        self.set_pending_projection(intent, TranscriptProjectionRestore::default(), None);
     }
 
     fn clear_pending_projection(&mut self) {
         self.viewport.state.pending_projection = None;
     }
 
-    pub(crate) fn set_pending_projection_with_hint(
+    pub(crate) fn set_pending_projection(
         &mut self,
         intent: TranscriptScrollIntent,
         restore: TranscriptProjectionRestore,
         local_scroll_top: Option<RowIndex>,
-        hint: Option<TranscriptProjectionHint>,
     ) -> TranscriptScrollIntent {
         let active_record_range_before = Self::trace_record_range(self.active_range());
         let previous = self.viewport.state.pending_projection.take();
         let mut next_restore = restore;
-        let (intent, local_scroll_top, hint, active_record_range_before) = match (previous, intent)
-        {
+        let (intent, local_scroll_top, active_record_range_before) = match (previous, intent) {
             (
                 Some(PendingTranscriptProjection {
                     intent: TranscriptScrollIntent::UserDelta { rows: pending },
@@ -1468,7 +1444,6 @@ impl TranscriptDocument {
                         rows: pending.saturating_add(rows),
                     },
                     local_scroll_top,
-                    None,
                     active_record_range_before,
                 )
             }
@@ -1494,12 +1469,9 @@ impl TranscriptDocument {
                 let local_scroll_top = local_scroll_top.or_else(|| {
                     pending_local_scroll_top.map(|scroll_top| add_signed_row(scroll_top, rows))
                 });
-                (intent, local_scroll_top, None, active_record_range_before)
+                (intent, local_scroll_top, active_record_range_before)
             }
-            (_, intent @ TranscriptScrollIntent::UserDelta { .. }) => {
-                (intent, local_scroll_top, None, active_record_range_before)
-            }
-            (_, intent) => (intent, local_scroll_top, hint, active_record_range_before),
+            (_, intent) => (intent, local_scroll_top, active_record_range_before),
         };
         match intent {
             TranscriptScrollIntent::Tail => {
@@ -1530,7 +1502,6 @@ impl TranscriptDocument {
             intent,
             restore: next_restore,
             local_scroll_top,
-            hint,
             active_record_range_before,
         });
         stored_intent
@@ -1666,13 +1637,51 @@ impl TranscriptDocument {
         }
     }
 
+    /// Reflow can change both the row and byte columns of the nth match.
+    /// Resolve it before planning so scroll and cursor use the same target.
+    pub(super) fn prepare_search_jump(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        theme: &Theme,
+        width_changed: bool,
+        search: &mut TranscriptSearchRangeAnchor,
+    ) {
+        if !width_changed
+            && self.search_anchor_at_row(lua, width, search.matched.range.start.row)
+                == search.matched.anchor
+        {
+            return;
+        }
+        let matched = self.resolve_search_range_anchor(lua, width, theme, search);
+        if let Some(PendingTranscriptProjection {
+            intent:
+                TranscriptScrollIntent::SearchJump {
+                    anchor,
+                    match_start_byte_col,
+                    match_end_byte_col,
+                    ..
+                },
+            ..
+        }) = &mut self.viewport.state.pending_projection
+        {
+            *anchor = matched.anchor;
+            *match_start_byte_col = matched.start_byte_col();
+            *match_end_byte_col = matched.end_byte_col();
+            search.matched = matched;
+        }
+    }
+
     pub(crate) fn has_pending_search_projection(&self) -> bool {
         self.viewport
             .state
             .pending_projection
             .as_ref()
             .is_some_and(|pending| {
-                matches!(pending.intent, TranscriptScrollIntent::SearchJump { .. })
+                // Restoring a preview places a cursor, not a search match.
+                matches!(pending.intent, TranscriptScrollIntent::SearchJump {
+                    match_start_byte_col, match_end_byte_col, ..
+                } if match_start_byte_col < match_end_byte_col)
             })
     }
 
@@ -4155,14 +4164,11 @@ impl TranscriptDocument {
     fn take_viewport_intent(
         &mut self,
         input: TranscriptViewportProjectionInput,
-    ) -> TranscriptViewportIntent {
+    ) -> TranscriptScrollIntent {
         if let Some(pending) = self.viewport.state.pending_projection.as_ref() {
-            return TranscriptViewportIntent {
-                intent: pending.intent.clone(),
-                hint: pending.hint,
-            };
+            return pending.intent.clone();
         }
-        let intent = if input.follow_tail {
+        if input.follow_tail {
             TranscriptScrollIntent::Tail
         } else if input.width_changed {
             TranscriptScrollIntent::ResizeReflow {
@@ -4170,8 +4176,7 @@ impl TranscriptDocument {
             }
         } else {
             TranscriptScrollIntent::PreserveViewport
-        };
-        TranscriptViewportIntent { intent, hint: None }
+        }
     }
 
     fn max_scroll_for_total(total_rows: RowIndex, viewport_rows: u16) -> RowIndex {
@@ -4320,14 +4325,7 @@ impl TranscriptDocument {
         viewport_rows: u16,
         matched: TranscriptSearchMatch,
     ) -> Option<RowIndex> {
-        self.row_for_search_anchor(
-            lua,
-            width,
-            viewport_rows,
-            matched.anchor,
-            matched.start_byte_col(),
-            None,
-        )
+        self.row_for_search_anchor(lua, width, viewport_rows, matched.anchor)
     }
 
     fn row_for_search_anchor(
@@ -4336,8 +4334,6 @@ impl TranscriptDocument {
         width: u16,
         viewport_rows: u16,
         anchor: TranscriptSearchAnchor,
-        start_byte_col: usize,
-        hint: Option<TranscriptProjectionHint>,
     ) -> Option<RowIndex> {
         match anchor {
             TranscriptSearchAnchor::Content(node_anchor) => {
@@ -4346,28 +4342,7 @@ impl TranscriptDocument {
                     viewport_rows,
                     WindowTarget::Holding(node_anchor.record_index),
                 );
-                let (hinted_row, prefer_projected_row) = match hint {
-                    Some(TranscriptProjectionHint::SearchProjectedRow {
-                        width: hint_width,
-                        anchor: hint_anchor,
-                        start_byte_col: hint_start_byte_col,
-                        row,
-                        prefer_projected_row,
-                    }) if hint_width.max(1) == width.max(1)
-                        && hint_anchor == anchor
-                        && hint_start_byte_col == start_byte_col =>
-                    {
-                        (Some(row), prefer_projected_row)
-                    }
-                    _ => (None, false),
-                };
-                let anchored_row =
-                    self.row_for_node_anchor(lua, width, viewport_rows, node_anchor)?;
-                if prefer_projected_row {
-                    hinted_row.or(Some(anchored_row))
-                } else {
-                    Some(anchored_row)
-                }
+                self.row_for_node_anchor(lua, width, viewport_rows, node_anchor)
             }
             TranscriptSearchAnchor::EstimatedRow(row) => Some(row),
         }
@@ -4581,7 +4556,6 @@ impl TranscriptDocument {
         viewport_rows: u16,
         fallback_scroll_top: RowIndex,
         intent: &TranscriptScrollIntent,
-        hint: Option<TranscriptProjectionHint>,
     ) -> (
         smelt_view::transcript_buf::ScrollTarget,
         Option<TranscriptCursorTarget>,
@@ -4835,14 +4809,8 @@ impl TranscriptDocument {
                 match_start_byte_col,
                 match_end_byte_col,
             } => {
-                let Some(row) = self.row_for_search_anchor(
-                    lua,
-                    width,
-                    viewport_rows,
-                    *anchor,
-                    *match_start_byte_col,
-                    hint,
-                ) else {
+                let Some(row) = self.row_for_search_anchor(lua, width, viewport_rows, *anchor)
+                else {
                     return (
                         smelt_view::transcript_buf::ScrollTarget::visible_tail(),
                         None,
@@ -4983,9 +4951,10 @@ impl TranscriptDocument {
                 end_byte_col,
             ),
             TranscriptCursorTarget::Search {
-                anchor: TranscriptSearchAnchor::EstimatedRow(_),
-                ..
-            } => return None,
+                anchor: TranscriptSearchAnchor::EstimatedRow(row),
+                start_byte_col,
+                end_byte_col,
+            } => (row, start_byte_col, end_byte_col),
             TranscriptCursorTarget::ResolvedPosition { row, byte_col } => (row, byte_col, byte_col),
             TranscriptCursorTarget::BlockPosition {
                 row_anchor,
@@ -5127,8 +5096,7 @@ impl TranscriptDocument {
             .as_ref()
             .map(|pending| pending.active_record_range_before)
             .unwrap_or_else(|| Self::trace_record_range(self.active_range()));
-        let pending_intent = self.take_viewport_intent(input);
-        let mut intent = pending_intent.intent;
+        let mut intent = self.take_viewport_intent(input);
         if matches!(intent, TranscriptScrollIntent::ResizeReflow { .. }) {
             self.reflow_viewport_anchor(lua, width);
         }
@@ -5241,7 +5209,6 @@ impl TranscriptDocument {
                     viewport_rows,
                     projection_fallback_scroll_top,
                     &intent,
-                    pending_intent.hint,
                 ),
         };
         let unresolved_command_target = matches!(
@@ -5273,7 +5240,6 @@ impl TranscriptDocument {
                         intent: intent.clone(),
                         restore: TranscriptProjectionRestore::default(),
                         local_scroll_top: None,
-                        hint: pending_intent.hint,
                         active_record_range_before,
                     })
                 });
@@ -5316,7 +5282,6 @@ impl TranscriptDocument {
                             intent: intent.clone(),
                             restore: TranscriptProjectionRestore::default(),
                             local_scroll_top: None,
-                            hint: pending_intent.hint,
                             active_record_range_before,
                         })
                     });
@@ -5949,7 +5914,7 @@ impl TranscriptDocument {
         lua: &LuaRuntime,
         width: u16,
         theme: &Theme,
-        anchor: TranscriptSearchRangeAnchor,
+        anchor: &TranscriptSearchRangeAnchor,
     ) -> TranscriptSearchMatch {
         let mut fallback = anchor.matched;
         if let TranscriptSearchAnchor::Content(target) = fallback.anchor {
@@ -5988,14 +5953,7 @@ impl TranscriptDocument {
             }
         }
 
-        if let Some(row) = self.row_for_search_anchor(
-            lua,
-            width,
-            20,
-            fallback.anchor,
-            fallback.start_byte_col(),
-            None,
-        ) {
+        if let Some(row) = self.row_for_search_anchor(lua, width, 20, fallback.anchor) {
             fallback.range.start.row = row;
             fallback.range.end.row = row;
         }
@@ -9227,7 +9185,7 @@ mod document_tests {
         assert!(resolved.row < replacement.first_row + replacement.rows);
 
         let resolved_search = document
-            .row_for_search_anchor(&lua, width, 20, search_anchor, 0, None)
+            .row_for_search_anchor(&lua, width, 20, search_anchor)
             .expect("search anchor follows replacement group");
         let search_replacement = document
             .node_metadata_at_row(&lua, width, resolved_search)
@@ -9918,7 +9876,7 @@ impl TuiApp {
         };
         if cursor.is_none() {
             let cursor_document_position = self.transcript_win().document_view_state().cursor;
-            self.record_transcript_scroll_intent_from_document_command(
+            self.record_transcript_scroll_intent_for_projection(
                 "reveal_block",
                 intent,
                 window_scroll_before,

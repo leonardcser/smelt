@@ -1,6 +1,5 @@
 //! Mouse event handling: wheel scrolling, drag-select, scrollbar drag, cell-click hit-testing.
 
-use crate::app::transcript::TranscriptProjectionRestore;
 use crate::app::transcript_scroll_trace::TranscriptScrollIntent;
 use crate::app::{AppFocus, EventOutcome, TuiApp};
 use crate::content::layout::HitRegion;
@@ -137,13 +136,10 @@ impl TuiApp {
         if !self.transcript_drag_can_autoscroll(delta) {
             return false;
         }
-        self.record_transcript_scroll_intent_for_projection(
+        self.record_transcript_scroll_intent(
             candidate.label,
             candidate.intent,
             candidate.window_scroll_before,
-            TranscriptProjectionRestore::default(),
-            None,
-            None,
         );
         true
     }
@@ -257,13 +253,10 @@ impl TuiApp {
     fn apply_transcript_scroll_input(&mut self, candidate: TranscriptScrollInputCandidate) -> bool {
         match candidate.target {
             TranscriptScrollTarget::Main => {
-                self.record_transcript_scroll_intent_for_projection(
+                self.record_transcript_scroll_intent(
                     candidate.label,
                     candidate.intent,
                     candidate.window_scroll_before,
-                    TranscriptProjectionRestore::default(),
-                    None,
-                    None,
                 );
                 true
             }

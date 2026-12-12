@@ -323,29 +323,6 @@ impl OverlayRuntime {
         *session_changedtick = changedtick;
     }
 
-    pub(crate) fn update_current_transcript_search_range(
-        &mut self,
-        target: WinId,
-        range: DocRange,
-    ) {
-        let Some(session) = self.search.session.as_mut() else {
-            return;
-        };
-        if session.target != target {
-            return;
-        }
-        let SearchBackend::Transcript(transcript) = &mut session.backend else {
-            return;
-        };
-        let Some(current) = transcript.current else {
-            return;
-        };
-        let Some(matched) = transcript.matches.get_mut(current) else {
-            return;
-        };
-        matched.range = range;
-    }
-
     pub(crate) fn replace_current_transcript_search_match(
         &mut self,
         matched: TranscriptSearchMatch,

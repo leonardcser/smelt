@@ -231,6 +231,36 @@ fn interrupted_tool_turn_in_a_sparse_transcript_saves() {
 }
 
 #[test]
+fn transcript_search_places_cursor_at_start_of_matched_grapheme() {
+    let mut app = searchable_transcript_app();
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "prefix 👩\u{200d}💻 suffix".into(),
+    });
+    app.render_silent();
+    app.tui.submit_search(
+        crate::app::TRANSCRIPT_WIN,
+        crate::app::search::SearchDirection::Forward,
+        "💻".into(),
+    );
+    settle_search(&mut app);
+    let range = app
+        .overlays_probe()
+        .search_session()
+        .unwrap()
+        .current_range()
+        .unwrap()
+        .rows()
+        .unwrap();
+    assert_eq!(
+        range.end.byte_col - range.start.byte_col,
+        "👩\u{200d}💻".len()
+    );
+    let win = app.tui.ui.win(crate::app::TRANSCRIPT_WIN).unwrap();
+    let buf = app.tui.ui.buf(win.buf).unwrap();
+    assert_eq!(win.viewer_doc_cursor(buf), Some(range.start));
+}
+
+#[test]
 fn transcript_search_renders_and_edits_unicode_by_grapheme() {
     let mut app = searchable_transcript_app();
     let input = "e\u{301}👩\u{200d}💻9\u{fe0f}🇨🇦";
@@ -1420,6 +1450,26 @@ fn transcript_search_repeats_visit_every_sparse_match_in_order_and_wrap() {
             assert_eq!(current_needle(&mut app), expected, "{key} press {press}");
         }
     }
+}
+
+#[test]
+fn transcript_search_star_skips_current_word_when_another_load_is_pending() {
+    let mut app = sparse_search_app(1000, |idx| match idx {
+        20 => "distant".into(),
+        998 | 999 => format!("needle {idx:03}"),
+        _ => format!("block {idx}"),
+    });
+    app.type_char('G');
+    app.type_char('0');
+    app.tui.submit_search(
+        crate::app::TRANSCRIPT_WIN,
+        crate::app::search::SearchDirection::Forward,
+        "distant".into(),
+    );
+    assert!(app.tui.conversation.transcript_window_load_is_pending());
+    app.type_unsettled("*");
+    settle_search(&mut app);
+    assert_eq!(current_needle(&mut app), 998);
 }
 
 #[test]

@@ -176,12 +176,6 @@ pub(crate) enum EngineOutputDrainOutcome {
     FrameBoundary,
 }
 
-pub(super) struct TranscriptSearchProjection<'a> {
-    pub(super) anchor: Option<crate::app::transcript::TranscriptSearchRangeAnchor>,
-    pub(super) range_after: &'a mut Option<crate::smelt_edit::DocRange>,
-    pub(super) match_after: &'a mut Option<crate::app::transcript::TranscriptSearchMatch>,
-}
-
 fn record_transcript_projection_pending(
     pending: crate::app::transcript::TranscriptProjectionPending,
 ) {
@@ -201,26 +195,6 @@ fn record_transcript_projection_pending(
         TranscriptProjectionPending::FarSeek => "transcript:projection_pending:far_seek",
     };
     smelt_perf::perf::record_value(metric, 1);
-}
-
-fn transcript_search_range_matches_buffer(
-    buf: &crate::smelt_edit::Buffer,
-    materialized: crate::smelt_edit::MaterializedRows,
-    range: crate::smelt_edit::DocRange,
-    query: &str,
-) -> bool {
-    if range.start.row != range.end.row {
-        return false;
-    }
-    if !materialized.contains_abs_row(range.start.row) {
-        return false;
-    }
-    let local_row = materialized.local_row(range.start.row);
-    let Some(line) = buf.get_line(crate::smelt_edit::row_to_usize(local_row)) else {
-        return false;
-    };
-    smelt_buffer::text::slice(line, range.start.byte_col..range.end.byte_col)
-        == crate::smelt_edit::SearchPattern::parse(query).needle
 }
 
 fn sync_retained_transcript_window(
@@ -301,12 +275,12 @@ pub(super) fn prepare_transcript_window(
     theme: &std::sync::Arc<crate::smelt_edit::Theme>,
     ui: &mut crate::smelt_edit::Ui,
     request: crate::smelt_edit::MaterializeRequest,
-    search_projection: TranscriptSearchProjection<'_>,
-) {
+    search: Option<crate::app::transcript::TranscriptSearchRangeAnchor>,
+) -> Option<crate::app::transcript::TranscriptSearchMatch> {
     if crate::app::document::DocumentRegistry::resolve_optional(request.document_handle)
         != Some(crate::app::document::RegisteredDocument::Transcript)
     {
-        return;
+        return None;
     }
     let viewport_rows = request.rect.height;
     let pending_restore;
@@ -314,9 +288,7 @@ pub(super) fn prepare_transcript_window(
         .win(request.win)
         .and_then(|win| win.cursor_screen_row(viewport_rows));
     let transcript_cursor_range;
-    let suppress_cursor_screen_row_restore;
-    let allow_cursor_search_range;
-    let mut settled_search_match = None;
+    let settled_search_match;
     {
         let _p = smelt_perf::perf::begin("compositor:project_transcript");
         let width = request.content_width.max(1);
@@ -324,7 +296,10 @@ pub(super) fn prepare_transcript_window(
             .win(request.win)
             .and_then(|win| win.viewport.map(|viewport| viewport.content_width));
         let width_changed = previous_content_width.is_some_and(|previous| previous != width);
-        let search_anchor = search_projection.anchor.as_ref();
+        let mut search_anchor = search.filter(|_| !request.follow_tail);
+        if let Some(search) = &mut search_anchor {
+            transcript.prepare_search_jump(lua, width, theme, width_changed, search);
+        }
         keep_transcript_marks(transcript, lua, ui, request.win, width);
         let plan = transcript.plan_viewport_projection_measured(
             lua,
@@ -342,127 +317,27 @@ pub(super) fn prepare_transcript_window(
             Err(error) => {
                 record_transcript_projection_pending(error);
                 sync_retained_transcript_window(ui, request);
-                return;
+                return None;
             }
         };
         pending_restore = transcript.take_pending_projection_restore();
-        let Some(buf) = ui.buf_mut(request.buf) else {
-            return;
-        };
-        let mut applied = transcript.project_applied_viewport(lua, buf, theme, plan);
-        let search_anchor = (!request.follow_tail).then_some(search_anchor).flatten();
-        let search_is_active = search_anchor.is_some();
-        let mut search_projection_requested = false;
-        // A search jump already projects the selected node and byte range. Only
-        // recover the ordinal from the whole block if that projection drifted.
-        let projected_match = search_anchor.filter(|anchor| {
-            let range = anchor.matched.range;
-            !width_changed
-                && applied.cursor_range == Some(range)
-                && transcript.search_anchor_at_row(lua, width, range.start.row)
-                    == anchor.matched.anchor
-                && transcript_search_range_matches_buffer(
-                    buf,
-                    applied.materialized_rows,
-                    range,
-                    &anchor.query,
-                )
-        });
-        let settled_search_range = if let Some(anchor) = projected_match {
-            settled_search_match = Some(anchor.matched);
-            Some(anchor.matched.range)
-        } else if let Some(anchor) = search_anchor {
-            let matched = transcript.resolve_search_range_anchor(lua, width, theme, anchor.clone());
-            let mut resolved_match = matched;
-            let search_needs_projection = width_changed
-                || applied.cursor_range.is_some()
-                || matched.range != anchor.matched.range;
-            if search_needs_projection {
-                search_projection_requested = true;
-                let target_screen_row = applied
-                    .cursor_range
-                    .map(|range| {
-                        range
-                            .start
-                            .row
-                            .saturating_sub(applied.materialized_rows.clamped_scroll)
-                    })
-                    .unwrap_or_else(|| fallback_cursor_screen_row.unwrap_or_default().into())
-                    .min(crate::smelt_edit::RowIndex::from(
-                        viewport_rows.saturating_sub(1),
-                    ));
-                transcript.set_pending_projection_with_hint(
-                    crate::app::transcript_scroll_trace::TranscriptScrollIntent::SearchJump {
-                        anchor: matched.anchor,
-                        target_screen_row,
-                        match_start_byte_col: matched.start_byte_col(),
-                        match_end_byte_col: matched.end_byte_col(),
-                    },
-                    crate::app::transcript::TranscriptProjectionRestore::default(),
-                    None,
-                    Some(
-                        crate::app::transcript::TranscriptProjectionHint::SearchProjectedRow {
-                            width,
-                            anchor: matched.anchor,
-                            start_byte_col: matched.start_byte_col(),
-                            row: matched.range.start.row,
-                            prefer_projected_row: true,
-                        },
-                    ),
-                );
-                let search_plan = transcript.plan_viewport_projection_measured(
-                    lua,
-                    width,
-                    crate::app::transcript::TranscriptViewportProjectionInput {
-                        fallback_scroll_top: applied.materialized_rows.clamped_scroll,
-                        follow_tail: false,
-                        width_changed: false,
-                        previous_width: None,
-                    },
-                    viewport_rows,
-                );
-                match search_plan {
-                    Ok(plan) => {
-                        applied = transcript.project_applied_viewport(lua, buf, theme, plan);
-                        resolved_match = transcript.resolve_search_range_anchor(
-                            lua,
-                            width,
-                            theme,
-                            anchor.clone(),
-                        );
-                        settled_search_match = Some(resolved_match);
-                    }
-                    Err(error) => record_transcript_projection_pending(error),
-                }
-            }
-            [
-                applied.cursor_range,
-                Some(resolved_match.range),
-                Some(matched.range),
-                Some(anchor.matched.range),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|range| {
-                transcript_search_range_matches_buffer(
+        let buf = ui.buf_mut(request.buf)?;
+        let applied = transcript.project_applied_viewport(lua, buf, theme, plan);
+        let desired_scroll_state = applied.scroll_state;
+        transcript_cursor_range = applied.cursor_range.filter(|range| {
+            search_anchor.as_ref().is_none_or(|anchor| {
+                super::search::projected_match_is_intact(
                     buf,
                     applied.materialized_rows,
                     *range,
                     &anchor.query,
                 )
             })
-        } else {
-            None
-        };
-        let desired_scroll_state = applied.scroll_state;
-        suppress_cursor_screen_row_restore = settled_search_range.is_some();
-        allow_cursor_search_range =
-            search_is_active && !search_projection_requested && settled_search_range.is_none();
-        transcript_cursor_range = if search_is_active {
-            settled_search_range
-        } else {
-            applied.cursor_range
-        };
+        });
+        settled_search_match = search_anchor.and_then(|mut anchor| {
+            anchor.matched.range = transcript_cursor_range?;
+            Some(anchor.matched)
+        });
         let tdata = applied.materialized_rows;
         let backing_lines_tick = buf.lines_tick();
         debug_assert!(
@@ -480,12 +355,13 @@ pub(super) fn prepare_transcript_window(
         keep_transcript_marks(transcript, lua, ui, request.win, width);
     }
     let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
+    let mut placed = None;
     if let (Some(win), Some(buf)) = (win, buf) {
         let mut restore = crate::smelt_edit::DocumentViewScreenRowRestore {
             cursor: pending_restore.cursor_screen_row,
             cursor_selection: crate::smelt_edit::CursorScreenRowSelection::RestoreActiveSelection,
         };
-        if suppress_cursor_screen_row_restore {
+        if settled_search_match.is_some() {
             restore.cursor = None;
             restore.cursor_selection =
                 crate::smelt_edit::CursorScreenRowSelection::SkipActiveSelection;
@@ -501,43 +377,14 @@ pub(super) fn prepare_transcript_window(
             win.set_document_view_state(state);
         }
         win.follow_pointer_drag(buf);
-        let cursor_search_range = if allow_cursor_search_range {
-            search_projection.anchor.as_ref().and_then(|anchor| {
-                let cursor = win.row_cursor()?;
-                let fallback = anchor.matched.range;
-                let range = crate::smelt_edit::DocRange {
-                    start: crate::smelt_edit::DocPosition {
-                        row: cursor.row,
-                        byte_col: fallback.start.byte_col,
-                    },
-                    end: crate::smelt_edit::DocPosition {
-                        row: cursor.row,
-                        byte_col: fallback.end.byte_col,
-                    },
-                };
-                transcript_search_range_matches_buffer(
-                    buf,
-                    win.materialized_rows()?,
-                    range,
-                    &anchor.query,
-                )
-                .then_some(range)
-            })
-        } else {
-            None
-        };
-        if let Some(range) = transcript_cursor_range.or(cursor_search_range) {
-            if win.set_row_cursor(buf, range.start) {
-                if let Some(matched) = settled_search_match.filter(|matched| matched.range == range)
-                {
-                    *search_projection.match_after = Some(matched);
-                } else {
-                    *search_projection.range_after = Some(range);
-                }
+        if let Some(range) = transcript_cursor_range {
+            if win.set_viewer_doc_cursor(buf, range.start) {
+                placed = settled_search_match;
             }
         }
     }
     sync_retained_transcript_window(ui, request);
+    placed
 }
 
 impl TuiApp {
@@ -547,7 +394,7 @@ impl TuiApp {
     ) -> Option<crate::smelt_edit::PreparedWindowRequest> {
         self.complete_pending_transcript_details();
         let theme = self.ui.theme().clone();
-        let transcript_search_anchor = self
+        let mut transcript_search_anchor = self
             .overlays
             .search_session()
             .filter(|session| session.target == crate::app::TRANSCRIPT_WIN)
@@ -557,7 +404,6 @@ impl TuiApp {
                     .has_pending_search_projection()
             })
             .and_then(|session| session.transcript_anchor());
-        let mut transcript_search_range_after_projection = None;
         let mut transcript_search_match_after_projection = None;
         let lua = self.lua.execution();
         let prepared_transcript = {
@@ -590,32 +436,6 @@ impl TuiApp {
                                 request.scroll_top,
                             );
                         }
-                        if let Some(anchor) = (!request.follow_tail)
-                            .then_some(transcript_search_anchor.clone())
-                            .flatten()
-                        {
-                            let matched = conversation.resolve_transcript_search_range_anchor(
-                                &lua,
-                                request.content_width.max(1),
-                                &theme,
-                                anchor.clone(),
-                            );
-                            let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
-                            if let (Some(win), Some(buf)) = (win, buf) {
-                                if let Some(materialized) = win.materialized_rows() {
-                                    let range = matched.range;
-                                    if transcript_search_range_matches_buffer(
-                                        buf,
-                                        materialized,
-                                        range,
-                                        &anchor.query,
-                                    ) && win.set_row_cursor(buf, range.start)
-                                    {
-                                        transcript_search_match_after_projection = Some(matched);
-                                    }
-                                }
-                            }
-                        }
                         if !conversation.transcript_window_load_is_pending() {
                             conversation.trace_retained_transcript_frame(
                                 &lua,
@@ -625,17 +445,14 @@ impl TuiApp {
                         }
                         sync_retained_transcript_window(ui, request);
                     } else {
-                        conversation.prepare_transcript_window(
-                            &lua,
-                            &theme,
-                            ui,
-                            request,
-                            TranscriptSearchProjection {
-                                anchor: transcript_search_anchor.clone(),
-                                range_after: &mut transcript_search_range_after_projection,
-                                match_after: &mut transcript_search_match_after_projection,
-                            },
-                        );
+                        transcript_search_match_after_projection = conversation
+                            .prepare_transcript_window(
+                                &lua,
+                                &theme,
+                                ui,
+                                request,
+                                transcript_search_anchor.take(),
+                            );
                     }
                 })
             })
@@ -659,8 +476,6 @@ impl TuiApp {
         if let Some(matched) = transcript_search_match_after_projection {
             self.overlays
                 .replace_current_transcript_search_match(matched);
-        } else if let Some(range) = transcript_search_range_after_projection {
-            self.update_current_transcript_search_range(crate::app::TRANSCRIPT_WIN, range);
         }
         {
             let _perf = smelt_perf::perf::begin("compositor:capture_committed_transcript_view");
