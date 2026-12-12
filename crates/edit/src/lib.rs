@@ -1068,7 +1068,8 @@ impl Ui {
     }
 
     pub fn split_rect(&self, win: WinId) -> Option<Rect> {
-        self.resolve_splits().get(&win).copied()
+        self.splits()
+            .leaf_rect(PaintId::from(win), self.surface.area(), self)
     }
 
     pub fn win_content_width(&self, win: WinId) -> Option<u16> {
@@ -3274,19 +3275,17 @@ impl Ui {
             wins: &self.wins,
             bufs: &self.bufs,
         };
-        if let Some(rect) = self.splits().resolve(area, &sizer).leaf_rect(id) {
+        if let Some(rect) = self.splits().leaf_rect(id, area, &sizer) {
             return Some(rect);
         }
         for (_oid, ov_rect, ov) in self.resolve_overlays() {
-            if let Some(rect) = ov.layout.resolve(ov_rect, &sizer).leaf_rect(id) {
+            if let Some(rect) = ov.layout.leaf_rect(id, ov_rect, &sizer) {
                 return Some(rect);
             }
         }
         self.resolve_decorations()
             .into_iter()
-            .find_map(|(_, _, rect, decoration)| {
-                decoration.layout.resolve(rect, &sizer).leaf_rect(id)
-            })
+            .find_map(|(_, _, rect, decoration)| decoration.layout.leaf_rect(id, rect, &sizer))
     }
 
     /// Render to a sink and return the resulting grid snapshot. Used by the storybook harness.

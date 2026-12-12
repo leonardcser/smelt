@@ -547,6 +547,22 @@ impl LayoutTree {
         self.visit_with_geometry(area, sizer, &mut |node, area, _| visit(node, area));
     }
 
+    /// Query one content rect without building paint operations or split indices.
+    pub fn leaf_rect(&self, id: PaintId, area: Rect, sizer: &dyn LeafSizer) -> Option<Rect> {
+        let mut result = None;
+        self.visit(area, sizer, &mut |node, rect| {
+            if let Self::Leaf {
+                id: leaf, chrome, ..
+            } = node
+            {
+                if *leaf == id {
+                    result = Some(chrome.inner(rect));
+                }
+            }
+        });
+        result
+    }
+
     pub fn resolve(&self, area: Rect, sizer: &dyn LeafSizer) -> ResolvedLayout {
         ResolvedLayout::new(self, area, sizer)
     }
@@ -1922,6 +1938,8 @@ mod tests {
         let rects = resolve_layout(&tree, area);
         let inner = rects.get(&A).copied().expect("leaf rect resolved");
         assert_eq!(inner, Rect::new(1, 1, 8, 4));
+        assert_eq!(tree.leaf_rect(A, area, &NoopSizer), Some(inner));
+        assert_eq!(tree.leaf_rect(B, area, &NoopSizer), None);
     }
 
     #[test]
