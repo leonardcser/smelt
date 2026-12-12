@@ -315,25 +315,63 @@ fn kitty_probe_query() -> Vec<u8> {
     query
 }
 
-/// tmux format naming the attached client's terminal and the pane's passthrough mode.
+/// tmux commands that print the pane's passthrough mode, then each client of
+/// its session: whether it is a control-mode client, when it was last
+/// active, and its terminal.
 #[cfg(unix)]
-const TMUX_CLIENT_FORMAT: &str = "#{client_termname}\t#{client_termtype}\t#{allow-passthrough}";
+fn tmux_clients_query(pane: &str) -> [&str; 11] {
+    [
+        "display-message",
+        "-p",
+        "-t",
+        pane,
+        "#{allow-passthrough}",
+        ";",
+        "list-clients",
+        "-t",
+        pane,
+        "-F",
+        "#{client_control_mode}\t#{client_activity}\t#{client_termname}\t#{client_termtype}",
+    ]
+}
 
-/// Inside tmux, asks tmux whether the attached client's terminal implements
-/// the kitty graphics protocol and passthrough lets graphics reach it, and
-/// how many tmux servers graphics pass through. A client that is itself a
-/// pane of another tmux, as when tmux is reached over SSH from a tmux pane,
-/// shows the terminal past that tmux only through the session's
+/// Inside tmux, asks tmux whether the terminal that shows this pane
+/// implements the kitty graphics protocol and passthrough lets graphics
+/// reach it, and how many tmux servers graphics pass through. A client that
+/// is itself a pane of another tmux, as when tmux is reached over SSH from a
+/// tmux pane, shows the terminal past that tmux only through the session's
 /// `TERM_PROGRAM`, which whoever attaches it can set.
 #[cfg(unix)]
 pub(crate) async fn tmux_client_supports_kitty() -> Option<u8> {
-    let client = tmux_output(&["display-message", "-p", TMUX_CLIENT_FORMAT]).await?;
+    let pane = std::env::var("TMUX_PANE").ok()?;
+    let listing = tmux_output(&tmux_clients_query(&pane)).await?;
+    let client = tmux_viewing_client(&listing)?;
     let outer = if tmux_client_is_tmux(&client) {
-        tmux_output(&["show-environment", "TERM_PROGRAM"]).await
+        tmux_output(&["show-environment", "-t", &pane, "TERM_PROGRAM"]).await
     } else {
         None
     };
     tmux_kitty_layers(&client, outer.as_deref())
+}
+
+/// Ignore control clients even when they advertise a terminal name. If several
+/// terminals share the session, recent activity is our best guess at the viewer.
+#[cfg(unix)]
+fn tmux_viewing_client(listing: &str) -> Option<String> {
+    let mut lines = listing.lines();
+    let passthrough = lines.next()?;
+    let (termname, termtype) = lines
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let control = fields.next()?;
+            let activity: u64 = fields.next()?.parse().ok()?;
+            let termname = fields.next().unwrap_or_default();
+            let termtype = fields.next().unwrap_or_default();
+            (control == "0").then_some((activity, termname, termtype))
+        })
+        .max_by_key(|(activity, _, _)| *activity)
+        .map(|(_, termname, termtype)| (termname, termtype))?;
+    Some(format!("{termname}\t{termtype}\t{passthrough}"))
 }
 
 #[cfg(unix)]
@@ -365,7 +403,7 @@ fn tmux_client_is_tmux(client: &str) -> bool {
     termtype.starts_with("tmux ")
 }
 
-/// `client` answers [`TMUX_CLIENT_FORMAT`], and `outer` is the session's
+/// `client` comes from [`tmux_viewing_client`], and `outer` is the session's
 /// `TERM_PROGRAM` as `show-environment` prints it. Matches terminals that
 /// implement kitty graphics with Unicode placeholders, which is how images
 /// survive tmux redraws.
@@ -1681,6 +1719,23 @@ mod tests {
             None
         );
         assert_eq!(tmux_kitty_layers("", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tmux_graphics_follow_the_most_recent_terminal_not_control_clients() {
+        let layers = |listing: &str| tmux_kitty_layers(&tmux_viewing_client(listing)?, None);
+        let listing = "all\n\
+            0\t300\txterm-256color\tghostty 1.4.0\n\
+            0\t100\txterm-256color\t\n\
+            1\t400\tunknown\t\n";
+        assert_eq!(layers(listing), Some(1));
+        assert_eq!(
+            layers("on\n0\t300\txterm-256color\t\n1\t400\txterm-kitty\t\n"),
+            None
+        );
+        assert_eq!(tmux_viewing_client("all\n1\t400\txterm-kitty\t\n"), None);
+        assert_eq!(tmux_viewing_client(""), None);
     }
 
     #[cfg(unix)]
