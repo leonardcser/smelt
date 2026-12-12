@@ -382,6 +382,13 @@ local function call_backend(name, args)
   if payload.err then return { content = payload.err, is_error = true } end
   local result = payload.result
   if type(result) == "string" then return { content = result } end
+  if type(result) == "table" and type(result.warning) == "string" then
+    local formatted = format_structured_result(name, args, result.data or result)
+    if not (formatted.metadata and formatted.metadata.syntax == "json") then
+      formatted.content = result.warning .. "\n" .. formatted.content
+    end
+    return formatted
+  end
   return format_structured_result(name, args, result)
 end
 

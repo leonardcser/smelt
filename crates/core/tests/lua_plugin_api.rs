@@ -1133,6 +1133,7 @@ fn lsp_plugin_formats_reference_summaries_as_text() {
                 __call = function(id, operation, _)
                     assert(operation == "references")
                     smelt.task.resume(id, { result = {
+                        warning = "Results may be incomplete.",
                         symbol = { file_path = "/tmp/example.rs", line = 10, column = 4 },
                         total = 2,
                         shown = 2,
@@ -1204,7 +1205,7 @@ fn lsp_plugin_formats_reference_summaries_as_text() {
     };
 
     assert!(!is_error);
-    assert!(content.starts_with("2 references\n"));
+    assert!(content.starts_with("Results may be incomplete.\n2 references\n"));
     assert!(content.contains("/tmp/example.rs:12:8 - call_site()"));
     assert!(!content.contains("References for"));
     assert_eq!(

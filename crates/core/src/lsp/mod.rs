@@ -138,6 +138,18 @@ struct DiagnosticEntry {
 
 const DIAGNOSTICS_SETTLE: Duration = Duration::from_millis(500);
 const WORKSPACE_PROGRESS_SETTLE: Duration = Duration::from_millis(100);
+const READ_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const INCOMPLETE_WARNING: &str = "LSP workspace is still loading. Results may be incomplete.";
+
+fn read_result(mut result: Value, loading: bool) -> Value {
+    if loading {
+        if !result.is_object() {
+            result = json!({ "data": result });
+        }
+        result["warning"] = json!(INCOMPLETE_WARNING);
+    }
+    result
+}
 
 #[derive(Clone)]
 struct WorkspaceProgressTracker {
@@ -147,10 +159,22 @@ struct WorkspaceProgressTracker {
 #[derive(Clone)]
 struct WorkspaceProgressState {
     initialized_at: Instant,
+    loading_since: Option<Instant>,
     seen: bool,
     server_quiescent: Option<bool>,
     active: HashMap<String, String>,
     last_update: Instant,
+}
+
+impl WorkspaceProgressState {
+    fn progress_changed(&mut self) {
+        self.last_update = Instant::now();
+        if self.server_quiescent.unwrap_or(self.active.is_empty()) {
+            self.loading_since = None;
+        } else {
+            self.loading_since.get_or_insert(self.last_update);
+        }
+    }
 }
 
 struct OpenDocument {
@@ -261,6 +285,7 @@ impl WorkspaceProgressTracker {
         let now = Instant::now();
         let (updates, _) = watch::channel(WorkspaceProgressState {
             initialized_at: now,
+            loading_since: None,
             seen: false,
             server_quiescent: None,
             active: HashMap::new(),
@@ -287,7 +312,7 @@ impl WorkspaceProgressTracker {
             };
             self.updates.send_modify(|state| {
                 state.server_quiescent = Some(quiescent);
-                state.last_update = Instant::now();
+                state.progress_changed();
             });
             return;
         }
@@ -308,7 +333,7 @@ impl WorkspaceProgressTracker {
                 self.updates.send_modify(|state| {
                     state.seen = true;
                     state.active.insert(token, title.to_string());
-                    state.last_update = Instant::now();
+                    state.progress_changed();
                 });
             }
             Some("end") => {
@@ -316,7 +341,7 @@ impl WorkspaceProgressTracker {
                     if state.active.remove(&token).is_none() {
                         return false;
                     }
-                    state.last_update = Instant::now();
+                    state.progress_changed();
                     true
                 });
             }
@@ -337,9 +362,8 @@ impl WorkspaceProgressTracker {
                 return Ok(());
             }
 
-            let loading = state.server_quiescent == Some(false) || !state.active.is_empty();
-            if loading {
-                let startup_deadline = state.initialized_at + startup_timeout;
+            if let Some(started) = state.loading_since {
+                let startup_deadline = started + startup_timeout;
                 if now >= startup_deadline {
                     let mut active = state.active.values().cloned().collect::<Vec<_>>();
                     if state.server_quiescent == Some(false) && active.is_empty() {
@@ -681,18 +705,14 @@ impl LspManager {
         lines.join("\n")
     }
 
-    pub async fn document_symbols(&self, file_path: &str) -> Result<Value, String> {
-        let runtime = self.runtime_paths();
-        let file_path = absolute_path_string(file_path, &runtime.cwd);
-        let client = self.client_for_file(&file_path).await?;
-        client.sync_document(&file_path).await?;
-        request_document_symbols(&client, &file_path).await
-    }
-
     pub(crate) async fn outline(&self, options: OutlineOptions<'_>) -> Result<Value, String> {
-        let raw_symbols = self.document_symbols(options.file_path).await?;
+        let runtime = self.runtime_paths();
+        let file_path = absolute_path_string(options.file_path, &runtime.cwd);
+        let (client, loading) = self.read_client(&file_path).await?;
+        client.sync_document(&file_path).await?;
+        let raw_symbols = request_document_symbols(&client, &file_path).await?;
         if !raw_symbols.is_array() {
-            return Ok(raw_symbols);
+            return Ok(read_result(raw_symbols, loading));
         }
         let symbols = normalize_document_symbols(&raw_symbols);
         let filter = OutlineFilter {
@@ -704,10 +724,9 @@ impl LspManager {
         let limit = bounded_limit(options.max_symbols, 200, 500);
         let (total, compact_symbols) = limited_outline_symbols(&symbols, filter, limit);
         let shown = count_compact_outline_symbols(&compact_symbols);
-        let runtime = self.runtime_paths();
-        Ok(json!({
+        let result = json!({
             "file_path": display_path(
-                &absolute_path_string(options.file_path, &runtime.cwd),
+                &file_path,
                 &runtime.cwd,
                 &runtime.home,
             ),
@@ -723,7 +742,8 @@ impl LspManager {
             "shown": shown,
             "omitted": total.saturating_sub(shown),
             "symbols": compact_symbols,
-        }))
+        });
+        Ok(read_result(result, loading))
     }
 
     pub async fn workspace_symbols(
@@ -742,18 +762,23 @@ impl LspManager {
         for (server, client) in clients {
             let query = query.to_string();
             handles.push(tokio::spawn(async move {
-                let result = client.request_workspace_symbols(&query).await;
-                (server, result)
+                let loading = client.wait_for_read().await;
+                let result = client
+                    .request("workspace/symbol", json!({ "query": query }))
+                    .await;
+                (server, result, loading)
             }));
         }
+        let mut loading = false;
         for handle in handles {
-            let Ok((server, result)) = handle.await else {
+            let Ok((server, result, server_loading)) = handle.await else {
                 errors.push(json!({
                     "code": "lsp_workspace_symbol_task_failed",
                     "message": "workspace symbol request task failed",
                 }));
                 continue;
             };
+            loading |= server_loading;
             match result {
                 Ok(value) => collect_workspace_symbols(
                     &value,
@@ -776,7 +801,7 @@ impl LspManager {
         let limit = bounded_limit(limit, 20, 100);
         let truncated = total > limit;
         symbols.truncate(limit);
-        Ok(json!({
+        let result = json!({
             "query": query,
             "kind": kind,
             "path_glob": path_glob,
@@ -788,7 +813,8 @@ impl LspManager {
             "omitted": total.saturating_sub(symbols.len()),
             "symbols": symbols,
             "errors": errors,
-        }))
+        });
+        Ok(read_result(result, loading))
     }
 
     pub async fn inspect_symbol(
@@ -800,7 +826,7 @@ impl LspManager {
     ) -> Result<Value, String> {
         let runtime = self.runtime_paths();
         let file_path = absolute_path_string(file_path, &runtime.cwd);
-        let client = self.client_for_file(&file_path).await?;
+        let (client, loading) = self.read_client(&file_path).await?;
         let text = client.sync_document(&file_path).await?.text;
         let params = text_position_params(&file_path, &text, line, column)?;
         let hover_params = params.clone();
@@ -889,7 +915,7 @@ impl LspManager {
         let enclosing_symbol = enclosing_symbol_at(&symbols, line, column);
         let outline_context = outline_path_at_position(&symbols, line, column);
 
-        Ok(json!({
+        let result = json!({
             "position": {
                 "file_path": display_path(&file_path, &runtime.cwd, &runtime.home),
                 "line": line,
@@ -902,7 +928,8 @@ impl LspManager {
             "implementations": implementations,
             "references": references,
             "outline_context": outline_context,
-        }))
+        });
+        Ok(read_result(result, loading))
     }
 
     pub async fn definition(
@@ -913,7 +940,7 @@ impl LspManager {
     ) -> Result<Value, String> {
         let runtime = self.runtime_paths();
         let file_path = absolute_path_string(file_path, &runtime.cwd);
-        let client = self.client_for_file(&file_path).await?;
+        let (client, loading) = self.read_client(&file_path).await?;
         let text = client.sync_document(&file_path).await?.text;
         let raw = client
             .request(
@@ -921,7 +948,7 @@ impl LspManager {
                 text_position_params(&file_path, &text, line, column)?,
             )
             .await?;
-        Ok(location_summary(
+        let result = location_summary(
             &raw,
             LocationSummaryOptions {
                 limit: 50,
@@ -933,7 +960,8 @@ impl LspManager {
             },
             &runtime.cwd,
             &runtime.home,
-        ))
+        );
+        Ok(read_result(result, loading))
     }
 
     pub(crate) async fn references(
@@ -945,15 +973,18 @@ impl LspManager {
     ) -> Result<Value, String> {
         let runtime = self.runtime_paths();
         let file_path = absolute_path_string(file_path, &runtime.cwd);
-        let client = self.client_for_file(&file_path).await?;
+        let (client, loading) = self.read_client(&file_path).await?;
         let text = client.sync_document(&file_path).await?.text;
         let mut params = text_position_params(&file_path, &text, line, column)?;
         params["context"] = json!({ "includeDeclaration": options.include_declaration });
         let raw_refs = client.request("textDocument/references", params).await?;
         if options.raw {
-            return Ok(raw_location_summary(raw_refs, options.limit));
+            return Ok(read_result(
+                raw_location_summary(raw_refs, options.limit),
+                loading,
+            ));
         }
-        Ok(location_summary(
+        let result = location_summary(
             &raw_refs,
             LocationSummaryOptions {
                 limit: options.limit,
@@ -965,32 +996,35 @@ impl LspManager {
             },
             &runtime.cwd,
             &runtime.home,
-        ))
+        );
+        Ok(read_result(result, loading))
     }
 
     pub async fn diagnostics(&self, file_path: Option<&str>) -> Result<Value, String> {
         if let Some(path) = file_path {
             let runtime = self.runtime_paths();
             let path = absolute_path_string(path, &runtime.cwd);
-            let client = self.client_for_file(&path).await?;
+            let (client, loading) = self.read_client(&path).await?;
             let uri = file_uri(&path)?;
             let generation = client.diagnostics.generation(&uri).await;
             let synced = client.sync_document(&path).await?;
-            if !synced.changed {
-                return Ok(client
+            let result = if !synced.changed {
+                client
                     .diagnostics
                     .current(&uri)
                     .await
-                    .unwrap_or_else(|| json!([])));
-            }
-            return Ok(client
-                .diagnostics
-                .wait_for_update(
-                    &uri,
-                    generation,
-                    Duration::from_millis(client.config.startup_wait_ms),
-                )
-                .await);
+                    .unwrap_or_else(|| json!([]))
+            } else {
+                client
+                    .diagnostics
+                    .wait_for_update(
+                        &uri,
+                        generation,
+                        Duration::from_millis(client.config.startup_wait_ms),
+                    )
+                    .await
+            };
+            return Ok(read_result(result, loading));
         }
 
         let slots: Vec<_> = {
@@ -1021,7 +1055,8 @@ impl LspManager {
     ) -> Result<Value, String> {
         let runtime = self.runtime_paths();
         let file_path = absolute_path_string(file_path, &runtime.cwd);
-        let client = self.client_for_file(&file_path).await?;
+        let client = self.initialized_client_for_file(&file_path).await?;
+        client.wait_for_workspace_ready().await?;
         let text = client.sync_document(&file_path).await?.text;
         let mut params = text_position_params(&file_path, &text, line, column)?;
         params["newName"] = json!(new_name);
@@ -1117,10 +1152,10 @@ impl LspManager {
         Ok(clients)
     }
 
-    async fn client_for_file(&self, file_path: &str) -> Result<Arc<LspClient>, String> {
+    async fn read_client(&self, file_path: &str) -> Result<(Arc<LspClient>, bool), String> {
         let client = self.initialized_client_for_file(file_path).await?;
-        client.wait_for_workspace_ready().await?;
-        Ok(client)
+        let loading = client.wait_for_read().await;
+        Ok((client, loading))
     }
 
     async fn initialized_client_for_file(&self, file_path: &str) -> Result<Arc<LspClient>, String> {
@@ -1635,10 +1670,17 @@ impl LspClient {
             .await
     }
 
-    async fn request_workspace_symbols(&self, query: &str) -> Result<Value, String> {
-        self.wait_for_workspace_ready().await?;
-        self.request("workspace/symbol", json!({ "query": query }))
-            .await
+    async fn wait_for_read(&self) -> bool {
+        let budget = READ_READY_TIMEOUT.min(Duration::from_millis(self.init_timeout_ms));
+        let grace = Duration::from_millis(self.config.startup_wait_ms);
+        !matches!(
+            timeout(
+                budget,
+                self.workspace_progress.wait_until_ready(budget, grace)
+            )
+            .await,
+            Ok(Ok(()))
+        )
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -2300,7 +2342,7 @@ mod tests {
                             extensions: vec!["rs".into()],
                             language_id: Some("rust".into()),
                             root_markers: Vec::new(),
-                            init_timeout_ms: 2_000,
+                            init_timeout_ms: 120_000,
                             request_timeout_ms: 2_000,
                             startup_wait_ms: 1_000,
                             initialization_options: Value::Null,
@@ -2330,6 +2372,37 @@ mod tests {
             .unwrap();
         assert_eq!(inspected["position"]["file_path"], "src/config.rs");
         assert_eq!(inspected["hover"], "ReadySymbol hover");
+        assert!(inspected.get("warning").is_none());
+
+        let client = manager
+            .initialized_client_for_file("src/config.rs")
+            .await
+            .unwrap();
+        let tracker = &client.workspace_progress;
+        tracker.record(&server_status(false));
+        tracker.updates.send_modify(|state| {
+            state.loading_since = Some(Instant::now() - Duration::from_secs(6));
+        });
+        tracker.record(&server_status(false));
+        let partial = manager
+            .dispatch_local(
+                "inspect_symbol",
+                json!({ "query": "ReadySymbol", "depth": 0 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(partial["warning"], INCOMPLETE_WARNING);
+        assert_eq!(partial["hover"], "ReadySymbol hover");
+        tracker.updates.send_modify(|state| {
+            state.loading_since = Some(Instant::now() - Duration::from_secs(120));
+        });
+        for apply in [false, true] {
+            let err = manager
+                .rename("src/config.rs", 3, 12, "Other", apply)
+                .await
+                .unwrap_err();
+            assert!(err.contains("still loading"));
+        }
         manager.shutdown_all().await;
     }
 
@@ -2451,6 +2524,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tracker.updates.borrow().server_quiescent, Some(true));
+    }
+
+    #[tokio::test]
+    async fn workspace_reload_gets_a_fresh_deadline() {
+        let tracker = WorkspaceProgressTracker::new();
+        tracker.record(&server_status(false));
+        tracker.updates.send_modify(|state| {
+            state.initialized_at = Instant::now() - Duration::from_secs(120);
+            state.loading_since = Some(state.initialized_at);
+        });
+        tracker.record(&server_status(true));
+        tracker.record(&server_status(false));
+        let wait = tracker.wait_until_ready(Duration::from_secs(1), Duration::ZERO);
+        let finish = async {
+            tokio::task::yield_now().await;
+            tracker.record(&server_status(true));
+        };
+        let (result, ()) = tokio::join!(biased; wait, finish);
+        result.unwrap();
     }
 
     #[tokio::test]

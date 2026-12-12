@@ -46,14 +46,16 @@ impl LspManager {
                 .await
             }
             "inspect_symbol" => {
-                let (file_path, line, column) = self.resolve_symbol_query(&args).await?;
-                self.inspect_symbol(
-                    &file_path,
-                    line,
-                    column,
-                    optional_u64(&args, "depth").unwrap_or(1),
-                )
-                .await
+                let (file_path, line, column, loading) = self.resolve_symbol_query(&args).await?;
+                let result = self
+                    .inspect_symbol(
+                        &file_path,
+                        line,
+                        column,
+                        optional_u64(&args, "depth").unwrap_or(1),
+                    )
+                    .await?;
+                Ok(read_result(result, loading))
             }
             "definition" => {
                 let file_path = required_string(&args, "file_path")?;
@@ -101,7 +103,7 @@ impl LspManager {
         }
     }
 
-    async fn resolve_symbol_query(&self, args: &Value) -> Result<(String, u64, u64), String> {
+    async fn resolve_symbol_query(&self, args: &Value) -> Result<(String, u64, u64, bool), String> {
         let query = required_string(args, "query")?;
         let kind = optional_string(args, "kind");
         let path_glob = optional_string(args, "path_glob");
@@ -118,19 +120,27 @@ impl LspManager {
             .get("symbols")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("no symbol found for query: {query}"))?;
+        let loading = result.get("warning").is_some();
         if symbols.is_empty() {
-            return Err(format!("no symbol found for query: {query}"));
+            let mut message = format!("no symbol found for query: {query}");
+            if loading {
+                message.push_str(&format!("\n{INCOMPLETE_WARNING}"));
+            }
+            return Err(message);
         }
         let exact_count = symbols
             .iter()
             .filter(|symbol| symbol.get("rank").and_then(Value::as_str) == Some("exact"))
             .count();
         if exact_count > 1 {
-            return Err(json!({
-                "error": "ambiguous symbol query",
-                "query": query,
-                "candidates": symbols,
-            })
+            return Err(read_result(
+                json!({
+                    "error": "ambiguous symbol query",
+                    "query": query,
+                    "candidates": symbols,
+                }),
+                loading,
+            )
             .to_string());
         }
         let symbol = symbols.first().unwrap();
@@ -151,6 +161,7 @@ impl LspManager {
                 .get("column")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| format!("symbol has no column: {query}"))?,
+            loading,
         ))
     }
 }
