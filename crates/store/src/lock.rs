@@ -7,7 +7,15 @@ use crate::Store;
 /// the process exits, however it exits.
 #[derive(Debug)]
 pub(crate) struct SessionLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // A concurrently spawned child can hold the same open file description
+        // until exec. Release ownership now rather than on the last close.
+        let _ = self.file.unlock();
+    }
 }
 
 impl SessionLock {
@@ -32,11 +40,26 @@ impl SessionLock {
         }
         let file = options.open(dir.join(format!("{session_id}.lock")))?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self { file }),
             Err(fs::TryLockError::WouldBlock) => Err(StoreError::Owned {
                 session_id: session_id.to_owned(),
             }),
             Err(fs::TryLockError::Error(error)) => Err(StoreError::Io(error)),
         }
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn ownership_ends_when_writer_drops_even_with_an_inherited_descriptor() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path());
+    let lock = SessionLock::acquire(&store, "session").unwrap();
+    let _inherited = lock.file.try_clone().unwrap();
+    assert!(matches!(
+        SessionLock::acquire(&store, "session"),
+        Err(StoreError::Owned { .. })
+    ));
+    drop(lock);
+    SessionLock::acquire(&store, "session").unwrap();
 }
