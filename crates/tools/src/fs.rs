@@ -3,6 +3,7 @@
 //! reached through a [`Workspace`].
 
 use crate::workspace::{EntryKind, Workspace, WriteCondition, WriteError};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 pub const TEXT_WINDOW_LINE_LIMIT: usize = 2000;
@@ -502,18 +503,34 @@ fn validate_edit_replacement(
     Ok(())
 }
 
+/// The model writes `\n` for a new line. In a file with CRLF line ends,
+/// text of several lines matches only in those ends, and the edit keeps them.
+fn in_file_line_ends<'a>(
+    content: &str,
+    old_string: &'a str,
+    new_string: &'a str,
+) -> (Cow<'a, str>, Cow<'a, str>) {
+    let crlf = |text: &str| Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"));
+    if old_string.contains('\n') && !content.contains(old_string) && content.contains("\r\n") {
+        (crlf(old_string), crlf(new_string))
+    } else {
+        (Cow::Borrowed(old_string), Cow::Borrowed(new_string))
+    }
+}
+
 fn plan_edit_file(
     content: String,
     old_string: &str,
     new_string: &str,
     replace_all: bool,
 ) -> Result<EditFileOutcome, String> {
-    validate_edit_replacement(&content, old_string, new_string, replace_all)?;
+    let (old_string, new_string) = in_file_line_ends(&content, old_string, new_string);
+    validate_edit_replacement(&content, &old_string, &new_string, replace_all)?;
 
     let new_content = if replace_all {
-        content.replace(old_string, new_string)
+        content.replace(&*old_string, &new_string)
     } else {
-        content.replacen(old_string, new_string, 1)
+        content.replacen(&*old_string, &new_string, 1)
     };
 
     Ok(EditFileOutcome {
@@ -670,6 +687,21 @@ mod edit_file_tests {
                 old_content: CONTENT.into(),
                 new_content: "gamma\nbeta\ngamma\n".into(),
             })
+        );
+    }
+
+    #[test]
+    fn planner_matches_lines_in_crlf_file_and_keeps_its_line_ends() {
+        let content = "alpha = 1\r\nbeta = 2\r\n";
+        assert_eq!(
+            plan_edit_file(
+                content.into(),
+                "alpha = 1\nbeta = 2",
+                "alpha = 1\nbeta = 3",
+                false
+            )
+            .map(|outcome| outcome.new_content),
+            Ok("alpha = 1\r\nbeta = 3\r\n".into())
         );
     }
 
