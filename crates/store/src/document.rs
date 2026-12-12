@@ -81,7 +81,17 @@ fn compress_at(bytes: &[u8], level: i32) -> Vec<u8> {
 pub(crate) fn decompress(cell: &[u8]) -> Result<Cow<'_, [u8]>> {
     match cell.split_first() {
         Some((&RAW, body)) => Ok(Cow::Borrowed(body)),
-        Some((&ZSTD, body)) => Ok(Cow::Owned(zstd::stream::decode_all(body)?)),
+        Some((&ZSTD, body)) => {
+            // Bulk-compressed cells carry their exact size. Bound the allocation
+            // hint from disk and stream unknown or large frames instead.
+            let bytes = match zstd::zstd_safe::get_frame_content_size(body) {
+                Ok(Some(size)) if size <= 8 * 1024 * 1024 => {
+                    zstd::bulk::decompress(body, size as usize)?
+                }
+                _ => zstd::stream::decode_all(body)?,
+            };
+            Ok(Cow::Owned(bytes))
+        }
         _ => Err(StoreError::Integrity("unknown cell encoding".into())),
     }
 }
@@ -330,6 +340,20 @@ mod tests {
     fn blob_count(conn: &Connection) -> i64 {
         conn.query_row("SELECT count(*) FROM blobs", [], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn reads_sized_and_streaming_compressed_cells() {
+        let source = "é".repeat(16384);
+        let sized = compress(source.as_bytes());
+        assert_eq!(sized[0], ZSTD);
+        let mut streamed = vec![ZSTD];
+        zstd::stream::copy_encode(source.as_bytes(), &mut streamed, 1).unwrap();
+        for mut cell in [sized, streamed] {
+            assert_eq!(decompress(&cell).unwrap().as_ref(), source.as_bytes());
+            cell.pop();
+            assert!(decompress(&cell).is_err());
+        }
     }
 
     #[test]
