@@ -7,31 +7,19 @@ if not (smelt.prompt and smelt.prompt.register_completer and smelt.files) then r
 local path_format = require("smelt.completers.path_format")
 local file_row = require("smelt.widgets.file_row")
 
--- Only the token at the cursor can contain an active `@` anchor. Include
--- the byte after the cursor so cursor-on-`@` also matches.
-local function cursor_in_at_zone(buf, cpos)
-  cpos = math.min(cpos, #buf)
-  for i = math.min(#buf, cpos + 1), 1, -1 do
-    local ch = buf:sub(i, i)
-    if ch == "@" then
-      if i == 1 or buf:sub(i - 1, i - 1):match("%s") then return i - 1 end
-      return nil
-    end
-    if i <= cpos and ch:match("%s") then return nil end
-  end
-  return nil
-end
-
 local function query_at(anchor, text, cpos)
   if cpos > anchor + 1 then return text:sub(anchor + 2, cpos) end
   return ""
 end
 
 smelt.prompt.register_completer({
+  _input = __smelt_internal.prompt.__token,
   limit = 200,
   render = function(item) return file_row.picker(item) end,
-  detect = function(text, cpos)
-    return cursor_in_at_zone(text, cpos)
+  detect = function(token)
+    -- The token includes the character under the cursor, so a cursor
+    -- directly on the leading @ also opens completion.
+    if token:sub(1, 1) == "@" and not token:find("@", 2, true) then return 0 end
   end,
   matches = function(anchor, text, cpos, limit)
     return smelt.files.search(query_at(anchor, text, cpos), {

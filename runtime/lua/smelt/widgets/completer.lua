@@ -153,10 +153,20 @@ local function spec_manual(spec)
   return spec.manual == true
 end
 
-local function detect_any(text, cpos, mode)
+-- Bundled detectors can request just a token. Plugin detectors and all
+-- candidate providers still see the full prompt and absolute byte offsets.
+local function detect(spec, cpos)
+  local input, start = (spec._input or smelt.prompt.text)()
+  if not input then return nil end
+  start = start or 0
+  local anchor = spec.detect(input, cpos - start)
+  if anchor then return start + anchor end
+end
+
+local function detect_any(cpos, mode)
   for _, spec in ipairs(registry) do
     if (mode == "manual" and spec_manual(spec)) or (mode ~= "manual" and spec_auto(spec)) then
-      local anchor = spec.detect(text, cpos)
+      local anchor = detect(spec, cpos)
       if anchor then return spec, anchor end
     end
   end
@@ -259,9 +269,8 @@ local function schedule_pending_open(spec, anchor)
     end
     if lock_count > 0 then return end
 
-    local text = smelt.prompt.text()
     local cpos = smelt.prompt.cursor()
-    if spec.detect(text, cpos) ~= anchor then
+    if detect(spec, cpos) ~= anchor then
       if reg then reg:remove() end
       if pending_open and pending_open.reg == reg then pending_open = nil end
       return
@@ -269,7 +278,7 @@ local function schedule_pending_open(spec, anchor)
 
     elapsed = elapsed + tick_ms
     local show_message = elapsed >= delay_ms
-    local view, items, result, query_key = candidate_rows(spec, anchor, text, cpos, show_message)
+    local view, items, result, query_key = candidate_rows(spec, anchor, smelt.prompt.text(), cpos, show_message)
     if #view > 0 then
       if reg then reg:remove() end
       if pending_open and pending_open.reg == reg then pending_open = nil end
@@ -322,14 +331,14 @@ end
 local function refilter_body()
   local cur = current
   if not cur then return end
-  local text = smelt.prompt.text()
   local cpos = smelt.prompt.cursor()
-  local anchor = cur.spec.detect(text, cpos)
+  local anchor = detect(cur.spec, cpos)
   if not anchor or anchor ~= cur.anchor then
     close_current()
     M._recompute()
     return
   end
+  local text = smelt.prompt.text()
   local old_key = provider.item_key(cur.view[cur.selected])
   if cur.spec.matches then
     local next_view, _, next_result, next_query_key = candidate_rows(cur.spec, cur.anchor, text, cpos, true)
@@ -364,16 +373,15 @@ local function recompute_body()
     clear_manual_tab_binding()
     return
   end
-  local text = smelt.prompt.text()
   local cpos = smelt.prompt.cursor()
-  local spec, anchor = detect_any(text, cpos, "auto")
+  local spec, anchor = detect_any(cpos, "auto")
   if spec then
     clear_manual_tab_binding()
     open_for(spec, anchor)
     return
   end
   -- A shown suggestion takes Tab before a manual completion.
-  local manual_spec = not smelt.signal.get("prompt_suggestion") and detect_any(text, cpos, "manual")
+  local manual_spec = not smelt.signal.get("prompt_suggestion") and detect_any(cpos, "manual")
   if manual_spec then
     bind_manual_tab()
   else
@@ -391,14 +399,13 @@ local function manual_tab_body()
     return
   end
   if lock_count > 0 then return end
-  local text = smelt.prompt.text()
   local cpos = smelt.prompt.cursor()
-  local spec, anchor = detect_any(text, cpos, "manual")
+  local spec, anchor = detect_any(cpos, "manual")
   if not spec then
     clear_manual_tab_binding()
     return
   end
-  local view, items, result, query_key = candidate_rows(spec, anchor, text, cpos, false)
+  local view, items, result, query_key = candidate_rows(spec, anchor, smelt.prompt.text(), cpos, false)
   if #view == 1 and spec.accept_single ~= false and not view[1]._synthetic then
     accept_item(spec, view[1], anchor, "tab")
   elseif #view > 0 then

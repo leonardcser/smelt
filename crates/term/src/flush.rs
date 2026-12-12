@@ -1,8 +1,6 @@
 use super::color_depth::{color_depth, ColorDepth};
 use super::grid::{to_crossterm_color, CellSymbol, CellUpdate, Style};
-use crossterm::style::{
-    Attribute, Color, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
-};
+use crossterm::style::{Attribute, Color, SetAttribute, SetBackgroundColor, SetForegroundColor};
 use crossterm::{cursor, QueueableCommand};
 use std::io::Write;
 
@@ -46,7 +44,6 @@ pub fn flush_diff_at<'a, W: Write>(
 
     if cursor_x != u16::MAX {
         w.queue(SetAttribute(Attribute::Reset))?;
-        w.queue(ResetColor)?;
     }
 
     Ok(())
@@ -83,7 +80,6 @@ fn emit_style_diff<W: Write>(
 
     if unsets >= 2 || intensity_conflict {
         w.queue(SetAttribute(Attribute::Reset))?;
-        w.queue(ResetColor)?;
 
         if let Some(fg) = to.fg {
             w.queue(SetForegroundColor(to_crossterm_color(fg, depth)))?;
@@ -242,6 +238,7 @@ mod tests {
         flush_diff(&mut out, curr.diff(&prev)).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.ends_with("\x1b[0m"));
+        assert_eq!(s.matches("\x1b[0m").count(), 1);
     }
 
     #[test]

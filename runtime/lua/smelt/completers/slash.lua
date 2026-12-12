@@ -8,6 +8,7 @@ if not (smelt.prompt and smelt.prompt.register_completer) then return end
 
 smelt.prompt.register_completer({
   prefix = "/",
+  _input = __smelt_internal.prompt.__command_text,
   detect = function(text, cpos)
     if text == "" then return nil end
     if text:sub(1, 1) ~= "/" then return nil end

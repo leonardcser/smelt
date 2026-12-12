@@ -92,7 +92,7 @@ smelt.prompt.queue = bar.new({
 -- idle, with no stash, queue or notification, and tips enabled.
 local function tip_source()
   if smelt.prompt.has_stash() or smelt.prompt.queue:rows() > 0 then return nil end
-  if (smelt.prompt.text() or "") ~= "" and not smelt.prompt.is_modal() then return nil end
+  if not __smelt_internal.prompt.__empty() and not smelt.prompt.is_modal() then return nil end
   if smelt.signal.get("notification_visible") then return nil end
   local work_state = smelt.signal.get("work_state")
   if work_state and work_state ~= "idle" then return nil end
@@ -331,14 +331,16 @@ local function typed_label(label, ctx)
     priority = LABEL_PRIORITY,
     paint = function(slice, paint_ctx)
       local now = smelt.time.now_ms()
+      -- Faster transcript frames must not advance the label between its ticks.
+      local tick = now - now % FRAME_MS
       local flash = smelt.theme.current().light and FLASH_LIGHT or FLASH_DARK
       local rest = rest_color()
-      local age = now - shown_since
+      local age = math.max(0, tick - shown_since)
       local x = 0
       for i = 1, typed + 1 do
         local width = i <= typed and widths[i] or widths[count + 1]
         local landed = i <= typed or age >= count * TYPE_MS
-        mix(rest, flash, landed and flare(i, age, now) or 0, patch.fg)
+        mix(rest, flash, landed and flare(i, age, tick) or 0, patch.fg)
         slice:patch_style(x, 0, width, 1, patch)
         x = x + width
       end

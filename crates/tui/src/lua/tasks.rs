@@ -46,12 +46,18 @@ impl LuaRuntime {
         handle: crate::smelt_edit::LuaHandle,
         win: crate::smelt_edit::WinId,
         payload: &crate::smelt_edit::Payload,
-    ) -> Option<(mlua::Function, mlua::Table)> {
+    ) -> Option<(mlua::Function, mlua::Value)> {
         let func = {
             let cbs = self.shared.callbacks.lock().ok()?;
             let h = cbs.get(&handle.0)?;
             self.lua.registry_value::<mlua::Function>(&h.key).ok()?
         };
+        // A zero-argument listener cannot inspect the event. In particular,
+        // prompt observers that read cursor-local state need no text snapshot.
+        let info = func.info();
+        if info.num_params == 0 && !info.is_vararg {
+            return Some((func, mlua::Value::Nil));
+        }
         let payload_table = match self.lua.create_table() {
             Ok(t) => t,
             Err(e) => {
@@ -67,7 +73,7 @@ impl LuaRuntime {
             self.record_error(format!("callback payload: {e}"));
             return None;
         }
-        Some((func, payload_table))
+        Some((func, mlua::Value::Table(payload_table)))
     }
 
     /// Queue an invocation from inside `ui.dispatch_event` / `ui.fire_win_event`.
@@ -94,28 +100,6 @@ impl LuaRuntime {
     }
 }
 
-/// Give `table` a `text` field that becomes a Lua string on first read, so a
-/// listener that never reads the text never copies it.
-fn set_lazy_text(
-    lua: &mlua::Lua,
-    table: &mlua::Table,
-    content: &std::sync::Arc<str>,
-) -> mlua::Result<()> {
-    let content = std::sync::Arc::clone(content);
-    let index = lua.create_function(move |lua, (table, key): (mlua::Table, mlua::Value)| {
-        if key.as_string().is_some_and(|key| key == "text") {
-            let text = lua.create_string(content.as_bytes())?;
-            table.raw_set("text", &text)?;
-            return Ok(mlua::Value::String(text));
-        }
-        Ok(mlua::Value::Nil)
-    })?;
-    let meta = lua.create_table()?;
-    meta.raw_set("__index", index)?;
-    table.set_metatable(Some(meta))?;
-    Ok(())
-}
-
 /// Fill a Lua table with fields derived from `payload`.
 fn populate_payload_table(
     lua: &mlua::Lua,
@@ -131,7 +115,10 @@ fn populate_payload_table(
         }
         crate::smelt_edit::Payload::Paste { content } => table.set("text", content.clone()),
         crate::smelt_edit::Payload::Selection { index } => table.set("index", *index + 1),
-        crate::smelt_edit::Payload::Text { content } => set_lazy_text(lua, table, content),
+        // Keep retained event text visible to Lua's memory accounting.
+        crate::smelt_edit::Payload::Text { content } => {
+            table.set("text", lua.create_string(content.as_bytes())?)
+        }
         crate::smelt_edit::Payload::Mouse {
             x,
             y,

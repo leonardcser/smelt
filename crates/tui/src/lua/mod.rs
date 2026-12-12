@@ -1259,6 +1259,32 @@ mod tests {
     }
 
     #[test]
+    fn text_events_release_rust_snapshots_before_lua_collection() {
+        let rt = LuaRuntime::new();
+        let content: std::sync::Arc<str> = "saved".into();
+        for source in [
+            "function() called = true end",
+            "function(...) saved_event = ... end",
+        ] {
+            let id = rt
+                .register_callback(rt.lua.load(source).eval().unwrap())
+                .unwrap();
+            rt.invoke_callback(
+                crate::smelt_edit::LuaHandle(id),
+                crate::smelt_edit::WinId(0),
+                &crate::smelt_edit::Payload::Text {
+                    content: content.clone(),
+                },
+            );
+            assert_eq!(std::sync::Arc::strong_count(&content), 1);
+        }
+        rt.lua
+            .load("assert(called and saved_event.text == 'saved')")
+            .exec()
+            .unwrap();
+    }
+
+    #[test]
     fn invoke_callback_unknown_handle_is_noop() {
         let rt = LuaRuntime::new();
         // Nothing registered under id 9999 - should silently succeed.

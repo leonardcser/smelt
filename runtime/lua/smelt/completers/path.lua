@@ -7,19 +7,6 @@ if not (smelt.prompt and smelt.prompt.register_completer and smelt.fs and smelt.
 local path_format = require("smelt.completers.path_format")
 local file_row = require("smelt.widgets.file_row")
 
-local function token_at(text, cpos)
-  if cpos > #text then cpos = #text end
-  local start = cpos
-  while start > 0 do
-    local ch = text:sub(start, start)
-    if ch:match("%s") then break end
-    start = start - 1
-  end
-  local token = text:sub(start + 1, cpos)
-  if token == "" then return nil end
-  return start, cpos, token
-end
-
 local function looks_like_path(token)
   if token:find("://", 1, true) then return false end
   return token:sub(1, 1) == "/"
@@ -46,14 +33,10 @@ local function list_dir_path(dir_token)
   return dir_token
 end
 
-local function path_token(text, cpos)
-  local start, finish, token = token_at(text, cpos)
-  if not start or not looks_like_path(token) then return nil end
+local function query_at(anchor, text, cpos)
+  local token = text:sub(anchor + 1, cpos)
   local dir_token, prefix = split_token(token)
   return {
-    start = start,
-    finish = finish,
-    token = token,
     dir_token = dir_token,
     dir_path = list_dir_path(dir_token),
     prefix = prefix,
@@ -69,30 +52,21 @@ local function complete_path(token, limit)
   return { items = {}, status = "empty", message = err or "no matches" }
 end
 
-local function query_at(anchor, text, cpos)
-  local token = path_token(text, cpos)
-  if not token or token.start ~= anchor then return nil end
-  return token
-end
-
 smelt.prompt.register_completer({
+  _input = __smelt_internal.prompt.__token,
   manual = true,
   auto = false,
   accept_single = true,
   limit = 200,
   render = function(item) return file_row.picker(item) end,
-  detect = function(text, cpos)
-    local token = path_token(text, cpos)
-    return token and token.start or nil
+  detect = function(token, cpos)
+    if looks_like_path(token:sub(1, cpos)) then return 0 end
   end,
   matches = function(anchor, text, cpos, limit)
-    local token = query_at(anchor, text, cpos)
-    if not token then return { items = {}, status = "empty" } end
-    return complete_path(token, limit)
+    return complete_path(query_at(anchor, text, cpos), limit)
   end,
   query = function(text, anchor, cpos)
-    local token = query_at(anchor, text, cpos)
-    return token and token.token or ""
+    return text:sub(anchor + 1, cpos)
   end,
   accept = function(item, anchor, _)
     if item._synthetic then return end

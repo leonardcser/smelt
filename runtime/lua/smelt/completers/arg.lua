@@ -60,7 +60,8 @@ local function update()
   if not buf then return end
   buf:clear_ns(ns)
 
-  local text = smelt.prompt.text()
+  local text = __smelt_internal.prompt.__command_text()
+  if not text then return end
   local cpos = smelt.prompt.cursor()
   local cmd = find_cmd(text, cpos)
   if not cmd then return end

@@ -3020,7 +3020,21 @@ impl TranscriptDocument {
         }
 
         let resident = self.resident_navigation_record(anchor.record_index, roles, direction);
-        if self.total_count().is_none() {
+        let Some(total) = self.total_count() else {
+            return resident;
+        };
+        // SQLite can only improve the result if there is a gap between the
+        // anchor and the nearest match (or the end of the search).
+        let found = resident.as_ref().map(|block| block.record_index);
+        let between = match direction {
+            TranscriptNavigationDirection::Previous => {
+                found.map_or(0, |i| i + 1)..anchor.record_index
+            }
+            TranscriptNavigationDirection::Next => {
+                anchor.record_index.saturating_add(1)..found.unwrap_or(total)
+            }
+        };
+        if self.history().records_resident(between) {
             return resident;
         }
         // The store holds the saved records; resident ones may be newer.

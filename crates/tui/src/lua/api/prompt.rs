@@ -105,6 +105,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .unwrap_or_else(|| lua.create_string(""))
         },
     )?;
+    m.private_fn("__token", &[], |lua, ()| {
+        crate::lua::with_conversation_host(|host| host.prompt_token(lua))
+    })?;
+    m.private_fn("__command_text", &[], |lua, ()| {
+        crate::lua::with_conversation_host(|host| {
+            (host.prompt_first_char() == Some('/'))
+                .then(|| host.prompt_text(lua))
+                .transpose()
+        })
+    })?;
+    m.private_fn("__empty", &[], |_, ()| {
+        Ok(crate::lua::with_conversation_host(|host| {
+            host.prompt_first_char().is_none()
+        }))
+    })?;
     m.live_only_fn(
         "set_text",
         "Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.",

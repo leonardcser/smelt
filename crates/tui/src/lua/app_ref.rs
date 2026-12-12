@@ -186,6 +186,38 @@ impl ConversationLuaHost<'_> {
         Ok(text)
     }
 
+    /// Token prefix plus the character under the cursor, for completion detection.
+    /// Offsets in the returned string are relative to its visible byte offset.
+    pub(crate) fn prompt_token(&self, lua: &mlua::Lua) -> mlua::Result<(mlua::LuaString, usize)> {
+        use smelt_buffer::text;
+        let buf = self.app.prompt_buf();
+        let source = buf.source();
+        let cursor = self.app.prompt_win().cpos();
+        // Match Lua's %s, which includes vertical tab.
+        let start = text::slice(source, 0..cursor)
+            .rfind(|c: char| c.is_ascii_whitespace() || c == '\u{b}')
+            .map_or(0, |i| i + 1);
+        let after = text::slice(source, cursor..source.len())
+            .trim_start_matches(attachment::ATTACHMENT_MARKER);
+        let end = text::next_char_boundary(source, source.len() - after.len());
+        let token = text::slice(source, start..end);
+        if buf.attachments.is_empty() {
+            return Ok((lua.create_string(token)?, start));
+        }
+        Ok((
+            lua.create_string(attachment::visible_text(token))?,
+            attachment::visible_offset(source, start),
+        ))
+    }
+
+    pub(crate) fn prompt_first_char(&self) -> Option<char> {
+        self.app
+            .prompt_buf()
+            .source()
+            .chars()
+            .find(|&c| c != attachment::ATTACHMENT_MARKER)
+    }
+
     pub(crate) fn prompt_cursor(&self) -> i64 {
         let buf = self.app.prompt_buf();
         let cursor = self.app.prompt_win().cpos();

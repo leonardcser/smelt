@@ -35,8 +35,8 @@ fn file_completion_detects_only_the_token_at_the_cursor() {
     app.run_lua_result(
         r#"
         local register = smelt.prompt.register_completer
-        local detect
-        smelt.prompt.register_completer = function(spec) detect = spec.detect end
+        local file
+        smelt.prompt.register_completer = function(spec) file = spec end
         package.loaded["smelt.completers.file"] = nil
         require("smelt.completers.file")
         smelt.prompt.register_completer = register
@@ -55,7 +55,11 @@ fn file_completion_detects_only_the_token_at_the_cursor() {
           { string.rep("old text\n", 100000) .. "@file", 900005, 900000 },
         }
         for _, case in ipairs(cases) do
-          assert((detect(case[1], case[2]) or false) == case[3], case[1]:sub(-40))
+          smelt.prompt.set_text(case[1])
+          smelt.prompt.set_cursor(case[2])
+          local token, start = file._input()
+          local anchor = file.detect(token, case[2] - start)
+          assert((anchor and start + anchor or false) == case[3], case[1]:sub(-40))
         end
         "#,
     )
