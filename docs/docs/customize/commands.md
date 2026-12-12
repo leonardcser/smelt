@@ -52,6 +52,8 @@ All fields are optional.
 | `override`         | When true, replaces a built-in command of the same name |
 | `agent_skill`      | When true, also expose the command as a loadable [skill](../reference/api/skills.md) |
 
+Frontmatter cannot change [tool permissions](../reference/permissions.md).
+
 ### Running shell commands in the template
 
 - Inline: `` !`command` `` is replaced by the command's output.
