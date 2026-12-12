@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Filesystem access. Every function yields off the main thread inside a task (`smelt.spawn`, a tool's `execute`) and runs inline elsewhere. Failures return `nil, err`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.fs
 local fs = {}
 

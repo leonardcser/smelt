@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.ui
 local ui = {}
 
@@ -16,7 +15,6 @@ ui.frame = nil
 ---@type fun(items: table, opts: table?): smelt.ui.Node
 ui.hbox = nil
 
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.
 ---@type fun(): nil
 ui.invalidate = nil
@@ -35,7 +33,6 @@ ui.leaves = nil
 ---@type fun(node: smelt.ui.Node, width: integer, height: integer): integer, integer
 ui.measure = nil
 
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Register the retained main layout composer. The callback receives a state table (`term_w`, `term_h`, `prompt_input_rows`, plus `dialog` while a root dialog is active) and returns a node built from `smelt.ui.vbox`, `hbox`, `frame` and `leaf`. `state.dialog` is an opaque transcript-dialog stage with host-owned sizing and expansion behavior. While a root dialog is active, the returned tree must include the current stage exactly once and no retained dialog stages from earlier calls; otherwise the host uses the safe transcript-dialog-statusline fallback. Passing `nil` clears the composer and reverts to the engine's hardcoded layout. The tree is retained until dimensions change or `smelt.ui.invalidate()` is called.
 ---@see smelt.ui.vbox
 ---@see smelt.ui.invalidate

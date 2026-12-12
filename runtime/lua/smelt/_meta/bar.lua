@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Bars: rows of items from named sources, laid out as a filled strip or a rule. `smelt.bar.new(opts)` returns a `smelt.bar.Bar` that owns its window; place it in a layout with `bar:node()`. `smelt.statusline`, `smelt.headerline`, `smelt.prompt.aux`, `smelt.prompt.top` and `smelt.prompt.bottom` are bars. Items are `smelt.bar.Item`, a bar's look is `smelt.bar.Config`, and the bar itself is `smelt.bar.Bar`; all are documented in Types. UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar
 local bar = {}
 

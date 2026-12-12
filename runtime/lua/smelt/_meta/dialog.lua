@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Root-docked modal dialogs. A dialog replaces the complete composer block while preserving transcript context and the statusline. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes and returns a `smelt.dialog.Dialog`; `dialog:wait()` yields for its result. `smelt.dialog.text` and `smelt.dialog.menu` build the common panel windows. UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog
 local dialog = {}
 

@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get("mode")` reads the active mode, `smelt.mode.set(v)` sets it in a TUI session, and `smelt.mode.cycle_list()` lists the cycle.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.mode
 local mode = {}
 

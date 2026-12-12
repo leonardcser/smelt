@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Managed git worktrees that smelt creates under `smelt.settings.worktree_root`. UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.worktree
 local worktree = {}
 

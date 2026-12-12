@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.vim
 local vim = {}
 

@@ -4,16 +4,14 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Confirm dialog primitives - preview dispatch and choice resolution. UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.confirm
 local confirm = {}
 
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Drive the bundled tool-permission confirm dialog for `handle_id`.
 --- Reads the matching request out of the `confirm_requested` signal, builds
 --- the header + preview + option leaves, dispatches the user's choice
 --- through the bundled host bridge. Bails when no matching request is active
---- (e.g. a newer prompt has superseded it). The host calls this Advanced
+--- (e.g. a newer prompt has superseded it). The host calls this
 --- override point; plugins may replace it but should not invoke it directly.
 ---@type fun(handle_id: string): nil
 confirm.open = nil

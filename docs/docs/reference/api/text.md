@@ -9,8 +9,6 @@ description: "Terminal-cell measurement and pure text formatting. Lua API refere
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Terminal-cell measurement and pure text formatting.
 
 ## `smelt.text.fit`

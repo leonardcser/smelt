@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, sel, action)` updates the real index entries of the files or hunks `sel` picks within one section, and `git.discard(diff, sel)` throws away their unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git
 local git = {}
 

@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Metatable-backed proxy table for preferences. Read and write scalar keys directly (`settings.foo = true`, `settings.compact_threshold = 0.65`) or iterate with `pairs`. Values are typed per the schema; type mismatches raise. Every scalar key publishes its value as the `settings_<key>` signal, such as `settings_vim`. `settings.defaults` and `settings.remember` hold startup choices with fields `model`, `mode` and `reasoning_effort`: `defaults` sets the strings a fresh session starts from, and `remember` takes `false` for a field that should start from `defaults` instead of the last-used pick (every field defaults to `true`). CLI flags and resumed sessions still win. `settings.notifications`, `settings.splits` and `settings.transcript` are Lua tables for plugin preferences. `settings.splits` maps a split key such as `diff` or `file_finder` to its default size (cells, a percentage such as 30%, or ratio:N/M); a size the user dragged wins. Transcript keys are `show_timestamps`, `view`, and `limits`. Unknown keys raise in `defaults`, `remember` and `transcript`, including on table replacement; replacing `defaults` or `remember` resets the fields it omits. Nested `view` and `limits` tables remain extensible. Available during configuration loading and in headless mode.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.settings
 local settings = {}
 

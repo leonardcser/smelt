@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Register custom model providers and list the registered ones. Headless-safe.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.provider
 local provider = {}
 

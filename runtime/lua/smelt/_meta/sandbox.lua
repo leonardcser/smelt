@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project. Every command may write the temp directories. A `write` command may also change the workspace and `allow` paths (see `smelt.permissions.paths`). The paths the access may not read are hidden. The network stays open: it is a convenience, not a security boundary.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.sandbox
 local sandbox = {}
 

@@ -9,8 +9,6 @@ description: "Perf instrumentation: scope timers, the collection toggle, and sna
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the F12 perf panel turns it on while open.
 
 ## `smelt.perf.clear`

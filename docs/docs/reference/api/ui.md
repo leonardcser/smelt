@@ -33,8 +33,6 @@ Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `
 fun(): nil
 ```
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.
 
 ## `smelt.ui.leaf`
@@ -68,8 +66,6 @@ Measure a node against a width and height budget and return its natural width an
 ```lua
 fun(composer: function?): nil
 ```
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
 Register the retained main layout composer. The callback receives a state table (`term_w`, `term_h`, `prompt_input_rows`, plus `dialog` while a root dialog is active) and returns a node built from `smelt.ui.vbox`, `hbox`, `frame` and `leaf`. `state.dialog` is an opaque transcript-dialog stage with host-owned sizing and expansion behavior. While a root dialog is active, the returned tree must include the current stage exactly once and no retained dialog stages from earlier calls; otherwise the host uses the safe transcript-dialog-statusline fallback. Passing `nil` clears the composer and reverts to the engine's hardcoded layout. The tree is retained until dimensions change or `smelt.ui.invalidate()` is called.
 

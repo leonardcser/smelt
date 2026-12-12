@@ -4,18 +4,15 @@
 -- Do not edit by hand; update the `#[derive(LuaOpts)]` / `#[derive(LuaAlias)]` site in Rust, or the `---@class` / `---@alias` block in the matching bundled Lua module.
 
 --- Cancellation and supersession guard returned by `smelt.guard`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.Guard
 ---@field alive fun(self:smelt.Guard):boolean Return true while every scope still has the epoch it had when the guard was made, and no newer guard took its `latest` key.
 ---@field latest fun(self:smelt.Guard,key:string):smelt.Guard Make this guard the newest request for `key`; older guards with the same key die. Returns the guard.
 
 --- Registration handle returned by every reactive-subscription API. `:remove()` undoes the binding (frees the underlying callback / cancels the timer / drops the subscription). Idempotent: subsequent calls return `false`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.Reg
 ---@field remove fun(): boolean Undo the registration. Returns `true` the first time; `false` on subsequent calls or when the underlying target is already gone.
 
 --- Styled text for buffer lines, titles, bar runs, transcript layout and tool summaries.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.Span
 ---@field text string Text to show.
 ---@field style? smelt.Style|string Highlight applied to the text.
@@ -25,7 +22,6 @@
 ---@field title_suffix? boolean Tool summaries only: transient pending-state metadata shown after the live timer.
 
 --- Shared style fields for Paint, spans, marks, bars and window chrome. A string theme-group name is shorthand for { hl_group = name }.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.Style
 ---@field hl_group? string Theme group used as the base style; explicit fields override it.
 ---@field fg? integer | string | false | number[] Color override. false selects the terminal default.
@@ -38,7 +34,6 @@
 ---@field reverse? boolean Attribute override. false clears it.
 
 --- A subtitle line under the banner logo.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.banner.Subtitle
 ---@field text? string Line text. Omit it to contribute only a `suffix`.
 ---@field style? smelt.Style|string Style of the line. Defaults to dim.
@@ -46,7 +41,6 @@
 
 --- A bar: named sources whose items lay out in a strip or a rule. It owns a
 --- window and its renderer; `bar:node()` places it in a layout.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.Bar
 ---@field name string The name given to `smelt.bar.new`.
 ---@field win smelt.win.Win? Source-rendering window. Overlay bars have none while unmounted or using a replacement view.
@@ -67,7 +61,6 @@
 
 --- Look of a bar, set with `bar:configure(config)`. Absent keys keep their
 --- current value; `bar:reset(key)` restores constructor defaults.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.Config
 ---@field layout? "strip"|"rule" `"strip"` fills the row; `"rule"` draws a horizontal line with the items set into it.
 ---@field bg? string|false Theme group that fills the empty cells and backs items without their own background.
@@ -81,7 +74,6 @@
 ---@field on_press? false|fun(ctx: smelt.bar.Context, event: table) Left-button action shared by every leaf; false disables it.
 
 --- What a source gets on every repaint.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.Context
 ---@field width integer Content width for sources; a width budget during view construction. Renderers receive their actual width.
 ---@field rows? integer Rows left for this source while the layout gives the bar fewer rows than it wants: the bar's rows minus the rows earlier sources took. Nil when every row fits.
@@ -95,7 +87,6 @@
 --- background. When the bar is too narrow, whole items drop from the highest
 --- `priority` down, and truncatable items of the highest remaining priority
 --- shrink first. An item whose text is empty is skipped.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.Item
 ---@field text? string Text to show. Ignored when `runs` is set.
 ---@field runs? smelt.Span[] Consecutive styled pieces of one item; they drop together and are never truncated.
@@ -112,7 +103,6 @@
 
 --- Options for `smelt.bar.new`. The look keys of `smelt.bar.Config` set the
 --- defaults that `bar:reset(key)` restores.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.Opts
 ---@field name string Unique name; it labels errors and names the bar's window.
 ---@field layout? "strip"|"rule" Defaults to `"strip"`.
@@ -131,18 +121,15 @@
 
 --- What an item's `paint` gets on every frame: the `smelt.paint.Ctx` of the
 --- bar's frame paint and a way to ask for the next frame.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.PaintCtx
 ---@field invalidate_after fun(ms: integer) Paint the item again after `ms` milliseconds. Nothing repaints on its own, so an animation asks on every paint.
 
 --- Portable content with its update dependencies. Wrappers retain `signals` and call `render(ctx)`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.bar.Source
 ---@field render fun(ctx: smelt.bar.Context): smelt.bar.Item|smelt.bar.Item[]|nil Render for the destination's size and scheduler.
 ---@field signals? (string|{ [1]: string, [2]: fun(value: any): any })[] Signals that invalidate the destination. A pair adds a display-value projection, so insignificant changes do not repaint.
 
 --- Buffer handle returned by `smelt.buf.new(opts?)`. Handles to the same buffer compare equal with `==`. Setter methods return the same handle for chaining.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.buf.Buf
 ---@field source fun(): string? Return the buffer's full source, or `nil` if the buffer is gone.
 ---@field set_source fun(text: string): smelt.buf.Buf Replace the buffer's full source and return the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.
@@ -155,7 +142,6 @@
 ---@field clear_ns fun(ns: integer, first: integer?, last: integer?): smelt.buf.Buf Drop every extmark owned by `ns` on 1-based rows `first` to `last`, inclusive. `first` defaults to 1 and `last` to the end of the buffer. Returns the handle for chaining.
 
 --- Options accepted by `buf:mark(ns, row, col, opts)`. Mirrors a useful subset of `nvim_buf_set_extmark`'s keyset; pick highlight or virt-text fields, not both.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.buf.MarkOpts
 ---@field id? integer Retarget an existing mark by id instead of allocating a new one.
 ---@field end_row? integer 1-based end row (inclusive). `nil` keeps the mark single-line.
@@ -172,7 +158,6 @@
 ---@field yank_as? string Override the yanked string when the user copies this range.
 
 --- Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.buf.NewOpts
 ---@field name? string Stable name used to reuse this buffer across `/reload`.
 ---@field readonly? boolean When true, UI editing operations cannot mutate the buffer.
@@ -182,7 +167,6 @@
 ---@field diff_base? string When `mode = "code"`, render the buffer source as an inline diff against this base text.
 
 --- Selector accepted by `smelt.builtins.disable` / `enable`. Each list is a set of bundled module short-names - see the table below for the `smelt.<dotted>` form each one expands to. | field | expansion | |---|---| | `tools = { "web_search" }` | `smelt.tools.web_search` | | `commands = { "compact" }` | `smelt.commands.compact` | | `plugins = { "predict" }` | `smelt.plugins.predict` | | `dialogs = { "resume" }` | `smelt.dialogs.resume` | | `modules = { "smelt.foo.bar" }` | passed through verbatim |
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.builtins.Selector
 ---@field tools? string[] Short tool names under `smelt.tools.*` (e.g. `"bash"`, `"web_search"`).
 ---@field commands? string[] Short command names under `smelt.commands.*` (e.g. `"compact"`).
@@ -191,7 +175,6 @@
 ---@field modules? string[] Fully-qualified `smelt.<dotted>` module names, passed through verbatim.
 
 --- The arguments of a command, accepted by `smelt.cli.register_command` for `smelt <name>` and by `smelt.cmd.register` as `opts.spec` for `/name`. Both read them with one parser: flags go anywhere, `--name=value` and `-s value` work, and an argument that starts with `-` goes after `--`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.cli.CommandSpec
 ---@field name? string Subcommand name, as typed after `smelt`. `register_command` needs it; `smelt.cmd.register` names the command itself, so one spec serves its aliases.
 ---@field description? string One-line description for `--help`.
@@ -203,7 +186,6 @@
 ---@field flags? smelt.cli.RegisterFlagOpts[] Flags of this command only, with the fields of `register_flag`, read by name from the handler's `flags`. `-C`/`--cwd` and `-h`/`--help` are taken.
 
 --- Flag specification accepted by `smelt.cli.register_flag`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.cli.RegisterFlagOpts
 ---@field name string Flag name without `--`. Used as the key for `smelt.cli.get`.
 ---@field kind smelt.cli.FlagKind `"boolean"` (default `false`), `"string"`, or `"integer"`.
@@ -214,7 +196,6 @@
 ---@field value_optional? boolean String/Integer flags only. When true, the flag may be passed without a value (`smelt -r` valid alongside `smelt -r abc`); the value-less form yields `""` for String and `0` for Integer. Defaults to `false`. Ignored for Boolean flags.
 
 --- Options accepted by `smelt.cmd.register`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.cmd.RegisterOpts
 ---@field desc? string Human-readable description shown in `/help` and the slash-command picker.
 ---@field args? string[] Positional argument labels used for help text and completion hints. Defaults to the usage of `spec`.
@@ -227,7 +208,6 @@
 ---@field override? boolean If true, replace an existing command with the same name. Defaults to `false`.
 
 --- An open dialog returned by `smelt.dialog.new`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.Dialog
 ---@field wait fun(self: smelt.dialog.Dialog): any Yield until the dialog resolves and return its value (`nil` when closed). Returns at once if it already resolved. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the dialog.
 ---@field resolve fun(self: smelt.dialog.Dialog, value: any) Close the dialog and hand `value` to `wait()`. Later calls do nothing.
@@ -238,7 +218,6 @@
 
 --- Selectable menu returned by `smelt.dialog.menu`. Indices are 1-based item
 --- indices; disabled items are skipped.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.Menu
 ---@field win fun(self: smelt.dialog.Menu): smelt.win.Win Return the menu window, to place in a dialog panel.
 ---@field cursor fun(self: smelt.dialog.Menu): integer Return the selected item index.
@@ -250,14 +229,12 @@
 ---@field submit fun(self: smelt.dialog.Menu) Submit the selected item, as Enter does.
 
 --- Selection passed to `smelt.dialog.MenuOpts.on_submit`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.MenuChoice
 ---@field index integer 1-based index of the submitted item.
 ---@field item smelt.dialog.MenuItem The submitted item.
 
 --- Each item displayed in `smelt.dialog.menu`. Strings are also accepted
 --- and lifted into this shape automatically.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.MenuItem
 ---@field label string Row text after the dim ` N. ` numbering.
 ---@field description? string Optional second row, rendered dim.
@@ -265,7 +242,6 @@
 ---@field disabled? boolean Render dimmed and skip selection/submission when true.
 
 --- Options accepted by `smelt.dialog.menu`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.MenuOpts
 ---@field selected? integer 1-based starting cursor (default 1).
 ---@field shortcuts? "submit"|"select"|false Digit-key behavior. Default `"submit"`.
@@ -278,7 +254,6 @@
 --- One body panel inside a dialog: `{ win_or_node, height? }`. The first
 --- element is a window or a `smelt.ui` node; wrap it in `smelt.ui.frame` for a
 --- border or title.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.Panel
 ---@field [1] smelt.win.Win|smelt.ui.Node Panel content.
 ---@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size.
@@ -287,7 +262,6 @@
 --- Dialogs fit their content by default while preserving transcript context.
 --- Sizes describe the complete composed view, including chrome, just like overlays.
 --- Pick one of `height` or `max_height`; setting both raises.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.Spec
 ---@field title? string|table Title rendered in the chrome row.
 ---@field panels? smelt.dialog.Panel[] Ordered body panels.
@@ -308,7 +282,6 @@
 
 --- Options accepted by `smelt.dialog.text`. Give one content source: `text`,
 --- `markdown`, `lines` or `buf`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.dialog.TextOpts
 ---@field text? string Plain text; newlines split rows.
 ---@field markdown? string Markdown source, rendered.
@@ -321,7 +294,6 @@
 ---@field pad_right? integer Right padding in cells. Defaults to the 1-cell dialog gutter.
 
 --- Indexed unified patch with a continuous foldable row projection. File indices and display rows are 1-based. No patch line tables cross into Lua.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.diff.Diff
 ---@field document fun(self: smelt.diff.Diff): smelt.document.Document Row source for `win:document`. Native storage is shared, not copied.
 ---@field view fun(self: smelt.diff.Diff): smelt.diff.Diff Create an independent view, initially preserving the current folds. Shares immutable patch storage, metadata and syntax caches, not subsequent fold changes. Each attached window submits independent syntax demand.
@@ -339,7 +311,6 @@
 ---@field toggle_fold fun(self: smelt.diff.Diff, row: integer): integer? Toggle the context fold containing row. Returns the fold marker's row, or nil. Does not reparse the patch.
 
 --- One section's changed file metadata. Paths are repository-relative; partially staged files have a separate entry in each section. Status is ?, A, D, M, R, T, or U (unmerged).
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.diff.File
 ---@field path string New path (old path for a deletion).
 ---@field old_path string Original path, including for a rename.
@@ -352,7 +323,6 @@
 ---@field binary boolean Whether Git reports a binary patch instead of line changes.
 
 --- Independent virtual file sidebar sharing immutable file metadata and ordering. Each tree owns its collapsed directories; each attached window supplies its own width. Only requested rows are formatted; folder toggles rebuild compact visible-node indices, not offscreen strings or spans.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.diff.Tree
 ---@field document fun(self: smelt.diff.Tree): smelt.document.Document Row source for a window. Includes neutral filenames, colored status letters, folder triangles, and green/red counts immediately after file and section labels, separated by single spaces.
 ---@field width fun(self: smelt.diff.Tree, width: integer) Set fallback content width for row access outside a window. Attached windows use their own content width automatically.
@@ -368,7 +338,6 @@
 ---@field restore_group fun(self: smelt.diff.Tree, previous: smelt.diff.Tree, row: integer): integer? Restore a folder or section selection across snapshots by section and raw directory identity. Never expands folders. Returns the nearest visible ancestor if hidden, or its section header if the directory disappeared. Returns nil for a file, separator or invalid row. Directory lookup is logarithmic.
 
 --- Metadata for one visible file-tree row. File indices and tree rows are 1-based.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.diff.TreeNode
 ---@field index? integer File index, or nil for a directory or commit.
 ---@field commit? { id: string, subject: string } The commit an unpushed or unpulled row lists.
@@ -381,42 +350,35 @@
 ---@field expanded boolean Whether the directory is expanded. Always true for section headings.
 
 --- Native random-access row source. Attach with `win:document(source)`; each window owns its viewport, scratch storage and highlighting subscription. Sharing a document shares its row projection, including folds; use `diff:view()` for independent diff folds. Only requested rows are materialized. Copy/search access does not request background highlighting.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.document.Document
 ---@field row_count fun(self: smelt.document.Document): integer Current visible row count, including fold markers.
 ---@field warm fun(self: smelt.document.Document, opts: { top?: integer, height: integer }): smelt.document.Warm Highlight `height` rows from the 1-based row `top` (default 1) in the background, as a window showing them would, so a window that shows them later paints them coloured at once. Lasts until the returned handle is released or collected.
 
 --- A file read for previewing by `smelt.document.file`. Its document keeps parsed syntax while its marks change.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.document.File
 ---@field document fun(self: smelt.document.File): smelt.document.Document Row source for `win:document`: numbered source lines. Native storage is shared, not copied.
 ---@field mark fun(self: smelt.document.File, opts?: { query?: string, regex?: boolean, line?: integer }) Replace the marks: lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background. No options clears them.
 
 --- Background highlighting demand from `document:warm`. Highlighting already done stays cached after release.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.document.Warm
 ---@field release fun(self: smelt.document.Warm) Stop asking for the rows.
 
 --- Typed error table delivered to `on_response` when the underlying provider call fails. `kind` is a stable string the caller can branch on; `message` is a human-readable single-line description. The struct exists purely as a doc / LuaCATS schema target - the actual table is serialized by the shared auxiliary callback dispatcher.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.AskError
 ---@field kind string One of `"network" | "rate_limited" | "quota" | "invalid_response" | "empty_answer" | "context_window" | "cyber_policy" | "cancelled" | "other"`.
 ---@field message string Human-readable single-line description (newlines collapsed to spaces).
 
 --- One text-only message used by request hooks that exchange plain user/assistant rows.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.AskMessage
 ---@field role string Either `"user"` or `"assistant"`. Other roles are silently dropped.
 ---@field content string Message body as plain text.
 
 --- Structured JSON-output specification for `smelt.engine.ask`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.AskResponseFormat
 ---@field name string Schema name (used by some providers as the response_format label).
 ---@field schema table JSON schema describing the expected response shape. Accepts a Lua table that converts to a JSON value.
 
 --- Spec for `smelt.engine.ask`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.AskSpec
 ---@field inherit? boolean Inherit the current session's assembled system prompt, active tool list and reasoning effort, sharing the main turn's prompt-cache prefix. Without `messages`, the live model-visible history is inherited too. `system` must be omitted.
 ---@field system? string System prompt sent before the conversation. Required unless `inherit`.
@@ -432,7 +394,6 @@
 ---@field on_response? fun(arg1: any, arg2: smelt.engine.AskError?) Fires once with `(response, err)`. On success `err` is `nil` and `response` is a full assistant message table; on failure `response` is `nil` and `err` is a `smelt.engine.AskError` table.
 
 --- Front-matter override block accepted by `smelt.engine.submit_command`. Mirrors what plugin commands set in their markdown header.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.CommandOverrides
 ---@field provider? string Force a specific provider for this command's turn.
 ---@field model? string Force a specific model id.
@@ -444,7 +405,6 @@
 ---@field reasoning_effort? string Reasoning-effort override. Known and provider-defined string labels are accepted.
 
 --- Spec for `smelt.engine.submit_command`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.CommandSpec
 ---@field name string Command id, the `/name` without the slash.
 ---@field body string Prompt body sent as the user message.
@@ -453,7 +413,6 @@
 ---@field continuation_token? integer Continue the most recent completed turn instead of queuing: start only while idle and when this matches `state().continuation_token`. The work elapsed timer then carries forward from that turn.
 
 --- Spec for `smelt.engine.compact`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.CompactSpec
 ---@field messages table The conversation to compact, as `protocol::Message`-shaped rows like `smelt.engine.AskSpec.messages`.
 ---@field keep_recent? integer Exchanges at the end kept word for word. An exchange is one user message, or one assistant message with the tool results answering it. Defaults to 1.
@@ -465,7 +424,6 @@
 ---@field on_response? fun(arg1: any, arg2: smelt.engine.AskError?) Fires once with `(response, err)`. On success `response` is an assistant message table whose content is the summary.
 
 --- Token accounting breakdown passed inside `smelt.engine.PrepareRequest`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.PrepareContextEstimate
 ---@field source string One of `"full_request_estimate" | "provider_snapshot" | "provider_snapshot_plus_history_delta" | "checkpoint_estimate" | "checkpoint_estimate_plus_history_delta"`.
 ---@field total_context_tokens integer Total active-context estimate used by auto-compaction.
@@ -475,7 +433,6 @@
 ---@field current_history_len integer Current session history length at the prepare hook.
 
 --- Request object passed to `smelt.engine.on_prepare_request`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.PrepareRequest
 ---@field messages smelt.engine.AskMessage[] Model-visible conversation excluding the system prompt.
 ---@field estimated_tokens integer Conservative token estimate for the request about to be sent, including system prompt, messages, and tool definitions.
@@ -483,7 +440,6 @@
 ---@field context_estimate smelt.engine.PrepareContextEstimate Structured breakdown explaining how `estimated_context_tokens` was computed.
 
 --- Engine state returned by `smelt.engine.state`. Scoped to the current session.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine.State
 ---@field turn_active boolean Whether a turn is being prepared, persisted, executed or finalized.
 ---@field continuation_token? integer Single-use identity of the latest continuable turn, if one exists. A new turn, cancellation or session change invalidates it.
@@ -493,7 +449,6 @@
 ---@field command? string Name of the custom command the paused turn runs for, or `nil` for a plain request.
 
 --- A running content search from `smelt.files.grep`. Rows are 1-based. The search stops on `cancel` or when collected.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.files.Grep
 ---@field document fun(self: smelt.files.Grep): smelt.document.Document Row source for `win:document`: one `path:line:column: text` row per matching line, with syntax colours and highlighted matches. Grows while the search runs.
 ---@field progress fun(self: smelt.files.Grep): { rows: integer, total: integer, files_searched: integer, files_total: integer, done: boolean, indexing: boolean, version: integer } Search progress. `rows` are kept lines, `total` all matching lines. `indexing` means the file index was still being built when the search started. `version` changes with any other field.
@@ -505,7 +460,6 @@
 ---@field cancel fun(self: smelt.files.Grep) Stop searching. Rows found so far stay available.
 
 --- One commit of a history page or a tracking list.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Commit
 ---@field id string Full commit ID.
 ---@field author string Author name.
@@ -514,14 +468,12 @@
 ---@field message string Full raw message.
 
 --- A configured Git remote.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Remote
 ---@field name string Remote name, such as `origin`.
 ---@field url string Fetch URL.
 ---@field web_url? string Browser URL `https://host/owner/repo` derived from `url`; nil for local paths.
 
 --- Facts about the repository that contains a directory, from `git.repo`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Repo
 ---@field root string Absolute path of the worktree root.
 ---@field branch? string Checked-out branch; nil when `HEAD` is detached.
@@ -531,7 +483,6 @@
 ---@field remotes smelt.git.Remote[] Every remote, in `git remote` order.
 
 --- A `smelt.git.diff` result. Branch fields are present only for working snapshots.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Snapshot
 ---@field root string Repository root.
 ---@field diff smelt.diff.Diff The snapshot.
@@ -543,7 +494,6 @@
 ---@field operation? string Rebase, merge, cherry-pick, revert or bisect in progress.
 
 --- The upstream branch a local branch tracks.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.git.Upstream
 ---@field name string Short name such as `origin/main`.
 ---@field remote? string Remote name; nil when the upstream is a local branch.
@@ -551,7 +501,6 @@
 ---@field gone boolean The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote.
 
 --- Single-line input handle returned by `smelt.input.new(opts)`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.input.Input
 ---@field win fun(): smelt.win.Win Return the underlying Win handle for layout, focus, and advanced event bindings.
 ---@field buf fun(): smelt.buf.Buf? Return the backing buffer, or `nil` if the input window is gone.
@@ -561,12 +510,10 @@
 ---@field key fun(chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on the underlying input window. Returns a Reg handle.
 
 --- Opaque block-layout node returned by `smelt.layout.*` constructors and accepted by transcript renderers, tool previews, and other content-layout APIs.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.layout.Node
 
 --- Structured list returned by `smelt.list.new`. Cursor indices are 1-based
 --- positions among the visible items.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.list.List
 ---@field win fun(self: smelt.list.List): smelt.win.Win Return the list window, to place in a dialog panel or layout.
 ---@field refresh fun(self: smelt.list.List) Re-apply the filter, render visible rows, and move the cursor to the first item.
@@ -581,13 +528,11 @@
 ---@field selected fun(self: smelt.list.List): any Return the selected source item, or `nil` when empty.
 
 --- Extmark attached to one rendered list row.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.list.Mark
 ---@field col? integer 0-based byte column for the mark.
 ---@field opts? smelt.buf.MarkOpts Mark/highlight options.
 
 --- Options accepted by `smelt.list.new`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.list.Opts
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
 ---@field render fun(item: any): smelt.list.Row Returns `{ text, spans?, marks? }` per visible row.
@@ -600,19 +545,16 @@
 ---@field hide_cursor? boolean Hide the terminal cursor while the list has focus.
 
 --- Row shape returned by a `smelt.list` render callback.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.list.Row
 ---@field text? string Plain row text. Used when `spans` is omitted.
 ---@field spans? smelt.Span[] Styled spans for the row.
 ---@field marks? smelt.list.Mark[] Extmarks to apply after rendering.
 
 --- Options accepted by `list:set_items`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.list.SetItemsOpts
 ---@field key? fun(item: any): any Identity of an item. When given, the selection stays on the item with the same key if it is still visible.
 
 --- MCP server config accepted by `smelt.mcp.register`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.mcp.Config
 ---@field type? string Server kind. Only `"local"` (the default) is supported.
 ---@field command? string|string[] Executable + leading argv. Either a string (`"my-server"`) or a list (`{"my-server", "--flag"}`).
@@ -622,7 +564,6 @@
 ---@field timeout? integer Request timeout in milliseconds. Defaults to `30000`.
 ---@field enabled? boolean Whether the server is enabled. Defaults to `true`.
 
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.mode.Mode
 ---@field name string
 ---@field label string
@@ -633,7 +574,6 @@
 ---@field above smelt.mode.Above What happens to calls that need more than `access`.
 
 --- A mode passed to `smelt.mode.register`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.mode.Spec
 ---@field name string Mode name: lowercase letters, digits, `-` and `_`.
 ---@field label? string Status bar label. Default: the name.
@@ -645,13 +585,11 @@
 ---@field after? string Insert the new mode after this one in the cycle.
 
 --- Overlay drag configuration table. Use `true` for the floating default: title chrome plus inert-body drag.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.overlay.DragConfig
 ---@field title? boolean When true, the overlay chrome moves the overlay unless a resize handle owns the cell.
 ---@field body? boolean | "inert" `true` moves from any body leaf; `"inert"` moves only from non-focusable, non-selectable leaves.
 
 --- Options for `smelt.overlay.new(opts)`. The overlay body comes from a `smelt.ui.Node` tree.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.overlay.NewOpts
 ---@field layout smelt.ui.Node Layout tree to render inside the overlay.
 ---@field name? string Stable name used to hot-reload this overlay in place.
@@ -683,7 +621,6 @@
 ---@field actions? table<string, fun(ctx: table): boolean?> Implementations of the scope's actions, by action name. Requires `scope`.
 
 --- Overlay handle returned by `smelt.overlay.new(opts)`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.overlay.Overlay
 ---@field rect fun(): table? Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.
 ---@field set_layout fun(layout: smelt.ui.Node): boolean Show `layout` (a `smelt.ui.Node`) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.
@@ -691,7 +628,6 @@
 ---@field scope fun(name: string, actions: table?): nil Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.
 
 --- Overlay resize configuration table. Use `true` for the floating default: left/right/bottom edges and corners, leaving the top chrome for drag.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.overlay.ResizeConfig
 ---@field top? boolean Enable top-edge resize.
 ---@field right? boolean Enable right-edge resize.
@@ -700,7 +636,6 @@
 ---@field corners? boolean Upgrade cells where two enabled edges meet into diagonal resize handles.
 
 --- One screen cell, as `Slice:get` and `Snapshot:get` read it.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Cell
 ---@field ch string The grapheme cluster. The right half of a wide glyph reads as `""`.
 ---@field width integer Cells the glyph covers: 1, 2 for a wide glyph, 0 for its right half.
@@ -708,13 +643,11 @@
 ---@field image? boolean Set when the cell shows part of an image.
 
 --- Partial cell returned from a map callback. Omitted fields preserve the cell.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.CellPatch
 ---@field ch? string Replacement grapheme; omitted keeps the glyph.
 ---@field style? smelt.Style | string Shared style patch; omitted properties keep their existing values.
 
 --- Per-frame values a paint callback receives.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Ctx
 ---@field x integer Screen column of the slice's left edge.
 ---@field y integer Screen row of the slice's top edge.
@@ -730,14 +663,12 @@
 ---@field scrolls? smelt.paint.Scroll[] Every window whose text scrolled since `prev`, in painter order. Empty when nothing scrolled. Only with `opts.history`.
 
 --- Screen-wide effect returned by smelt.paint.frame. Not a layout leaf and has no leaf events or rectangle.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Effect
 ---@field remove fun(): boolean Remove the effect. Returns false if already removed.
 ---@field invalidate fun(): boolean Request a frame. Returns false after removal.
 ---@field invalidate_after fun(ms: integer): boolean Request another frame after ms milliseconds. The earliest pending request wins; stops when the effect no longer asks.
 
 --- Options for `smelt.paint.frame`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.FrameOpts
 ---@field name? string Keep the paint id across `/reload` and swap in the new callback.
 ---@field pointer? boolean Repaint when the mouse moves and expose `ctx.pointer`.
@@ -746,13 +677,11 @@
 ---@field map_pointer? fun(arg1: integer, arg2: integer, arg3: integer, arg4: integer): integer?, integer? For an effect that moves cells, `map_pointer(x, y, width, height)` returns the cell smelt laid out at screen cell `(x, y)` of a `width` x `height` screen, so clicks, drags, and wheel scrolls land where the user sees them. Return `nil` to keep the position. The top effect maps first. `ctx.pointer` stays in screen cells.
 
 --- Options for `smelt.paint.new`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Opts
 ---@field name? string Keep the paint id across `/reload` and swap in the new callback.
 ---@field pointer? boolean Repaint when the mouse moves and expose `ctx.pointer`.
 
 --- Opaque handle returned by `smelt.paint.new`. Usable directly in `smelt.ui.leaf(handle, opts)` (it stands in for a Win in layout leaves).
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Paint
 ---@field remove fun(): boolean Drop the paint callback. Returns `true` if it was still registered. Subsequent paints of this id no-op.
 ---@field rect fun(): any Return the paint leaf's current screen rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.
@@ -761,12 +690,10 @@
 ---@field on fun(event: smelt.paint.Event, func: fun(value: table)): smelt.Reg Subscribe `func` to `event` on this paint leaf. Returns a Reg handle whose `:remove()` undoes the subscription.
 
 --- Options for `slice:recolor`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.RecolorOpts
 ---@field defaults? boolean Also recolor cells that use the terminal's default foreground or background, writing an explicit color in their place. Off by default, because an explicit background is opaque on a translucent terminal.
 
 --- How one window's text moved since the previous frame: the screen area of the text and the rows it moved. Screen row `y` inside the area shows what `ctx.prev` had at row `y + dy`, unless a window above covers it.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Scroll
 ---@field win smelt.win.Win The window that scrolled. Compare it with `==`, for example to `smelt.transcript.win`.
 ---@field x integer Left column of the area.
@@ -776,7 +703,6 @@
 ---@field dy integer Rows the text moved up; negative when it moved down.
 
 --- The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Slice
 ---@field width fun(): integer Return the slice width in cells.
 ---@field height fun(): integer Return the slice height in cells.
@@ -793,21 +719,18 @@
 ---@field set_cursor fun(x: integer, y: integer): nil Move the hidden terminal cursor to `(x, y)`; outside the slice it stays put. Terminals anchor input-method text there, so an effect that moves the caret cell should move the cursor with it. The visible caret is an ordinary cell and moves with the cells.
 
 --- A read-only copy of screen cells: `ctx.prev` in a frame paint with `history`, or the result of `slice:snapshot()`. Draw it back with `slice:blit`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.Snapshot
 ---@field width fun(): integer Return the snapshot width in cells.
 ---@field height fun(): integer Return the snapshot height in cells.
 ---@field get fun(x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the snapshot.
 
 --- Area for `slice:window`, in cells of the window's text from its top-left.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.paint.WindowArea
 ---@field x? integer Left column. Default 0.
 ---@field y? integer Top row, counted from the first row on screen. Default 0.
 ---@field width? integer Default: to the right edge of the text.
 ---@field height? integer Default: to the bottom edge of the text.
 
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions.Call
 ---@field tool string Tool name. An agent's call that shares a smelt tool's capability uses that tool's name and arguments.
 ---@field origin smelt.permissions.Origin Who runs the tool.
@@ -817,25 +740,21 @@
 ---@field mode smelt.mode.Mode The active mode.
 ---@field paths smelt.permissions.Path[] The paths the tool declares, each with the access it needs.
 
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions.Path
 ---@field path string An absolute path the call reads or writes.
 ---@field intent smelt.permissions.Intent Whether it reads or writes the path.
 ---@field access smelt.permissions.Access What the call needs for this path.
 
 --- Options for `smelt.permissions.paths`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions.PathsOpts
 ---@field modes? string[] Set the rules for these modes only. Default: every mode.
 
 --- What a session approval covers: one tool, or the paths beneath a directory. Set exactly one field.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions.Target
 ---@field tool? string A tool name.
 ---@field path? string A path. `~` is the home directory and relative paths start at the project.
 
 --- Row accepted by pickers. A bare string is also accepted and is treated as `{ label = string }`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.picker.Item
 ---@field label string Primary text shown for this row.
 ---@field description? string Secondary text shown next to the label.
@@ -845,14 +764,12 @@
 ---@field search_terms? string Extra text considered by fuzzy pickers.
 
 --- An open picker returned by `smelt.picker.new`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.picker.Picker
 ---@field wait fun(self: smelt.picker.Picker): smelt.picker.Result? Yield until the user accepts or dismisses and return the choice (`nil` when dismissed or closed). Returns at once if the picker already finished. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the picker.
 ---@field close fun(self: smelt.picker.Picker) Close the picker; `wait()` returns `nil`. Does not call `on_dismiss`.
 ---@field win fun(self: smelt.picker.Picker): smelt.win.Win? Return the picker window, to restyle it with `win:configure`. `nil` while a provider's first rows load or after the picker finished. Do not rewrite its buffer: the native picker materializes rows as its view scrolls.
 
 --- Accepted value returned by `picker:wait()`; dismissal returns `nil`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.picker.Result
 ---@field index integer 1-based accepted item index.
 ---@field item any Original item from `spec.items`.
@@ -861,7 +778,6 @@
 --- Options accepted by `smelt.picker.new`. Static floating pickers accept
 --- `items` and `placement`. Prompt-docked pickers also support ranking,
 --- providers, and persistent `on_enter` handling.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.picker.Spec
 ---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
 ---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
@@ -880,7 +796,6 @@
 
 --- Completer specification handed to `smelt.prompt.register_completer` for full candidate
 --- sets ranked in Lua.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.prompt.CompleterSpec
 ---@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
 ---@field items fun(anchor: integer, text: string, cpos: integer): table[] Build a full candidate set for Lua-side ranking.
@@ -894,7 +809,6 @@
 
 --- Completer specification handed to `smelt.prompt.register_completer` for bounded,
 --- already-ranked providers.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.prompt.MatchesCompleterSpec
 ---@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
 ---@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
@@ -911,7 +825,6 @@
 ---@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
 
 --- Spec accepted by `smelt.provider.register`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.provider.Config
 ---@field type? string Provider kind tag (`"openai"`, `"anthropic"`, `"claude-code"`, `"acp"`, etc.). `"claude-code"` runs the installed Claude Code, and `"acp"` runs `command` as an Agent Client Protocol agent; both use the agent's own authentication, so omit `api_base` and `api_key_env`.
 ---@field command? string Executable of an `"acp"` agent, found on `PATH` unless it is a path.
@@ -922,7 +835,6 @@
 ---@field models? string|smelt.provider.Model[] Models offered by this provider.
 
 --- One model entry in a provider's `models` list. Plugin authors can pass either a bare model id string or a full table - the wrapper handles both forms transparently.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.provider.Model
 ---@field name? string Model id as it appears in API requests.
 ---@field temperature? number Default sampling temperature.
@@ -947,38 +859,32 @@
 ---@field input_modalities? string[] Input modalities supported by this model, for example { "text", "image", "pdf" }.
 
 --- Options for `smelt.session.set_title`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.session.SetTitleOpts
 ---@field slug? string Session slug. Defaults to one derived from the title.
 ---@field history_count? integer History length the title belongs to, as `info().history_count` reported it. Defaults to the current length.
 
 --- Terminal size in cells.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.terminal.Size
 ---@field width integer Terminal width in cells.
 ---@field height integer Terminal height in cells.
 
 --- Color that depends on the terminal background.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.theme.ColorBranch
 ---@field light? integer | string | false | number[] | smelt.theme.ColorBranch Color on a light background.
 ---@field dark? integer | string | false | number[] | smelt.theme.ColorBranch Color on a dark background.
 
 --- The theme that shows.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.theme.Current
 ---@field name? string The `name` of the colorscheme it came from. Bundled colorschemes use their `module` slug from `smelt.theme.list`.
 ---@field light boolean Whether it is a light theme. Plugins flip glyphs or contrast on it.
 ---@field syntax? string The bundled syntax theme that highlights code, if the colorscheme set one.
 
 --- Session appearance overrides. They last for the session and show over the theme every Lua generation declares.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.theme.Session
 ---@field theme? string Bundled colorscheme, by module slug or display name as `smelt.theme.apply` takes it, that replaces the config's whole theme.
 ---@field tint? integer | string | false | number[] Color of the slug pill, prompt bars and statusline separator, over whichever theme shows. `nil` or `false` leaves them as the theme colors them.
 
 --- Style table for a single highlight group. Every field is optional - unset fields stay at `Style::default()`. Pass a string in place of this struct (at the group-map level) to alias another group.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.theme.StyleDecl
 ---@field fg? integer | string | false | number[] | smelt.theme.ColorBranch Foreground color.
 ---@field bg? integer | string | false | number[] | smelt.theme.ColorBranch Background color.
@@ -990,7 +896,6 @@
 ---@field reverse? boolean Reverse video.
 
 --- Colorscheme table with optional metadata and a required `groups` map. `syntax` selects a bundled two-face syntax theme for code highlighting. `light` marks the palette as light or dark; omit it to use terminal background detection. Every themable color (foreground, background, diff row and inline fills, scrollbar colors, mode indicators) is a group.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.theme.ThemeSpec
 ---@field name? string Display name for this colorscheme.
 ---@field syntax? string Bundled syntect/two-face syntax theme name for code highlighting.
@@ -998,7 +903,6 @@
 ---@field groups table<string, string | smelt.theme.StyleDecl> Highlight groups keyed by group name.
 
 --- Calendar fields of a time, as `smelt.time.date` returns them.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.time.Date
 ---@field year integer
 ---@field month integer 1 to 12.
@@ -1010,7 +914,6 @@
 ---@field yday integer Day of the year, 1 for January 1.
 
 --- Calendar fields `smelt.time.from_date` reads. Out-of-range fields carry over, so `day = 32` is the first of the next month.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.time.DateFields
 ---@field year integer
 ---@field month integer
@@ -1020,18 +923,15 @@
 ---@field sec? integer Defaults to 0.
 
 --- Options accepted by `smelt.time.from_date`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.time.FromDateOpts
 ---@field utc? boolean Read the fields in UTC instead of the host's time zone.
 
 --- Options accepted by `smelt.time.format` and `smelt.time.date`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.time.TimeOpts
 ---@field at? integer Unix milliseconds to read. Defaults to now.
 ---@field utc? boolean Read in UTC instead of the host's time zone.
 
 --- A discovery tip shown in the prompt bar.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.tips.Tip
 ---@field id string Stable identifier. Registering an existing `id` replaces that tip.
 ---@field text string Short tip text.
@@ -1040,13 +940,11 @@
 ---@field when? "vim_enabled"|"vim_disabled"|fun(): boolean Show the tip only while the condition holds. Defaults to always.
 
 --- Claude Code visibility and native capability ownership for a registered tool.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.tools.ClaudeCodePolicy
 ---@field enabled? boolean Set false to hide this tool from Claude Code. Custom tools are visible by default.
 ---@field replaces? string[] Native tool names replaced by this tool, for example `{ "Bash" }`. Replaced native tools are disabled, not merely discouraged in the prompt.
 
 --- Plugin tool definition passed to `smelt.tools.register`. `execute` is required; the remaining hooks are optional and are invoked at well-defined points during a tool turn - see the field docs for each callback's contract.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.tools.ToolDef
 ---@field name string Tool name; used as the engine-facing identifier.
 ---@field execute function Required handler: `execute(args, ctx)` - returns the tool result, a string or `{ content, is_error?, metadata?, display_content?, attachments? }`. Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or `"pdf"` file the model sees with the result, as a base64 data URL of its MIME type. Requests leave out, with a note, an attachment the model or provider cannot take. `ctx.prepared` contains this invocation's preparation snapshot, when provided.
@@ -1068,12 +966,11 @@
 ---@field watchdog_timeout_arg_scale_ms? integer Multiplier that converts `watchdog_timeout_arg` values to milliseconds. Use `1000` for second-based arguments.
 ---@field watchdog_grace_ms? integer Extra time added when a tool argument sets the watchdog deadline, in milliseconds.
 ---@field headless? boolean Whether the tool is available when running headless. Defaults to true. Set to false for tools that require a UI surface (dialogs, menus, managed worktree creation, cwd switching).
----@field override? boolean Replace a core tool of the same name (advanced).
+---@field override? boolean Replace a core tool of the same name.
 ---@field claude_code? smelt.tools.ClaudeCodePolicy Claude Code backend policy. Bundled file/shell/search tools are hidden by default; use `replaces` to choose one owner for a native capability. Other backends are unaffected.
 
 --- Opaque top-level string argument passed to transcript renderers. Complete field
 --- content remains in Rust and is available only through `smelt.layout.content`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.ArgumentField
 ---@field name string Top-level argument name.
 ---@field content_id integer Stable shared-content id accepted by `smelt.layout.content`.
@@ -1084,7 +981,6 @@
 ---@field complete boolean True when the JSON parser has consumed the complete field value.
 
 --- Bounded semantic transcript metadata passed to the root renderer.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Block
 ---@field id integer Stable block id within the session.
 ---@field index integer Zero-based block index in transcript order.
@@ -1155,7 +1051,6 @@
 
 --- Metadata for a retained payload whose complete content remains in Rust and is
 --- available to renderers only through retained layout leaves.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.ContentMetadata
 ---@field content_id integer Stable shared-content id accepted by retained layout leaves.
 ---@field content_revision integer Monotonic content revision.
@@ -1164,7 +1059,6 @@
 ---@field content_preview string Strictly bounded preview for labels, never the complete retained payload.
 
 --- Renderer context. Width, theme, and scroll state are intentionally absent.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Context
 ---@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state for the node currently being rendered.
 ---@field renderer_generation integer Current renderer generation used for cache invalidation.
@@ -1175,12 +1069,10 @@
 ---@field render fun(node: smelt.transcript.Block, overrides?: { view_state?: string }): smelt.layout.Node Re-enter the composed root renderer for a semantic child.
 
 --- Visible transcript cursor position relative to the committed viewport.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Cursor
 ---@field viewport_row integer Zero-based row inside the transcript viewport.
 
 --- Semantic transcript group snapshot passed to default renderer helpers.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Group
 ---@field id? integer Stable render-plan group id.
 ---@field name? string Group spec name.
@@ -1190,7 +1082,6 @@
 
 --- Bounded semantic metadata for one retained group child. Growing content and
 --- complete child payloads are never embedded in group renderer input.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.GroupChild
 ---@field id integer Stable child block id.
 ---@field kind string Semantic block kind.
@@ -1203,7 +1094,6 @@
 ---@field event? string Delivery event type. A delivery child also has the delivery fields of `smelt.transcript.Block`, such as `run`, `failed`, `source`, and `process_id`.
 
 --- Group selector declared through `smelt.transcript.groups.register`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.GroupSelector
 ---@field kind? string Match block kind.
 ---@field name? string Match one tool name for tool blocks.
@@ -1213,7 +1103,6 @@
 
 --- Declarative transcript group registration. The host owns planning; the root
 --- transcript renderer owns presentation for the resulting semantic group node.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.GroupSpec
 ---@field name string Unique group name. Registering the same name replaces it.
 ---@field priority? integer Higher priority plans first. Defaults to 0.
@@ -1223,30 +1112,25 @@
 ---@field bucket? string|string[] Stable field names used to split adjacent matching runs.
 
 --- Options for `smelt.transcript.move_block`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.MoveBlockOpts
 ---@field forward? boolean Move to a following block instead of a preceding one. Defaults to false.
 ---@field count? integer How many blocks to move. Defaults to 1.
 
 --- Filters accepted by semantic previous/next block navigation.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.NavigationOpts
 ---@field role? smelt.transcript.Role Match only blocks with this semantic role. Defaults to `user`.
 
 --- Options shared by renderer replacements and middleware.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.RendererOptions
 ---@field part? smelt.transcript.RendererPart Named renderer part; defaults to `root`.
 
 --- Viewport placement used when revealing a semantic transcript target.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.RevealOpts
 ---@field align? smelt.transcript.RevealAlign Target alignment within the transcript viewport. Currently only `top`.
 ---@field top_padding? integer Rows to reserve above the target. Defaults to the transcript's `top_inset`.
 ---@field move_cursor? boolean Move the transcript cursor to the start of the target's text. Defaults to true.
 
 --- Transcript-shaped streaming renderer for plugin-owned buffers. Append model text deltas and it renders through the same incremental markdown block pipeline as the main transcript.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Stream
 ---@field append fun(delta: string): nil Queue one received assistant text delta for grapheme-safe, frame-paced display. Callback delivery is immediate; finish drains pending text and reset discards it.
 ---@field finish fun(final_text: string?): nil Finalize the streaming block. If `final_text` is provided and differs from the streamed text, the final text is rendered instead.
@@ -1254,25 +1138,21 @@
 ---@field width fun(width: integer?): integer? Read or set the render width in terminal cells.
 
 --- Rendering options for `smelt.transcript.stream`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.StreamOpts
 ---@field width? integer Rendering width in terminal cells. Defaults to the target window's content width when the buffer is visible, then falls back to the current terminal width minus dialog gutters.
 
 --- Stable semantic transcript navigation target. Pass the target directly to `smelt.transcript.reveal`; internal record coordinates are intentionally hidden.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Target
 ---@field block_id integer Stable transcript block identity.
 ---@field role smelt.transcript.Role Semantic block role.
 ---@field first_line string First source line, suitable for navigation labels.
 
 --- Options passed to focused tool body and draft callbacks.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.ToolBodyOptions
 ---@field gutter? string Prefix rendered before each body line.
 ---@field width? integer Display columns left for the body after the gutter. Reading it has the same cost as reading `ctx.width`.
 
 --- Bounded tool output metadata passed to transcript renderers.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.ToolOutput
 ---@field content_id integer Stable shared-content id accepted by `smelt.layout.content`.
 ---@field content_revision integer Monotonic content revision.
@@ -1286,7 +1166,6 @@
 --- Public presentation policy for one tool name. A complete `render` callback
 --- takes precedence; otherwise the default renderer composes the focused pieces.
 --- Registrations are copied and immutable.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
@@ -1298,7 +1177,6 @@
 ---@field compact? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.layout.Node|nil Collapsed detail renderer. Return nil to suppress the detail.
 
 --- Immutable committed transcript view delivered to `watch_view`. Navigation methods resolve from this exact semantic viewport anchor.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.View
 ---@field revision integer Monotonic revision of observable committed transcript state.
 ---@field window smelt.win.Win Transcript window handle for overlay anchoring.
@@ -1309,7 +1187,6 @@
 ---@field next_block fun(opts: smelt.transcript.NavigationOpts?): smelt.transcript.Target? Return the nearest actionable matching block when moving forward from this view.
 
 --- Geometry and tail state from one committed transcript projection.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript.Viewport
 ---@field width integer Outer transcript width in cells.
 ---@field height integer Transcript viewport height in rows.
@@ -1320,13 +1197,11 @@
 ---@field at_bottom boolean Whether the committed viewport is at the current transcript bottom.
 
 --- Shareable natural-size handle returned by `smelt.ui.sizer`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.ui.Sizer
 ---@field size fun(self: smelt.ui.Sizer): integer, integer Return the current natural width and height.
 ---@field set_size fun(self: smelt.ui.Sizer, w: integer, h: integer) Set the natural size. Leaves using this sizer resize on the next frame.
 
 --- Retained split handle. Compose new children with layout() without resetting user sizing. Identity, axis, minima, resize policy, and divider styles are immutable. Mount a handle only once at a time; persist size(), not the handle.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.ui.Split
 ---@field layout fun(self: smelt.ui.Split, first: smelt.ui.Node, second: smelt.ui.Node): smelt.ui.Node Compose two children with this handle. Rebuilding the children keeps the retained sizing. Wrap the result in smelt.ui.frame for a border, title or padding.
 ---@field size fun(self: smelt.ui.Split): integer | string Unclamped preferred size: integer cells or ratio:N/M. Can be persisted and passed to set_size or the constructor.
@@ -1336,7 +1211,6 @@
 ---@field equalize fun(self: smelt.ui.Split): boolean Balance mounted panes using the configured resize policy. Returns whether the preference changed; false when unmounted.
 
 --- Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.ui.SplitOpts
 ---@field size? integer | string Initial first-pane size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%. The resize option controls how user sizing is retained across terminal resizes.
 ---@field key? string Remember the size under this name. The split starts at the size the user last dragged it to, else smelt.settings.splits[key], else size. Each resize is saved.
@@ -1346,12 +1220,10 @@
 ---@field divider? {normal: table, active?: table} Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme.
 
 --- Handle returned by `Win:decorate(opts)` for a window-owned decoration.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.win.Decoration
 ---@field close fun(): nil Remove the decoration and any window leaves it owns.
 
 --- Options accepted by `Win:decorate(opts)`. The required `layout` is a `smelt.ui.Node`. `align` is one of `nw|n|ne|w|center|e|sw|s|se` and defaults to `center`. Width/height constraints use the same vocabulary as overlays but resolve against the owner window rect.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.win.DecorationOpts
 ---@field layout smelt.ui.Node Decoration layout tree.
 ---@field align? string Owner-relative alignment point; default `center`.
@@ -1367,7 +1239,6 @@
 ---@field min_height? any Optional height floor.
 
 --- Window-owned row background highlight. A range covers the inclusive 1-based rows `first` to `last`; `{ cursor = true }` follows the window cursor row. `mode` is `always` (default) or `focused`; `width` is `full` (default) or `content`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.win.RowHighlight
 ---@field first? integer First 1-based row to highlight. Required unless `cursor = true`.
 ---@field last? integer Last 1-based row to highlight, inclusive. Defaults to `first`.
@@ -1377,7 +1248,6 @@
 ---@field width? "full"|"content" Paint the full window row, including gutter and padding, or only the content region. Default `full`.
 
 --- Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same window compare equal with `==`. Most setters return the same handle for chaining; resize operations report whether a resizable owner exists.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.win.Win
 ---@field close fun(): nil Close the overlay leaf. No-op if the window is already closed.
 ---@field focus fun(): nil Move keyboard focus to this window. No-op if the window is not focusable.
@@ -1409,68 +1279,51 @@
 ---@field invalidate_after fun(ms: integer): smelt.Reg Invalidate this window after ms milliseconds. Returns a cancellable one-shot registration; timers are allocated only when requested.
 
 --- Where a virtual-text chunk is rendered relative to the line.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@alias smelt.buf.VirtTextPos "inline"|"overlay"|"right_align"|"eol"
 
 --- Type of CLI flag declared via `smelt.cli.register_flag`. Matches the subset of clap that we expose to Lua.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.cli.FlagKind "boolean"|"string"|"integer"
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
 
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.input.Event "change"|"submit"|"cancel"
 
 --- What happens to a call that needs more access than its mode allows.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.mode.Above "ask"|"deny"
 
 --- Paint-leaf events accepted by `paint:on(event, fn)`.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@alias smelt.paint.Event "press"|"release"|"drag"|"enter"|"leave"|"move"
 
 --- What a tool call may change: `"read"` reads files only, `"write"` writes inside the workspace or runs in the write sandbox, `"full"` writes outside the workspace or runs without a sandbox.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Access "read"|"write"|"full"
 
 --- Whether a call reads or writes a path.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Intent "read"|"write"
 
 --- Who runs the tool: smelt itself, an MCP server, or an agent natively:
 --- Claude Code, or an agent that speaks the Agent Client Protocol.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Origin "smelt"|"mcp"|"claude-code"|"acp"
 
 --- What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"read"` (reads run, writes need `full`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Rule "allow"|"read"|"ask"|"deny"
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"permission_pending"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead_tokens"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"tokens_used"|"tps"|"transcript_pending_revision"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
 
 --- Which side of a cell a color paints, for `smelt.theme.rgb`.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.theme.Layer "fg"|"bg"
 
 --- Semantic stages in the bundled transcript composition pipeline.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.transcript.RendererPart "root"|"group"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
 
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.transcript.RevealAlign "top"
 
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.transcript.Role "user"|"mode"|"delivery"|"assistant"|"thinking"|"tool"|"code"|"exec"|"compacted"|"compaction_preview"
 
 --- Vim mode string literal.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.vim.Mode "insert"|"normal"|"visual"|"visual_line"
 
 --- Window-event names accepted by `win:on(event, fn)`. Maps onto the internal `WinEvent` enum.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@alias smelt.win.Event "open"|"close"|"focus"|"blur"|"selection_changed"|"submit"|"text_changed"|"dismiss"|"tick"|"press"|"release"|"drag"|"enter"|"leave"|"move"|"scrolled"|"cursor_moved"|"resized"|"placeholder_accepted"|"placeholder_dismissed"
 

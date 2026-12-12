@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`; `smelt.settings.show_tips = false` hides all tips. UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.tips
 local tips = {}
 

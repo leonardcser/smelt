@@ -9,8 +9,6 @@ description: "Buffer handle constructor. Lua API reference for smelt.buf in smel
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Buffer handle constructor. `smelt.buf.new(opts?)` returns a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival - repeat calls with the same name return the same handle, redeclared by the new opts. Anonymous buffers are freed when the last window showing them closes, and on `/reload`. UiHost-only - buffers are terminal-screen backing stores that windows render into.
 
 ## `smelt.buf.new`

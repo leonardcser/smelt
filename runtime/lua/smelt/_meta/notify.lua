@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Notices for the user. Each call appends the body to `smelt.messages` and shows a summary: a one-line toast above the prompt in the TUI, a line on stderr headless, and in the chat of an editor that runs smelt over ACP (warnings and errors only). The optional `source` arg tags the entry in `/messages` (defaults to `"lua"`).
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.notify
 local notify = {}
 

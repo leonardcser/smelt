@@ -4,11 +4,9 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- The running session: id, live status, model-visible messages and context checkpoints. Metadata, turns, rewind and saved-session management are UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.session
 local session = {}
 
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@see smelt.session.model_messages
@@ -87,13 +85,11 @@ session.load = nil
 ---@type fun(opts?: { limit?: integer }): table[]?, string?
 session.messages = nil
 
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.
 ---@type fun(): table
 session.model_messages = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.
 ---@type fun(id: string, opts: table): table?
 session.render_preview_into = nil
@@ -111,7 +107,6 @@ session.reset = nil
 session.resume_argv = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
@@ -150,7 +145,6 @@ session.status = nil
 session.switch_cwd = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 --- Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.
 ---@type fun(id: string): string?
 session.text = nil

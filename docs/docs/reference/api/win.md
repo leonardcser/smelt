@@ -9,8 +9,6 @@ description: "Window handle constructor. Lua API reference for smelt.win in smel
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Window handle constructor. `smelt.win.new(buf, opts?)` opens a split window over `buf` and returns a `Win` userdata. `opts.name` opts the window into hot-reload survival. UiHost-only - windows are layout leaves that render a buffer onto the screen.
 
 ## `smelt.win.new`

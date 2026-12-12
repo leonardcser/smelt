@@ -62,8 +62,6 @@ fun(name: string): integer
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.
 
 ## `smelt.quit`

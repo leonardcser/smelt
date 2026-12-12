@@ -9,8 +9,6 @@ description: "Declarative, width-independent content layout primitives for trans
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Declarative, width-independent content layout primitives for transcript/tool display.
 
 ## `smelt.layout.cap`

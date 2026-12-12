@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Model selector. `smelt.signal.get("model")` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.model
 local model = {}
 

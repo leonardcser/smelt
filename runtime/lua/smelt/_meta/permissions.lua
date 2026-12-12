@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Decide which agent tool calls run, ask, or are denied. Modes set how much a call may do; path rules (`smelt.permissions.paths`) set where. Wrap `smelt.permissions.check(call)` to change the policy. Approvals last until the session ends.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.permissions
 local permissions = {}
 

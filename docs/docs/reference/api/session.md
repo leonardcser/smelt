@@ -19,8 +19,6 @@ fun(spec: table): boolean?
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
@@ -160,8 +158,6 @@ fun(): table
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.
 
 ## `smelt.session.render_preview_into`
@@ -171,8 +167,6 @@ fun(id: string, opts: table): table?
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
 Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.
 
@@ -205,8 +199,6 @@ fun(): boolean
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -281,8 +273,6 @@ fun(id: string): string?
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
-
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
 
 Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.
 

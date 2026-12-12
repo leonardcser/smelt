@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Compact unified-patch indexing, metadata and expandable context folds. Rendering cost is proportional to the viewport, not patch length.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.diff
 local diff = {}
 

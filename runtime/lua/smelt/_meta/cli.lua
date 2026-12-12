@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Declare and read CLI flags and subcommands from Lua. `register_flag` and `register_command` are intended to be called from `early.lua` so they are folded into the main binary's argument parser. `get(name)` returns a parsed flag value (or the declared default) and `command()` the launched subcommand after the binary has parsed argv.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.cli
 local cli = {}
 

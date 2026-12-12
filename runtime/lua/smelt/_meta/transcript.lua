@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Transcript display policy and rendered transcript inspection. Host-tier renderer hooks are layered with UiHost read APIs when a TUI is active.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.transcript
 local transcript = {}
 

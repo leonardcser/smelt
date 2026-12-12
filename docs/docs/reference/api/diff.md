@@ -9,8 +9,6 @@ description: "Compact unified-patch indexing, metadata and expandable context fo
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Compact unified-patch indexing, metadata and expandable context folds. Rendering cost is proportional to the viewport, not patch length.
 
 ## `smelt.diff.parse`

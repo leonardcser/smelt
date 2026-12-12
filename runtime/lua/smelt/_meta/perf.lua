@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the F12 perf panel turns it on while open.
---- Classification: Advanced - Documented low-level capability for plugins that need full control. It may evolve more freely than the Supported facade.
 ---@class smelt.perf
 local perf = {}
 

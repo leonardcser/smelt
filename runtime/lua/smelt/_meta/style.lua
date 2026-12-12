@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Compose shared style values without resolving their theme references, or resolve a current style snapshot.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.style
 local style = {}
 

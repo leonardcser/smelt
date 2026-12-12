@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Clock reads, parsing and formatting. Timestamps are Unix milliseconds everywhere. The wall clock and its time zone come from the host, so tests can freeze both.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.time
 local time = {}
 

@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Named reactive values. `smelt.signal.get(name)` reads the current value, `smelt.signal.set(name, value)` publishes a new value, `smelt.signal.on(name, handler)` observes changes, and `smelt.signal.new(name, initial)` declares a new signal. Occurrences such as `turn_start` are events, not signals: use `smelt.events.on` for them. Handlers of both take the value first and the name last. Passing an event name to `smelt.signal.get`, `set`, `on` or `new` raises an error, and so does using `set` or `on` on a name that was never declared.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.signal
 local signal = {}
 

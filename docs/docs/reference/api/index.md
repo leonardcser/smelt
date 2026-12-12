@@ -11,7 +11,7 @@ Reference for every namespace exposed under the global `smelt` table. Rust-regis
 
 **Coverage:** 76 namespace(s), 370 function(s), 130 class(es), 17 alias(es).
 
-Namespaces marked *UI only* need the terminal UI and raise in headless mode. *Advanced* namespaces are low-level building blocks that may change more freely. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
+Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
 ## IDE completion
 
@@ -19,7 +19,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 ## Core
 
-- [`smelt`](index_smelt.md) (some UI only): Root smelt namespace. 1 advanced function(s).
+- [`smelt`](index_smelt.md) (some UI only): Root smelt namespace.
 - [`smelt.builtins`](builtins.md): Opt out of bundled `smelt.<dotted>` modules.
 - [`smelt.cli`](cli.md): Declare and read CLI flags and subcommands from Lua.
 - [`smelt.cmd`](cmd.md) (some UI only): Register and list slash commands.
@@ -29,7 +29,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.settings`](settings.md): Metatable-backed proxy table for preferences.
 - [`smelt.signal`](signal.md): Named reactive values.
 - [`smelt.state`](state.md): Per-plugin state.
-- [`smelt.task`](task.md): Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value. Advanced.
+- [`smelt.task`](task.md): Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value.
 - [`smelt.timer`](timer.md): One-shot and recurring timer callbacks.
 - [`smelt.work`](work.md) (UI only): Push background work-state tokens.
 
@@ -39,7 +39,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.auth`](auth.md): Authenticated provider helpers.
 - [`smelt.engine`](engine.md) (some UI only): LLM engine state, auxiliary asks, and request and response hooks.
 - [`smelt.history`](history.md) (UI only): Prompt history entries and search.
-- [`smelt.lsp`](lsp.md): Generic stdio Language Server Protocol client. Advanced.
+- [`smelt.lsp`](lsp.md): Generic stdio Language Server Protocol client.
 - [`smelt.mcp`](mcp.md): Config-time MCP server registration.
 - [`smelt.messages`](messages.md): Persistent message log with full bodies and tracebacks.
 - [`smelt.mode`](mode.md) (some UI only): Agent modes.
@@ -48,7 +48,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.provider`](provider.md): Register custom model providers and list the registered ones.
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
-- [`smelt.session`](session.md) (some UI only): The running session: id, live status, model-visible messages and context checkpoints. 5 advanced function(s).
+- [`smelt.session`](session.md) (some UI only): The running session: id, live status, model-visible messages and context checkpoints.
 - [`smelt.skills`](skills.md): List and load skill content from the SkillLoader populated at startup.
 - [`smelt.tips`](tips.md) (UI only): Discovery tips shown in the prompt bar and banner.
 - [`smelt.tools`](tools.md): Register, patch, call, and list plugin tools for the engine.
@@ -59,28 +59,28 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 - [`smelt.banner`](banner.md) (UI only): Startup banner extension point.
 - [`smelt.bar`](bar.md) (UI only): Bars: rows of items from named sources, laid out as a filled strip or a rule.
-- [`smelt.buf`](buf.md) (UI only): Buffer handle constructor. Advanced.
+- [`smelt.buf`](buf.md) (UI only): Buffer handle constructor.
 - [`smelt.clipboard`](clipboard.md): Read and write the system clipboard.
-- [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch and choice resolution. 1 advanced function(s).
+- [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch and choice resolution.
 - [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialogs.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
-- [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display. Advanced.
+- [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display.
 - [`smelt.notify`](notify.md): Notices for the user.
-- [`smelt.overlay`](overlay.md) (UI only): Overlay handle constructor. Advanced.
-- [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions. Advanced.
+- [`smelt.overlay`](overlay.md) (UI only): Overlay handle constructor.
+- [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions.
 - [`smelt.picker`](picker.md) (UI only): Pickers: choose one item from a list.
 - [`smelt.prompt`](prompt.md) (some UI only): The main editable input surface: win handle, text get/set, and cursor control.
 - [`smelt.style`](style.md) (UI only): Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - [`smelt.terminal`](terminal.md) (UI only): Terminal integration helpers.
 - [`smelt.theme`](theme.md) (some UI only): List bundled colorschemes, or apply, read, and override the active one.
-- [`smelt.ui`](ui.md) (UI only): Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer. 2 advanced function(s).
+- [`smelt.ui`](ui.md) (UI only): Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
 - [`smelt.vim`](vim.md) (UI only): Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
-- [`smelt.win`](win.md) (UI only): Window handle constructor. Advanced.
+- [`smelt.win`](win.md) (UI only): Window handle constructor.
 
 ## Transcript and documents
 
-- [`smelt.diff`](diff.md): Compact unified-patch indexing, metadata and expandable context folds. Advanced.
-- [`smelt.document`](document.md): Indexed read-only documents shared by native data providers and Lua-created windows. Advanced.
+- [`smelt.diff`](diff.md): Compact unified-patch indexing, metadata and expandable context folds.
+- [`smelt.document`](document.md): Indexed read-only documents shared by native data providers and Lua-created windows.
 - [`smelt.transcript`](transcript.md) (some UI only): Transcript display policy and rendered transcript inspection.
 - [`smelt.transcript.groups`](transcript_groups.md): Declarative transcript display grouping.
 
@@ -88,7 +88,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 - [`smelt.files`](files.md): Workspace file search.
 - [`smelt.fs`](fs.md): Filesystem access.
-- [`smelt.git`](git.md): Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. Advanced.
+- [`smelt.git`](git.md): Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes.
 - [`smelt.http`](http.md): Asynchronous HTTP get/post.
 - [`smelt.os`](os.md): Environment and system primitives: getenv, setenv, platform, cwd, pid, etc.
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
@@ -102,13 +102,13 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.fuzzy`](fuzzy.md): Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
 - [`smelt.html`](html.md): Convert HTML documents to markdown or plain text.
 - [`smelt.image`](image.md): Image file detection and base64 data-URL loading.
-- [`smelt.inspect`](inspect.md) (UI only): Local session introspection web UI. Advanced.
+- [`smelt.inspect`](inspect.md) (UI only): Local session introspection web UI.
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
 - [`smelt.list`](list.md) (UI only): Selectable list of arbitrary items.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.
 - [`smelt.metrics`](metrics.md) (UI only): Usage ledger access.
-- [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Advanced.
-- [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting. Advanced.
+- [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
+- [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting.
 - [`smelt.time`](time.md): Clock reads, parsing and formatting.
 
 ## Types

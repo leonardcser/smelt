@@ -9,8 +9,6 @@ description: "Local session introspection web UI. Lua API reference for smelt.in
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Local session introspection web UI. `smelt.inspect.url()` reads the running server URL; the optional `inspect` plugin adds `smelt.inspect.start()` and `smelt.inspect.stop()`.
 
 ## `smelt.inspect.url`

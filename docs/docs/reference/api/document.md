@@ -9,8 +9,6 @@ description: "Indexed read-only documents shared by native data providers and Lu
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Indexed read-only documents shared by native data providers and Lua-created windows.
 
 ## `smelt.document.file`

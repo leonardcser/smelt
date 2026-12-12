@@ -9,8 +9,6 @@ description: "Register Lua callbacks against custom paint regions. Lua API refer
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Register Lua callbacks against custom paint regions. UiHost-only.
 
 ## `smelt.paint.frame`

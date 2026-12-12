@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Register and list slash commands. `cmd.run` is injected by the TUI layer so it can access the live app state.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.cmd
 local cmd = {}
 

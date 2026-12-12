@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Query whether the frontend can prompt a user (TUI vs headless).
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.frontend
 local frontend = {}
 

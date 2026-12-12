@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Per-plugin state. `smelt.state.get(name)` returns a table of plain data that survives `/reload` but not restart; `smelt.state.persistent(name)` returns a JSON-backed wrapper that survives restarts too.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.state
 local state = {}
 

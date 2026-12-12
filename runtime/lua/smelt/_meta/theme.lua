@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- List bundled colorschemes, or apply, read, and override the active one. Highlight groups follow nvim's PascalCase convention (`Comment`, `SmeltAccent`, …). A `ThemeSpec` has optional `name`, `syntax`, and `light` metadata plus a required `groups` map. Catalog reads and `current` are Host-tier; highlight-group access and mutations require UiHost.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.theme
 local theme = {}
 

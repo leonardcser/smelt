@@ -9,8 +9,6 @@ description: "Generic stdio Language Server Protocol client. Lua API reference f
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Generic stdio Language Server Protocol client. Used by the optional LSP tool plugin.
 
 ## `smelt.lsp.configure`

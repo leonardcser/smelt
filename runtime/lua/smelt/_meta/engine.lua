@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- LLM engine state, auxiliary asks, and request and response hooks. Turn control (`cancel`, `submit_command`) is UiHost-only.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.engine
 local engine = {}
 

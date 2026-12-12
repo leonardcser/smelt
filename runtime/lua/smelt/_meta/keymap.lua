@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Key bindings, global or per keymap scope. A scope names a part of the UI, such as `"diff"` or `"resume"`: windows, dialogs and overlays declare the scope they belong to and implement its actions, and `keymap.scope` declares each scope's actions and default keys. Keys look up the scopes around focus innermost first, then global bindings. User bindings override a scope's defaults whatever the load order. Chords and modes are canonicalized at registration; unknown values raise immediately.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.keymap
 local keymap = {}
 

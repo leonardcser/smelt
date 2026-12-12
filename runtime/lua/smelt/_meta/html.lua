@@ -4,7 +4,6 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Convert HTML documents to markdown or plain text.
---- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@class smelt.html
 local html = {}
 

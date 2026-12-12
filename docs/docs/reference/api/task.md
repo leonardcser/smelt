@@ -9,8 +9,6 @@ description: "Structured concurrency for yielding code: run functions together w
 
 **Availability:** Everywhere, including headless mode.
 
-**Advanced:** Low-level building block for plugins that need full control. It may change more freely than the rest of the API.
-
 Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value. Call these inside `smelt.spawn` or a tool's `execute`.
 
 ## `smelt.task.all`
