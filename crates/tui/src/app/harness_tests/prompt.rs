@@ -3177,6 +3177,68 @@ fn prompt_suggestion_cut_inside_a_word_draws_as_whole_words() {
 }
 
 #[test]
+fn prompt_suggestion_keeps_typed_letters_before_a_late_preview() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(60, 24);
+    let preview = r#"smelt.prompt.suggest({ text = "can you add a test" })"#;
+    app.type_text("can you ");
+    assert!(app.run_lua(preview));
+    app.type_text("a");
+    app.render_to_frame();
+    let cursor = app.tui.prompt_win().cursor_col();
+
+    // A fresh reply for "can you a" must not match the typed 'a' to the later word.
+    assert!(app.run_lua(preview));
+    let (x, y) = app.screen_position("can you add a test").unwrap();
+    let frame = app.render_to_frame();
+    assert_eq!(app.tui.prompt_win().cursor_col(), cursor);
+    assert!(!frame.style_at(x + 8, y).unwrap().dim, "typed 'a'");
+    assert!(frame.style_at(x + 12, y).unwrap().dim, "suggested 'a'");
+    app.type_text("d");
+    assert_eq!(app.prompt_source(), "can you ad");
+    assert!(app.render_to_frame().text().contains("can you add a test"));
+}
+
+#[test]
+fn prompt_suggestion_keeps_typing_aligned_while_correcting_an_earlier_word() {
+    let mut app = TestApp::builder().build();
+    app.type_text("plese can you ");
+    let preview = r#"smelt.prompt.suggest({ text = "please can you add a test" })"#;
+    assert!(app.run_lua(preview));
+    app.type_text("a");
+    app.render_to_frame();
+    let cursor = app.tui.prompt_win().cursor_col();
+    assert!(app.run_lua(preview));
+    app.render_to_frame();
+    assert_eq!(app.tui.prompt_win().cursor_col(), cursor);
+
+    app.type_text("dd a");
+    assert_eq!(app.prompt_source(), "plese can you add a");
+    assert!(app
+        .render_to_frame()
+        .text()
+        .contains("please can you add a test"));
+    assert!(app.run_lua(preview));
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "please can you add a test");
+}
+
+#[test]
+fn prompt_suggestion_anchors_before_an_existing_suffix() {
+    let mut app = TestApp::builder().build();
+    app.type_text("can you a test");
+    assert!(app.run_lua(
+        r#"
+        smelt.prompt.set_cursor(#"can you a")
+        smelt.prompt.suggest({ text = "can you add a test" })
+        "#
+    ));
+    app.type_text("d");
+    assert_eq!(app.prompt_source(), "can you ad test");
+    assert!(app.render_to_frame().text().contains("can you add a test"));
+}
+
+#[test]
 fn typing_into_ghost_text_keeps_the_rest_still_before_the_provider_replies() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(60, 24);

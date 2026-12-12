@@ -33,6 +33,49 @@ local function check_target(target, name)
     "smelt.prompt.suggest: " .. name .. ".cursor must be an integer")
 end
 
+-- Return only the bytes inserted at the cursor, if nothing else changed.
+local function insertion_at(old, at, text)
+  local stop = at + #text - #old
+  if stop > at and text:sub(1, at) == old:sub(1, at) and text:sub(stop + 1) == old:sub(at + 1) then
+    return text:sub(at + 1, stop)
+  end
+end
+
+-- Prefer the cursor over a word match later in the suggestion. For example,
+-- in "a" -> "add a", the typed letter belongs to "add", not the final "a".
+local function insertion_runs(text, at, added)
+  return {
+    { op = "keep", text = text:sub(1, at) },
+    { op = "insert", text = added },
+    { op = "keep", text = text:sub(at + 1) },
+  }
+end
+
+local function suggestion_runs(text, at, target)
+  local added = insertion_at(text, at, target)
+  if added then return insertion_runs(text, at, added) end
+
+  -- Other edits may accompany the completion. Resolve the same ambiguity
+  -- just within the kept run at the cursor and its adjacent insertions.
+  local runs = smelt.text.diff(text, target)
+  for i, run in ipairs(runs) do
+    if run.op ~= "insert" then
+      if at <= #run.text then
+        local left, right = runs[i - 1], runs[i + 1]
+        if run.op ~= "keep" or not left or left.op ~= "insert" then break end
+        local after = right and right.op == "insert" and right.text or ""
+        added = insertion_at(run.text, at, left.text .. run.text .. after)
+        if not added then break end
+        if after == "" then table.insert(runs, i + 1, run) end
+        runs[i - 1], runs[i], runs[i + 1] = table.unpack(insertion_runs(run.text, at, added))
+        break
+      end
+      at = at - #run.text
+    end
+  end
+  return runs
+end
+
 -- When typing into an insertion, the typed prefix now occupies real cells.
 -- Leave the other runs in place and draw only the suffix at the new cursor.
 local function draw(runs, at, typed)
@@ -115,10 +158,10 @@ end
 function smelt.prompt.suggest(spec)
   check_target(spec, "spec")
   if spec.partial ~= nil then check_target(spec.partial, "partial") end
-  local text = smelt.prompt.text()
-  local runs = smelt.text.diff(text, spec.text)
+  local text, cursor = smelt.prompt.text(), smelt.prompt.cursor()
+  local runs = suggestion_runs(text, cursor, spec.text)
   local this = {
-    text = text, cursor = smelt.prompt.cursor(),
+    text = text, cursor = cursor,
     runs = runs, target_cursor = spec.cursor or #spec.text,
     partial = spec.partial and { text = spec.partial.text, cursor = spec.partial.cursor },
     on_end = spec.on_end,
@@ -144,7 +187,7 @@ function smelt.prompt.accept_suggestion(partial)
   if partial then
     local target = shown.partial
     if not target then return false end
-    runs = smelt.text.diff(shown.text, target.text)
+    runs = suggestion_runs(shown.text, shown.cursor, target.text)
     cursor = target.cursor or #target.text
   end
   hide()
@@ -175,11 +218,11 @@ smelt.prompt.win:on("text_changed", function()
   if not shown then return end
   local old, at, text = shown.text, shown.cursor, smelt.prompt.text()
   smelt.prompt.clear_ns(NS)
-  local stop = at + #text - #old
   if text == old then
     draw(shown.runs)
-  elseif stop > at and text:sub(1, at) == old:sub(1, at) and text:sub(stop + 1) == old:sub(at + 1) then
-    draw(shown.runs, at, text:sub(at + 1, stop))
+  else
+    local typed = insertion_at(old, at, text)
+    if typed then draw(shown.runs, at, typed) end
   end
   refresh()
 end)
