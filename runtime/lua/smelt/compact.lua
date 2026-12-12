@@ -20,6 +20,7 @@ function M.new(host)
 	end
 
 	local function record_compaction(kind, phase, before_tokens, first_live_message_index)
+		host.prediction.reset()
 		compact_state.total = (compact_state.total or 0) + 1
 		compact_state[kind] = (compact_state[kind] or 0) + 1
 		compact_state.last_phase = phase
@@ -88,11 +89,15 @@ function M.new(host)
 				set_compaction_preview(text)
 			end
 		end
+		local model = host.preferred_model()
+		local started = host.now()
+		local learn = model and host.settings.speculative_compaction and host.settings.compact_ahead_tokens == 0
+			and not instructions
 		local id, first_kept = host.compact({
 			messages = history,
 			keep_recent = keep_recent(),
 			instructions = instructions,
-			model = host.preferred_model(),
+			model = model,
 			on_delta = function(delta)
 				stream(job.streamed .. delta)
 			end,
@@ -104,6 +109,10 @@ function M.new(host)
 				job.settled = true
 				job.summary = summary ~= "" and summary or nil
 				job.err = err
+				job.duration_ms = host.now() - started
+				if learn and job.summary and guard:alive() then
+					host.prediction.duration(model, job.duration_ms)
+				end
 				local waiters = job.waiters
 				job.waiters = {}
 				for _, waiter in ipairs(waiters) do
@@ -271,6 +280,7 @@ function M.new(host)
 	-- Installs the summary of `job`, or of a fresh foreground job when `job`
 	-- is nil, as the live session's checkpoint. Calls `done(replaced, err)`.
 	local function compact_live_session(job, before_tokens, phase, opts, done)
+		local triggered = host.now()
 		local function install(summary, err, first_live_message_index)
 			if opts and opts.guard and not opts.guard:alive() then
 				done(nil, nil)
@@ -303,6 +313,10 @@ function M.new(host)
 			record_compaction("auto", phase, before_tokens, first_live_message_index)
 			emit_event(phase, before_tokens, nil, {
 				first_live_message_index = first_live_message_index,
+				wait_ms = host.now() - triggered,
+				duration_ms = job and job.duration_ms,
+				lead = job and job.lead,
+				retained_tokens = job and before_tokens - job.tokens,
 			})
 			done(true)
 		end
@@ -322,28 +336,40 @@ function M.new(host)
 
 	-- ── compaction ahead of the threshold ─────────────────────────────────
 	--
-	-- With `compact_ahead_tokens` set, the auto-compaction job starts that many
-	-- tokens before the threshold and runs in the background. History only
-	-- grows meanwhile, so its summary still covers the same older messages and
-	-- the threshold keeps everything added since word for word. A rewind, a
-	-- session change or another compaction drops the job.
-
+	-- Freeze the lead at launch. A changing forecast must not invalidate an
+	-- otherwise usable summary while history grows in the background.
 	local ahead
 
-	local function ahead_lead()
-		return math.max(0, math.floor(host.settings.compact_ahead_tokens or 0))
+	local function ahead_lead(tokens, limit)
+		local fixed = math.max(0, math.floor(host.settings.compact_ahead_tokens or 0))
+		if fixed > 0 or not host.settings.speculative_compaction then
+			return fixed
+		end
+		return host.prediction.lead(host.growth_profile(), host.preferred_model() or "", tokens, limit)
+	end
+
+	local function discard(reason)
+		if ahead and (ahead.summary or not ahead.settled) then
+			emit_event("ahead-discarded", ahead.tokens, nil, {
+				reason = reason,
+				lead = ahead.lead,
+				duration_ms = ahead.duration_ms,
+				ready = ahead.summary ~= nil,
+			})
+		end
+		ahead = nil
 	end
 
 	local function live_ahead()
 		if ahead and not ahead.guard:alive() then
-			ahead = nil
+			discard("invalidated")
 		end
 		return ahead
 	end
 
 	-- Starts the background job. One that cannot start or fails stays until
 	-- the next compaction, so later requests do not retry it.
-	local function start_ahead(tokens)
+	local function start_ahead(tokens, lead)
 		local guard = host.compaction_guard({ outlive_turn = true })
 		local ok, job = pcall(start_job, host.messages(), nil, guard)
 		if not ok then
@@ -351,8 +377,9 @@ function M.new(host)
 		end
 		ahead = ok and job or { guard = guard, settled = true }
 		ahead.tokens = tokens
+		ahead.lead = lead
 		if ok and job then
-			emit_event("ahead-start", tokens, nil, { first_live_message_index = job.first_live_message_index })
+			emit_event("ahead-start", tokens, nil, { first_live_message_index = job.first_live_message_index, lead = lead })
 			table.insert(job.waiters, function()
 				if job.err then
 					emit_event("ahead-failed", tokens, nil, { error_kind = job.err.kind })
@@ -370,7 +397,7 @@ function M.new(host)
 			ahead = nil
 			return nil
 		end
-		if job and tokens - job.tokens > math.min(2 * ahead_lead(), limit / 2) then
+		if job and tokens - job.tokens > math.min(2 * job.lead, limit / 2) then
 			emit_event("ahead-discarded", tokens, nil, { started_tokens = job.tokens })
 			ahead = nil
 			return nil
@@ -401,9 +428,9 @@ function M.new(host)
 			return
 		end
 		if estimated_tokens < limit then
-			local lead = ahead_lead()
+			local lead = ahead_lead(estimated_tokens, limit)
 			if lead > 0 and estimated_tokens >= limit - lead and not live_ahead() then
-				start_ahead(estimated_tokens)
+				start_ahead(estimated_tokens, lead)
 			end
 			reply(nil)
 			return
@@ -502,7 +529,7 @@ function M.new(host)
 		end
 	end
 
-	return { manual = manual, prepare_request = prepare_request, context_limit = context_limit }
+	return { manual = manual, prepare_request = prepare_request, context_limit = context_limit, discard = discard }
 end
 
 return M

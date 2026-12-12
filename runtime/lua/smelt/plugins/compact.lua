@@ -63,7 +63,34 @@ smelt.events.on("session_started", function()
 	recovery_open = false
 end)
 
+local history
+local prediction = require("smelt.compact_prediction").new(smelt.time.monotonic_ms, function()
+	history = history or __smelt_internal.state.__load("compact_prediction")
+	return history
+end, function(key, value)
+	local ok, result = pcall(__smelt_internal.state.__compact_sample, key, value)
+	if ok then
+		history = result
+	else
+		smelt.log.info("compaction", { phase = "sample-save-failed", error = tostring(result) })
+	end
+	return ok
+end)
+smelt.signal.on({
+	"session_epoch", "history_epoch", "model", "reasoning", "fast_mode",
+	"settings_speculative_compaction", "settings_compact_ahead_tokens",
+}, prediction.reset)
+
 local compact = require("smelt.compact").new({
+	prediction = prediction,
+	now = smelt.time.monotonic_ms,
+	growth_profile = function()
+		return table.concat({
+			smelt.signal.get("model") or "",
+			smelt.signal.get("reasoning") or "",
+			smelt.signal.get("fast_mode") and "fast" or "standard",
+		}, ":")
+	end,
 	summary_prefix = smelt.engine.summary_prefix(),
 	state = smelt.state.get("compact"),
 	settings = smelt.settings,
@@ -99,6 +126,12 @@ local compact = require("smelt.compact").new({
 	end,
 })
 
+smelt.events.on("unload", function(event)
+	compact.discard(event.kind)
+end)
+smelt.events.on("session_started", function()
+	compact.discard("session")
+end)
 smelt.cmd.register("compact", compact.manual, {
 	desc = "compact conversation history",
 	args = { "<instructions>" },

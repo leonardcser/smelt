@@ -18,6 +18,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, state_root: &Path) -> Lua
         Tier::Host,
     )?;
     let plugin_state_dir = state_root.join("plugins");
+    let prediction_dir = plugin_state_dir.clone();
+    m.private_live_only_fn(
+        "__compact_sample",
+        &["key", "sample"],
+        move |_, (key, sample): (String, f64)| {
+            record_sample(&prediction_dir, key, sample).map_err(LuaError::external)
+        },
+    )?;
     let load_state_dir = plugin_state_dir.clone();
     m.private_fn(
         "__load",
@@ -51,6 +59,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, state_root: &Path) -> Lua
     Ok(())
 }
 
+type Samples = std::collections::BTreeMap<String, Vec<f64>>;
+
+// Lock a stable sibling, not the JSON file replaced by the atomic rename.
+fn record_sample(dir: &Path, key: String, sample: f64) -> std::io::Result<Samples> {
+    std::fs::create_dir_all(dir)?;
+    let path = state_path(dir, "compact_prediction");
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut history: Samples = match std::fs::read(&path) {
+        Ok(raw) => serde_json::from_slice(&raw)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Samples::new(),
+        Err(err) => return Err(err),
+    };
+    let samples = history.entry(key).or_default();
+    samples.push(sample);
+    samples.drain(..samples.len().saturating_sub(32));
+    save_state_json(&path, &serde_json::to_string(&history)?)?;
+    Ok(history)
+}
+
 fn state_path(plugin_state_dir: &Path, name: &str) -> PathBuf {
     plugin_state_dir.join(format!("{name}.json"))
 }
@@ -62,6 +95,19 @@ fn save_state_json(path: &Path, serialized: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_compaction_samples_survive_independent_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let path = dir.path();
+                scope.spawn(move || record_sample(path, "model".into(), f64::from(i)).unwrap());
+            }
+        });
+        let history = record_sample(dir.path(), "other".into(), 1.0).unwrap();
+        assert_eq!(history["model"].len(), 8);
+    }
 
     #[test]
     fn save_state_json_replaces_target_atomically() {

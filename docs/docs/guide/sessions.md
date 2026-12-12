@@ -92,12 +92,14 @@ Press `Esc Esc` to cancel compaction. Tune the automatic behavior with the
 `auto_compact`, `compact_threshold` and `compact_keep_recent_groups`
 [settings](../customize/settings.md).
 
-To skip the wait for the summary, start compaction early in the background.
-Messages added meanwhile are kept as they are:
+To reduce waiting, let smelt learn when to start summarizing in the background.
+This is off by default and may use more tokens.
 
 ```lua
-smelt.settings.compact_ahead_tokens = 25000
+smelt.settings.speculative_compaction = true
 ```
+
+A positive `compact_ahead_tokens` overrides automatic timing.
 
 ## Goals and auto-continue
 

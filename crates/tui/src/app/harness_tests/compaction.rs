@@ -917,6 +917,49 @@ fn model_texts(app: &TestApp) -> Vec<String> {
 }
 
 #[test]
+fn speculative_compaction_starts_only_when_enabled_and_reuses_the_job() {
+    let mut app = compacting_app(0.0);
+    drop(prepare_request_at(&mut app, 70));
+    assert!(sent_compaction_ids(&mut app).is_empty());
+    assert!(app.run_lua("smelt.settings.speculative_compaction = true"));
+    drop(prepare_request_at(&mut app, 71));
+    let [id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("expected one speculative summary");
+    };
+    answer_ask(&mut app, id, "adaptive summary");
+    drop(prepare_request_at(&mut app, 80));
+    assert!(sent_compaction_ids(&mut app).is_empty());
+    assert!(model_texts(&mut app)[0].contains("adaptive summary"));
+}
+
+#[test]
+fn speculative_compaction_learns_per_profile_and_bounds_the_lead() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local clock, store = 0, {}
+        local function predictor()
+            return require('smelt.compact_prediction').new(
+                function() return clock end, function() return store end)
+        end
+        local p = predictor()
+        p.duration('slow', 100000)
+        p.duration('fast', 20000)
+        for i = 0, 10 do
+            clock = i * 100000
+            p.lead('main', 'slow', i * 10000, 400000)
+        end
+        local resumed = predictor()
+        local learned = resumed.lead('main', 'slow', 0, 400000)
+        assert(learned < 25000 and learned > 0)
+        assert(resumed.lead('main', 'fast', 0, 400000) < learned)
+        assert(resumed.lead('other', 'slow', 0, 400000) == 25000)
+        assert(resumed.lead('main', 'slow', 0, 10000) <= 2500)
+        "#,
+    ));
+}
+
+#[test]
 fn compaction_ahead_installs_ready_summary_at_threshold_and_keeps_later_messages() {
     let mut app = compacting_app(20.0);
 
