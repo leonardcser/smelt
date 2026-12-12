@@ -25,11 +25,13 @@ pub enum LuaAccess {
 }
 
 /// What a path rule allows: `"allow"` (like the workspace: reads run, writes
-/// need `write`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
+/// need `write`), `"read"` (reads run, writes need `full`), `"ask"` (reads
+/// and writes need `full`) or `"deny"` (never).
 #[derive(Clone, Copy, Debug, LuaAlias)]
 #[lua(name = "smelt.permissions.Rule")]
 pub enum LuaRule {
     Allow,
+    Read,
     Ask,
     Deny,
 }
@@ -38,6 +40,7 @@ impl From<LuaRule> for Rule {
     fn from(rule: LuaRule) -> Self {
         match rule {
             LuaRule::Allow => Rule::Allow,
+            LuaRule::Read => Rule::Read,
             LuaRule::Ask => Rule::Ask,
             LuaRule::Deny => Rule::Deny,
         }
@@ -48,6 +51,7 @@ impl From<Rule> for LuaRule {
     fn from(rule: Rule) -> Self {
         match rule {
             Rule::Allow => LuaRule::Allow,
+            Rule::Read => LuaRule::Read,
             Rule::Ask => LuaRule::Ask,
             Rule::Deny => LuaRule::Deny,
         }
@@ -71,7 +75,7 @@ impl FromLua for LuaRuleEdit {
                 .map(|rule| Self(Some(rule.into())))
                 .map_err(|_| {
                     LuaError::RuntimeError(
-                        "smelt.permissions.paths: each rule must be \"allow\", \"ask\", \"deny\" or false".into(),
+                        "smelt.permissions.paths: each rule must be \"allow\", \"read\", \"ask\", \"deny\" or false".into(),
                     )
                 }),
         }

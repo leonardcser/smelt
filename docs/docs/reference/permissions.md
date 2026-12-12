@@ -49,11 +49,16 @@ A path rule applies the same way in every mode:
 | Rule      | Read         | Write                 |
 | --------- | ------------ | --------------------- |
 | `"allow"` | runs         | needs `write`         |
+| `"read"`  | runs         | needs `full`          |
 | no rule   | runs         | needs `full`          |
 | `"ask"`   | needs `full` | needs `full`          |
 | `"deny"`  | never        | never, even at `full` |
 
-The workspace, the temp directories and saved plans are always `"allow"`.
+`"read"` overrides an inherited rule. It can expose one file in an `"ask"`
+directory or protect a file in a writable workspace. It does not hide secrets:
+any sandboxed command can read the file. At `full` access it can also write it.
+
+The workspace, the temp directories and saved plans default to `"allow"`.
 smelt's own logins (`auth/` in the [state directory](storage.md)) are always
 `"ask"`. In yolo mode only `"deny"` has an effect.
 
@@ -73,7 +78,7 @@ smelt.permissions.rule("~/.ssh/id_ed25519", "yolo")   --> "deny"
 
 Each call merges into the existing rules. `~` is home, relative paths start at
 the project, and `*`, `?` and `**` make a glob (`**/x` matches anywhere). The
-rule for the closest ancestor wins, so `["~/.ssh/known_hosts"] = "allow"`
+rule for the closest ancestor wins, so `["~/.ssh/known_hosts"] = "read"`
 works inside `["~/.ssh"] = "ask"`. At the same depth a mode rule wins, then
 the longer pattern. `smelt.permissions.rule(path, mode?)` takes a mode name or a
 mode such as `call.mode`, and defaults to the current mode.
@@ -81,8 +86,10 @@ mode such as `call.mode`, and defaults to the current mode.
 Defaults (in the built-in `smelt/permissions.lua`):
 
 - `"allow"`: build caches (XDG cache, Cargo, rustup, Go, npm, bun, pnpm, Yarn,
-  Gradle, Maven), so sandboxed builds work. Also `~/.ssh/known_hosts` and
-  `~/.ssh/config`, so `git` over SSH works with the SSH agent.
+  Gradle, Maven), so sandboxed builds work.
+- `"read"`: `~/.ssh/known_hosts` and `~/.ssh/config`. If SSH needs a public
+  key to select an agent identity, add `['~/.ssh/id_ed25519.pub'] = "read"`
+  to your path rules. Leave the private key protected.
 - `"ask"`: credentials. `~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.aws`,
   `~/.azure`, gcloud, `gh`, `~/.kube`, `~/.git-credentials`, `~/.netrc`,
   Cargo and PyPI tokens, `~/Library/Keychains`, the Claude Code and Codex
@@ -152,9 +159,9 @@ command:
 - may write the temp directories, and at `write` also the workspace,
   `"allow"` paths and approved directories;
 - cannot read or write the paths its access may not read (`"ask"` paths below
-  `full`, `"deny"` paths always). A glob rule hides its matches in the
-  project, except in folders git ignores or when the project is your home
-  directory;
+  `full`, `"deny"` paths always). `"read"` paths stay read-only below `full`.
+  The sandbox applies glob restrictions to existing matches in the project,
+  except in folders git ignores or when the project is your home directory;
 - does not get smelt's keys: each provider's `api_key_env`, the
   `brave_search_api_key_env` setting and `SMELT_*_TOKENS`. Other variables
   stay.
@@ -219,7 +226,7 @@ Tools registered with `smelt.tools.register` declare:
 - `paths(args)`: the paths the call reads (a `read` tool) or changes.
 
 A call needs the most access of its paths (`call.paths[i].access`). `"allow"`
-paths need `read` to read and `write` to write, paths with no rule need `full`
+paths need `read` to read and `write` to write, `"read"` and unruled paths need `full`
 to write, and `"ask"` paths need `full` for both. Writing a session artifact,
 such as a plan, needs only `read`. A `write` tool without `paths` is `full`.
 The commands a tool starts run in the call's [sandbox](#the-sandbox). See

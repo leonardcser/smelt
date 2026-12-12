@@ -78,8 +78,8 @@ impl Bwrap {
 /// wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Mount {
-    Read,
     Write,
+    Read,
     Hide,
 }
 

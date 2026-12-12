@@ -4,6 +4,7 @@
 //!
 //! A path rule says what may happen at a path, the same way in every mode:
 //! - `allow`: like the workspace. Reads run, writes need `write`.
+//! - `read`: reads run, writes need `full`.
 //! - `ask`: reads and writes need `full`.
 //! - `deny`: never, even at `full`.
 //!
@@ -135,6 +136,7 @@ impl Permissions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
     Allow,
+    Read,
     Ask,
     Deny,
 }
@@ -143,6 +145,7 @@ impl Rule {
     pub fn parse(rule: &str) -> Option<Self> {
         match rule {
             "allow" => Some(Self::Allow),
+            "read" => Some(Self::Read),
             "ask" => Some(Self::Ask),
             "deny" => Some(Self::Deny),
             _ => None,
@@ -152,6 +155,7 @@ impl Rule {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Allow => "allow",
+            Self::Read => "read",
             Self::Ask => "ask",
             Self::Deny => "deny",
         }
@@ -315,14 +319,14 @@ impl PathRules {
             .map(|((depth, ..), rule)| (depth, rule))
     }
 
-    /// The directory a session approval for `path` covers: what its `ask`
+    /// The scope a session approval for `path` covers: what its `ask` or `read`
     /// rule names (`~/.aws`, or the `.env` file itself), or else the
     /// directory that holds it. `None` for a `deny` path.
     pub fn scope(&self, path: &Path) -> Option<PathBuf> {
         let path = real_path(path);
         match self.closest(&path) {
             Some((_, Rule::Deny)) => None,
-            Some((depth, Rule::Ask)) => Some(path.components().take(depth).collect()),
+            Some((depth, Rule::Ask | Rule::Read)) => Some(path.components().take(depth).collect()),
             _ if path.is_dir() => Some(path),
             _ => path.parent().map(Path::to_path_buf),
         }
@@ -342,8 +346,8 @@ impl PathRules {
             (Some(Rule::Ask), _) => Access::Full,
             (Some(Rule::Allow), Intent::Write) if artifact() => Access::Read,
             (Some(Rule::Allow), Intent::Write) => Access::Write,
-            (Some(Rule::Allow) | None, Intent::Read) => Access::Read,
-            (None, Intent::Write) => Access::Full,
+            (Some(Rule::Allow | Rule::Read) | None, Intent::Read) => Access::Read,
+            (Some(Rule::Read) | None, Intent::Write) => Access::Full,
         })
     }
 
@@ -389,13 +393,19 @@ impl PathRules {
             let Pattern::Path(path) = &rule.pattern else {
                 continue;
             };
+            if self.closest(path).map(|(_, rule)| rule) != Some(rule.rule) {
+                continue;
+            }
             if self.hides(rule.rule, path, access) {
                 policy.hidden.push(path.clone());
-            } else if rule.rule == Rule::Allow {
+            } else if matches!(rule.rule, Rule::Allow | Rule::Read) {
                 policy.visible.push(path.clone());
+                if rule.rule == Rule::Read && access < Access::Full {
+                    policy.readonly.push(path.clone());
+                }
             }
         }
-        policy.hidden.extend(self.glob_matches(access));
+        self.apply_globs(access, &mut policy);
         policy
             .visible
             .extend(self.approved().map(|(dir, _)| dir.clone()));
@@ -414,7 +424,7 @@ impl PathRules {
             Rule::Ask => {
                 access < Access::Full && !self.approved().any(|(dir, _)| path.starts_with(dir))
             }
-            Rule::Allow => false,
+            Rule::Allow | Rule::Read => false,
         }
     }
 
@@ -423,22 +433,24 @@ impl PathRules {
     /// ignored files in the other folders (such as `.env`) are found. The
     /// home directory and `/` are too big to search, so nothing is found
     /// there.
-    fn glob_matches(&self, access: Access) -> Vec<PathBuf> {
+    fn apply_globs(&self, access: Access, policy: &mut smelt_sandbox::Policy) {
         let globs: Vec<&glob::Pattern> = self
             .rules
             .iter()
             .filter_map(|rule| match (&rule.pattern, rule.rule) {
                 (Pattern::Glob(glob), Rule::Deny) => Some(glob),
-                (Pattern::Glob(glob), Rule::Ask) if access < Access::Full => Some(glob),
+                (Pattern::Glob(glob), Rule::Ask | Rule::Read) if access < Access::Full => {
+                    Some(glob)
+                }
                 _ => None,
             })
             .collect();
         let Some(root) = self.scan_root.as_deref() else {
-            return Vec::new();
+            return;
         };
         let too_big = root.parent().is_none() || real_path(&smelt_paths::home_dir()) == root;
         if globs.is_empty() || too_big {
-            return Vec::new();
+            return;
         }
         // `ignore` skips ignored files, so read each walked directory again
         // to find ignored files such as `.env`. The walk runs on every core.
@@ -486,19 +498,18 @@ impl PathRules {
         let mut matches = matches
             .into_inner()
             .unwrap_or_else(|error| error.into_inner());
-        // Shallowest first, so a hidden directory covers what is inside it.
         matches.sort();
-        let mut hidden: Vec<PathBuf> = Vec::new();
         for path in matches {
-            if !hidden.iter().any(|outer| path.starts_with(outer))
-                && self
-                    .closest(&path)
-                    .is_some_and(|(_, rule)| self.hides(rule, &path, access))
-            {
-                hidden.push(path);
+            let Some((_, rule)) = self.closest(&path) else {
+                continue;
+            };
+            if rule == Rule::Read && access < Access::Full && !path.is_symlink() {
+                policy.readonly.push(path.clone());
+                policy.visible.push(path);
+            } else if self.hides(rule, &path, access) {
+                policy.hidden.push(path);
             }
         }
-        hidden
     }
 
     /// The directories approved this session, except those a `deny` rule
@@ -631,6 +642,36 @@ mod tests {
         permissions.clear_approvals();
         assert!(!permissions.allowed("bash", Access::Read));
         assert!(!permissions.allowed_path(&dir.path().join("a"), Access::Read));
+    }
+
+    #[test]
+    fn read_exceptions_are_visible_but_not_writable() {
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path().canonicalize().unwrap();
+        let config = ws.join("private/config");
+        std::fs::create_dir(ws.join("private")).unwrap();
+        std::fs::write(&config, "config").unwrap();
+        std::fs::write(ws.join("example.lock"), "data").unwrap();
+        let rules = rules(
+            &ws,
+            &[
+                ("private", Rule::Ask, Layer::Global),
+                ("private/config", Rule::Read, Layer::Global),
+                ("*.lock", Rule::Read, Layer::Global),
+            ],
+        )
+        .scanning(&ws);
+        assert_eq!(rules.need(&config, Intent::Read), Some(Access::Read));
+        assert_eq!(rules.need(&config, Intent::Write), Some(Access::Full));
+        assert_eq!(rules.scope(&config).as_ref(), Some(&config));
+        assert!(!rules.may_read(&ws.join("private/key"), Access::Write));
+        for access in [Access::Read, Access::Write] {
+            let policy = rules.sandbox(access).unwrap();
+            assert!(policy.visible.contains(&config));
+            assert!(policy.readonly.contains(&config));
+            assert!(policy.readonly.contains(&ws.join("example.lock")));
+        }
+        assert!(rules.sandbox(Access::Full).is_none());
     }
 
     #[test]

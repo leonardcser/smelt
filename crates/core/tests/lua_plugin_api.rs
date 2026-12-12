@@ -343,6 +343,7 @@ fn path_rules_apply_in_every_mode_and_per_mode_layers_override_them() {
                 ["{home_path}/secrets"] = "ask",
                 ["{home_path}/keys"] = "deny",
                 ["{home_path}/other"] = "allow",
+                ["{home_path}/other/config"] = "read",
             }})
             smelt.permissions.paths({{ ["{home_path}/secrets"] = "deny" }}, {{ modes = {{ "yolo" }} }})
             smelt.mode.register({{ name = "review", access = "read", above = "deny" }})
@@ -379,6 +380,8 @@ fn path_rules_apply_in_every_mode_and_per_mode_layers_override_them() {
     assert_eq!(check("reader", "secrets/token", "review"), (Deny, "full"));
     assert_eq!(check("reader", "secrets/token", "yolo").0, Deny);
     assert_eq!(check("reader", "keys/id", "yolo").0, Deny);
+    assert_eq!(check("reader", "other/config", "read"), (Allow, "read"));
+    assert_eq!(check("writer", "other/config", "write"), (Ask, "full"));
     assert_eq!(check("writer", "other/a.rs", "write"), (Allow, "write"));
     assert_eq!(check("writer", "other/a.rs", "read"), (Ask, "write"));
     assert_eq!(check("writer", "notes", "write"), (Ask, "full"));

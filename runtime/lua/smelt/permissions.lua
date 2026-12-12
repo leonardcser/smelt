@@ -100,8 +100,8 @@ smelt.permissions.paths({
   ["~/.m2"] = "allow",
 
   ["~/.ssh"] = "ask",
-  ["~/.ssh/known_hosts"] = "allow", -- git over SSH; keys come from the agent
-  ["~/.ssh/config"] = "allow",
+  ["~/.ssh/known_hosts"] = "read",
+  ["~/.ssh/config"] = "read",
   ["~/.gnupg"] = "ask",
   ["~/.password-store"] = "ask",
   ["~/.aws"] = "ask",

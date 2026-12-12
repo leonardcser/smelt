@@ -169,7 +169,8 @@ fn visible_paths_stay_readable_inside_hidden_ones() {
     std::fs::write(ssh.join("id"), "secret").unwrap();
     std::fs::write(ssh.join("known_hosts"), "hosts").unwrap();
     let policy = Policy {
-        writable: Some(Vec::new()),
+        writable: Some(vec![home.path().to_owned()]),
+        readonly: vec![ssh.join("known_hosts")],
         hidden: vec![ssh.clone()],
         visible: vec![ssh.join("known_hosts")],
         ..Policy::default()
@@ -182,6 +183,8 @@ fn visible_paths_stay_readable_inside_hidden_ones() {
     };
     assert!(succeeded(&output), "{output:?}");
     assert_eq!(output.stdout, b"hosts");
+    let write = format!("echo changed > {}", ssh.join("known_hosts").display());
+    assert!(!succeeded(&run_with(&policy, &write).unwrap()));
     let output = run_with(&policy, &format!("cat {}", ssh.join("id").display())).unwrap();
     assert!(!succeeded(&output));
 }

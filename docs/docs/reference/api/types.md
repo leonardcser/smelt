@@ -2140,9 +2140,9 @@ Variants: `"smelt"` \| `"mcp"` \| `"claude-code"` \| `"acp"`
 
 **Classification:** `Supported` - Primary alpha facade for user config and plugins.
 
-What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
+What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"read"` (reads run, writes need `full`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
 
-Variants: `"allow"` \| `"ask"` \| `"deny"`
+Variants: `"allow"` \| `"read"` \| `"ask"` \| `"deny"`
 
 ### `smelt.signal.Name`
 

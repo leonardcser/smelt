@@ -28,7 +28,7 @@ pub struct PermissionCheck {
 pub struct PermissionTarget {
     pub path: PathBuf,
     pub intent: Intent,
-    /// An `ask` rule protects the path.
+    /// An `ask` or `read` rule protects the path.
     pub protected: bool,
     /// What "allow for this session" approves; `None` for a `deny` path.
     pub scope: Option<PathBuf>,
@@ -159,7 +159,7 @@ pub(super) fn check(
 ) -> LuaResult<PermissionCheck> {
     let call = call(lua, shared, tool, &args, mode, access)?;
     let target = |path: PathBuf, intent: Intent| PermissionTarget {
-        protected: call.rules.rule(&path) == Some(Rule::Ask),
+        protected: matches!(call.rules.rule(&path), Some(Rule::Ask | Rule::Read)),
         scope: call.rules.scope(&path),
         intent,
         path,

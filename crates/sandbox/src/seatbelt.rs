@@ -3,7 +3,7 @@
 //! needs path quoting. Later rules win over earlier ones.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::Policy;
@@ -50,36 +50,34 @@ impl Seatbelt {
     pub(crate) fn command(&self, program: &OsStr, policy: &Policy) -> Command {
         let mut profile = Profile::default();
         profile.text.push_str(BASE_PROFILE);
+        // More specific rules win. At the same depth restrict writes after
+        // restoring visibility, and hide paths last.
+        let mut paths = Vec::new();
         if let Some(writable) = &policy.writable {
             profile.text.push_str(WRITE_PROFILE);
             for path in writable {
-                profile.rule("allow file-write*", path);
-            }
-            for path in &policy.readonly {
-                profile.rule("deny file-write*", path);
+                paths.push((path, "allow file-write*"));
             }
         }
-        // Deeper paths come later, so they win over the paths they are inside.
-        let mut paths: Vec<(&PathBuf, bool)> = policy
-            .hidden
-            .iter()
-            .map(|path| (path, true))
-            .chain(policy.visible.iter().map(|path| (path, false)))
-            .collect();
-        paths.sort_by_key(|(path, _)| path.components().count());
-        for (path, hide) in paths {
-            if hide {
-                profile.rule("deny file-read* file-write*", path);
-                continue;
-            }
-            profile.rule("allow file-read*", path);
-            let writable = policy
+        for path in &policy.visible {
+            paths.push((path, "allow file-read*"));
+            if policy
                 .writable
                 .as_ref()
-                .is_none_or(|writable| writable.iter().any(|root| path.starts_with(root)));
-            if writable {
-                profile.rule("allow file-write*", path);
+                .is_none_or(|dirs| dirs.iter().any(|dir| path.starts_with(dir)))
+            {
+                paths.push((path, "allow file-write*"));
             }
+        }
+        for path in &policy.readonly {
+            paths.push((path, "deny file-write*"));
+        }
+        for path in &policy.hidden {
+            paths.push((path, "deny file-read* file-write*"));
+        }
+        paths.sort_by_key(|(path, _)| path.components().count());
+        for (path, action) in paths {
+            profile.rule(action, path);
         }
         let mut command = Command::new(SANDBOX_EXEC);
         for define in profile.defines {

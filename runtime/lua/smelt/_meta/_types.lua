@@ -1444,9 +1444,9 @@
 --- Classification: Supported - Primary alpha facade for user config and plugins.
 ---@alias smelt.permissions.Origin "smelt"|"mcp"|"claude-code"|"acp"
 
---- What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
+--- What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"read"` (reads run, writes need `full`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
 --- Classification: Supported - Primary alpha facade for user config and plugins.
----@alias smelt.permissions.Rule "allow"|"ask"|"deny"
+---@alias smelt.permissions.Rule "allow"|"read"|"ask"|"deny"
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 --- Classification: Supported - Primary alpha facade for user config and plugins.
