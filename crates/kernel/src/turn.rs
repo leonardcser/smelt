@@ -349,7 +349,7 @@ impl Runner<'_> {
                 ));
             }
 
-            let output_limited = response.metadata.finish_reason.as_deref() == Some("length");
+            let output_limited = response.metadata.ending == smelt_llm::Ending::OutputLimit;
             let reasoning_parts = response.reasoning_parts;
             let original = Message::assistant_with_reasoning(
                 response.content.map(Content::text),
@@ -492,8 +492,7 @@ impl Runner<'_> {
 
     fn fail_output_limited(&mut self) {
         self.fail(
-            "Response incomplete: provider reached the output token limit (finish_reason=length)."
-                .into(),
+            "Response incomplete: provider reached the output token limit.".into(),
             None,
             None,
         );

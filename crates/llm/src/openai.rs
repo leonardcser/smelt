@@ -3,7 +3,7 @@ use crate::sse;
 use crate::{
     non_empty, non_empty_blocks,
     tool::{tool_result_media, ToolResultMedia},
-    unix_now, CancellationToken, CompletedReasoningPart, ModelConfig, ParsedResponse,
+    unix_now, CancellationToken, CompletedReasoningPart, Ending, ModelConfig, ParsedResponse,
     ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
 };
 use protocol::{
@@ -355,9 +355,12 @@ pub fn parse_response(data: &serde_json::Value) -> Result<ParsedResponse, Provid
     }
 
     let usage = parse_usage(&data["usage"]);
+    let incomplete = data["incomplete_details"]["reason"].as_str();
+    let ending = incomplete.map_or(Ok(Ending::Complete), incomplete_ending)?;
 
     Ok(ParsedResponse {
-        finish_reason: None,
+        ending,
+        finish_reason: incomplete.map(str::to_owned),
         stop_reason: None,
         system_fingerprint: None,
         content,
@@ -387,7 +390,9 @@ struct StreamState {
     usage: TokenUsage,
     error: Option<ProviderError>,
     saw_completed: bool,
-    finish_reason: Option<&'static str>,
+    ending: Ending,
+    /// Why the response is incomplete, when it is.
+    finish_reason: Option<String>,
     invalid_tool_metadata: bool,
 }
 
@@ -396,7 +401,7 @@ impl StreamState {
         if let Some(err) = self.error {
             return Err(err);
         }
-        if !self.saw_completed && self.finish_reason != Some("length") {
+        if !self.saw_completed && self.ending != Ending::OutputLimit {
             return Err(ProviderError::Stream(
                 "stream ended without response.completed".into(),
             ));
@@ -404,7 +409,7 @@ impl StreamState {
         if self.invalid_tool_metadata {
             return Err(ProviderError::MalformedResponse {
                 issue: "incomplete tool-call stream metadata".into(),
-                finish_reason: self.finish_reason.map(str::to_owned),
+                finish_reason: self.finish_reason,
                 stop_reason: None,
                 system_fingerprint: None,
                 usage: Box::new(self.usage),
@@ -437,7 +442,8 @@ impl StreamState {
             })
             .collect();
         Ok(ParsedResponse {
-            finish_reason: self.finish_reason.map(str::to_owned),
+            ending: self.ending,
+            finish_reason: self.finish_reason,
             stop_reason: None,
             system_fingerprint: None,
             content: non_empty(self.content),
@@ -687,22 +693,33 @@ fn apply_sse_event(
                 .and_then(|d| d.get("reason"))
                 .and_then(|r| r.as_str())
                 .unwrap_or("unknown");
-            if reason == "max_output_tokens" {
-                state.finish_reason = Some("length");
-                if let Some(usage) = ev.get("response").and_then(|r| r.get("usage")) {
-                    state.usage = parse_usage(usage);
+            match incomplete_ending(reason) {
+                Ok(ending) => {
+                    state.ending = ending;
+                    state.finish_reason = Some(reason.to_owned());
+                    if let Some(usage) = ev.get("response").and_then(|r| r.get("usage")) {
+                        state.usage = parse_usage(usage);
+                    }
                 }
-            } else {
-                let message = format!("incomplete response returned, reason: {reason}");
-                state.error = Some(if reason == "content_filter" {
-                    ProviderError::InvalidResponse(message)
-                } else {
-                    ProviderError::Stream(message)
-                });
+                Err(error) => state.error = Some(error),
             }
         }
         _ => {}
     }
+}
+
+/// An incomplete response at the output limit ends the reply there; any
+/// other reason fails it.
+fn incomplete_ending(reason: &str) -> Result<Ending, ProviderError> {
+    if reason == "max_output_tokens" {
+        return Ok(Ending::OutputLimit);
+    }
+    let message = format!("incomplete response returned, reason: {reason}");
+    Err(if reason == "content_filter" {
+        ProviderError::InvalidResponse(message)
+    } else {
+        ProviderError::Stream(message)
+    })
 }
 
 pub async fn read_stream(
@@ -2205,10 +2222,7 @@ mod tests {
                 }),
             );
             if reason == "max_output_tokens" {
-                assert_eq!(
-                    state.finalize().unwrap().finish_reason.as_deref(),
-                    Some("length")
-                );
+                assert_eq!(state.finalize().unwrap().ending, Ending::OutputLimit);
             } else {
                 let error = state.error.unwrap();
                 assert!(error.to_string().contains(reason));

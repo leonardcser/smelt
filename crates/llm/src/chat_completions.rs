@@ -3,8 +3,8 @@ use crate::sse;
 use crate::tool::{tool_result_media, ToolResultMedia};
 use crate::{
     collect_indexed_tool_calls, non_empty, sanitize_tool_call_arguments, CancellationToken,
-    CompletedReasoningPart, ModelConfig, ParsedResponse, ProviderError, ProviderStreamEvent,
-    ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
+    CompletedReasoningPart, Ending, ModelConfig, ParsedResponse, ProviderError,
+    ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
 };
 use base64::Engine as _;
 use protocol::{
@@ -314,8 +314,10 @@ pub fn parse_response(data: &serde_json::Value) -> Result<ParsedResponse, Provid
 
     let usage = parse_usage(&data["usage"]);
 
+    let finish_reason = choice["finish_reason"].as_str();
     Ok(ParsedResponse {
-        finish_reason: choice["finish_reason"].as_str().map(str::to_owned),
+        ending: ending(finish_reason),
+        finish_reason: finish_reason.map(str::to_owned),
         stop_reason: protocol::request_log::StopReason::from_wire(&choice["stop_reason"]),
         system_fingerprint: data["system_fingerprint"].as_str().map(str::to_owned),
         content,
@@ -325,6 +327,16 @@ pub fn parse_response(data: &serde_json::Value) -> Result<ParsedResponse, Provid
         tool_calls,
         usage,
     })
+}
+
+/// `error` is how OpenRouter ends a stream that failed upstream.
+fn ending(finish_reason: Option<&str>) -> Ending {
+    match finish_reason {
+        Some("tool_calls") => Ending::ToolCalls,
+        Some("length") => Ending::OutputLimit,
+        Some("error") => Ending::Error,
+        _ => Ending::Complete,
+    }
 }
 
 /// Accumulator for one streaming response. Mutated by `apply_sse_event`.
@@ -358,6 +370,7 @@ impl StreamState {
                 let tool_calls: Vec<ToolCall> =
                     from_content.into_iter().chain(from_reasoning).collect();
                 return ParsedResponse {
+                    ending: ending(self.finish_reason.as_deref()),
                     finish_reason: self.finish_reason,
                     stop_reason: self.stop_reason,
                     system_fingerprint: self.system_fingerprint,
@@ -372,6 +385,7 @@ impl StreamState {
         }
 
         ParsedResponse {
+            ending: ending(self.finish_reason.as_deref()),
             finish_reason: self.finish_reason,
             stop_reason: self.stop_reason,
             system_fingerprint: self.system_fingerprint,

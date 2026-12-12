@@ -209,6 +209,7 @@ fn provider_error_to_log_error(
         ProviderError::Network(_) => ("network", http_status),
         ProviderError::Stream(_) => ("stream", http_status),
         ProviderError::InvalidResponse(_) => ("invalid_response", http_status),
+        ProviderError::ContextWindow(_) => ("context_window", http_status),
         ProviderError::MalformedResponse { .. } => ("malformed_response", http_status),
         ProviderError::MaxRetries => ("max_retries", http_status),
     };

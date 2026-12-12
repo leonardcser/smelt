@@ -83,7 +83,9 @@ pub(crate) use response::{
 pub use response::{
     collect_indexed_tool_calls, non_empty, non_empty_blocks, sanitize_tool_call_arguments,
 };
-pub use response::{ChatResponse, ChatResponseMetadata, CompletedReasoningPart, ParsedResponse};
+pub use response::{
+    ChatResponse, ChatResponseMetadata, CompletedReasoningPart, Ending, ParsedResponse,
+};
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{FunctionSchema, ToolDefinition};
 

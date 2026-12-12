@@ -26,6 +26,8 @@ pub enum ProviderError {
     Stream(String),
     #[error("invalid response: {0}")]
     InvalidResponse(String),
+    #[error("context window exceeded: {0}")]
+    ContextWindow(String),
     #[error("malformed response: {issue}")]
     MalformedResponse {
         issue: String,

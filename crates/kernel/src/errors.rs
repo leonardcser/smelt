@@ -18,6 +18,7 @@ pub(crate) fn classify_provider_error(e: &ProviderError) -> ModelErrorKind {
                 ModelErrorKind::Network
             }
         }
+        ProviderError::ContextWindow(_) => ModelErrorKind::ContextWindow,
         ProviderError::MalformedResponse { .. } => ModelErrorKind::InvalidResponse,
         ProviderError::InvalidResponse(_) => {
             if is_context_window_error(e) {
@@ -47,6 +48,7 @@ pub(crate) fn provider_retry_at_ms(e: &ProviderError) -> Option<u64> {
 /// True when the error indicates the model's context window was exceeded.
 pub(crate) fn is_context_window_error(e: &ProviderError) -> bool {
     let body = match e {
+        ProviderError::ContextWindow(_) => return true,
         ProviderError::InvalidResponse(b) => b.as_str(),
         ProviderError::Server { body, .. } => body.as_str(),
         _ => return false,

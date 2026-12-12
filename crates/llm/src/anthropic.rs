@@ -2,7 +2,7 @@ use crate::sse;
 use crate::{
     collect_indexed_tool_calls, non_empty, non_empty_blocks, parse_claude_model_version,
     tool::{tool_result_media, ToolResultMedia},
-    CacheConfig, CancellationToken, ClaudeModelFamily, CompletedReasoningPart, ModelConfig,
+    CacheConfig, CancellationToken, ClaudeModelFamily, CompletedReasoningPart, Ending, ModelConfig,
     ParsedResponse, ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent,
     ToolDefinition,
 };
@@ -450,8 +450,10 @@ pub fn parse_response(data: &serde_json::Value) -> Result<ParsedResponse, Provid
 
     let usage = parse_usage(&data["usage"]);
 
+    let finish_reason = data["stop_reason"].as_str();
     Ok(ParsedResponse {
-        finish_reason: data["stop_reason"].as_str().map(str::to_owned),
+        ending: ending(finish_reason),
+        finish_reason: finish_reason.map(str::to_owned),
         stop_reason: None,
         system_fingerprint: None,
         content,
@@ -515,6 +517,7 @@ impl StreamState {
             })
             .collect();
         ParsedResponse {
+            ending: ending(self.finish_reason.as_deref()),
             finish_reason: self.finish_reason,
             stop_reason: None,
             system_fingerprint: None,
@@ -525,6 +528,15 @@ impl StreamState {
             tool_calls: collect_indexed_tool_calls(self.tool_calls),
             usage: self.usage,
         }
+    }
+}
+
+fn ending(stop_reason: Option<&str>) -> Ending {
+    match stop_reason {
+        Some("tool_use") => Ending::ToolCalls,
+        Some("max_tokens") => Ending::OutputLimit,
+        Some("model_context_window_exceeded") => Ending::ContextWindow,
+        _ => Ending::Complete,
     }
 }
 
@@ -1689,6 +1701,19 @@ mod tests {
     }
 
     // ---- parse_response ----
+
+    #[test]
+    fn stop_reasons_end_the_reply_in_shared_terms() {
+        for (stop_reason, ending) in [
+            ("end_turn", Ending::Complete),
+            ("max_tokens", Ending::OutputLimit),
+            ("model_context_window_exceeded", Ending::ContextWindow),
+        ] {
+            let v =
+                json!({"content": [{"type": "text", "text": "cut"}], "stop_reason": stop_reason});
+            assert_eq!(parse_response(&v).unwrap().ending, ending, "{stop_reason}");
+        }
+    }
 
     #[test]
     fn parse_response_concatenates_text_blocks() {
