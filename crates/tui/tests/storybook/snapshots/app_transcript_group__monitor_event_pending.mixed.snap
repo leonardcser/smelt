@@ -11,7 +11,7 @@ expression: frame.text()
 
 monitor events: 2 from watch log
 background process 4210 finished successfully
-message from worker
+← worker
 
 ─ ● … ──────────────────────────────────────────────────────────────────────
 

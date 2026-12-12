@@ -127,6 +127,8 @@ pub enum DeliveryChannel {
     Process,
     /// Other agents.
     Agent,
+    /// Plugin-defined background events.
+    Event,
 }
 
 /// What a delivery is about. Deliveries of one run that arrive together join
@@ -137,6 +139,7 @@ pub enum DeliveryRun {
     Process,
     Monitor,
     Agent,
+    Custom,
 }
 
 impl DeliveryRun {
@@ -144,6 +147,7 @@ impl DeliveryRun {
         match self {
             Self::Process | Self::Monitor => DeliveryChannel::Process,
             Self::Agent => DeliveryChannel::Agent,
+            Self::Custom => DeliveryChannel::Event,
         }
     }
 }
@@ -166,6 +170,8 @@ pub enum DeliveryEvent {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         ended_at_ms: Option<u64>,
     },
+    /// A plugin-defined event. The topic is stable for transcript selectors.
+    Custom { topic: String, label: String },
     /// A monitor reported what its command printed.
     MonitorEvent { process_id: String, name: String },
     /// Another agent, such as a peer session or a teammate, sent a message.
@@ -225,6 +231,7 @@ impl DeliveryEvent {
 
     pub fn event_type(&self) -> &'static str {
         match self {
+            Self::Custom { .. } => "custom",
             Self::Notice => "notice",
             Self::ProcessEnded { .. } => "process_ended",
             Self::MonitorEvent { .. } => "monitor_event",
@@ -238,6 +245,7 @@ impl DeliveryEvent {
         match self {
             Self::Notice | Self::ProcessEnded { .. } => DeliveryRun::Process,
             Self::MonitorEvent { .. } => DeliveryRun::Monitor,
+            Self::Custom { .. } => DeliveryRun::Custom,
             Self::AgentMessage { .. } | Self::AgentEnded { .. } | Self::AgentWaiting { .. } => {
                 DeliveryRun::Agent
             }
@@ -258,7 +266,7 @@ impl DeliveryEvent {
             Self::AgentEnded { agent_id, .. } | Self::AgentWaiting { agent_id, .. } => {
                 Some(agent_id)
             }
-            Self::Notice | Self::AgentMessage { .. } => None,
+            Self::Custom { .. } | Self::Notice | Self::AgentMessage { .. } => None,
         }
     }
 
@@ -353,6 +361,7 @@ impl DeliveryEvent {
     /// [`Self::display_text`] split around [`Self::source_name`].
     fn display_parts(&self) -> (&'static str, &str, String) {
         match self {
+            Self::Custom { label, .. } => ("", label, String::new()),
             Self::Notice => ("", "", String::new()),
             Self::ProcessEnded {
                 process_id,
@@ -1960,6 +1969,26 @@ mod tests {
         assert_eq!(json["text"], "now in write mode");
         let back: HistoryItem = serde_json::from_value(json).expect("deserialize note item");
         assert_eq!(back, item);
+    }
+
+    #[test]
+    fn custom_delivery_retains_topic_label_and_model_body() {
+        let event = DeliveryEvent::Custom {
+            topic: "alarm".into(),
+            label: "Scheduled wakeup".into(),
+        };
+        assert_eq!(event.field_value("topic").as_deref(), Some("alarm"));
+        let note = HistoryNote::delivery(event, "Review CI");
+        assert_eq!(
+            note.to_model_text(),
+            "[smelt:event] Scheduled wakeup:\nReview CI"
+        );
+        let item = HistoryItem::note(note);
+        let encoded = serde_json::to_vec(&item).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<HistoryItem>(&encoded).unwrap(),
+            item
+        );
     }
 
     #[test]

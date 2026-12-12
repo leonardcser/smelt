@@ -26,6 +26,8 @@ mod fuzzy;
 mod html;
 mod http;
 mod image;
+#[cfg(unix)]
+mod ipc;
 mod json;
 pub mod layout;
 mod log;
@@ -94,6 +96,8 @@ pub fn register_host_api(
     html::register(lua, smelt)?;
     http::register(lua, smelt, shared, cache_root)?;
     image::register(lua, smelt, shared)?;
+    #[cfg(unix)]
+    ipc::register(lua, smelt, shared)?;
     json::register(lua, smelt)?;
     layout::register(lua, smelt, shared)?;
     log::register(lua, smelt, shared)?;

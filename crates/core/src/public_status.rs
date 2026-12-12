@@ -322,12 +322,7 @@ fn status_dir_in(runtime_root: &Path) -> PathBuf {
     runtime_root.join("smelt").join("status")
 }
 
-pub(crate) fn runtime_root() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(std::env::temp_dir)
-}
+use crate::runtime_dir::runtime_root;
 
 /// Replaces the record by rename, so a reader never sees a partial file. The
 /// record describes a live process and means nothing after a crash, so it is

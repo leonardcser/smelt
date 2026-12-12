@@ -9,6 +9,43 @@ Anything that waits (`smelt.sleep`, `dialog:wait()`, `picker:wait()`,
 `smelt.tools.call`, `smelt.task.external`) must run in a coroutine. While it waits,
 smelt keeps rendering and handling input.
 
+## Deliver a background event
+
+In the TUI, `smelt.session.deliver` sends the model an event at the next
+request boundary. If the agent is idle, it starts a turn. Call it from a
+hook or callback:
+
+```lua
+local ok, err = smelt.session.deliver({
+  event = 'custom', topic = 'ci', label = 'Build complete', body = 'Tests passed',
+})
+if not ok then smelt.notify.warn(err) end
+```
+
+Use `topic` in transcript selectors, or reuse a [built-in event](../reference/api/session.md#smeltsessiondeliver).
+
+## Communicate between local plugins
+
+On Unix, endpoints in the same namespace can communicate across one user's
+Git worktrees or, outside Git, within the same directory. Treat incoming
+data as untrusted.
+
+```lua
+local ep
+smelt.events.on('ready', function()
+  smelt.spawn(function()
+    ep = smelt.ipc.open('build-status.v1')
+    ep:on_message(function(from, text) smelt.notify.info(text) end)
+    ep:publish('listener')
+  end)
+end)
+smelt.events.on('unload', function() if ep then ep:close() end end)
+```
+
+In a tool or `smelt.spawn`, use `ep:list()` to find peers and
+`ep:send(address, bytes)` to queue a message. Success means queued, not
+received. Messages and metadata are each limited to 8 KiB.
+
 ## Where you can wait
 
 1. **Inside `tool.execute`**: plugin tools already run in a coroutine.

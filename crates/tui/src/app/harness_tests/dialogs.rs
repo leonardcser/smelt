@@ -1919,6 +1919,53 @@ fn tool_evaluation_uses_the_mode_carried_by_the_turn_event() {
     assert_eq!(decision.decision, protocol::Decision::Allow);
 }
 
+#[cfg(unix)]
+#[test]
+fn peer_message_permissions_and_preview() {
+    use protocol::{Access, AgentMode, Decision};
+    let mut app = TestApp::builder()
+        .with_init_source("require('smelt.plugins.peers')")
+        .build();
+    app.set_terminal_size(80, 24);
+    app.set_mode(AgentMode::parse("read").unwrap());
+    app.start_turn(1);
+    let mut req = confirm_req(10);
+    req.tool_name = "send_peer_message".into();
+    req.args.insert("to".into(), serde_json::json!("210bc7fd"));
+    req.args.insert(
+        "message".into(),
+        serde_json::json!("Review **this**\nbefore merging."),
+    );
+    for (id, mode, expected) in [
+        (7, "plan", Decision::Deny),
+        (8, "write", Decision::Allow),
+        (9, "yolo", Decision::Allow),
+        (10, "read", Decision::Ask),
+    ] {
+        let evaluation = evaluate_tool(
+            &mut app,
+            id,
+            &format!("call-{id}"),
+            &req.tool_name,
+            req.args.clone(),
+            AgentMode::parse(mode).unwrap(),
+        );
+        assert_eq!(evaluation.decision, expected, "{mode}");
+        assert_eq!(evaluation.metadata.access, Access::Write);
+        req.summary = evaluation.metadata.summary;
+    }
+    dispatch_confirm_request(&mut app, req, &mut Vec::new());
+    let screen = app.render_to_frame().text();
+    for text in [
+        "→ 210bc7fd",
+        "Review **this**",
+        "before merging.",
+        "allow once",
+    ] {
+        assert!(screen.contains(text), "{screen}");
+    }
+}
+
 #[test]
 fn switch_cwd_outside_the_sandbox_needs_full_access() {
     let mut app = TestApp::builder().build();

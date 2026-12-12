@@ -75,6 +75,27 @@ fun(id: string): boolean?, string?
 
 Delete the saved session with `id`. Returns `true`, or `nil, err` when the session cannot be deleted, such as the current one.
 
+## `smelt.session.deliver`
+
+```lua
+fun(spec: table): boolean, string?
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Queue an event for the next model request, starting a turn if idle. Returns `true` or `false, reason`.
+
+Pass `body` and `event` with the matching fields:
+
+- `custom`: `topic`, `label`
+- `agent_message`: `from`
+- `monitor_event`: `process_id`, `name`
+- `agent_waiting` or `agent_ended`: `agent_id`, `title`, plus `status` for `agent_ended`
+- `process_ended`: `process_id`, `termination`, optional `exit_code`. Only the transcript shows the output.
+- `notice`: no extra fields
+
 ## `smelt.session.fork`
 
 ```lua

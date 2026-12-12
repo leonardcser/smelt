@@ -509,6 +509,15 @@
 ---@field on fun(event: smelt.input.Event, func: fun(value: table)): smelt.Reg Subscribe to `change`, `submit`, or `cancel`. Callback payload carries `ctx.text`.
 ---@field key fun(chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on the underlying input window. Returns a Reg handle.
 
+--- Independent project-local endpoint. Close it on unload.
+---@class smelt.ipc.Endpoint
+---@field id fun(self: smelt.ipc.Endpoint): string Opaque address for this lifetime only.
+---@field publish fun(self: smelt.ipc.Endpoint, metadata: string) Advertise up to 8192 bytes of metadata.
+---@field list fun(self: smelt.ipc.Endpoint): table<string,string> Yield for other live addresses mapped to metadata.
+---@field send fun(self: smelt.ipc.Endpoint, id: string, bytes: string): boolean, string? Queue up to 8192 bytes, or return false and an error.
+---@field on_message fun(self: smelt.ipc.Endpoint, handler: fun(from: string, bytes: string)) Install the endpoint's single reader. Messages are handled in order.
+---@field close fun(self: smelt.ipc.Endpoint) Stop reading and withdraw the address.
+
 --- Opaque block-layout node returned by `smelt.layout.*` constructors and accepted by transcript renderers, tool previews, and other content-layout APIs.
 ---@class smelt.layout.Node
 
@@ -1078,8 +1087,10 @@
 ---@field preview_output? smelt.transcript.ToolOutput Immutable pending output metadata for a promoted finished draft.
 ---@field background? boolean True when the call's work continues in the background: its result has `metadata.background = true`, or the user moved the running call there. Such a call shows status `"ok"` before its result arrives.
 ---@field output? smelt.transcript.ToolOutput Tool output metadata.
----@field event? "notice"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended"|"agent_waiting" What a delivery reports.
----@field run? "process"|"monitor"|"agent" What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group.
+---@field topic? string Plugin-defined delivery type for `event = "custom"`.
+---@field label? string Display label of a custom delivery.
+---@field event? "notice"|"custom"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended"|"agent_waiting" What a delivery reports.
+---@field run? "process"|"monitor"|"agent"|"custom" What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group.
 ---@field failed? boolean Whether a delivery reports a failure.
 ---@field source? string Where a delivery comes from: the process, monitor, sender, or agent.
 ---@field source_before? string Delivery text before `source`; `text` is `source_before .. source .. source_after`.

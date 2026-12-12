@@ -199,11 +199,6 @@ local function message_summary(args)
   return { spans }
 end
 
-local function message_body(block, ctx)
-  local message = text(block.args, "message")
-  return body_with_error(block, ctx, message and layout.markdown(message, { dim = true }) or nil)
-end
-
 -- ── task list ───────────────────────────────────────────────────────
 
 local function todos(args)
@@ -598,7 +593,7 @@ M.presentations = {
   -- Claude Code names the tool `Agent`; older versions call it `Task`.
   Agent = { summary = agent_summary, body = agent_body, compact = agent_compact, background_hl = "SmeltAgent" },
   Task = { summary = agent_summary, body = agent_body, compact = agent_compact, background_hl = "SmeltAgent" },
-  SendMessage = { summary = message_summary, body = message_body },
+  SendMessage = { summary = message_summary, body = markdown_body("message") },
   TodoWrite = { summary = todo_summary, body = todo_body },
   TaskCreate = { summary = task_create_summary, title = task_create_title, body = markdown_body("description") },
   TaskUpdate = { summary = task_update_summary, body = markdown_body("description") },

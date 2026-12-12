@@ -1168,10 +1168,21 @@ impl LuaResumeSink {
     where
         F: FnOnce() -> serde_json::Value + Send + 'static,
     {
+        self.spawn_blocking_with(task_id, move || {
+            let payload = work();
+            move |lua: &mlua::Lua| crate::lua::value::from_json(lua, &payload)
+        });
+    }
+
+    /// Build a Lua-only result (userdata or binary data) after blocking work.
+    pub fn spawn_blocking_with<F, B>(self, task_id: u64, work: F)
+    where
+        F: FnOnce() -> B + Send + 'static,
+        B: FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send + 'static,
+    {
         let job = Job::start(&self.jobs_in_flight);
         tokio::task::spawn_blocking(move || {
-            let payload = work();
-            self.resolve_json(task_id, payload);
+            self.resolve_with(task_id, work());
             drop(job);
         });
     }

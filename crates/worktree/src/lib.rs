@@ -710,7 +710,8 @@ fn git_worktrees(cwd: &Path) -> Result<Vec<GitWorktree>, String> {
     Ok(worktrees)
 }
 
-fn git_common_dir(cwd: &Path) -> Option<PathBuf> {
+/// Canonical Git directory shared by all linked worktrees of this repository.
+pub fn git_common_dir(cwd: &Path) -> Option<PathBuf> {
     let raw = git_stdout(cwd, ["rev-parse", "--git-common-dir"]).ok()?;
     let path = PathBuf::from(raw);
     let path = if path.is_absolute() {

@@ -794,6 +794,40 @@ fn agent_message(from: &str, body: &str) -> protocol::HistoryItem {
     ))
 }
 
+#[cfg(unix)]
+#[test]
+fn outgoing_peer_messages_show_the_recipient_body_and_delivery_errors() {
+    for (output, failed) in [
+        ("Message queued for 210bc7fd", false),
+        ("Peer not found", true),
+    ] {
+        let mut app = TestApp::builder()
+            .with_init_source("require('smelt.plugins.peers')")
+            .build();
+        app.set_terminal_size(80, 24);
+        app.start_turn(1);
+        let id = app.tool_started(
+            "send",
+            "send_peer_message",
+            [
+                ("to".into(), serde_json::json!("210bc7fd")),
+                ("message".into(), serde_json::json!("hello")),
+            ]
+            .into(),
+        );
+        app.tool_finished(
+            id,
+            "send",
+            protocol::ToolOutcome::new(output.into(), failed, None),
+            Some(1),
+        );
+        let screen = app.render_to_frame().text();
+        assert!(screen.contains("→ 210bc7fd"), "{screen}");
+        assert!(screen.contains("hello"), "{screen}");
+        assert_eq!(screen.contains(output), failed, "{screen}");
+    }
+}
+
 #[test]
 fn an_agent_message_shows_its_sender_and_body() {
     let mut app = TestApp::builder().build();
@@ -803,7 +837,7 @@ fn an_agent_message_shows_its_sender_and_body() {
     app.restore_screen();
     app.render_silent();
     let screen = app.presented_frame().text();
-    assert!(screen.contains("message from worker"), "{screen}");
+    assert!(screen.contains("← worker"), "{screen}");
     assert!(screen.contains("Tests pass on main."), "{screen}");
 }
 
@@ -874,7 +908,7 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
         .screen_position("background process claude-code:shell finished")
         .unwrap_or_else(|| panic!("{}", frame.text()));
     let (message_col, message_row) = app
-        .screen_position("message from worker")
+        .screen_position("← worker")
         .unwrap_or_else(|| panic!("{}", frame.text()));
     assert_eq!(message_row, process_row + 1, "{}", frame.text());
     assert!(frame.styles[process_row as usize][process_col as usize].dim);
@@ -894,13 +928,13 @@ fn notes_the_native_session_holds_wait_dimmed_in_the_order_they_join() {
     )));
     let frame = app.render_to_frame();
     assert_eq!(
-        frame.text().matches("message from worker").count(),
+        frame.text().matches("← worker").count(),
         1,
         "the message left the pending strip: {}",
         frame.text()
     );
     let (col, row) = app
-        .screen_position("message from worker")
+        .screen_position("← worker")
         .unwrap_or_else(|| panic!("{}", frame.text()));
     assert!(!frame.styles[row as usize][col as usize].dim);
 }

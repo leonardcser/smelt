@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 77 namespace(s), 379 function(s), 138 class(es), 17 alias(es).
+**Coverage:** 78 namespace(s), 381 function(s), 139 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -90,6 +90,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.fs`](fs.md): Filesystem access.
 - [`smelt.git`](git.md): Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes.
 - [`smelt.http`](http.md): Asynchronous HTTP get/post.
+- [`smelt.ipc`](ipc.md): Project-local datagrams between Unix endpoints in the same namespace.
 - [`smelt.os`](os.md): Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.
 - [`smelt.path`](path.md): Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.

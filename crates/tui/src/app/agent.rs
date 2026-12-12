@@ -1322,14 +1322,23 @@ impl TuiApp {
         )
         .ended_at(protocol::clock::unix_time_ms(self.core.clock.as_ref()));
         let note = protocol::HistoryNote::delivery(event, completion.output);
+        if self.enqueue_delivery(note).is_ok() {
+            self.start_next_queued_input_if_idle();
+        }
+    }
+
+    /// Lua callbacks must return before an idle turn can run its Lua hooks.
+    pub(crate) fn enqueue_delivery(
+        &mut self,
+        note: protocol::HistoryNote,
+    ) -> Result<(), &'static str> {
         if self.agent_is_running() || self.conversation.turn_pause().is_some() {
-            self.queue_history_append(protocol::HistoryAppend::append(HistoryItem::note(note)));
-        } else if self.prompt_input_is_busy() || !self.prompt.queue_is_empty() {
-            self.prompt
-                .try_queue_turn(crate::app::QueuedInput::Delivery(note));
+            self.queue_history_append(protocol::HistoryAppend::append(HistoryItem::note(note)))
         } else {
-            let turn = self.begin_delivery_turn(note);
-            self.conversation.set_active(turn);
+            self.prompt
+                .try_queue_turn(crate::app::QueuedInput::Delivery(note))
+                .then_some(())
+                .ok_or("delivery queue full")
         }
     }
 
@@ -2948,6 +2957,140 @@ mod tests {
         assert!(expanded.contains("Called the read_file tool with the following input:"));
         assert!(expanded.contains("--- Cell 0 [markdown] id=intro ---"));
         assert!(app.tui.core.files.has(&path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn peers_discover_and_message_live_sessions() {
+        use crate::app::test_harness::{Action, SourceEvent, TestApp};
+        use std::time::{Duration, Instant};
+        let project = tempfile::tempdir().unwrap();
+        let build = || {
+            let mut app = TestApp::builder()
+                .with_cwd(project.path())
+                .with_init_source("require('smelt.plugins.peers')")
+                .build();
+            app.fire_launch_ready();
+            app.start_turn(7);
+            app
+        };
+        let prefix = |app: &TestApp| {
+            let context = app.tui.agent_project_context();
+            (
+                context.system_prompt,
+                serde_json::to_vec(&context.tools).unwrap(),
+            )
+        };
+        let mut a = build();
+        a.drive_lua_tasks();
+        let before_join = prefix(&a);
+        let mut b = build();
+        b.drive_lua_tasks();
+        let before_message = prefix(&b);
+        let dispatch = |app: &mut TestApp, id, name: &str, args| {
+            app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
+                invocation_id: protocol::InvocationId::new(id),
+                request_id: id,
+                call_id: name.into(),
+                tool_name: name.into(),
+                args,
+            }));
+        };
+        let result = |app: &mut TestApp, name: &str| {
+            app.wait_for_tool_result(name);
+            app.actions()
+                .iter()
+                .find_map(|action| {
+                    let Action::EngineSend(cmd) = action else {
+                        return None;
+                    };
+                    let protocol::UiCommand::ToolResult {
+                        call_id,
+                        content,
+                        is_error,
+                        ..
+                    } = cmd.as_ref()
+                    else {
+                        return None;
+                    };
+                    if call_id != name {
+                        return None;
+                    }
+                    assert!(!is_error, "{content}");
+                    Some(content.clone())
+                })
+                .unwrap()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        dispatch(&mut a, 1, "list_peers", Default::default());
+        let listing: serde_json::Value =
+            serde_json::from_str(&result(&mut a, "list_peers")).unwrap();
+        let sender = listing["self"].as_str().unwrap();
+        let recipient = listing["peers"][0]["id"].as_str().unwrap();
+        assert_eq!(sender.len(), 8);
+        assert_eq!(recipient.len(), 8);
+        assert!(a.session_id().starts_with(sender));
+        assert!(b.session_id().starts_with(recipient));
+        dispatch(
+            &mut a,
+            2,
+            "send_peer_message",
+            [
+                ("to".into(), serde_json::json!(recipient)),
+                ("message".into(), serde_json::json!("hello")),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        a.drive_lua_tasks();
+        while b.tui.conversation.pending_history_appends().is_empty() {
+            b.advance_lua(deadline, "incoming peer message");
+        }
+        assert_eq!(
+            result(&mut a, "send_peer_message"),
+            format!("Message queued for {recipient}")
+        );
+        assert_eq!(prefix(&a), before_join);
+        assert_eq!(prefix(&b), before_message);
+        assert!(delivery_blocks(&b).is_empty());
+        let pending = b.tui.conversation.pending_history_appends();
+        let note = pending.last().unwrap().item.as_note().unwrap();
+        assert_eq!(
+            note.delivery_event(),
+            Some(&protocol::DeliveryEvent::AgentMessage {
+                from: sender.to_owned()
+            })
+        );
+        assert_eq!(note.delivery_body().unwrap(), "hello");
+    }
+
+    #[test]
+    fn lua_delivery_starts_idle_turn_and_stages_messages_while_running() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.eval_lua::<()>("assert(smelt.session.deliver({event='custom', topic='alarm', label='Review due', body='Check CI'}))").unwrap();
+        app.tui.start_next_queued_input_if_idle();
+        app.wait_for_turn_dispatch();
+        assert_eq!(delivery_blocks(&app), vec!["Review due"]);
+        assert!(user_blocks(&app).is_empty());
+        app.eval_lua::<()>(
+            "assert(smelt.session.deliver({event='agent_message', from='peer', body='CI passed'}))",
+        )
+        .unwrap();
+        assert_eq!(delivery_blocks(&app), vec!["Review due"]);
+        assert_eq!(
+            app.tui
+                .conversation
+                .pending_history_appends()
+                .last()
+                .unwrap()
+                .item,
+            protocol::HistoryItem::note(protocol::HistoryNote::delivery(
+                protocol::DeliveryEvent::AgentMessage {
+                    from: "peer".into()
+                },
+                "CI passed"
+            ))
+        );
     }
 
     #[test]

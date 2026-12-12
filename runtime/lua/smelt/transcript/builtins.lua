@@ -153,13 +153,14 @@ end
 local SUMMARY_LABELS = {
   process = "background processes finished",
   monitor = "monitor events",
+  custom = "background events",
   agent = "agent messages",
 }
 
 --- One-line summary of several deliveries of `run`: their count, then the
 --- processes that failed or where the others came from. Returns the text and
 --- its highlight group, `ErrorMsg` when one of them failed.
----@param run "process"|"monitor"|"agent"
+---@param run "process"|"monitor"|"agent"|"custom"
 ---@param items table[] Delivery blocks or grouped children.
 ---@param count? integer Defaults to the number of `items`.
 ---@return string text
@@ -194,6 +195,7 @@ end
 local DELIVERY_GROUPS = {
   { name = "processes", run = "process", fields = { event = "process_ended" } },
   { name = "monitors", run = "monitor", fields = { run = "monitor" } },
+  { name = "events", run = "custom", fields = { run = "custom" } },
   { name = "agents", run = "agent", fields = { run = "agent" } },
 }
 local DELIVERY_GROUP_RUNS = {}

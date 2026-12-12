@@ -1446,7 +1446,7 @@ impl TuiApp {
             }
         };
         if has_visible_history {
-            self.queue_history_append(append);
+            let _ = self.queue_history_append(append);
         } else if let Err(err) = self.conversation.queue_history_append(append) {
             smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
             self.notify_session_error_sticky(format!("failed to update session context: {err}"));
@@ -1461,27 +1461,23 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn queue_history_append(&mut self, append: HistoryAppend) {
+    fn queue_history_append(&mut self, append: HistoryAppend) -> Result<(), &'static str> {
         if self.agent_is_running() {
             if let Err(err) = self.conversation.queue_history_append(append.clone()) {
                 smelt_perf::perf::record_value("live_session:history_append_plan_error", 1);
                 self.notify_session_error_sticky(format!("failed to queue session history: {err}"));
-                return;
+                return Err("history append failed");
             }
             self.core
                 .engine
                 .send(protocol::UiCommand::AppendHistoryItem { append });
-            return;
+        } else if self.has_visible_session_history() {
+            self.apply_history_note(&append);
+        } else {
+            self.conversation.runtime.pending.remove(&append);
+            return Err("no visible session history");
         }
-
-        match self.visible_session_history() {
-            Ok(true) => self.apply_history_note(&append),
-            Ok(false) => self.conversation.runtime.pending.remove(&append),
-            Err(err) => {
-                smelt_perf::perf::record_value("live_session:visible_scan_error", 1);
-                self.notify_session_error_sticky(format!("failed to read session history: {err}"));
-            }
-        }
+        Ok(())
     }
 
     pub(crate) fn run_queued_command_line(&mut self, line: &str, sent_at_ms: u64) {

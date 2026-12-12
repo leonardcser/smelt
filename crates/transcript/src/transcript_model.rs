@@ -1892,6 +1892,7 @@ fn delivery_event_retained_bytes(event: &protocol::DeliveryEvent) -> usize {
     use protocol::DeliveryEvent as E;
     match event {
         E::Notice => 0,
+        E::Custom { topic, label } => topic.capacity() + label.capacity(),
         E::ProcessEnded { process_id, .. } => process_id.capacity(),
         E::MonitorEvent { process_id, name } => process_id.capacity() + name.capacity(),
         E::AgentMessage { from } => from.capacity(),

@@ -24,6 +24,8 @@ pub mod fuzzy;
 pub mod git;
 pub mod host;
 pub mod instructions;
+#[cfg(unix)]
+pub mod ipc;
 pub mod keymap;
 pub mod lsp;
 pub mod lua;
@@ -38,6 +40,7 @@ pub mod prompt_inputs;
 pub mod public_status;
 mod rpc_frame;
 pub mod runtime;
+mod runtime_dir;
 pub mod runtime_state;
 pub mod session_control;
 pub mod signals;

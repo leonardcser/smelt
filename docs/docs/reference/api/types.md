@@ -721,6 +721,19 @@ Single-line input handle returned by `smelt.input.new(opts)`.
 | `on` | `fun(event: smelt.input.Event, func: fun(value: table)): smelt.Reg` | yes | Subscribe to `change`, `submit`, or `cancel`. Callback payload carries `ctx.text`. |
 | `key` | `fun(chord: string, func: fun(value: table)): smelt.Reg` | yes | Bind `func` to `chord` on the underlying input window. Returns a Reg handle. |
 
+### `smelt.ipc.Endpoint`
+
+Independent project-local endpoint. Close it on unload.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `fun(self: smelt.ipc.Endpoint): string` | yes | Opaque address for this lifetime only. |
+| `publish` | `fun(self: smelt.ipc.Endpoint, metadata: string)` | yes | Advertise up to 8192 bytes of metadata. |
+| `list` | `fun(self: smelt.ipc.Endpoint): table<string,string>` | yes | Yield for other live addresses mapped to metadata. |
+| `send` | `fun(self: smelt.ipc.Endpoint, id: string, bytes: string): boolean, string?` | yes | Queue up to 8192 bytes, or return false and an error. |
+| `on_message` | `fun(self: smelt.ipc.Endpoint, handler: fun(from: string, bytes: string))` | yes | Install the endpoint's single reader. Messages are handled in order. |
+| `close` | `fun(self: smelt.ipc.Endpoint)` | yes | Stop reading and withdraw the address. |
+
 ### `smelt.layout.Node`
 
 Opaque block-layout node returned by `smelt.layout.*` constructors and accepted by transcript renderers, tool previews, and other content-layout APIs.
@@ -1531,8 +1544,10 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `preview_output` | [smelt.transcript.ToolOutput](types.md#smelttranscripttooloutput) |  | Immutable pending output metadata for a promoted finished draft. |
 | `background` | `boolean` |  | True when the call's work continues in the background: its result has `metadata.background = true`, or the user moved the running call there. Such a call shows status `"ok"` before its result arrives. |
 | `output` | [smelt.transcript.ToolOutput](types.md#smelttranscripttooloutput) |  | Tool output metadata. |
-| `event` | `"notice"\|"process_ended"\|"monitor_event"\|"agent_message"\|"agent_ended"\|"agent_waiting"` |  | What a delivery reports. |
-| `run` | `"process"\|"monitor"\|"agent"` |  | What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group. |
+| `topic` | `string` |  | Plugin-defined delivery type for `event = "custom"`. |
+| `label` | `string` |  | Display label of a custom delivery. |
+| `event` | `"notice"\|"custom"\|"process_ended"\|"monitor_event"\|"agent_message"\|"agent_ended"\|"agent_waiting"` |  | What a delivery reports. |
+| `run` | `"process"\|"monitor"\|"agent"\|"custom"` |  | What a delivery is about. Deliveries of one run that arrive together join side by side, share a pending row, and group. |
 | `failed` | `boolean` |  | Whether a delivery reports a failure. |
 | `source` | `string` |  | Where a delivery comes from: the process, monitor, sender, or agent. |
 | `source_before` | `string` |  | Delivery text before `source`; `text` is `source_before .. source .. source_after`. |

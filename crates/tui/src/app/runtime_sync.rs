@@ -75,11 +75,13 @@ impl TuiApp {
             // request boundary; otherwise it joins the history now.
             let text = self.mode_note_text(&mode);
             match self.mode_append_base() {
-                Ok(base) => self.queue_history_append(protocol::HistoryAppend::transition(
-                    base,
-                    mode.as_str(),
-                    text,
-                )),
+                Ok(base) => {
+                    let _ = self.queue_history_append(protocol::HistoryAppend::transition(
+                        base,
+                        mode.as_str(),
+                        text,
+                    ));
+                }
                 Err(err) => {
                     smelt_perf::perf::record_value("live_session:mode_scan_error", 1);
                     self.notify_session_error_sticky(format!("failed to read session mode: {err}"));

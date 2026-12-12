@@ -63,7 +63,10 @@ pub const AGENT_NOTE_PREFIX: &str = "[smelt:agent] ";
 
 /// The marker prefixes of deliveries, which session restore reads back as
 /// deliveries instead of user turns.
-pub const DELIVERY_NOTE_PREFIXES: [&str; 2] = [PROCESS_NOTE_PREFIX, AGENT_NOTE_PREFIX];
+pub const DELIVERY_NOTE_PREFIXES: [&str; 3] =
+    [PROCESS_NOTE_PREFIX, AGENT_NOTE_PREFIX, EVENT_NOTE_PREFIX];
+
+pub const EVENT_NOTE_PREFIX: &str = "[smelt:event] ";
 
 /// Build the model-visible form of a delivery: its channel's marker, what it
 /// is, then its body. The marker bytes stay stable so they do not bust the
@@ -72,6 +75,7 @@ pub fn delivery_note(channel: crate::DeliveryChannel, note: &str, body: &str) ->
     let prefix = match channel {
         crate::DeliveryChannel::Process => PROCESS_NOTE_PREFIX,
         crate::DeliveryChannel::Agent => AGENT_NOTE_PREFIX,
+        crate::DeliveryChannel::Event => EVENT_NOTE_PREFIX,
     };
     let note = text::trim_whitespace(note);
     let body = text::trim_whitespace(body);

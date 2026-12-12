@@ -119,6 +119,7 @@ nav = [
       { "`smelt.fs`" = "reference/api/fs.md" },
       { "`smelt.git`" = "reference/api/git.md" },
       { "`smelt.http`" = "reference/api/http.md" },
+      { "`smelt.ipc`" = "reference/api/ipc.md" },
       { "`smelt.os`" = "reference/api/os.md" },
       { "`smelt.path`" = "reference/api/path.md" },
       { "`smelt.process`" = "reference/api/process.md" },

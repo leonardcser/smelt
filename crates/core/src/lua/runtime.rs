@@ -98,6 +98,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/async.lua"),
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
+    BootstrapChunk::host("bootstrap/ipc.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
     BootstrapChunk::host("bootstrap/model.lua"),
@@ -155,14 +156,15 @@ const SUBCOMMAND_DIRS: &[&str] = &["subcommands"];
 /// so the `gen-lua-docs` xtask can emit an opt-in vs autoload table in the
 /// `customize` skill.
 pub const OPTIONAL_PLUGINS: &[&str] = &[
-    "smelt.plugins.which_key",
     "smelt.plugins.donut",
+    "smelt.plugins.goal",
     "smelt.plugins.inspect",
     "smelt.plugins.lsp",
-    "smelt.plugins.goal",
     "smelt.plugins.notebook",
+    "smelt.plugins.peers",
     "smelt.plugins.plot",
     "smelt.plugins.show_ansi",
+    "smelt.plugins.which_key",
 ];
 
 /// Command metadata used by command-line completion UIs.

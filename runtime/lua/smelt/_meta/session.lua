@@ -43,6 +43,21 @@ session.conversation = nil
 session.delete = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Queue an event for the next model request, starting a turn if idle. Returns `true` or `false, reason`.
+---
+--- Pass `body` and `event` with the matching fields:
+---
+--- - `custom`: `topic`, `label`
+--- - `agent_message`: `from`
+--- - `monitor_event`: `process_id`, `name`
+--- - `agent_waiting` or `agent_ended`: `agent_id`, `title`, plus `status` for `agent_ended`
+--- - `process_ended`: `process_id`, `termination`, optional `exit_code`. Only the transcript shows the output.
+--- - `notice`: no extra fields
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(spec: table): boolean, string?
+session.deliver = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil

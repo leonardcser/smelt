@@ -573,6 +573,7 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 | `smelt.plugins.inspect` | Optional plugin: `/inspect` opens a local web UI for browsing sessions, their history, and provider request/response audit data. |
 | `smelt.plugins.lsp` | Optional LSP tool facade for agent code navigation. |
 | `smelt.plugins.notebook` | Optional notebook editing: edit_notebook with cell previews, staleness preflight, and per-path locking. |
+| `smelt.plugins.peers` | Discover and message independent live smelt sessions in this repository. |
 | `smelt.plugins.plot` | Optional plot tool: line, area, scatter, bar, histogram and heatmap charts drawn as text, sized to the transcript width. |
 | `smelt.plugins.show_ansi` | Optional show_ansi tool: shows ANSI-colored text, from a file of program output or hand-written escapes. |
 | `smelt.plugins.which_key` | Which-key style popup for pending Lua keymaps: the scopes around focus, innermost first, then global bindings. |
@@ -691,6 +692,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.html` - Convert HTML documents to markdown or plain text.
 - `smelt.http` - Asynchronous HTTP get/post.
 - `smelt.image` - Image file detection and base64 data-URL loading.
+- `smelt.ipc` - Project-local datagrams between Unix endpoints in the same namespace.
 - `smelt.json` - Encode/decode JSON for Lua plugins.
 - `smelt.keymap` - Key bindings, global or per keymap scope.
 - `smelt.layout` - Declarative, width-independent content layout primitives for transcript/tool display.

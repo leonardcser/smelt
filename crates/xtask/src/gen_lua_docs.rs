@@ -788,6 +788,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.fs",
             "smelt.git",
             "smelt.http",
+            "smelt.ipc",
             "smelt.os",
             "smelt.path",
             "smelt.process",

@@ -826,7 +826,7 @@ end
 function M.render_delivery(block, ctx)
   local hl = M.delivery_hl(block.run, block.failed)
   local header = layout.runs({ block.source and block.source ~= "" and {
-    { text = block.source_before or "", style = { fg = hl, italic = true } },
+    { text = block.event == "agent_message" and "← " or block.source_before or "", style = { fg = hl, italic = true } },
     { text = block.source, style = { fg = hl, italic = true, bold = true } },
     { text = block.source_after or "", style = { fg = hl, italic = true } },
   } or { { text = block.text or "", style = { fg = hl, italic = true } } } })

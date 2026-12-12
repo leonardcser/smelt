@@ -13,8 +13,13 @@ local defaults = require("smelt.transcript.defaults")
 
 -- One item uses its header; several use the committed group's summary.
 local function run_item(blocks, row)
-  local text, hl = blocks[1].text, defaults.delivery_hl(blocks[1].run, blocks[1].failed)
-  if #blocks > 1 then text, hl = builtins.delivery_summary(blocks[1].run, blocks) end
+  local first = blocks[1]
+  local text, hl = first.text, defaults.delivery_hl(first.run, first.failed)
+  if #blocks > 1 then
+    text, hl = builtins.delivery_summary(first.run, blocks)
+  elseif first.event == "agent_message" and first.source then
+    text = "← " .. first.source
+  end
   return { text = text, style = { fg = hl, italic = true, dim = true }, truncatable = true, row = row }
 end
 

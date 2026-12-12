@@ -34,6 +34,35 @@ async fn run_rewind_page_read(
     .map_err(|error| format!("rewind page worker failed: {error}"))?
 }
 
+fn delivery_note(event: protocol::DeliveryEvent, body: String) -> LuaResult<protocol::HistoryNote> {
+    use protocol::{DeliveryEvent, HistoryNote};
+    if body.len() > 65536 {
+        return Err(LuaError::external("delivery body exceeds 64 KiB"));
+    }
+    if event == DeliveryEvent::Notice {
+        if body.trim().is_empty() {
+            return Err(LuaError::external("empty notice"));
+        }
+        return Ok(HistoryNote::notice(body));
+    }
+    for field in [
+        Some(event.source_name()),
+        event.job_id(),
+        match &event {
+            DeliveryEvent::Custom { topic, .. } => Some(topic.as_str()),
+            _ => None,
+        },
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if field.trim().is_empty() || field.len() > 256 || field.chars().any(char::is_control) {
+            return Err(LuaError::external("delivery identifiers and labels must be nonempty, single-line and at most 256 bytes"));
+        }
+    }
+    Ok(HistoryNote::delivery(event, body))
+}
+
 /// Options for `smelt.session.set_title`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.session.SetTitleOpts")]
@@ -325,6 +354,19 @@ pub(super) fn register(
                 host.set_session_title(title, slug, opts.history_count);
             });
             Ok(())
+        },
+    )?;
+    m.live_only_fn(
+        "deliver",
+        "Queue an event for the next model request, starting a turn if idle. Returns `true` or `false, reason`.\n\nPass `body` and `event` with the matching fields:\n\n- `custom`: `topic`, `label`\n- `agent_message`: `from`\n- `monitor_event`: `process_id`, `name`\n- `agent_waiting` or `agent_ended`: `agent_id`, `title`, plus `status` for `agent_ended`\n- `process_ended`: `process_id`, `termination`, optional `exit_code`. Only the transcript shows the output.\n- `notice`: no extra fields",
+        &["spec"],
+        |lua, spec: LuaTable| -> LuaResult<(bool, Option<String>)> {
+            let body: String = spec.get("body")?;
+            let json = smelt_core::lua::value::table_to_json(lua, &spec)?;
+            let event = serde_json::from_value(json).map_err(LuaError::external)?;
+            let note = delivery_note(event, body)?;
+            let result = crate::lua::with_session_host(|host| host.enqueue_delivery(note));
+            Ok((result.is_ok(), result.err().map(str::to_owned)))
         },
     )?;
     m.live_only_fn(

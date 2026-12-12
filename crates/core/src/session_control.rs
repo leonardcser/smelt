@@ -226,33 +226,13 @@ impl Drop for Server {
 
 #[cfg(unix)]
 fn control_dir() -> std::path::PathBuf {
-    crate::public_status::runtime_root()
+    crate::runtime_dir::runtime_root()
         .join("smelt")
         .join("control")
 }
 
-/// Creates `directory` private to this user, refusing one another user owns.
 #[cfg(unix)]
-fn create_private_dir(directory: &std::path::Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
-    let metadata = std::fs::symlink_metadata(directory)?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::geteuid() };
-    if !metadata.is_dir() || metadata.uid() != uid {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} is not a directory owned by this user",
-                directory.display()
-            ),
-        ));
-    }
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-}
+use crate::runtime_dir::create_private_dir;
 
 /// Removes the endpoints of processes that exited without cleaning up.
 #[cfg(unix)]

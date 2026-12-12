@@ -1281,6 +1281,13 @@ impl SessionLuaHost<'_> {
         self.app.change_cwd(path)
     }
 
+    pub(crate) fn enqueue_delivery(
+        &mut self,
+        note: protocol::HistoryNote,
+    ) -> Result<(), &'static str> {
+        self.app.enqueue_delivery(note)
+    }
+
     pub(crate) fn set_context_note(&mut self, name: String, text: Option<String>) {
         self.app.set_context_note(name, text);
     }
