@@ -319,12 +319,32 @@ impl Layout<'_> {
         let mut topo = Vec::with_capacity(total);
         while let Some(v) = queue.pop() {
             topo.push(v);
-            for &(w, sep) in &succ[v] {
-                pos[w] = pos[w].max(pos[v] + sep);
+            for &(w, _) in &succ[v] {
                 indeg[w] -= 1;
                 if indeg[w] == 0 {
                     queue.push(w);
                 }
+            }
+        }
+        // Reserve room for everything to the right before pushing nodes
+        // apart. Border alignment can otherwise waste the left margin.
+        if self.vertical() {
+            let mut room = vec![1; total];
+            for &v in topo.iter().rev() {
+                if v < base {
+                    room[v] = self.nodes[v].cross + self.nodes[v].extra;
+                }
+                for &(w, sep) in &succ[v] {
+                    room[v] = room[v].max(sep + room[w]);
+                }
+                if v < base {
+                    pos[v] = pos[v].min(self.max_width.saturating_sub(room[v]));
+                }
+            }
+        }
+        for &v in &topo {
+            for &(w, sep) in &succ[v] {
+                pos[w] = pos[w].max(pos[v] + sep);
             }
         }
         for &v in topo.iter().rev() {

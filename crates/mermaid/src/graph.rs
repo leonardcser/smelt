@@ -264,7 +264,7 @@ impl Graph {
         }
         attempts.push((self.dir.turned(), 10));
         for (dir, wrap) in attempts {
-            let body = Layout::new(g, dir, wrap)?.draw();
+            let body = Layout::new(g, dir, wrap, max_width)?.draw();
             if body.width() <= max_width {
                 return Ok(match &self.title {
                     Some(title) => body.titled(&text::wrap(title, max_width)),
@@ -372,12 +372,16 @@ struct Layout<'g> {
     title_floor: Vec<usize>,
     along_total: usize,
     cross_total: usize,
+    max_width: usize,
+    compact: bool,
 }
 
 impl<'g> Layout<'g> {
-    fn new(g: &'g Graph, dir: Dir, wrap: usize) -> Result<Self, Error> {
+    fn new(g: &'g Graph, dir: Dir, wrap: usize, max_width: usize) -> Result<Self, Error> {
         let mut lay = Layout {
             g,
+            max_width,
+            compact: wrap < 28 && !g.clusters.is_empty(),
             dir,
             real: Vec::new(),
             nodes: Vec::new(),
@@ -544,15 +548,57 @@ impl<'g> Layout<'g> {
     }
 
     fn rank(&self, reversed: &[bool]) -> Vec<usize> {
-        let n = self.g.nodes.len();
+        self.try_rank(reversed, !self.g.clusters.is_empty())
+            .or_else(|| self.try_rank(reversed, false))
+            .expect("cycle breaking produces a DAG")
+    }
+
+    // Route rank constraints through virtual entry and exit nodes to keep
+    // successive subgraphs on distinct ranks. If a path leaves and re-enters
+    // a group, these constraints can cycle; use ordinary node ranks instead.
+    fn try_rank(&self, reversed: &[bool], grouped: bool) -> Option<Vec<usize>> {
+        let real = self.g.nodes.len();
+        let n = real
+            + if grouped {
+                2 * self.g.clusters.len()
+            } else {
+                0
+            };
         let factor = if self.doubled() { 2 } else { 1 };
         let mut indeg = vec![0usize; n];
         let mut out: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+        let groups: Vec<_> = self
+            .g
+            .nodes
+            .iter()
+            .map(|node| {
+                self.path(node.cluster)
+                    .first()
+                    .map(|c| real + 2 * c)
+                    .filter(|_| grouped)
+            })
+            .collect();
+        for (v, &group) in groups.iter().enumerate() {
+            if let Some(entry) = group {
+                out[entry].push((v, 0));
+                indeg[v] += 1;
+                out[v].push((entry + 1, 0));
+                indeg[entry + 1] += 1;
+            }
+        }
         for (e, edge) in self.g.edges.iter().enumerate() {
             if !self.is_layered(e) {
                 continue;
             }
             let (u, v) = self.ends(e, reversed);
+            let (u, v) = if groups[u] != groups[v] {
+                (
+                    groups[u].map_or(u, |entry| entry + 1),
+                    groups[v].unwrap_or(v),
+                )
+            } else {
+                (u, v)
+            };
             out[u].push((v, edge.minlen.max(1) * factor));
             indeg[v] += 1;
         }
@@ -570,8 +616,11 @@ impl<'g> Layout<'g> {
                 }
             }
         }
+        if topo.len() != n {
+            return None;
+        }
         // Pull sources down next to their nearest successor.
-        for v in 0..n {
+        for v in 0..real {
             if has_in[v] {
                 continue;
             }
@@ -579,7 +628,8 @@ impl<'g> Layout<'g> {
                 rank[v] = rank[v].max(r);
             }
         }
-        rank
+        rank.truncate(real);
+        Some(rank)
     }
 
     fn add_lnode(
@@ -888,7 +938,7 @@ impl<'g> Layout<'g> {
         }
         let real = |n: usize| !matches!(kind(n), Kind::Dummy);
         match (self.vertical(), real(a) && real(b)) {
-            (true, true) => 3,
+            (true, true) if !self.compact => 3,
             _ => 1,
         }
     }
@@ -1042,7 +1092,11 @@ impl<'g> Layout<'g> {
                 let node = &self.nodes[d];
                 let layer = &self.layers[node.rank];
                 let i = slot[d];
-                let shift = node.pos + node.cross / 2 - node.pos;
+                let shift = node.cross / 2;
+                lo = lo.max(shift);
+                if self.vertical() {
+                    hi = hi.min(self.max_width.saturating_sub(node.cross - shift));
+                }
                 if i > 0 {
                     let left = &self.nodes[layer[i - 1]];
                     let min_pos = left.pos + left.cross + left.extra + self.gap(layer[i - 1], d);

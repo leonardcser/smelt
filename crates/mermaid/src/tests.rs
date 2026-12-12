@@ -77,6 +77,61 @@ const FLOW_SUBGRAPHS_LR: &str = "flowchart LR
   Tools --> DB
   Agent --> DB";
 
+#[test]
+fn successive_subgraphs_fit_a_terminal_without_splitting_identifiers() {
+    let source = "flowchart TB
+    subgraph Clients
+        T[TUI]
+        H[Headless]
+        A[ACP]
+    end
+    subgraph smelt harness
+        H --> CH[SessionHandle / SessionEvents]
+        A --> CH
+        CH --> S[Session command loop]
+        S --> RT[SessionRuntime]
+        T -->|Synchronous embedding| RT
+        RT --> D[Shared turn driver]
+        RT --> L[Lua and hooks]
+        RT --> P[Persistence]
+        D --> E[Engine]
+    end
+    subgraph Reusable libraries
+        E --> K[Kernel]
+        K --> M[LLM]
+        L --> TO[Tools]
+        TO --> W[Workspace]
+    end
+    W --> LW[LocalWorkspace]
+    W --> MW[MemoryWorkspace - tests]
+    LW --> OS[Local filesystem and processes]
+    SDK[smelt SDK] --> K
+    SDK --> M
+    SDK --> TO";
+    let diagram = render(source, 80).unwrap();
+    assert!(diagram.width() <= 80);
+    let out = diagram.to_string();
+    for label in [
+        "SessionHandle",
+        "SessionEvents",
+        "Synchronous",
+        "Reusable libraries",
+        "MemoryWorkspace",
+    ] {
+        assert!(out.contains(label), "{out}");
+    }
+    assert_eq!(out.matches('▼').count(), source.matches("-->").count());
+}
+
+#[test]
+fn paths_can_reenter_a_subgraph() {
+    let source = "graph TD\nsubgraph Group\nA\nB\nend\nA --> Outside --> B";
+    assert_eq!(
+        render(source, 80).unwrap().to_string().matches('▼').count(),
+        2
+    );
+}
+
 const SEQUENCE: &str = r#"sequenceDiagram
     autonumber
     actor Buyer
