@@ -849,35 +849,28 @@ impl<R: RecordLog> SessionDocument<R> {
         }))
     }
 
-    /// The commit that brings a fresh copy of the durable session up to
-    /// `forked`, a fork of this document's session. Leaves the document unchanged.
-    pub fn capture_fork_commit(
+    /// Snapshot local changes without taking them from the source. The fork
+    /// worker encodes the metadata, which can include large checkpoint archives.
+    pub(super) fn capture_fork(
         &self,
-        forked: &mut Session,
+        target: super::SessionForkTarget,
         metadata: RuntimeSessionMetadata,
-    ) -> Result<smelt_store::SessionCommit, String> {
+    ) -> Result<ForkChanges, String> {
         let _perf = smelt_perf::perf::begin("session:capture_fork_commit");
         // An in-flight save could land in the source after the fork copies it.
         // A resync is fine: it already marks everything after the durable head.
         if !self.changes.in_flight.is_empty() {
             return Err("the source session has saves in flight".into());
         }
-        apply_metadata(forked, metadata.into_mutation());
-        let history = self.history();
+        let mut session = self.session.fork_with_history(target, Vec::new());
+        apply_metadata(&mut session, metadata.into_mutation());
         let suffix = capture_suffix(
             RecordAccess::Peek(&self.records),
-            history,
+            self.history(),
             self.changes.durable_head,
             self.changes.history_dirty_from,
         )?;
-        let mut commit = super::full_commit(forked).map_err(|error| error.to_string())?;
-        commit.checkpoint = Some(
-            super::store_checkpoint(forked.checkpoint.as_ref(), history.len())
-                .map_err(|error| error.to_string())?,
-        );
-        commit.history = suffix.history;
-        commit.transcript = suffix.transcript;
-        Ok(commit)
+        Ok(ForkChanges { session, suffix })
     }
 
     /// Applies the store's report that every save through `durable.seq` is durable.
@@ -996,6 +989,30 @@ impl<R: RecordLog> RecordAccess<'_, R> {
             Self::Take(records) => records,
             Self::Peek(records) => records,
         }
+    }
+}
+
+pub(super) struct ForkChanges {
+    session: Session,
+    suffix: CapturedSuffix,
+}
+
+impl ForkChanges {
+    pub(super) fn into_save(
+        self,
+    ) -> Result<(smelt_store::SessionIdentity, smelt_store::SessionCommit), String> {
+        let Self { session, suffix } = self;
+        let mut commit = super::full_commit(&session).map_err(|error| error.to_string())?;
+        commit.checkpoint = Some(
+            super::store_checkpoint(
+                session.checkpoint.as_ref(),
+                suffix.head.history_len.as_usize(),
+            )
+            .map_err(|error| error.to_string())?,
+        );
+        commit.history = suffix.history;
+        commit.transcript = suffix.transcript;
+        Ok((super::store_identity(&session), commit))
     }
 }
 

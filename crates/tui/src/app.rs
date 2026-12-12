@@ -958,12 +958,6 @@ pub(crate) struct ShellPanel {
     pub(crate) buf: crate::smelt_edit::BufId,
 }
 
-pub(crate) enum InputOutcome {
-    Continue,
-    StartAgent,
-    Command(String),
-}
-
 /// Mutable timer state shared across event handlers.
 pub(crate) struct Timers {
     /// When Ctrl+C last cleared the prompt.
@@ -3122,45 +3116,24 @@ impl TuiApp {
 
     fn render_scheduled_after_startup_work(
         &mut self,
-        workspace_warmup_pending: &mut bool,
         pre_first_frame_startup: &mut Option<smelt_perf::perf::Guard>,
         first_frame_pending: &mut bool,
     ) {
-        if !*first_frame_pending && !self.scheduled_frame_is_due() {
+        if !std::mem::take(first_frame_pending) {
+            if self.scheduled_frame_is_due() {
+                self.render_scheduled();
+            }
             return;
         }
-        self.render_normal_after_startup_work(
-            workspace_warmup_pending,
-            pre_first_frame_startup,
-            first_frame_pending,
-        );
-    }
-
-    fn render_normal_after_startup_work(
-        &mut self,
-        workspace_warmup_pending: &mut bool,
-        pre_first_frame_startup: &mut Option<smelt_perf::perf::Guard>,
-        first_frame_pending: &mut bool,
-    ) {
-        if *first_frame_pending {
-            drop(pre_first_frame_startup.take());
-        }
-        let first_render_startup = if *first_frame_pending {
-            smelt_perf::perf::begin("startup:first_render")
-        } else {
-            None
-        };
+        drop(pre_first_frame_startup.take());
+        let first_render_startup = smelt_perf::perf::begin("startup:first_render");
         self.render_normal();
-        if std::mem::take(first_frame_pending) {
-            smelt_perf::perf::record_value(
-                "startup:first_frame_at_us",
-                smelt_perf::perf::timestamp_us(),
-            );
-        }
+        smelt_perf::perf::record_value(
+            "startup:first_frame_at_us",
+            smelt_perf::perf::timestamp_us(),
+        );
         drop(first_render_startup);
-        if std::mem::take(workspace_warmup_pending) {
-            self.warmup_workspace_files();
-        }
+        self.warmup_workspace_files();
     }
 
     pub(crate) fn finalize_graceful_shutdown(&mut self) -> Result<(), String> {
@@ -3371,8 +3344,6 @@ impl TuiApp {
             self.notify("project .smelt/ content not trusted; run /trust to load it".to_string());
         }
 
-        let mut workspace_warmup_pending = true;
-
         let (mut term_events, mut term_replies) =
             match crate::term_input::TerminalInput::spawn(probe_input) {
                 Ok(input) => input,
@@ -3515,7 +3486,6 @@ impl TuiApp {
             }
 
             self.render_scheduled_after_startup_work(
-                &mut workspace_warmup_pending,
                 &mut pre_first_frame_startup,
                 &mut first_frame_pending,
             );

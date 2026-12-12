@@ -113,6 +113,12 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
             .count(),
         1
     );
+    assert_eq!(
+        app.tui.prompt.history_entries().last(),
+        Some("submitted request α")
+    );
+    let store = app.tui.core.sessions.store().clone();
+    assert!(store.prompts().unwrap().is_empty());
     app.type_text("draft while saving");
     assert!(app.render_to_frame().text().contains("draft while saving"));
 
@@ -121,6 +127,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
         app.flush_persist(),
         smelt_session::writer::PersistenceFlushOutcome::Durable
     );
+    assert_eq!(store.prompts().unwrap(), ["submitted request α"]);
     assert_eq!(app.state().prompt_text, "draft while saving");
     let id = app.session_snapshot().id.clone();
     let reader = app.tui.core.sessions.reader(&id).unwrap();

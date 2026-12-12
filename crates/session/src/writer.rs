@@ -111,8 +111,8 @@ pub struct PersistenceStatus {
     pub failure: Option<(u64, PersistenceCause)>,
     /// The newest save the writer has committed, failed or skipped.
     pub handled: u64,
-    /// How many request audits the writer has taken.
-    pub audits_handled: u64,
+    /// Prompt history and request audit entries handled by the writer.
+    pub ledger_handled: u64,
     pub audit_warning: Option<String>,
     pub finished: bool,
 }
@@ -161,6 +161,7 @@ impl PersistenceFlushOutcome {
 enum Command {
     Save(Box<SessionSave>),
     Audit(Box<QueuedAudit>),
+    Prompt(String),
     #[cfg(any(test, feature = "harness"))]
     Pause(Receiver<()>),
     #[cfg(any(test, feature = "harness"))]
@@ -238,7 +239,7 @@ pub struct SessionSaver {
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
     submitted: u64,
-    audits_submitted: u64,
+    ledger_submitted: u64,
 }
 
 impl SessionSaver {
@@ -270,7 +271,7 @@ impl SessionSaver {
             shared,
             thread: Some(thread),
             submitted: 0,
-            audits_submitted: 0,
+            ledger_submitted: 0,
         })
     }
 
@@ -283,6 +284,14 @@ impl SessionSaver {
         Ok(())
     }
 
+    pub(crate) fn record_prompt(&mut self, text: &str) -> bool {
+        if self.tx.send(Command::Prompt(text.to_owned())).is_err() {
+            return false;
+        }
+        self.ledger_submitted += 1;
+        true
+    }
+
     pub fn append_request_audit(
         &mut self,
         entry: protocol::request_log::RequestLogEntry,
@@ -291,7 +300,7 @@ impl SessionSaver {
         self.tx
             .send(Command::Audit(Box::new(QueuedAudit { entry, mode })))
             .map_err(|_| self.stopped_cause())?;
-        self.audits_submitted += 1;
+        self.ledger_submitted += 1;
         Ok(())
     }
 
@@ -319,20 +328,20 @@ impl SessionSaver {
             .is_none_or(|thread| thread.is_finished())
     }
 
-    /// Waits until every submitted save is durable and every audit is taken.
+    /// Waits until every submitted save is durable and every ledger entry is handled.
     pub fn flush(&self, deadline: Instant) -> PersistenceFlushOutcome {
         self.shared
             .wait_until(deadline, |status| self.flushed(status))
             .unwrap_or(PersistenceFlushOutcome::Deadline)
     }
 
-    /// The flush result, if every submitted save and audit is already handled.
+    /// The flush result, if every save and ledger entry is already handled.
     pub fn try_flush(&self) -> Option<PersistenceFlushOutcome> {
         self.flushed(&self.shared.status())
     }
 
     fn flushed(&self, status: &PersistenceStatus) -> Option<PersistenceFlushOutcome> {
-        (status.audits_handled >= self.audits_submitted || status.finished)
+        (status.ledger_handled >= self.ledger_submitted || status.finished)
             .then(|| status.outcome(self.submitted))
             .flatten()
     }
@@ -443,6 +452,10 @@ fn run(
         match command {
             Command::Save(save) => actor.save(*save),
             Command::Audit(audit) => actor.audit(*audit),
+            Command::Prompt(text) => {
+                let _ = store.push_prompt(&text);
+                shared.update(|status| status.ledger_handled += 1);
+            }
             #[cfg(any(test, feature = "harness"))]
             Command::Pause(resume) => {
                 let _ = resume.recv();
@@ -519,7 +532,7 @@ impl Actor<'_> {
             self.shared
                 .update(|status| status.audit_warning = Some(message));
         }
-        self.shared.update(|status| status.audits_handled += 1);
+        self.shared.update(|status| status.ledger_handled += 1);
     }
 }
 

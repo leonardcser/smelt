@@ -1,8 +1,10 @@
 use crate::app::{
-    CommandAction, ContextWindowRequest, ContextWindowUpdate, EventOutcome, InputOutcome,
-    NotificationOperation, QueueStage, QueuedInput, TuiApp,
+    CommandAction, ContextWindowRequest, ContextWindowUpdate, EventOutcome, NotificationOperation,
+    QueueStage, QueuedInput, TuiApp,
 };
-use protocol::{AgentMode, Content, ReasoningEffort, UiCommand};
+#[cfg(test)]
+use protocol::Content;
+use protocol::{AgentMode, ReasoningEffort, UiCommand};
 
 mod parse;
 
@@ -294,30 +296,14 @@ impl TuiApp {
         }
     }
 
-    /// Apply a resolved `InputOutcome` after the submitted prompt has been
-    /// committed. Command handlers can then safely open prompt-owned UI.
-    pub(crate) fn apply_input_outcome(
-        &mut self,
-        outcome: InputOutcome,
-        content: Content,
-        display: &str,
-        sent_at_ms: u64,
-    ) {
-        match outcome {
-            InputOutcome::StartAgent => {
-                let turn = self.begin_agent_turn(display, content, sent_at_ms);
-                self.conversation.set_active(turn);
-            }
-            InputOutcome::Command(line) => {
-                if let CommandAction::Exec(handle) = run_command_with_context(
-                    self,
-                    &line,
-                    CommandContext::prompt().with_sent_at_ms(sent_at_ms),
-                ) {
-                    self.overlays.install_execution(handle);
-                }
-            }
-            InputOutcome::Continue => {}
+    /// Run after committing the submitted prompt so handlers can open prompt-owned UI.
+    pub(crate) fn run_prompt_command(&mut self, line: &str, sent_at_ms: u64) {
+        if let CommandAction::Exec(handle) = run_command_with_context(
+            self,
+            line,
+            CommandContext::prompt().with_sent_at_ms(sent_at_ms),
+        ) {
+            self.overlays.install_execution(handle);
         }
     }
 

@@ -16,7 +16,6 @@ pub struct History {
     cursor: usize,
     /// The prompt set aside by the first step up, returned by the last step down.
     draft: AttachedText,
-    store: smelt_store::Store,
     /// Search index over `entries`, built on first search after a change.
     search_index: Option<HistoryIndex>,
 }
@@ -28,23 +27,21 @@ impl History {
             cursor: entries.len(),
             entries,
             draft: AttachedText::default(),
-            store,
             search_index: None,
         }
     }
 
-    pub fn push(&mut self, entry: String) {
-        if !entry.is_empty() && self.entries.last() != Some(&entry) {
-            let _ = self.store.push_prompt(&entry);
-            self.entries.push(entry);
-            self.search_index = None;
-        }
-        self.reset();
-    }
-
-    fn reset(&mut self) {
-        self.cursor = self.entries.len();
+    /// Update recall immediately and return only new entries for persistence.
+    pub fn push(&mut self, entry: String) -> Option<&str> {
         self.draft = AttachedText::default();
+        self.cursor = self.entries.len();
+        if entry.is_empty() || self.entries.last() == Some(&entry) {
+            return None;
+        }
+        self.entries.push(entry);
+        self.cursor += 1;
+        self.search_index = None;
+        self.entries.last().map(String::as_str)
     }
 
     /// Step to the next older entry. The first step sets `current` aside as
@@ -107,13 +104,12 @@ mod tests {
     }
 
     #[test]
-    fn push_saves_entries_for_the_next_load() {
-        let (dir, mut h) = history();
-        h.push("hello".into());
-        h.push("".into());
-        h.push("world".into());
-        let reloaded = History::load(smelt_store::Store::new(dir.path()));
-        assert_eq!(collect(&reloaded), ["hello", "world"]);
+    fn push_only_emits_new_nonempty_entries_for_persistence() {
+        let (_dir, mut h) = history();
+        assert_eq!(h.push("hello".into()), Some("hello"));
+        assert_eq!(h.push("".into()), None);
+        assert_eq!(h.push("hello".into()), None);
+        assert_eq!(h.push("world".into()), Some("world"));
     }
 
     #[test]

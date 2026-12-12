@@ -3279,6 +3279,22 @@ fn colon_opens_cmdline_only_in_vim_normal_mode() {
 }
 
 #[test]
+fn prompt_history_keeps_commands_that_leave_the_app_open() {
+    let mut app = TestApp::builder().build();
+    app.type_text("/clear");
+    app.press(KeyCode::Enter);
+    let store = app.core_probe().sessions.store().clone();
+    app.flush_persist();
+    let history = store.prompts().unwrap();
+    assert_eq!(history.last().unwrap().trim(), "/clear");
+    app.type_text("/quit");
+    app.press(KeyCode::Enter);
+    assert!(app.state().pending_quit);
+    app.flush_persist();
+    assert_eq!(store.prompts().unwrap(), history);
+}
+
+#[test]
 fn cmdline_quit_command_requests_quit() {
     let mut app = TestApp::builder().with_vim(true).build();
     app.press(KeyCode::Esc);

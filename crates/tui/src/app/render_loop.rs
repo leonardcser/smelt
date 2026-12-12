@@ -123,6 +123,11 @@ impl FrameScheduler {
         self.pending.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn needs_composition(&self) -> bool {
+        self.pending.is_some_and(|frame| frame.compose)
+    }
+
     pub(crate) fn has_pending_stream(&self) -> bool {
         self.pending.is_some_and(|pending| pending.streamed)
     }
@@ -2330,6 +2335,29 @@ mod tests {
             history.status(block_id),
             Some(smelt_transcript::transcript_model::Status::Done)
         );
+    }
+
+    #[test]
+    fn working_clock_keeps_animation_frames_present_only_between_seconds() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.start_turn(1);
+        app.settle_frame();
+        app.tui.schedule_lua_frame();
+        app.render_normal_to(&mut std::io::sink());
+
+        app.clock.advance(CONTINUATION_FRAME_INTERVAL);
+        app.tui.publish_diff_signals();
+        app.tui.drain_signals_pending();
+        app.tui.schedule_lua_frame();
+        assert!(!app.tui.frame_scheduler.needs_composition());
+
+        app.clock.advance(std::time::Duration::from_secs(1));
+        app.tui.tick_runtime();
+        app.tui.schedule_lua_frame();
+        assert!(app
+            .tui
+            .render_requested_transient_frame_to(&mut std::io::sink()));
+        assert!(app.presented_frame().text().contains("1s"));
     }
 
     #[test]

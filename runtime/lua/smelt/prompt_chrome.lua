@@ -121,8 +121,6 @@ smelt.prompt.aux = bar.new({
 -- ── built-in sources of the top bar ─────────────────────────────────
 
 local top_sources = {}
-local function seconds(value) return math.floor((tonumber(value) or 0) / 1000) end
-local function retry_seconds(value) return math.max(1, math.ceil((tonumber(value) or 0) / 1000)) end
 local function define(name, signals, render)
   top_sources[#top_sources + 1] = { name, { render = render, signals = signals } }
 end
@@ -419,8 +417,9 @@ define("indicator", { "auto_continue_status", "work_state", "work_label" }, func
   return items
 end)
 
--- Duration suppressed for `interrupted` (label alone reads cleaner).
-define("elapsed", { "auto_continue_status", "work_state", { "work_elapsed_ms", seconds } }, function(ctx)
+-- Read both clocks when painting and wake at the next displayed second.
+-- Subscribing to milliseconds would request a layout on every animation frame.
+define("elapsed", { "auto_continue_status", "work_state" }, function(ctx)
   local state = work_state()
   if not state or state == "interrupted" then return nil end
   local elapsed_ms = smelt.signal.get("work_elapsed_ms") or 0
@@ -435,7 +434,7 @@ define("elapsed", { "auto_continue_status", "work_state", { "work_elapsed_ms", s
   }
 end)
 
-define("retry", { "auto_continue_status", "work_state", "work_retry_attempt", { "work_retry_remaining_ms", retry_seconds } }, function(ctx)
+define("retry", { "auto_continue_status", "work_state", "work_retry_attempt" }, function(ctx)
   if not work_state() then return nil end
   local attempt = smelt.signal.get("work_retry_attempt") or 0
   if attempt <= 0 then return nil end

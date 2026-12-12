@@ -967,16 +967,10 @@ impl Session {
     }
 
     pub fn fork(&self, pid: u32) -> Self {
-        self.fork_with_history(pid, self.history.clone())
+        self.fork_with_history(self.fork_target(pid), self.history.clone())
     }
 
-    /// Create metadata for a store-backed fork without materializing history.
-    pub fn fork_store_backed(&self, pid: u32) -> Self {
-        self.fork_with_history(pid, Vec::new())
-    }
-
-    fn fork_with_history(&self, pid: u32, history: Vec<HistoryItem>) -> Self {
-        let target = self.fork_target(pid);
+    fn fork_with_history(&self, target: SessionForkTarget, history: Vec<HistoryItem>) -> Self {
         Self {
             id: target.id,
             title: self.title.clone(),

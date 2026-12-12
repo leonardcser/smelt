@@ -3987,8 +3987,9 @@ fn run_stream_benchmark_sample() -> StreamSample {
     }
     if scheduled {
         let mut drain_frames = 0usize;
+        // A present-only effect can keep animating after the final content frame.
         while app.tui.transcript_work_pending_for_harness()
-            || app.tui.scheduled_frame_delay().is_some()
+            || app.tui.frame_scheduler.needs_composition()
         {
             drain_frames = drain_frames.saturating_add(1);
             assert!(
@@ -3996,6 +3997,8 @@ fn run_stream_benchmark_sample() -> StreamSample {
                 "stream content work did not settle within 1,024 frames"
             );
             app.clock.advance(std::time::Duration::from_millis(20));
+            app.tui.tick_runtime();
+            app.tui.schedule_lua_frame();
             let render_start = std::time::Instant::now();
             if app
                 .tui
@@ -4636,6 +4639,7 @@ fn run_history_appended_hot_path(
 
 fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf::perf::Snapshot) {
     let mut app = saved_hot_path_app("turn-complete", history_len, None);
+    let resume_writer = app.pause_persistence();
     app.start_turn(1);
     let meta = protocol::TurnMeta {
         elapsed_ms: 1,
@@ -4649,7 +4653,6 @@ fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
             history: None,
             meta: Some(meta),
         }));
-        app.flush_persist();
     });
     assert_hot_path_at_most(&snapshot, sample.operation, "store:commit:history_rows", 0);
     assert_hot_path_at_most(
@@ -4664,29 +4667,16 @@ fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
         "lua:session:conversation_rows_returned",
         16,
     );
-    assert!(
-        app.tui.conversation.open().has_unflushed_work(),
-        "{} did not defer completion metadata for the next save point",
-        sample.operation
-    );
+    // Completion saves as soon as the prompt is idle. The UI must not wait
+    // for the writer, but the metadata must be durable after a flush.
+    assert!(app.session_document_has_unflushed_work());
+    assert_eq!(perf_duration_max(&snapshot, "store:commit"), 0);
+    resume_writer.send(()).unwrap();
     assert_eq!(
-        perf_duration_max(&snapshot, "session:save"),
-        0,
-        "{} saved low-priority completion metadata in the engine-event hot path",
-        sample.operation
+        app.flush_persist(),
+        smelt_session::writer::PersistenceFlushOutcome::Durable
     );
-    assert_eq!(
-        perf_duration_max(&snapshot, "persist:save"),
-        0,
-        "{} wrote low-priority completion metadata in the engine-event hot path",
-        sample.operation
-    );
-    assert_eq!(
-        perf_duration_max(&snapshot, "store:commit"),
-        0,
-        "{} committed low-priority completion metadata in the engine-event hot path",
-        sample.operation
-    );
+    assert!(!app.session_document_has_unflushed_work());
     assert_no_full_hot_path_reads(&snapshot, sample.operation);
     (sample, snapshot)
 }
@@ -5165,6 +5155,7 @@ fn saved_archive_bench_app(
     session.history = (0..history_len)
         .map(|idx| hot_path_history_item(idx, 0))
         .collect();
+    session.first_user_message = Some("hot path old user 0".into());
     let mut random = 42_u64;
     for index in 0..checkpoint_count {
         let words = [

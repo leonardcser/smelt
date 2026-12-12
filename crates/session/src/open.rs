@@ -51,8 +51,8 @@ pub enum SaveStatus {
 /// Can be passed to a worker without the live document or its writer.
 pub struct SessionFork {
     source_id: String,
-    forked: Session,
-    unsaved: Option<smelt_store::SessionCommit>,
+    target: super::SessionForkTarget,
+    unsaved: Option<super::document::ForkChanges>,
 }
 
 impl SessionFork {
@@ -60,24 +60,27 @@ impl SessionFork {
         &self.source_id
     }
     pub fn id(&self) -> &str {
-        &self.forked.id
+        &self.target.id
     }
 
     pub fn create(self, sessions: &SessionStorage) -> Result<(), String> {
         let store = sessions.store();
-        let created_at = self.forked.created_at_ms.min(i64::MAX as u64) as i64;
+        let unsaved = self
+            .unsaved
+            .map(|changes| changes.into_save())
+            .transpose()?;
+        let created_at = self.target.created_at_ms.min(i64::MAX as u64) as i64;
         store
-            .fork(&self.source_id, &self.forked.id, created_at)
+            .fork(&self.source_id, &self.target.id, created_at)
             .map_err(|error| format!("failed to fork session store: {error}"))?;
-        let Some(unsaved) = self.unsaved else {
+        let Some((identity, unsaved)) = unsaved else {
             return Ok(());
         };
-        let identity = super::store_identity(&self.forked);
         let saved = store
-            .writer(&self.forked.id)
+            .writer(&self.target.id)
             .and_then(|mut writer| writer.commit(&identity, &unsaved));
         if let Err(error) = saved {
-            return Err(match store.delete(&self.forked.id) {
+            return Err(match store.delete(&self.target.id) {
                 Ok(()) => format!("failed to preserve fork state: {error}"),
                 Err(cleanup) => format!("failed to preserve fork state: {error}; failed to remove incomplete fork: {cleanup}"),
             });
@@ -228,14 +231,15 @@ impl<R: RecordLog> OpenSession<R> {
         metadata: RuntimeSessionMetadata,
     ) -> Result<SessionFork, String> {
         self.check_fork()?;
-        let mut forked = self.session().fork_store_backed(pid);
-        let unsaved = self
-            .has_unflushed_work()
-            .then(|| self.document.capture_fork_commit(&mut forked, metadata))
-            .transpose()?;
+        let target = self.session().fork_target(pid);
+        let unsaved = if self.has_unflushed_work() {
+            Some(self.document.capture_fork(target.clone(), metadata)?)
+        } else {
+            None
+        };
         Ok(SessionFork {
             source_id: self.session().id.clone(),
-            forked,
+            target,
             unsaved,
         })
     }
@@ -286,6 +290,18 @@ impl<R: RecordLog> OpenSession<R> {
             SessionAccess::Opening
         });
         Ok(())
+    }
+
+    /// Recall is global, including for commands that never start a session writer.
+    pub fn record_prompt(&mut self, text: &str) {
+        if self
+            .saver
+            .as_mut()
+            .is_some_and(|saver| saver.record_prompt(text))
+        {
+            return;
+        }
+        let _ = self.sessions.store().push_prompt(text);
     }
 
     pub fn has_saver(&self) -> bool {

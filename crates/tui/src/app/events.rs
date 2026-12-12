@@ -1,6 +1,5 @@
 use crate::app::{
-    EventOutcome, InputOutcome, PendingChordPolicy, PromptWorkState, QueueStage, QueuedInput,
-    TuiApp,
+    EventOutcome, PendingChordPolicy, PromptWorkState, QueueStage, QueuedInput, TuiApp,
 };
 
 use crate::app::lua_bridge::{KeymapChain, KeymapReach};
@@ -265,61 +264,51 @@ impl TuiApp {
                         let text = submission.content.text_content().into_owned();
                         let has_images = submission.content.image_count() > 0;
                         if !text.is_empty() || has_images {
-                            let outcome = if has_images && text.trim().is_empty() {
-                                InputOutcome::StartAgent
+                            let accepted = if let Some(line) = self.prompt_command(&text) {
+                                self.commit_prompt_submission(cut);
+                                self.run_prompt_command(line, sent_at_ms);
+                                false
                             } else {
-                                self.process_input(&text)
-                            };
-                            let accepted = match outcome {
-                                InputOutcome::StartAgent => {
-                                    let placement = submission
-                                        .replay
-                                        .as_ref()
-                                        .map(crate::input::PromptReplay::image_placement);
-                                    let replay = submission.replay.take().unwrap_or_else(|| {
-                                        crate::input::PromptReplay {
-                                            source: submission.display.clone(),
-                                            attachments: Vec::new(),
-                                            image_indices: Vec::new(),
-                                        }
-                                    });
-                                    match self.begin_agent_turn_with_placement(
-                                        &submission.display,
-                                        submission.content,
-                                        sent_at_ms,
-                                        placement,
-                                    ) {
-                                        Some(turn) => {
-                                            self.commit_prompt_submission(cut);
-                                            self.conversation.set_active(Some(turn));
-                                            true
-                                        }
-                                        None if self.turn_submission_is_pending() => {
-                                            let recovery = self.prompt.prepare_submission_recovery(
-                                                crate::input::prompt_ctx_ref(&self.ui),
-                                                &cut,
-                                                replay,
-                                            );
-                                            self.commit_prompt_submission(cut);
-                                            self.preserve_pending_prompt_submission(recovery);
-                                            true
-                                        }
-                                        None => false,
+                                let placement = submission
+                                    .replay
+                                    .as_ref()
+                                    .map(crate::input::PromptReplay::image_placement);
+                                let replay = submission.replay.take().unwrap_or_else(|| {
+                                    crate::input::PromptReplay {
+                                        source: submission.display.clone(),
+                                        attachments: Vec::new(),
+                                        image_indices: Vec::new(),
                                     }
-                                }
-                                outcome => {
-                                    self.commit_prompt_submission(cut);
-                                    self.apply_input_outcome(
-                                        outcome,
-                                        submission.content,
-                                        &submission.display,
-                                        sent_at_ms,
-                                    );
-                                    false
+                                });
+                                match self.begin_agent_turn_with_placement(
+                                    &submission.display,
+                                    submission.content,
+                                    sent_at_ms,
+                                    placement,
+                                ) {
+                                    Some(turn) => {
+                                        self.commit_prompt_submission(cut);
+                                        self.conversation.set_active(Some(turn));
+                                        true
+                                    }
+                                    None if self.turn_submission_is_pending() => {
+                                        let recovery = self.prompt.prepare_submission_recovery(
+                                            crate::input::prompt_ctx_ref(&self.ui),
+                                            &cut,
+                                            replay,
+                                        );
+                                        self.commit_prompt_submission(cut);
+                                        self.preserve_pending_prompt_submission(recovery);
+                                        true
+                                    }
+                                    None => false,
                                 }
                             };
                             if self.pending_quit {
                                 return true;
+                            }
+                            if !has_images || !text.trim().is_empty() {
+                                self.remember_prompt(text);
                             }
                             accepted
                         } else {
@@ -864,19 +853,16 @@ impl TuiApp {
         if self.prompt_work_state() == PromptWorkState::Paused
             && submission.content.image_count() == 0
         {
-            if let InputOutcome::Command(line) = self.process_input(&text) {
+            if let Some(line) = self.prompt_command(&text) {
                 self.commit_prompt_submission(cut);
-                self.apply_input_outcome(
-                    InputOutcome::Command(line),
-                    submission.content,
-                    &submission.display,
-                    sent_at_ms,
-                );
+                self.run_prompt_command(line, sent_at_ms);
                 if self.pending_quit {
                     return EventOutcome::Quit;
                 }
+                self.remember_prompt(text);
                 return EventOutcome::Noop;
             }
+            self.remember_prompt(text);
         } else if submission.content.image_count() == 0 {
             if let Some(outcome) = self.try_command_while_running(
                 smelt_buffer::text::trim_whitespace(&text),
@@ -1135,31 +1121,23 @@ impl TuiApp {
 
     // ── Input processing (commands, settings, rewind, shell) ─────────────
 
-    pub(crate) fn process_input(&mut self, input: &str) -> InputOutcome {
-        if input.is_empty() {
-            return InputOutcome::Continue;
+    fn remember_prompt(&mut self, text: String) {
+        if let Some(entry) = self.prompt.push_history(text) {
+            self.conversation.open_mut().record_prompt(entry);
         }
+    }
 
+    fn prompt_command<'a>(&self, input: &'a str) -> Option<&'a str> {
         let trimmed = smelt_buffer::text::trim_whitespace(input);
-        self.prompt.push_history(input.to_string());
-
         let is_from_paste = self.prompt.skip_shell_escape();
-        let parsed = crate::commands::parse_command_line(trimmed);
-
-        if let crate::commands::ParsedCommand::Slash { name, .. } = &parsed {
-            return if self.has_command_name(name) {
-                InputOutcome::Command(trimmed.to_string())
-            } else {
-                InputOutcome::StartAgent
-            };
-        }
-        if crate::commands::prompt_quit_alias(trimmed)
-            || (trimmed.starts_with('!') && !is_from_paste)
-        {
-            return InputOutcome::Command(trimmed.to_string());
-        }
-
-        InputOutcome::StartAgent
+        let is_command = match crate::commands::parse_command_line(trimmed) {
+            crate::commands::ParsedCommand::Slash { name, .. } => self.has_command_name(name),
+            _ => {
+                crate::commands::prompt_quit_alias(trimmed)
+                    || (trimmed.starts_with('!') && !is_from_paste)
+            }
+        };
+        is_command.then_some(trimmed)
     }
 
     // ── Tick ─────────────────────────────────────────────────────────────

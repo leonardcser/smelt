@@ -6,6 +6,10 @@ use crate::Store;
 impl Store {
     /// Every submitted prompt, oldest first.
     pub fn prompts(&self) -> Result<Vec<String>> {
+        // Reading history on first launch must not initialize the store.
+        if !self.database_path().try_exists()? {
+            return Ok(Vec::new());
+        }
         let conn = self.connect()?;
         let mut stmt = conn.prepare("SELECT text FROM prompts ORDER BY id")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
@@ -32,6 +36,14 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use crate::Store;
+
+    #[test]
+    fn reading_empty_history_leaves_the_store_uninitialized() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert!(store.prompts().unwrap().is_empty());
+        assert!(!store.database_path().exists());
+    }
 
     #[test]
     fn prompts_keep_order_and_skip_repeats_of_the_latest() {

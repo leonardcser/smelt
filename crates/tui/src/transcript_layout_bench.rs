@@ -762,16 +762,19 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
             tail_retained_bytes,
         );
 }
-fn assert_projection_bench_gates(counters: TranscriptProjectionCounters, label: &str) {
-    const MAX_MATERIALIZED_ROWS_PER_OPERATION: usize = 80;
+fn assert_projection_bench_gates(
+    counters: TranscriptProjectionCounters,
+    label: &str,
+    max_rows: usize,
+) {
     assert!(
-        counters.max_range_materialized_rows <= MAX_MATERIALIZED_ROWS_PER_OPERATION,
-        "{label} materialized {} rows, expected <= {MAX_MATERIALIZED_ROWS_PER_OPERATION}",
+        counters.max_range_materialized_rows <= max_rows,
+        "{label} materialized {} rows, expected <= {max_rows}",
         counters.max_range_materialized_rows,
     );
     assert!(
-        counters.max_range_materialized_blocks <= MAX_MATERIALIZED_ROWS_PER_OPERATION,
-        "{label} materialized {} blocks, expected <= {MAX_MATERIALIZED_ROWS_PER_OPERATION}",
+        counters.max_range_materialized_blocks <= max_rows,
+        "{label} materialized {} blocks, expected <= {max_rows}",
         counters.max_range_materialized_blocks,
     );
 }
@@ -966,14 +969,19 @@ fn run_transcript_bench_sample(workload: TranscriptBenchWorkload) -> TranscriptB
     assert!(append_counters.layout_cache <= blocks + 1);
     assert!(append_counters.exact_height_measured_blocks <= blocks + 1);
     assert_eq!(no_cache_counters.layout_cache, first_counters.layout_cache);
-    assert_projection_bench_gates(first_counters, "first paint");
-    assert_projection_bench_gates(resize_counters, "resize");
-    assert_projection_bench_gates(theme_counters, "theme refresh");
-    assert_projection_bench_gates(visible_counters, "visible range");
-    assert_projection_bench_gates(copy_counters, "copy range");
-    assert_projection_bench_gates(append_counters, "live append");
-    assert_projection_bench_gates(no_cache_counters, "no-cache first paint");
-    assert_projection_bench_gates(scroll_counters, "scroll jump");
+    for (counters, label) in [
+        (first_counters, "first paint"),
+        (resize_counters, "resize"),
+        (theme_counters, "theme refresh"),
+        (visible_counters, "visible range"),
+        (append_counters, "live append"),
+        (no_cache_counters, "no-cache first paint"),
+        (scroll_counters, "scroll jump"),
+    ] {
+        assert_projection_bench_gates(counters, label, 80);
+    }
+    // Copy needs a neighboring row on each side to resolve partial groups.
+    assert_projection_bench_gates(copy_counters, "copy range", 80 + 2);
     assert!(
         scroll_counters.range_materialized_rows <= 12 * 80,
         "scroll benchmark materialized {} rows over 12 jumps, expected <= 960",

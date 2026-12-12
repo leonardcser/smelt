@@ -232,8 +232,8 @@ impl PromptRuntime {
         self.input.insert_image(ctx, label, data_url);
     }
 
-    pub(crate) fn push_history(&mut self, entry: String) {
-        self.history.push(entry);
+    pub(crate) fn push_history(&mut self, entry: String) -> Option<&str> {
+        self.history.push(entry)
     }
 
     pub(crate) fn history_entries(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
