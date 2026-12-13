@@ -7,6 +7,15 @@
 ---@class smelt.history
 local history = {}
 
+--- Return distinct single-line prompts that extend `prefix`, most frequent
+--- first, then newest. Match ignoring ASCII case and runs of whitespace.
+--- A trailing space requires a word boundary. Blank prefixes return no
+--- results. Return the latest original text of each continuation, skipping
+--- results longer than `max_bytes` when set. `limit` defaults to 50.
+--- Indexing and lookup run off the UI thread. Must run in a yieldable task.
+---@type fun(prefix: string, opts?: { limit?: integer, max_bytes?: integer }): string[]
+history.continuations = nil
+
 --- Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.
 ---@type fun(): table
 history.entries = nil

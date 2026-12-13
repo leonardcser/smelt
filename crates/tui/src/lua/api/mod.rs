@@ -190,7 +190,7 @@ impl LuaRuntime {
         confirm::register(lua, &smelt, shared)?;
         layout::register(lua, &smelt, shared)?;
         paint::register(lua, &smelt, shared)?;
-        history::register(lua, &smelt)?;
+        history::register(lua, &smelt, shared)?;
         input::register(lua, &smelt, shared)?;
         metrics::register(lua, &smelt)?;
         session::register(lua, &smelt, shared)?;

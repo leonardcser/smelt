@@ -1,3 +1,9 @@
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+use std::ops::Bound::{Excluded, Unbounded};
+use std::sync::{Arc, Mutex};
+
 use smelt_buffer::attached::AttachedText;
 use smelt_core::fuzzy::history::HistoryIndex;
 
@@ -10,24 +16,52 @@ pub enum Recall<'a> {
     Draft(AttachedText),
 }
 
+/// Workers share the entire saved history. Submitting during a lookup copies
+/// only handles to prompts from this session, never the prompt text.
+#[derive(Clone)]
+struct Entries {
+    saved: Arc<Vec<String>>,
+    submitted: Arc<Vec<Arc<str>>>,
+}
+
+impl Entries {
+    fn len(&self) -> usize {
+        self.saved.len() + self.submitted.len()
+    }
+
+    fn get(&self, index: usize) -> &str {
+        if index < self.saved.len() {
+            &self.saved[index]
+        } else {
+            &self.submitted[index - self.saved.len()]
+        }
+    }
+}
+
 /// Input-history recall over the prompts saved in the store.
 pub struct History {
-    entries: Vec<String>,
+    entries: Entries,
     cursor: usize,
     /// The prompt set aside by the first step up, returned by the last step down.
     draft: AttachedText,
     /// Search index over `entries`, built on first search after a change.
-    search_index: Option<HistoryIndex>,
+    search_index: OnceCell<HistoryIndex>,
+    /// Only lookup workers acquire this lock, never the input thread.
+    prefixes: Arc<Mutex<PrefixIndex>>,
 }
 
 impl History {
     pub fn load(store: smelt_store::Store) -> Self {
-        let entries = store.prompts().unwrap_or_default();
+        let saved = store.prompts().unwrap_or_default();
         Self {
-            cursor: entries.len(),
-            entries,
+            cursor: saved.len(),
+            entries: Entries {
+                saved: Arc::new(saved),
+                submitted: Arc::default(),
+            },
             draft: AttachedText::default(),
-            search_index: None,
+            search_index: OnceCell::new(),
+            prefixes: Arc::default(),
         }
     }
 
@@ -35,19 +69,19 @@ impl History {
     pub fn push(&mut self, entry: String) -> Option<&str> {
         self.draft = AttachedText::default();
         self.cursor = self.entries.len();
-        if entry.is_empty() || self.entries.last() == Some(&entry) {
+        if entry.is_empty() || self.entries().next_back() == Some(entry.as_str()) {
             return None;
         }
-        self.entries.push(entry);
+        Arc::make_mut(&mut self.entries.submitted).push(entry.into());
         self.cursor += 1;
-        self.search_index = None;
-        self.entries.last().map(String::as_str)
+        self.search_index.take();
+        self.entries().next_back()
     }
 
     /// Step to the next older entry. The first step sets `current` aside as
     /// the draft; `current` is only built when that happens.
     pub fn up(&mut self, current: impl FnOnce() -> AttachedText) -> Option<&str> {
-        if self.entries.is_empty() {
+        if self.entries.len() == 0 {
             return None;
         }
         if self.cursor == self.entries.len() {
@@ -55,7 +89,7 @@ impl History {
         }
         if self.cursor > 0 {
             self.cursor -= 1;
-            Some(&self.entries[self.cursor])
+            Some(self.entries.get(self.cursor))
         } else {
             None
         }
@@ -70,19 +104,113 @@ impl History {
         if self.cursor == self.entries.len() {
             Some(Recall::Draft(std::mem::take(&mut self.draft)))
         } else {
-            Some(Recall::Entry(&self.entries[self.cursor]))
+            Some(Recall::Entry(self.entries.get(self.cursor)))
         }
     }
 
     /// All entries, oldest first.
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
-        self.entries.iter().map(String::as_str)
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &str> + DoubleEndedIterator {
+        (0..self.entries.len()).map(|index| self.entries.get(index))
     }
 
-    pub fn search_index(&mut self) -> &HistoryIndex {
-        let entries = &self.entries;
+    pub fn search_index(&self) -> &HistoryIndex {
         self.search_index
-            .get_or_insert_with(|| HistoryIndex::build(entries.iter().map(String::as_str)))
+            .get_or_init(|| HistoryIndex::build(self.entries()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_next_lookup(&self, hook: impl FnOnce() + Send + 'static) {
+        self.prefixes.lock().unwrap().before_lookup = Some(Box::new(hook));
+    }
+
+    /// Capture the visible history before dispatch. Workers may run out of order.
+    pub(crate) fn continuations(
+        &self,
+        prefix: String,
+        limit: usize,
+        max_bytes: usize,
+    ) -> impl FnOnce() -> Vec<String> + use<> {
+        let entries = self.entries.clone();
+        let prefixes = Arc::clone(&self.prefixes);
+        move || {
+            let _perf = smelt_perf::perf::begin("history:continuations");
+            let mut key = normalized(&prefix);
+            if key.is_empty() || limit == 0 || key.len() >= max_bytes {
+                return Vec::new();
+            }
+            if prefix.ends_with(|c: char| c.is_ascii_whitespace()) {
+                key.push(' ');
+            }
+            let mut index = prefixes.lock().unwrap();
+            index.lookup(&entries, &key, limit, max_bytes)
+        }
+    }
+}
+
+fn normalized(text: &str) -> String {
+    let mut key = String::new();
+    for word in text.split_ascii_whitespace() {
+        if !key.is_empty() {
+            key.push(' ');
+        }
+        key.push_str(word);
+    }
+    key.make_ascii_lowercase();
+    key
+}
+
+#[derive(Default)]
+struct PrefixIndex {
+    indexed: usize,
+    positions: BTreeMap<String, Vec<usize>>,
+    #[cfg(test)]
+    before_lookup: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl PrefixIndex {
+    fn lookup(
+        &mut self,
+        entries: &Entries,
+        key: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Vec<String> {
+        #[cfg(test)]
+        if let Some(hook) = self.before_lookup.take() {
+            hook();
+        }
+        let end = entries.len();
+        for i in self.indexed..end {
+            let text = entries.get(i);
+            if !text.contains(['\r', '\n']) {
+                self.positions.entry(normalized(text)).or_default().push(i);
+            }
+        }
+        self.indexed = self.indexed.max(end);
+
+        // Strict extensions form a contiguous range immediately after the key.
+        let mut best = BinaryHeap::new();
+        for (name, positions) in self.positions.range::<str, _>((Excluded(key), Unbounded)) {
+            if !name.starts_with(key) {
+                break;
+            }
+            // A newer worker may already have indexed later submissions.
+            let frequency = positions.partition_point(|&i| i < end);
+            if frequency == 0 {
+                continue;
+            }
+            let latest = positions[frequency - 1];
+            if entries.get(latest).len() <= max_bytes {
+                best.push(Reverse((frequency, latest)));
+                if best.len() > limit {
+                    best.pop();
+                }
+            }
+        }
+        best.into_sorted_vec()
+            .into_iter()
+            .map(|Reverse((_, latest))| entries.get(latest).to_owned())
+            .collect()
     }
 }
 
@@ -163,6 +291,30 @@ mod tests {
         let _ = h.up(AttachedText::default);
         h.push("c".into());
         assert_eq!(h.up(AttachedText::default), Some("c"));
+    }
+
+    #[test]
+    fn continuation_requests_keep_their_own_history_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = smelt_store::Store::new(dir.path());
+        store.push_prompt("check café").unwrap();
+        let mut h = History::load(store);
+        assert_eq!(h.continuations("check ".into(), 5, 11)(), ["check café"]);
+        h.push("check tea".into());
+        let pending = h.continuations("check ".into(), 5, 11);
+        h.push("Check café".into());
+        h.push("check milk".into());
+        assert_eq!(
+            h.continuations("check ".into(), 2, 11)(),
+            ["Check café", "check milk"]
+        );
+        assert_eq!(pending(), ["check tea", "check café"]);
+        assert_eq!(
+            h.continuations("check ".into(), 5, 10)(),
+            ["check milk", "check tea"]
+        );
+        assert!(h.continuations("check".into(), 0, 11)().is_empty());
+        assert!(h.continuations(" ".into(), 5, 11)().is_empty());
     }
 
     #[test]

@@ -114,7 +114,7 @@ fn enter_dispatches_and_repaints_while_the_writer_is_paused() {
         1
     );
     assert_eq!(
-        app.tui.prompt.history_entries().last(),
+        app.tui.prompt.history().entries().last(),
         Some("submitted request α")
     );
     let store = app.tui.core.sessions.store().clone();

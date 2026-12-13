@@ -11,6 +11,23 @@ local function external_or_err(start)
   return result, nil
 end
 
+if smelt.history then
+  --- Return distinct single-line prompts that extend `prefix`, most frequent
+  --- first, then newest. Match ignoring ASCII case and runs of whitespace.
+  --- A trailing space requires a word boundary. Blank prefixes return no
+  --- results. Return the latest original text of each continuation, skipping
+  --- results longer than `max_bytes` when set. `limit` defaults to 50.
+  --- Indexing and lookup run off the UI thread. Must run in a yieldable task.
+  ---@tier ui_host
+  ---@type fun(prefix: string, opts?: { limit?: integer, max_bytes?: integer }): string[]
+  function smelt.history.continuations(prefix, opts)
+    require_yieldable("smelt.history.continuations")
+    return smelt.task.external(function(id)
+      internal.history.__start_continuations(id, prefix, opts and opts.limit, opts and opts.max_bytes)
+    end)
+  end
+end
+
 if smelt.session then
   -- Read session history rows off the UI thread. Returns the rows, or nil and
   -- an error when stored history cannot be read.

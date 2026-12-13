@@ -472,12 +472,8 @@ impl ConversationLuaHost<'_> {
         self.app.fold_transcript_block_kind(kind, action)
     }
 
-    pub(crate) fn prompt_history(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
-        self.app.prompt.history_entries()
-    }
-
-    pub(crate) fn history_index(&mut self) -> &smelt_core::fuzzy::history::HistoryIndex {
-        self.app.prompt.history_index()
+    pub(crate) fn prompt_history(&self) -> &crate::input::History {
+        self.app.prompt.history()
     }
 }
 

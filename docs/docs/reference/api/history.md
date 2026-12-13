@@ -11,6 +11,19 @@ description: "Prompt history entries and search. Lua API reference for smelt.his
 
 Prompt history entries and search. UiHost-only.
 
+## `smelt.history.continuations`
+
+```lua
+fun(prefix: string, opts?: { limit?: integer, max_bytes?: integer }): string[]
+```
+
+Return distinct single-line prompts that extend `prefix`, most frequent
+first, then newest. Match ignoring ASCII case and runs of whitespace.
+A trailing space requires a word boundary. Blank prefixes return no
+results. Return the latest original text of each continuation, skipping
+results longer than `max_bytes` when set. `limit` defaults to 50.
+Indexing and lookup run off the UI thread. Must run in a yieldable task.
+
 ## `smelt.history.entries`
 
 ```lua

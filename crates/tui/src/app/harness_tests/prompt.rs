@@ -3084,6 +3084,70 @@ fn lua_history_entries_and_search_return_sequences() {
 }
 
 #[test]
+fn typing_renders_while_history_lookup_is_pending() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.push_history_entry("check history".into());
+    let (started, waiting) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let ui = std::thread::current().id();
+    app.tui.prompt.history().before_next_lookup(move || {
+        assert_ne!(std::thread::current().id(), ui);
+        started.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    app.run_lua_result(
+        r#"smelt.spawn(function()
+            _G.hits = smelt.history.continuations("check ")
+        end)"#,
+    )
+    .unwrap();
+    app.drive_lua_tasks_once();
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    app.type_text("next draft");
+    assert!(app.render_unsettled_silent().text().contains("next draft"));
+    assert!(app.eval_lua::<bool>("return hits == nil").unwrap());
+    release.send(()).unwrap();
+    app.drive_lua_tasks();
+    assert_eq!(
+        app.eval_lua::<String>("return hits[1]").unwrap(),
+        "check history"
+    );
+}
+
+#[test]
+fn lua_history_continuations_rank_distinct_prefixes_off_thread() {
+    let mut app = TestApp::builder().build();
+    for entry in [
+        "run tests",
+        "RUN   Tests",
+        "run tasks",
+        "run tools",
+        "run this much longer command",
+        "run two\nlines",
+        "please run tests",
+        "run t",
+    ] {
+        app.push_history_entry(entry.into());
+    }
+    assert!(app.run_lua(
+        r#"smelt.spawn(function()
+            local complete = smelt.history.continuations
+            _G.hits = complete("  Run  T", { max_bytes = 12 })
+            _G.top = complete("run t", { limit = 1 })
+            _G.none = complete("run t ")
+        end)"#,
+    ));
+    app.drive_lua_tasks();
+    assert!(app.run_lua(
+        r#"
+        assert(table.concat(hits, ",") == "RUN   Tests,run tools,run tasks")
+        assert(#top == 1 and top[1] == "RUN   Tests")
+        assert(#none == 0)
+        "#,
+    ));
+}
+
+#[test]
 fn lua_history_matches_default_to_a_page_but_search_lists_all_indices() {
     let mut app = TestApp::builder().build();
     for i in 0..60 {

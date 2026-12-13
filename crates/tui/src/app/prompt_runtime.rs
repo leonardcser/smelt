@@ -236,12 +236,8 @@ impl PromptRuntime {
         self.history.push(entry)
     }
 
-    pub(crate) fn history_entries(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
-        self.history.entries()
-    }
-
-    pub(crate) fn history_index(&mut self) -> &smelt_core::fuzzy::history::HistoryIndex {
-        self.history.search_index()
+    pub(crate) fn history(&self) -> &History {
+        &self.history
     }
 
     pub(crate) fn try_queue_turn(&mut self, queued: QueuedInput) -> bool {

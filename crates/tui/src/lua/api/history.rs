@@ -53,7 +53,11 @@ impl IntoLua for HistoryMatch {
     }
 }
 
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
+pub(super) fn register(
+    lua: &Lua,
+    smelt: &mlua::Table,
+    shared: &std::sync::Arc<crate::lua::LuaShared>,
+) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
@@ -66,13 +70,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
-            crate::lua::try_with_conversation_host(|host| lua.create_sequence_from(host.prompt_history()))
+            crate::lua::try_with_conversation_host(|host| lua.create_sequence_from(host.prompt_history().entries()))
                 .unwrap_or_else(|| lua.create_table())
         },
     )?;
     m.private_fn("count", &[], |_, ()| {
         Ok(
-            crate::lua::try_with_conversation_host(|host| host.prompt_history().len())
+            crate::lua::try_with_conversation_host(|host| host.prompt_history().entries().len())
                 .unwrap_or_default(),
         )
     })?;
@@ -83,11 +87,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |lua, index: usize| {
             crate::lua::try_with_conversation_host(|host| {
                 host.prompt_history()
+                    .entries()
                     .nth(index.checked_sub(1)?)
                     .map(|entry| lua.create_string(entry))
             })
             .flatten()
             .transpose()
+        },
+    )?;
+    let sink = shared.core.resume_sink();
+    m.private_live_only_fn(
+        "__start_continuations",
+        &["task_id", "prefix", "limit", "max_bytes"],
+        move |_, (task_id, prefix, limit, max_bytes): (u64, String, Option<usize>, Option<usize>)| {
+            let lookup = crate::lua::with_conversation_host(|host| {
+                host.prompt_history().continuations(
+                    prefix,
+                    limit.unwrap_or(50),
+                    max_bytes.unwrap_or(usize::MAX),
+                )
+            });
+            sink.clone().spawn_blocking_with(task_id, move || {
+                let rows = lookup();
+                move |lua: &Lua| rows.into_lua(lua)
+            });
+            Ok(())
         },
     )?;
     m.fn_(
@@ -97,7 +121,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, (query, limit): (String, Option<usize>)| -> LuaResult<Vec<usize>> {
             let limit = limit.unwrap_or(usize::MAX);
             Ok(crate::lua::try_with_conversation_host(|host| {
-                host.history_index().matches(&query, limit).map(|hit| hit.index + 1).collect()
+                host.prompt_history().search_index().matches(&query, limit).map(|hit| hit.index + 1).collect()
             }).unwrap_or_default())
         },
     )?;
@@ -108,7 +132,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |lua, (query, opts): (String, Option<MatchOpts>)| -> LuaResult<Vec<HistoryMatch>> {
             let limit = opts.and_then(|opts| opts.limit).unwrap_or(50);
             crate::lua::try_with_conversation_host(|host| {
-                host.history_index().matches(&query, limit).map(|hit| Ok(HistoryMatch {
+                host.prompt_history().search_index().matches(&query, limit).map(|hit| Ok(HistoryMatch {
                     text: lua.create_string(hit.text)?,
                     index: hit.index + 1,
                     frequency: hit.frequency,
