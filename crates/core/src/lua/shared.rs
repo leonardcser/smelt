@@ -286,8 +286,8 @@ pub struct LuaShared {
     /// form, e.g. `"smelt.tools.web_search"`, `"smelt.commands.compact"`.
     pub disabled_modules: Mutex<HashSet<String>>,
     /// CLI flag specs registered from `early.lua` via `smelt.cli.register_flag`.
-    /// The main binary reads this after the early phase and re-runs clap with
-    /// the merged surface.
+    /// The main binary reads this after the early phase and parses argv with
+    /// these flags next to its own.
     pub cli_flag_specs: Mutex<Vec<FlagSpec>>,
     /// CLI flag *values* parsed from argv after `early.lua` declared them.
     /// Populated by the main binary; read by `smelt.cli.get(name)`.

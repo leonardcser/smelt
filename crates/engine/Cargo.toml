@@ -20,12 +20,11 @@ libc = { workspace = true }
 futures-util = { workspace = true }
 smelt-perf = { version = "0.3.0", path = "../perf" }
 smelt-text = { workspace = true }
-uuid = { version = "1.29.0", features = ["v4"] }
-agent-client-protocol-schema = { version = "1.24.0", default-features = false }
 hyper = { version = "1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 http-body-util = "0.1.5"
 smelt-kernel.workspace = true
+smelt-jsonrpc.workspace = true
 
 [features]
 # Exposes `fuzz_build_anthropic_body` / `fuzz_build_openai_body` for the

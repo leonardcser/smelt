@@ -1921,7 +1921,7 @@ Variants: `"overlay"` \| `"right_align"` \| `"eol"`
 
 ### `smelt.cli.FlagKind`
 
-Type of CLI flag declared via `smelt.cli.register_flag`. Matches the subset of clap that we expose to Lua.
+Type of CLI flag declared via `smelt.cli.register_flag`. A boolean flag takes no value; a string or integer flag reads one.
 
 Variants: `"boolean"` \| `"string"` \| `"integer"`
 

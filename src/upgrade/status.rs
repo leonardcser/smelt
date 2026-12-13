@@ -3,7 +3,6 @@
 use super::Channel;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -124,10 +123,7 @@ impl Status {
         self.running = !self.stage.terminal();
         let path = path(&self.executable)?;
         let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
-        let mut file = atomic_write_file::AtomicWriteFile::open(&path)
-            .map_err(|e| format!("open upgrade status {}: {e}", path.display()))?;
-        file.write_all(&data)
-            .and_then(|()| file.commit())
+        smelt_paths::write_atomic(&path, &data)
             .map_err(|e| format!("write upgrade status {}: {e}", path.display()))
     }
 

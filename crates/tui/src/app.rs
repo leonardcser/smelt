@@ -1866,7 +1866,6 @@ impl TuiApp {
         let platform = crate::app::platform_runtime::PlatformRuntime::new(
             &core.env,
             agent_session,
-            core.sessions.clone(),
             job_completion_rx,
             app_events,
         );

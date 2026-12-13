@@ -15,6 +15,7 @@ use super::build::{path_arg, Project};
 use super::process::OutputMode;
 use super::{copy_noclobber, files_equal, input_files, snapshot_corpus, FuzzData};
 use anyhow::{bail, Context, Result};
+use smelt_cli::{Flag, Matches, Operand};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
@@ -24,21 +25,57 @@ const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(300);
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(1800);
 const FAIL_FAST: [&str; 3] = ["-ignore_crashes=0", "-ignore_ooms=0", "-ignore_timeouts=0"];
 
-#[derive(clap::Args)]
 pub(super) struct Options {
-    #[arg(value_parser = super::parse_target)]
     target: String,
-    /// Parallel worker count
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(i32).range(1..))]
     fork: i32,
-    /// Minimize a corpus snapshot before fuzzing
-    #[arg(long)]
     cmin: bool,
-    #[arg(long, default_value = "address", value_parser = super::SANITIZERS)]
     sanitizer: String,
-    /// Trailing libFuzzer tuning options; place wrapper options before these
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "-flag=value", value_parser = tuning_flag)]
     extra: Vec<String>,
+}
+
+impl Options {
+    pub(super) fn read(matches: &Matches) -> Self {
+        Self {
+            target: super::required(matches, "target"),
+            fork: matches.get("fork").expect("`--fork` has a default"),
+            cmin: matches.flag("cmin"),
+            sanitizer: super::sanitizer_of(matches),
+            extra: matches.values("extra"),
+        }
+    }
+}
+
+pub(super) fn command() -> smelt_cli::Command {
+    smelt_cli::Command::new("run")
+        .about("Fuzz until crash, OOM, timeout, or cancellation")
+        .operand(
+            Operand::new("target", "TARGET")
+                .required()
+                .check(|name| super::parse_target(name).map(drop)),
+        )
+        .flag(
+            Flag::new("fork")
+                .value("FORK")
+                .check(workers)
+                .default_value("1")
+                .help("Parallel worker count"),
+        )
+        .flag(Flag::new("cmin").help("Minimize a corpus snapshot before fuzzing"))
+        .flag(super::sanitizer())
+        .operand(
+            Operand::new("extra", "-flag=value")
+                .trailing()
+                .check(|arg| tuning_flag(arg).map(drop))
+                .help("Trailing libFuzzer tuning options; place wrapper options before these"),
+        )
+}
+
+fn workers(value: &str) -> Result<(), String> {
+    match value.parse::<i32>() {
+        Ok(count) if count >= 1 => Ok(()),
+        Ok(_) => Err("expected at least 1 worker".into()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn tuning_flag(arg: &str) -> Result<String, String> {
@@ -208,10 +245,9 @@ fn minimize_corpus(
 mod tests {
     use super::super::{Cli, FuzzCommand};
     use super::*;
-    use clap::Parser;
 
     fn parse(args: Vec<String>) -> Result<Options> {
-        let cli = Cli::try_parse_from(["fuzz", "run"].map(str::to_string).into_iter().chain(args))?;
+        let cli = Cli::parse(std::iter::once("run".to_string()).chain(args))?;
         let FuzzCommand::Run(options) = cli.command else {
             unreachable!()
         };

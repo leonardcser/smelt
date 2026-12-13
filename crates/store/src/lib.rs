@@ -29,10 +29,6 @@ pub use db::{create_private_dir_all, SCHEMA_VERSION};
 pub use error::{Result, StoreError};
 pub use history::is_user_turn;
 pub use reader::{SessionReader, StorageStats};
-pub use requests::{
-    RequestAuditOrder, RequestAuditPayloads, RequestAuditQuery, RequestAuditStats,
-    RequestAuditSummary, ResponsePayloadKind,
-};
 pub use transcript::{
     transcript_role, transcript_text_extent_profile, StoredTranscriptBlock, TranscriptBlockLookup,
     TranscriptExtentProfile, TranscriptNavigationRecord, TranscriptRecordOffset,

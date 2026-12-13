@@ -1353,7 +1353,7 @@
 --- Where a virtual-text chunk is rendered relative to the line.
 ---@alias smelt.buf.VirtTextPos "overlay"|"right_align"|"eol"
 
---- Type of CLI flag declared via `smelt.cli.register_flag`. Matches the subset of clap that we expose to Lua.
+--- Type of CLI flag declared via `smelt.cli.register_flag`. A boolean flag takes no value; a string or integer flag reads one.
 ---@alias smelt.cli.FlagKind "boolean"|"string"|"integer"
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.

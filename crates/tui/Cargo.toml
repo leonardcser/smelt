@@ -25,7 +25,7 @@ smelt-term = { workspace = true }
 smelt-edit = { workspace = true }
 smelt-lua-doc-derive = { workspace = true }
 smelt-test-support = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "net", "process", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process", "signal"] }
 crossterm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -37,7 +37,6 @@ notify = { workspace = true }
 scoped-tls-hkt = "0.1.5"
 shlex = "2"
 tokio-util = { workspace = true, features = ["rt"] }
-strsim = "0.11.1"
 sha2.workspace = true
 smelt-kernel.workspace = true
 smelt-tools.workspace = true
@@ -50,7 +49,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 insta = { workspace = true }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 smelt-test-support = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 
 [features]
 # Expose the in-process `TestApp` harness (and the few `pub(crate)`

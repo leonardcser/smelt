@@ -1,12 +1,12 @@
 //! Command lines of Lua-declared commands. One [`CommandSpec`] describes a
-//! command's arguments, and one clap parser reads them both for `smelt
-//! <name>` and for `/name`, so the two accept the same input and report the
-//! same errors.
+//! command's arguments, and one parser reads them both for `smelt <name>`
+//! and for `/name`, so the two accept the same input and report the same
+//! errors.
 
+use smelt_cli::{Command, Flag, Matches};
 use std::collections::BTreeMap;
 
-/// A Lua-declared flag of smelt or of one command. Mirrors the subset of
-/// clap we need.
+/// A Lua-declared flag of smelt or of one command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlagSpec {
     pub name: String,
@@ -42,54 +42,51 @@ impl FlagSpec {
         self.long.as_deref().unwrap_or(&self.name)
     }
 
-    /// The clap argument of this flag.
-    pub fn arg(&self) -> clap::Arg {
-        use clap::{Arg, ArgAction};
-
-        let mut arg = Arg::new(self.name.clone()).long(self.long().to_string());
+    /// The parser flag of this spec.
+    pub fn flag(&self) -> Flag {
+        let mut flag = Flag::new(self.name.clone()).long(self.long());
         if let Some(short) = self.short {
-            arg = arg.short(short);
+            flag = flag.short(short);
         }
         if let Some(desc) = &self.description {
-            arg = arg.help(desc.clone());
+            flag = flag.help(desc.clone());
         }
         let missing = match self.kind {
-            FlagKind::Boolean => return arg.action(ArgAction::SetTrue),
+            FlagKind::Boolean => return flag,
             FlagKind::String => "",
             FlagKind::Integer => "0",
         };
-        let mut arg = arg
-            .action(ArgAction::Set)
-            .value_name(self.name.to_uppercase());
-        if self.kind == FlagKind::Integer {
-            arg = arg.value_parser(clap::value_parser!(i64));
+        let name = self.name.to_uppercase();
+        let flag = if self.value_optional {
+            flag.optional_value(name, missing)
+        } else {
+            flag.value(name)
+        };
+        match self.kind {
+            FlagKind::Integer => flag.parsed::<i64>(),
+            _ => flag,
         }
-        if self.value_optional {
-            arg = arg.num_args(0..=1).default_missing_value(missing);
-        }
-        arg
     }
 
     /// The parsed value of this flag, or its default when absent.
-    pub fn value(&self, matches: &clap::ArgMatches) -> FlagValue {
+    pub fn value(&self, matches: &Matches) -> FlagValue {
         let key = self.name.as_str();
         let value = match self.kind {
-            FlagKind::Boolean => return FlagValue::Boolean(matches.get_flag(key)),
+            FlagKind::Boolean => return FlagValue::Boolean(matches.flag(key)),
             FlagKind::String => matches
-                .get_one::<String>(key)
-                .cloned()
-                .map(FlagValue::String),
-            FlagKind::Integer => matches.get_one::<i64>(key).copied().map(FlagValue::Integer),
+                .value(key)
+                .map(|value| FlagValue::String(value.to_string())),
+            FlagKind::Integer => matches.get::<i64>(key).map(FlagValue::Integer),
         };
         value.unwrap_or_else(|| self.default.clone())
     }
 
-    /// Whether clap reads `next` as the value of this flag, given as a
-    /// whole word without `=value`.
+    /// Whether the parser reads `next` as the value of this flag, given as
+    /// a whole word without `=value`.
     fn takes(&self, next: Option<&str>) -> bool {
         match self.kind {
             FlagKind::Boolean => false,
-            _ if self.value_optional => next.is_some_and(|next| !next.starts_with('-')),
+            _ if self.value_optional => next.is_some_and(|next| !smelt_cli::is_flag(next)),
             _ => true,
         }
     }
@@ -146,44 +143,34 @@ const ARGS: &str = "args";
 const REST: &str = "rest";
 
 impl CommandSpec {
-    /// The clap command of this spec, such as the `smelt diff` subcommand.
-    pub fn clap(&self) -> clap::Command {
-        use clap::Arg;
-
-        let mut command = clap::Command::new(self.name.clone());
+    /// The parser command of this spec, such as the `smelt diff` subcommand.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(self.name.clone());
         if let Some(desc) = &self.description {
             command = command.about(desc.clone());
         }
         for flag in &self.flags {
-            command = command.arg(flag.arg());
+            command = command.flag(flag.flag());
         }
-        let operand = |id: &'static str, operand: &Operand| {
-            let arg = Arg::new(id).value_name(operand.name.clone()).num_args(0..);
+        let operand = |id: &str, operand: &Operand| {
+            let arg = smelt_cli::Operand::new(id, operand.name.clone()).multiple();
             match &operand.description {
                 Some(help) => arg.help(help.clone()),
                 None => arg,
             }
         };
         if let Some(args) = &self.args {
-            command = command.arg(operand(ARGS, args));
+            command = command.operand(operand(ARGS, args));
         }
         if let Some(rest) = &self.rest {
-            command = command.arg(operand(REST, rest).last(true));
+            command = command.operand(operand(REST, rest).last());
         }
         command
     }
 
-    /// Read the matches of [`Self::clap`].
-    pub fn read(&self, matches: &clap::ArgMatches) -> CommandArgs {
-        let values = |id: &str| -> Vec<String> {
-            matches
-                .try_get_many::<String>(id)
-                .ok()
-                .flatten()
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default()
-        };
-        let mut args = values(ARGS);
+    /// Read the matches of [`Self::command`].
+    pub fn read(&self, matches: &Matches) -> CommandArgs {
+        let mut args = matches.values(ARGS);
         if self.raw && !args.is_empty() {
             args = vec![args.join(" ")];
         }
@@ -195,7 +182,7 @@ impl CommandSpec {
                 .iter()
                 .map(|flag| (flag.name.clone(), flag.value(matches)))
                 .collect(),
-            rest: values(REST),
+            rest: matches.values(REST),
         }
     }
 
@@ -219,16 +206,10 @@ impl CommandSpec {
     /// Errors are one line, without usage.
     pub fn parse_words(&self, words: Vec<String>) -> Result<CommandArgs, String> {
         let matches = self
-            .clap()
-            .no_binary_name(true)
-            .disable_help_flag(true)
-            .color(clap::ColorChoice::Never)
-            .try_get_matches_from(words)
-            .map_err(|error| {
-                let message = error.to_string();
-                let first = message.lines().next().unwrap_or_default();
-                first.strip_prefix("error: ").unwrap_or(first).to_string()
-            })?;
+            .command()
+            .no_help_flag()
+            .parse(words)
+            .map_err(|error| error.message().to_string())?;
         Ok(self.read(&matches))
     }
 

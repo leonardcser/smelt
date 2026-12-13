@@ -1,6 +1,18 @@
 pub mod history;
+mod matcher;
 
-pub use neo_frizbee::CaseMatching;
+pub use matcher::Matcher;
+
+/// How letter case affects matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaseMatching {
+    /// Ignore case.
+    Ignore,
+    /// Ignore case unless the query contains an uppercase character.
+    Smart,
+    /// Require matching case.
+    Respect,
+}
 
 /// Whether `casing` makes matching against `query` case-sensitive. Smart
 /// case turns sensitive once the query contains an uppercase character.
@@ -12,14 +24,6 @@ pub fn respects_case(casing: CaseMatching, query: &str) -> bool {
     }
 }
 
-fn matcher(query: &str, casing: CaseMatching) -> neo_frizbee::Matcher {
-    let config = neo_frizbee::Config {
-        casing,
-        ..Default::default()
-    };
-    neo_frizbee::Matcher::new(query, &config)
-}
-
 /// Fuzzy-match `text` against `query`. `None` = no match; lower = better.
 /// One-off pair scoring; for many candidates use [`fuzzy_rank`].
 pub fn fuzzy_score(text: &str, query: &str, casing: CaseMatching) -> Option<u32> {
@@ -27,22 +31,26 @@ pub fn fuzzy_score(text: &str, query: &str, casing: CaseMatching) -> Option<u32>
     if query.is_empty() {
         return Some(0);
     }
-    let m = matcher(query, casing).match_one(text, 0)?;
-    Some((u16::MAX - m.score) as u32)
+    let score = Matcher::new(query, casing).score(text)?;
+    Some((u16::MAX - score).into())
 }
 
 /// Rank `haystacks` against `query`. Returns indices into `haystacks` in
-/// best-first order, with non-matches dropped. Empty query → identity order.
+/// best-first order, with non-matches dropped; ties keep input order. Empty
+/// query → identity order.
 pub fn fuzzy_rank<S: AsRef<str>>(query: &str, haystacks: &[S], casing: CaseMatching) -> Vec<usize> {
     let _perf = smelt_perf::perf::begin("fuzzy:rank");
     if query.is_empty() {
         return (0..haystacks.len()).collect();
     }
-    matcher(query, casing)
-        .match_list(haystacks)
-        .into_iter()
-        .map(|m| m.index as usize)
-        .collect()
+    let mut matcher = Matcher::new(query, casing);
+    let mut ranked: Vec<(u16, usize)> = haystacks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, haystack)| Some((matcher.score(haystack.as_ref())?, index)))
+        .collect();
+    ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    ranked.into_iter().map(|(_, index)| index).collect()
 }
 
 #[cfg(test)]
@@ -78,6 +86,57 @@ mod tests {
         let a = fuzzy_score("Cargo.lock", "cl", CaseMatching::Smart).unwrap();
         let b = fuzzy_score("crates/engine/lib.rs", "cl", CaseMatching::Smart).unwrap();
         assert!(a < b, "shorter boundary match should win: {a} vs {b}");
+    }
+
+    #[test]
+    fn word_boundary_beats_mid_word() {
+        assert_eq!(
+            fuzzy_rank("fb", &["fabric.rs", "foo_bar.rs"], CaseMatching::Smart),
+            [1, 0]
+        );
+        assert_eq!(
+            fuzzy_rank(
+                "wc",
+                &["swatch.rs", "WidgetController.tsx"],
+                CaseMatching::Smart
+            ),
+            [1, 0]
+        );
+    }
+
+    #[test]
+    fn exact_match_ranks_first() {
+        assert_eq!(
+            fuzzy_rank("main", &["main.rs", "domain", "main"], CaseMatching::Smart),
+            [2, 0, 1]
+        );
+    }
+
+    #[test]
+    fn ties_keep_input_order() {
+        assert_eq!(
+            fuzzy_rank("x", &["ax", "bx", "cx"], CaseMatching::Smart),
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn empty_query_ranks_in_input_order() {
+        assert_eq!(fuzzy_rank("", &["b", "a"], CaseMatching::Smart), [0, 1]);
+    }
+
+    #[test]
+    fn non_ascii_haystacks_rank_without_panicking() {
+        let haystacks = [
+            "café/crème.md",
+            "日本語/読む.rs",
+            "😀/emoji.txt",
+            "e\u{301}cole",
+        ];
+        assert_eq!(fuzzy_rank("e", &haystacks, CaseMatching::Smart), [3, 2, 0]);
+        assert_eq!(fuzzy_rank("crème", &haystacks, CaseMatching::Smart), [0]);
+        assert_eq!(fuzzy_rank("読", &haystacks, CaseMatching::Smart), [1]);
+        assert_eq!(fuzzy_rank("CAFÉ", &haystacks, CaseMatching::Ignore), [0]);
     }
 
     #[test]

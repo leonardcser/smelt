@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use smelt_buffer::text;
 
-use super::{matcher, respects_case, CaseMatching};
+use super::{respects_case, CaseMatching, Matcher};
 
 /// Leading characters of the first line that a picker row shows.
 const VISIBLE_CHARS: usize = 80;
@@ -124,17 +124,16 @@ impl HistoryIndex {
         // Fuzzy hits rank below every literal hit, so skip them once the
         // literal hits fill the page.
         if ranked.len() < limit && !unmatched.is_empty() {
-            let labels: Vec<&str> = unmatched
-                .iter()
-                .map(|&recency| first_line(&self.entries[recency].text))
-                .collect();
-            for m in matcher(query, CaseMatching::Smart).match_list(&labels) {
-                ranked.push(Rank {
-                    tier: Tier::Fuzzy,
-                    placement: Placement::Label,
-                    fuzzy: u16::MAX - m.score,
-                    recency: unmatched[m.index as usize],
-                });
+            let mut matcher = Matcher::new(query, CaseMatching::Smart);
+            for recency in unmatched {
+                if let Some(score) = matcher.score(first_line(&self.entries[recency].text)) {
+                    ranked.push(Rank {
+                        tier: Tier::Fuzzy,
+                        placement: Placement::Label,
+                        fuzzy: u16::MAX - score,
+                        recency,
+                    });
+                }
             }
         }
 

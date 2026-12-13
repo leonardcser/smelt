@@ -3613,29 +3613,6 @@ mod tests {
         assert!(!rt.run_command("unknown", None));
     }
 
-    #[test]
-    fn inspect_command_notifies_with_scoped_notify() {
-        let rt = LuaRuntime::new();
-        install_test_notify(&rt);
-        rt.lua
-            .load(
-                r#"
-                    require("smelt.plugins.inspect")
-                    smelt.inspect.url = function() return "http://127.0.0.1:1234" end
-                    smelt.os.open_url = function(_) return {} end
-                "#,
-            )
-            .exec()
-            .expect("load inspect plugin");
-
-        assert!(rt.run_command("inspect", None));
-        assert_eq!(
-            drain_notifications(&rt),
-            vec!["UI: http://127.0.0.1:1234".to_string()]
-        );
-        assert!(drain_errors(&rt).is_empty());
-    }
-
     /// Load the upgrade plugin against a fake `smelt upgrade`. `_G.cli.status`
     /// and `_G.cli.install` are what `smelt.process.run` returns for each
     /// subcommand; `_G.cli_calls` records every call after loading, and

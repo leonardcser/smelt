@@ -2,6 +2,9 @@
 //! byte↔cell mapping.
 
 pub mod diff;
+mod similarity;
+
+pub use similarity::{closest, edit_distance};
 
 pub use smelt_style::cell_width;
 
@@ -10,7 +13,6 @@ use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 /// The character used as a placeholder for attachments in source text.
 pub const ATTACHMENT_MARKER: char = '\u{FFFC}';
 
-/// Byte offset → terminal column, snapped to the start of its grapheme.
 /// Lowercase hexadecimal encoding of `bytes`.
 pub fn hex_lower(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -22,6 +24,7 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     output
 }
 
+/// Byte offset → terminal column, snapped to the start of its grapheme.
 pub fn byte_to_cell(line: &str, byte: usize) -> usize {
     let byte = snap_grapheme(line, byte);
     cell_width::text_width(&line[..byte])

@@ -449,7 +449,6 @@ fn default_config_lua() -> String {
 
     lua.push_str("-- Optional bundled plugins. Uncomment to enable.\n");
     lua.push_str("-- require(\"smelt.plugins.which_key\")\n");
-    lua.push_str("-- require(\"smelt.plugins.inspect\")\n");
     lua.push_str("-- require(\"smelt.plugins.lsp\")\n\n");
 
     lua.push_str("-- Providers\n");

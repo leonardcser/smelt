@@ -1,11 +1,11 @@
 //! Starting an ACP agent: its process, the protocol handshake and new sessions.
 
 use super::rpc::Rpc;
-use crate::jsonrpc::RpcError;
+use super::schema as acp;
 use crate::native::Failure;
-use agent_client_protocol_schema::v1 as acp;
 use protocol::AgentCommand;
 use serde_json::{json, Value};
+use smelt_jsonrpc::RpcError;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

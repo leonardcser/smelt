@@ -132,7 +132,6 @@ nav = [
       { "`smelt.fuzzy`" = "reference/api/fuzzy.md" },
       { "`smelt.html`" = "reference/api/html.md" },
       { "`smelt.image`" = "reference/api/image.md" },
-      { "`smelt.inspect`" = "reference/api/inspect.md" },
       { "`smelt.json`" = "reference/api/json.md" },
       { "`smelt.list`" = "reference/api/list.md" },
       { "`smelt.log`" = "reference/api/log.md" },

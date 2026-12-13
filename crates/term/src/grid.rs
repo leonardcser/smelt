@@ -1,6 +1,5 @@
 use super::color_depth::ColorDepth;
 use super::geometry::Rect;
-use compact_str::CompactString;
 pub use smelt_style::style::{Color, Style};
 use smelt_style::{cell_width, image::RasterImage};
 use std::sync::Arc;
@@ -100,14 +99,29 @@ fn write_line(
     col.min(limit)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CellSymbol(CompactString);
+/// The text one cell shows: usually one short grapheme, stored inline so a
+/// grid of cells does not allocate per cell.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct CellSymbol(Symbol);
+
+/// Inline storage for symbols up to [`INLINE`] bytes, zero padded so the
+/// derived equality and hash agree with the text. Longer symbols live on the
+/// heap; a symbol that fits is always inline, so each text has one form.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Symbol {
+    Inline { len: u8, bytes: [u8; INLINE] },
+    Heap(Box<str>),
+}
+
+const INLINE: usize = 22;
 
 impl CellSymbol {
     const CONTINUATION: &'static str = "\0";
 
     pub(crate) fn new(symbol: &str) -> Self {
-        Self(CompactString::from(symbol))
+        let mut this = Self(Symbol::Heap(Box::default()));
+        this.set(symbol);
+        this
     }
 
     pub fn space() -> Self {
@@ -115,7 +129,13 @@ impl CellSymbol {
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        match &self.0 {
+            Symbol::Inline { len, bytes } => {
+                // SAFETY: inline bytes are always copied from a whole `&str`.
+                unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
+            }
+            Symbol::Heap(text) => text,
+        }
     }
 
     pub fn is_continuation(&self) -> bool {
@@ -131,13 +151,37 @@ impl CellSymbol {
     }
 
     fn push_str(&mut self, suffix: &str) {
-        self.0.push_str(suffix);
+        match &mut self.0 {
+            Symbol::Inline { len, bytes } if usize::from(*len) + suffix.len() <= INLINE => {
+                let start = usize::from(*len);
+                bytes[start..start + suffix.len()].copy_from_slice(suffix.as_bytes());
+                *len += suffix.len() as u8;
+            }
+            _ => {
+                let joined = [self.as_str(), suffix].concat();
+                self.0 = Symbol::Heap(joined.into_boxed_str());
+            }
+        }
     }
 
-    /// Replace the symbol, reusing its storage.
+    /// Replace the symbol, reusing inline storage.
     fn set(&mut self, symbol: &str) {
-        self.0.clear();
-        self.0.push_str(symbol);
+        self.0 = if symbol.len() <= INLINE {
+            let mut bytes = [0; INLINE];
+            bytes[..symbol.len()].copy_from_slice(symbol.as_bytes());
+            Symbol::Inline {
+                len: symbol.len() as u8,
+                bytes,
+            }
+        } else {
+            Symbol::Heap(symbol.into())
+        };
+    }
+}
+
+impl std::fmt::Debug for CellSymbol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CellSymbol").field(&self.as_str()).finish()
     }
 }
 
@@ -990,6 +1034,23 @@ impl<'a> GridSlice<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_symbol_equality_ignores_how_it_was_built() {
+        let mut grown = CellSymbol::new("e");
+        grown.push_str("\u{301}");
+        assert_eq!(grown, CellSymbol::new("e\u{301}"));
+
+        let long = "👩\u{200d}👩\u{200d}👧\u{200d}👦";
+        let mut crossing = CellSymbol::new(&long[..4]);
+        crossing.push_str(&long[4..]);
+        assert_eq!(crossing, CellSymbol::new(long));
+        assert_eq!(crossing.as_str(), long);
+
+        let mut reused = CellSymbol::new(long);
+        reused.set("x");
+        assert_eq!(reused, CellSymbol::new("x"));
+    }
 
     #[test]
     fn private_use_icons_are_narrow_cells() {

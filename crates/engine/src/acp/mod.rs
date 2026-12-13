@@ -15,17 +15,16 @@ mod http;
 mod models;
 mod options;
 mod rpc;
+pub mod schema;
 mod session;
 #[cfg(all(test, unix))]
 mod tests;
 mod tools;
 mod transcript;
 
-pub use agent_client_protocol_schema::v1 as schema;
 pub(crate) use ask::ask;
 pub use models::cached as cached_models;
 
-use crate::jsonrpc::{Incoming, RpcError};
 use crate::native::tools::{Finished, SmeltTools};
 use crate::native::Session;
 use crate::native::{
@@ -33,7 +32,6 @@ use crate::native::{
     is_continuation, until, Failure, CONTINUE_PROMPT,
 };
 use crate::{agent, EngineEventSender};
-use agent_client_protocol_schema::v1 as acp;
 use calls::{Gate, McpReply};
 use connect::{Connection, Launch, SETUP_TIMEOUT};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
@@ -42,7 +40,9 @@ use protocol::{
     ToolEvaluation, UiCommand,
 };
 use rpc::Rpc;
+use schema as acp;
 use serde_json::{json, Value};
+use smelt_jsonrpc::{Incoming, RpcError};
 use smelt_llm::AgentKind;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -268,7 +268,7 @@ impl Runtime<'_> {
             .flatten();
         let mut opened = None;
         if let Some(session_id) = linked {
-            let method = if capabilities.session_capabilities.resume.is_some() {
+            let method = if capabilities.session_capabilities.resume {
                 Some("session/resume")
             } else if capabilities.load_session {
                 Some("session/load")
@@ -322,7 +322,9 @@ impl Runtime<'_> {
 
     /// smelt's instructions for the session, when the agent takes them.
     fn system_prompt(&mut self, capabilities: &acp::AgentCapabilities) -> Option<Value> {
-        capabilities.session_capabilities.system_prompt.as_ref()?;
+        if !capabilities.session_capabilities.system_prompt {
+            return None;
+        }
         let prompt = std::mem::take(&mut self.payload.native_prompt);
         let (mode, text) = match prompt.override_prompt {
             Some(text) => ("override", text),
@@ -781,7 +783,7 @@ impl Runtime<'_> {
                 else {
                     return Ok(());
                 };
-                if notification.session_id.0.as_ref() != agent.session_id || agent.cancelling {
+                if notification.session_id != agent.session_id || agent.cancelling {
                     return Ok(());
                 }
                 match notification.update {
@@ -789,7 +791,7 @@ impl Runtime<'_> {
                         agent.options.replace(update.config_options);
                     }
                     acp::SessionUpdate::CurrentModeUpdate(update) => {
-                        agent.options.mode_changed(&update.current_mode_id.0);
+                        agent.options.mode_changed(&update.current_mode_id);
                     }
                     update => self.transcript.update(update, now_ms),
                 }

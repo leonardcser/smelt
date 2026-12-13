@@ -45,7 +45,6 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/help`                                  | Show keybindings (also `F1`) |
 | `/docs`                                  | Open the smelt documentation in your browser |
 | `/tip`                                   | Show a discovery tip, even when automatic tips are off |
-| `/inspect`                               | Open the local session/request inspector when the opt-in plugin is enabled |
 | `/btw <question>`                        | Ask a side question; answer streams into a dialog |
 | `/brief [scope] [focus]`                 | Summarize planned or completed changes compactly |
 | `/handoff [focus]`                       | Write a continuation handoff for another agent |
@@ -178,11 +177,6 @@ panes. `Ctrl-W >`, `<` and `=` resize the panes.
 
 The viewer is the bundled `smelt.plugins.diff` plugin. Disable it by adding
 `smelt.builtins.disable({ plugins = { "diff" } })` to `early.lua`.
-
-### Optional commands
-
-`/inspect` comes from the opt-in `smelt.plugins.inspect` plugin. Add
-`require("smelt.plugins.inspect")` to `init.lua` to enable it.
 
 See also [Resume a session](../guide/sessions.md#resume-a-session),
 [Worktrees](../guide/parallel.md#work-in-worktrees),

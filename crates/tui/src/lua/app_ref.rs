@@ -706,20 +706,6 @@ impl PlatformLuaHost<'_> {
         (self.app.last_width, self.app.last_height)
     }
 
-    pub(crate) fn start_inspect_server(&mut self, task_id: u64) {
-        let sink = self.app.lua.shared().resume_sink();
-        self.app.start_inspect_server(task_id, sink);
-    }
-
-    pub(crate) fn stop_inspect_server(&mut self, task_id: u64) {
-        let sink = self.app.lua.shared().resume_sink();
-        self.app.stop_inspect_server(task_id, sink);
-    }
-
-    pub(crate) fn inspect_server_url(&self) -> Option<String> {
-        self.app.inspect_server_url()
-    }
-
     pub(crate) fn usage_entries(&self) -> Vec<smelt_store::UsageEntry> {
         self.app.core.sessions.store().usage().unwrap_or_default()
     }

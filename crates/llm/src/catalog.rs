@@ -383,13 +383,10 @@ fn load_local(cache_dir: Option<&Path>) -> io::Result<Archive> {
 
 fn persist(file: &mut File, cache_dir: Option<&Path>) {
     let Some(dir) = cache_dir else { return };
-    let _ = (|| -> io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let mut output = atomic_write_file::AtomicWriteFile::open(dir.join(CACHE_FILE))?;
+    let _ = smelt_paths::write_atomic_with(&dir.join(CACHE_FILE), |output| {
         file.rewind()?;
-        io::copy(file, &mut output)?;
-        output.commit()
-    })();
+        io::copy(file, output).map(drop)
+    });
 }
 
 /// Enable on-demand catalog lookup and refresh. Initialization performs no

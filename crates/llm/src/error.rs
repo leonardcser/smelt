@@ -1,34 +1,29 @@
 use chrono::{Datelike, TimeZone};
 use std::time::Duration;
 
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone)]
 pub enum ProviderError {
-    #[error("cancelled")]
     Cancelled,
-    #[error("{}", format_rate_limit(resets_at))]
-    RateLimited { resets_at: Option<u64> },
-    #[error("{}", quota_exceeded_message())]
+    RateLimited {
+        resets_at: Option<u64>,
+    },
     QuotaExceeded {
         body: String,
         resets_at: Option<u64>,
     },
-    #[error("authentication failed: {0}")]
     Auth(String),
-    #[error("not found: {0}")]
     NotFound(String),
-    #[error("{message}")]
-    CyberPolicy { message: String },
-    #[error("server error {status}: {body}")]
-    Server { status: u16, body: String },
-    #[error("network error: {0}")]
+    CyberPolicy {
+        message: String,
+    },
+    Server {
+        status: u16,
+        body: String,
+    },
     Network(String),
-    #[error("stream error: {0}")]
     Stream(String),
-    #[error("invalid response: {0}")]
     InvalidResponse(String),
-    #[error("context window exceeded: {0}")]
     ContextWindow(String),
-    #[error("malformed response: {issue}")]
     MalformedResponse {
         issue: String,
         finish_reason: Option<String>,
@@ -36,9 +31,30 @@ pub enum ProviderError {
         system_fingerprint: Option<String>,
         usage: Box<protocol::TokenUsage>,
     },
-    #[error("max retries exceeded")]
     MaxRetries,
 }
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::RateLimited { resets_at } => f.write_str(&format_rate_limit(resets_at)),
+            Self::QuotaExceeded { .. } => f.write_str(quota_exceeded_message()),
+            Self::Auth(message) => write!(f, "authentication failed: {message}"),
+            Self::NotFound(message) => write!(f, "not found: {message}"),
+            Self::CyberPolicy { message } => f.write_str(message),
+            Self::Server { status, body } => write!(f, "server error {status}: {body}"),
+            Self::Network(message) => write!(f, "network error: {message}"),
+            Self::Stream(message) => write!(f, "stream error: {message}"),
+            Self::InvalidResponse(message) => write!(f, "invalid response: {message}"),
+            Self::ContextWindow(message) => write!(f, "context window exceeded: {message}"),
+            Self::MalformedResponse { issue, .. } => write!(f, "malformed response: {issue}"),
+            Self::MaxRetries => f.write_str("max retries exceeded"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {}
 
 pub fn quota_exceeded_message() -> &'static str {
     "API quota exceeded; check your plan and billing details"

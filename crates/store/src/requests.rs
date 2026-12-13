@@ -4,17 +4,16 @@
 use protocol::request_log::{
     RequestAuditPayloadMode, RequestError, RequestLogEntry, RequestResponse,
 };
-use protocol::TokenUsage;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, ToSql};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::db::{signed, unsigned};
+use crate::db::signed;
 use crate::document::{self, Owner, RowKey};
 use crate::error::Result;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ResponsePayloadKind {
+pub(crate) enum ResponsePayloadKind {
     Full,
     Diagnostics,
 }
@@ -36,109 +35,8 @@ impl ResponsePayloadKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RequestAuditOrder {
-    NewestFirst,
-    OldestFirst,
-    LargestBody,
-    Costliest,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RequestAuditQuery {
-    pub limit: u32,
-    pub offset: u32,
-    pub order: RequestAuditOrder,
-    pub started_at_from_ms: Option<u64>,
-    pub started_at_to_ms: Option<u64>,
-    pub request_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub ask_id: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub errors_only: bool,
-    pub min_body_size: Option<u64>,
-    pub min_input_tokens: Option<u64>,
-    pub min_output_tokens: Option<u64>,
-    pub min_cost_micros: Option<i64>,
-}
-
-impl Default for RequestAuditQuery {
-    fn default() -> Self {
-        Self {
-            limit: 500,
-            offset: 0,
-            order: RequestAuditOrder::NewestFirst,
-            started_at_from_ms: None,
-            started_at_to_ms: None,
-            request_id: None,
-            turn_id: None,
-            ask_id: None,
-            provider: None,
-            model: None,
-            errors_only: false,
-            min_body_size: None,
-            min_input_tokens: None,
-            min_output_tokens: None,
-            min_cost_micros: None,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct RequestAuditSummary {
-    pub id: i64,
-    pub request_id: Option<String>,
-    pub kind: Option<String>,
-    pub turn_id: Option<String>,
-    pub ask_id: Option<String>,
-    pub started_at: i64,
-    pub completed_at: Option<i64>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub api_base: Option<String>,
-    pub url: Option<String>,
-    pub http_status: Option<u16>,
-    pub history_len: Option<u64>,
-    pub attempt: u32,
-    pub stream: bool,
-    pub prompt_cache_key: Option<String>,
-    pub background: bool,
-    pub raw_body_size: u64,
-    pub has_body: bool,
-    pub has_response: bool,
-    pub response_payload_kind: Option<ResponsePayloadKind>,
-    pub response_summary: Option<String>,
-    pub has_error: bool,
-    pub error_summary: Option<String>,
-    pub usage: Option<TokenUsage>,
-    pub cost_usd: Option<f64>,
-    pub tokens_per_sec: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
-pub struct RequestAuditStats {
-    pub request_count: u64,
-    pub error_count: u64,
-    pub streaming_count: u64,
-    pub raw_response_count: u64,
-    pub total_cost_usd: f64,
-    pub total_elapsed_ms: u64,
-    pub total_prompt_tokens: u64,
-    pub total_completion_tokens: u64,
-    pub total_cache_read_tokens: u64,
-    pub total_cache_write_tokens: u64,
-    pub total_reasoning_tokens: u64,
-    pub latest_timestamp_ms: Option<u64>,
-    pub first_request_ms: Option<u64>,
-    pub latest_provider_kind: Option<String>,
-    pub latest_model: Option<String>,
-    pub latest_context_tokens: Option<u32>,
-    pub max_context_tokens: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RequestAuditPayloads {
+/// The stored payloads of one request.
+pub(crate) struct RequestAuditPayloads {
     pub body: Option<Value>,
     pub response_payload_kind: Option<ResponsePayloadKind>,
     pub response: Option<Value>,
@@ -298,160 +196,6 @@ pub(crate) fn append(
         error,
     ])?;
     Ok(id)
-}
-
-pub(crate) fn query(
-    conn: &Connection,
-    sid: i64,
-    query: &RequestAuditQuery,
-) -> Result<Vec<RequestAuditSummary>> {
-    let mut clauses = vec!["sid = ?"];
-    let mut values: Vec<Box<dyn ToSql>> = vec![Box::new(sid)];
-    let mut push = |clause: &'static str, value: Option<Box<dyn ToSql>>| {
-        if let Some(value) = value {
-            clauses.push(clause);
-            values.push(value);
-        }
-    };
-    let int = |value: Option<u64>| value.map(|value| Box::new(signed(value)) as Box<dyn ToSql>);
-    let text =
-        |value: &Option<String>| value.clone().map(|value| Box::new(value) as Box<dyn ToSql>);
-    push("started_at >= ?", int(query.started_at_from_ms));
-    push("started_at <= ?", int(query.started_at_to_ms));
-    push("request_id = ?", text(&query.request_id));
-    push("turn_id = ?", text(&query.turn_id));
-    push("ask_id = ?", text(&query.ask_id));
-    push("provider = ?", text(&query.provider));
-    push("model = ?", text(&query.model));
-    push("raw_body_size >= ?", int(query.min_body_size));
-    push("input_tokens >= ?", int(query.min_input_tokens));
-    push("output_tokens >= ?", int(query.min_output_tokens));
-    push(
-        "cost_micros >= ?",
-        query
-            .min_cost_micros
-            .map(|value| Box::new(value) as Box<dyn ToSql>),
-    );
-    if query.errors_only {
-        clauses.push("error_summary IS NOT NULL");
-    }
-    let order = match query.order {
-        RequestAuditOrder::NewestFirst => "started_at DESC, id DESC",
-        RequestAuditOrder::OldestFirst => "started_at ASC, id ASC",
-        RequestAuditOrder::LargestBody => "raw_body_size DESC, started_at DESC, id DESC",
-        RequestAuditOrder::Costliest => {
-            "cost_micros IS NULL, cost_micros DESC, started_at DESC, id DESC"
-        }
-    };
-    values.push(Box::new(i64::from(query.limit)));
-    values.push(Box::new(i64::from(query.offset)));
-    let sql = format!(
-        "SELECT id, request_id, kind, turn_id, ask_id, started_at, completed_at, provider, model,
-             api_base, url, http_status, history_len, attempt, stream, prompt_cache_key,
-             background, raw_body_size, body IS NOT NULL, response IS NOT NULL, response_kind,
-             response_summary, error IS NOT NULL, error_summary, usage, cost_micros,
-             tokens_per_sec
-         FROM requests WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
-        clauses.join(" AND ")
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(values.iter().map(AsRef::as_ref)), |row| {
-        let usage: Option<String> = row.get(24)?;
-        let response_kind: Option<String> = row.get(20)?;
-        Ok(RequestAuditSummary {
-            id: row.get(0)?,
-            request_id: row.get(1)?,
-            kind: row.get(2)?,
-            turn_id: row.get(3)?,
-            ask_id: row.get(4)?,
-            started_at: row.get(5)?,
-            completed_at: row.get(6)?,
-            provider: row.get(7)?,
-            model: row.get(8)?,
-            api_base: row.get(9)?,
-            url: row.get(10)?,
-            http_status: row.get::<_, Option<i64>>(11)?.map(|status| status as u16),
-            history_len: row.get::<_, Option<i64>>(12)?.map(unsigned),
-            attempt: row.get::<_, i64>(13)? as u32,
-            stream: row.get(14)?,
-            prompt_cache_key: row.get(15)?,
-            background: row.get(16)?,
-            raw_body_size: unsigned(row.get(17)?),
-            has_body: row.get(18)?,
-            has_response: row.get(19)?,
-            response_payload_kind: response_kind
-                .as_deref()
-                .and_then(ResponsePayloadKind::parse),
-            response_summary: row.get(21)?,
-            has_error: row.get(22)?,
-            error_summary: row.get(23)?,
-            usage: usage
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(crate::error::to_sql_error)?,
-            cost_usd: row
-                .get::<_, Option<i64>>(25)?
-                .map(|micros| micros as f64 / 1_000_000.0),
-            tokens_per_sec: row.get(26)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(crate) fn stats(conn: &Connection, sid: i64) -> Result<RequestAuditStats> {
-    let mut stats = conn
-        .prepare_cached(
-            "SELECT count(*), count(error_summary), coalesce(sum(stream), 0),
-                 coalesce(sum(response_kind = 'full'), 0), coalesce(sum(cost_micros), 0),
-                 coalesce(sum(max(coalesce(completed_at - started_at, 0), 0)), 0),
-                 coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
-                 coalesce(sum(cache_read_tokens), 0), coalesce(sum(cache_write_tokens), 0),
-                 coalesce(sum(reasoning_tokens), 0), min(started_at), max(started_at),
-                 max(context_tokens)
-             FROM requests WHERE sid = ?1",
-        )?
-        .query_row([sid], |row| {
-            Ok(RequestAuditStats {
-                request_count: unsigned(row.get(0)?),
-                error_count: unsigned(row.get(1)?),
-                streaming_count: unsigned(row.get(2)?),
-                raw_response_count: unsigned(row.get(3)?),
-                total_cost_usd: row.get::<_, i64>(4)? as f64 / 1_000_000.0,
-                total_elapsed_ms: unsigned(row.get(5)?),
-                total_prompt_tokens: unsigned(row.get(6)?),
-                total_completion_tokens: unsigned(row.get(7)?),
-                total_cache_read_tokens: unsigned(row.get(8)?),
-                total_cache_write_tokens: unsigned(row.get(9)?),
-                total_reasoning_tokens: unsigned(row.get(10)?),
-                first_request_ms: row.get::<_, Option<i64>>(11)?.map(unsigned),
-                latest_timestamp_ms: row.get::<_, Option<i64>>(12)?.map(unsigned),
-                max_context_tokens: row
-                    .get::<_, Option<i64>>(13)?
-                    .map(|value| unsigned(value) as u32),
-                ..RequestAuditStats::default()
-            })
-        })?;
-    if let Some((provider, model)) = conn
-        .prepare_cached(
-            "SELECT provider, model FROM requests WHERE sid = ?1
-             ORDER BY started_at DESC, id DESC LIMIT 1",
-        )?
-        .query_row([sid], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?
-    {
-        stats.latest_provider_kind = provider;
-        stats.latest_model = model;
-    }
-    stats.latest_context_tokens = conn
-        .prepare_cached(
-            "SELECT context_tokens FROM requests WHERE sid = ?1 AND context_tokens IS NOT NULL
-             ORDER BY started_at DESC, id DESC LIMIT 1",
-        )?
-        .query_row([sid], |row| row.get::<_, i64>(0))
-        .optional()?
-        .map(|value| unsigned(value) as u32);
-    Ok(stats)
 }
 
 pub(crate) fn payloads(

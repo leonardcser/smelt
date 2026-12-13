@@ -9,11 +9,11 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::session::SessionOutput;
 use engine::acp::schema as acp;
-use engine::jsonrpc::{self, Incoming, RpcError};
-use engine::ndjson::{Frame, FrameReader, FrameWriter};
 use protocol::Content;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
+use smelt_jsonrpc::{self as jsonrpc, Incoming, RpcError};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::session::{
@@ -195,8 +195,8 @@ impl<R: AsyncBufRead + Unpin> AcpClient<R> {
                 serde_json::from_value::<acp::RequestPermissionResponse>(result).ok()
             })
             .and_then(|response| match response.outcome {
-                acp::RequestPermissionOutcome::Selected(selected) => Some(selected.option_id.0),
-                _ => None,
+                acp::RequestPermissionOutcome::Selected { option_id } => Some(option_id),
+                acp::RequestPermissionOutcome::Cancelled => None,
             });
         let approval = match selected.as_deref() {
             Some(ALLOW) => Approval {
@@ -307,13 +307,13 @@ fn prompt_content(blocks: Vec<acp::ContentBlock>) -> Content {
                 text.push(format!("[{}]({})", link.name, link.uri));
             }
             acp::ContentBlock::Resource(resource) => match resource.resource {
-                acp::EmbeddedResourceResource::TextResourceContents(contents) => {
-                    text.push(format!("{}:\n```\n{}\n```", contents.uri, contents.text));
+                acp::ResourceContents::Text {
+                    uri,
+                    text: contents,
+                } => {
+                    text.push(format!("{uri}:\n```\n{contents}\n```"));
                 }
-                acp::EmbeddedResourceResource::BlobResourceContents(contents) => {
-                    text.push(format!("[{}]", contents.uri));
-                }
-                _ => {}
+                acp::ResourceContents::Blob { uri, .. } => text.push(format!("[{uri}]")),
             },
             acp::ContentBlock::Image(image) => {
                 let label = image.uri.clone().unwrap_or_else(|| "image".into());
@@ -322,7 +322,7 @@ fn prompt_content(blocks: Vec<acp::ContentBlock>) -> Content {
                     format!("data:{};base64,{}", image.mime_type, image.data),
                 ));
             }
-            _ => {}
+            acp::ContentBlock::Other => {}
         }
     }
     Content::with_images(text.join("\n\n"), images)
@@ -470,7 +470,7 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
     async fn load_session(&mut self, params: Value) -> Served {
         let request: acp::LoadSessionRequest = parse(params)?;
         self.check_cwd(&request.cwd).await?;
-        let info = self.open(Some(&*request.session_id.0)).await?;
+        let info = self.open(Some(&request.session_id)).await?;
         let history = self.handle.history().await.map_err(RpcError::internal)?;
         replay(&self.client, &history);
         Ok(json!({"modes": modes(&info)}))
@@ -526,8 +526,8 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
 
     async fn prompt(&mut self, params: Value) -> Served {
         let request: acp::PromptRequest = parse(params)?;
-        if *request.session_id.0 != *self.client.session_id {
-            self.open(Some(&*request.session_id.0)).await?;
+        if request.session_id != self.client.session_id {
+            self.open(Some(&request.session_id)).await?;
         }
         self.handle
             .send(Prompt::Content(prompt_content(request.prompt)));

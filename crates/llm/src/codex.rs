@@ -105,11 +105,9 @@ pub struct PkceCodes {
 
 pub fn generate_pkce() -> PkceCodes {
     use base64::Engine;
-    use rand::RngExt;
 
-    let mut bytes = [0u8; 64];
-    rand::rng().fill(&mut bytes);
-    let verifier = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let verifier =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::random_bytes::<64>());
 
     let hash = sha2::Sha256::digest(verifier.as_bytes());
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
@@ -122,11 +120,8 @@ pub fn generate_pkce() -> PkceCodes {
 
 pub fn generate_state() -> String {
     use base64::Engine;
-    use rand::RngExt;
 
-    let mut bytes = [0u8; 32];
-    rand::rng().fill(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::random_bytes::<32>())
 }
 
 struct TokenExchangeRequest {

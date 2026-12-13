@@ -570,7 +570,6 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 | --- | --- |
 | `smelt.plugins.donut` | /donut - Andy Sloane's donut.c, spinning over everything on screen. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |
-| `smelt.plugins.inspect` | Optional plugin: `/inspect` opens a local web UI for browsing sessions, their history, and provider request/response audit data. |
 | `smelt.plugins.lsp` | Optional LSP tool facade for agent code navigation. |
 | `smelt.plugins.notebook` | Optional notebook editing: edit_notebook with cell previews, staleness preflight, and per-path locking. |
 | `smelt.plugins.peers` | Discover and message independent live smelt sessions in this repository. |
@@ -688,7 +687,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.files` - Workspace file search.
 - `smelt.frontend` - Query whether the frontend can prompt a user (TUI vs headless).
 - `smelt.fs` - Filesystem access.
-- `smelt.fuzzy` - Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
+- `smelt.fuzzy` - Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries.
 - `smelt.git` - Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes.
 - `smelt.html` - Convert HTML documents to markdown or plain text.
 - `smelt.http` - Asynchronous HTTP get/post.
@@ -733,7 +732,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.dialog` - Root-docked modal dialogs.
 - `smelt.history` - Prompt history entries and search.
 - `smelt.input` - Single-line input handle constructor.
-- `smelt.inspect` - Local session introspection web UI.
 - `smelt.list` - Selectable list of arbitrary items.
 - `smelt.metrics` - Usage ledger access.
 - `smelt.overlay` - Overlay handle constructor.

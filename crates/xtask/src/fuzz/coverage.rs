@@ -14,13 +14,29 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-#[derive(clap::Args)]
 pub(super) struct Options {
-    /// Combined coverage build and replay watchdog, independent of --build-timeout
-    #[arg(long, overrides_with = "timeout", default_value = "300", value_name = "SECONDS", value_parser = super::parse_seconds)]
     pub(super) timeout: Duration,
-    #[arg(value_parser = super::parse_target)]
     targets: Vec<String>,
+}
+
+impl Options {
+    pub(super) fn read(matches: &smelt_cli::Matches) -> Self {
+        Self {
+            timeout: super::seconds(matches, "timeout"),
+            targets: matches.values("targets"),
+        }
+    }
+}
+
+pub(super) fn command() -> smelt_cli::Command {
+    smelt_cli::Command::new("coverage-snapshot")
+        .about("Snapshot source coverage for each selected target")
+        .flag(
+            super::seconds_flag("timeout", "300").help(
+                "Combined coverage build and replay watchdog, independent of --build-timeout",
+            ),
+        )
+        .operand(super::targets())
 }
 
 #[derive(Deserialize, Serialize)]

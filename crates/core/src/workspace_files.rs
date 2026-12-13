@@ -1575,23 +1575,20 @@ fn rank_entries_window(
             .map(|(index, entry)| (index, empty_query_score(entry, accepted)))
             .collect::<Vec<_>>()
     } else {
-        let config = neo_frizbee::Config {
-            sort: neo_frizbee::SortStrategy::Unsorted,
-            ..Default::default()
-        };
-        let mut matcher = neo_frizbee::Matcher::new(query, &config);
-        let query_key = QueryKey::new(query, config.casing);
+        let casing = crate::fuzzy::CaseMatching::Smart;
+        let mut matcher = crate::fuzzy::Matcher::new(query, casing);
+        let query_key = QueryKey::new(query, casing);
         let _perf = smelt_perf::perf::begin("workspace_files:fuzzy_match");
-        let mut matches = matcher.match_list(entries);
-        if !include_dirs {
-            matches.retain(|m| entries[m.index as usize].kind == ItemKind::File);
-        }
-        matches
-            .into_iter()
-            .map(|m| {
-                let index = m.index as usize;
-                let score = adjusted_score(&entries[index], m.score as i32, &query_key, accepted);
-                (index, score)
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| include_dirs || entry.kind == ItemKind::File)
+            .filter_map(|(index, entry)| {
+                let score = matcher.score(&entry.path)?;
+                Some((
+                    index,
+                    adjusted_score(entry, score.into(), &query_key, accepted),
+                ))
             })
             .collect::<Vec<_>>()
     };
@@ -1789,12 +1786,6 @@ impl FileEntry {
 
     fn file_name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
-    }
-}
-
-impl AsRef<str> for FileEntry {
-    fn as_ref(&self) -> &str {
-        &self.path
     }
 }
 

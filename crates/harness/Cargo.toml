@@ -15,6 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 smelt-core.workspace = true
 smelt-engine.workspace = true
+smelt-jsonrpc.workspace = true
 smelt-kernel.workspace = true
 smelt-llm.workspace = true
 smelt-mcp.workspace = true

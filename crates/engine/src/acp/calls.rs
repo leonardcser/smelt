@@ -2,10 +2,10 @@
 //! tools, which smelt's policy and the user decide, and calls of smelt's
 //! tools through smelt's MCP server.
 
+use super::schema as acp;
 use super::{agent, http, tools, Runtime, MAX_PENDING};
 use crate::native::tools::{Call, Next};
 use crate::native::{Failure, NativeToolCall};
-use agent_client_protocol_schema::v1 as acp;
 use protocol::{Decision, EngineEvent, ToolEvaluation};
 use serde_json::{json, Value};
 use smelt_llm::AgentKind;
@@ -72,17 +72,13 @@ impl Runtime<'_> {
         permission: acp::RequestPermissionRequest,
         now_ms: u64,
     ) {
-        let fields = permission.tool_call.fields.clone();
-        let call_id = permission.tool_call.tool_call_id.0.to_string();
+        let call_id = permission.tool_call.tool_call_id.clone();
+        let fallback = tools::Call::from_update(&permission.tool_call);
         self.transcript.update(
             acp::SessionUpdate::ToolCallUpdate(permission.tool_call),
             now_ms,
         );
-        let call = self
-            .transcript
-            .call(&call_id)
-            .cloned()
-            .unwrap_or_else(|| tools::Call::from_update(&fields));
+        let call = self.transcript.call(&call_id).cloned().unwrap_or(fallback);
         let gate = Gate {
             policy_revision: self.policy_revision,
             request,
@@ -189,7 +185,7 @@ impl Runtime<'_> {
                 gate.options
                     .iter()
                     .find(|option| option.kind == *kind)
-                    .map(|option| option.option_id.0.to_string())
+                    .map(|option| option.option_id.clone())
             })
         };
         let option = match approved {

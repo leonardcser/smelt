@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use crate::ndjson::{Frame, FrameReader, FrameWriter};
+use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
 
 /// How much of the agent's stderr is kept to explain an unexpected exit.
 const STDERR_TAIL_BYTES: usize = 4096;

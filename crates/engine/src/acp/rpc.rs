@@ -1,8 +1,8 @@
 //! The JSON-RPC peer an ACP agent process is.
 
-use crate::jsonrpc::{self, Incoming, RpcError};
 use crate::native::stdio::Stdio;
 use serde_json::Value;
+use smelt_jsonrpc::{self as jsonrpc, Incoming, RpcError};
 use std::time::Duration;
 use tokio::process::Command;
 

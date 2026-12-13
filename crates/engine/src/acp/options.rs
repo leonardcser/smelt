@@ -5,7 +5,7 @@
 //! `mode`, `thought_level`. Older agents offer modes as a separate list set
 //! with `session/set_mode`.
 
-use agent_client_protocol_schema::v1 as acp;
+use super::schema as acp;
 use protocol::{AgentMode, ModelCatalogMetadata, ModelMetadata, ReasoningEffort};
 use serde_json::{json, Value};
 
@@ -50,10 +50,10 @@ impl Options {
     /// Records the mode the agent says it switched to.
     pub(super) fn mode_changed(&mut self, mode: &str) {
         if let Some(modes) = &mut self.modes {
-            modes.current_mode_id = acp::SessionModeId::new(mode);
+            modes.current_mode_id = mode.to_owned();
         }
         if let Some(select) = self.select_mut(&acp::SessionConfigOptionCategory::Mode) {
-            select.current_value = acp::SessionConfigValueId::new(mode);
+            select.current_value = mode.to_owned();
         }
     }
 
@@ -93,11 +93,11 @@ impl Options {
 
     fn current_mode(&self) -> Option<String> {
         if let Some((_, select)) = self.select(&acp::SessionConfigOptionCategory::Mode) {
-            return Some(select.current_value.0.to_string());
+            return Some(select.current_value.clone());
         }
         self.modes
             .as_ref()
-            .map(|modes| modes.current_mode_id.0.to_string())
+            .map(|modes| modes.current_mode_id.clone())
     }
 
     /// The change that selects `model`, or none when the agent picks its own
@@ -112,13 +112,22 @@ impl Options {
                 protocol::ACP_DEFAULT_MODEL
             ));
         };
-        let value = choices(select)
-            .find(|choice| choice.value.0.as_ref() == model)
-            .or_else(|| choices(select).find(|choice| choice.name.eq_ignore_ascii_case(model)))
-            .map(|choice| choice.value.0.to_string())
+        let value = select
+            .options
+            .iter()
+            .find(|choice| choice.value == model)
+            .or_else(|| {
+                select
+                    .options
+                    .iter()
+                    .find(|choice| choice.name.eq_ignore_ascii_case(model))
+            })
+            .map(|choice| choice.value.clone())
             .ok_or_else(|| {
-                let offered: Vec<String> = choices(select)
-                    .map(|choice| choice.value.0.to_string())
+                let offered: Vec<&str> = select
+                    .options
+                    .iter()
+                    .map(|choice| choice.value.as_str())
                     .collect();
                 format!(
                     "the agent has no model {model}; it offers {}",
@@ -148,8 +157,10 @@ impl Options {
         };
         if let Some((option, select)) = self.select(&acp::SessionConfigOptionCategory::Mode) {
             let value = pick(
-                &mut choices(select)
-                    .map(|choice| (choice.value.0.to_string(), choice.name.clone())),
+                &mut select
+                    .options
+                    .iter()
+                    .map(|choice| (choice.value.clone(), choice.name.clone())),
             )?;
             return set(session, option, select, value);
         }
@@ -158,9 +169,9 @@ impl Options {
             &mut modes
                 .available_modes
                 .iter()
-                .map(|mode| (mode.id.0.to_string(), mode.name.clone())),
+                .map(|mode| (mode.id.clone(), mode.name.clone())),
         )?;
-        (modes.current_mode_id.0.as_ref() != value).then(|| Change {
+        (modes.current_mode_id != value).then(|| Change {
             method: "session/set_mode",
             params: json!({"sessionId": session, "modeId": value}),
         })
@@ -170,9 +181,11 @@ impl Options {
     /// offers that level.
     pub(super) fn effort(&self, session: &str, effort: &ReasoningEffort) -> Option<Change> {
         let (option, select) = self.select(&acp::SessionConfigOptionCategory::ThoughtLevel)?;
-        let value = choices(select)
+        let value = select
+            .options
+            .iter()
             .find(|choice| effort_of(choice) == *effort)
-            .map(|choice| choice.value.0.to_string())?;
+            .map(|choice| choice.value.clone())?;
         set(session, option, select, value)
     }
 
@@ -183,18 +196,22 @@ impl Options {
         };
         let efforts: Vec<ReasoningEffort> = self
             .select(&acp::SessionConfigOptionCategory::ThoughtLevel)
-            .map(|(_, levels)| choices(levels).map(effort_of).collect())
+            .map(|(_, levels)| levels.options.iter().map(effort_of).collect())
             .unwrap_or_default();
         let default_effort = self
             .select(&acp::SessionConfigOptionCategory::ThoughtLevel)
             .and_then(|(_, levels)| {
-                choices(levels)
+                levels
+                    .options
+                    .iter()
                     .find(|choice| choice.value == levels.current_value)
                     .map(effort_of)
             });
-        choices(select)
+        select
+            .options
+            .iter()
             .map(|choice| ModelMetadata {
-                id: choice.value.0.to_string(),
+                id: choice.value.clone(),
                 display_name: Some(choice.name.clone()),
                 context_window: None,
                 max_output_tokens: None,
@@ -218,22 +235,10 @@ fn set(
     select: &acp::SessionConfigSelect,
     value: String,
 ) -> Option<Change> {
-    (select.current_value.0.as_ref() != value).then(|| Change {
+    (select.current_value != value).then(|| Change {
         method: "session/set_config_option",
-        params: json!({"sessionId": session, "configId": option.id.0.as_ref(), "value": value}),
+        params: json!({"sessionId": session, "configId": option.id, "value": value}),
     })
-}
-
-fn choices(
-    select: &acp::SessionConfigSelect,
-) -> Box<dyn Iterator<Item = &acp::SessionConfigSelectOption> + '_> {
-    match &select.options {
-        acp::SessionConfigSelectOptions::Ungrouped(options) => Box::new(options.iter()),
-        acp::SessionConfigSelectOptions::Grouped(groups) => {
-            Box::new(groups.iter().flat_map(|group| group.options.iter()))
-        }
-        _ => Box::new(std::iter::empty()),
-    }
 }
 
 /// smelt's effort for a thought level the agent offers.
@@ -251,9 +256,9 @@ fn effort_of(choice: &acp::SessionConfigSelectOption) -> ReasoningEffort {
         "max" | "maximum" => Some(ReasoningEffort::Max),
         _ => None,
     };
-    named(&choice.value.0)
+    named(&choice.value)
         .or_else(|| named(&choice.name))
-        .unwrap_or_else(|| ReasoningEffort::Custom(choice.value.0.to_string()))
+        .unwrap_or_else(|| ReasoningEffort::Custom(choice.value.clone()))
 }
 
 #[cfg(test)]

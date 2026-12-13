@@ -594,7 +594,7 @@ impl Runtime<'_> {
         if !matches!(turn.stage, Stage::Queued(_)) {
             return Ok(());
         }
-        let uuid = uuid::Uuid::new_v4().to_string();
+        let uuid = smelt_llm::random_uuid();
         let Stage::Queued(content) =
             std::mem::replace(&mut turn.stage, Stage::Taking(uuid.clone()))
         else {
@@ -636,7 +636,7 @@ impl Runtime<'_> {
         // An answered turn continues with Claude Code's answer to the follow-ups.
         turn.stage = Stage::Sent;
         for followup in std::mem::take(&mut self.deferred) {
-            let uuid = uuid::Uuid::new_v4().to_string();
+            let uuid = smelt_llm::random_uuid();
             let mut message = user_message(user_content(&followup.input.provider_content())?);
             message["priority"] = json!("next");
             message["uuid"] = json!(uuid);

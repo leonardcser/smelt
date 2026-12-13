@@ -1,0 +1,12 @@
+[package]
+name = "smelt-cli"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "A small command-line parser for the smelt binary, its Lua commands and xtask."
+license = "MIT"
+repository = "https://github.com/leonardcser/smelt"
+
+[dependencies]
+smelt-text.workspace = true

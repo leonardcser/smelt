@@ -1,0 +1,16 @@
+[package]
+name = "smelt-jsonrpc"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "JSON-RPC 2.0 messages and newline-delimited JSON framing."
+license = "MIT"
+repository = "https://github.com/leonardcser/smelt"
+
+[dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

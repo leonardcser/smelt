@@ -730,21 +730,6 @@ impl SessionReader {
 
     // Requests
 
-    pub fn requests(
-        &self,
-        query: &crate::RequestAuditQuery,
-    ) -> Result<Vec<crate::RequestAuditSummary>> {
-        crate::requests::query(&self.conn, self.sid, query)
-    }
-
-    pub fn request_stats(&self) -> Result<crate::RequestAuditStats> {
-        crate::requests::stats(&self.conn, self.sid)
-    }
-
-    pub fn request_payloads(&self, id: i64) -> Result<Option<crate::RequestAuditPayloads>> {
-        crate::requests::payloads(&self.conn, self.sid, id)
-    }
-
     pub fn export_requests_jsonl(&self, out: impl std::io::Write) -> Result<()> {
         crate::export::requests_jsonl(&self.conn, self.sid, out)
     }

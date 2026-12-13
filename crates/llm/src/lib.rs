@@ -28,6 +28,7 @@ mod kind;
 mod openai;
 mod pricing;
 mod provider;
+mod random;
 mod response;
 mod sse;
 mod tool;
@@ -75,6 +76,7 @@ pub use openai::parse_stream_events as parse_openai_stream_events;
 pub use pricing::{resolve as resolve_pricing, ModelPricing, PricingSource, ResolvedPricing};
 pub(crate) use protocol::ModelConfig;
 pub use provider::Provider;
+pub use random::{random_bytes, random_uuid};
 #[cfg(not(feature = "test-support"))]
 pub(crate) use response::{
     collect_indexed_tool_calls, non_empty, non_empty_blocks, sanitize_tool_call_arguments,

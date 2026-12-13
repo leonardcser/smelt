@@ -7,7 +7,6 @@ mod dialog;
 mod engine;
 mod history;
 mod input;
-mod inspect;
 mod keymap;
 mod layout;
 mod metrics;
@@ -191,7 +190,6 @@ impl LuaRuntime {
         confirm::register(lua, &smelt, shared)?;
         layout::register(lua, &smelt, shared)?;
         paint::register(lua, &smelt, shared)?;
-        inspect::register(lua, &smelt)?;
         history::register(lua, &smelt)?;
         input::register(lua, &smelt, shared)?;
         metrics::register(lua, &smelt)?;

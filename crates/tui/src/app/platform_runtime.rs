@@ -62,8 +62,6 @@ pub(super) struct PlatformRuntime {
     terminal_focused: bool,
     terminal: Option<crate::term_setup::TuiTerminal>,
     input_pause: Option<crate::term_input::TerminalInputPause>,
-    sessions: smelt_session::SessionStorage,
-    inspect_server: std::sync::Arc<std::sync::Mutex<Option<crate::inspect_server::Server>>>,
     sleep_inhibitor: crate::sleep_inhibit::SleepInhibitor,
     job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_tools::process::JobCompletion>,
     app_event_tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
@@ -82,7 +80,6 @@ impl PlatformRuntime {
     pub(super) fn new(
         env: &smelt_core::env::RuntimeEnv,
         agent_session: bool,
-        sessions: smelt_session::SessionStorage,
         job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<
             smelt_tools::process::JobCompletion,
         >,
@@ -116,8 +113,6 @@ impl PlatformRuntime {
             terminal_focused: true,
             terminal: None,
             input_pause: None,
-            sessions,
-            inspect_server: std::sync::Arc::new(std::sync::Mutex::new(None)),
             sleep_inhibitor: crate::sleep_inhibit::SleepInhibitor::new(),
             job_completion_rx,
             app_event_tx,
@@ -159,12 +154,6 @@ impl PlatformRuntime {
         }
         self.public_status = None;
         self.http_client = None;
-        let server = self
-            .inspect_server
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
-        drop(server);
         self.input_pause = None;
         self.terminal = None;
     }
@@ -367,67 +356,6 @@ impl PlatformRuntime {
             self.public_status = None;
         }
     }
-
-    pub(super) fn start_inspect_server(
-        &mut self,
-        task_id: u64,
-        sink: smelt_core::lua::LuaResumeSink,
-    ) {
-        let shared_server = std::sync::Arc::clone(&self.inspect_server);
-        let sessions = self.sessions.clone();
-        if let Some(server) = &*shared_server
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-        {
-            sink.resolve_json(
-                task_id,
-                serde_json::json!({ "ok": true, "url": server.url() }),
-            );
-            return;
-        }
-        tokio::spawn(async move {
-            let payload = match crate::inspect_server::Server::start_with_storage(sessions).await {
-                Ok(server) => {
-                    let url = server.url();
-                    *shared_server
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = Some(server);
-                    serde_json::json!({ "ok": true, "url": url })
-                }
-                Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }),
-            };
-            sink.resolve_json(task_id, payload);
-        });
-    }
-
-    pub(super) fn stop_inspect_server(
-        &mut self,
-        task_id: u64,
-        sink: smelt_core::lua::LuaResumeSink,
-    ) {
-        let shared_server = std::sync::Arc::clone(&self.inspect_server);
-        tokio::spawn(async move {
-            let server = shared_server
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .take();
-            let payload = if let Some(mut server) = server {
-                server.stop().await;
-                serde_json::json!({ "ok": true })
-            } else {
-                serde_json::json!({ "ok": false, "error": "server not running" })
-            };
-            sink.resolve_json(task_id, payload);
-        });
-    }
-
-    pub(super) fn inspect_server_url(&self) -> Option<String> {
-        self.inspect_server
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .map(crate::inspect_server::Server::url)
-    }
 }
 
 impl Drop for PlatformRuntime {
@@ -561,26 +489,6 @@ impl crate::app::TuiApp {
         self.platform
             .prepare_context_window_refresh(target, request)
     }
-
-    pub(crate) fn start_inspect_server(
-        &mut self,
-        task_id: u64,
-        sink: smelt_core::lua::LuaResumeSink,
-    ) {
-        self.platform.start_inspect_server(task_id, sink);
-    }
-
-    pub(crate) fn stop_inspect_server(
-        &mut self,
-        task_id: u64,
-        sink: smelt_core::lua::LuaResumeSink,
-    ) {
-        self.platform.stop_inspect_server(task_id, sink);
-    }
-
-    pub(crate) fn inspect_server_url(&self) -> Option<String> {
-        self.platform.inspect_server_url()
-    }
 }
 
 /// Most error output [`crate::app::TuiApp::run_in_terminal`] keeps: the end of it, where
@@ -639,13 +547,7 @@ mod tests {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         let (_, job_completion_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut platform = PlatformRuntime::new(
-            &env,
-            true,
-            smelt_session::SessionStorage::new(env.state_dir().clone()),
-            job_completion_rx,
-            None,
-        );
+        let mut platform = PlatformRuntime::new(&env, true, job_completion_rx, None);
 
         platform.shutdown();
         platform.shutdown();
@@ -745,13 +647,7 @@ mod tests {
             smelt_tools::workspace::LocalWorkspace::new(),
         ));
         supervisor.set_completion_sender(completion_tx);
-        let mut platform = PlatformRuntime::new(
-            &env,
-            true,
-            smelt_session::SessionStorage::new(env.state_dir().clone()),
-            completion_rx,
-            None,
-        );
+        let mut platform = PlatformRuntime::new(&env, true, completion_rx, None);
 
         for (command, expected_code) in [("exit 0", Some(0)), ("exit 7", Some(7))] {
             let id = supervisor

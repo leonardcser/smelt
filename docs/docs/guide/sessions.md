@@ -52,7 +52,6 @@ Inside smelt, `/resume` does the same. Other session tools:
   compactions. Press `c` to copy the id or `y` to copy everything.
 - `smelt --ephemeral` starts a throwaway session that is deleted on exit and
   never shows up in resume lists.
-- `smelt inspect` opens saved sessions and provider requests in a local web UI.
 
 For health checks, backups and cleanup, see
 [Session maintenance](../reference/cli.md#session-maintenance).

@@ -1,36 +1,51 @@
 //! `smelt status`: read the public status of running smelt processes.
 
-use clap::Parser;
 use serde_json::Value;
+use smelt_cli::{Command, Flag, Matches};
 use smelt_core::public_status;
 
-#[derive(Debug, Clone, clap::Args)]
 pub(crate) struct StatusArgs {
-    /// Running smelt process id to inspect
-    #[arg(long, conflicts_with = "all")]
     pid: Option<u32>,
-    /// Print every live smelt status file
-    #[arg(long, conflicts_with = "pid", conflicts_with = "file")]
     all: bool,
-    /// Print the status file path for --pid instead of reading it
-    #[arg(long, requires = "pid", conflicts_with = "json")]
     file: bool,
-    /// Print the status directory path instead of reading statuses
-    #[arg(long, conflicts_with_all = ["pid", "all", "file", "json"])]
     dir: bool,
-    /// Print machine-readable JSON
-    #[arg(long)]
     json: bool,
 }
 
-#[derive(Debug, Clone, Parser)]
-#[command(
-    name = "smelt status",
-    about = "Print public runtime status for running smelt processes"
-)]
-struct FastStatusArgs {
-    #[command(flatten)]
-    status: StatusArgs,
+impl StatusArgs {
+    pub(crate) fn read(matches: &Matches) -> Self {
+        Self {
+            pid: matches.get("pid"),
+            all: matches.flag("all"),
+            file: matches.flag("file"),
+            dir: matches.flag("dir"),
+            json: matches.flag("json"),
+        }
+    }
+}
+
+/// The `smelt status` subcommand.
+pub(crate) fn command() -> Command {
+    Command::new("status")
+        .about("Print public runtime status for running smelt processes")
+        .flag(
+            Flag::new("pid")
+                .value("PID")
+                .parsed::<u32>()
+                .help("Running smelt process id to inspect"),
+        )
+        .flag(Flag::new("all").help("Print every live smelt status file"))
+        .flag(Flag::new("file").help("Print the status file path for --pid instead of reading it"))
+        .flag(Flag::new("dir").help("Print the status directory path instead of reading statuses"))
+        .flag(Flag::new("json").help("Print machine-readable JSON"))
+        .conflict("pid", "all")
+        .conflict("all", "file")
+        .requires("file", "pid")
+        .conflict("file", "json")
+        .conflict("dir", "pid")
+        .conflict("dir", "all")
+        .conflict("dir", "file")
+        .conflict("dir", "json")
 }
 
 /// The columns `smelt status --all` lists, as JSON pointers into a record.
@@ -46,21 +61,15 @@ const COLUMNS: [(&str, &str); 6] = [
 /// Runs `smelt status` before anything else starts, so polling it stays cheap.
 /// False when the command line is not `smelt status`.
 pub(crate) fn maybe_run_fast_status_command() -> bool {
-    let mut args = std::env::args_os();
-    let Some(program) = args.next() else {
-        return false;
-    };
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("status")) {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("status")) {
         return false;
     }
-
-    let parse_args = std::iter::once(format!("{} status", program.to_string_lossy()).into())
-        .chain(args)
-        .collect::<Vec<std::ffi::OsString>>();
-    match FastStatusArgs::try_parse_from(parse_args) {
-        Ok(args) => run_status_command(args.status),
-        Err(err) => err.exit(),
-    }
+    let argv = crate::startup::cli_args(std::env::args_os().skip(1));
+    let matches = crate::cli::command()
+        .parse(argv)
+        .unwrap_or_else(|error| error.exit());
+    let (_, status) = matches.command().expect("argv names `status`");
+    run_status_command(StatusArgs::read(status));
     true
 }
 

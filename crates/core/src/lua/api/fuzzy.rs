@@ -1,4 +1,4 @@
-//! `smelt.fuzzy` - score / rank candidates via neo_frizbee.
+//! `smelt.fuzzy` - score / rank candidates with the fuzzy matcher.
 
 use crate::fuzzy::CaseMatching;
 use crate::lua::doc::Tier;
@@ -10,7 +10,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "fuzzy",
-        "Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).",
+        "Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries.",
         Tier::Host,
     )?;
     m.fn_(

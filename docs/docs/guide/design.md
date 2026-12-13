@@ -93,7 +93,7 @@ those lookups fast, and schemas, which let the format change safely between
 releases. Saving happens in the background, so typing never waits for the disk.
 
 **Cost.** Sessions are not human-readable files. Use `smelt` to read them, or
-`smelt inspect` to browse them in a web UI.
+`smelt export` to turn them into JSONL.
 
 ## No built-in subagents
 

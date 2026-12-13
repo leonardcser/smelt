@@ -218,7 +218,7 @@ pub enum Layer {
 #[derive(Debug, Clone)]
 enum Pattern {
     Path(PathBuf),
-    Glob(glob::Pattern),
+    Glob(globset::GlobMatcher),
 }
 
 /// One path rule, resolved to an absolute path or glob.
@@ -233,7 +233,8 @@ pub struct PathRule {
 impl PathRule {
     /// Parse `pattern`: `~` expands to `home`, a pattern that starts with
     /// `**` matches anywhere, and anything else resolves against `cwd`.
-    /// `*`, `?` and `[...]` make it a glob; `**` spans directories.
+    /// `*`, `?` and `[...]` make it a glob. `*` and `?` stay within one path
+    /// component; `**` spans directories.
     pub fn parse(
         pattern: &str,
         rule: Rule,
@@ -250,8 +251,11 @@ impl PathRule {
                 .into_owned()
         };
         let pattern = if absolute.contains(['*', '?', '[']) {
-            glob::Pattern::new(&absolute)
-                .map(Pattern::Glob)
+            globset::GlobBuilder::new(&absolute)
+                .literal_separator(true)
+                .backslash_escape(false)
+                .build()
+                .map(|glob| Pattern::Glob(glob.compile_matcher()))
                 .map_err(|error| format!("invalid path pattern `{pattern}`: {error}"))?
         } else {
             Pattern::Path(real_path(Path::new(&absolute)))
@@ -282,7 +286,7 @@ impl PathRule {
                 .then(|| prefix.components().count())?,
             Pattern::Glob(glob) => path
                 .ancestors()
-                .find(|ancestor| glob.matches_path_with(ancestor, GLOB_OPTIONS))
+                .find(|ancestor| glob.is_match(ancestor))
                 .map(|ancestor| ancestor.components().count())?,
         };
         Some((depth, self.layer, self.source_len))
@@ -434,17 +438,21 @@ impl PathRules {
     /// home directory and `/` are too big to search, so nothing is found
     /// there.
     fn apply_globs(&self, access: Access, policy: &mut smelt_sandbox::Policy) {
-        let globs: Vec<&glob::Pattern> = self
-            .rules
-            .iter()
-            .filter_map(|rule| match (&rule.pattern, rule.rule) {
-                (Pattern::Glob(glob), Rule::Deny) => Some(glob),
-                (Pattern::Glob(glob), Rule::Ask | Rule::Read) if access < Access::Full => {
-                    Some(glob)
+        let mut hidden = globset::GlobSetBuilder::new();
+        for rule in &self.rules {
+            match (&rule.pattern, rule.rule) {
+                (Pattern::Glob(glob), Rule::Deny) => {
+                    hidden.add(glob.glob().clone());
                 }
-                _ => None,
-            })
-            .collect();
+                (Pattern::Glob(glob), Rule::Ask | Rule::Read) if access < Access::Full => {
+                    hidden.add(glob.glob().clone());
+                }
+                _ => {}
+            }
+        }
+        let Ok(globs) = hidden.build() else {
+            return;
+        };
         let Some(root) = self.scan_root.as_deref() else {
             return;
         };
@@ -480,11 +488,7 @@ impl PathRules {
                     let found: Vec<PathBuf> = children
                         .flatten()
                         .map(|child| child.path())
-                        .filter(|path| {
-                            globs
-                                .iter()
-                                .any(|glob| glob.matches_path_with(path, GLOB_OPTIONS))
-                        })
+                        .filter(|path| globs.is_match(path))
                         .collect();
                     if !found.is_empty() {
                         matches
@@ -535,13 +539,6 @@ impl PathRules {
         allowed.chain(approved).collect()
     }
 }
-
-/// `*` and `?` stay within one path component; `**` spans them.
-const GLOB_OPTIONS: glob::MatchOptions = glob::MatchOptions {
-    case_sensitive: true,
-    require_literal_separator: true,
-    require_literal_leading_dot: false,
-};
 
 /// Scratch directories that every sandboxed command may write, even at
 /// `read` access: heredocs, `mktemp`, `sort` and compilers need them. On

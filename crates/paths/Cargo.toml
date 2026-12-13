@@ -11,10 +11,8 @@ repository = "https://github.com/leonardcser/smelt"
 [dependencies]
 smelt-text = { workspace = true }
 dirs = { workspace = true }
-atomic-write-file = "0.3.1"
-shellexpand = "3.1.2"
+tempfile.workspace = true
 
 [dev-dependencies]
 smelt-test-support = { workspace = true }
 serial_test = "4.0.1"
-tempfile = { workspace = true }

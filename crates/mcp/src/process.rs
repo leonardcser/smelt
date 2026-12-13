@@ -1,17 +1,15 @@
-//! Local MCP server processes: spawning, the stdio transport, and cleanup.
+//! Local MCP server processes: spawning, their stdio, and cleanup.
 
 use std::borrow::Cow;
 use std::future::Future;
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};
-use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
-use rmcp::transport::async_rw::{AsyncRwTransport, DEFAULT_MAX_LINE_LENGTH};
-use rmcp::transport::Transport;
-use rmcp::RoleClient;
+use smelt_jsonrpc::ndjson::MAX_FRAME_BYTES;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::process::{ChildStdin, ChildStdout, Command};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 
 /// How long a closing server may take to exit before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(3);
@@ -180,59 +178,51 @@ impl ChildWrapper for TrackedProcess {
     }
 }
 
-/// A local MCP server speaking JSON-RPC over its stdin and stdout.
+/// A local MCP server process. A task owns the child, so a server that exits
+/// on its own is reaped at once. Dropping this kills the server.
 pub(crate) struct LocalProcess {
-    child: Option<Box<dyn ChildWrapper>>,
-    transport: AsyncRwTransport<RoleClient, DuplexStream, ChildStdin>,
+    /// Sending lets the server exit before it is killed; dropping kills it.
+    stop: oneshot::Sender<()>,
+    watcher: JoinHandle<()>,
 }
 
 impl LocalProcess {
-    /// Close the server's stdin and let it exit, then kill it if it lingers.
-    async fn shutdown(&mut self) -> std::io::Result<()> {
-        let Some(mut child) = self.child.take() else {
-            return Ok(());
-        };
-        let closed = self.transport.close().await;
-        let ended = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
-            Ok(exited) => exited.map(drop),
-            Err(_) => Box::into_pin(child.kill()).await,
-        };
-        closed.and(ended)
-    }
-}
-
-impl Drop for LocalProcess {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            tokio::spawn(async move {
+    fn watch(mut child: Box<dyn ChildWrapper>) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        let watcher = tokio::spawn(async move {
+            let graceful = tokio::select! {
+                _ = child.wait() => return,
+                graceful = stopped => graceful.is_ok(),
+            };
+            if !graceful
+                || tokio::time::timeout(EXIT_GRACE, child.wait())
+                    .await
+                    .is_err()
+            {
                 let _ = Box::into_pin(child.kill()).await;
-            });
-        }
+            }
+        });
+        Self { stop, watcher }
+    }
+
+    /// Let a server whose input has ended exit, then kill it if it lingers.
+    /// [`ProcessCleanup`] records how that went.
+    pub(crate) async fn shutdown(self) {
+        let _ = self.stop.send(());
+        let _ = self.watcher.await;
     }
 }
 
-impl Transport<RoleClient> for LocalProcess {
-    type Error = std::io::Error;
-
-    fn send(
-        &mut self,
-        item: TxJsonRpcMessage<RoleClient>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.transport.send(item)
-    }
-
-    fn receive(&mut self) -> impl Future<Output = Option<RxJsonRpcMessage<RoleClient>>> + Send {
-        self.transport.receive()
-    }
-
-    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.shutdown()
-    }
+/// A started local server and the pipes to talk to it.
+pub(crate) struct Spawned {
+    pub(crate) process: LocalProcess,
+    pub(crate) cleanup: ProcessCleanup,
+    /// The server's output, with every line made valid Unicode.
+    pub(crate) stdout: DuplexStream,
+    pub(crate) stdin: ChildStdin,
 }
 
-pub(crate) fn spawn_local_process(
-    command: Command,
-) -> std::io::Result<(LocalProcess, ProcessCleanup)> {
+pub(crate) fn spawn_local_process(command: Command) -> std::io::Result<Spawned> {
     let cleanup = ProcessCleanup::new();
     let mut command: CommandWrap = command.into();
     command
@@ -259,11 +249,12 @@ pub(crate) fn spawn_local_process(
             return Err(std::io::Error::other("MCP child has no piped stdio"));
         }
     };
-    let process = LocalProcess {
-        child: Some(child),
-        transport: AsyncRwTransport::new_client(repaired_lines(stdout), stdin),
-    };
-    Ok((process, cleanup))
+    Ok(Spawned {
+        process: LocalProcess::watch(child),
+        cleanup,
+        stdout: repaired_lines(stdout),
+        stdin,
+    })
 }
 
 /// The server's stdout with every line made valid Unicode (see `repair_line`).
@@ -274,8 +265,8 @@ fn repaired_lines(stdout: ChildStdout) -> DuplexStream {
         let mut line = Vec::new();
         loop {
             line.clear();
-            // A longer line is passed on in pieces; the transport drops it.
-            let limit = DEFAULT_MAX_LINE_LENGTH as u64;
+            // A longer line is passed on in pieces; the frame reader drops it.
+            let limit = MAX_FRAME_BYTES as u64;
             match (&mut stdout).take(limit).read_until(b'\n', &mut line).await {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}

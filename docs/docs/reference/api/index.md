@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 78 namespace(s), 379 function(s), 139 class(es), 17 alias(es).
+**Coverage:** 77 namespace(s), 378 function(s), 139 class(es), 17 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -101,10 +101,9 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 
 - [`smelt.build`](build.md): Compile-time build identity and version metadata for plugins.
 - [`smelt.frontend`](frontend.md): Query whether the frontend can prompt a user (TUI vs headless).
-- [`smelt.fuzzy`](fuzzy.md): Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
+- [`smelt.fuzzy`](fuzzy.md): Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries.
 - [`smelt.html`](html.md): Convert HTML documents to markdown or plain text.
 - [`smelt.image`](image.md): Image file detection and base64 data-URL loading.
-- [`smelt.inspect`](inspect.md) (UI only): Local session introspection web UI.
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
 - [`smelt.list`](list.md) (UI only): Selectable list of arbitrary items.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.

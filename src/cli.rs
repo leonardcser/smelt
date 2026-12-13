@@ -1,0 +1,619 @@
+//! The `smelt` command line: its flags and subcommands, read from argv
+//! together with the flags and subcommands Lua declares in `early.lua`.
+
+use crate::{status, upgrade};
+use smelt_cli::{Command, Flag, Matches, Operand};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// The built-in arguments of an agent session or a built-in subcommand.
+pub struct Args {
+    pub command: Option<Commands>,
+    pub message: Option<String>,
+    pub api_base: Option<String>,
+    pub api_key_env: Option<String>,
+    pub provider_type: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub mode_cycle: Option<Vec<String>>,
+    pub reasoning_effort: Option<String>,
+    pub reasoning_cycle: Option<Vec<String>>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub fast: bool,
+    pub no_tool_calling: bool,
+    pub system_prompt: Option<String>,
+    pub no_system_prompt: bool,
+    pub log_level: String,
+    pub headless: bool,
+    pub acp: bool,
+    pub ephemeral: bool,
+    pub format: OutputFormat,
+    pub color: ColorMode,
+    pub verbose: bool,
+    pub set: Vec<String>,
+}
+
+impl Args {
+    /// Whether smelt runs without a terminal UI.
+    pub fn without_ui(&self) -> bool {
+        self.headless || self.acp
+    }
+
+    fn read(matches: &Matches) -> Self {
+        let text = |id: &str| matches.value(id).map(str::to_string);
+        let list = |id: &str| {
+            let values = matches.values(id);
+            (!values.is_empty()).then(|| {
+                let labels = values.iter().flat_map(|value| value.split(','));
+                labels.map(str::to_string).collect()
+            })
+        };
+        Self {
+            command: matches
+                .command()
+                .and_then(|(name, matches)| Commands::read(name, matches)),
+            message: text("message"),
+            api_base: text("api-base"),
+            api_key_env: text("api-key-env"),
+            provider_type: text("type"),
+            model: text("model"),
+            mode: text("mode"),
+            mode_cycle: list("mode-cycle"),
+            reasoning_effort: text("reasoning-effort"),
+            reasoning_cycle: list("reasoning-cycle"),
+            temperature: matches.get("temperature"),
+            top_p: matches.get("top-p"),
+            top_k: matches.get("top-k"),
+            fast: matches.flag("fast"),
+            no_tool_calling: matches.flag("no-tool-calling"),
+            system_prompt: text("system-prompt"),
+            no_system_prompt: matches.flag("no-system-prompt"),
+            log_level: text("log-level").unwrap_or_default(),
+            headless: matches.flag("headless"),
+            acp: matches.flag("acp"),
+            ephemeral: matches.flag("ephemeral"),
+            format: match matches.value("format") {
+                Some("json") => OutputFormat::Json,
+                _ => OutputFormat::Text,
+            },
+            color: match matches.value("color") {
+                Some("always") => ColorMode::Always,
+                Some("never") => ColorMode::Never,
+                _ => ColorMode::Auto,
+            },
+            verbose: matches.flag("verbose"),
+            set: matches.values("set"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode {
+    Auto,
+    Always,
+    Never,
+}
+
+pub enum Commands {
+    Auth,
+    Config(ConfigCommand),
+    Export(ExportCommand),
+    Session(SessionCommand),
+    Status(status::StatusArgs),
+    Upgrade(upgrade::UpgradeArgs),
+}
+
+impl Commands {
+    /// The built-in subcommand `name`, or `None` for a Lua one.
+    fn read(name: &str, matches: &Matches) -> Option<Self> {
+        Some(match name {
+            "auth" => Self::Auth,
+            "config" => Self::Config(match subcommand(matches) {
+                ("default", _) => ConfigCommand::Default,
+                _ => ConfigCommand::Check,
+            }),
+            "export" => Self::Export(match subcommand(matches) {
+                ("history", matches) => ExportCommand::History(ExportJsonlArgs::read(matches)),
+                (_, matches) => ExportCommand::Requests(ExportJsonlArgs::read(matches)),
+            }),
+            "session" => Self::Session(match subcommand(matches) {
+                ("complete", _) => SessionCommand::Complete,
+                ("doctor", matches) => SessionCommand::Doctor(SessionDoctorArgs {
+                    session: matches.value("session").map(str::to_string),
+                    json: matches.flag("json"),
+                }),
+                (_, matches) => SessionCommand::Backup(SessionBackupArgs {
+                    output: matches.path("output").expect("`output` is required"),
+                }),
+            }),
+            "status" => Self::Status(status::StatusArgs::read(matches)),
+            "upgrade" => Self::Upgrade(upgrade::UpgradeArgs::read(matches)),
+            _ => return None,
+        })
+    }
+}
+
+/// The subcommand of a command that requires one.
+fn subcommand(matches: &Matches) -> (&str, &Matches) {
+    matches.command().expect("the parser requires a subcommand")
+}
+
+pub enum ConfigCommand {
+    /// Print the default init.lua template to stdout.
+    Default,
+    /// Load the config without starting a session.
+    Check,
+}
+
+pub enum ExportCommand {
+    History(ExportJsonlArgs),
+    Requests(ExportJsonlArgs),
+}
+
+pub struct ExportJsonlArgs {
+    pub session: String,
+    pub output: Option<PathBuf>,
+}
+
+impl ExportJsonlArgs {
+    fn read(matches: &Matches) -> Self {
+        Self {
+            session: matches.value("session").unwrap_or_default().to_string(),
+            output: matches.path("output"),
+        }
+    }
+}
+
+pub enum SessionCommand {
+    Complete,
+    Doctor(SessionDoctorArgs),
+    Backup(SessionBackupArgs),
+}
+
+pub struct SessionDoctorArgs {
+    pub session: Option<String>,
+    pub json: bool,
+}
+
+pub struct SessionBackupArgs {
+    pub output: PathBuf,
+}
+
+/// The built-in command line, without what Lua declares.
+pub fn command() -> Command {
+    Command::new("smelt")
+        .about("Coding agent TUI")
+        .version(
+            tui::DISPLAY,
+            "Print the smelt build identity (same as `/version`)",
+        )
+        .exclusive_commands()
+        // `startup::prepare_launch` applies the launch flags and
+        // `startup::cli_args` removes them before argv is parsed, so they
+        // are declared, globally, only for `--help`.
+        .flag(
+            Flag::new("cwd")
+                .short('C')
+                .value("PATH")
+                .path()
+                .global()
+                .help("Run as if smelt was started in PATH"),
+        )
+        .flag(
+            Flag::new("config")
+                .value("PATH")
+                .path()
+                .global()
+                .help("Load the user config from PATH: a directory like ~/.config/smelt, or one Lua file"),
+        )
+        .flag(
+            Flag::new("clean")
+                .global()
+                .help("Load no user config and no project .smelt/ config"),
+        )
+        .flag(
+            Flag::new("lua")
+                .value("CODE")
+                .multiple()
+                .global()
+                .help("Run Lua CODE after all config loads (repeatable)"),
+        )
+        .operand(
+            Operand::new("message", "MESSAGE")
+                .help("Initial message to send (auto-submits on startup)"),
+        )
+        .flag(
+            Flag::new("prompt-file")
+                .value("PATH")
+                .path()
+                .help("Read the initial message from a UTF-8 file (auto-submits on startup)"),
+        )
+        .flag(
+            Flag::new("worktree")
+                .short('w')
+                .optional_value("NAME", "")
+                .help("Start in a managed git worktree, optionally named NAME"),
+        )
+        .flag(
+            Flag::new("api-base")
+                .value("URL")
+                .help("API base URL (overrides config)"),
+        )
+        .flag(
+            Flag::new("api-key-env")
+                .value("VAR")
+                .help("Env var holding the API key"),
+        )
+        .flag(Flag::new("type").value("TYPE").help(
+            "Provider type: openai-compatible, openai, codex, anthropic-compatible, anthropic, claude-code, copilot, kimi-code",
+        ))
+        .flag(
+            Flag::new("model")
+                .short('m')
+                .value("MODEL")
+                .help("Model to use"),
+        )
+        .flag(
+            Flag::new("mode")
+                .value("MODE")
+                .help("Initial agent mode (registered by Lua)"),
+        )
+        .flag(
+            Flag::new("mode-cycle")
+                .value("MODES")
+                .multiple()
+                .help("Modes available for cycling (comma-separated labels)"),
+        )
+        .flag(Flag::new("reasoning-effort").value("EFFORT").help(
+            "Starting reasoning effort (known: off/low/medium/high/xhigh/max/ultra; provider-defined labels accepted)",
+        ))
+        .flag(
+            Flag::new("reasoning-cycle")
+                .value("LEVELS")
+                .multiple()
+                .help("Reasoning effort levels for cycling (comma-separated known or provider-defined labels)"),
+        )
+        .flag(
+            Flag::new("temperature")
+                .value("TEMP")
+                .parsed::<f64>()
+                .help("Sampling temperature"),
+        )
+        .flag(
+            Flag::new("top-p")
+                .value("VALUE")
+                .parsed::<f64>()
+                .help("Top-p (nucleus) sampling"),
+        )
+        .flag(
+            Flag::new("top-k")
+                .value("VALUE")
+                .parsed::<u32>()
+                .help("Top-k sampling"),
+        )
+        .flag(Flag::new("fast").help("Request accelerated inference when supported"))
+        .flag(Flag::new("no-tool-calling").help("Disable tool calling (model becomes chat-only)"))
+        .flag(Flag::new("system-prompt").value("PROMPT").help(
+            "Override the agent system prompt (string or file path); claude-code keeps host additions",
+        ))
+        .flag(Flag::new("no-system-prompt").help(
+            "Disable the agent system prompt and AGENTS.md instructions; claude-code keeps host additions",
+        ))
+        .flag(
+            Flag::new("log-level")
+                .value("LEVEL")
+                .default_value("info")
+                .help("Log level: debug, info, warn, error"),
+        )
+        .flag(Flag::new("bench").help("Print performance timing summary on exit"))
+        .flag(
+            Flag::new("headless")
+                .help("Run headless (no TUI), requires a message or --prompt-file"),
+        )
+        .flag(Flag::new("acp").help(
+            "Serve the Agent Client Protocol on stdio, so an editor runs smelt as its agent",
+        ))
+        .flag(Flag::new("ephemeral").help("Do not save this session or show it in resume lists"))
+        .flag(
+            Flag::new("format")
+                .value("FORMAT")
+                .choices(&["text", "json"])
+                .default_value("text")
+                .help("Headless output format"),
+        )
+        .flag(
+            Flag::new("color")
+                .value("WHEN")
+                .choices(&["auto", "always", "never"])
+                .default_value("auto")
+                .help("Color output"),
+        )
+        .flag(Flag::new("verbose").help("Show tool output in headless mode"))
+        .flag(
+            Flag::new("set")
+                .value("KEY=VALUE")
+                .multiple()
+                .help("Override a config setting (e.g. --set vim=true)"),
+        )
+        .conflict("prompt-file", "message")
+        .conflict("system-prompt", "no-system-prompt")
+        .conflict("acp", "headless")
+        .conflict("acp", "message")
+        .conflict("acp", "prompt-file")
+        .conflict("acp", "format")
+        .command(Command::new("auth").about(
+            "Manage provider authentication (add providers, Codex, Copilot, or Kimi Code login/logout)",
+        ))
+        .command(
+            Command::new("config")
+                .about("Print configuration templates")
+                .command_required()
+                .command(
+                    Command::new("default").about("Print the default init.lua template to stdout"),
+                )
+                .command(Command::new("check").about(
+                    "Load your config without starting a session; exit 1 with the error if it fails",
+                )),
+        )
+        .command(
+            Command::new("export")
+                .about("Export canonical session data as JSONL")
+                .command_required()
+                .command(export_jsonl("history", "Export semantic history rows as JSONL"))
+                .command(export_jsonl(
+                    "requests",
+                    "Export request audit entries as JSONL",
+                )),
+        )
+        .command(
+            Command::new("session")
+                .about("Inspect and maintain session storage")
+                .command_required()
+                .command(
+                    Command::new("complete")
+                        .about("Mark the current session complete after its turn succeeds"),
+                )
+                .command(
+                    Command::new("doctor")
+                        .about("Check database integrity and storage sizes without changing data")
+                        .operand(
+                            Operand::new("session", "SESSION")
+                                .help("Session id or unique prefix whose row counts to include"),
+                        )
+                        .flag(Flag::new("json").help("Print machine-readable JSON")),
+                )
+                .command(
+                    Command::new("backup")
+                        .about("Copy every saved session into a new consistent database file")
+                        .operand(
+                            Operand::new("output", "OUTPUT")
+                                .required()
+                                .path()
+                                .help("New backup database path; existing files are never overwritten"),
+                        ),
+                ),
+        )
+        .command(status::command())
+        .command(upgrade::command())
+}
+
+fn export_jsonl(name: &str, about: &str) -> Command {
+    Command::new(name)
+        .about(about)
+        .operand(
+            Operand::new("session", "SESSION")
+                .required()
+                .help("Session id or unique prefix to export"),
+        )
+        .flag(
+            Flag::new("output")
+                .short('o')
+                .value("PATH")
+                .path()
+                .help("Output file path. Defaults to stdout"),
+        )
+}
+
+/// What argv gives smelt: the built-in arguments, the value of each Lua
+/// flag by name, and the Lua subcommand it names.
+pub type Parsed = (
+    Args,
+    HashMap<String, tui::FlagValue>,
+    Option<tui::CommandArgs>,
+);
+
+/// Read `argv`, after the program name and without the launch flags, with
+/// the Lua `flags` and `commands` next to the built-in ones. A Lua
+/// subcommand whose name a built-in one uses is dropped with a warning, so
+/// the built-in always wins.
+pub fn parse(
+    argv: Vec<OsString>,
+    flags: &[tui::FlagSpec],
+    commands: &[tui::CommandSpec],
+) -> Result<Parsed, smelt_cli::Error> {
+    let mut cli = command();
+    let commands: Vec<&tui::CommandSpec> = commands
+        .iter()
+        .filter(|spec| {
+            let taken = cli.find_command(&spec.name).is_some();
+            if taken {
+                eprintln!(
+                    "warning: Lua subcommand `{}` is ignored: smelt already has it",
+                    spec.name
+                );
+            }
+            !taken
+        })
+        .collect();
+    for spec in flags {
+        cli = cli.flag(spec.flag());
+    }
+    for spec in &commands {
+        cli = cli.command(spec.command());
+    }
+    let matches = cli.parse(argv)?;
+    let command = matches.command().and_then(|(name, matches)| {
+        let spec = commands.iter().find(|spec| spec.name == name)?;
+        Some(spec.read(matches))
+    });
+    let values = flags
+        .iter()
+        .map(|spec| (spec.name.clone(), spec.value(&matches)))
+        .collect();
+    Ok((Args::read(&matches), values, command))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(name: &str) -> tui::CommandSpec {
+        tui::CommandSpec {
+            name: name.into(),
+            description: None,
+            args: Some(tui::Operand {
+                name: "ARGS".into(),
+                description: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn argv(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(Into::into).collect()
+    }
+
+    #[test]
+    fn lua_subcommand_reads_its_flags_around_its_args() {
+        let commands = [tui::CommandSpec {
+            flags: vec![tui::FlagSpec {
+                name: "regex".into(),
+                kind: tui::FlagKind::Boolean,
+                default: tui::FlagValue::Boolean(false),
+                description: None,
+                short: Some('e'),
+                long: None,
+                value_optional: false,
+            }],
+            ..command("search")
+        }];
+        let parse = |words: &[&str]| {
+            let (_, _, command) = parse(argv(words), &[], &commands).unwrap();
+            let command = command.expect("a Lua subcommand");
+            (command.args, command.flags["regex"].clone())
+        };
+        let on = tui::FlagValue::Boolean(true);
+        let off = tui::FlagValue::Boolean(false);
+        assert_eq!(parse(&["search", "foo"]), (vec!["foo".into()], off.clone()));
+        assert_eq!(
+            parse(&["search", "-e", "fo+"]),
+            (vec!["fo+".into()], on.clone())
+        );
+        assert_eq!(
+            parse(&["search", "fo+", "--regex"]),
+            (vec!["fo+".into()], on)
+        );
+        assert_eq!(parse(&["search", "--", "-e"]), (vec!["-e".into()], off));
+    }
+
+    #[test]
+    fn built_in_subcommand_wins_over_a_lua_one_of_the_same_name() {
+        let commands = [command("status"), command("diff")];
+        let (args, _, lua) = parse(argv(&["status"]), &[], &commands).unwrap();
+        assert!(matches!(args.command, Some(Commands::Status(_))));
+        assert_eq!(lua, None);
+
+        let (args, _, lua) = parse(argv(&["diff", "branch"]), &[], &commands).unwrap();
+        assert!(args.command.is_none());
+        assert_eq!(
+            lua,
+            Some(tui::CommandArgs {
+                name: "diff".into(),
+                args: vec!["branch".into()],
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn lua_flags_read_their_values_or_defaults() {
+        let flags = [tui::FlagSpec {
+            name: "resume".into(),
+            kind: tui::FlagKind::String,
+            default: tui::FlagValue::None,
+            description: None,
+            short: Some('r'),
+            long: None,
+            value_optional: true,
+        }];
+        let resume = |words: &[&str]| {
+            let (args, values, _) = parse(argv(words), &flags, &[]).unwrap();
+            (values["resume"].clone(), args.message)
+        };
+        assert_eq!(resume(&[]), (tui::FlagValue::None, None));
+        assert_eq!(
+            resume(&["-r"]),
+            (tui::FlagValue::String(String::new()), None)
+        );
+        assert_eq!(
+            resume(&["-r", "abc", "hi"]),
+            (tui::FlagValue::String("abc".into()), Some("hi".into()))
+        );
+        assert_eq!(
+            resume(&["--resume", "--headless", "hi"]),
+            (tui::FlagValue::String(String::new()), Some("hi".into()))
+        );
+    }
+
+    #[test]
+    fn built_in_arguments_read_lists_numbers_and_choices() {
+        let (args, _, _) = parse(
+            argv(&[
+                "--mode-cycle",
+                "read,plan",
+                "--mode-cycle=write",
+                "--top-k",
+                "40",
+                "--temperature=0.5",
+                "--format",
+                "json",
+                "--headless",
+                "hi",
+            ]),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(args.mode_cycle.unwrap(), ["read", "plan", "write"]);
+        assert_eq!((args.top_k, args.temperature), (Some(40), Some(0.5)));
+        assert_eq!(args.format, OutputFormat::Json);
+        assert_eq!(args.color, ColorMode::Auto);
+        assert_eq!(args.log_level, "info");
+        assert!(args.reasoning_cycle.is_none());
+
+        for words in [
+            &["--acp", "--format", "text"][..],
+            &["--prompt-file", "p", "hi"],
+            &["--prompt-file", "p", "auth"],
+            &["--top-k", "-1"],
+            &["--color", "sometimes"],
+            &["config"],
+        ] {
+            let error = parse(argv(words), &[], &[]).err();
+            assert_eq!(
+                error.map(|error| error.kind()),
+                Some(smelt_cli::ErrorKind::Invalid),
+                "{words:?}"
+            );
+        }
+    }
+}

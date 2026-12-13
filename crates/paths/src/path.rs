@@ -96,42 +96,99 @@ pub fn relative(base: impl AsRef<Path>, target: impl AsRef<Path>) -> PathBuf {
 }
 
 /// Expand config-path syntax without touching the filesystem: leading `~`,
-/// `$VAR`, and `${VAR}`. This does not invoke a shell, expand globs, or
-/// canonicalize symlinks.
+/// `$VAR`, `${VAR}`, `${VAR:-default}` and `$$` for a literal `$`. This does
+/// not invoke a shell, expand globs, or canonicalize symlinks.
 pub fn expand(input: impl AsRef<Path>) -> Result<PathBuf, String> {
-    let raw = input.as_ref().to_string_lossy();
-    let expanded = shellexpand::full(raw.as_ref()).map_err(|err| {
-        let name = err.var_name.to_string();
-        format!("environment variable {name} is not set")
-    })?;
-    Ok(normalize(Path::new(expanded.as_ref())))
+    let home = crate::home_dir();
+    expand_with(input.as_ref(), &home, |name| std::env::var(name).ok())
 }
 
 /// Expand config-path syntax using an explicit runtime home. Environment
 /// variables still come from the process environment, except `HOME`, which is
 /// always the supplied runtime home.
 pub fn expand_from(input: impl AsRef<Path>, home: &Path) -> Result<PathBuf, String> {
-    let raw = input.as_ref().to_string_lossy();
-    let home = home.to_string_lossy().into_owned();
-    let expanded = shellexpand::full_with_context(
-        raw.as_ref(),
-        || Some(home.as_str()),
-        |name| -> Result<Option<String>, std::env::VarError> {
-            if name == "HOME" {
-                return Ok(Some(home.clone()));
+    expand_with(input.as_ref(), home, |name| {
+        if name == "HOME" {
+            Some(home.to_string_lossy().into_owned())
+        } else {
+            std::env::var(name).ok()
+        }
+    })
+}
+
+fn expand_with(
+    input: &Path,
+    home: &Path,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    let raw = input.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    let rest = match raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            out.push_str(&home.to_string_lossy());
+            rest
+        }
+        _ => raw.as_ref(),
+    };
+    expand_vars(rest, &mut out, &var)?;
+    Ok(normalize(Path::new(&out)))
+}
+
+fn expand_vars(
+    mut rest: &str,
+    out: &mut String,
+    var: &impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let lookup = |name: &str, default: Option<&str>| match (var(name), default) {
+        (Some(value), _) => Ok(value),
+        (None, Some(default)) => Ok(default.to_owned()),
+        (None, None) => Err(format!("environment variable {name} is not set")),
+    };
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(tail) = after.strip_prefix('$') {
+            out.push('$');
+            rest = tail;
+        } else if let Some(braced) = after.strip_prefix('{') {
+            let parsed = braced.find('}').and_then(|close| {
+                let body = &braced[..close];
+                let (name, default) = match body.split_once(":-") {
+                    Some((name, default)) => (name, Some(default)),
+                    None => (body, None),
+                };
+                is_var_name(name).then_some((name, default, &braced[close + 1..]))
+            });
+            match parsed {
+                Some((name, default, tail)) => {
+                    out.push_str(&lookup(name, default)?);
+                    rest = tail;
+                }
+                None => {
+                    out.push('$');
+                    rest = after;
+                }
             }
-            match std::env::var(name) {
-                Ok(value) => Ok(Some(value)),
-                Err(std::env::VarError::NotPresent) => Ok(None),
-                Err(error) => Err(error),
+        } else {
+            let len = after.find(|c: char| !is_var_char(c)).unwrap_or(after.len());
+            if len == 0 {
+                out.push('$');
+            } else {
+                out.push_str(&lookup(&after[..len], None)?);
             }
-        },
-    )
-    .map_err(|error| {
-        let name = error.var_name.to_string();
-        format!("environment variable {name} is not set")
-    })?;
-    Ok(normalize(Path::new(expanded.as_ref())))
+            rest = &after[len..];
+        }
+    }
+    out.push_str(rest);
+    Ok(())
+}
+
+fn is_var_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_var_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(is_var_char)
 }
 
 #[cfg(test)]
@@ -207,7 +264,7 @@ mod tests {
     #[test]
     fn expand_config_path_expands_home() {
         let _environment = smelt_test_support::ProcessEnvironmentGuard::capture();
-        let home = dirs::home_dir().expect("test env has HOME");
+        let home = crate::home_dir();
         assert_eq!(expand("~").unwrap(), home);
         assert_eq!(expand("~/projects").unwrap(), home.join("projects"));
     }
@@ -232,6 +289,39 @@ mod tests {
         environment.remove_var("SMELT_PATH_TEST_MISSING");
         let err = expand("$SMELT_PATH_TEST_MISSING/worktrees").unwrap_err();
         assert!(err.contains("SMELT_PATH_TEST_MISSING"));
+    }
+
+    #[test]
+    fn expand_config_path_handles_defaults_and_literal_dollars() {
+        let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+        environment.set_var("SMELT_PATH_TEST_ROOT", "/tmp/smelt-path-test");
+        environment.remove_var("SMELT_PATH_TEST_MISSING");
+        assert_eq!(
+            expand("${SMELT_PATH_TEST_MISSING:-/fallback}/a").unwrap(),
+            PathBuf::from("/fallback/a")
+        );
+        assert_eq!(
+            expand("${SMELT_PATH_TEST_ROOT:-/fallback}/a").unwrap(),
+            PathBuf::from("/tmp/smelt-path-test/a")
+        );
+        assert_eq!(
+            expand("/a/$$b/$/${}/c$").unwrap(),
+            PathBuf::from("/a/$b/$/${}/c$")
+        );
+        assert_eq!(expand("~other/x").unwrap(), PathBuf::from("~other/x"));
+    }
+
+    #[test]
+    fn expand_from_uses_runtime_home_for_tilde_and_home_var() {
+        let home = Path::new("/runtime/home");
+        assert_eq!(
+            expand_from("~/a", home).unwrap(),
+            PathBuf::from("/runtime/home/a")
+        );
+        assert_eq!(
+            expand_from("$HOME/b", home).unwrap(),
+            PathBuf::from("/runtime/home/b")
+        );
     }
 
     #[test]

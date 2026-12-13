@@ -13,7 +13,7 @@ serde_json = { workspace = true }
 smelt-text = { workspace = true }
 smelt-perf = { workspace = true }
 smelt-protocol = { workspace = true }
-zstd = "0.14.3"
+zstd = { version = "0.14.3", default-features = false }
 memchr = "2.8.3"
 sha2.workspace = true
 

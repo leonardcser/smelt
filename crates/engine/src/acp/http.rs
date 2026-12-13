@@ -35,7 +35,7 @@ impl Server {
         let address = listener
             .local_addr()
             .map_err(|e| format!("could not start smelt's MCP server: {e}"))?;
-        let token = uuid::Uuid::new_v4().simple().to_string();
+        let token = smelt_text::hex_lower(&smelt_llm::random_bytes::<16>());
         let (tx, rx) = mpsc::channel(64);
         let expected = format!("Bearer {token}");
         let task = tokio::spawn(async move {

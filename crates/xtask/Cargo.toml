@@ -21,6 +21,6 @@ tokio = { workspace = true, features = ["rt", "process", "io-util", "time", "sig
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "process-session", "job-object", "kill-on-drop"] }
 tempfile.workspace = true
 libc.workspace = true
-clap = { version = "4", features = ["derive"] }
 smelt-llm.workspace = true
 smelt-session.workspace = true
+smelt-cli.workspace = true

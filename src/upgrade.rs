@@ -22,10 +22,10 @@
 
 mod status;
 
-use clap::{Args, Subcommand, ValueEnum};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use smelt_cli::{Flag, Matches};
 use status::{Snapshot, Stage, Status};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -54,42 +54,86 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const SELF_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Args)]
 pub struct UpgradeArgs {
-    /// Upgrade channel to check or install from [default: the
-    /// `autoupgrade_channel` setting]
-    #[arg(long, value_enum, global = true)]
     channel: Option<Channel>,
-    /// Print one JSON status line on stdout instead of text
-    #[arg(long, global = true)]
     json: bool,
-    /// Start or follow an upgrade without waiting for installation
-    #[arg(long, conflicts_with = "worker")]
     background: bool,
-    #[arg(long, hide = true)]
     worker: bool,
-    #[arg(long, hide = true, value_enum, default_value_t = InstallPolicy::Always)]
     policy: InstallPolicy,
-    #[command(subcommand)]
     command: Option<UpgradeCommand>,
 }
 
-#[derive(Debug, Clone, Subcommand)]
+impl UpgradeArgs {
+    pub fn read(matches: &Matches) -> Self {
+        Self {
+            channel: matches.value("channel").map(|channel| match channel {
+                "unstable" => Channel::Unstable,
+                _ => Channel::Stable,
+            }),
+            json: matches.flag("json"),
+            background: matches.flag("background"),
+            worker: matches.flag("worker"),
+            policy: match matches.value("policy") {
+                Some("auto") => InstallPolicy::Auto,
+                _ => InstallPolicy::Always,
+            },
+            command: matches.command().map(|(name, _)| match name {
+                "check" => UpgradeCommand::Check,
+                _ => UpgradeCommand::Status,
+            }),
+        }
+    }
+}
+
+/// The `smelt upgrade` subcommand.
+pub fn command() -> smelt_cli::Command {
+    smelt_cli::Command::new("upgrade")
+        .about("Upgrade smelt from GitHub releases or main")
+        .flag(
+            Flag::new("channel")
+                .value("CHANNEL")
+                .choices(&["stable", "unstable"])
+                .global()
+                .help("Upgrade channel to check or install from [default: the `autoupgrade_channel` setting]"),
+        )
+        .flag(
+            Flag::new("json")
+                .global()
+                .help("Print one JSON status line on stdout instead of text"),
+        )
+        .flag(
+            Flag::new("background")
+                .help("Start or follow an upgrade without waiting for installation"),
+        )
+        .flag(Flag::new("worker").hidden())
+        .flag(
+            Flag::new("policy")
+                .value("POLICY")
+                .choices(&["always", "auto"])
+                .default_value("always")
+                .hidden(),
+        )
+        .conflict("background", "worker")
+        .command(smelt_cli::Command::new("check").about("Check for updates without installing"))
+        .command(
+            smelt_cli::Command::new("status")
+                .about("Show shared installation progress without contacting GitHub"),
+        )
+}
+
 enum UpgradeCommand {
-    /// Check for updates without installing
     Check,
-    /// Show shared installation progress without contacting GitHub
     Status,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
     Stable,
     Unstable,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 enum InstallPolicy {
     Always,
     Auto,

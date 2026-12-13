@@ -5,7 +5,6 @@
 
 -- Optional bundled plugins. Uncomment to enable.
 -- require("smelt.plugins.which_key")
--- require("smelt.plugins.inspect")
 -- require("smelt.plugins.lsp")
 
 -- Providers

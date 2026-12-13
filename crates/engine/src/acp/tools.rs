@@ -5,8 +5,8 @@
 //! the agent's own, so policy reads the kind and the locations: a call is
 //! checked as the smelt tool of the same capability on the paths it names.
 
+use super::schema as acp;
 use crate::native::CheckedAs;
-use agent_client_protocol_schema::v1 as acp;
 use protocol::Access;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,31 +31,31 @@ impl Call {
     }
 
     /// Takes in what an update changed.
-    pub(super) fn update(&mut self, fields: &acp::ToolCallUpdateFields) {
-        if let Some(kind) = fields.kind {
+    pub(super) fn update(&mut self, update: &acp::ToolCallUpdate) {
+        if let Some(kind) = update.kind {
             self.kind = kind;
         }
-        if let Some(title) = &fields.title {
+        if let Some(title) = &update.title {
             self.title.clone_from(title);
         }
-        if let Some(locations) = &fields.locations {
+        if let Some(locations) = &update.locations {
             self.paths = paths(locations);
         }
-        if fields.raw_input.is_some() {
-            self.raw_input.clone_from(&fields.raw_input);
+        if update.raw_input.is_some() {
+            self.raw_input.clone_from(&update.raw_input);
         }
     }
 
-    /// The call from the fields of a permission request, which may be all
+    /// The call from the update of a permission request, which may be all
     /// smelt hears of it.
-    pub(super) fn from_update(fields: &acp::ToolCallUpdateFields) -> Self {
+    pub(super) fn from_update(update: &acp::ToolCallUpdate) -> Self {
         let mut call = Self {
             kind: acp::ToolKind::Other,
             title: String::new(),
             paths: Vec::new(),
             raw_input: None,
         };
-        call.update(fields);
+        call.update(update);
         call
     }
 
@@ -112,7 +112,7 @@ impl Call {
                 Some(Access::Read),
             ),
             acp::ToolKind::Think | acp::ToolKind::SwitchMode => (None, Some(Access::Read)),
-            _ => (None, None),
+            acp::ToolKind::Other => (None, None),
         }
     }
 
@@ -149,14 +149,14 @@ pub(super) fn kind_name(kind: acp::ToolKind) -> &'static str {
         acp::ToolKind::Think => "think",
         acp::ToolKind::Fetch => "fetch",
         acp::ToolKind::SwitchMode => "switch_mode",
-        _ => "other",
+        acp::ToolKind::Other => "other",
     }
 }
 
 fn paths(locations: &[acp::ToolCallLocation]) -> Vec<String> {
     locations
         .iter()
-        .map(|location| location.path.to_string_lossy().into_owned())
+        .map(|location| location.path.clone())
         .collect()
 }
 

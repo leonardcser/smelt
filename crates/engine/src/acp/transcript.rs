@@ -5,9 +5,9 @@
 //! before a run of tool calls, then the calls. A step joins the history once
 //! its calls have their results, so the history never holds a call without one.
 
+use super::schema as acp;
 use super::tools::Call;
 use crate::EngineEventSender;
-use agent_client_protocol_schema::v1 as acp;
 use protocol::TurnEvent;
 use protocol::{
     displayed_tool_name, AssistantStep, Content, EngineEvent, HistoryItem, InvocationId,
@@ -204,7 +204,7 @@ impl Transcript {
     }
 
     fn tool_call(&mut self, call: &acp::ToolCall, now_ms: u64) {
-        let id = call.tool_call_id.0.to_string();
+        let id = call.tool_call_id.clone();
         let invocation = self.invocation(&id, || Call::new(call), now_ms);
         if let Some(tracked) = self.calls.get_mut(&id) {
             tracked.call = Call::new(call);
@@ -213,25 +213,24 @@ impl Transcript {
         self.settle(
             &id,
             Some(call.status),
-            Some(&call.content),
+            Some(&call.content[..]),
             call.raw_output.as_ref(),
             now_ms,
         );
     }
 
     fn tool_update(&mut self, update: acp::ToolCallUpdate, now_ms: u64) {
-        let id = update.tool_call_id.0.to_string();
-        let invocation = self.invocation(&id, || Call::from_update(&update.fields), now_ms);
+        let id = update.tool_call_id.clone();
+        let invocation = self.invocation(&id, || Call::from_update(&update), now_ms);
         if let Some(tracked) = self.calls.get_mut(&id) {
-            tracked.call.update(&update.fields);
+            tracked.call.update(&update);
         }
         self.start(&id, invocation, now_ms);
-        let fields = update.fields;
         self.settle(
             &id,
-            fields.status,
-            fields.content.as_ref(),
-            fields.raw_output.as_ref(),
+            update.status,
+            update.content.as_deref(),
+            update.raw_output.as_ref(),
             now_ms,
         );
     }
@@ -278,7 +277,7 @@ impl Transcript {
         &mut self,
         id: &str,
         status: Option<acp::ToolCallStatus>,
-        content: Option<&Vec<acp::ToolCallContent>>,
+        content: Option<&[acp::ToolCallContent]>,
         raw_output: Option<&serde_json::Value>,
         now_ms: u64,
     ) {
@@ -287,11 +286,7 @@ impl Transcript {
             Some(acp::ToolCallStatus::Failed) => true,
             _ => return,
         };
-        let result = outcome(
-            content.map(Vec::as_slice).unwrap_or_default(),
-            raw_output,
-            failed,
-        );
+        let result = outcome(content.unwrap_or_default(), raw_output, failed);
         self.finish_call(id, result, now_ms);
     }
 
@@ -397,8 +392,8 @@ fn outcome(
     let mut edit = None;
     for item in content {
         match item {
-            acp::ToolCallContent::Content(content) => {
-                if let Some(chunk) = text_of(&content.content) {
+            acp::ToolCallContent::Content { content } => {
+                if let Some(chunk) = text_of(content) {
                     text.push(chunk);
                 }
             }
@@ -415,11 +410,10 @@ fn outcome(
         }
     }
     if let Some(diff) = edit.filter(|_| !failed) {
-        let path = diff.path.to_string_lossy().into_owned();
         if let Ok(outcome) = ToolOutcome::try_from_parts(
             text.clone(),
             false,
-            Some(json!({"path": path})),
+            Some(json!({"path": diff.path})),
             vec![
                 protocol::ToolDisplayContent::new(
                     "old_content",

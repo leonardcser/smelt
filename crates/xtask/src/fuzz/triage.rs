@@ -10,14 +10,39 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-#[derive(clap::Args)]
 pub(super) struct Options {
-    #[arg(value_parser = super::parse_target)]
     target: String,
     artifact: PathBuf,
-    /// Watchdog for each decode, shrink, or replay step, excluding builds
-    #[arg(long, overrides_with = "timeout", default_value = "300", value_name = "SECONDS", value_parser = super::parse_seconds)]
     pub(super) timeout: Duration,
+}
+
+impl Options {
+    pub(super) fn read(matches: &smelt_cli::Matches) -> Self {
+        Self {
+            target: super::required(matches, "target"),
+            artifact: matches.path("artifact").expect("`artifact` is required"),
+            timeout: super::seconds(matches, "timeout"),
+        }
+    }
+}
+
+pub(super) fn command() -> smelt_cli::Command {
+    smelt_cli::Command::new("triage")
+        .about("Minimize a crash and verify its failure identity")
+        .operand(
+            smelt_cli::Operand::new("target", "TARGET")
+                .required()
+                .check(|name| super::parse_target(name).map(drop)),
+        )
+        .operand(
+            smelt_cli::Operand::new("artifact", "ARTIFACT")
+                .required()
+                .path(),
+        )
+        .flag(
+            super::seconds_flag("timeout", "300")
+                .help("Watchdog for each decode, shrink, or replay step, excluding builds"),
+        )
 }
 
 pub fn run(project: &Project, options: Options) -> Result<()> {

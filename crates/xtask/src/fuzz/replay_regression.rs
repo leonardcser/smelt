@@ -9,13 +9,26 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-#[derive(clap::Args)]
 pub(super) struct Options {
-    /// Watchdog for each regression seed
-    #[arg(long, overrides_with = "timeout", default_value = "30", value_name = "SECONDS", value_parser = super::parse_seconds)]
     pub timeout: Duration,
-    #[arg(value_parser = super::parse_target)]
     pub targets: Vec<String>,
+}
+
+impl Options {
+    pub(super) fn read(matches: &smelt_cli::Matches) -> Self {
+        Self {
+            timeout: super::seconds(matches, "timeout"),
+            targets: matches.values("targets"),
+        }
+    }
+}
+
+/// `verify` or `replay-regression`, which read the same options.
+pub(super) fn command(name: &str, about: &str) -> smelt_cli::Command {
+    smelt_cli::Command::new(name)
+        .about(about)
+        .flag(super::seconds_flag("timeout", "30").help("Watchdog for each regression seed"))
+        .operand(super::targets())
 }
 
 pub fn run(project: &Project, options: Options) -> Result<()> {

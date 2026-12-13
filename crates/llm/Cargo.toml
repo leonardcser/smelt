@@ -15,21 +15,23 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time
 tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = "2"
 futures-util = { workspace = true }
 base64 = { workspace = true }
 url.workspace = true
-rand = "0.10"
 sha2.workspace = true
 smelt-perf = { version = "0.3.0", path = "../perf" }
-atomic-write-file = "0.3.1"
 smelt-text = { workspace = true }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 chrono = "0.4.45"
-zstd = "0.14.3"
+zstd = { version = "0.14.3", default-features = false }
 tempfile.workspace = true
 bytes = "1.12.1"
 smelt-paths.workspace = true
+getrandom = "0.4.4"
+# Not used directly: selects the light Unicode back end of `url`'s
+# internationalized domain support instead of the ICU4X one, which costs
+# about 25 crates of build time.
+idna_adapter = "~1.1"
 
 # Platforms where reqwest's verifier reads the system CA bundle from disk.
 [target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))'.dependencies]

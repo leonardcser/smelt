@@ -1,8 +1,8 @@
-use crate::Args;
+use crate::cli::Args;
 use protocol::{AgentMode, ReasoningEffort};
 use smelt_harness::startup::StartupInputs;
 
-/// What startup learns from argv before Lua or clap runs.
+/// What startup learns from argv before Lua runs or argv is parsed.
 pub struct Launch {
     pub cwd: std::path::PathBuf,
     /// The `--prompt-file` contents. Read errors surface after the full CLI parse.
@@ -108,9 +108,9 @@ fn enter_startup_worktree(cwd: &mut std::path::PathBuf, requested: &str, root: O
 }
 
 /// Argv for the full CLI parse, without the launch flags that
-/// [`prepare_launch`] already applied. Clap rejects top-level flags next to
-/// a subcommand, so dropping them lets them come before or after one.
-pub fn clap_args<I, S>(args: I) -> Vec<std::ffi::OsString>
+/// [`prepare_launch`] already applied. A subcommand must come before any
+/// other argument, so dropping them lets them come before or after one.
+pub fn cli_args<I, S>(args: I) -> Vec<std::ffi::OsString>
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
@@ -126,7 +126,7 @@ where
         match launch_flag(&arg) {
             None => out.push(arg),
             Some(LaunchArg::Bare(_) | LaunchArg::Attached(..)) => {}
-            // Without a value, let clap report it missing.
+            // Without a value, let the parser report it missing.
             Some(LaunchArg::Separate(_)) => {
                 if iter.next().is_none() {
                     out.push(arg);
@@ -402,7 +402,7 @@ pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
         model: args.model.clone(),
         api_base: args.api_base.clone(),
         api_key_env: args.api_key_env.clone(),
-        provider_type: args.r#type.clone(),
+        provider_type: args.provider_type.clone(),
         mode,
         mode_cycle,
         reasoning_effort,
@@ -435,16 +435,22 @@ pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
     use smelt_harness::startup::resolve_provisional;
 
     fn bootstrap(args: &[&str]) -> BootstrapArgs {
         scan_bootstrap_args(args.iter().copied())
     }
 
+    /// Parse argv, program name included, as smelt does after the launch.
+    fn cli(argv: &[&str], commands: &[tui::CommandSpec]) -> (Args, Option<tui::CommandArgs>) {
+        let argv = cli_args(argv.iter().skip(1).copied());
+        let (args, _, command) = crate::cli::parse(argv, &[], commands).unwrap();
+        (args, command)
+    }
+
     #[test]
     fn fast_flag_enables_startup_fast_mode() {
-        let args = Args::try_parse_from(["smelt", "--fast", "--set", "fast_mode=false"]).unwrap();
+        let (args, _) = cli(&["smelt", "--fast", "--set", "fast_mode=false"], &[]);
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let env = smelt_core::env::RuntimeEnv::scripted(
@@ -471,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_args_detect_headless_like_clap() {
+    fn bootstrap_args_detect_headless_like_the_parser() {
         for argv in [
             &["smelt", "--headless", "hi"][..],
             &["smelt", "hi", "--headless"],
@@ -481,7 +487,7 @@ mod tests {
             &["smelt", "hi"],
             &["smelt", "--acp"],
         ] {
-            let args = Args::try_parse_from(clap_args(argv.iter().copied())).unwrap();
+            let (args, _) = cli(argv, &[]);
             assert_eq!(bootstrap(argv).headless, args.without_ui(), "{argv:?}");
         }
     }
@@ -549,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn config_flags_apply_before_clap_in_any_position() {
+    fn config_flags_apply_before_parsing_in_any_position() {
         let args = bootstrap(&[
             "smelt",
             "--config",
@@ -572,8 +578,8 @@ mod tests {
         assert!(!bootstrap(&["smelt", "--", "--clean"]).clean);
 
         assert_eq!(
-            clap_args(["smelt", "--clean", "config", "--config", "x", "--lua=y", "check"]),
-            ["smelt", "config", "check"]
+            cli_args(["--clean", "config", "--config", "x", "--lua=y", "check"]),
+            ["config", "check"]
         );
     }
 
@@ -594,32 +600,22 @@ mod tests {
             &["smelt", "diff", "branch", "main", "--cwd=repo"],
             &["smelt", "diff", "-Crepo", "branch", "main"],
         ] {
-            let matches = crate::lua_cli(&[], &commands)
-                .try_get_matches_from(clap_args(argv.iter().copied()))
-                .unwrap();
-            let (args, _, command) = crate::from_lua_matches(matches, &[], &commands);
+            let (args, command) = cli(argv, &commands);
             let command = command.expect("a Lua subcommand");
             assert_eq!(command.name, "diff");
             assert_eq!(command.args, ["branch", "main"]);
             assert!(args.command.is_none() && args.message.is_none());
         }
+        // After another top-level flag a bare word is the message, as with
+        // built-in subcommands.
         for (argv, message) in [
             (&["smelt", "fix it"][..], "fix it"),
             (&["smelt", "--", "-C"], "-C"),
+            (&["smelt", "--headless", "diff"], "diff"),
         ] {
-            let matches = crate::lua_cli(&[], &commands)
-                .try_get_matches_from(clap_args(argv.iter().copied()))
-                .unwrap();
-            let (args, _, command) = crate::from_lua_matches(matches, &[], &commands);
+            let (args, command) = cli(argv, &commands);
             assert_eq!((command, args.message.as_deref()), (None, Some(message)));
         }
-        // After another top-level flag a bare word is the message, as with
-        // built-in subcommands.
-        let matches = crate::lua_cli(&[], &commands)
-            .try_get_matches_from(["smelt", "--headless", "diff"])
-            .unwrap();
-        let (args, _, command) = crate::from_lua_matches(matches, &[], &commands);
-        assert_eq!((command, args.message.as_deref()), (None, Some("diff")));
     }
 
     #[test]

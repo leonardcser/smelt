@@ -726,7 +726,9 @@ mod tests {
             persistence.close(deadline()),
             PersistenceFlushOutcome::Durable
         );
+        let mut exported = Vec::new();
         let reader = store.reader(SESSION_ID).unwrap();
-        assert_eq!(reader.request_stats().unwrap().request_count, 1);
+        reader.export_requests_jsonl(&mut exported).unwrap();
+        assert_eq!(String::from_utf8(exported).unwrap().lines().count(), 1);
     }
 }

@@ -157,7 +157,6 @@ const SUBCOMMAND_DIRS: &[&str] = &["subcommands"];
 pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.donut",
     "smelt.plugins.goal",
-    "smelt.plugins.inspect",
     "smelt.plugins.lsp",
     "smelt.plugins.notebook",
     "smelt.plugins.peers",

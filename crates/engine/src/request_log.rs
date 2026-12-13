@@ -289,8 +289,17 @@ mod tests {
         writer
     }
 
-    fn open_reader(root: &std::path::Path) -> smelt_store::SessionReader {
-        smelt_store::Store::new(root).reader(SESSION_ID).unwrap()
+    /// The session's request audit, oldest first, as `smelt export requests`
+    /// writes it.
+    fn exported_requests(root: &std::path::Path) -> Vec<serde_json::Value> {
+        let reader = smelt_store::Store::new(root).reader(SESSION_ID).unwrap();
+        let mut out = Vec::new();
+        reader.export_requests_jsonl(&mut out).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     fn zero_pricing() -> ResolvedPricing {
@@ -348,7 +357,6 @@ mod tests {
                 system_fingerprint: Some("vllm-test".into()),
                 usage: Box::new(sample_usage()),
             };
-            let mut ids = Vec::new();
             for (index, result) in [Ok(&response), Err(&rejected)].into_iter().enumerate() {
                 let info = RequestAttemptInfo {
                     url: "https://api.example.test/v1/chat/completions",
@@ -371,64 +379,38 @@ mod tests {
                     history_len: Some(1),
                     background: false,
                 };
-                ids.push(
-                    append(&mut writer, ctx, &info, &zero_pricing(), mode)
-                        .unwrap()
-                        .unwrap(),
-                );
+                append(&mut writer, ctx, &info, &zero_pricing(), mode)
+                    .unwrap()
+                    .unwrap();
             }
             drop(writer);
-            let reader = open_reader(tmp.path());
-            let stats = reader.request_stats().unwrap();
-            assert_eq!(stats.request_count, 2);
-            assert_eq!(stats.error_count, 1);
-            assert_eq!(
-                stats.raw_response_count,
-                u64::from(mode == protocol::RequestAuditMode::Full)
-            );
-            let success = reader.request_payloads(ids[0]).unwrap().unwrap();
-            let expected_kind = if mode == protocol::RequestAuditMode::Full {
-                smelt_store::ResponsePayloadKind::Full
-            } else {
-                smelt_store::ResponsePayloadKind::Diagnostics
+            let exported = exported_requests(tmp.path());
+            let [success, failure] = exported.as_slice() else {
+                panic!("expected two requests, got {exported:?}");
             };
-            assert_eq!(success.response_payload_kind, Some(expected_kind));
-            let attempts = reader
-                .requests(&smelt_store::RequestAuditQuery::default())
-                .unwrap();
-            let attempt = attempts
-                .iter()
-                .find(|attempt| attempt.id == ids[0])
-                .unwrap();
-            assert_eq!(attempt.response_payload_kind, Some(expected_kind));
-            let mut exported = Vec::new();
-            reader.export_requests_jsonl(&mut exported).unwrap();
-            let exported: Vec<serde_json::Value> = String::from_utf8(exported)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(
-                exported[0]["response_payload_kind"],
-                serde_json::to_value(expected_kind).unwrap()
-            );
-            let response = success.response.unwrap();
+            let expected_kind = if mode == protocol::RequestAuditMode::Full {
+                "full"
+            } else {
+                "diagnostics"
+            };
+            assert_eq!(success["response_payload_kind"], expected_kind);
+            assert!(failure.get("response").is_none());
+            let response = success["response"].clone();
             assert_eq!(response["finish_reason"], "stop");
             assert_eq!(
                 response["stop_reason"],
                 serde_json::json!({"token_id": 248044})
             );
             assert_eq!(response["system_fingerprint"], "v".repeat(128));
-            let failure = reader.request_payloads(ids[1]).unwrap().unwrap();
-            let error = failure.error.unwrap();
+            let error = failure["error"].clone();
             assert_eq!(error["finish_reason"], "tool_calls");
             assert_eq!(error["stop_reason"], "stop_sequence");
             assert_eq!(error["system_fingerprint"], "vllm-test");
             let _: RequestResponse = serde_json::from_value(response.clone()).unwrap();
             let _: RequestError = serde_json::from_value(error.clone()).unwrap();
             if mode == protocol::RequestAuditMode::Summary {
-                assert!(success.body.is_none());
-                assert!(failure.body.is_none());
+                assert!(success.get("body").is_none());
+                assert!(failure.get("body").is_none());
                 assert_eq!(response.as_object().unwrap().len(), 3);
                 assert!(error.get("body").is_none());
                 assert!(!response.to_string().contains("sensitive-answer"));
@@ -561,11 +543,7 @@ mod tests {
 
         assert!(id.is_none());
         drop(writer);
-        let reader = open_reader(tmp.path());
-        let attempts = reader
-            .requests(&smelt_store::RequestAuditQuery::default())
-            .unwrap();
-        assert!(attempts.is_empty());
+        assert!(exported_requests(tmp.path()).is_empty());
     }
 
     #[test]
@@ -647,31 +625,22 @@ mod tests {
         .unwrap();
 
         drop(writer);
-        let reader = open_reader(tmp.path());
-        let attempts = reader
-            .requests(&smelt_store::RequestAuditQuery {
-                order: smelt_store::RequestAuditOrder::OldestFirst,
-                ..Default::default()
-            })
-            .unwrap();
+        let attempts = exported_requests(tmp.path());
         assert_eq!(attempts.len(), 2);
 
         let first = &attempts[0];
-        assert_eq!(first.request_id.as_deref(), Some("7"));
-        assert_eq!(first.kind.as_deref(), Some("turn"));
-        assert_eq!(first.attempt, 1);
-        assert_eq!(first.usage.as_ref().unwrap().prompt_tokens, Some(10));
-        assert!(first.error_summary.is_none());
-        let first_payloads = reader.request_payloads(first.id).unwrap().unwrap();
-        let response: RequestResponse =
-            serde_json::from_value(first_payloads.response.unwrap()).unwrap();
+        assert_eq!(first["request_id"], "7");
+        assert_eq!(first["kind"], "turn");
+        assert_eq!(first["attempt"], 1);
+        assert_eq!(first["usage"]["prompt_tokens"], 10);
+        assert!(first.get("error").is_none());
+        let response: RequestResponse = serde_json::from_value(first["response"].clone()).unwrap();
         assert_eq!(response.content, Some("hello".into()));
 
         let second = &attempts[1];
-        assert_eq!(second.attempt, 2);
-        assert!(!second.has_response);
-        let second_payloads = reader.request_payloads(second.id).unwrap().unwrap();
-        let error: RequestError = serde_json::from_value(second_payloads.error.unwrap()).unwrap();
+        assert_eq!(second["attempt"], 2);
+        assert!(second.get("response").is_none());
+        let error: RequestError = serde_json::from_value(second["error"].clone()).unwrap();
         assert_eq!(error.kind, "network");
     }
 }

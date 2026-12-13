@@ -14,7 +14,7 @@ mod cli_tests;
 mod real_cli_tests;
 
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use smelt_cli::{Flag, Matches, Operand};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,43 +24,125 @@ pub(super) use crate::repo_root;
 
 const SANITIZERS: [&str; 5] = ["address", "leak", "memory", "thread", "none"];
 
-#[derive(Parser)]
-#[command(
-    bin_name = "cargo xtask fuzz",
-    about = "Build, run, and maintain fuzz targets"
-)]
 struct Cli {
-    /// Watchdog for each target or scenario-helper build
-    #[arg(long, global = true, overrides_with = "build_timeout", default_value = "1800", value_name = "SECONDS", value_parser = parse_seconds)]
     build_timeout: Duration,
-    #[command(subcommand)]
     command: FuzzCommand,
 }
 
-#[derive(clap::Subcommand)]
 enum FuzzCommand {
-    /// Fuzz until crash, OOM, timeout, or cancellation
     Run(run::Options),
-    /// Summarize corpora, seeds, artifacts, and coverage
     Status,
-    /// Build all targets or the selected targets
     Build {
-        #[arg(value_parser = parse_target)]
         targets: Vec<String>,
-        /// Sanitizer to build for; matches the `run` default
-        #[arg(long, default_value = "address", value_parser = SANITIZERS)]
         sanitizer: String,
     },
-    /// Initialize shared data for every target
     Prepare,
-    /// Prepare, build, and replay regressions
     Verify(replay_regression::Options),
-    /// Minimize a crash and verify its failure identity
     Triage(triage::Options),
-    /// Replay tracked seeds with an independent watchdog per input
     ReplayRegression(replay_regression::Options),
-    /// Snapshot source coverage for each selected target
     CoverageSnapshot(coverage::Options),
+}
+
+impl Cli {
+    /// Read the arguments after `fuzz`.
+    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, smelt_cli::Error> {
+        let matches = command().parse(args)?;
+        let (name, options) = matches.command().expect("fuzz requires a subcommand");
+        let command = match name {
+            "run" => FuzzCommand::Run(run::Options::read(options)),
+            "status" => FuzzCommand::Status,
+            "build" => FuzzCommand::Build {
+                targets: options.values("targets"),
+                sanitizer: sanitizer_of(options),
+            },
+            "prepare" => FuzzCommand::Prepare,
+            "verify" => FuzzCommand::Verify(replay_regression::Options::read(options)),
+            "triage" => FuzzCommand::Triage(triage::Options::read(options)),
+            "replay-regression" => {
+                FuzzCommand::ReplayRegression(replay_regression::Options::read(options))
+            }
+            _ => FuzzCommand::CoverageSnapshot(coverage::Options::read(options)),
+        };
+        Ok(Self {
+            build_timeout: seconds(&matches, "build-timeout"),
+            command,
+        })
+    }
+}
+
+fn command() -> smelt_cli::Command {
+    smelt_cli::Command::new("cargo xtask fuzz")
+        .about("Build, run, and maintain fuzz targets")
+        .command_required()
+        .flag(
+            seconds_flag("build-timeout", "1800")
+                .global()
+                .help("Watchdog for each target or scenario-helper build"),
+        )
+        .command(run::command())
+        .command(
+            smelt_cli::Command::new("status")
+                .about("Summarize corpora, seeds, artifacts, and coverage"),
+        )
+        .command(
+            smelt_cli::Command::new("build")
+                .about("Build all targets or the selected targets")
+                .operand(targets())
+                .flag(sanitizer().help("Sanitizer to build for; matches the `run` default")),
+        )
+        .command(
+            smelt_cli::Command::new("prepare").about("Initialize shared data for every target"),
+        )
+        .command(replay_regression::command(
+            "verify",
+            "Prepare, build, and replay regressions",
+        ))
+        .command(triage::command())
+        .command(replay_regression::command(
+            "replay-regression",
+            "Replay tracked seeds with an independent watchdog per input",
+        ))
+        .command(coverage::command())
+}
+
+/// A watchdog in whole seconds, `default` unless given; the last one given wins.
+fn seconds_flag(name: &str, default: &str) -> Flag {
+    Flag::new(name)
+        .value("SECONDS")
+        .check(|value| parse_seconds(value).map(drop))
+        .default_value(default)
+        .multiple()
+}
+
+fn seconds(matches: &Matches, id: &str) -> Duration {
+    let value = matches.value(id).expect("a watchdog has a default");
+    parse_seconds(value).expect("the parser checked the watchdog")
+}
+
+/// The fuzz targets to act on, every one when none is named.
+fn targets() -> Operand {
+    Operand::new("targets", "TARGETS")
+        .multiple()
+        .check(|name| parse_target(name).map(drop))
+}
+
+fn sanitizer() -> Flag {
+    Flag::new("sanitizer")
+        .value("SANITIZER")
+        .choices(&SANITIZERS)
+        .default_value("address")
+}
+
+fn sanitizer_of(matches: &Matches) -> String {
+    required(matches, "sanitizer")
+}
+
+/// The value of `id`, which is required or has a default.
+fn required(matches: &Matches, id: &str) -> String {
+    let value = matches.value(id);
+    value
+        .unwrap_or_else(|| panic!("`{id}` is required"))
+        .to_string()
 }
 
 pub fn run(args: Vec<String>) {
@@ -68,8 +150,7 @@ pub fn run(args: Vec<String>) {
 }
 
 fn run_at(root: PathBuf, args: Vec<String>) {
-    let cli = Cli::try_parse_from(std::iter::once("fuzz".to_string()).chain(args))
-        .unwrap_or_else(|error| error.exit());
+    let cli = Cli::parse(args).unwrap_or_else(|error| error.exit());
     if let Err(error) = dispatch(root, cli) {
         eprintln!("xtask fuzz: {error:#}");
         let code = error
@@ -607,8 +688,8 @@ mod tests {
         );
     }
 
-    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("fuzz").chain(args.iter().copied()))
+    fn parse(args: &[&str]) -> Result<Cli, smelt_cli::Error> {
+        Cli::parse(args.iter().map(|arg| arg.to_string()))
     }
 
     #[test]
@@ -684,7 +765,7 @@ mod tests {
                 assert!(parse(&invalid).is_err(), "accepted {invalid:?}");
             }
             let help = parse(&[command, "--help"]).err().unwrap();
-            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert_eq!(help.kind(), smelt_cli::ErrorKind::Help);
             assert!(help.to_string().contains("--timeout"));
             assert!(help.to_string().contains("--build-timeout"));
         }

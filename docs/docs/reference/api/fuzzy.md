@@ -1,6 +1,6 @@
 ---
 title: "smelt.fuzzy: Lua API reference"
-description: "Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman). Lua API reference for smelt.fuzzy in smelt, the Lua-scriptable terminal coding agent."
+description: "Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries. Lua API reference for smelt.fuzzy in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.fuzzy`
@@ -9,7 +9,7 @@ description: "Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman). L
 
 **Availability:** Everywhere, including headless mode.
 
-Fuzzy-match scoring backed by neo_frizbee (SIMD Smith-Waterman).
+Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundaries.
 
 ## `smelt.fuzzy.rank`
 

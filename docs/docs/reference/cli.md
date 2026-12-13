@@ -12,7 +12,6 @@ smelt config default
 smelt config check
 smelt export history [--output <PATH>] <SESSION>
 smelt export requests [--output <PATH>] <SESSION>
-smelt inspect [--session <ID_OR_PREFIX>] [--port <PORT>] [--open | --no-open]
 smelt session doctor [<SESSION>] [--json]
 smelt session backup <OUTPUT>
 smelt status (--pid <PID> | --all) [--json]
@@ -54,7 +53,6 @@ use a neutral filename.
 | `smelt export history`           | Export semantic history rows for a saved session as JSONL                                           |
 | `smelt export requests`          | Export request audit entries for a saved session as JSONL                                           |
 | `smelt files [QUERY]`            | Find files by name and open them in your editor                                                     |
-| `smelt inspect`                  | Start the local session/request inspector web UI; useful for debugging sessions and provider traces |
 | `smelt search [QUERY]`           | Search file contents and open matches in your editor                                                |
 | `smelt session doctor`           | Check session database integrity and storage sizes without changing data                            |
 | `smelt session backup`           | Copy every saved session into a new consistent database file                                        |
@@ -96,15 +94,6 @@ a checkout. Either side of a range may be left out, and `...` works the same.
 | --------------------- | ------------------------------------- |
 | `<SESSION>`           | Session id or unique prefix to export |
 | `-o, --output <PATH>` | Output file path. Defaults to stdout  |
-
-`smelt inspect` options:
-
-| Flag                 | Description                                                         |
-| -------------------- | ------------------------------------------------------------------- |
-| `-s, --session <ID>` | Session id or prefix to open initially                              |
-| `--port <PORT>`      | Fixed loopback port to bind instead of an ephemeral port            |
-| `--open`             | Force opening a browser even when GUI auto-detection is unavailable |
-| `--no-open`          | Do not open a browser; only print the URL                           |
 
 ### Session maintenance
 

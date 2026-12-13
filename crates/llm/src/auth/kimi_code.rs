@@ -5,7 +5,6 @@ use std::sync::OnceLock;
 use crate::kimi_code::{self as kimi_protocol, KimiHeaders, KimiRequestError};
 use crate::kimi_code::{KimiCodeModelInfo, KimiCodeTokens};
 use crate::usage::ManagedUsageReport;
-use rand::RngExt;
 
 use crate::unix_now;
 
@@ -84,27 +83,7 @@ fn device_id_path() -> PathBuf {
 }
 
 fn create_device_id() -> String {
-    let mut bytes = [0u8; 16];
-    rand::rng().fill(&mut bytes);
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0],
-        bytes[1],
-        bytes[2],
-        bytes[3],
-        bytes[4],
-        bytes[5],
-        bytes[6],
-        bytes[7],
-        bytes[8],
-        bytes[9],
-        bytes[10],
-        bytes[11],
-        bytes[12],
-        bytes[13],
-        bytes[14],
-        bytes[15]
-    )
+    crate::random_uuid()
 }
 
 fn device_id() -> String {

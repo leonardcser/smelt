@@ -1,3 +1,4 @@
+mod cli;
 mod logging;
 mod restart;
 mod setup;
@@ -5,254 +6,16 @@ mod startup;
 mod status;
 mod upgrade;
 
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use cli::{
+    ColorMode, Commands, ConfigCommand, ExportCommand, ExportJsonlArgs, OutputFormat,
+    SessionCommand, SessionDoctorArgs,
+};
 use crossterm::ExecutableCommand;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[global_allocator]
 static ALLOCATOR: smelt_core::allocator::Allocator<false> = smelt_core::allocator::CLI_ALLOCATOR;
-
-#[derive(Parser)]
-#[command(name = "smelt", about = "Coding agent TUI", version = tui::DISPLAY)]
-#[command(args_conflicts_with_subcommands = true, disable_version_flag = true)]
-pub struct Args {
-    /// Print the smelt build identity (same as `/version`).
-    #[arg(short = 'v', long = "version", action = ArgAction::Version)]
-    version_flag: Option<bool>,
-    #[command(subcommand)]
-    command: Option<Commands>,
-    // `startup::prepare_launch` applies the launch flags and
-    // `startup::clap_args` removes them before clap parses, so they are
-    // declared, globally, only for `--help`.
-    /// Run as if smelt was started in PATH
-    #[arg(short = 'C', long = "cwd", value_name = "PATH", global = true)]
-    cwd: Option<PathBuf>,
-    /// Load the user config from PATH: a directory like ~/.config/smelt, or
-    /// one Lua file
-    #[arg(long, value_name = "PATH", global = true)]
-    config: Option<PathBuf>,
-    /// Load no user config and no project .smelt/ config
-    #[arg(long, global = true)]
-    clean: bool,
-    /// Run Lua CODE after all config loads (repeatable)
-    #[arg(long, value_name = "CODE", global = true)]
-    lua: Vec<String>,
-    /// Initial message to send (auto-submits on startup)
-    message: Option<String>,
-    #[arg(
-        long,
-        value_name = "PATH",
-        conflicts_with = "message",
-        help = "Read the initial message from a UTF-8 file (auto-submits on startup)"
-    )]
-    prompt_file: Option<PathBuf>,
-    #[arg(
-        short = 'w',
-        long = "worktree",
-        value_name = "NAME",
-        num_args = 0..=1,
-        default_missing_value = "",
-        help = "Start in a managed git worktree, optionally named NAME"
-    )]
-    worktree: Option<String>,
-    #[arg(long)]
-    api_base: Option<String>,
-    #[arg(long)]
-    api_key_env: Option<String>,
-    #[arg(
-        long,
-        value_name = "TYPE",
-        help = "Provider type: openai-compatible, openai, codex, anthropic-compatible, anthropic, claude-code, copilot, kimi-code"
-    )]
-    r#type: Option<String>,
-    #[arg(short, long)]
-    model: Option<String>,
-    #[arg(
-        long,
-        value_name = "MODE",
-        help = "Initial agent mode (registered by Lua)"
-    )]
-    mode: Option<String>,
-    #[arg(
-        long,
-        value_delimiter = ',',
-        value_name = "MODES",
-        help = "Modes available for cycling (comma-separated labels)"
-    )]
-    mode_cycle: Option<Vec<String>>,
-    #[arg(
-        long,
-        value_name = "EFFORT",
-        help = "Starting reasoning effort (known: off/low/medium/high/xhigh/max/ultra; provider-defined labels accepted)"
-    )]
-    reasoning_effort: Option<String>,
-    #[arg(
-        long,
-        value_delimiter = ',',
-        value_name = "LEVELS",
-        help = "Reasoning effort levels for cycling (comma-separated known or provider-defined labels)"
-    )]
-    reasoning_cycle: Option<Vec<String>>,
-    #[arg(long, value_name = "TEMP", help = "Sampling temperature")]
-    temperature: Option<f64>,
-    #[arg(long, value_name = "VALUE", help = "Top-p (nucleus) sampling")]
-    top_p: Option<f64>,
-    #[arg(long, value_name = "VALUE", help = "Top-k sampling")]
-    top_k: Option<u32>,
-    #[arg(long, help = "Request accelerated inference when supported")]
-    fast: bool,
-    #[arg(long, help = "Disable tool calling (model becomes chat-only)")]
-    no_tool_calling: bool,
-    #[arg(
-        long,
-        conflicts_with = "no_system_prompt",
-        help = "Override the agent system prompt (string or file path); claude-code keeps host additions"
-    )]
-    system_prompt: Option<String>,
-    #[arg(
-        long,
-        conflicts_with = "system_prompt",
-        help = "Disable the agent system prompt and AGENTS.md instructions; claude-code keeps host additions"
-    )]
-    no_system_prompt: bool,
-    #[arg(long, default_value = "info", value_name = "LEVEL")]
-    log_level: String,
-    #[arg(long, help = "Print performance timing summary on exit")]
-    bench: bool,
-    #[arg(
-        long,
-        help = "Run headless (no TUI), requires a message or --prompt-file"
-    )]
-    headless: bool,
-    #[arg(
-        long,
-        conflicts_with_all = ["headless", "message", "prompt_file", "format"],
-        help = "Serve the Agent Client Protocol on stdio, so an editor runs smelt as its agent"
-    )]
-    acp: bool,
-    #[arg(long, help = "Do not save this session or show it in resume lists")]
-    ephemeral: bool,
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text, help = "Headless output format")]
-    format: OutputFormat,
-    #[arg(long, value_enum, default_value_t = ColorMode::Auto, help = "Color output")]
-    color: ColorMode,
-    #[arg(long, help = "Show tool output in headless mode")]
-    verbose: bool,
-    #[arg(
-        long,
-        value_name = "KEY=VALUE",
-        help = "Override a config setting (e.g. --set vim=true)"
-    )]
-    set: Vec<String>,
-}
-
-impl Args {
-    /// Whether smelt runs without a terminal UI.
-    fn without_ui(&self) -> bool {
-        self.headless || self.acp
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum OutputFormat {
-    Text,
-    Json,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum ColorMode {
-    Auto,
-    Always,
-    Never,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Manage provider authentication (add providers, Codex, Copilot, or Kimi Code login/logout)
-    Auth,
-    /// Print configuration templates
-    Config(ConfigArgs),
-    /// Export canonical session data as JSONL
-    Export(ExportArgs),
-    /// Start the local session/request inspector web UI
-    Inspect(InspectArgs),
-    /// Inspect and maintain session storage
-    Session(SessionArgs),
-    /// Print public runtime status for running smelt processes
-    Status(status::StatusArgs),
-    /// Upgrade smelt from GitHub releases or main
-    Upgrade(upgrade::UpgradeArgs),
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct ConfigArgs {
-    #[command(subcommand)]
-    command: ConfigCommand,
-}
-
-#[derive(Debug, Clone, Subcommand)]
-enum ConfigCommand {
-    /// Print the default init.lua template to stdout
-    Default,
-    /// Load your config without starting a session; exit 1 with the error
-    /// if it fails
-    Check,
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct ExportArgs {
-    #[command(subcommand)]
-    command: ExportCommand,
-}
-
-#[derive(Debug, Clone, Subcommand)]
-enum ExportCommand {
-    /// Export semantic history rows as JSONL
-    History(ExportJsonlArgs),
-    /// Export request audit entries as JSONL
-    Requests(ExportJsonlArgs),
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct ExportJsonlArgs {
-    /// Session id or unique prefix to export
-    session: String,
-    /// Output file path. Defaults to stdout.
-    #[arg(long, short)]
-    output: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct SessionArgs {
-    #[command(subcommand)]
-    command: SessionCommand,
-}
-
-#[derive(Debug, Clone, Subcommand)]
-enum SessionCommand {
-    /// Mark the current session complete after its turn succeeds
-    Complete,
-    /// Check database integrity and storage sizes without changing data
-    Doctor(SessionDoctorArgs),
-    /// Copy every saved session into a new consistent database file
-    Backup(SessionBackupArgs),
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct SessionDoctorArgs {
-    /// Session id or unique prefix whose row counts to include
-    session: Option<String>,
-    /// Print machine-readable JSON
-    #[arg(long)]
-    json: bool,
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct SessionBackupArgs {
-    /// New backup database path; existing files are never overwritten
-    output: PathBuf,
-}
 
 #[derive(Debug, serde::Serialize)]
 struct SessionDoctorOutput {
@@ -263,80 +26,6 @@ struct SessionDoctorOutput {
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stats: Option<smelt_store::StorageStats>,
-}
-
-#[derive(Debug, Clone, clap::Args)]
-struct InspectArgs {
-    /// Session id or prefix to open initially
-    #[arg(long, short)]
-    session: Option<String>,
-    /// Fixed loopback port to bind instead of an ephemeral port
-    #[arg(long)]
-    port: Option<u16>,
-    /// Force opening the browser even when GUI auto-detection is unavailable
-    #[arg(long, conflicts_with = "no_open")]
-    open: bool,
-    /// Do not open a browser; only print the URL
-    #[arg(long)]
-    no_open: bool,
-}
-
-fn inspect_url(base_url: &str, session: Option<&str>) -> Result<String, String> {
-    let Some(session) = session else {
-        return Ok(base_url.to_string());
-    };
-    if !tui::inspect_server::is_safe_session_ref(session) {
-        return Err(
-            "session must be a lowercase hexadecimal ID or prefix of at least 4 characters"
-                .to_string(),
-        );
-    }
-    Ok(format!("{base_url}?session={session}"))
-}
-
-async fn run_inspect_command(args: InspectArgs) {
-    let mut server = match tui::inspect_server::Server::start_on_port(args.port).await {
-        Ok(server) => server,
-        Err(err) => {
-            eprintln!("error: failed to start inspector: {err}");
-            std::process::exit(1);
-        }
-    };
-    let url = match inspect_url(&server.url(), args.session.as_deref()) {
-        Ok(url) => url,
-        Err(err) => {
-            server.stop().await;
-            eprintln!("error: {err}");
-            std::process::exit(2);
-        }
-    };
-
-    println!("Smelt inspector: {url}");
-    if args.no_open {
-        println!("Browser auto-open disabled; press Ctrl-C to stop.");
-    } else if args.open {
-        match smelt_core::opener::open_url(&url) {
-            Ok(()) => println!("Opened inspector in your browser."),
-            Err(err) => eprintln!("warning: could not open browser: {err}"),
-        }
-        println!("Press Ctrl-C to stop.");
-    } else {
-        match smelt_core::opener::open_url_if_available(&url) {
-            smelt_core::opener::OpenResult::Opened => {
-                println!("Opened inspector in your browser. Press Ctrl-C to stop.");
-            }
-            smelt_core::opener::OpenResult::Unavailable(reason) => {
-                println!("Browser auto-open unavailable ({reason}); press Ctrl-C to stop.");
-            }
-            smelt_core::opener::OpenResult::Failed(err) => {
-                eprintln!("warning: could not open browser: {err}");
-                println!("Press Ctrl-C to stop.");
-            }
-        }
-    }
-
-    let _ = tokio::signal::ctrl_c().await;
-    server.stop().await;
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<(), String> {
@@ -361,8 +50,8 @@ fn configured_upgrade_channel(
     })
 }
 
-fn run_config_command(args: ConfigArgs, lua: smelt_core::lua::LuaRuntime) {
-    match args.command {
+fn run_config_command(command: ConfigCommand, lua: smelt_core::lua::LuaRuntime) {
+    match command {
         ConfigCommand::Default => setup::print_default_config(),
         ConfigCommand::Check => {
             if let Err(err) = tui::lua::LuaRuntime::user_settings(lua) {
@@ -373,9 +62,9 @@ fn run_config_command(args: ConfigArgs, lua: smelt_core::lua::LuaRuntime) {
     }
 }
 
-fn run_export_command(args: ExportArgs) {
+fn run_export_command(command: ExportCommand) {
     let sessions = smelt_session::SessionStorage::in_state_dir();
-    let result = match args.command {
+    let result = match command {
         ExportCommand::History(args) => export_jsonl(args, |session, out| {
             sessions
                 .export_history_jsonl(session, out)
@@ -486,8 +175,8 @@ fn run_session_doctor(args: SessionDoctorArgs) -> Result<(), String> {
     }
 }
 
-async fn run_session_command(args: SessionArgs) {
-    let result = match args.command {
+async fn run_session_command(command: SessionCommand) {
+    let result = match command {
         SessionCommand::Complete => {
             smelt_core::session_control::complete_from_env()
                 .await
@@ -655,13 +344,12 @@ async fn async_main(
     //      table, only `cli`/`builtins`/`provider`/`phase` available).
     //      Any `smelt.cli.register_flag{}` calls push specs onto
     //      `LuaShared::cli_flag_specs`.
-    //   2. Extend the auto-derived clap `Command` with those specs and
-    //      parse argv. Static flags from `Args` still resolve through
-    //      the derive; Lua flag values land in `cli_flag_values` for
-    //      `smelt.cli.get(name)` to read back.
+    //   2. Parse argv with those specs next to the built-in command
+    //      line. Built-in flags land in `Args`; Lua flag values land in
+    //      `cli_flag_values` for `smelt.cli.get(name)` to read back.
     //
     // We do the early run BEFORE detecting the `auth` subcommand
-    // because clap can't know about Lua flags until early has fired.
+    // because the parser can't know about Lua flags until early has fired.
     env.set_cwd(cwd.clone());
     let mut lua_runtime = smelt_core::lua::LuaRuntime::new_for_runtime(
         &env,
@@ -689,8 +377,10 @@ async fn async_main(
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
+    // `-C` and the other launch flags were applied above and are left out.
+    let argv = startup::cli_args(std::env::args_os().skip(1));
     let (mut args, lua_flag_values, lua_command) =
-        parse_with_lua_flags(&lua_flag_specs, &lua_command_specs);
+        cli::parse(argv, &lua_flag_specs, &lua_command_specs).unwrap_or_else(|error| error.exit());
     let resume_flag = match lua_flag_values.get("resume") {
         Some(tui::FlagValue::String(id)) => Some(id.clone()),
         _ => None,
@@ -710,20 +400,16 @@ async fn async_main(
                 setup::run_auth_command().await;
                 return None;
             }
-            Commands::Config(config_args) => {
-                run_config_command(config_args, lua_runtime);
+            Commands::Config(command) => {
+                run_config_command(command, lua_runtime);
                 return None;
             }
-            Commands::Export(export_args) => {
-                run_export_command(export_args);
+            Commands::Export(command) => {
+                run_export_command(command);
                 return None;
             }
-            Commands::Inspect(inspect_args) => {
-                run_inspect_command(inspect_args).await;
-                return None;
-            }
-            Commands::Session(session_args) => {
-                run_session_command(session_args).await;
+            Commands::Session(command) => {
+                run_session_command(command).await;
                 return None;
             }
             Commands::Status(status_args) => {
@@ -757,7 +443,7 @@ async fn async_main(
     debug_assert_eq!(
         frontend == smelt_core::FrontendKind::Headless,
         args.without_ui(),
-        "argv pre-scan and clap disagree on --headless"
+        "argv pre-scan and parser disagree on --headless"
     );
     // A Lua subcommand such as `smelt diff` runs its plugin's UI without an
     // agent session: nothing to resume, set up, persist or publish.
@@ -787,7 +473,7 @@ async fn async_main(
         .flatten();
     let has_provider_cli_flags = args.api_base.is_some()
         || args.api_key_env.is_some()
-        || args.r#type.is_some()
+        || args.provider_type.is_some()
         || args.model.is_some();
     if !args.without_ui()
         && agent_session
@@ -1122,101 +808,6 @@ async fn async_main(
     None
 }
 
-/// Parse argv with the static [`Args`] surface augmented by every
-/// `smelt.cli.register_flag{}` and `smelt.cli.register_command{}` spec
-/// declared from `early.lua`. Returns the resolved `Args`, a `name -> value`
-/// map for the Lua flags, and the Lua subcommand if one was given; the caller
-/// stores the last two on `LuaShared` for `smelt.cli.get` and
-/// `smelt.cli.command`.
-///
-/// `-C` was applied before parsing and is left out of argv. On parse error /
-/// `--help` / `--version` clap exits the process via `get_matches_from()` -
-/// matching the original `Args::parse()` behavior.
-fn parse_with_lua_flags(
-    specs: &[tui::FlagSpec],
-    commands: &[tui::CommandSpec],
-) -> (
-    Args,
-    std::collections::HashMap<String, tui::FlagValue>,
-    Option<tui::CommandArgs>,
-) {
-    parse_lua_cli(startup::clap_args(std::env::args_os()), specs, commands)
-}
-
-/// Parse `argv` with the Lua flags and subcommands. A Lua subcommand whose
-/// name a built-in one uses is dropped with a warning, so the built-in
-/// always wins.
-fn parse_lua_cli(
-    argv: Vec<std::ffi::OsString>,
-    specs: &[tui::FlagSpec],
-    commands: &[tui::CommandSpec],
-) -> (
-    Args,
-    std::collections::HashMap<String, tui::FlagValue>,
-    Option<tui::CommandArgs>,
-) {
-    use clap::CommandFactory;
-
-    let built_in = <Args as CommandFactory>::command();
-    let commands: Vec<tui::CommandSpec> = commands
-        .iter()
-        .filter(|spec| {
-            let taken = built_in.find_subcommand(&spec.name).is_some();
-            if taken {
-                eprintln!(
-                    "warning: Lua subcommand `{}` is ignored: smelt already has it",
-                    spec.name
-                );
-            }
-            !taken
-        })
-        .cloned()
-        .collect();
-    from_lua_matches(
-        lua_cli(specs, &commands).get_matches_from(argv),
-        specs,
-        &commands,
-    )
-}
-
-fn lua_cli(specs: &[tui::FlagSpec], commands: &[tui::CommandSpec]) -> clap::Command {
-    use clap::CommandFactory;
-
-    let mut cmd = <Args as CommandFactory>::command();
-    for spec in specs {
-        cmd = cmd.arg(spec.arg());
-    }
-    for spec in commands {
-        cmd = cmd.subcommand(spec.clap());
-    }
-    cmd
-}
-
-fn from_lua_matches(
-    matches: clap::ArgMatches,
-    specs: &[tui::FlagSpec],
-    commands: &[tui::CommandSpec],
-) -> (
-    Args,
-    std::collections::HashMap<String, tui::FlagValue>,
-    Option<tui::CommandArgs>,
-) {
-    use clap::FromArgMatches;
-
-    let command = matches.subcommand().and_then(|(name, sub)| {
-        let spec = commands.iter().find(|spec| spec.name == name)?;
-        Some(spec.read(sub))
-    });
-    let args = <Args as FromArgMatches>::from_arg_matches(&matches)
-        .expect("Args parser must succeed after clap match");
-
-    let values = specs
-        .iter()
-        .map(|spec| (spec.name.clone(), spec.value(&matches)))
-        .collect();
-    (args, values, command)
-}
-
 /// Sends stderr to a log file while the TUI owns the terminal, so stray
 /// output cannot corrupt the display. Dropping it restores the terminal.
 struct StderrRedirect {
@@ -1263,79 +854,5 @@ impl Drop for StderrRedirect {
                 libc::close(saved);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn command(name: &str) -> tui::CommandSpec {
-        tui::CommandSpec {
-            name: name.into(),
-            description: None,
-            args: Some(tui::Operand {
-                name: "ARGS".into(),
-                description: None,
-            }),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn lua_subcommand_reads_its_flags_around_its_args() {
-        let commands = [tui::CommandSpec {
-            flags: vec![tui::FlagSpec {
-                name: "regex".into(),
-                kind: tui::FlagKind::Boolean,
-                default: tui::FlagValue::Boolean(false),
-                description: None,
-                short: Some('e'),
-                long: None,
-                value_optional: false,
-            }],
-            ..command("search")
-        }];
-        let parse = |argv: &[&str]| {
-            let argv = std::iter::once("smelt").chain(argv.iter().copied());
-            let (_, _, command) = parse_lua_cli(argv.map(Into::into).collect(), &[], &commands);
-            let command = command.expect("a Lua subcommand");
-            (command.args, command.flags["regex"].clone())
-        };
-        let on = tui::FlagValue::Boolean(true);
-        let off = tui::FlagValue::Boolean(false);
-        assert_eq!(parse(&["search", "foo"]), (vec!["foo".into()], off.clone()));
-        assert_eq!(
-            parse(&["search", "-e", "fo+"]),
-            (vec!["fo+".into()], on.clone())
-        );
-        assert_eq!(
-            parse(&["search", "fo+", "--regex"]),
-            (vec!["fo+".into()], on)
-        );
-        assert_eq!(parse(&["search", "--", "-e"]), (vec!["-e".into()], off));
-    }
-
-    #[test]
-    fn built_in_subcommand_wins_over_a_lua_one_of_the_same_name() {
-        let commands = [command("status"), command("diff")];
-        let (args, _, lua) = parse_lua_cli(vec!["smelt".into(), "status".into()], &[], &commands);
-        assert!(matches!(args.command, Some(Commands::Status(_))));
-        assert_eq!(lua, None);
-
-        let (args, _, lua) = parse_lua_cli(
-            vec!["smelt".into(), "diff".into(), "branch".into()],
-            &[],
-            &commands,
-        );
-        assert!(args.command.is_none());
-        assert_eq!(
-            lua,
-            Some(tui::CommandArgs {
-                name: "diff".into(),
-                args: vec!["branch".into()],
-                ..Default::default()
-            })
-        );
     }
 }

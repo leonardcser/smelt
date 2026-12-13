@@ -1,11 +1,12 @@
+mod client;
 mod process;
+mod schema;
 pub mod tools;
 
-use process::{spawn_local_process, ProcessCleanup};
+use client::McpClient;
+use process::{spawn_local_process, LocalProcess, ProcessCleanup};
 use protocol::log;
-use rmcp::model::{CallToolRequestParams, ServerPeerInfo};
-use rmcp::service::RunningService;
-use rmcp::ServiceExt;
+use schema::{ContentBlock, ResourceContents};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -58,24 +59,17 @@ pub struct McpServerInfo {
     pub instructions: String,
 }
 
-impl From<&ServerPeerInfo> for McpServerInfo {
-    fn from(info: &ServerPeerInfo) -> Self {
-        let (name, version) = info
+impl From<schema::InitializeResult> for McpServerInfo {
+    fn from(result: schema::InitializeResult) -> Self {
+        let (name, version) = result
             .server_info
-            .as_ref()
-            .map(|imp| (imp.name.clone(), imp.version.clone()))
+            .map(|implementation| (implementation.name, implementation.version))
             .unwrap_or_default();
         Self {
             name,
             version,
-            instructions: info.instructions.clone().unwrap_or_default(),
+            instructions: result.instructions.unwrap_or_default(),
         }
-    }
-}
-
-impl From<Arc<ServerPeerInfo>> for McpServerInfo {
-    fn from(info: Arc<ServerPeerInfo>) -> Self {
-        Self::from(info.as_ref())
     }
 }
 
@@ -141,7 +135,7 @@ fn now_ms() -> u64 {
 }
 
 /// Per-server state. Splits sync-readable status and tool metadata from
-/// the async-only client handle (`tokio::RwLock`). Lua bindings never need
+/// the async-only connection (`tokio::RwLock`). Lua bindings never need
 /// to enter the tokio runtime; `call_tool` uses the async lock once per
 /// invocation.
 pub struct McpServer {
@@ -151,9 +145,23 @@ pub struct McpServer {
     status: watch::Sender<McpStatus>,
     info: StdRwLock<Option<McpServerInfo>>,
     tools: StdRwLock<Vec<McpToolDef>>,
-    client: RwLock<Option<RunningService<rmcp::RoleClient, ()>>>,
+    connection: RwLock<Option<Connection>>,
     process_cleanup: Mutex<Option<ProcessCleanup>>,
     cancel: CancellationToken,
+}
+
+/// A connected server: the MCP session and the process it runs in.
+struct Connection {
+    client: McpClient,
+    process: LocalProcess,
+}
+
+impl Connection {
+    /// End the server's input, then let it exit.
+    async fn close(self) {
+        self.client.close().await;
+        self.process.shutdown().await;
+    }
 }
 
 impl McpServer {
@@ -171,7 +179,7 @@ impl McpServer {
             status,
             info: StdRwLock::new(None),
             tools: StdRwLock::new(Vec::new()),
-            client: RwLock::new(None),
+            connection: RwLock::new(None),
             process_cleanup: Mutex::new(None),
             cancel: CancellationToken::new(),
         }
@@ -255,36 +263,39 @@ impl McpServer {
             cmd.env(k, v);
         }
 
-        let transport = {
+        let (client, process) = {
             let mut process_cleanup = self.process_cleanup.lock().await;
             if self.cancel.is_cancelled() {
                 return;
             }
-            let (transport, cleanup) = match spawn_local_process(cmd) {
-                Ok(process) => process,
+            let spawned = match spawn_local_process(cmd) {
+                Ok(spawned) => spawned,
                 Err(e) => return self.record_failure(format!("failed to spawn: {e}")).await,
             };
-            *process_cleanup = Some(cleanup);
-            transport
+            *process_cleanup = Some(spawned.cleanup);
+            (
+                McpClient::start(spawned.stdout, spawned.stdin),
+                spawned.process,
+            )
         };
 
-        let client = tokio::select! {
+        let info = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return,
-            result = tokio::time::timeout(timeout_dur, ().serve(transport)) => match result {
-                Ok(Ok(client)) => client,
+            result = tokio::time::timeout(timeout_dur, client.peer().initialize()) => match result {
+                Ok(Ok(info)) => info,
                 Ok(Err(error)) => {
                     return self.record_failure(format!("handshake failed: {error}")).await;
                 }
                 Err(_) => return self.record_failure("connection timed out".into()).await,
             },
         };
-        self.set_info(client.peer_info().map(McpServerInfo::from));
+        self.set_info(Some(McpServerInfo::from(info)));
 
         let mcp_tools = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return,
-            result = tokio::time::timeout(timeout_dur, client.list_all_tools()) => match result {
+            result = tokio::time::timeout(timeout_dur, client.peer().list_tools()) => match result {
                 Ok(Ok(tools)) => tools,
                 Ok(Err(error)) => {
                     return self.record_failure(format!("list_tools failed: {error}")).await;
@@ -295,23 +306,16 @@ impl McpServer {
 
         let tool_defs: Vec<McpToolDef> = mcp_tools
             .into_iter()
-            .map(|t| {
-                let tool_name = t.name.to_string();
-                let input_schema = t.schema_as_json_value();
-                let description = t.description.clone().unwrap_or_default().to_string();
-                let read_only = t
+            .map(|t| McpToolDef {
+                server_name: self.name.clone(),
+                tool_name: t.name,
+                description: t.description.unwrap_or_default(),
+                input_schema: serde_json::Value::Object(t.input_schema),
+                timeout: timeout_dur,
+                read_only: t
                     .annotations
-                    .as_ref()
                     .and_then(|annotations| annotations.read_only_hint)
-                    .unwrap_or(false);
-                McpToolDef {
-                    server_name: self.name.clone(),
-                    tool_name,
-                    description,
-                    input_schema,
-                    timeout: timeout_dur,
-                    read_only,
-                }
+                    .unwrap_or(false),
             })
             .collect();
 
@@ -324,12 +328,12 @@ impl McpServer {
             }),
         );
 
-        let mut installed = self.client.write().await;
+        let mut installed = self.connection.write().await;
         if self.cancel.is_cancelled() {
             return;
         }
         self.set_tools(tool_defs);
-        *installed = Some(client);
+        *installed = Some(Connection { client, process });
         self.set_status(McpStatus::Connected { since_ms: now_ms() });
     }
 
@@ -344,30 +348,23 @@ impl McpServer {
 
     async fn disconnect(&self) -> Result<(), String> {
         self.cancel.cancel();
-        let mut failures = Vec::new();
-        if let Some(client) = self.client.write().await.take() {
-            if let Err(error) = client.cancel().await {
-                failures.push(format!("service cancellation failed: {error}"));
-            }
+        let connection = self.connection.write().await.take();
+        if let Some(connection) = connection {
+            connection.close().await;
         }
         let cleanup = self.process_cleanup.lock().await.take();
-        if let Some(cleanup) = cleanup {
-            if let Err(error) = cleanup.wait().await {
-                failures.push(format!(
-                    "process cleanup failed ({:?}): {error}",
-                    error.kind
-                ));
-            }
-        }
-        if failures.is_empty() {
+        let failure = match cleanup {
+            Some(cleanup) => cleanup.wait().await.err(),
+            None => None,
+        };
+        let Some(error) = failure else {
             self.set_status(McpStatus::Disabled);
-            Ok(())
-        } else {
-            let message = failures.join("; ");
-            self.record_failure(format!("disconnect failed: {message}"))
-                .await;
-            Err(message)
-        }
+            return Ok(());
+        };
+        let message = format!("process cleanup failed ({:?}): {error}", error.kind);
+        self.record_failure(format!("disconnect failed: {message}"))
+            .await;
+        Err(message)
     }
 
     async fn call_tool(
@@ -377,19 +374,18 @@ impl McpServer {
         timeout: Duration,
     ) -> Result<McpToolOutput, String> {
         let peer = {
-            let guard = self.client.read().await;
+            let guard = self.connection.read().await;
             guard
                 .as_ref()
-                .map(|svc| svc.peer().clone())
+                .map(|connection| connection.client.peer().clone())
                 .ok_or_else(|| format!("MCP server '{}' not connected", self.name))?
         };
 
-        let mut params = CallToolRequestParams::new(tool_name.to_string());
-        if let Some(obj) = args.as_object() {
-            params = params.with_arguments(obj.clone());
-        }
-
-        let result = tokio::time::timeout(timeout, peer.call_tool(params))
+        let arguments = match args {
+            serde_json::Value::Object(arguments) => Some(arguments),
+            _ => None,
+        };
+        let result = tokio::time::timeout(timeout, peer.call_tool(tool_name, arguments))
             .await
             .map_err(|_| "MCP tool call timed out".to_string())?
             .map_err(|e| format!("MCP tool call failed: {e}"))?;
@@ -810,12 +806,12 @@ pub struct McpToolOutput {
     pub attachments: Vec<protocol::ToolAttachment>,
 }
 
-fn image_attachments(content: &[rmcp::model::ContentBlock]) -> Vec<protocol::ToolAttachment> {
+fn image_attachments(content: &[ContentBlock]) -> Vec<protocol::ToolAttachment> {
     content
         .iter()
         .filter_map(|item| match item {
-            rmcp::model::ContentBlock::Image(image) => {
-                protocol::image::image_attachment_from_base64(&image.data, &image.mime_type)
+            ContentBlock::Image { data, mime_type } => {
+                protocol::image::image_attachment_from_base64(data, mime_type)
             }
             _ => None,
         })
@@ -825,28 +821,20 @@ fn image_attachments(content: &[rmcp::model::ContentBlock]) -> Vec<protocol::Too
 /// Flatten MCP tool content into a single text payload. Text and embedded
 /// text resources are kept verbatim; binary and linked content become labels.
 /// Empty parts are skipped so the joined output never contains blank lines.
-pub(crate) fn format_call_tool_content(content: Vec<rmcp::model::ContentBlock>) -> String {
+fn format_call_tool_content(content: Vec<ContentBlock>) -> String {
     let mut parts = Vec::new();
     for item in content {
         let part = match item {
-            rmcp::model::ContentBlock::Text(text) => text.text,
-            rmcp::model::ContentBlock::Image(image) => {
-                format!("[image: {}]", image.mime_type)
-            }
-            rmcp::model::ContentBlock::Audio(audio) => {
-                format!("[audio: {}]", audio.mime_type)
-            }
-            rmcp::model::ContentBlock::Resource(resource) => match resource.resource {
-                rmcp::model::ResourceContents::TextResourceContents { text, .. } => text,
-                rmcp::model::ResourceContents::BlobResourceContents { blob, .. } => {
-                    format!("[blob: {} bytes]", blob.len())
-                }
-                _ => continue,
+            ContentBlock::Text { text } => text,
+            ContentBlock::Image { mime_type, .. } => format!("[image: {mime_type}]"),
+            ContentBlock::Audio { mime_type } => format!("[audio: {mime_type}]"),
+            ContentBlock::Resource { resource } => match resource {
+                ResourceContents::Text { text } => text,
+                ResourceContents::Blob { blob } => format!("[blob: {} bytes]", blob.len()),
+                ResourceContents::Unknown(_) => continue,
             },
-            rmcp::model::ContentBlock::ResourceLink(resource) => {
-                format!("[resource: {}]", resource.uri)
-            }
-            _ => continue,
+            ContentBlock::ResourceLink { uri } => format!("[resource: {uri}]"),
+            ContentBlock::Unknown => continue,
         };
         if !part.is_empty() {
             parts.push(part);
@@ -856,7 +844,7 @@ pub(crate) fn format_call_tool_content(content: Vec<rmcp::model::ContentBlock>) 
 }
 
 fn format_call_tool_output(
-    content: Vec<rmcp::model::ContentBlock>,
+    content: Vec<ContentBlock>,
     structured_content: Option<serde_json::Value>,
 ) -> String {
     let output = format_call_tool_content(content);
@@ -884,7 +872,6 @@ fn sanitize_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rmcp::model::{ContentBlock, Resource, ResourceContents};
     use serde_json::json;
 
     fn test_cwd() -> PathBuf {
@@ -1010,6 +997,23 @@ mod tests {
 
     // ── format_call_tool_content ─────────────────────────────────────
 
+    /// Content blocks as a server sends them.
+    fn content(blocks: serde_json::Value) -> Vec<ContentBlock> {
+        serde_json::from_value(blocks).unwrap()
+    }
+
+    fn text(text: &str) -> serde_json::Value {
+        json!({"type": "text", "text": text})
+    }
+
+    fn image(data: &str, mime_type: &str) -> serde_json::Value {
+        json!({"type": "image", "data": data, "mimeType": mime_type})
+    }
+
+    fn text_resource(text: &str) -> serde_json::Value {
+        json!({"type": "resource", "resource": {"uri": "file:///x", "mimeType": "text/plain", "text": text}})
+    }
+
     #[test]
     fn format_empty_content_returns_empty_string() {
         assert_eq!(format_call_tool_content(vec![]), "");
@@ -1017,22 +1021,19 @@ mod tests {
 
     #[test]
     fn format_text_content_passes_through_verbatim() {
-        let items = vec![ContentBlock::text("hello world")];
+        let items = content(json!([text("hello world")]));
         assert_eq!(format_call_tool_content(items), "hello world");
     }
 
     #[test]
     fn format_image_content_emits_mime_placeholder() {
-        let items = vec![ContentBlock::image("base64data", "image/png")];
+        let items = content(json!([image("base64data", "image/png")]));
         assert_eq!(format_call_tool_content(items), "[image: image/png]");
     }
 
     #[test]
     fn image_content_becomes_attachments() {
-        let items = vec![
-            ContentBlock::text("caption"),
-            ContentBlock::image("AAAA", "image/png"),
-        ];
+        let items = content(json!([text("caption"), image("AAAA", "image/png")]));
         let images = image_attachments(&items);
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].mime(), "image/png");
@@ -1041,20 +1042,26 @@ mod tests {
 
     #[test]
     fn format_audio_content_emits_mime_placeholder() {
-        let items = vec![ContentBlock::audio("base64data", "audio/wav")];
+        let items =
+            content(json!([{"type": "audio", "data": "base64data", "mimeType": "audio/wav"}]));
         assert_eq!(format_call_tool_content(items), "[audio: audio/wav]");
     }
 
     #[test]
     fn format_resource_link_emits_uri_placeholder() {
-        let items = vec![ContentBlock::resource_link(Resource::new(
-            "file:///report.txt",
-            "report.txt",
-        ))];
+        let items = content(json!([
+            {"type": "resource_link", "uri": "file:///report.txt", "name": "report.txt"}
+        ]));
         assert_eq!(
             format_call_tool_content(items),
             "[resource: file:///report.txt]"
         );
+    }
+
+    #[test]
+    fn format_skips_unknown_content_types() {
+        let items = content(json!([{"type": "hologram", "data": "?"}, text("kept")]));
+        assert_eq!(format_call_tool_content(items), "kept");
     }
 
     #[test]
@@ -1066,7 +1073,7 @@ mod tests {
     #[test]
     fn text_content_takes_precedence_over_structured_content() {
         let output = format_call_tool_output(
-            vec![ContentBlock::text("human-readable")],
+            content(json!([text("human-readable")])),
             Some(json!({"answer": 42})),
         );
         assert_eq!(output, "human-readable");
@@ -1074,29 +1081,25 @@ mod tests {
 
     #[test]
     fn format_text_resource_keeps_inner_text() {
-        let items = vec![ContentBlock::resource(ResourceContents::text(
-            "resource body",
-            "file:///x",
-        ))];
+        let items = content(json!([text_resource("resource body")]));
         assert_eq!(format_call_tool_content(items), "resource body");
     }
 
     #[test]
     fn format_blob_resource_emits_byte_count_placeholder() {
-        let items = vec![ContentBlock::resource(ResourceContents::blob(
-            "abcdefghij",
-            "file:///x",
-        ))];
+        let items = content(json!([
+            {"type": "resource", "resource": {"uri": "file:///x", "blob": "abcdefghij"}}
+        ]));
         assert_eq!(format_call_tool_content(items), "[blob: 10 bytes]");
     }
 
     #[test]
     fn format_joins_parts_with_newline() {
-        let items = vec![
-            ContentBlock::text("first"),
-            ContentBlock::text("second"),
-            ContentBlock::image("data", "image/jpeg"),
-        ];
+        let items = content(json!([
+            text("first"),
+            text("second"),
+            image("data", "image/jpeg")
+        ]));
         assert_eq!(
             format_call_tool_content(items),
             "first\nsecond\n[image: image/jpeg]"
@@ -1105,20 +1108,13 @@ mod tests {
 
     #[test]
     fn format_skips_empty_text_parts() {
-        let items = vec![
-            ContentBlock::text(""),
-            ContentBlock::text("only"),
-            ContentBlock::text(""),
-        ];
+        let items = content(json!([text(""), text("only"), text("")]));
         assert_eq!(format_call_tool_content(items), "only");
     }
 
     #[test]
     fn format_skips_empty_resource_text_parts() {
-        let items = vec![
-            ContentBlock::resource(ResourceContents::text("", "file:///empty")),
-            ContentBlock::text("kept"),
-        ];
+        let items = content(json!([text_resource(""), text("kept")]));
         assert_eq!(format_call_tool_content(items), "kept");
     }
 
@@ -1176,7 +1172,8 @@ mod tests {
                     command: vec![
                         "sh".into(),
                         "-c".into(),
-                        "pwd > \"$MCP_CWD_MARKER\"; sleep 30".into(),
+                        // Renamed into place, so the marker never exists empty.
+                        "pwd > \"$MCP_CWD_MARKER.tmp\"; mv \"$MCP_CWD_MARKER.tmp\" \"$MCP_CWD_MARKER\"; sleep 30".into(),
                     ],
                     env: HashMap::from([(
                         "MCP_CWD_MARKER".into(),
@@ -1211,6 +1208,89 @@ mod tests {
 
         assert!(cleanup.is_finished());
         assert!(server.process_cleanup.lock().await.is_none());
+    }
+
+    /// A server named "sh" that answers `initialize` and `tools/list` (ids 0
+    /// and 1) with one read-only tool `echo`, then runs `rest`.
+    #[cfg(unix)]
+    fn scripted_server(rest: &str) -> HashMap<String, McpServerConfig> {
+        let script = format!(
+            r#"
+            read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"sh","version":"1"}},"instructions":"be nice"}}}}'
+            read -r _
+            read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"tools":[{{"name":"echo","description":"Echoes","inputSchema":{{"type":"object"}},"annotations":{{"readOnlyHint":true}}}}]}}}}'
+            {rest}
+            "#
+        );
+        HashMap::from([(
+            "sh".into(),
+            McpServerConfig {
+                description: String::new(),
+                enabled: true,
+                transport: McpTransportConfig::Local {
+                    command: vec!["sh".into(), "-c".into(), script],
+                    env: HashMap::new(),
+                    timeout: 30_000,
+                },
+            },
+        )])
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_server_tools_are_discovered_and_called() {
+        // One tools/call (id 2) whose result holds a lone surrogate, then an
+        // exit once input ends.
+        let desired = scripted_server(
+            r#"read -r _; printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"cut \ud83d"}]}}'
+            cat > /dev/null"#,
+        );
+        let manager = McpManager::start(&desired, &test_cwd()).await;
+        let server = manager.server("sh").unwrap();
+        assert!(
+            matches!(server.status(), McpStatus::Connected { .. }),
+            "{:?}",
+            server.status()
+        );
+        let info = server.info().unwrap();
+        assert_eq!(
+            (info.name.as_str(), info.instructions.as_str()),
+            ("sh", "be nice")
+        );
+        let tools = manager.tool_defs();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].qualified_name(), "sh_echo");
+        assert_eq!(tools[0].access(), protocol::Access::Read);
+
+        let output = manager
+            .call_tool("sh", "echo", json!({}), Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(output.text, "cut \u{fffd}");
+
+        let cleanup = server.process_cleanup.lock().await.clone().unwrap();
+        manager.reconcile(HashMap::new(), test_cwd()).await;
+        assert!(cleanup.is_finished());
+        assert!(matches!(server.status(), McpStatus::Disabled));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connected_server_that_exits_is_reaped_and_fails_calls() {
+        let manager = McpManager::start(&scripted_server("exit 0"), &test_cwd()).await;
+        let server = manager.server("sh").unwrap();
+        assert!(matches!(server.status(), McpStatus::Connected { .. }));
+        let cleanup = server.process_cleanup.lock().await.clone().unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), cleanup.wait())
+            .await
+            .expect("the exited server is reaped without a disconnect")
+            .unwrap();
+        let error = manager
+            .call_tool("sh", "echo", json!({}), Duration::from_secs(30))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("MCP tool call failed"), "{error}");
     }
 
     #[cfg(unix)]

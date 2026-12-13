@@ -122,15 +122,12 @@ fn changed(shared: &SharedRef) {
 
 /// `smelt.settings.<path>: unknown setting`, naming the closest of `known`.
 fn unknown_setting(path: &str, key: &str, known: &[&str]) -> LuaError {
-    let closest = known
-        .iter()
-        .map(|name| (strsim::jaro_winkler(key, name), name))
-        .filter(|(score, _)| *score >= 0.8)
-        .max_by(|a, b| a.0.total_cmp(&b.0));
-    LuaError::external(match closest {
-        Some((_, name)) => format!("smelt.settings.{path}: unknown setting, did you mean {name}?"),
-        None => format!("smelt.settings.{path}: unknown setting"),
-    })
+    LuaError::external(
+        match smelt_buffer::text::closest(key, known.iter().copied()) {
+            Some(name) => format!("smelt.settings.{path}: unknown setting, did you mean {name}?"),
+            None => format!("smelt.settings.{path}: unknown setting"),
+        },
+    )
 }
 
 impl TableSettingDecl {

@@ -723,6 +723,17 @@ fn session_reader(id: &str) -> smelt_store::SessionReader {
         .unwrap()
 }
 
+/// The session's request audit, as `smelt export requests` writes it.
+fn exported_requests(id: &str) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    session_reader(id).export_requests_jsonl(&mut out).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 /// How many saves of the current session reached the store.
 fn durable_saves(app: &TestApp) -> u64 {
     app.tui
@@ -1666,14 +1677,10 @@ fn request_audit_with_equal_body_and_response_keeps_both() {
     });
     app.flush_persist();
 
-    let reader = session_reader(&session_id);
-    let requests = reader
-        .requests(&smelt_store::RequestAuditQuery::default())
-        .unwrap();
+    let requests = exported_requests(&session_id);
     assert_eq!(requests.len(), 1);
-    let payloads = reader.request_payloads(requests[0].id).unwrap().unwrap();
-    assert_eq!(payloads.body, Some(serde_json::json!({})));
-    assert_eq!(payloads.response, Some(serde_json::json!({})));
+    assert_eq!(requests[0]["body"], serde_json::json!({}));
+    assert_eq!(requests[0]["response"], serde_json::json!({}));
 }
 
 #[test]
@@ -1697,10 +1704,7 @@ fn stale_request_audit_after_session_switch_is_dropped() {
     app.flush_persist();
 
     for id in [&old_id, &new_id] {
-        assert!(session_reader(id)
-            .requests(&smelt_store::RequestAuditQuery::default())
-            .unwrap()
-            .is_empty());
+        assert!(exported_requests(id).is_empty());
     }
 }
 

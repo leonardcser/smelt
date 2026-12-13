@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -14,6 +14,7 @@ smelt-protocol = { path = "crates/protocol" }
 smelt-llm = { path = "crates/llm" }
 smelt-kernel = { path = "crates/kernel" }
 smelt-mcp = { path = "crates/mcp" }
+smelt-jsonrpc = { path = "crates/jsonrpc" }
 smelt-engine = { path = "crates/engine" }
 smelt-style = { path = "crates/style", version = "0.6.2" }
 smelt-ansi = { path = "crates/ansi", version = "0.5.0" }
@@ -36,6 +37,7 @@ smelt-test-support = { path = "crates/test-support" }
 smelt-mermaid = { path = "crates/mermaid" }
 smelt-sandbox = { path = "crates/sandbox" }
 smelt-tools = { path = "crates/tools" }
+smelt-cli = { path = "crates/cli" }
 
 # Async / runtime
 tokio = { version = "1", default-features = false }
@@ -61,7 +63,6 @@ sha2 = "0.11"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 
 # Globbing
-glob = "0.3"
 globset = "0.4"
 ignore = "0.4"
 
@@ -101,7 +102,6 @@ smelt-core = { workspace = true }
 smelt-perf = { workspace = true }
 smelt-tui = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "signal", "time", "process", "io-std"] }
-clap = { version = "4", features = ["derive"] }
 crossterm = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
@@ -110,10 +110,10 @@ libc = { workspace = true }
 smelt-store = { workspace = true }
 semver = "1.0.28"
 sha2.workspace = true
-atomic-write-file = "0.3"
 smelt-tools.workspace = true
 smelt-session.workspace = true
 smelt-harness.workspace = true
+smelt-cli.workspace = true
 
 [profile.release]
 strip = true
