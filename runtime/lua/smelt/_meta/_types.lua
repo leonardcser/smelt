@@ -500,6 +500,16 @@
 ---@field branch string Branch name on the remote, such as `main`.
 ---@field gone boolean The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote.
 
+--- One distinct prompt in ranked history results.
+---@class smelt.history.Match
+---@field text string Original text of the latest occurrence, including whitespace.
+---@field index integer Latest 1-based position in `entries()` (larger is newer).
+---@field frequency integer Stored occurrences after trimming surrounding whitespace. Consecutive duplicates are suppressed when recording.
+---@field match smelt.history.MatchKind How the query matched this prompt.
+
+---@class smelt.history.MatchOpts
+---@field limit? integer Maximum number of results. Defaults to 50.
+
 --- Single-line input handle returned by `smelt.input.new(opts)`.
 ---@class smelt.input.Input
 ---@field win fun(): smelt.win.Win Return the underlying Win handle for layout, focus, and advanced event bindings.
@@ -1363,6 +1373,9 @@
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 ---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
+
+--- Strongest matching tier. An empty query returns `recent`.
+---@alias smelt.history.MatchKind "recent"|"exact"|"prefix"|"word_start"|"substring"|"fuzzy"
 
 ---@alias smelt.input.Event "change"|"submit"|"cancel"
 

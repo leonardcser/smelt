@@ -79,13 +79,10 @@ impl History {
         self.entries.iter().map(String::as_str)
     }
 
-    /// Up to `limit` entry indices (oldest first) matching `query`, best
-    /// first. See [`HistoryIndex::search`].
-    pub fn search(&mut self, query: &str, limit: usize) -> Vec<usize> {
+    pub fn search_index(&mut self) -> &HistoryIndex {
         let entries = &self.entries;
         self.search_index
             .get_or_insert_with(|| HistoryIndex::build(entries.iter().map(String::as_str)))
-            .search(query, limit)
     }
 }
 
@@ -172,8 +169,11 @@ mod tests {
     fn search_sees_entries_pushed_after_a_previous_search() {
         let (_dir, mut h) = history();
         h.push("deploy staging".into());
-        assert_eq!(h.search("deploy", 10), vec![0]);
+        assert_eq!(h.search_index().search("deploy", 10), vec![0]);
         h.push("deploy prod".into());
-        assert_eq!(h.search("deploy", 10), vec![1, 0]);
+        assert_eq!(h.search_index().search("deploy", 10), vec![1, 0]);
+        h.push("deploy staging".into());
+        let latest = h.search_index().matches("deploy", 1).next().unwrap();
+        assert_eq!((latest.index, latest.frequency), (2, 2));
     }
 }

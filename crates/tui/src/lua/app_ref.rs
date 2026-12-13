@@ -476,8 +476,8 @@ impl ConversationLuaHost<'_> {
         self.app.prompt.history_entries()
     }
 
-    pub(crate) fn search_prompt_history(&mut self, query: &str, limit: usize) -> Vec<usize> {
-        self.app.prompt.search_history(query, limit)
+    pub(crate) fn history_index(&mut self) -> &smelt_core::fuzzy::history::HistoryIndex {
+        self.app.prompt.history_index()
     }
 }
 

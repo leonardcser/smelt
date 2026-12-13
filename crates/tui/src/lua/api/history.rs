@@ -1,10 +1,57 @@
 //! `smelt.history` bindings - past submitted prompts.
-//!   entries()      → array of strings (oldest first)
-//!   search(query, limit?) → 1-based indices into entries(), best first.
 
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
+
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.history.MatchOpts")]
+struct MatchOpts {
+    /// Maximum number of results. Defaults to 50.
+    limit: Option<usize>,
+}
+
+/// Strongest matching tier. An empty query returns `recent`.
+#[derive(Debug, LuaAlias)]
+#[lua(
+    name = "smelt.history.MatchKind",
+    mirror = "smelt_core::fuzzy::history::Tier"
+)]
+enum MatchKind {
+    Recent,
+    Exact,
+    Prefix,
+    WordStart,
+    Substring,
+    Fuzzy,
+}
+
+/// One distinct prompt in ranked history results.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.history.Match")]
+struct HistoryMatch {
+    /// Original text of the latest occurrence, including whitespace.
+    text: LuaString,
+    /// Latest 1-based position in `entries()` (larger is newer).
+    index: usize,
+    /// Stored occurrences after trimming surrounding whitespace. Consecutive duplicates are suppressed when recording.
+    frequency: usize,
+    /// How the query matched this prompt.
+    #[lua(rename = "match")]
+    kind: MatchKind,
+}
+
+impl IntoLua for HistoryMatch {
+    fn into_lua(self, lua: &Lua) -> LuaResult<LuaValue> {
+        let row = lua.create_table_with_capacity(0, 4)?;
+        row.raw_set("text", self.text)?;
+        row.raw_set("index", self.index)?;
+        row.raw_set("frequency", self.frequency)?;
+        row.raw_set("match", self.kind)?;
+        Ok(LuaValue::Table(row))
+    }
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
@@ -29,26 +76,45 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .unwrap_or_default(),
         )
     })?;
-    m.private_fn("entry", &["index"], |lua, index: usize| {
-        crate::lua::try_with_conversation_host(|host| {
-            host.prompt_history()
-                .nth(index.checked_sub(1)?)
-                .map(|entry| lua.create_string(entry))
-        })
-        .flatten()
-        .transpose()
-    })?;
+    m.fn_(
+        "entry",
+        "Return one original prompt by its 1-based history index, or nil if out of range.",
+        &["index"],
+        |lua, index: usize| {
+            crate::lua::try_with_conversation_host(|host| {
+                host.prompt_history()
+                    .nth(index.checked_sub(1)?)
+                    .map(|entry| lua.create_string(entry))
+            })
+            .flatten()
+            .transpose()
+        },
+    )?;
     m.fn_(
         "search",
-        "Search prompt history for `query`. Every query word must appear in the entry; whole-entry, prefix and word-start matches rank above substring matches, then fuzzy matches on the first line. Within a tier, matches near the start of the first line rank above matches further along it, then on later lines; newer entries break ties. Duplicates are dropped, and an empty query lists the newest entries. Returns up to `limit` (default: all) 1-based indices into `entries()`, best first.",
+        "Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then fuzzy first-line matches. Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.",
         &["query", "limit"],
         |_, (query, limit): (String, Option<usize>)| -> LuaResult<Vec<usize>> {
             let limit = limit.unwrap_or(usize::MAX);
-            let matches = crate::lua::try_with_conversation_host(|host| {
-                host.search_prompt_history(&query, limit)
-            })
-            .unwrap_or_default();
-            Ok(matches.into_iter().map(|index| index + 1).collect())
+            Ok(crate::lua::try_with_conversation_host(|host| {
+                host.history_index().matches(&query, limit).map(|hit| hit.index + 1).collect()
+            }).unwrap_or_default())
+        },
+    )?;
+    m.fn_(
+        "matches",
+        "Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.history.matches(\"run the\", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.",
+        &["query", "opts"],
+        |lua, (query, opts): (String, Option<MatchOpts>)| -> LuaResult<Vec<HistoryMatch>> {
+            let limit = opts.and_then(|opts| opts.limit).unwrap_or(50);
+            crate::lua::try_with_conversation_host(|host| {
+                host.history_index().matches(&query, limit).map(|hit| Ok(HistoryMatch {
+                    text: lua.create_string(hit.text)?,
+                    index: hit.index + 1,
+                    frequency: hit.frequency,
+                    kind: hit.tier.into(),
+                })).collect()
+            }).unwrap_or_else(|| Ok(Vec::new()))
         },
     )?;
     Ok(())

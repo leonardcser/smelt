@@ -240,8 +240,8 @@ impl PromptRuntime {
         self.history.entries()
     }
 
-    pub(crate) fn search_history(&mut self, query: &str, limit: usize) -> Vec<usize> {
-        self.history.search(query, limit)
+    pub(crate) fn history_index(&mut self) -> &smelt_core::fuzzy::history::HistoryIndex {
+        self.history.search_index()
     }
 
     pub(crate) fn try_queue_turn(&mut self, queued: QueuedInput) -> bool {

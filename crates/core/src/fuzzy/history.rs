@@ -1,14 +1,13 @@
 //! Prompt-history search behind `smelt.history.search`.
 //!
-//! Each query word must appear in the entry. Matches rank by tier, best
-//! first: the whole entry, an entry prefix, every word at a word start, every
-//! word as a substring, then a fuzzy match on the first line. Within a tier,
+//! Literal matches require every query word. Exact entries and complete
+//! prefixes lead, followed by word starts (including partial prefixes),
+//! substrings, then fuzzy matches on the first line. Within a tier,
 //! matches visible in the picker row beat matches further along the first
-//! line, which beat matches on later lines; then newer entries beat older
-//! ones. Case is smart: an uppercase query letter makes the search
-//! case-sensitive.
+//! line, which beat matches on later lines. Prefer phrases and whole words
+//! before breaking ties by recency. Uppercase queries are case-sensitive.
 
-use std::collections::HashSet;
+use std::collections::{BinaryHeap, HashMap};
 
 use smelt_buffer::text;
 
@@ -26,13 +25,32 @@ pub struct HistoryIndex {
 struct IndexedEntry {
     /// Position in the oldest-first history.
     index: usize,
-    /// Entry with surrounding whitespace trimmed; its first line is the label.
+    frequency: usize,
+    /// Keep the original prompt for recall. Match against trimmed text.
     text: Box<str>,
-    folded: Box<str>,
+    /// Only store a second copy when case folding changes the text.
+    folded: Option<Box<str>>,
+    trimmed: std::ops::Range<usize>,
+}
+
+impl IndexedEntry {
+    fn trimmed(&self) -> &str {
+        text::slice(&self.text, self.trimmed.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryMatch<'a> {
+    pub text: &'a str,
+    /// Latest zero-based position in the oldest-first history.
+    pub index: usize,
+    pub frequency: usize,
+    pub tier: Tier,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tier {
+pub enum Tier {
+    Recent,
     Exact,
     Prefix,
     WordStart,
@@ -51,13 +69,40 @@ enum Placement {
     Body,
 }
 
+/// A whole phrase beats an unfinished prefix, then other partial phrases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    Whole,
+    PartialPrefix,
+    Partial,
+    Separate { partial: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Quality {
+    Exact,
+    Prefix,
+    WordStart(Placement, Shape),
+    Substring(Placement, Shape),
+    Fuzzy(std::cmp::Reverse<u16>),
+}
+
+impl Quality {
+    fn tier(self) -> Tier {
+        match self {
+            Self::Exact => Tier::Exact,
+            Self::Prefix | Self::WordStart(_, Shape::PartialPrefix) => Tier::Prefix,
+            Self::WordStart(..) => Tier::WordStart,
+            Self::Substring(..) => Tier::Substring,
+            Self::Fuzzy(_) => Tier::Fuzzy,
+        }
+    }
+}
+
 /// Sort key of one match; lower is better.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
-    tier: Tier,
-    placement: Placement,
-    /// Inverted fuzzy score; zero for literal tiers.
-    fuzzy: u16,
+    quality: Quality,
     /// Position in the newest-first index.
     recency: usize,
 }
@@ -68,18 +113,27 @@ impl HistoryIndex {
         entries: impl DoubleEndedIterator<Item = &'a str> + ExactSizeIterator,
     ) -> Self {
         let total = entries.len();
-        let mut seen = HashSet::with_capacity(total);
+        let mut seen = HashMap::with_capacity(total);
         let mut indexed = Vec::with_capacity(total);
         for (index, entry) in entries.enumerate().rev() {
-            let trimmed = text::trim_whitespace(entry);
-            if trimmed.is_empty() || !seen.insert(trimmed) {
+            let tail = text::trim_start_whitespace(entry);
+            let start = entry.len() - tail.len();
+            let trimmed = text::trim_end_whitespace(tail);
+            if trimmed.is_empty() {
                 continue;
             }
-            indexed.push(IndexedEntry {
-                index,
-                text: trimmed.into(),
-                folded: trimmed.to_lowercase().into(),
+            let slot = seen.entry(trimmed).or_insert_with(|| {
+                let folded = trimmed.to_lowercase();
+                indexed.push(IndexedEntry {
+                    index,
+                    frequency: 0,
+                    text: entry.into(),
+                    trimmed: start..start + trimmed.len(),
+                    folded: (trimmed != folded).then(|| folded.into_boxed_str()),
+                });
+                indexed.len() - 1
             });
+            indexed[*slot].frequency += 1;
         }
         Self { entries: indexed }
     }
@@ -87,11 +141,38 @@ impl HistoryIndex {
     /// Up to `limit` history positions (oldest-first indices) matching
     /// `query`, best first. An empty query lists the newest entries.
     pub fn search(&self, query: &str, limit: usize) -> Vec<usize> {
+        self.matches(query, limit).map(|hit| hit.index).collect()
+    }
+
+    /// Borrow original prompts without copying their text into the result set.
+    pub fn matches(&self, query: &str, limit: usize) -> impl Iterator<Item = HistoryMatch<'_>> {
         let _perf = smelt_perf::perf::begin("fuzzy:history_search");
         let query = text::trim_whitespace(query);
-        if query.is_empty() {
-            return self.entries.iter().take(limit).map(|e| e.index).collect();
-        }
+        let ranks = if query.is_empty() || limit == 0 {
+            Vec::new()
+        } else {
+            self.rank(query, limit)
+        };
+        let recent = if query.is_empty() {
+            limit.min(self.entries.len())
+        } else {
+            0
+        };
+        (0..recent)
+            .map(|i| (i, Tier::Recent))
+            .chain(ranks.into_iter().map(|r| (r.recency, r.quality.tier())))
+            .map(|(i, tier)| {
+                let entry = &self.entries[i];
+                HistoryMatch {
+                    text: &entry.text,
+                    index: entry.index,
+                    frequency: entry.frequency,
+                    tier,
+                }
+            })
+    }
+
+    fn rank(&self, query: &str, limit: usize) -> Vec<Rank> {
         let case_sensitive = respects_case(CaseMatching::Smart, query);
         let folded_query;
         let needle = if case_sensitive {
@@ -102,47 +183,44 @@ impl HistoryIndex {
         };
         let words: Vec<&str> = needle.split_whitespace().collect();
 
-        let mut ranked = Vec::new();
-        let mut unmatched = Vec::new();
+        let mut ranked = BinaryHeap::new();
         for (recency, entry) in self.entries.iter().enumerate() {
             let haystack = if case_sensitive {
-                &entry.text
+                entry.trimmed()
             } else {
-                &entry.folded
+                entry.folded.as_deref().unwrap_or_else(|| entry.trimmed())
             };
-            match literal_rank(haystack, needle, &words) {
-                Some((tier, placement)) => ranked.push(Rank {
-                    tier,
-                    placement,
-                    fuzzy: 0,
-                    recency,
-                }),
-                None => unmatched.push(recency),
+            if let Some(quality) = literal_rank(haystack, needle, &words) {
+                retain_best(&mut ranked, limit, Rank { quality, recency });
             }
         }
 
-        // Fuzzy hits rank below every literal hit, so skip them once the
-        // literal hits fill the page.
-        if ranked.len() < limit && !unmatched.is_empty() {
+        // Only revisit the history if literals did not fill the page. Track
+        // the small set of hits, not every miss in the history.
+        if ranked.len() < limit && ranked.len() < self.entries.len() {
+            let literals: std::collections::HashSet<_> = ranked.iter().map(|r| r.recency).collect();
             let mut matcher = Matcher::new(query, CaseMatching::Smart);
-            for recency in unmatched {
-                if let Some(score) = matcher.score(first_line(&self.entries[recency].text)) {
-                    ranked.push(Rank {
-                        tier: Tier::Fuzzy,
-                        placement: Placement::Label,
-                        fuzzy: u16::MAX - score,
-                        recency,
-                    });
+            for (recency, entry) in self.entries.iter().enumerate() {
+                if literals.contains(&recency) {
+                    continue;
+                }
+                if let Some(score) = matcher.score(first_line(entry.trimmed())) {
+                    let quality = Quality::Fuzzy(std::cmp::Reverse(score));
+                    retain_best(&mut ranked, limit, Rank { quality, recency });
                 }
             }
         }
+        ranked.into_sorted_vec()
+    }
+}
 
-        ranked.sort_unstable();
-        ranked
-            .into_iter()
-            .take(limit)
-            .map(|rank| self.entries[rank.recency].index)
-            .collect()
+fn retain_best(heap: &mut BinaryHeap<Rank>, limit: usize, rank: Rank) {
+    if heap.len() < limit {
+        heap.push(rank);
+    } else if let Some(mut worst) = heap.peek_mut() {
+        if rank < *worst {
+            *worst = rank;
+        }
     }
 }
 
@@ -179,39 +257,65 @@ impl Label {
 
 /// Literal tier of `haystack` against the whole `needle` and its `words`,
 /// plus where the furthest matched word ends.
-fn literal_rank(haystack: &str, needle: &str, words: &[&str]) -> Option<(Tier, Placement)> {
-    let label = Label::of(haystack);
+fn literal_rank(haystack: &str, needle: &str, words: &[&str]) -> Option<Quality> {
     if haystack == needle {
-        return Some((Tier::Exact, label.placement(needle.len())));
+        return Some(Quality::Exact);
     }
-    if haystack.starts_with(needle) {
-        return Some((Tier::Prefix, label.placement(needle.len())));
+    if let Some(rest) = haystack.strip_prefix(needle) {
+        if !rest.starts_with(char::is_alphanumeric) {
+            return Some(Quality::Prefix);
+        }
+        let placement = Label::of(haystack).placement(needle.len());
+        return Some(Quality::WordStart(placement, Shape::PartialPrefix));
     }
+    let label = Label::of(haystack);
     let mut tier = Tier::WordStart;
     let mut placement = Placement::Visible;
+    let mut shape = Shape::Whole;
     for word in words {
-        let (word_tier, word_placement) = word_rank(haystack, word, &label)?;
+        let (word_tier, word_placement, word_shape) = word_rank(haystack, word, &label)?;
         tier = tier.max(word_tier);
         placement = placement.max(word_placement);
+        shape = shape.max(word_shape);
     }
-    Some((tier, placement))
+    // A buried phrase should not boost unrelated hits on the first line.
+    if words.len() > 1 {
+        shape = match word_rank(haystack, needle, &label) {
+            Some((t, p, phrase)) if t == tier && p == placement => phrase,
+            _ => Shape::Separate {
+                partial: shape == Shape::Partial,
+            },
+        };
+    }
+    Some(if tier == Tier::WordStart {
+        Quality::WordStart(placement, shape)
+    } else {
+        Quality::Substring(placement, shape)
+    })
 }
 
 /// Best occurrence of `word` in `haystack`: word starts beat mid-word hits,
 /// then earlier placements beat later ones.
-fn word_rank(haystack: &str, word: &str, label: &Label) -> Option<(Tier, Placement)> {
-    let mut best: Option<(Tier, Placement)> = None;
+fn word_rank(haystack: &str, word: &str, label: &Label) -> Option<(Tier, Placement, Shape)> {
+    let mut best = None;
     for (pos, _) in haystack.match_indices(word) {
         let tier = if is_word_start(haystack, pos, word) {
             Tier::WordStart
         } else {
             Tier::Substring
         };
-        let candidate = (tier, label.placement(pos + word.len()));
+        let end = pos + word.len();
+        let shape = if text::slice(haystack, end..haystack.len()).starts_with(char::is_alphanumeric)
+        {
+            Shape::Partial
+        } else {
+            Shape::Whole
+        };
+        let candidate = (tier, label.placement(end), shape);
         if best.is_none_or(|best| candidate < best) {
             best = Some(candidate);
         }
-        if candidate == (Tier::WordStart, Placement::Visible) {
+        if candidate == (Tier::WordStart, Placement::Visible, Shape::Whole) {
             break;
         }
     }
@@ -255,6 +359,24 @@ mod tests {
     }
 
     #[test]
+    fn whole_word_beats_partial_prefix_without_changing_match_kind() {
+        let index =
+            HistoryIndex::build(["auth settings", "fix auth bug", "author list"].into_iter());
+        let hits: Vec<_> = index
+            .matches("auth", 3)
+            .map(|hit| (hit.text, hit.tier))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                ("auth settings", super::Tier::Prefix),
+                ("fix auth bug", super::Tier::WordStart),
+                ("author list", super::Tier::Prefix),
+            ]
+        );
+    }
+
+    #[test]
     fn word_start_beats_mid_word() {
         assert_eq!(
             search(&["recommit later", "run commit hooks"], "commit"),
@@ -266,7 +388,7 @@ mod tests {
     fn word_prefix_counts_as_word_start() {
         assert_eq!(
             search(&["the fuzz/README.md", "rerun fuzzing"], "fuzz"),
-            ["rerun fuzzing", "the fuzz/README.md"]
+            ["the fuzz/README.md", "rerun fuzzing"]
         );
     }
 
@@ -285,7 +407,7 @@ mod tests {
                 &["open the resume dialog", "dialog for resume", "resume only"],
                 "resume dialog"
             ),
-            ["dialog for resume", "open the resume dialog"]
+            ["open the resume dialog", "dialog for resume"]
         );
     }
 
@@ -330,9 +452,32 @@ mod tests {
     }
 
     #[test]
-    fn limit_caps_results() {
-        let index = HistoryIndex::build(["a1", "a2", "a3"].into_iter());
-        assert_eq!(index.search("a", 2), [2, 1]);
+    fn limited_search_keeps_best_literals_and_fills_remaining_slots_with_fuzzy_hits() {
+        let index =
+            HistoryIndex::build(["commit", "cmit", "commit later", "xcmit", "comet"].into_iter());
+        let all = index.search("cmit", usize::MAX);
+        assert_eq!(all, [1, 3, 2, 0]);
+        for limit in 0..=all.len() {
+            assert_eq!(index.search("cmit", limit), all[..limit]);
+        }
+    }
+
+    #[test]
+    fn stored_frequency_does_not_promote_repeated_prompts() {
+        let index =
+            HistoryIndex::build(["run tests", "Run tests", " run tests ", "run build"].into_iter());
+        let hits: Vec<_> = index
+            .matches("run", 3)
+            .map(|m| (m.index, m.frequency, m.text))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                (3, 1, "run build"),
+                (2, 2, " run tests "),
+                (1, 1, "Run tests")
+            ]
+        );
     }
 
     #[test]

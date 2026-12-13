@@ -11,7 +11,15 @@ local history = {}
 ---@type fun(): table
 history.entries = nil
 
---- Search prompt history for `query`. Every query word must appear in the entry; whole-entry, prefix and word-start matches rank above substring matches, then fuzzy matches on the first line. Within a tier, matches near the start of the first line rank above matches further along it, then on later lines; newer entries break ties. Duplicates are dropped, and an empty query lists the newest entries. Returns up to `limit` (default: all) 1-based indices into `entries()`, best first.
+--- Return one original prompt by its 1-based history index, or nil if out of range.
+---@type fun(index: integer): string?
+history.entry = nil
+
+--- Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.history.matches("run the", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.
+---@type fun(query: string, opts: smelt.history.MatchOpts?): smelt.history.Match[]
+history.matches = nil
+
+--- Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then fuzzy first-line matches. Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.
 ---@type fun(query: string, limit: integer?): integer[]
 history.search = nil
 

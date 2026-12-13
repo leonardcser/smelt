@@ -708,6 +708,23 @@ The upstream branch a local branch tracks.
 | `branch` | `string` | yes | Branch name on the remote, such as `main`. |
 | `gone` | `boolean` | yes | The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote. |
 
+### `smelt.history.Match`
+
+One distinct prompt in ranked history results.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` | yes | Original text of the latest occurrence, including whitespace. |
+| `index` | `integer` | yes | Latest 1-based position in `entries()` (larger is newer). |
+| `frequency` | `integer` | yes | Stored occurrences after trimming surrounding whitespace. Consecutive duplicates are suppressed when recording. |
+| `match` | [smelt.history.MatchKind](types.md#smelthistorymatchkind) | yes | How the query matched this prompt. |
+
+### `smelt.history.MatchOpts`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `limit` | `integer` |  | Maximum number of results. Defaults to 50. |
+
 ### `smelt.input.Input`
 
 Single-line input handle returned by `smelt.input.new(opts)`.
@@ -1935,6 +1952,12 @@ Variants: `"boolean"` \| `"string"` \| `"integer"`
 Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 
 Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
+
+### `smelt.history.MatchKind`
+
+Strongest matching tier. An empty query returns `recent`.
+
+Variants: `"recent"` \| `"exact"` \| `"prefix"` \| `"word_start"` \| `"substring"` \| `"fuzzy"`
 
 ### `smelt.input.Event`
 

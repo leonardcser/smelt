@@ -3083,6 +3083,56 @@ fn lua_history_entries_and_search_return_sequences() {
     ));
 }
 
+#[test]
+fn lua_history_matches_default_to_a_page_but_search_lists_all_indices() {
+    let mut app = TestApp::builder().build();
+    for i in 0..60 {
+        app.push_history_entry(format!("page test {i}"));
+    }
+    assert!(app.run_lua(
+        r#"
+        local h = smelt.history
+        assert(#h.matches("") == 50 and #h.matches("page test", {}) == 50)
+        assert(#h.matches("page test", {limit = 55}) == 55)
+        assert(#h.search("page test") == 60)
+    "#
+    ));
+}
+
+#[test]
+fn lua_history_matches_keep_latest_original_prompt_and_stored_frequency() {
+    let mut app = TestApp::builder().build();
+    for entry in [
+        "run the tests",
+        "run the benchmark",
+        "  run the tests\n",
+        "  run the tests\n",
+    ] {
+        app.push_history_entry(entry.into());
+    }
+    assert!(app.run_lua(
+        r#"
+        local h = smelt.history
+        local rows = h.matches("run the", { limit = 1 })
+        assert(#rows == 1)
+        local row = rows[1]
+        assert(row.text == "  run the tests\n" and row.frequency == 2)
+        assert(row.index == #h.entries() and row.match == "prefix")
+        assert(h.entry(row.index) == row.text and h.entry(row.index + 1) == nil)
+        assert(h.entry(0) == nil and #h.matches("run", {limit = 0}) == 0)
+        for query, kind in pairs({[""] = "recent", ["run the tests"] = "exact",
+                tests = "word_start", ests = "substring", rntt = "fuzzy"}) do
+            local indices = h.search(query)
+            local matches = h.matches(query)
+            assert(#indices == #matches and matches[1].match == kind)
+            for i, item in ipairs(matches) do
+                assert(item.index == indices[i] and item.text == h.entry(item.index))
+            end
+        end
+    "#
+    ));
+}
+
 fn undo(app: &mut TestApp) -> String {
     app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
     app.state().prompt_text

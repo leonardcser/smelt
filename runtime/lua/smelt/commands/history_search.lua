@@ -18,7 +18,7 @@ local function history_items(count)
   return setmetatable({}, {
     __len = function() return count end,
     __index = function(items, i)
-      local entry = __smelt_internal.history.entry(i)
+      local entry = smelt.history.entry(i)
       if not entry then return nil end
       local item = { label = entry_label(entry), _entry = entry }
       items[i] = item
