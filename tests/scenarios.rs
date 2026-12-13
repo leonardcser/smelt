@@ -16,7 +16,7 @@ async fn shell_escape_propagates_child_status() {
     let out = h.run("!exit 7", "test/claude-test");
 
     assert_eq!(out.status, 7, "stderr: {}", out.stderr);
-    assert!(out.events.is_empty());
+    assert!(out.events.is_empty(), "{:?}", out.events);
 }
 
 #[tokio::test]
