@@ -118,12 +118,21 @@ struct Segment {
 }
 
 /// What a screen row of a window's text shows.
-#[derive(Clone, Copy)]
 struct RowView {
     glyphs: u32,
+    /// The row's glyphs in order, without blanks.
+    text: String,
     /// Names which of the row's cells other windows cover, such as an
     /// overlay. Glyphs counted under different covers do not compare.
     cover: u64,
+}
+
+impl RowView {
+    /// Whether the row went from `self` to `next` the way arriving text moves
+    /// it: growing at its end, or losing its end to a wrap.
+    fn streams_into(&self, next: &RowView) -> bool {
+        next.text.starts_with(&self.text) || self.text.starts_with(&next.text)
+    }
 }
 
 #[derive(Default)]
@@ -249,7 +258,7 @@ impl<K: Hash + Eq> StreamReveal<K> {
         });
         for stream in self.streams.values_mut() {
             // Only text that arrived grows a stream. A fold, a rewrap or a
-            // renderer change also moves glyphs, and shows at once.
+            // redraw also moves glyphs, and shows at once.
             let arrived = stream.arrived.take();
             let mut gained = 0i64;
             let mut shown = 0usize;
@@ -259,6 +268,9 @@ impl<K: Hash + Eq> StreamReveal<K> {
             // A fold or rewrap can remove the text that was still typing. Finish
             // that reveal rather than applying its count to earlier rows.
             let mut interrupted = rewrapped;
+            // A row changed other than at its end: the renderer redrew the
+            // stream, so nothing it shows now typed in.
+            let mut redrawn = false;
             let mut fresh_tail = 0usize;
             // Most glyphs gained before any row. Rows that end with fewer
             // glyphs than this lost some of the stream's tail; a wrap only
@@ -302,6 +314,7 @@ impl<K: Hash + Eq> StreamReveal<K> {
                     if recovered {
                         shown = 0;
                     }
+                    redrawn |= last.is_some_and(|last| !recovered && !last.streams_into(&view));
                     let before = match last {
                         Some(last) if !recovered => last.glyphs,
                         None if is_new => 0,
@@ -320,9 +333,12 @@ impl<K: Hash + Eq> StreamReveal<K> {
                 segment.rows = Some(rows);
                 segment.shown = screen;
             }
-            interrupted |= gained < peak;
+            interrupted |= redrawn || gained < peak;
             if interrupted {
                 stream.pace.cap(0);
+            }
+            if redrawn {
+                gained = 0;
             }
             // Offscreen growth estimates set the pace, not which glyphs may hide.
             shown = shown.min(stream.pace.hidden + fresh_tail);
@@ -398,6 +414,7 @@ fn shows_glyph(composed: &ComposedFrame, x: u16, y: u16) -> bool {
 fn row_view(composed: &ComposedFrame, painted: PaintedWindow, y: u16) -> RowView {
     let text = painted.text;
     let mut glyphs = 0;
+    let mut row_text = String::new();
     // The columns where the row turns covered or uncovered name its cover.
     let mut cover = std::hash::DefaultHasher::new();
     let mut covered = false;
@@ -407,10 +424,14 @@ fn row_view(composed: &ComposedFrame, painted: PaintedWindow, y: u16) -> RowView
             covered = !owned;
             std::hash::Hasher::write_u16(&mut cover, x);
         }
-        glyphs += u32::from(owned && shows_glyph(composed, x, y));
+        if owned && shows_glyph(composed, x, y) {
+            glyphs += 1;
+            row_text.push_str(composed.grid().cell(x, y).symbol.as_str());
+        }
     }
     RowView {
         glyphs,
+        text: row_text,
         cover: std::hash::Hasher::finish(&cover),
     }
 }
@@ -622,6 +643,26 @@ mod tests {
             1,
             "only the 2 new glyphs grow; the first shows"
         );
+    }
+
+    #[test]
+    fn an_arrival_that_redraws_earlier_text_shows_at_once() {
+        let mut reveal = StreamReveal::<()>::default();
+        reveal.track((), 1, Baseline::Current);
+        let start = Instant::now();
+        let measure = |reveal: &mut StreamReveal<()>, rows: &[&str]| {
+            let (composed, window) = screen(rows, 0);
+            let count = rows.len() as RowIndex;
+            reveal.arrive(&(), start);
+            reveal.measure(&composed, Some(window), |_| Some((0, count)), start);
+        };
+        measure(&mut reveal, &["1 new"]);
+        measure(&mut reveal, &["1 newer"]);
+        assert_eq!(reveal.streams[&()].pace.hidden, 1, "appended text types in");
+
+        // The last delta completes the edit, and the draft becomes a diff.
+        measure(&mut reveal, &["1 - old", "1 + newest"]);
+        assert_eq!(reveal.streams[&()].pace.hidden, 0, "a redraw is not typing");
     }
 
     #[test]

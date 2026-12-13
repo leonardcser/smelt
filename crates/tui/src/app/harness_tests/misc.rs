@@ -10442,3 +10442,79 @@ fn export_writes_markdown_beside_earlier_exports() {
         assert!(markdown.contains("ship the parser") && markdown.contains("parser shipped"));
     }
 }
+
+#[test]
+fn parallel_edit_drafts_show_completed_diff_at_once() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 30);
+    app.start_turn(7);
+    let dir = tempfile::tempdir().unwrap();
+    let content = "fn alpha() {\n    let value = compute(1, 2);\n    println!(\"{value}\");\n}\n";
+    let old = "    let value = compute(1, 2);\n    println!(\"{value}\");";
+    let new = "    let value = compute_fast(1, 2, 3);\n    eprintln!(\"{value:?}\");";
+    let encoded = serde_json::to_string(new).unwrap();
+    let (head, tail) = encoded.split_at(encoded.len() / 2);
+    // Chat Completions finishes every parallel call only when the response
+    // ends, so each completed edit stays a draft while the next one streams.
+    for (index, name) in ["a.rs", "b.rs"].into_iter().enumerate() {
+        let file = dir.path().join(name);
+        let path = file.to_string_lossy().into_owned();
+        std::fs::write(&file, content).unwrap();
+        let revision = app
+            .tui
+            .core
+            .workspace
+            .metadata(std::path::Path::new(&path))
+            .unwrap()
+            .revision;
+        app.tui
+            .core
+            .files
+            .record_read(&path, content.to_string(), (1, 1000), revision);
+        let stream_id = format!("stream-{index}");
+        let call_id = format!("call-{index}");
+        app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+            TurnEvent::ToolCallDraftStarted {
+                stream_id: stream_id.clone(),
+                call_id: Some(call_id.clone()),
+                tool_name: Some("edit_file".into()),
+                native: false,
+            },
+        )));
+        for delta in [
+            format!(
+                r#"{{"file_path":{},"old_string":{},"new_string":{head}"#,
+                serde_json::to_string(&path).unwrap(),
+                serde_json::to_string(old).unwrap()
+            ),
+            format!("{tail}}}"),
+        ] {
+            app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+                TurnEvent::ToolCallDraftDelta {
+                    stream_id: stream_id.clone(),
+                    call_id: Some(call_id.clone()),
+                    tool_name: Some("edit_file".into()),
+                    delta,
+                },
+            )));
+            app.clock.advance(std::time::Duration::from_millis(30));
+            app.render_to_frame();
+        }
+        let frame = app.render_to_frame().text();
+        let block = frame
+            .split(&format!("* edit_file {path}"))
+            .nth(1)
+            .unwrap_or_default();
+        for line in [
+            "1 -     let value = compute(1, 2);",
+            "2 -     println!(\"{value}\");",
+            "1 +     let value = compute_fast(1, 2, 3);",
+            "2 +     eprintln!(\"{value:?}\");",
+        ] {
+            assert!(
+                block.contains(line),
+                "{name}: completed draft diff typed in instead of showing `{line}`:\n{frame}"
+            );
+        }
+    }
+}
