@@ -1666,6 +1666,7 @@ transcript renderer owns presentation for the resulting semantic group node.
 | `default_view` | `"collapsed"\|"peek"\|"expanded"` |  | Initial presentation when the group first appears. |
 | `selector` | [smelt.transcript.GroupSelector](types.md#smelttranscriptgroupselector) | yes | Declarative block matcher. |
 | `bucket` | `string\|string[]` |  | Stable field names used to split adjacent matching runs. |
+| `through` | [smelt.transcript.GroupSelector[]](types.md#smelttranscriptgroupselector) |  | Blocks a run continues through, such as `{ { kind = "thinking" } }`. They join the group only between two matching blocks and do not count toward `min`. |
 
 ### `smelt.transcript.MoveBlockOpts`
 

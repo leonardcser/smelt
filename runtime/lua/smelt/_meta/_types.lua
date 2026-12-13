@@ -1181,6 +1181,7 @@
 ---@field default_view? "collapsed"|"peek"|"expanded" Initial presentation when the group first appears.
 ---@field selector smelt.transcript.GroupSelector Declarative block matcher.
 ---@field bucket? string|string[] Stable field names used to split adjacent matching runs.
+---@field through? smelt.transcript.GroupSelector[] Blocks a run continues through, such as `{ { kind = "thinking" } }`. They join the group only between two matching blocks and do not count toward `min`.
 
 --- Options for `smelt.transcript.move_block`.
 ---@class smelt.transcript.MoveBlockOpts

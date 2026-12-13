@@ -1143,10 +1143,18 @@ fn can_share_group_run(
 ) -> bool {
     same_side_of_pending(history, left, right)
         && groups.iter().any(|spec| {
-            selector_matches(history, spec, left)
-                && selector_matches(history, spec, right)
-                && group_bucket(history, spec, left).unwrap_or_else(|| spec.name.clone())
-                    == group_bucket(history, spec, right).unwrap_or_else(|| spec.name.clone())
+            let member = |index| selector_matches(history, spec, index);
+            match (member(left), member(right)) {
+                (true, true) => {
+                    group_bucket(history, spec, left).unwrap_or_else(|| spec.name.clone())
+                        == group_bucket(history, spec, right).unwrap_or_else(|| spec.name.clone())
+                }
+                (true, false) => passes_through(history, spec, right),
+                (false, true) => passes_through(history, spec, left),
+                (false, false) => {
+                    passes_through(history, spec, left) && passes_through(history, spec, right)
+                }
+            }
         })
 }
 
@@ -1162,6 +1170,8 @@ fn same_side_of_pending(history: &BlockHistory, left: usize, right: usize) -> bo
     pending(left) == pending(right)
 }
 
+/// The group run starting at `start`: matching blocks with one bucket, and
+/// any `through` blocks between them. A run never ends on a `through` block.
 fn matching_group_run<'a>(
     history: &BlockHistory,
     groups: &'a [TranscriptGroupSpec],
@@ -1172,16 +1182,31 @@ fn matching_group_run<'a>(
             return None;
         }
         let bucket = group_bucket(history, spec, start).unwrap_or_else(|| spec.name.clone());
+        let mut matched = 1;
         let mut end = start + 1;
-        while end < history.window().len()
-            && same_side_of_pending(history, start, end)
-            && selector_matches(history, spec, end)
-            && group_bucket(history, spec, end).unwrap_or_else(|| spec.name.clone()) == bucket
-        {
-            end += 1;
+        let mut probe = start + 1;
+        while probe < history.window().len() && same_side_of_pending(history, start, probe) {
+            if selector_matches(history, spec, probe)
+                && group_bucket(history, spec, probe).unwrap_or_else(|| spec.name.clone()) == bucket
+            {
+                matched += 1;
+                probe += 1;
+                end = probe;
+            } else if passes_through(history, spec, probe) {
+                probe += 1;
+            } else {
+                break;
+            }
         }
-        (end - start >= spec.min).then_some((spec, bucket, end))
+        (matched >= spec.min).then_some((spec, bucket, end))
     })
+}
+
+/// Whether `spec` runs through the block at `block_index`.
+fn passes_through(history: &BlockHistory, spec: &TranscriptGroupSpec, block_index: usize) -> bool {
+    spec.through
+        .iter()
+        .any(|selector| block_matches(history, selector, block_index))
 }
 
 fn selector_matches(
@@ -1189,37 +1214,39 @@ fn selector_matches(
     spec: &TranscriptGroupSpec,
     block_index: usize,
 ) -> bool {
+    block_matches(history, &spec.selector, block_index)
+}
+
+fn block_matches(
+    history: &BlockHistory,
+    selector: &smelt_core::lua::TranscriptGroupSelector,
+    block_index: usize,
+) -> bool {
     let Some(id) = history.window().get(block_index).copied() else {
         return false;
     };
-    if spec
-        .selector
+    if selector
         .kind
         .as_deref()
         .is_some_and(|kind| history.block_kind(id) != Some(kind))
     {
         return false;
     }
-    if spec
-        .selector
+    if selector
         .name
         .as_deref()
         .is_some_and(|name| history.tool_name(id) != Some(name))
     {
         return false;
     }
-    if !spec.selector.names.is_empty()
-        && history.tool_name(id).is_none_or(|name| {
-            !spec
-                .selector
-                .names
-                .iter()
-                .any(|candidate| candidate == name)
-        })
+    if !selector.names.is_empty()
+        && history
+            .tool_name(id)
+            .is_none_or(|name| !selector.names.iter().any(|candidate| candidate == name))
     {
         return false;
     }
-    if let Some(terminal) = spec.selector.terminal {
+    if let Some(terminal) = selector.terminal {
         let terminal_state = history.tool_status(id).is_some_and(|status| {
             matches!(
                 status,
@@ -1232,7 +1259,7 @@ fn selector_matches(
             return false;
         }
     }
-    for field in &spec.selector.fields {
+    for field in &selector.fields {
         if block_field(history, block_index, &field.field).as_deref() != Some(field.value.as_str())
         {
             return false;
@@ -1449,6 +1476,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("delivery".into()),
                 name: None,
@@ -1504,6 +1532,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("delivery".into()),
                 name: None,
@@ -1549,6 +1578,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: Some("collapsed".into()),
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("tool".into()),
                 name: None,
@@ -1566,6 +1596,66 @@ mod tests {
             [RenderNode::Group(group), RenderNode::Block { block_index: 3, .. }]
                 if group.name == "explore" && group.child_range == (0..3)
         ));
+    }
+
+    #[test]
+    fn group_runs_through_listed_kinds_between_matching_blocks() {
+        let bash = |call_id: &str| Block::ToolCall {
+            call_id: call_id.into(),
+            name: "bash".into(),
+            summary: protocol::StyledLines::default(),
+            args: HashMap::new().into(),
+        };
+        let thinking = || Block::Thinking {
+            title: None,
+            summary_titles: Vec::new(),
+            content: "next step".into(),
+            kind: Default::default(),
+        };
+        let spec = TranscriptGroupSpec {
+            name: "execute".into(),
+            priority: 0,
+            registration_order: 0,
+            min: 2,
+            default_view: None,
+            through: vec![smelt_core::lua::TranscriptGroupSelector {
+                kind: Some("thinking".into()),
+                name: None,
+                names: Vec::new(),
+                terminal: None,
+                fields: Vec::new(),
+            }],
+            selector: smelt_core::lua::TranscriptGroupSelector {
+                kind: None,
+                name: Some("bash".into()),
+                names: Vec::new(),
+                terminal: None,
+                fields: Vec::new(),
+            },
+            bucket: None,
+        };
+        let groups = std::slice::from_ref(&spec);
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        transcript.push(bash("call-1"));
+        transcript.push(thinking());
+        let mut scene = TranscriptScene::for_history_with_groups(&transcript.history, groups, 1);
+        assert_eq!(
+            scene.len(),
+            2,
+            "one call and a thinking block form no group"
+        );
+
+        transcript.push(bash("call-2"));
+        transcript.push(thinking());
+        scene.refresh_for_history_with_groups(&transcript.history, groups, 1);
+
+        assert!(matches!(
+            scene.nodes.as_slice(),
+            [RenderNode::Group(group), RenderNode::Block { block_index: 3, .. }]
+                if group.child_range == (0..3)
+        ));
+        let full = TranscriptScene::for_history_with_groups(&transcript.history, groups, 1);
+        assert_eq!(scene.nodes, full.nodes);
     }
 
     #[test]
@@ -1612,6 +1702,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: Some("collapsed".into()),
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("tool".into()),
                 name: Some("read_file".into()),
@@ -1667,6 +1758,7 @@ mod tests {
             registration_order: 0,
             min: 3,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
                 name: None,
@@ -1682,6 +1774,7 @@ mod tests {
             registration_order: 1,
             min: 2,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
                 name: None,
@@ -1879,6 +1972,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: Some("expanded".into()),
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("tool".into()),
                 name: Some("bash".into()),
@@ -1976,6 +2070,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
                 name: None,
@@ -2009,6 +2104,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
                 name: None,
@@ -2096,6 +2192,7 @@ mod tests {
             registration_order: 0,
             min: 2,
             default_view: None,
+            through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
                 name: None,

@@ -130,6 +130,22 @@ fn parse_selector(table: mlua::Table) -> LuaResult<TranscriptGroupSelector> {
     Ok(selector)
 }
 
+fn parse_through(value: Option<mlua::Table>) -> LuaResult<Vec<TranscriptGroupSelector>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let through = value
+        .sequence_values::<mlua::Table>()
+        .map(|selector| parse_selector(selector?))
+        .collect::<LuaResult<Vec<_>>>()?;
+    if through.is_empty() {
+        return Err(mlua::Error::external(
+            "through must be a non-empty array of selectors",
+        ));
+    }
+    Ok(through)
+}
+
 fn parse_bucket(value: mlua::Value) -> LuaResult<Option<TranscriptGroupBucket>> {
     match value {
         mlua::Value::Nil => Ok(None),
@@ -184,6 +200,7 @@ pub(crate) fn parse_registration(
     let selector_table = spec.get::<mlua::Table>("selector")?;
     let selector = parse_selector(selector_table)?;
     let bucket = parse_bucket(spec.get::<mlua::Value>("bucket")?)?;
+    let through = parse_through(spec.get::<Option<mlua::Table>>("through")?)?;
     Ok(RegisteredTranscriptGroup {
         spec: TranscriptGroupSpec {
             name,
@@ -193,6 +210,7 @@ pub(crate) fn parse_registration(
             default_view,
             selector,
             bucket,
+            through,
         },
         token: order,
     })

@@ -121,6 +121,8 @@ pub struct TranscriptGroupSpec {
     pub default_view: Option<String>,
     pub selector: TranscriptGroupSelector,
     pub bucket: Option<TranscriptGroupBucket>,
+    /// Blocks a run continues through when a matching block follows.
+    pub through: Vec<TranscriptGroupSelector>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
