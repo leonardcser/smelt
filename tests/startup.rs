@@ -3285,7 +3285,9 @@ fn read_chat_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
         return Some(body);
     }
     let models = r#"{"data":[{"id":"test-model","context_window":100000}]}"#;
-    write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{models}", models.len()).unwrap();
+    // Discovery may also be cancelled after the request was sent, closing the
+    // connection before this answer.
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{models}", models.len());
     None
 }
 
