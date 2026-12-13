@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { Scheme, Step } from "./session";
 
 /** Still screens embedded in the docs: a one-frame replay per `shot`. */
@@ -84,7 +86,32 @@ const themes = (scheme: "dark" | "light", list: string[]): Scene => ({
   ],
 });
 
+/** The same busy turn, run without asking, in the default transcript or with `plugins` loaded. */
+const busyTurn = (plugins: Record<string, string> = {}): Scene => ({
+  mock: true,
+  fromSubmit: true,
+  cols: 100,
+  rows: 32,
+  plugins: { yolo: `smelt.settings.defaults = { model = "codex/gpt-6-luna", mode = "yolo" }\n`, ...plugins },
+  steps: [
+    { pause: 1200 },
+    { type: "the lamp discount is wrong, fix it and clamp the percent" },
+    { pause: 400 },
+    { key: "Enter" },
+    { until: /─ ● done/ },
+    { pause: 1500 },
+  ],
+});
+
+const minimalTranscript = readFileSync(path.join(import.meta.dir, "../plugins/minimal-transcript.lua"), "utf8");
+
 export const scenes: Record<string, Scene> = {
+  /** A turn with many tool calls in the default transcript, to compare with `transcript-minimal`. */
+  "transcript-default": busyTurn(),
+
+  /** The same turn with the minimal transcript recipe. */
+  "transcript-minimal": busyTurn({ minimal_transcript: minimalTranscript }),
+
   /** Find a source file, open it in Neovim, then return without a model call. */
   files: {
     mock: true,

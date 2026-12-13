@@ -152,3 +152,30 @@ end, { part = "group" })
 Selectors let smelt plan groups without calling Lua for every block. Add
 `bucket = "args.package"` or a list of fields to split adjacent runs by value.
 See the [group reference](../reference/api/transcript_groups.md).
+
+A folded tool group shows its name, a count and one line per call. A `group`
+renderer, like the one above, replaces that.
+
+### Group across other blocks
+
+A run stops at the first block its selector does not match. `through` lists
+selectors for blocks it may pass, such as thinking. They join only between
+matching blocks and do not count toward `min`:
+
+```lua
+smelt.transcript.groups.register({
+  name = "execute",
+  default_view = "collapsed",
+  selector = { kind = "tool", names = { "bash", "read_process_output" } },
+  through = { { kind = "thinking" } },
+})
+```
+
+To hide thinking, render it as nothing:
+
+```lua
+smelt.transcript.set_renderer(function() return smelt.layout.empty() end, { part = "thinking" })
+```
+
+The [condensed transcript recipe](../customize/recipes.md#condense-the-transcript)
+uses both.

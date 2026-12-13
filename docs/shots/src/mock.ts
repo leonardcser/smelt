@@ -75,6 +75,59 @@ impl Rule {
 }
 `;
 
+/** A turn with many tool calls for the minimal transcript recipe: reads the code, fixes the divisor,
+ * clamps the percent, adds a test, then builds, tests and checks the diff, thinking between the
+ * commands. `results` counts the tool results so far, so a step with several calls answers them all
+ * before the next one starts. */
+function busyTurn(results: number): Chunk[] {
+  const file = (name: string) => `${PROJECT}/${name}`;
+  const edit = (name: string, old_string: string, new_string: string) => ({
+    name: "edit_file",
+    args: { file_path: file(name), old_string, new_string },
+  });
+  const run = (command: string, description: string) => ({ name: "bash", args: { command, description } });
+  type Step = { thought?: string; say?: string; calls: { name: string; args: Record<string, unknown> }[] };
+  const steps: Step[] = [
+    {
+      thought: "The discount math lives in pricing.rs; the cart and its tests call it.",
+      calls: [
+        { name: "read_file", args: { file_path: file("src/pricing.rs") } },
+        { name: "read_file", args: { file_path: file("src/cart.rs") } },
+        { name: "read_file", args: { file_path: file("tests/cart.rs") } },
+        { name: "grep", args: { pattern: "apply_discount", path: file("src") } },
+      ],
+    },
+    {
+      say: "It divides by `10`, not `100`, and nothing caps the percent.",
+      calls: [
+        edit("src/pricing.rs", "    price_cents - price_cents * percent / 10\n", "    let percent = percent.min(100);\n    price_cents - price_cents * percent / 100\n"),
+      ],
+    },
+    {
+      thought: "A test for a percent over 100 keeps the clamp in place.",
+      calls: [
+        edit(
+          "tests/cart.rs",
+          "fn full_discount_is_free() {\n    assert_eq!(cart_with(5000, 100).total(), 0);\n}\n",
+          "fn full_discount_is_free() {\n    assert_eq!(cart_with(5000, 100).total(), 0);\n}\n\n#[test]\nfn discount_over_100_is_free() {\n    assert_eq!(cart_with(5000, 150).total(), 0);\n}\n",
+        ),
+      ],
+    },
+    { calls: [run("cargo build -q", "Build the crate")] },
+    { thought: "It builds. Now the tests.", calls: [run("cargo test -q", "Run the tests")] },
+    { thought: "All pass. Check that only the two files changed.", calls: [run("git diff --stat", "Show the changed files")] },
+  ];
+  let answered = 0;
+  for (const step of steps) {
+    if (answered === results) {
+      const thinking = step.thought ? [chunk({ role: "assistant", reasoning_content: step.thought })] : [];
+      return [...thinking, ...calls(step.say ?? "", step.calls)];
+    }
+    answered += step.calls.length;
+  }
+  return text("Fixed: 10% off a $50 lamp is now $45, and a percent over 100 is held at 100. All 5 tests pass.");
+}
+
 /** The gallery's exchanges, a step for each tool result since the user's message: the lamp fix reads
  * the pricing, fixes the divisor, runs the tests and reports; the crate question looks up two crates;
  * a thanks gets a word back. */
@@ -131,6 +184,7 @@ function gallery(user: string, step: number): Chunk[] | null {
     if (step === 0) return bash("", "cargo test -q --test checkout", "Run the checkout tests");
     return text("There is no `checkout` test target. The cart tests live in `tests/cart.rs`.");
   }
+  if (/clamp the percent/i.test(user)) return busyTurn(step);
   if (!/lamp free/i.test(user)) return null;
   if (step === 0) return calls("", [{ name: "read_file", args: { file_path: `${PROJECT}/src/pricing.rs` } }]);
   if (step === 1) {

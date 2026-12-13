@@ -172,6 +172,26 @@ smelt.settings.show_tips = false
 smelt.settings.show_prediction = false
 ```
 
+## Condense the transcript
+
+One line per tool call, no thinking, and related calls folded into groups.
+Press `Enter` on a group or call in the transcript to unfold it.
+
+```lua
+--8<-- "minimal-transcript.lua"
+```
+
+=== "Condensed"
+
+    <figure class="term term--keys" style="--cols: 100; --rows: 32" data-replay="../../assets/replays/transcript-minimal.json" aria-label="A turn that reads code, edits two files and runs three commands, shown as three groups of one-line calls" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
+=== "Default"
+
+    <figure class="term term--keys" style="--cols: 100; --rows: 32" data-replay="../../assets/replays/transcript-default.json" aria-label="The same turn in the default transcript, with diffs, command output and thinking" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
+For one group per run of any tools, use a single group with
+`selector = { kind = "tool" }`. See [Transcript groups](../extend/transcript.md#transcript-groups).
+
 ## Set rules for one repository
 
 Put repo-specific settings in `.smelt/init.lua` inside the project so a fresh
