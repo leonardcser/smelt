@@ -153,8 +153,43 @@ Selectors let smelt plan groups without calling Lua for every block. Add
 `bucket = "args.package"` or a list of fields to split adjacent runs by value.
 See the [group reference](../reference/api/transcript_groups.md).
 
-A folded tool group shows its name, a count and one line per call. A `group`
-renderer, like the one above, replaces that.
+### Customize folded groups
+
+The default `group` renderer stacks `group_header` and `group_preview` when
+folded. Expanding shows the original children instead. Override just the part
+you need: `next` returns the **whole** default for that part. For example, keep
+the count, timestamp and failure indicators but replace the compact list with
+live tool headers:
+
+```lua
+local transcript, layout = smelt.transcript, smelt.layout
+transcript.groups.register({
+  name = "execute", min = 2, default_view = "collapsed",
+  selector = { kind = "tool", names = { "bash", "read_process_output" } },
+})
+transcript.extend_renderer("shell.headers", function(next, group, ctx)
+  if group.group_kind ~= "execute" then return next(group, ctx) end
+  return layout.group_children({ part = "tool_header" })
+end, { part = "group_preview" })
+```
+
+To keep the default list instead, customize `tool_preview`. It receives bounded
+`GroupChild` metadata, not the full tool block. `ctx.group` is its parent and
+`ctx.width` excludes the list indent. The default list shows the last five
+calls, fitting labels to one row and highlighting shell commands.
+
+```lua
+transcript.extend_renderer("shell.process", function(next, child, ctx)
+  if child.name ~= "read_process_output" then return next(child, ctx) end
+  return layout.text("process: " .. (child.summary_text or ""))
+end, { part = "tool_preview" })
+```
+
+For custom lists, iterate `group.tools` in order. Unlike `group.children`, it
+excludes non-tool blocks such as thinking. Group parts share `errors`, `denied`,
+`status`, `background_state` and `called_at_ms`. Return `layout.empty()` to hide
+a part, or use `transcript.render_part("group_header", group, ctx)` to reuse
+just the header in your own composition.
 
 ### Group across other blocks
 

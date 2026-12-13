@@ -1117,6 +1117,9 @@
 ---@field children? smelt.transcript.GroupChild[] Ordered bounded child presentation metadata for a group.
 ---@field child_ids? integer[] Ordered stable block ids for a group.
 ---@field child_count? integer Number of semantic children in a group.
+---@field tools? smelt.transcript.GroupChild[] Ordered tool children in group parts, excluding non-tool blocks. `status`, `background_state` and `called_at_ms` summarize these calls.
+---@field errors? integer Failed calls in group parts, excluding denied calls.
+---@field denied? integer Denied calls in group parts.
 
 --- Metadata for a retained payload whose complete content remains in Rust and is
 --- available to renderers only through retained layout leaves.
@@ -1127,8 +1130,9 @@
 ---@field content_lines integer Current logical line count.
 ---@field content_preview string Strictly bounded preview for labels, never the complete retained payload.
 
---- Renderer context. Width, theme, and scroll state are intentionally absent.
+--- Renderer context.
 ---@class smelt.transcript.Context
+---@field group? smelt.transcript.Block Parent group for a compact `tool_preview`. Its `ctx.width` excludes the list gutter.
 ---@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state for the node currently being rendered.
 ---@field part? "tool_header" Requested part when a group renders only part of a child. Otherwise nil.
 ---@field renderer_generation integer Current renderer generation used for cache invalidation.
@@ -1388,7 +1392,7 @@
 ---@alias smelt.theme.Layer "fg"|"bg"
 
 --- Semantic stages in the bundled transcript composition pipeline.
----@alias smelt.transcript.RendererPart "root"|"group"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
+---@alias smelt.transcript.RendererPart "root"|"group"|"group_header"|"group_preview"|"tool_preview"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
 
 ---@alias smelt.transcript.RevealAlign "top"
 

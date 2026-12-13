@@ -83,6 +83,53 @@ fn transcript_settings_reject_unknown_keys_after_table_replacement() {
 }
 
 #[test]
+fn folded_group_keeps_highlighted_commands_on_one_row_after_resize() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local t = smelt.transcript
+        t.groups.register({ name = "execute", default_view = "collapsed",
+            selector = { kind = "tool", name = "bash" } })
+        t.set_renderer(function(group)
+            return smelt.layout.text("commands: " .. #group.tools)
+        end, { part = "group_header" })
+        t.extend_renderer("shell", function(next, child, ctx)
+            assert(ctx.group.group_kind == "execute")
+            return next(child, ctx)
+        end, { part = "tool_preview" })
+        "#,
+    )
+    .unwrap();
+    app.start_turn(1);
+    for id in ["first", "second"] {
+        let command = format!("echo 'hello' {id} {}", "界".repeat(60));
+        app.tool_started(
+            id,
+            "bash",
+            std::collections::HashMap::from([("command".into(), serde_json::json!(command))]),
+        );
+    }
+    for width in [80, 48] {
+        app.set_terminal_size(width, 20);
+        let frame = app.render_to_frame();
+        let text = frame.text();
+        let lines: Vec<_> = text.lines().collect();
+        let header = lines
+            .iter()
+            .position(|s| s.contains("commands: 2"))
+            .unwrap();
+        assert_eq!(text.matches("bash echo").count(), 2, "{text}");
+        for y in [header + 1, header + 2] {
+            let line = lines[y].trim_end();
+            assert!(line.contains('界') && line.ends_with('…'), "{text}");
+            let x = line.find("echo").unwrap() as u16;
+            let fg = |col| frame.style_at(col, y as u16).unwrap().fg;
+            assert_ne!(fg(x), fg(x + 6), "{text}");
+        }
+    }
+}
+
+#[test]
 fn unadorned_tool_headers_keep_semantic_names() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(72, 20);

@@ -5861,11 +5861,12 @@ pub mod tests {
               return next(node, ctx)
             end)
             smelt.transcript.extend_renderer("shell", function(next, node, ctx)
-              if node.name == "shell" and ctx.view_state == "collapsed" then
+              if node.name == "shell" then
+                assert(#node.tools == 2 and node.errors == 1)
                 return smelt.layout.group_children({ part = "tool_header" })
               end
               return next(node, ctx)
-            end, { part = "group" })
+            end, { part = "group_preview" })
         "#,
             )
             .exec()
@@ -5892,6 +5893,9 @@ pub mod tests {
         let theme = Theme::default();
         let rows = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
         let text = rows.join("\n");
+        assert!(text.contains("shell ×2 (1 error)"), "{text}");
+        assert_eq!(text.matches("printf").count(), 1, "{text}");
+        assert_eq!(text.matches("proc_1").count(), 1, "{text}");
         assert!(text.contains("grouped bash"));
         assert!(text.contains("echo last"), "{text}");
         assert!(text.contains("read_process_output proc_1"));

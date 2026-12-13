@@ -34,8 +34,9 @@ smelt.transcript = smelt.transcript or {}
 ---@field content_preview string Bounded text preview for labels and fallback UI, not complete content.
 ---@field complete boolean True when the JSON parser has consumed the complete field value.
 
---- Renderer context. Width, theme, and scroll state are intentionally absent.
+--- Renderer context.
 ---@class smelt.transcript.Context
+---@field group? smelt.transcript.Block Parent group for a compact `tool_preview`. Its `ctx.width` excludes the list gutter.
 ---@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state for the node currently being rendered.
 ---@field part? "tool_header" Requested part when a group renders only part of a child. Otherwise nil.
 ---@field renderer_generation integer Current renderer generation used for cache invalidation.
@@ -130,6 +131,9 @@ smelt.transcript = smelt.transcript or {}
 ---@field children? smelt.transcript.GroupChild[] Ordered bounded child presentation metadata for a group.
 ---@field child_ids? integer[] Ordered stable block ids for a group.
 ---@field child_count? integer Number of semantic children in a group.
+---@field tools? smelt.transcript.GroupChild[] Ordered tool children in group parts, excluding non-tool blocks. `status`, `background_state` and `called_at_ms` summarize these calls.
+---@field errors? integer Failed calls in group parts, excluding denied calls.
+---@field denied? integer Denied calls in group parts.
 
 --- Group selector declared through `smelt.transcript.groups.register`.
 ---@class smelt.transcript.GroupSelector
@@ -172,7 +176,8 @@ smelt.transcript = smelt.transcript or {}
 local internal_transcript = __smelt_internal.transcript
 local parts = {}
 local part_order = {
-  "root", "group", "tool", "tool_header", "tool_header_content", "user", "user_content", "assistant",
+  "root", "group", "group_header", "group_preview", "tool_preview",
+  "tool", "tool_header", "tool_header_content", "user", "user_content", "assistant",
   "thinking", "exec", "mode", "delivery", "compacted", "compaction_preview", "code",
   "unknown",
 }
@@ -210,6 +215,8 @@ local function renderer_part(api, name)
   return parts[name]
 end
 
+local defaults = require("smelt.transcript.defaults")
+
 local function rebuild_renderer()
   for _, name in ipairs(part_order) do
     local part = parts[name]
@@ -223,11 +230,15 @@ local function rebuild_renderer()
     end
     part.renderer = renderer
   end
-  internal_transcript.__set_renderer(parts.root.renderer)
+  local root = parts.root.renderer
+  internal_transcript.__set_renderer(function(block, ctx)
+    if block.kind == "group" then defaults.prepare_group(block) end
+    return root(block, ctx)
+  end)
 end
 
 --- Semantic stages in the bundled transcript composition pipeline.
----@alias smelt.transcript.RendererPart "root"|"group"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
+---@alias smelt.transcript.RendererPart "root"|"group"|"group_header"|"group_preview"|"tool_preview"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
 
 --- Options shared by renderer replacements and middleware.
 ---@class smelt.transcript.RendererOptions
@@ -376,18 +387,18 @@ function smelt.transcript.groups.register(spec)
   end)
 end
 
-local defaults = require("smelt.transcript.defaults")
-
+local builtins = require("smelt.transcript.builtins")
 for _, name in ipairs(part_order) do
+  local key = "render_" .. name
   parts[name] = {
-    base = name == "root" and defaults.render or defaults["render_" .. name],
+    base = name == "root" and defaults.render or defaults[key] or builtins[key],
     extensions = {},
     order = {},
   }
 end
 rebuild_renderer()
 
-require("smelt.transcript.builtins").register()
+builtins.register()
 require("smelt.transcript.native").register()
 
 package.loaded["smelt.transcript"] = smelt.transcript

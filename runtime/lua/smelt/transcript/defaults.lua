@@ -128,8 +128,14 @@ function M.render(block, ctx)
   return node
 end
 
-function M.render_group(block, ctx)
-  return require("smelt.transcript.builtins").render(block, ctx)
+function M.render_group(group, ctx)
+  if ctx.view_state == "expanded" or group.view_state == "expanded" then
+    return M.render_group_children(group, ctx)
+  end
+  return layout.vbox({
+    smelt.transcript.render_part("group_header", group, ctx),
+    smelt.transcript.render_part("group_preview", group, ctx),
+  })
 end
 
 --- Render a tool block for the current transcript view state.
@@ -935,19 +941,30 @@ function M.child_failed(child)
     or (child.output and child.output.is_error == true)
 end
 
---- Count failed and denied tool children in a transcript group.
----@type fun(group: smelt.transcript.Group): integer, integer
-function M.group_failure_counts(group)
-  local errors = 0
-  local denied = 0
+--- Compute tool metadata once for the group and its composed parts.
+function M.prepare_group(group)
+  local tools, errors, denied = {}, 0, 0
+  local status, background, latest = "ok", nil, nil
   for _, child in ipairs(M.group_children(group)) do
-    if child.status == "denied" then
-      denied = denied + 1
-    elseif M.child_failed(child) then
-      errors = errors + 1
+    if child.kind == "tool" then
+      tools[#tools + 1] = child
+      if child.status == "denied" then
+        denied = denied + 1
+      elseif M.child_failed(child) then
+        errors = errors + 1
+      elseif child.status == "pending" or child.status == "drafting" then
+        status = "pending"
+      elseif child.status == "confirm" and status == "ok" then
+        status = "confirm"
+      end
+      if child.background_state == "running" then background = "running" end
+      local time = tonumber(child.called_at_ms)
+      if time and (not latest or time > latest) then latest = time end
     end
   end
-  return errors, denied
+  group.tools, group.errors, group.denied = tools, errors, denied
+  group.status = errors + denied > 0 and "err" or status
+  group.background_state, group.called_at_ms = background, latest
 end
 
 --- Compose independently retained child layouts for an expanded group.

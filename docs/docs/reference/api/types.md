@@ -1574,6 +1574,9 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `children` | [smelt.transcript.GroupChild[]](types.md#smelttranscriptgroupchild) |  | Ordered bounded child presentation metadata for a group. |
 | `child_ids` | `integer[]` |  | Ordered stable block ids for a group. |
 | `child_count` | `integer` |  | Number of semantic children in a group. |
+| `tools` | [smelt.transcript.GroupChild[]](types.md#smelttranscriptgroupchild) |  | Ordered tool children in group parts, excluding non-tool blocks. `status`, `background_state` and `called_at_ms` summarize these calls. |
+| `errors` | `integer` |  | Failed calls in group parts, excluding denied calls. |
+| `denied` | `integer` |  | Denied calls in group parts. |
 
 ### `smelt.transcript.ContentMetadata`
 
@@ -1590,10 +1593,11 @@ available to renderers only through retained layout leaves.
 
 ### `smelt.transcript.Context`
 
-Renderer context. Width, theme, and scroll state are intentionally absent.
+Renderer context.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `group` | [smelt.transcript.Block](types.md#smelttranscriptblock) |  | Parent group for a compact `tool_preview`. Its `ctx.width` excludes the list gutter. |
 | `view_state` | `"collapsed"\|"peek"\|"expanded"\|"trimmed_head"\|"trimmed_tail"` | yes | Effective view state for the node currently being rendered. |
 | `part` | `"tool_header"` |  | Requested part when a group renders only part of a child. Otherwise nil. |
 | `renderer_generation` | `integer` | yes | Current renderer generation used for cache invalidation. |
@@ -1989,7 +1993,7 @@ Variants: `"fg"` \| `"bg"`
 
 Semantic stages in the bundled transcript composition pipeline.
 
-Variants: `"root"` \| `"group"` \| `"tool"` \| `"tool_header"` \| `"tool_header_content"` \| `"user"` \| `"user_content"` \| `"assistant"` \| `"thinking"` \| `"exec"` \| `"mode"` \| `"delivery"` \| `"compacted"` \| `"compaction_preview"` \| `"code"` \| `"unknown"`
+Variants: `"root"` \| `"group"` \| `"group_header"` \| `"group_preview"` \| `"tool_preview"` \| `"tool"` \| `"tool_header"` \| `"tool_header_content"` \| `"user"` \| `"user_content"` \| `"assistant"` \| `"thinking"` \| `"exec"` \| `"mode"` \| `"delivery"` \| `"compacted"` \| `"compaction_preview"` \| `"code"` \| `"unknown"`
 
 ### `smelt.transcript.RevealAlign`
 

@@ -26,50 +26,12 @@ local function child_status_hl(child)
   return nil
 end
 
-local function aggregate_status(group)
-  local has_pending = false
-  local has_confirm = false
-  local background
-  for _, child in ipairs(defaults.group_children(group)) do
-    if defaults.child_failed(child) then return "err" end
-    if child.background_state == "running" then background = "running" end
-    has_pending = has_pending or child.status == "pending" or child.status == "drafting"
-    has_confirm = has_confirm or child.status == "confirm"
-  end
-  if has_pending then return "pending", background end
-  if has_confirm then return "confirm", background end
-  return "ok", background
-end
-
-local function latest_group_call_time(group)
-  local latest
-  for _, child in ipairs(defaults.group_children(group)) do
-    local called_at_ms = tonumber(child.called_at_ms)
-    if called_at_ms and (not latest or called_at_ms > latest) then latest = called_at_ms end
-  end
-  return latest
-end
-
---- Tool calls in `group`; blocks it runs `through`, such as thinking, do not count.
-local function tool_count(group)
-  local count = 0
-  for _, child in ipairs(defaults.group_children(group)) do
-    if child.kind == "tool" then count = count + 1 end
-  end
-  return count
-end
-
 local function tool_group_header(group, ctx)
-  local count = tool_count(group)
+  local count = #group.tools
   if count == 0 then count = group.child_count or #defaults.group_children(group) end
-  local errors, denied = defaults.group_failure_counts(group)
-  local suffix = failure_suffix(errors, denied)
-  local status, background = aggregate_status(group)
+  local suffix = failure_suffix(group.errors, group.denied)
   local header = setmetatable({
     name = group.group_kind or group.name or "group",
-    status = status,
-    background_state = background,
-    called_at_ms = latest_group_call_time(group),
     summary = { {
       { text = "×" .. tostring(count), style = { dim = true }, selectable = false },
       { text = suffix, style = suffix ~= "" and "ErrorMsg" or nil, selectable = false },
@@ -121,40 +83,36 @@ local function tool_group_label(child)
   return child.summary_text or ""
 end
 
-local function render_compact_group_list(group)
-  local children = {}
-  for _, child in ipairs(defaults.group_children(group)) do
-    if child.kind == "tool" then children[#children + 1] = child end
+function M.render_tool_preview(child, ctx)
+  local name = child.name or "tool"
+  local label = tool_group_label(child):gsub("[\r\n\t]+", " ")
+  local status = child_status_hl(child)
+  local text = smelt.text
+  if text and text.fit then
+    name = text.fit(name, ctx.width, { pad = false })
+    label = text.fit(label, math.max(0, ctx.width - text.width(name) - 1), { pad = false })
   end
-  local max = math.min(#children, GROUP_LIST_MAX)
-  local lines = {}
-  local start = math.max(1, #children - max + 1)
-  if start > 1 then
-    lines[#lines + 1] = { { text = "… " .. tostring(start - 1) .. " above", style = { dim = true }, selectable = false } }
+  local line = { { text = name, style = status or { dim = true } } }
+  if label ~= "" and label ~= name then
+    line[2] = { text = " " .. label, style = status, syntax = child.name == "bash" and "bash" or nil }
   end
-  for i = start, #children do
-    local child = children[i]
-    local name = child.name or "tool"
-    local label = tool_group_label(child)
-    local status = child_status_hl(child)
-    local line = { { text = name, style = status or { dim = true } } }
-    if label ~= "" and label ~= name then
-      line[2] = { text = " " .. label, style = status }
-    end
-    lines[#lines + 1] = line
-  end
-  if #lines == 0 then return layout.empty() end
-  return layout.gutter(layout.runs(lines), { text = "  " })
+  return layout.line(line)
 end
 
-local function render_terminal_tool_group(group, ctx)
-  if (ctx and ctx.view_state) == "expanded" or group.view_state == "expanded" then
-    return defaults.render_group_children(group, ctx)
+function M.render_group_preview(group, ctx)
+  local tools = group.tools
+  if #tools == 0 then return layout.empty() end
+  local items = {}
+  local start = math.max(1, #tools - GROUP_LIST_MAX + 1)
+  if start > 1 then
+    items[1] = layout.line({ { text = "… " .. tostring(start - 1) .. " above", style = { dim = true }, selectable = false } })
   end
-  return layout.vbox({
-    tool_group_header(group, ctx),
-    render_compact_group_list(group),
-  })
+  local gutter = "  "
+  local preview_ctx = setmetatable({ width = math.max(0, ctx.width - #gutter), group = group }, { __index = ctx })
+  for i = start, #tools do
+    items[#items + 1] = smelt.transcript.render_part("tool_preview", tools[i], preview_ctx)
+  end
+  return layout.gutter(layout.vbox(items), { text = gutter })
 end
 
 --- Up to `max` of `names`, then how many more there are.
@@ -216,21 +174,11 @@ local DELIVERY_GROUPS = {
 local DELIVERY_GROUP_RUNS = {}
 for _, entry in ipairs(DELIVERY_GROUPS) do DELIVERY_GROUP_RUNS[entry.name] = entry.run end
 
-local function render_delivery_group(run, group, ctx)
-  if group.view_state == "expanded" then return defaults.render_group_children(group, ctx) end
+function M.render_group_header(group, ctx)
+  local run = DELIVERY_GROUP_RUNS[group.group_kind or group.name]
+  if not run then return tool_group_header(group, ctx) end
   local text, hl = M.delivery_summary(run, defaults.group_children(group), group.child_count)
   return layout.runs({ { { text = text, style = { fg = hl, italic = true } } } })
-end
-
-function M.render(group, ctx)
-  local kind = group.group_kind or group.name
-  local run = DELIVERY_GROUP_RUNS[kind]
-  if run then return render_delivery_group(run, group, ctx) end
-  if tool_count(group) > 0 then return render_terminal_tool_group(group, ctx) end
-  if (ctx and ctx.view_state) == "expanded" or group.view_state == "expanded" then
-    return defaults.render_group_children(group, ctx)
-  end
-  return tool_group_header(group, ctx)
 end
 
 function M.register()
