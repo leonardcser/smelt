@@ -47,17 +47,14 @@ Why we made these choices, and what they cost:
 
 ## Benchmarks
 
-Lower is better. Median of 3 runs, measured on 2026-11-27.
+smelt against six other terminal agents on the same scripted work, measured
+from 2026-12-11 to 2026-12-13. Lower is better.
 
-| Agent       | Install size | Startup  | Memory at start | CPU on a task | Memory after 64 turns |
-| ----------- | ------------ | -------- | --------------- | ------------- | --------------------- |
-| smelt       | 45 MiB       | 34 ms    | 20 MiB          | 6.2 s         | **104 MiB**           |
-| pi          | 397 MiB      | 271 ms   | 103 MiB         | **3.2 s**     | 194 MiB               |
-| fx          | **9 MiB**    | **5 ms** | **4 MiB**       | 7.5 s         | 236 MiB               |
-| codex       | 503 MiB      | 35 ms    | 124 MiB         | 3.8 s         | 387 MiB               |
-| claude code | 384 MiB      | 260 ms   | 187 MiB         | 4.3 s         | 466 MiB               |
-| omp         | 294 MiB      | 151 ms   | 232 MiB         | 6.7 s         | 600 MiB               |
-| opencode    | 262 MiB      | 287 ms   | 331 MiB         | 5.0 s         | 727 MiB               |
+| Measure               | smelt  | Other agents  |
+| --------------------- | ------ | ------------- |
+| Startup               | 24 ms  | 5 ms - 266 ms |
+| CPU in 5 idle minutes | 0.6 ms | 41 ms - 1.6 s |
+| Memory after 64 turns | 93 MiB | 183 - 683 MiB |
 
 [Method](https://smeltagent.dev/guide/benchmarks/)
 · [Full results and code](https://leonardcser.github.io/harness-lab/resources/)
