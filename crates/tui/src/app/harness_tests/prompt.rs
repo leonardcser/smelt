@@ -3208,6 +3208,29 @@ fn prompt_suggestion_cut_inside_a_word_draws_as_whole_words() {
     assert!(dim(10) && dim(11), "\"go\" is ghost text");
 }
 
+fn prompt_caret(app: &TestApp) -> (u16, u16) {
+    let rect = app.tui.ui.split_rect(crate::app::PROMPT_WIN).unwrap();
+    app.tui
+        .prompt_win()
+        .caret_position(app.tui.prompt_buf(), rect.width, rect.height)
+        .unwrap()
+}
+
+#[test]
+fn prompt_suggestion_keeps_the_cursor_before_ghost_text_on_a_blank_line() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(r#"smelt.prompt.set_text("todo:\n")"#));
+    app.render_to_frame();
+    let (row, col) = prompt_caret(&app);
+    assert!(app.run_lua(r#"smelt.prompt.suggest({ text = "todo:\nadd tests" })"#));
+    assert!(app.render_to_frame().text().contains("add tests"));
+    assert_eq!(prompt_caret(&app), (row, col));
+    app.type_text("a");
+    assert_eq!(app.prompt_source(), "todo:\na");
+    assert!(app.render_to_frame().text().contains("add tests"));
+    assert_eq!(prompt_caret(&app), (row, col + 1));
+}
+
 #[test]
 fn prompt_suggestion_keeps_typed_letters_before_a_late_preview() {
     let mut app = TestApp::builder().build();
@@ -3217,13 +3240,13 @@ fn prompt_suggestion_keeps_typed_letters_before_a_late_preview() {
     assert!(app.run_lua(preview));
     app.type_text("a");
     app.render_to_frame();
-    let cursor = app.tui.prompt_win().cursor_col();
+    let cursor = prompt_caret(&app);
 
     // A fresh reply for "can you a" must not match the typed 'a' to the later word.
     assert!(app.run_lua(preview));
     let (x, y) = app.screen_position("can you add a test").unwrap();
     let frame = app.render_to_frame();
-    assert_eq!(app.tui.prompt_win().cursor_col(), cursor);
+    assert_eq!(prompt_caret(&app), cursor);
     assert!(!frame.style_at(x + 8, y).unwrap().dim, "typed 'a'");
     assert!(frame.style_at(x + 12, y).unwrap().dim, "suggested 'a'");
     app.type_text("d");
@@ -3239,10 +3262,10 @@ fn prompt_suggestion_keeps_typing_aligned_while_correcting_an_earlier_word() {
     assert!(app.run_lua(preview));
     app.type_text("a");
     app.render_to_frame();
-    let cursor = app.tui.prompt_win().cursor_col();
+    let cursor = prompt_caret(&app);
     assert!(app.run_lua(preview));
     app.render_to_frame();
-    assert_eq!(app.tui.prompt_win().cursor_col(), cursor);
+    assert_eq!(prompt_caret(&app), cursor);
 
     app.type_text("dd a");
     assert_eq!(app.prompt_source(), "plese can you add a");

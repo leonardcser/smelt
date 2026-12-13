@@ -5,7 +5,7 @@
 use crate::prompt_spans::{build_display_spans, Span, TAB_DISPLAY};
 use smelt_buffer::attached::SourceEdit;
 use smelt_buffer::attachment::Attachment;
-use smelt_buffer::buffer::{Buffer, BufferParser, SpanMeta};
+use smelt_buffer::buffer::{Buffer, BufferParser, LineCursorPolicy, LineDecoration, SpanMeta};
 use smelt_buffer::cell_width;
 use smelt_buffer::coords::{ProjectionMaps, RowProjection};
 use smelt_buffer::theme::{intern, HlGroup};
@@ -400,6 +400,19 @@ impl PromptBufferParser {
         let first = old.start;
         let row_count = rows.len();
         buf.set_lines(first, old.end, lines);
+        // Virtual text is excluded from copies, but it isn't a gutter. Keep
+        // the projected caret before it even when it fills the entire row.
+        for (index, row) in rows.iter().enumerate() {
+            if !row.inserts.is_empty() {
+                buf.set_decoration(
+                    first + index,
+                    LineDecoration {
+                        cursor_policy: LineCursorPolicy::PreserveRequested,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         if first == 0 {
             highlights.extend(self.first_line_highlights(source, buf));
         }
